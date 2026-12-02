@@ -1,0 +1,192 @@
+name: Fork Linux AppImage Release
+
+on:
+  push:
+    branches:
+      - fork
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Optional semver override (default: <base>-fork.<run_number>)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: fork-linux-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_linux_appimage:
+    name: Build Linux x64 AppImage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # Public client-side T3 Connect config (same values baked into upstream releases)
+      T3CODE_RELAY_URL: https://relay.t3.codes
+      T3CODE_CLERK_PUBLISHABLE_KEY: pk_live_Y2xlcmsudDMuY29kZXMk
+      T3CODE_CLERK_JWT_TEMPLATE: t3-relay
+      T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: hzxSgY2cH10sDU2r
+      T3CODE_TELEMETRY_CHANNEL: dev
+      T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c checkout.workers=0 checkout --detach FETCH_HEAD
+
+      - name: Resolve fork release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          base_version="$(tr -d '[:space:]' < .fork-base-version)"
+          if [[ -n "${{ inputs.release_version }}" ]]; then
+            version="${{ inputs.release_version }}"
+          else
+            version="${base_version}-fork.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "base=${base_version}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+
+      - name: Typecheck and unit-test fork changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          vp run --filter @t3tools/contracts --filter @t3tools/shared typecheck
+          (cd apps/web && vp exec effect-tsgo tsrs --noEmit)
+          (cd apps/web && vp test run --project unit src/uiStateStore.test.ts src/components/threadActionMenu.logic.test.ts)
+
+      - name: Align package versions
+        run: node scripts/update-release-package-versions.ts "${{ steps.version.outputs.version }}"
+
+      - name: Install Linux desktop build libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-dev pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1 imagemagick
+
+      - name: Cache Rust native helpers
+        id: rust_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            native/resource-monitor/target/x86_64-unknown-linux-gnu/release/t3-resource-monitor
+            native/kde-snap-shot/target/x86_64-unknown-linux-gnu/release/t3-kde-snap-shot
+            native/hyprland-snap-shot/target/x86_64-unknown-linux-gnu/release/t3-hyprland-snap-shot
+          key: fork-rust-linux-x64-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/src/**', 'native/kde-snap-shot/Cargo.lock', 'native/kde-snap-shot/src/**', 'native/hyprland-snap-shot/Cargo.lock', 'native/hyprland-snap-shot/src/**') }}
+
+      - name: Setup Rust
+        if: steps.rust_cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Build resource monitor
+        if: steps.rust_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-unknown-linux-gnu
+
+      - name: Resolve staged install cache
+        id: stage_pnpm
+        shell: bash
+        run: |
+          echo "dir=$RUNNER_TEMP/desktop-stage-pnpm" >> "$GITHUB_OUTPUT"
+          echo "prefix=fork-stage-pnpm-v1-linux-x64-$(date -u +%G-%V)-" >> "$GITHUB_OUTPUT"
+
+      - name: Restore staged install cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.stage_pnpm.outputs.dir }}
+          key: ${{ steps.stage_pnpm.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ steps.stage_pnpm.outputs.prefix }}
+
+      - name: Cache Linux packaging tool archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/electron-builder/appimage@*/appimage-tools-runtime-*.tar.gz
+            ~/.cache/electron-builder/7zip@*/7zip-linux-*.tar.gz
+          key: fork-eb-linux-tools-x64-${{ hashFiles('node_modules/.pnpm/app-builder-lib@*/node_modules/app-builder-lib/out/toolsets/linux.js', 'node_modules/.pnpm/app-builder-lib@*/node_modules/app-builder-lib/out/toolsets/7zip.js') }}
+
+      - name: Build JS bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$(node -p "require('./package.json').scripts['build:desktop:bundle'] ? 'build:desktop:bundle' : 'build:desktop'")"
+          vp run "$script"
+
+      - name: Package Linux x64 AppImage
+        shell: bash
+        env:
+          pnpm_config_cache_dir: ${{ steps.stage_pnpm.outputs.dir }}/cache
+          pnpm_config_store_dir: ${{ steps.stage_pnpm.outputs.dir }}/store
+          pnpm_config_prefer_offline: "true"
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
+          T3CODE_DESKTOP_REUSE_LINUX_CAPTURE_HELPERS: ${{ steps.rust_cache.outputs.cache-hit == 'true' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ steps.stage_pnpm.outputs.dir }}"
+          vp run dist:desktop:artifact \
+            --platform linux \
+            --target AppImage \
+            --arch x64 \
+            --build-version "${{ steps.version.outputs.version }}" \
+            --skip-build \
+            --verbose
+
+      - name: Save staged install cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ steps.stage_pnpm.outputs.dir }}
+          key: ${{ steps.stage_pnpm.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          appimage="$(ls release/*.AppImage | head -n 1)"
+          if [[ -z "$appimage" || ! -f "$appimage" ]]; then
+            echo "AppImage not found in release/" >&2
+            ls -la release/ || true
+            exit 1
+          fi
+          mkdir -p release-publish
+          cp "$appimage" release-publish/T3-Code-x86_64.AppImage
+          if [[ -f release/latest-linux.yml ]]; then
+            cp release/latest-linux.yml release-publish/latest-linux.yml
+          fi
+          (cd release-publish && sha256sum T3-Code-x86_64.AppImage > SHA256SUMS.txt)
+
+          tag="${{ steps.version.outputs.tag }}"
+          notes="Fork build on upstream v${{ steps.version.outputs.base }} (commit ${GITHUB_SHA:0:8})."
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" release-publish/* --clobber
+          else
+            gh release create "$tag" release-publish/* \
+              --title "T3 Code Fork ${tag}" \
+              --notes "$notes" \
+              --target "${GITHUB_SHA}"
+          fi
