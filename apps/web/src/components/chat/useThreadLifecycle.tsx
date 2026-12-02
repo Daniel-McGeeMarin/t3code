@@ -737,6 +737,10 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         ),
       );
     },
+    "thread.priority": () => {
+      if (!activeThreadShell || activeThreadKey === null) return;
+      useUiStateStore.getState().toggleThreadPriority(activeThreadKey);
+    },
     "thread.regenerateTitle": () => {
       if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return false;
       if (!activeThreadShell || !activeThreadRef || !serverConfigLoaded) return;

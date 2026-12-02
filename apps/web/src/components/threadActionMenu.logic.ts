@@ -12,6 +12,8 @@ export type ThreadActionMenuId =
   | "project-settings"
   | "pin"
   | "unpin"
+  | "priority-high"
+  | "priority-default"
   | "settle"
   | "unsettle"
   | "auto-settle"
@@ -106,6 +108,7 @@ export interface ThreadActionMenuState {
     readonly isActive: boolean;
   } | null;
   readonly isPinned: boolean;
+  readonly isHighPriority?: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
   readonly isSnoozed: boolean;
@@ -135,6 +138,8 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "find",
     "new-thread-on-branch",
     "project-settings",
+    "priority-high",
+    "priority-default",
     "mark-unread",
     "share-guest",
     "copy",
@@ -179,6 +184,17 @@ export function buildThreadActionMenuItems(
             : { id: "pin" as const, label: resolve(msg("Pin thread")), icon: "pin" },
         ]
       : []),
+    state.isHighPriority
+      ? {
+          id: "priority-default" as const,
+          label: resolve(msg("Normal priority")),
+          icon: "chevrons-up",
+        }
+      : {
+          id: "priority-high" as const,
+          label: resolve(msg("High priority")),
+          icon: "chevrons-up",
+        },
     ...(state.supports.settlement
       ? [
           state.isSettled
