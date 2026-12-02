@@ -745,6 +745,10 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         ),
       );
     },
+    "thread.priority": () => {
+      if (!activeThreadShell || activeThreadKey === null) return;
+      useUiStateStore.getState().toggleThreadPriority(activeThreadKey);
+    },
     "thread.regenerateTitle": ({ event }) => {
       if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null) return false;
       if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return false;

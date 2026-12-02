@@ -1,6 +1,7 @@
 import type { ContextMenuItem, KeybindingCommand, ScopedThreadRef } from "@t3tools/contracts";
 import {
   ArchiveIcon,
+  ChevronsUpIcon,
   CircleCheckIcon,
   ClockIcon,
   CopyIcon,
@@ -31,6 +32,7 @@ import type { ThreadActionMenuId } from "./threadActionMenu.logic";
 
 const ICONS: Record<string, LucideIcon> = {
   archive: ArchiveIcon,
+  "chevrons-up": ChevronsUpIcon,
   "circle-check": CircleCheckIcon,
   clock: ClockIcon,
   copy: CopyIcon,
@@ -57,6 +59,8 @@ const SHORTCUTS: Partial<Record<ThreadActionMenuId, KeybindingCommand>> = {
   unsettle: "thread.settle",
   pin: "thread.pin",
   unpin: "thread.pin",
+  "priority-high": "thread.priority",
+  "priority-default": "thread.priority",
   "regenerate-title": "thread.regenerateTitle",
 };
 

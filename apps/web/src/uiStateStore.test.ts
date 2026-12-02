@@ -9,6 +9,8 @@ import {
   type PersistedUiState,
   persistState,
   reorderProjects,
+  setThreadPriority,
+  toggleThreadPriority,
   type UiState,
 } from "./uiStateStore";
 
@@ -18,6 +20,7 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     projectOrder: [],
     sidebarProjectScopeKeys: [],
     threadLastVisitedAtById: {},
+    threadPriorityById: {},
     defaultAdvertisedEndpointKey: null,
     pullRequestMergeMethod: "merge",
     ...overrides,
@@ -60,6 +63,18 @@ describe("uiStateStore pure functions", () => {
 
     expect(next.projectOrder).toEqual([keyB, keyC, keyALocal, keyARemote]);
   });
+
+  it("sets and toggles thread priority cleanly", () => {
+    const threadKey = "env-local:thread-1";
+    const initial = makeUiState();
+    const high = toggleThreadPriority(initial, threadKey);
+    expect(high.threadPriorityById).toEqual({ [threadKey]: "high" });
+    expect(setThreadPriority(high, threadKey, "high")).toBe(high);
+
+    const backToDefault = toggleThreadPriority(high, threadKey);
+    expect(backToDefault.threadPriorityById).toEqual({});
+    expect(setThreadPriority(backToDefault, threadKey, "default")).toBe(backToDefault);
+  });
 });
 
 describe("parsePersistedState", () => {
@@ -85,6 +100,7 @@ describe("parsePersistedState", () => {
       threadLastVisitedAtById: {
         "environment:thread-1": "2026-02-25T12:35:00.000Z",
       },
+      threadPriorityById: {},
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
       pullRequestMergeMethod: "merge",
@@ -134,6 +150,7 @@ describe("uiStateStore persistence", () => {
       threadLastVisitedAtById: {
         "environment:thread-1": "2026-02-25T12:35:00.000Z",
       },
+      threadPriorityById: {},
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
     });
 
@@ -150,6 +167,7 @@ describe("uiStateStore persistence", () => {
       threadLastVisitedAtById: {
         "environment:thread-1": "2026-02-25T12:35:00.000Z",
       },
+      threadPriorityById: {},
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
       sidebarProjectScopeKey: null,
