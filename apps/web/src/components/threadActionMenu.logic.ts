@@ -12,6 +12,8 @@ export type ThreadActionMenuId =
   | "project-settings"
   | "pin"
   | "unpin"
+  | "priority-high"
+  | "priority-default"
   | "settle"
   | "unsettle"
   | "auto-settle"
@@ -116,6 +118,7 @@ export interface ThreadActionMenuState {
   readonly groups?: ReadonlyArray<ThreadGroup>;
   readonly branch: string | null;
   readonly isPinned: boolean;
+  readonly isHighPriority?: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
   readonly isSnoozed: boolean;
@@ -169,6 +172,8 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "popout",
     "new-thread-on-branch",
     "project-settings",
+    "priority-high",
+    "priority-default",
     "mark-unread",
     "share-guest",
     "copy",
@@ -252,6 +257,8 @@ export const THREAD_ACTION_SHORTCUTS: Partial<Record<ThreadActionMenuId, Keybind
   unsettle: "thread.settle",
   pin: "thread.pin",
   unpin: "thread.pin",
+  "priority-high": "thread.priority",
+  "priority-default": "thread.priority",
   "regenerate-title": "thread.regenerateTitle",
 };
 
@@ -383,6 +390,15 @@ export function buildSidebarThreadMenuItems(
             : { id: "pin" as const, label: resolve(msg({ context: "verb, pin the thread" })`Pin`) },
         ]
       : []),
+    state.isHighPriority
+      ? {
+          id: "priority-default" as const,
+          label: resolve(msg("Normal priority")),
+        }
+      : {
+          id: "priority-high" as const,
+          label: resolve(msg("High priority")),
+        },
     ...(state.supports.snooze
       ? [
           state.isSnoozed
@@ -574,6 +590,17 @@ export function buildThreadActionMenuItems(
             : { id: "pin" as const, label: resolve(msg("Pin thread")), icon: "pin" },
         ]
       : []),
+    state.isHighPriority
+      ? {
+          id: "priority-default" as const,
+          label: resolve(msg("Normal priority")),
+          icon: "chevrons-up",
+        }
+      : {
+          id: "priority-high" as const,
+          label: resolve(msg("High priority")),
+          icon: "chevrons-up",
+        },
     ...(state.supports.settlement
       ? [
           state.isSettled

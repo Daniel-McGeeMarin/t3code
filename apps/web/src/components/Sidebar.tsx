@@ -430,6 +430,7 @@ interface SidebarThreadPartitionInput {
   readonly workingShelfEnabled: boolean;
   /** Boring mode: folders list active threads by the user's latest message. */
   readonly sortActiveBySend: boolean;
+  readonly threadPriorityById: Readonly<Record<string, "high">>;
   // Snooze wakes, the queued-turn grace and the Working shelf's exit grace depend
   // on the clock, so the minute tick, the precise snooze-wake tick and the inbox
   // tracker's expiry version are inputs: a new key repartitions.
@@ -526,6 +527,7 @@ function useSidebarThreads(input: {
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
   const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
   const [showAllFolderKeys, setShowAllFolderKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const threadPriorityById = useUiStateStore((store) => store.threadPriorityById);
   const [settledTail, setSettledTail] = useState({
     scopeKey: projectScopeKey,
     count: THREAD_LIST_SETTLED_INITIAL_COUNT,
@@ -547,6 +549,7 @@ function useSidebarThreads(input: {
     optimisticDrop,
     workingShelfEnabled,
     sortActiveBySend: folderGroups !== null,
+    threadPriorityById,
     clockKey: `${nowMinute}:${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
 
@@ -690,6 +693,30 @@ function useSidebarThreads(input: {
   };
 }
 
+function promoteHighPriorityThreads(
+  list: readonly EnvironmentThreadShell[],
+  threadPriorityById: Readonly<Record<string, "high">>,
+): readonly EnvironmentThreadShell[] {
+  let hasHigh = false;
+  for (const thread of list) {
+    if (threadPriorityById[threadShellKey(thread)] === "high") {
+      hasHigh = true;
+      break;
+    }
+  }
+  if (!hasHigh) return list;
+  const high: EnvironmentThreadShell[] = [];
+  const normal: EnvironmentThreadShell[] = [];
+  for (const thread of list) {
+    if (threadPriorityById[threadShellKey(thread)] === "high") {
+      high.push(thread);
+    } else {
+      normal.push(thread);
+    }
+  }
+  return [...high, ...normal];
+}
+
 function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   const {
     threads,
@@ -699,6 +726,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     optimisticDrop,
     workingShelfEnabled,
     sortActiveBySend,
+    threadPriorityById,
   } = input;
   const preciseNow = new Date().toISOString();
   const inboxObservation = inboxReturns.observe(workingShelfEnabled ? threads : null);
@@ -764,6 +792,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     serverConfigs,
     connectedEnvironmentIds: input.connectedEnvironmentIds,
   });
+  const sortedActive = promoteHighPriorityThreads(partition.activeThreads, threadPriorityById);
   return {
     pinnedThreads:
       optimisticDrop?.section !== "pinned" || optimisticDrop.order === null
@@ -776,13 +805,13 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     draggableThreadKeys,
     activeThreads:
       optimisticDrop?.section !== "active" || optimisticDrop.order === null
-        ? partition.activeThreads
+        ? sortedActive
         : orderItemsByPreferredIds({
-            items: partition.activeThreads,
+            items: sortedActive,
             preferredIds: optimisticDrop.order,
             getId: threadShellKey,
           }),
-    workingThreads: partition.workingThreads,
+    workingThreads: promoteHighPriorityThreads(partition.workingThreads, threadPriorityById),
     snoozedThreads: partition.snoozedThreads,
     settledThreads: partition.settledThreads,
     visibleThreads: partition.visibleThreads,
@@ -3168,6 +3197,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 : {}),
               branch: thread.branch ?? null,
               isPinned,
+              isHighPriority:
+                useUiStateStore.getState().threadPriorityById[threadKey] === "high",
               isSettled,
               isSnoozed,
               canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
@@ -3246,6 +3277,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "unpin":
             attemptUnpin(threadRef);
+            return;
+          case "priority-high":
+            useUiStateStore.getState().setThreadPriority(threadKey, "high");
+            return;
+          case "priority-default":
+            useUiStateStore.getState().setThreadPriority(threadKey, "default");
             return;
           case "turn-into-project": {
             const result = await turnThreadIntoProject(threadRef);

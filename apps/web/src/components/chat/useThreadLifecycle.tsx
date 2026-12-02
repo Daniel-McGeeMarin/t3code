@@ -776,6 +776,10 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       if (returnToMainWindow) returnToMainWindow();
       else popOutThread(activeThreadRef);
     },
+    "thread.priority": () => {
+      if (!activeThreadShell || activeThreadKey === null) return;
+      useUiStateStore.getState().toggleThreadPriority(activeThreadKey);
+    },
     "thread.regenerateTitle": ({ event }) => {
       if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
         return false;
