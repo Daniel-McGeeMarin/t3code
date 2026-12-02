@@ -18,10 +18,13 @@ const LEGACY_PERSISTED_STATE_KEYS = [
   "codething:renderer-state:v1",
 ] as const;
 
+export type ThreadPriority = "default" | "high";
+
 export interface PersistedUiState {
   projectExpandedById?: Record<string, boolean>;
   projectOrder?: string[];
   threadLastVisitedAtById?: Record<string, string>;
+  threadPriorityById?: Record<string, "high">;
   collapsedProjectCwds?: string[];
   expandedProjectCwds?: string[];
   projectOrderCwds?: string[];
@@ -39,6 +42,7 @@ export interface UiProjectState {
 
 export interface UiThreadState {
   threadLastVisitedAtById: Record<string, string>;
+  threadPriorityById: Record<string, "high">;
 }
 
 export interface UiEndpointState {
@@ -57,6 +61,7 @@ const initialState: UiState = {
   projectOrder: [],
   sidebarProjectScopeKeys: [],
   threadLastVisitedAtById: {},
+  threadPriorityById: {},
   defaultAdvertisedEndpointKey: null,
   pullRequestMergeMethod: "merge",
 };
@@ -112,6 +117,17 @@ function sanitizeTimestampRecord(value: unknown): Record<string, string> {
   );
 }
 
+function sanitizePriorityRecord(value: unknown): Record<string, "high"> {
+  if (!value || typeof value !== "object") {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, "high"] => entry[0].length > 0 && entry[1] === "high",
+    ),
+  );
+}
+
 export function parsePersistedState(parsed: PersistedUiState): UiState {
   const projectExpandedById =
     parsed.projectExpandedById === undefined
@@ -140,6 +156,7 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
     projectExpandedById,
     projectOrder,
     threadLastVisitedAtById: sanitizeTimestampRecord(parsed.threadLastVisitedAtById),
+    threadPriorityById: sanitizePriorityRecord(parsed.threadPriorityById),
     defaultAdvertisedEndpointKey: sanitizeOptionalKey(parsed.defaultAdvertisedEndpointKey),
     sidebarProjectScopeKeys: sanitizeStringArray(
       parsed.sidebarProjectScopeKeys ?? [parsed.sidebarProjectScopeKey],
@@ -183,6 +200,7 @@ export function persistState(state: UiState): void {
         projectExpandedById: state.projectExpandedById,
         projectOrder: state.projectOrder,
         threadLastVisitedAtById: state.threadLastVisitedAtById,
+        threadPriorityById: state.threadPriorityById,
         defaultAdvertisedEndpointKey: state.defaultAdvertisedEndpointKey,
         sidebarProjectScopeKeys: state.sidebarProjectScopeKeys,
         // Older clients read only this field.
@@ -360,9 +378,51 @@ export function reorderProjects(
   };
 }
 
+export function setThreadPriority(
+  state: UiState,
+  threadKey: string,
+  priority: ThreadPriority,
+): UiState {
+  if (threadKey.length === 0) {
+    return state;
+  }
+  const currentlyHigh = state.threadPriorityById[threadKey] === "high";
+  if (priority === "high") {
+    if (currentlyHigh) {
+      return state;
+    }
+    return {
+      ...state,
+      threadPriorityById: {
+        ...state.threadPriorityById,
+        [threadKey]: "high",
+      },
+    };
+  }
+  if (!currentlyHigh) {
+    return state;
+  }
+  const next = { ...state.threadPriorityById };
+  delete next[threadKey];
+  return {
+    ...state,
+    threadPriorityById: next,
+  };
+}
+
+export function toggleThreadPriority(state: UiState, threadKey: string): UiState {
+  return setThreadPriority(
+    state,
+    threadKey,
+    state.threadPriorityById[threadKey] === "high" ? "default" : "high",
+  );
+}
+
 interface UiStateStore extends UiState {
   markThreadVisited: (threadId: string, visitedAt: string) => void;
   markThreadUnread: (threadId: string, latestTurnCompletedAt: string | null | undefined) => void;
+  setThreadPriority: (threadKey: string, priority: ThreadPriority) => void;
+  toggleThreadPriority: (threadKey: string) => void;
   setDefaultAdvertisedEndpointKey: (key: string | null) => void;
   setSidebarProjectScopeKeys: (projectKeys: readonly string[]) => void;
   setPullRequestMergeMethod: (method: PullRequestMergeMethod) => void;
@@ -380,6 +440,9 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
     set((state) => markThreadVisited(state, threadId, visitedAt)),
   markThreadUnread: (threadId, latestTurnCompletedAt) =>
     set((state) => markThreadUnread(state, threadId, latestTurnCompletedAt)),
+  setThreadPriority: (threadKey, priority) =>
+    set((state) => setThreadPriority(state, threadKey, priority)),
+  toggleThreadPriority: (threadKey) => set((state) => toggleThreadPriority(state, threadKey)),
   setDefaultAdvertisedEndpointKey: (key) =>
     set((state) => setDefaultAdvertisedEndpointKey(state, key)),
   setSidebarProjectScopeKeys: (projectKeys) =>

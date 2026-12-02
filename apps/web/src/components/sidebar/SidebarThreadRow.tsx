@@ -45,6 +45,7 @@ import {
   ArrowRightLeftIcon,
   BotIcon,
   CheckIcon,
+  ChevronsUpIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDashedIcon,
@@ -844,6 +845,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   };
   const isRegeneratingTitle = thread.titleRegeneration != null;
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
+  const isHighPriority = useUiStateStore((state) => state.threadPriorityById[threadKey] === "high");
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
   const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
   const openPrLink = useOpenPrLink();
@@ -1162,9 +1164,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
         : hasUnsentDraft
           ? cn(draftSurfaceClassName, "text-sidebar-foreground")
-          : shouldRecede
-            ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-            : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
+          : isHighPriority
+            ? "bg-amber-500/[0.045] text-sidebar-foreground hover:bg-amber-500/[0.09]"
+            : shouldRecede
+              ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+              : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
+    isHighPriority &&
+      "before:pointer-events-none before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-amber-500/85",
     shouldRecede &&
       (status === "preparing" || status === "working") &&
       "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
@@ -1376,6 +1382,39 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     >
       <SquarePenIcon aria-hidden className={draftPenClassName} />
     </SharedTooltipTrigger>
+  ) : null;
+  const handleClearPriorityClick = (event: ReactMouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    useUiStateStore.getState().setThreadPriority(threadKey, "default");
+  };
+  const priorityIndicator = isHighPriority ? (
+    !sortable?.isDragging ? (
+      <SharedTooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-label={gt("Clear high priority")}
+            data-testid={`sidebar-priority-indicator-${thread.id}`}
+            onClick={handleClearPriorityClick}
+            className="inline-flex cursor-pointer items-center rounded-sm text-amber-500 outline-none transition-colors hover:text-amber-400 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          />
+        }
+        label={
+          <>
+            <T>High priority · Click to clear</T>
+          </>
+        }
+      >
+        <ChevronsUpIcon aria-hidden className="size-3.5 shrink-0" />
+      </SharedTooltipTrigger>
+    ) : (
+      <ChevronsUpIcon
+        aria-label={gt("High priority")}
+        role="img"
+        className="size-3.5 shrink-0 text-amber-500"
+      />
+    )
   ) : null;
   const showPin =
     props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
@@ -1801,6 +1840,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               </span>
             )}
             {draftIndicator}
+            {priorityIndicator}
             {title}
             {multiline ? titleLineItems : null}
             {pinIndicator}
@@ -2050,6 +2090,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {/* Left of the status slot, the pin would slide when hover swaps the
                   label for the wider row controls. */}
               {pinIndicator}
+              {priorityIndicator}
               {hostPressureIcon}
               {renderLine("top", topTokens.slice(leadingTopTokens))}
             </div>
