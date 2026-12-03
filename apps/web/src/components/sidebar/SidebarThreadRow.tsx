@@ -83,6 +83,7 @@ import type { MessageResolver } from "../../i18n/messages";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useUiStateStore } from "../../uiStateStore";
+import { useIsThreadHighPriority, useThreadPriorityActions } from "../../hooks/useThreadPriority";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
@@ -845,7 +846,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   };
   const isRegeneratingTitle = thread.titleRegeneration != null;
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
-  const isHighPriority = useUiStateStore((state) => state.threadPriorityById[threadKey] === "high");
+  const isHighPriority = useIsThreadHighPriority(threadRef);
+  const { setPriority } = useThreadPriorityActions();
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
   const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
   const openPrLink = useOpenPrLink();
@@ -1386,7 +1388,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const handleClearPriorityClick = (event: ReactMouseEvent) => {
     event.preventDefault();
     event.stopPropagation();
-    useUiStateStore.getState().setThreadPriority(threadKey, "default");
+    setPriority(threadRef, "default");
   };
   const priorityIndicator = isHighPriority ? (
     !sortable?.isDragging ? (

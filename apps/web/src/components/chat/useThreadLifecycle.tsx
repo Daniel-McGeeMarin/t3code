@@ -52,6 +52,7 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { useUiStateStore } from "../../uiStateStore";
+import { useThreadPriorityActions } from "../../hooks/useThreadPriority";
 import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
 import { AlarmClockIcon, CheckCircle2Icon } from "lucide-react";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -716,6 +717,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         }),
       );
     };
+  const { togglePriority } = useThreadPriorityActions();
   const shortcuts = {
     "thread.settle": ({ event }) => {
       if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null) return false;
@@ -751,8 +753,8 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       );
     },
     "thread.priority": () => {
-      if (!activeThreadShell || activeThreadKey === null) return;
-      useUiStateStore.getState().toggleThreadPriority(activeThreadKey);
+      if (!activeThreadShell || activeThreadRef === null) return;
+      togglePriority(activeThreadRef);
     },
     "thread.regenerateTitle": ({ event }) => {
       if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null) return false;

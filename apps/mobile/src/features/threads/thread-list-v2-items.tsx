@@ -13,6 +13,7 @@ import {
 import { RowPressable } from "../../components/ui/RowPressable";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { serverEnvironment } from "../../state/server";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -1072,6 +1073,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly hasQueuedMessages?: boolean;
   readonly snoozed?: boolean;
   readonly pinned?: boolean;
+  readonly highPriority?: boolean;
   readonly wokeAt: string | null;
   readonly snoozeWakeLabelText?: string;
   readonly timeLabel: string;
@@ -1167,6 +1169,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const selectionMode = props.selectionMode === true;
   const multiSelected = selectionMode && props.multiSelected === true;
   const inFolder = variant === "folder";
+  const highPriorityRow = props.highPriority === true;
+  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    reportFailure: false,
+  });
   const dormant = useSwipeRowDormant(props.activationKey);
 
   const selectThread = () => onSelectThread(thread);
@@ -1343,6 +1349,21 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const handleUnsnooze = useCallback(() => onUnsnoozeThread(thread), [onUnsnoozeThread, thread]);
   const handleUnsettle = useCallback(() => onUnsettleThread(thread), [onUnsettleThread, thread]);
   const handlePin = useCallback(() => onPinThread(thread), [onPinThread, thread]);
+  const handleSetPriority = useCallback(
+    (isHigh: boolean) => {
+      void updateServerSettings({
+        environmentId: thread.environmentId,
+        input: {
+          patch: {
+            highPriorityThreads: {
+              [thread.id]: isHigh ? true : null,
+            },
+          },
+        },
+      });
+    },
+    [thread.environmentId, thread.id, updateServerSettings],
+  );
   const handleUnpin = useCallback(() => onUnpinThread(thread), [onUnpinThread, thread]);
   const handleSetAutoSettle = useCallback(
     (enabled: boolean) => onSetThreadAutoSettle(thread, enabled),
@@ -1415,8 +1436,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     [gt, props.canMoveDown, props.canMoveUp, props.pinningSupported, props.reorderSupported],
   );
   const pinMenuItems = useMemo<MenuAction[]>(
-    () =>
-      props.pinningSupported
+    () => [
+      ...(props.pinningSupported
         ? [
             thread.pinnedAt != null
               ? {
@@ -1426,8 +1447,20 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 }
               : { id: "pin", title: gt({ context: "verb, thread action" })`Pin`, image: "pin" },
           ]
-        : [],
-    [gt, props.pinningSupported, thread.pinnedAt],
+        : []),
+      highPriorityRow
+        ? {
+            id: "priority-default",
+            title: gt("Normal priority"),
+            image: "arrow.up.circle",
+          }
+        : {
+            id: "priority-high",
+            title: gt("High priority"),
+            image: "arrow.up.circle",
+          },
+    ],
+    [gt, highPriorityRow, props.pinningSupported, thread.pinnedAt],
   );
   const autoSettleMenuItems = useMemo<MenuAction[]>(
     () =>
@@ -1652,6 +1685,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (nativeEvent.event === "unsnooze") handleUnsnooze();
       if (nativeEvent.event === "pin") handlePin();
       if (nativeEvent.event === "unpin") handleUnpin();
+      if (nativeEvent.event === "priority-high") handleSetPriority(true);
+      if (nativeEvent.event === "priority-default") handleSetPriority(false);
       if (nativeEvent.event === "auto-settle:enabled") handleSetAutoSettle(true);
       if (nativeEvent.event === "auto-settle:disabled") handleSetAutoSettle(false);
       if (nativeEvent.event === "arrange") appAtomRegistry.set(threadArrangementOpenAtom, true);
@@ -1734,6 +1769,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       handleMoveDown,
       handleMoveUp,
       handlePin,
+      handleSetPriority,
       handleSettle,
       handleSnooze,
       handleSetAutoSettle,
@@ -1871,7 +1907,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   };
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
-  const hasTopTrailing = Boolean(props.hasQueuedMessages || pinnedRow || hostPressure);
+  const hasTopTrailing = Boolean(
+    props.hasQueuedMessages || pinnedRow || highPriorityRow || hostPressure,
+  );
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
   ) : showsWoke ? (
@@ -1926,6 +1964,17 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                     : rowAppearance.mutedIconTintClassName
                 }
                 type="monochrome"
+              />
+            ) : null}
+            {highPriorityRow ? (
+              <SymbolView
+                name="arrow.up.circle"
+                size={13}
+                tintColorClassName={
+                  selected ? selectedThreadRowColors.iconTintClassName : "accent-warning-foreground"
+                }
+                type="monochrome"
+                weight="semibold"
               />
             ) : null}
             {hostPressure ? (
@@ -2071,7 +2120,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         {sidebarPane ? (
           selectableCardContent
         ) : (
-          <View>
+          <View className="relative">
+            {highPriorityRow ? (
+              <View
+                pointerEvents="none"
+                className="absolute bottom-2 left-0 top-2 w-[3px] rounded-full bg-warning-foreground"
+              />
+            ) : null}
             <View className={THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME}>{selectableCardContent}</View>
             {THREAD_LIST_V2_ROW_DIVIDERS && props.showTrailingDivider !== false ? (
               <View className="ml-5 h-px bg-border-subtle" />

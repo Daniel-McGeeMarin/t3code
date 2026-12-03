@@ -19,6 +19,7 @@ interface ListEnvironment {
   readonly machineKind: EnvironmentMachineKind;
   readonly threadAutoSettleOptOut: boolean;
   readonly snoozePresets: ServerConfig["settings"]["snoozePresets"];
+  readonly highPriorityThreads: Readonly<Record<string, boolean>>;
 }
 
 function sameProviders(
@@ -54,6 +55,17 @@ function sameSnoozePresets(
     }
     return other.kind === "at" && preset.day === other.day && preset.time === other.time;
   });
+}
+
+function sameHighPriorityThreads(
+  left: Readonly<Record<string, boolean>>,
+  right: Readonly<Record<string, boolean>>,
+) {
+  if (left === right) return true;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key) => left[key] === right[key]);
 }
 
 function sameMap<K, V>(left: ReadonlyMap<K, V>, right: ReadonlyMap<K, V>) {
@@ -99,6 +111,12 @@ function selectEnvironment(
     prior !== undefined && sameSnoozePresets(prior.snoozePresets, config.settings.snoozePresets)
       ? prior.snoozePresets
       : config.settings.snoozePresets;
+  const nextHighPriorityThreads = config.settings.highPriorityThreads ?? {};
+  const highPriorityThreads =
+    prior !== undefined &&
+    sameHighPriorityThreads(prior.highPriorityThreads, nextHighPriorityThreads)
+      ? prior.highPriorityThreads
+      : nextHighPriorityThreads;
   return {
     config,
     isConnected,
@@ -106,6 +124,7 @@ function selectEnvironment(
     machineKind,
     threadAutoSettleOptOut,
     snoozePresets,
+    highPriorityThreads,
   };
 }
 
@@ -120,6 +139,7 @@ interface ThreadListEnvironments {
   readonly activeReorderEnvironmentIds: Set<EnvironmentId>;
   readonly titleRegenerationEnvironmentIds: Set<EnvironmentId>;
   readonly snoozePresetsByEnvironmentId: Map<EnvironmentId, ListEnvironment["snoozePresets"]>;
+  readonly highPriorityThreadKeys: Set<string>;
 }
 
 function collectEnvironments(
@@ -136,9 +156,17 @@ function collectEnvironments(
     EnvironmentId,
     ListEnvironment["snoozePresets"]
   >();
+  const nextHighPriorityThreadKeys = new Set<string>();
   for (const [
     id,
-    { providers, machineKind, threadAutoSettleOptOut, isConnected, snoozePresets },
+    {
+      providers,
+      machineKind,
+      threadAutoSettleOptOut,
+      isConnected,
+      snoozePresets,
+      highPriorityThreads,
+    },
   ] of environments) {
     nextProvidersByEnvironmentId.set(id, providers);
     nextSnoozePresetsByEnvironmentId.set(id, snoozePresets);
@@ -146,6 +174,11 @@ function collectEnvironments(
     nextLoadedEnvironmentIds.add(id);
     if (threadAutoSettleOptOut) nextAutoSettleOptOutEnvironmentIds.add(id);
     if (isConnected) nextReorderableEnvironmentIds.add(id);
+    for (const [threadId, isHigh] of Object.entries(highPriorityThreads)) {
+      if (isHigh === true) {
+        nextHighPriorityThreadKeys.add(`${id}:${threadId}`);
+      }
+    }
   }
   const providersByEnvironmentId =
     previous !== undefined &&
@@ -175,6 +208,10 @@ function collectEnvironments(
     sameMap(previous.snoozePresetsByEnvironmentId, nextSnoozePresetsByEnvironmentId)
       ? previous.snoozePresetsByEnvironmentId
       : nextSnoozePresetsByEnvironmentId;
+  const highPriorityThreadKeys =
+    previous !== undefined && sameSet(previous.highPriorityThreadKeys, nextHighPriorityThreadKeys)
+      ? previous.highPriorityThreadKeys
+      : nextHighPriorityThreadKeys;
   if (
     previous !== undefined &&
     providersByEnvironmentId === previous.providersByEnvironmentId &&
@@ -182,7 +219,8 @@ function collectEnvironments(
     loadedEnvironmentIds === previous.settlementEnvironmentIds &&
     autoSettleOptOutEnvironmentIds === previous.autoSettleOptOutEnvironmentIds &&
     reorderableEnvironmentIds === previous.pinReorderEnvironmentIds &&
-    snoozePresetsByEnvironmentId === previous.snoozePresetsByEnvironmentId
+    snoozePresetsByEnvironmentId === previous.snoozePresetsByEnvironmentId &&
+    highPriorityThreadKeys === previous.highPriorityThreadKeys
   ) {
     return previous;
   }
@@ -197,6 +235,7 @@ function collectEnvironments(
     activeReorderEnvironmentIds: reorderableEnvironmentIds,
     titleRegenerationEnvironmentIds: loadedEnvironmentIds,
     snoozePresetsByEnvironmentId,
+    highPriorityThreadKeys,
   };
 }
 
@@ -220,6 +259,7 @@ export function createThreadListEnvironmentsAtom(
         prior.machineKind === selected.machineKind &&
         prior.isConnected === selected.isConnected &&
         prior.snoozePresets === selected.snoozePresets &&
+        prior.highPriorityThreads === selected.highPriorityThreads &&
         prior.threadAutoSettleOptOut === selected.threadAutoSettleOptOut;
       next.set(id, selected);
       if (!unchanged) changed = true;
