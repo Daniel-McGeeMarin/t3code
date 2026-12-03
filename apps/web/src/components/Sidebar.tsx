@@ -136,6 +136,12 @@ import {
   useAcknowledgeThreadWoke,
   useThreadActions,
 } from "../hooks/useThreadActions";
+import {
+  readThreadHighPriority,
+  resolveThreadHighPriority,
+  usePendingThreadPriorityOverrides,
+  useThreadPriorityActions,
+} from "../hooks/useThreadPriority";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
@@ -431,6 +437,7 @@ interface SidebarThreadPartitionInput {
   /** Boring mode: folders list active threads by the user's latest message. */
   readonly sortActiveBySend: boolean;
   readonly threadPriorityById: Readonly<Record<string, "high">>;
+  readonly pendingPriorityOverrides: Readonly<Record<string, boolean>>;
   // Snooze wakes, the queued-turn grace and the Working shelf's exit grace depend
   // on the clock, so the minute tick, the precise snooze-wake tick and the inbox
   // tracker's expiry version are inputs: a new key repartitions.
@@ -528,6 +535,7 @@ function useSidebarThreads(input: {
   const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
   const [showAllFolderKeys, setShowAllFolderKeys] = useState<ReadonlySet<string>>(() => new Set());
   const threadPriorityById = useUiStateStore((store) => store.threadPriorityById);
+  const pendingPriorityOverrides = usePendingThreadPriorityOverrides();
   const [settledTail, setSettledTail] = useState({
     scopeKey: projectScopeKey,
     count: THREAD_LIST_SETTLED_INITIAL_COUNT,
@@ -550,6 +558,7 @@ function useSidebarThreads(input: {
     workingShelfEnabled,
     sortActiveBySend: folderGroups !== null,
     threadPriorityById,
+    pendingPriorityOverrides,
     clockKey: `${nowMinute}:${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
 
@@ -695,11 +704,20 @@ function useSidebarThreads(input: {
 
 function promoteHighPriorityThreads(
   list: readonly EnvironmentThreadShell[],
+  serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>,
   threadPriorityById: Readonly<Record<string, "high">>,
+  pendingPriorityOverrides: Readonly<Record<string, boolean>>,
 ): readonly EnvironmentThreadShell[] {
+  const isHigh = (thread: EnvironmentThreadShell) =>
+    resolveThreadHighPriority(
+      scopeThreadRef(thread.environmentId, thread.id),
+      serverConfigs,
+      threadPriorityById,
+      pendingPriorityOverrides,
+    );
   let hasHigh = false;
   for (const thread of list) {
-    if (threadPriorityById[threadShellKey(thread)] === "high") {
+    if (isHigh(thread)) {
       hasHigh = true;
       break;
     }
@@ -708,7 +726,7 @@ function promoteHighPriorityThreads(
   const high: EnvironmentThreadShell[] = [];
   const normal: EnvironmentThreadShell[] = [];
   for (const thread of list) {
-    if (threadPriorityById[threadShellKey(thread)] === "high") {
+    if (isHigh(thread)) {
       high.push(thread);
     } else {
       normal.push(thread);
@@ -727,6 +745,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     workingShelfEnabled,
     sortActiveBySend,
     threadPriorityById,
+    pendingPriorityOverrides,
   } = input;
   const preciseNow = new Date().toISOString();
   const inboxObservation = inboxReturns.observe(workingShelfEnabled ? threads : null);
@@ -792,7 +811,12 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     serverConfigs,
     connectedEnvironmentIds: input.connectedEnvironmentIds,
   });
-  const sortedActive = promoteHighPriorityThreads(partition.activeThreads, threadPriorityById);
+  const sortedActive = promoteHighPriorityThreads(
+    partition.activeThreads,
+    serverConfigs,
+    threadPriorityById,
+    pendingPriorityOverrides,
+  );
   return {
     pinnedThreads:
       optimisticDrop?.section !== "pinned" || optimisticDrop.order === null
@@ -811,7 +835,12 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
             preferredIds: optimisticDrop.order,
             getId: threadShellKey,
           }),
-    workingThreads: promoteHighPriorityThreads(partition.workingThreads, threadPriorityById),
+    workingThreads: promoteHighPriorityThreads(
+      partition.workingThreads,
+      serverConfigs,
+      threadPriorityById,
+      pendingPriorityOverrides,
+    ),
     snoozedThreads: partition.snoozedThreads,
     settledThreads: partition.settledThreads,
     visibleThreads: partition.visibleThreads,
@@ -1033,6 +1062,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     archiveThread,
     deleteThread,
   } = useThreadActions();
+  const { setPriority: setThreadPrioritySynced } = useThreadPriorityActions();
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
@@ -3197,8 +3227,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 : {}),
               branch: thread.branch ?? null,
               isPinned,
-              isHighPriority:
-                useUiStateStore.getState().threadPriorityById[threadKey] === "high",
+              isHighPriority: readThreadHighPriority(threadRef),
               isSettled,
               isSnoozed,
               canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
@@ -3279,10 +3308,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             attemptUnpin(threadRef);
             return;
           case "priority-high":
-            useUiStateStore.getState().setThreadPriority(threadKey, "high");
+            setThreadPrioritySynced(threadRef, "high");
             return;
           case "priority-default":
-            useUiStateStore.getState().setThreadPriority(threadKey, "default");
+            setThreadPrioritySynced(threadRef, "default");
             return;
           case "turn-into-project": {
             const result = await turnThreadIntoProject(threadRef);

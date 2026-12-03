@@ -357,6 +357,7 @@ export interface ThreadListV2Item {
   readonly variant: ThreadListV2Variant;
   readonly snoozed: boolean;
   readonly pinned: boolean;
+  readonly highPriority?: boolean;
   readonly wokeAt: string | null;
   readonly isLast: boolean;
 }
@@ -465,6 +466,7 @@ export function threadListV2ListItemsAreEqual(
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
         previous.item.pinned === item.item.pinned &&
+        (previous.item.highPriority === true) === (item.item.highPriority === true) &&
         previous.item.wokeAt === item.item.wokeAt &&
         previous.snoozeWakeLabelText === item.snoozeWakeLabelText &&
         previous.timeLabel === item.timeLabel &&
@@ -688,6 +690,7 @@ export function buildThreadListV2Items(input: {
   readonly settledShelfExpanded?: boolean;
   readonly selectedThreadKey?: string | null;
   readonly queuedThreadKeys?: ReadonlySet<string>;
+  readonly highPriorityThreadKeys?: ReadonlySet<string>;
   /** Whether the shelf may list a settled row yet; older settled rows load in pages. */
   readonly isListedSettled?: (thread: EnvironmentThreadShell) => boolean;
   /** Settled threads in scope that are not local (older settled threads not loaded). */
@@ -725,6 +728,28 @@ export function buildThreadListV2Items(input: {
     inboxReturnAt: input.inboxReturnAt,
     sortSettled: sortSettledThreadsReusingLast,
   });
+
+  const highPriorityThreadKeys = input.highPriorityThreadKeys;
+  const isHighPriority = (thread: EnvironmentThreadShell) =>
+    highPriorityThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true;
+  const promoteHighPriority = (list: readonly EnvironmentThreadShell[]) => {
+    if (!highPriorityThreadKeys || highPriorityThreadKeys.size === 0) return list;
+    let hasHigh = false;
+    for (const thread of list) {
+      if (isHighPriority(thread)) {
+        hasHigh = true;
+        break;
+      }
+    }
+    if (!hasHigh) return list;
+    const high: EnvironmentThreadShell[] = [];
+    const normal: EnvironmentThreadShell[] = [];
+    for (const thread of list) {
+      if (isHighPriority(thread)) high.push(thread);
+      else normal.push(thread);
+    }
+    return [...high, ...normal];
+  };
 
   if (foldSearchQuery(input.searchQuery).length > 0) {
     // Searching lists every match by rank across shelves, as the palette and
@@ -765,6 +790,7 @@ export function buildThreadListV2Items(input: {
         variant: slim.has(thread) ? "slim" : "card",
         snoozed: snoozedThreads.has(thread),
         pinned: pinnedThreads.has(thread),
+        highPriority: isHighPriority(thread),
         wokeAt: slim.has(thread) ? null : resolveThreadListV2WokeAt(thread, { now }),
         isLast: index === results.length - 1,
       })),
@@ -785,16 +811,17 @@ export function buildThreadListV2Items(input: {
   const orderedPinned = adjacentGroupMembers(
     applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending),
   );
-  const orderedActive =
+  const orderedActive = promoteHighPriority(
     projectFolders !== null || workingShelfEnabled
       ? partition.activeThreads
       : adjacentGroupMembers(
           applyPendingThreadOrder(partition.activeThreads, "active", pending),
           true,
-        );
+        ),
+  );
   const selectedThreadKey = input.selectedThreadKey ?? null;
   const shelves = deriveThreadListShelves({
-    workingThreads: partition.workingThreads,
+    workingThreads: promoteHighPriority(partition.workingThreads),
     snoozedThreads: partition.snoozedThreads,
     settledThreads: partition.settledThreads,
     workingShelfExpanded: input.workingShelfExpanded === true,
@@ -816,6 +843,7 @@ export function buildThreadListV2Items(input: {
       variant: "card",
       snoozed: false,
       pinned: thread.pinnedAt != null,
+      highPriority: isHighPriority(thread),
       wokeAt: resolveThreadListV2WokeAt(thread, { now }),
       isLast: false,
     });
@@ -837,6 +865,7 @@ export function buildThreadListV2Items(input: {
       variant: builtFolders ? "folder" : "card",
       snoozed: false,
       pinned: thread.pinnedAt != null,
+      highPriority: isHighPriority(thread),
       wokeAt: resolveThreadListV2WokeAt(thread, { now }),
       isLast: false,
     });
@@ -850,6 +879,7 @@ export function buildThreadListV2Items(input: {
       variant: "card",
       snoozed: false,
       pinned: thread.pinnedAt != null,
+      highPriority: isHighPriority(thread),
       wokeAt: resolveThreadListV2WokeAt(thread, { now }),
       isLast: false,
     });
@@ -863,6 +893,7 @@ export function buildThreadListV2Items(input: {
       variant: "slim",
       snoozed: true,
       pinned: false,
+      highPriority: isHighPriority(thread),
       wokeAt: null,
       isLast: false,
     });
@@ -879,6 +910,7 @@ export function buildThreadListV2Items(input: {
       variant: "slim",
       snoozed: false,
       pinned: false,
+      highPriority: isHighPriority(thread),
       wokeAt: null,
       isLast: false,
     });
