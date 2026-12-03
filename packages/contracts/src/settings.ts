@@ -1656,6 +1656,11 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
 
+  /** Fork: thread IDs marked High Priority, synced across desktop and mobile via settings.json. */
+  highPriorityThreads: Schema.Record(Schema.String, Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+
   /** Sent by the Usage tab with each summary request to this environment; edit in settings.json. Invalid values are ignored. */
   usageModelFilter: ForwardCompatibleOptional(UsageModelFilter),
 });
@@ -2048,6 +2053,10 @@ export const ServerSettingsPatch = Schema.Struct({
 
   usageModelAliases: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, Schema.NullOr(TrimmedNonEmptyString)),
+  ),
+
+  highPriorityThreads: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.NullOr(Schema.Boolean)),
   ),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;

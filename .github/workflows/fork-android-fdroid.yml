@@ -86,6 +86,12 @@ jobs:
         with:
           install-args: --filter=@t3tools/mobile... --filter=@t3tools/scripts...
 
+      - name: Typecheck mobile and shared packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          vp run --filter @t3tools/contracts --filter @t3tools/shared --filter @t3tools/mobile typecheck
+
       - name: Setup Java 17
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
