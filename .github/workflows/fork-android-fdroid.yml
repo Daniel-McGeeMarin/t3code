@@ -1,0 +1,270 @@
+name: Fork Android APK & F-Droid Repo
+
+on:
+  push:
+    branches:
+      - fork
+    paths:
+      - .fork-base-version
+      - apps/mobile/**
+      - packages/client-runtime/**
+      - packages/contracts/**
+      - packages/shared/**
+      - assets/**
+      - patches/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/fork-android-fdroid.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: fork-android-fdroid-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_android_fdroid:
+    name: Build Android arm64 APK & Publish F-Droid Repo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+      APP_VARIANT: preview
+      T3CODE_MOBILE_UPDATES_ENABLED: "0"
+      # Public client-side T3 Connect config (same values baked into upstream releases)
+      T3CODE_RELAY_URL: https://relay.t3.codes
+      T3CODE_CLERK_PUBLISHABLE_KEY: pk_live_Y2xlcmsudDMuY29kZXMk
+      T3CODE_CLERK_JWT_TEMPLATE: t3-relay
+      T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: hzxSgY2cH10sDU2r
+      EXPO_PUBLIC_T3CODE_RELAY_URL: https://relay.t3.codes
+      EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: pk_live_Y2xlcmsudDMuY29kZXMk
+      EXPO_PUBLIC_CLERK_JWT_TEMPLATE: t3-relay
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c checkout.workers=0 checkout --detach FETCH_HEAD
+
+      - name: Resolve mobile version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          base_version="$(tr -d '[:space:]' < .fork-base-version)"
+          mobile_version="${base_version}-fork.${GITHUB_RUN_NUMBER}"
+          version_code=$((1000 + GITHUB_RUN_NUMBER))
+          echo "base=${base_version}" >> "$GITHUB_OUTPUT"
+          echo "version=${mobile_version}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${version_code}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${mobile_version}-android" >> "$GITHUB_OUTPUT"
+          echo "T3CODE_MOBILE_VERSION=${mobile_version}" >> "$GITHUB_ENV"
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile... --filter=@t3tools/scripts...
+
+      - name: Setup Java 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle & ccache
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ccache zip fdroidserver
+          mkdir -p "$HOME/.gradle" "$HOME/.cache/ccache"
+          printf 'org.gradle.caching=true\norg.gradle.daemon=false\norg.gradle.parallel=true\n' > "$HOME/.gradle/gradle.properties"
+          {
+            echo "CCACHE_DIR=$HOME/.cache/ccache"
+            echo "CCACHE_MAXSIZE=4G"
+            echo "CCACHE_COMPILERCHECK=%compiler% -v"
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          } >> "$GITHUB_ENV"
+
+      - name: Cache Gradle & ccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.cache/ccache
+          key: fork-android-gradle-v1-${{ hashFiles('apps/mobile/package.json', 'pnpm-lock.yaml', 'apps/mobile/app.config.ts') }}
+          restore-keys: |
+            fork-android-gradle-v1-
+
+      - name: Prebuild Android project
+        working-directory: apps/mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPO_NO_GIT_STATUS=1 vp exec expo prebuild --clean --platform android --no-install
+          sed -i -E "s/versionCode[[:space:]]+[0-9]+/versionCode ${{ steps.version.outputs.version_code }}/" android/app/build.gradle
+          grep -nE "versionCode|versionName|applicationId" android/app/build.gradle
+
+      - name: Build arm64-v8a release APK
+        working-directory: apps/mobile/android
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew app:assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+
+      - name: Sign release APK with persistent fork keystore
+        shell: bash
+        env:
+          ANDROID_RELEASE_KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_B64 }}
+          ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="$(ls -d "${ANDROID_SDK_ROOT:-$ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)"
+          RAW_APK="apps/mobile/android/app/build/outputs/apk/release/app-release.apk"
+          WORK_DIR="$RUNNER_TEMP/apk-sign"
+          mkdir -p "$WORK_DIR" release-android
+          cp "$RAW_APK" "$WORK_DIR/unsigned.apk"
+          zip -d "$WORK_DIR/unsigned.apk" 'META-INF/*' >/dev/null 2>&1 || true
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$WORK_DIR/unsigned.apk" "$WORK_DIR/aligned.apk"
+
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE_B64" | base64 --decode > "$WORK_DIR/release.p12"
+          chmod 600 "$WORK_DIR/release.p12"
+
+          OUT_APK="release-android/T3-Code-Fork-arm64.apk"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$WORK_DIR/release.p12" \
+            --ks-type PKCS12 \
+            --ks-key-alias "$ANDROID_RELEASE_KEY_ALIAS" \
+            --ks-pass env:ANDROID_RELEASE_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_RELEASE_KEYSTORE_PASSWORD \
+            --out "$OUT_APK" \
+            "$WORK_DIR/aligned.apk"
+
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$OUT_APK"
+          (cd release-android && sha256sum T3-Code-Fork-arm64.apk > SHA256SUMS-android.txt)
+          ls -lh release-android/
+
+      - name: Build signed F-Droid repository
+        shell: bash
+        env:
+          FDROID_KEYSTORE_B64: ${{ secrets.FDROID_KEYSTORE_B64 }}
+          FDROID_KEYSTORE_PASSWORD: ${{ secrets.FDROID_KEYSTORE_PASSWORD }}
+          FDROID_KEY_ALIAS: ${{ secrets.FDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          SITE_DIR="$RUNNER_TEMP/fdroid-site"
+          FDROID_DIR="$SITE_DIR/fdroid"
+          mkdir -p "$FDROID_DIR/repo" "$FDROID_DIR/metadata"
+
+          printf '%s' "$FDROID_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/fdroid.p12"
+          chmod 600 "$RUNNER_TEMP/fdroid.p12"
+
+          APK_NAME="com.t3tools.t3code.preview_${{ steps.version.outputs.version_code }}.apk"
+          cp release-android/T3-Code-Fork-arm64.apk "$FDROID_DIR/repo/${APK_NAME}"
+
+          cat > "$FDROID_DIR/metadata/com.t3tools.t3code.preview.yml" <<'META'
+          Categories:
+            - Development
+          License: MIT
+          AuthorName: Daniel-McGeeMarin (T3 Code Fork)
+          SourceCode: https://github.com/Daniel-McGeeMarin/t3code
+          IssueTracker: https://github.com/Daniel-McGeeMarin/t3code/issues
+          AutoName: T3 Code Fork
+          Name: T3 Code Fork
+          Summary: Personal fork of T3 Code Mobile (side-by-side preview build)
+          Description: |-
+            Personal Android fork builds of T3 Code (arm64-v8a), built automatically from the fork branch of Daniel-McGeeMarin/t3code.
+          META
+
+          cat > "$FDROID_DIR/config.yml" <<EOF
+          repo_url: "https://daniel-mcgeemarin.github.io/t3code/fdroid/repo"
+          repo_name: "T3 Code Fork"
+          repo_icon: "fdroid-icon.png"
+          repo_description: "Personal T3 Code fork Android builds (Daniel-McGeeMarin/t3code)"
+          archive_older: 0
+          keystore: "$RUNNER_TEMP/fdroid.p12"
+          keystorepass: "$FDROID_KEYSTORE_PASSWORD"
+          repo_keyalias: "$FDROID_KEY_ALIAS"
+          keypass: "$FDROID_KEYSTORE_PASSWORD"
+          EOF
+          chmod 600 "$FDROID_DIR/config.yml"
+
+          # Copy app icon as repo icon (fdroidserver copies repo_icon from the fdroid root)
+          cp apps/mobile/assets/android-icon-foreground.png "$FDROID_DIR/fdroid-icon.png" || true
+
+          (cd "$FDROID_DIR" && fdroid update --create-metadata --pretty)
+
+          # Never publish config.yml or keystore to GitHub Pages!
+          rm -f "$FDROID_DIR/config.yml" "$RUNNER_TEMP/fdroid.p12"
+          rm -rf "$FDROID_DIR/metadata" "$FDROID_DIR/archive" "$FDROID_DIR/tmp" "$FDROID_DIR/unsigned"
+
+          # Simple landing page for GitHub Pages root
+          cat > "$SITE_DIR/index.html" <<'HTML'
+          <!doctype html>
+          <html lang="en">
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width,initial-scale=1" />
+              <title>T3 Code Fork — F-Droid Repo</title>
+              <style>
+                body { font-family: system-ui, sans-serif; max-width: 680px; margin: 3rem auto; padding: 0 1rem; background: #0d1117; color: #e6edf3; line-height: 1.5; }
+                code { background: #161b22; padding: 0.2rem 0.45rem; border-radius: 6px; word-break: break-all; }
+                a { color: #58a6ff; }
+              </style>
+            </head>
+            <body>
+              <h1>T3 Code Fork — F-Droid Repo</h1>
+              <p>Add this repository URL in <strong>Droid-ify</strong> or <strong>F-Droid</strong>:</p>
+              <p><code>https://daniel-mcgeemarin.github.io/t3code/fdroid/repo</code></p>
+              <p>Direct repo index: <a href="./fdroid/repo/index-v2.json">index-v2.json</a></p>
+            </body>
+          </html>
+          HTML
+          touch "$SITE_DIR/.nojekyll"
+          ls -la "$FDROID_DIR/repo/"
+
+      - name: Publish F-Droid repo to gh-pages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SITE_DIR="$RUNNER_TEMP/fdroid-site"
+          cd "$SITE_DIR"
+          git init -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Publish F-Droid repo for v${{ steps.version.outputs.version }} (code ${{ steps.version.outputs.version_code }})"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages:gh-pages
+
+      - name: Publish Android APK GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ steps.version.outputs.tag }}"
+          notes="Android arm64-v8a fork build (versionCode ${{ steps.version.outputs.version_code }}) on upstream v${{ steps.version.outputs.base }} (commit ${GITHUB_SHA:0:8}). Also published to F-Droid repo: https://daniel-mcgeemarin.github.io/t3code/fdroid/repo"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" release-android/* --clobber
+          else
+            gh release create "$tag" release-android/* \
+              --title "T3 Code Fork Android ${tag}" \
+              --notes "$notes" \
+              --target "${GITHUB_SHA}" \
+              --prerelease
+          fi
