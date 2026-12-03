@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { scopeProjectRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
 import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
 import {
@@ -56,7 +56,7 @@ import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
-import { useUiStateStore } from "../uiStateStore";
+import { readThreadHighPriority, useThreadPriorityActions } from "./useThreadPriority";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 
 function failureToast(title: string, error: unknown) {
@@ -122,6 +122,7 @@ export function useThreadActionMenu(input: {
     onError: (error) => failureToast(m(msg("Failed to copy thread ID")), error),
   });
 
+  const { setPriority } = useThreadPriorityActions();
   /** The thread's menu as of now, and a runner for its actions. Null until the thread loads. */
   const readMenu = () => {
     if (threadRef === null) return null;
@@ -146,8 +147,7 @@ export function useThreadActionMenu(input: {
       branch: thread.branch ?? null,
       projectFilter: null,
       isPinned: thread.pinnedAt != null,
-      isHighPriority:
-        useUiStateStore.getState().threadPriorityById[scopedThreadKey(threadRef)] === "high",
+      isHighPriority: readThreadHighPriority(threadRef),
       isSettled: supports.settlement && thread.settledOverride === "settled",
       autoSettleEnabled: thread.autoSettleDisabledAt == null,
       isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
@@ -261,10 +261,10 @@ export function useThreadActionMenu(input: {
           return;
         }
         case "priority-high":
-          useUiStateStore.getState().setThreadPriority(scopedThreadKey(threadRef), "high");
+          setPriority(threadRef, "high");
           return;
         case "priority-default":
-          useUiStateStore.getState().setThreadPriority(scopedThreadKey(threadRef), "default");
+          setPriority(threadRef, "default");
           return;
         case "auto-settle:enabled":
         case "auto-settle:disabled":

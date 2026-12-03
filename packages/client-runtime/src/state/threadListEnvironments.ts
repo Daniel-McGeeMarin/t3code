@@ -30,6 +30,7 @@ function selectEnvironment(config: ServerConfig, isConnected: boolean) {
     machineKind: resolveEnvironmentMachineKind(config),
     capabilities: config.environment.capabilities,
     snoozePresets: config.settings.snoozePresets,
+    highPriorityThreads: config.settings.highPriorityThreads ?? {},
   };
 }
 
@@ -63,9 +64,10 @@ function collectEnvironments(environments: ReadonlyMap<EnvironmentId, ListEnviro
   const autoSettleOptOutEnvironmentIds = new Set<EnvironmentId>();
   const reorderableEnvironmentIds = new Set<EnvironmentId>();
   const snoozePresetsByEnvironmentId = new Map<EnvironmentId, ListEnvironment["snoozePresets"]>();
+  const highPriorityThreadKeys = new Set<string>();
   for (const [
     id,
-    { providers, machineKind, capabilities, isConnected, snoozePresets },
+    { providers, machineKind, capabilities, isConnected, snoozePresets, highPriorityThreads },
   ] of environments) {
     providersByEnvironmentId.set(id, providers);
     snoozePresetsByEnvironmentId.set(id, snoozePresets);
@@ -73,6 +75,11 @@ function collectEnvironments(environments: ReadonlyMap<EnvironmentId, ListEnviro
     loadedEnvironmentIds.add(id);
     if (capabilities.threadAutoSettleOptOut === true) autoSettleOptOutEnvironmentIds.add(id);
     if (isConnected) reorderableEnvironmentIds.add(id);
+    for (const [threadId, isHigh] of Object.entries(highPriorityThreads)) {
+      if (isHigh === true) {
+        highPriorityThreadKeys.add(`${id}:${threadId}`);
+      }
+    }
   }
   return {
     providersByEnvironmentId,
@@ -85,6 +92,7 @@ function collectEnvironments(environments: ReadonlyMap<EnvironmentId, ListEnviro
     activeReorderEnvironmentIds: reorderableEnvironmentIds,
     titleRegenerationEnvironmentIds: loadedEnvironmentIds,
     snoozePresetsByEnvironmentId,
+    highPriorityThreadKeys,
   };
 }
 
@@ -108,12 +116,19 @@ export function createThreadListEnvironmentsAtom(
       if (prior && JSON.stringify(prior.snoozePresets) === JSON.stringify(selected.snoozePresets)) {
         selected.snoozePresets = prior.snoozePresets;
       }
+      if (
+        prior &&
+        JSON.stringify(prior.highPriorityThreads) === JSON.stringify(selected.highPriorityThreads)
+      ) {
+        selected.highPriorityThreads = prior.highPriorityThreads;
+      }
       const unchanged =
         prior &&
         prior.providers === selected.providers &&
         prior.machineKind === selected.machineKind &&
         prior.isConnected === selected.isConnected &&
         prior.snoozePresets === selected.snoozePresets &&
+        prior.highPriorityThreads === selected.highPriorityThreads &&
         capabilityKeys.every(
           (key) => (prior.capabilities[key] === true) === (selected.capabilities[key] === true),
         );
