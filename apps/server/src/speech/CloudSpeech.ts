@@ -212,6 +212,95 @@ const CLOUD_SYNTHESIS_TEXT_LIMIT = 1000;
 const XAI_SPEECH_RATE = 24_000;
 const SYNTHESIS_STALL_TIMEOUT = "30 seconds";
 
+const SAMPLE_RATE = 16_000;
+// Keep each cloud upload under ~2 MB WAV (~2.6 MB base64 JSON) and 60 s of audio so long
+// recordings stay below provider/gateway payload caps and upstream processing timeouts.
+const MAX_CLOUD_CHUNK_SECONDS = 60;
+const TARGET_CLOUD_CHUNK_SECONDS = 50;
+const MIN_CLOUD_CHUNK_SECONDS = 20;
+const MIN_CLOUD_TAIL_SECONDS = 5;
+const MAX_CLOUD_CHUNK_SAMPLES = MAX_CLOUD_CHUNK_SECONDS * SAMPLE_RATE;
+const TARGET_CLOUD_CHUNK_SAMPLES = TARGET_CLOUD_CHUNK_SECONDS * SAMPLE_RATE;
+const MIN_CLOUD_CHUNK_SAMPLES = MIN_CLOUD_CHUNK_SECONDS * SAMPLE_RATE;
+const MIN_CLOUD_TAIL_SAMPLES = MIN_CLOUD_TAIL_SECONDS * SAMPLE_RATE;
+const ENERGY_FRAME_SAMPLES = 320; // 20 ms at 16 kHz
+const PAUSE_WINDOW_FRAMES = 10; // 200 ms sliding window
+const CLOUD_CHUNK_CONCURRENCY = 2;
+const SPACELESS_SCRIPT_CHAR =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+export function splitCloudSpeechAudio(samples: Float32Array): Float32Array[] {
+  if (samples.length <= MAX_CLOUD_CHUNK_SAMPLES) return [samples];
+  const frameCount = Math.ceil(samples.length / ENERGY_FRAME_SAMPLES);
+  const prefixRms = new Float64Array(frameCount + 1);
+  for (let frame = 0; frame < frameCount; frame++) {
+    const begin = frame * ENERGY_FRAME_SAMPLES;
+    const end = Math.min(samples.length, begin + ENERGY_FRAME_SAMPLES);
+    let energy = 0;
+    for (let i = begin; i < end; i++) {
+      const sample = samples[i]!;
+      energy += sample * sample;
+    }
+    prefixRms[frame + 1] = prefixRms[frame]! + Math.sqrt(energy / Math.max(1, end - begin));
+  }
+  const halfWindow = Math.floor(PAUSE_WINDOW_FRAMES / 2);
+  const chunks: Float32Array[] = [];
+  let start = 0;
+  while (samples.length - start > MAX_CLOUD_CHUNK_SAMPLES) {
+    const remaining = samples.length - start;
+    const balancedSplit = remaining < MAX_CLOUD_CHUNK_SAMPLES + MIN_CLOUD_TAIL_SAMPLES;
+    const minCut =
+      start +
+      (balancedSplit
+        ? Math.max(MIN_CLOUD_TAIL_SAMPLES, Math.floor(remaining / 4))
+        : MIN_CLOUD_CHUNK_SAMPLES);
+    const maxCut =
+      start + (balancedSplit ? remaining - MIN_CLOUD_TAIL_SAMPLES : MAX_CLOUD_CHUNK_SAMPLES);
+    const target =
+      start + (balancedSplit ? Math.floor(remaining / 2) : TARGET_CLOUD_CHUNK_SAMPLES);
+    const firstFrame = Math.max(1, Math.ceil(minCut / ENERGY_FRAME_SAMPLES));
+    const lastFrame = Math.min(frameCount - 1, Math.floor(maxCut / ENERGY_FRAME_SAMPLES));
+    let bestCut = Math.min(maxCut, Math.max(minCut, target));
+    let bestCost = Number.POSITIVE_INFINITY;
+    for (let frame = firstFrame; frame <= lastFrame; frame++) {
+      const left = Math.max(0, frame - halfWindow);
+      const right = Math.min(frameCount, frame + halfWindow);
+      const windowRms = (prefixRms[right]! - prefixRms[left]!) / Math.max(1, right - left);
+      const cut = frame * ENERGY_FRAME_SAMPLES;
+      const distanceSeconds = Math.abs(cut - target) / SAMPLE_RATE;
+      const cost = windowRms + distanceSeconds * 0.0005;
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestCut = cut;
+      }
+    }
+    const cut = Math.min(maxCut, Math.max(minCut, bestCut));
+    chunks.push(samples.subarray(start, cut));
+    start = cut;
+  }
+  if (start < samples.length) chunks.push(samples.subarray(start));
+  return chunks;
+}
+
+export function joinCloudTranscripts(parts: ReadonlyArray<string>): string {
+  let result = "";
+  for (const raw of parts) {
+    const part = raw.trim();
+    if (!part) continue;
+    if (!result) {
+      result = part;
+      continue;
+    }
+    const lastChar = Array.from(result).at(-1) ?? "";
+    const firstChar = Array.from(part)[0] ?? "";
+    result +=
+      SPACELESS_SCRIPT_CHAR.test(lastChar) && SPACELESS_SCRIPT_CHAR.test(firstChar)
+        ? part
+        : ` ${part}`;
+  }
+  return result;
+}
+
 function wave(samples: Float32Array) {
   const buffer = new ArrayBuffer(44 + samples.length * 2);
   const view = new DataView(buffer);
@@ -825,39 +914,60 @@ export const layer = Layer.effect(
           source,
           (reason, cause) => new CloudSpeechError({ provider, reason, cause }),
         );
-        const audio = wave(samples);
-        const request = HttpClientRequest.post(endpoints[provider].url).pipe(
-          authorize(provider, key),
-          provider === "openrouter"
-            ? openRouterBody(model!, audio, language)
-            : provider === "elevenlabs"
-              ? elevenLabsAudioBody(audio, language, options)
-              : audioBody(provider, audio, language, options),
-        );
         const unavailable = () => new CloudSpeechError({ provider, reason: "unavailable" });
-        // A catalog fetch or vault lookup may have outlived the credential it started with.
-        const current = (yield* credentials)[provider];
-        if (!source || !current || !sameCredential(source, current))
-          return yield* new CloudSpeechError({
-            provider,
-            reason: current ? "key-changed" : "missing-key",
+        const ensureCredentialUnchanged = Effect.gen(function* () {
+          // A catalog fetch, vault lookup, or earlier chunk may have outlived the credential it started with.
+          const current = (yield* credentials)[provider];
+          if (!source || !current || !sameCredential(source, current))
+            return yield* new CloudSpeechError({
+              provider,
+              reason: current ? "key-changed" : "missing-key",
+            });
+        });
+        const chunks = splitCloudSpeechAudio(samples);
+        const transcribeChunk = (chunk: Float32Array, index: number) =>
+          Effect.gen(function* () {
+            yield* ensureCredentialUnchanged;
+            const audio = wave(chunk);
+            const request = HttpClientRequest.post(endpoints[provider].url).pipe(
+              authorize(provider, key),
+              provider === "openrouter"
+                ? openRouterBody(model!, audio, language)
+                : provider === "elevenlabs"
+                  ? elevenLabsAudioBody(audio, language, options)
+                  : audioBody(provider, audio, language, options),
+            );
+            const response = yield* execute(request).pipe(Effect.mapError(unavailable));
+            if (response.status < 200 || response.status >= 300) {
+              yield* Effect.logWarning("CloudSpeech upstream request failed", {
+                provider,
+                ...(model ? { model } : {}),
+                status: response.status,
+                chunkIndex: index + 1,
+                chunkCount: chunks.length,
+                audioBytes: audio.byteLength,
+              });
+              return yield* new CloudSpeechError({
+                provider,
+                reason:
+                  response.status === 429
+                    ? "rate-limit"
+                    : [401, 402, 403].includes(response.status)
+                      ? "rejected-key"
+                      : response.status === 404 && provider === "openrouter"
+                        ? "model-unavailable"
+                        : "unavailable",
+              });
+            }
+            const { text } = yield* HttpClientResponse.schemaBodyJson(
+              EnvironmentSpeechTranscriptionResult,
+            )(response).pipe(Effect.mapError(unavailable));
+            return text;
           });
-        const response = yield* execute(request).pipe(Effect.mapError(unavailable));
-        if (response.status < 200 || response.status >= 300)
-          return yield* new CloudSpeechError({
-            provider,
-            reason:
-              response.status === 429
-                ? "rate-limit"
-                : [401, 402, 403].includes(response.status)
-                  ? "rejected-key"
-                  : response.status === 404 && provider === "openrouter"
-                    ? "model-unavailable"
-                    : "unavailable",
-          });
-        const { text } = yield* HttpClientResponse.schemaBodyJson(
-          EnvironmentSpeechTranscriptionResult,
-        )(response).pipe(Effect.mapError(unavailable));
+        const parts = yield* Effect.forEach(chunks, transcribeChunk, {
+          concurrency: CLOUD_CHUNK_CONCURRENCY,
+        });
+        const text = joinCloudTranscripts(parts);
         const corrected = applySpeechAliases(text, options.speechCustomWords);
         return (
           options.speechRemoveFillerWords

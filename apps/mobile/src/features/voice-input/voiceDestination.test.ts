@@ -2,7 +2,12 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { chooseVoiceDestination, voiceGrantAtom, voiceRouteAtom } from "./voiceDestination";
+import {
+  chooseVoiceDestination,
+  hasAvailableEnvironmentVoiceAtom,
+  voiceGrantAtom,
+  voiceRouteAtom,
+} from "./voiceDestination";
 import { readVoiceGrant } from "./voiceGrantStorage";
 
 const mocks = vi.hoisted(() => ({
@@ -40,21 +45,28 @@ vi.mock("../../lib/protectedData", () => ({ whenProtectedDataAvailable: async ()
 vi.mock("../../connection/runtime", async () => ({
   connectionAtomRuntime: Atom.runtime((await import("effect/http")).FetchHttpClient.layer),
 }));
-vi.mock("../../state/presentation", () => ({
-  environmentPresentations: {
-    presentationAtom: Atom.family((id: string) => {
-      mocks.probe(id);
-      return Atom.make({
-        connection: { phase: id === "offline" ? "offline" : "connected" },
-        serverConfig: {
-          environment: {
-            capabilities: { voiceTranscription: true, cloudVoiceTranscription: true },
+vi.mock("../../state/presentation", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const { EnvironmentId } = await import("@t3tools/contracts");
+  return {
+    connectedEnvironmentIdsAtom: Atom.make<ReadonlyArray<EnvironmentId>>([
+      EnvironmentId.make("my-server"),
+    ]),
+    environmentPresentations: {
+      presentationAtom: Atom.family((id: string) => {
+        mocks.probe(id);
+        return Atom.make({
+          connection: { phase: id === "offline" ? "offline" : "connected" },
+          serverConfig: {
+            environment: {
+              capabilities: { voiceTranscription: true, cloudVoiceTranscription: true },
+            },
           },
-        },
-      });
-    }),
-  },
-}));
+        });
+      }),
+    },
+  };
+});
 vi.mock("../../state/session", async () => {
   const Option = await import("effect/Option");
   return {
@@ -227,6 +239,14 @@ it("keeps local as the default and never reuses consent for an offline or resele
     await expect(current!.prepare(options)).rejects.toThrow("Your transcription choice changed.");
   } finally {
     unmount();
+    appAtomRegistry.reset();
+  }
+});
+
+it("reports environment voice availability when a connected environment supports transcription", () => {
+  try {
+    expect(appAtomRegistry.get(hasAvailableEnvironmentVoiceAtom)).toBe(true);
+  } finally {
     appAtomRegistry.reset();
   }
 });

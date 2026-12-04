@@ -1,4 +1,4 @@
-import { StackActions, useFocusEffect, useRoute } from "@react-navigation/native";
+import { StackActions, useFocusEffect, useNavigation, useRoute } from "@react-navigation/native";
 import { useAtomValue } from "@effect/atom-react";
 import { useCallback, useEffect, useRef } from "react";
 import {
@@ -26,8 +26,9 @@ export function useVoiceInputController(input: {
   readonly onChangeDraftMessage: (value: string) => void;
   readonly onChangeSelection: (selection: ComposerEditorSelection) => void;
 }) {
+  const navigation = useNavigation();
   const global = useGlobalVoiceInput();
-  const { session } = global;
+  const { session, needsSetup } = global;
   const route = useRoute();
   const latestInput = useRef(input);
   // oxlint-disable-next-line react/refs -- Transcription finishes asynchronously and must reach the composer's current selection setter, not the one captured at start.
@@ -54,6 +55,10 @@ export function useVoiceInputController(input: {
     const captured = latestInput.current;
     const { ownerKey } = captured;
     if (!ownerKey || captured.disabled) return;
+    if (needsSetup) {
+      navigation.navigate("SettingsVoice");
+      return;
+    }
     const ownsDraft = () => mounted.current && latestInput.current.ownerKey === ownerKey;
     void session.start({
       ...createVoiceInputTarget(
@@ -104,7 +109,7 @@ export function useVoiceInputController(input: {
         rootNavigationRef.dispatch(StackActions.push(route.name, params));
       },
     });
-  }, [route.key, route.name, route.params, session]);
+  }, [navigation, needsSetup, route.key, route.name, route.params, session]);
   const owns = global.ownerKey === input.ownerKey;
   const globalNote = !global.ownerFocused && global.state.errorCode === "no-speech";
   const state = owns && !globalNote ? global.state : IDLE_STATE;
