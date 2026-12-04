@@ -112,6 +112,41 @@ describe("environment voice input", () => {
     expect(harness.deleted).toEqual(["file:///voice.m4a"]);
   });
 
+  it("preserves transcription-failed errorCode and retries when start() returns null", async () => {
+    const transcribe = vi
+      .fn<PreparedVoiceTranscription["transcribe"]>()
+      .mockRejectedValueOnce(
+        new VoiceTranscriptionError({
+          code: "transcription-failed",
+          message: "OpenRouter couldn’t transcribe this recording. Try again later.",
+        }),
+      )
+      .mockResolvedValueOnce("recovered cloud text");
+    const harness = createHarness({
+      retryFailedRecording: true,
+      getTranscriber: () => ({
+        prepare: async () => ({
+          ...preparedTranscription(transcribe),
+          start: async () => null,
+        }),
+      }),
+    });
+    await harness.controller.start();
+    await harness.controller.stop();
+    expect(harness.controller.currentState).toEqual({
+      phase: "error",
+      error: "OpenRouter couldn’t transcribe this recording. Try again later.",
+      errorAction: "retry",
+      errorCode: "transcription-failed",
+    });
+    expect(harness.deleted).toEqual([]);
+
+    await harness.controller.start();
+    expect(harness.recorder.record).toHaveBeenCalledOnce();
+    expect(harness.commits[0]?.text).toBe("hello recovered cloud text");
+    expect(harness.deleted).toEqual(["file:///voice.m4a"]);
+  });
+
   it("deletes retained failed audio when the user cancels instead of retrying", async () => {
     const harness = createHarness({
       retryFailedRecording: true,

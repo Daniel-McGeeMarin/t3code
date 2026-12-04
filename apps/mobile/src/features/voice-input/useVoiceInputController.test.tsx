@@ -4,16 +4,26 @@ import { expect, it, vi } from "vite-plus/test";
 
 const harness = vi.hoisted(() => ({
   session: null as import("./voiceInputSession").VoiceInputSession | null,
+  needsSetup: false,
+  navigate: vi.fn(),
+  lastStart: null as (() => void) | null,
 }));
 
 vi.mock("@react-navigation/native", () => ({
   useFocusEffect: (callback: () => void | (() => void)) => useEffect(callback, [callback]),
+  useNavigation: () => ({ navigate: harness.navigate }),
 }));
 vi.mock("./VoiceInputProvider", () => ({
   useGlobalVoiceInput: () => {
     const session = harness.session!;
     const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
-    return { ...snapshot, isAvailable: true, isBusy: false, session };
+    return {
+      ...snapshot,
+      isAvailable: true,
+      needsSetup: harness.needsSetup,
+      isBusy: false,
+      session,
+    };
   },
 }));
 
@@ -21,7 +31,7 @@ import { useVoiceInputController } from "./useVoiceInputController";
 import { VoiceInputSession } from "./voiceInputSession";
 
 function Composer(props: { readonly hidden: boolean }) {
-  useVoiceInputController({
+  const controller = useVoiceInputController({
     ownerKey: "thread-1",
     label: "Thread",
     readDraftMessage: () => "",
@@ -30,6 +40,7 @@ function Composer(props: { readonly hidden: boolean }) {
     onChangeDraftMessage: () => {},
     onChangeSelection: () => {},
   });
+  harness.lastStart = controller.start;
   return null;
 }
 
@@ -77,4 +88,17 @@ it("unfocuses a hidden composer so the global dictation controls can show", () =
 
   voice.render(false);
   expect(voice.isFocused()).toBe(true);
+});
+
+it("opens Voice settings when dictation needs setup", () => {
+  harness.needsSetup = true;
+  harness.navigate.mockReset();
+  using voice = setup();
+  try {
+    voice.render(false);
+    harness.lastStart?.();
+    expect(harness.navigate).toHaveBeenCalledWith("SettingsVoice");
+  } finally {
+    harness.needsSetup = false;
+  }
 });

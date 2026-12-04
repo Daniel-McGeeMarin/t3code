@@ -283,12 +283,18 @@ function transcriptionFailure(error: unknown, resolve: MFunctionType): VoiceInpu
       code: "still-transcribing",
     };
   }
-  return isVoiceTranscriptionError(error)
-    ? { message: errorDisplayMessage(error, resolve) ?? error.message }
-    : {
-        message: resolve(msg("Could not transcribe this recording.")),
-        code: "transcription-failed",
-      };
+  if (isVoiceTranscriptionError(error)) {
+    const code =
+      error.code === "transcription-failed" || error.code === "unavailable"
+        ? error.code
+        : undefined;
+    const message = errorDisplayMessage(error, resolve) ?? error.message;
+    return code === undefined ? { message } : { message, code };
+  }
+  return {
+    message: resolve(msg("Could not transcribe this recording.")),
+    code: "transcription-failed",
+  };
 }
 
 const IDLE_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
@@ -598,23 +604,28 @@ export class VoiceInputController {
       const signal = this.transcriptionAbortController.signal;
       const capturedDraft = this.capturedDraft;
       let transcript: string;
+      let usedBatchTranscribe = false;
       try {
         const live = this.liveTranscription ? await this.liveTranscription : null;
         if (live && "error" in live) throw live.error;
-        transcript =
-          live?.text ??
-          (await runTranscriptionOperation(() =>
-            transcription.streaming
-              ? transcription.streaming.finish({ signal })
-              : transcription.transcribe(recordingUri!, { signal }),
-          ));
+        if (live?.text !== null && live?.text !== undefined) {
+          transcript = live.text;
+        } else if (transcription.streaming) {
+          transcript = await runTranscriptionOperation(() =>
+            transcription.streaming!.finish({ signal }),
+          );
+        } else {
+          usedBatchTranscribe = true;
+          transcript = await runTranscriptionOperation(() =>
+            transcription.transcribe(recordingUri!, { signal }),
+          );
+        }
       } catch (error) {
         if (this.isCurrent(operationToken)) {
           if (
             this.dependencies.retryFailedRecording &&
             errorCode(error) !== "preparation-failed" &&
-            !this.liveTranscription &&
-            !transcription.streaming &&
+            usedBatchTranscribe &&
             recordingUri
           ) {
             this.retryRecording = {

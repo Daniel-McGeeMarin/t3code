@@ -1,4 +1,4 @@
-import { useFocusEffect } from "@react-navigation/native";
+import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useCallback, useEffect, useRef } from "react";
 import {
   voiceInputBlocksSubmission,
@@ -21,8 +21,9 @@ export function useVoiceInputController(input: {
   readonly onChangeDraftMessage: (value: string) => void;
   readonly onChangeSelection: (selection: ComposerEditorSelection) => void;
 }) {
+  const navigation = useNavigation();
   const global = useGlobalVoiceInput();
-  const { session } = global;
+  const { session, needsSetup } = global;
   const latestInput = useRef(input);
   // oxlint-disable-next-line react/refs -- Transcription finishes asynchronously and must reach the composer's current selection setter, not the one captured at start.
   latestInput.current = input;
@@ -47,6 +48,10 @@ export function useVoiceInputController(input: {
   const start = useCallback(() => {
     const captured = latestInput.current;
     if (!captured.ownerKey || captured.disabled) return;
+    if (needsSetup) {
+      navigation.navigate("SettingsVoice");
+      return;
+    }
     void session.start({
       ...createVoiceInputTarget(
         captured.ownerKey,
@@ -61,7 +66,7 @@ export function useVoiceInputController(input: {
       ),
       label: captured.label,
     });
-  }, [session]);
+  }, [navigation, needsSetup, session]);
   const state = global.ownerKey === input.ownerKey ? global.state : IDLE_STATE;
   const isBusy = voiceInputBlocksSubmission(state);
   return {

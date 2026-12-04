@@ -449,10 +449,18 @@ export function ComposerDictationStartAction(props: {
   const gt = useGT();
   if (!props.isAvailable) return null;
   const openSettings = props.state.phase === "error" && props.state.errorAction === "settings";
+  const retryTranscription =
+    props.state.phase === "error" && props.state.errorCode === "transcription-failed";
   return (
     <VoiceActionButton
       size={props.size}
-      accessibilityLabel={openSettings ? gt("Open microphone settings") : gt("Start dictation")}
+      accessibilityLabel={
+        openSettings
+          ? gt("Open microphone settings")
+          : retryTranscription
+            ? gt("Retry dictation")
+            : gt("Start dictation")
+      }
       disabled={props.disabled}
       icon="mic"
       onPress={

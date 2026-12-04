@@ -31,14 +31,23 @@ vi.mock("../../state/preferences", async () => {
 });
 vi.mock("./voiceDestination", async () => {
   const { Atom } = await import("effect/reactivity");
-  return { voiceRouteAtom: Atom.make(null) };
+  return {
+    voiceRouteAtom: Atom.make(null),
+    hasAvailableEnvironmentVoiceAtom: Atom.make(false),
+  };
 });
 
 import { setAudioModeAsync } from "expo-audio";
 import type { MicrophoneEntry } from "../../lib/microphonePriority";
 import { createVoiceRecorder } from "../../native/voiceRecorder";
 import { mobilePreferencesAtom } from "../../state/preferences";
-import { localVoiceTranscriberAtom, voiceInputAtom } from "./VoiceInputProvider";
+import { hasAvailableEnvironmentVoiceAtom } from "./voiceDestination";
+import {
+  localVoiceTranscriberAtom,
+  voiceInputAtom,
+  voiceInputAvailableAtom,
+  voiceInputNeedsSetupAtom,
+} from "./VoiceInputProvider";
 import { createVoiceInputTarget } from "./voiceInputSession";
 
 it("uses the loaded microphone order when recording starts before preferences hydrate", async () => {
@@ -103,6 +112,32 @@ it("uses the loaded microphone order when recording starts before preferences hy
     expect(setInput).toHaveBeenCalledWith("iphone");
   } finally {
     await session.controller.cancel();
+    registry.dispose();
+  }
+});
+
+it("offers voice setup when on-device dictation is unavailable but an environment supports it", () => {
+  const registry = AtomRegistry.make();
+  const envAvailable = hasAvailableEnvironmentVoiceAtom as unknown as Atom.Writable<
+    boolean,
+    boolean
+  >;
+  try {
+    registry.set(localVoiceTranscriberAtom, null);
+    registry.set(envAvailable, false);
+    expect(registry.get(voiceInputAvailableAtom)).toBe(false);
+    expect(registry.get(voiceInputNeedsSetupAtom)).toBe(false);
+
+    registry.set(envAvailable, true);
+    expect(registry.get(voiceInputAvailableAtom)).toBe(true);
+    expect(registry.get(voiceInputNeedsSetupAtom)).toBe(true);
+
+    registry.set(localVoiceTranscriberAtom, {
+      prepare: async () => ({ locale: "en-US", transcribe: async () => "" }),
+    });
+    expect(registry.get(voiceInputAvailableAtom)).toBe(true);
+    expect(registry.get(voiceInputNeedsSetupAtom)).toBe(false);
+  } finally {
     registry.dispose();
   }
 });
