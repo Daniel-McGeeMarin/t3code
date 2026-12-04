@@ -27,7 +27,7 @@ import { createLazyVoiceRecorder } from "./lazyVoiceRecorder";
 import { VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
 import { VoiceInputSession } from "./voiceInputSession";
 import { createVoiceRecordingPermission } from "./voiceRecordingPermission";
-import { voiceRouteAtom } from "./voiceDestination";
+import { hasAvailableEnvironmentVoiceAtom, voiceRouteAtom } from "./voiceDestination";
 import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
 import {
   acquireAudioSession,
@@ -66,11 +66,19 @@ export const localVoiceTranscriberAtom = makePermissionStatusAtom<
   read: () => getLocalVoiceTranscriber().catch(() => null),
 }).pipe(Atom.keepAlive);
 
-const voiceInputAvailableAtom = Atom.make((get) => {
+/** True when on-device dictation is unavailable and no environment destination is chosen yet, but one is ready. */
+export const voiceInputNeedsSetupAtom = Atom.make((get) => {
+  if (get(voiceRouteAtom) !== null) return false;
+  if (get(localVoiceTranscriberAtom) !== null) return false;
+  return get(hasAvailableEnvironmentVoiceAtom);
+});
+
+export const voiceInputAvailableAtom = Atom.make((get) => {
   const route = get(voiceRouteAtom);
   if (route) return route.transcriber !== null;
   const transcriber = get(localVoiceTranscriberAtom);
-  return transcriber !== null && transcriber !== "checking";
+  if (transcriber !== null && transcriber !== "checking") return true;
+  return transcriber === null && get(hasAvailableEnvironmentVoiceAtom);
 });
 
 /**
@@ -119,6 +127,7 @@ export const voiceInputAtom = Atom.make((get) => {
     },
   });
   const session: VoiceInputSession = new VoiceInputSession({
+    retryFailedRecording: true,
     recorder,
     getTranscriber: () => {
       const route = registry.get(voiceRouteAtom);
@@ -176,10 +185,12 @@ export const voiceInputAtom = Atom.make((get) => {
 export function useGlobalVoiceInput() {
   const { session, audioLevels } = useAtomValue(voiceInputAtom);
   const isTranscriberAvailable = useAtomValue(voiceInputAvailableAtom);
+  const needsSetup = useAtomValue(voiceInputNeedsSetupAtom);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
   return {
     ...snapshot,
     isAvailable: isTranscriberAvailable || getNativeShowcaseScene() !== null,
+    needsSetup,
     audioLevels,
     isBusy: voiceInputBlocksSubmission(snapshot.state),
     session,

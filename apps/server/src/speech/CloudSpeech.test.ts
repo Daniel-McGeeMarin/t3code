@@ -164,3 +164,108 @@ it.effect("uploads to OpenRouter only for a listed exact model, as zero-retentio
     expect(wav.readInt16LE(46)).toBe(16384);
   }),
 );
+
+it("splits long cloud audio at quiet pauses and preserves all samples", () => {
+  const sampleRate = 16_000;
+  // <= 60s stays a single chunk
+  const short = new Float32Array(sampleRate * 60).fill(0.2);
+  expect(CloudSpeech.splitCloudSpeechAudio(short)).toHaveLength(1);
+
+  // 135s recording with silence pauses at 42s..43s and 88s..89s
+  const long = new Float32Array(sampleRate * 135).fill(0.25);
+  long.fill(0, sampleRate * 42, sampleRate * 43);
+  long.fill(0, sampleRate * 88, sampleRate * 89);
+  const chunks = CloudSpeech.splitCloudSpeechAudio(long);
+  expect(chunks).toHaveLength(3);
+  for (const chunk of chunks) {
+    expect(chunk.length).toBeLessThanOrEqual(sampleRate * 60);
+    expect(chunk.length).toBeGreaterThan(0);
+  }
+  expect(chunks.reduce((sum, chunk) => sum + chunk.length, 0)).toBe(long.length);
+  // First cut lands inside the 42s..43s pause; second cut lands inside the 88s..89s pause.
+  const firstCutSeconds = chunks[0]!.length / sampleRate;
+  const secondCutSeconds = (chunks[0]!.length + chunks[1]!.length) / sampleRate;
+  expect(firstCutSeconds).toBeGreaterThanOrEqual(42);
+  expect(firstCutSeconds).toBeLessThanOrEqual(43);
+  expect(secondCutSeconds).toBeGreaterThanOrEqual(88);
+  expect(secondCutSeconds).toBeLessThanOrEqual(89);
+
+  // 62s recording splits evenly instead of leaving a tiny 2s tail
+  const slightlyOver = new Float32Array(sampleRate * 62).fill(0.2);
+  const balanced = CloudSpeech.splitCloudSpeechAudio(slightlyOver);
+  expect(balanced).toHaveLength(2);
+  expect(balanced[0]!.length / sampleRate).toBeGreaterThanOrEqual(25);
+  expect(balanced[1]!.length / sampleRate).toBeGreaterThanOrEqual(25);
+
+  // Full 5-minute recording stays within 60s per chunk with no samples dropped
+  const fiveMinutes = new Float32Array(sampleRate * 300).fill(0.1);
+  const fullChunks = CloudSpeech.splitCloudSpeechAudio(fiveMinutes);
+  expect(fullChunks.length).toBeGreaterThanOrEqual(5);
+  expect(fullChunks.every((chunk) => chunk.length <= sampleRate * 60)).toBe(true);
+  expect(fullChunks.reduce((sum, chunk) => sum + chunk.length, 0)).toBe(fiveMinutes.length);
+});
+
+it("joins chunk transcripts with script-aware spacing", () => {
+  expect(CloudSpeech.joinCloudTranscripts(["Hello world.", "", "  Second part. "])).toBe(
+    "Hello world. Second part.",
+  );
+  expect(CloudSpeech.joinCloudTranscripts(["你好", "世界"])).toBe("你好世界");
+  expect(CloudSpeech.joinCloudTranscripts(["Hello", "世界"])).toBe("Hello 世界");
+});
+
+it.effect("chunks >2 minute OpenRouter recordings and joins responses in order", () =>
+  Effect.gen(function* () {
+    const sampleRate = 16_000;
+    const pcm = new Float32Array(sampleRate * 135).fill(0.2);
+    pcm.fill(0, sampleRate * 45, sampleRate * 46);
+    pcm.fill(0, sampleRate * 92, sampleRate * 93);
+    const wavSizes: number[] = [];
+    let uploadIndex = 0;
+    const firstChunkGate = Promise.withResolvers<void>();
+    const upstream = vi.fn<typeof fetch>(async (input, init) => {
+      if (new URL(String(input)).pathname.endsWith("/models")) {
+        return Response.json({ data: [{ id: "deepgram/nova-3" }] });
+      }
+      const index = uploadIndex++;
+      const body = JSON.parse(await new Response(init?.body).text()) as {
+        input_audio: { data: string; format: string };
+      };
+      const wav = Buffer.from(body.input_audio.data, "base64");
+      wavSizes.push(wav.byteLength);
+      // Force chunk 2 to resolve before chunk 1 to verify ordering is preserved.
+      if (index === 0) {
+        await firstChunkGate.promise;
+        return Response.json({ text: "first segment." });
+      }
+      if (index === 1) {
+        firstChunkGate.resolve();
+        return Response.json({ text: "second segment." });
+      }
+      return Response.json({ text: "third segment." });
+    });
+    const service = yield* CloudSpeech.CloudSpeech.pipe(
+      Effect.provide(
+        CloudSpeech.layer.pipe(
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+          Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+        ),
+      ),
+    );
+    yield* service.setKey("openrouter", Redacted.make("router-key"));
+    const transcript = yield* service
+      .transcribe(
+        "openrouter",
+        new Uint8Array(pcm.buffer),
+        { ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, speechLanguage: "en" },
+        "deepgram/nova-3",
+      )
+      .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+    expect(transcript).toBe("first segment. second segment. third segment.");
+    expect(wavSizes).toHaveLength(3);
+    // Every chunk WAV stays <= 60s (1.92 MB + 44-byte header)
+    for (const size of wavSizes) {
+      expect(size).toBeLessThanOrEqual(44 + sampleRate * 2 * 60);
+    }
+  }),
+);
