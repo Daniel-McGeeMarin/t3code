@@ -925,45 +925,47 @@ export const layer = Layer.effect(
             });
         });
         const chunks = splitCloudSpeechAudio(samples);
-        const transcribeChunk = (chunk: Float32Array, index: number) =>
-          Effect.gen(function* () {
-            yield* ensureCredentialUnchanged;
-            const audio = wave(chunk);
-            const request = HttpClientRequest.post(endpoints[provider].url).pipe(
-              authorize(provider, key),
-              provider === "openrouter"
-                ? openRouterBody(model!, audio, language)
-                : provider === "elevenlabs"
-                  ? elevenLabsAudioBody(audio, language, options)
-                  : audioBody(provider, audio, language, options),
-            );
-            const response = yield* execute(request).pipe(Effect.mapError(unavailable));
-            if (response.status < 200 || response.status >= 300) {
-              yield* Effect.logWarning("CloudSpeech upstream request failed", {
-                provider,
-                ...(model ? { model } : {}),
-                status: response.status,
-                chunkIndex: index + 1,
-                chunkCount: chunks.length,
-                audioBytes: audio.byteLength,
-              });
-              return yield* new CloudSpeechError({
-                provider,
-                reason:
-                  response.status === 429
-                    ? "rate-limit"
-                    : [401, 402, 403].includes(response.status)
-                      ? "rejected-key"
-                      : response.status === 404 && provider === "openrouter"
-                        ? "model-unavailable"
-                        : "unavailable",
-              });
-            }
-            const { text } = yield* HttpClientResponse.schemaBodyJson(
-              EnvironmentSpeechTranscriptionResult,
-            )(response).pipe(Effect.mapError(unavailable));
-            return text;
-          });
+        const transcribeChunk = Effect.fn("CloudSpeech.transcribeChunk")(function* (
+          chunk: Float32Array,
+          index: number,
+        ) {
+          yield* ensureCredentialUnchanged;
+          const audio = wave(chunk);
+          const request = HttpClientRequest.post(endpoints[provider].url).pipe(
+            authorize(provider, key),
+            provider === "openrouter"
+              ? openRouterBody(model!, audio, language)
+              : provider === "elevenlabs"
+                ? elevenLabsAudioBody(audio, language, options)
+                : audioBody(provider, audio, language, options),
+          );
+          const response = yield* execute(request).pipe(Effect.mapError(unavailable));
+          if (response.status < 200 || response.status >= 300) {
+            yield* Effect.logWarning("CloudSpeech upstream request failed", {
+              provider,
+              ...(model ? { model } : {}),
+              status: response.status,
+              chunkIndex: index + 1,
+              chunkCount: chunks.length,
+              audioBytes: audio.byteLength,
+            });
+            return yield* new CloudSpeechError({
+              provider,
+              reason:
+                response.status === 429
+                  ? "rate-limit"
+                  : [401, 402, 403].includes(response.status)
+                    ? "rejected-key"
+                    : response.status === 404 && provider === "openrouter"
+                      ? "model-unavailable"
+                      : "unavailable",
+            });
+          }
+          const { text } = yield* HttpClientResponse.schemaBodyJson(
+            EnvironmentSpeechTranscriptionResult,
+          )(response).pipe(Effect.mapError(unavailable));
+          return text;
+        });
         const parts = yield* Effect.forEach(chunks, transcribeChunk, {
           concurrency: CLOUD_CHUNK_CONCURRENCY,
         });
