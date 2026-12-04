@@ -70,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           vp run --filter @t3tools/contracts --filter @t3tools/shared --filter @t3tools/client-runtime typecheck
-          (cd apps/server && vp exec effect-tsgo tsrs --noEmit)
+          (cd apps/server && vp exec effect-tsgo tsrs --noEmit) > /tmp/server-tc.log 2>&1 || { grep -v "suggestion TS377141" /tmp/server-tc.log || tail -n 50 /tmp/server-tc.log; exit 1; }
           (cd apps/web && vp exec effect-tsgo tsrs --noEmit)
           (cd apps/web && vp test run --project unit src/uiStateStore.test.ts src/components/threadActionMenu.logic.test.ts)
           (cd apps/server && vp test run src/speech/CloudSpeech.test.ts)
