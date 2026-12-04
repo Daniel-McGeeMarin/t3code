@@ -29,7 +29,7 @@ import { requireOptionalNativeModule } from "expo";
 import { fetch as expoFetch } from "expo/fetch";
 
 import { appAtomRegistry } from "../../state/atom-registry";
-import { environmentPresentations } from "../../state/presentation";
+import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
 import { environmentSession, sessionHasScope } from "../../state/session";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { uuidv4 } from "../../lib/uuid";
@@ -112,6 +112,14 @@ const voiceConnections = (capability: "voiceTranscription" | "cloudVoiceTranscri
   );
 export const voiceConnectionAtom = voiceConnections("voiceTranscription");
 export const cloudVoiceConnectionAtom = voiceConnections("cloudVoiceTranscription");
+
+/** True when this build can decode recordings and at least one connected environment can transcribe. */
+export const hasAvailableEnvironmentVoiceAtom = Atom.make((get) => {
+  if (!hasEnvironmentVoiceCapture) return false;
+  return get(connectedEnvironmentIdsAtom).some(
+    (id) => get(voiceConnectionAtom(id)) !== null || get(cloudVoiceConnectionAtom(id)) !== null,
+  );
+});
 
 // React Native's XMLHttpRequest fetch follows redirects. Expo's native transport honors redirect: "error".
 export function runSpeech<A, E>(
