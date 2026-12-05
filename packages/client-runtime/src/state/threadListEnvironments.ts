@@ -5,6 +5,7 @@ import {
   type ServerConfig,
   type ServerProvider,
 } from "@t3tools/contracts";
+import type { CriticalPriorityEntry } from "@t3tools/contracts/settings";
 import { Atom } from "effect/reactivity";
 
 export type ThreadListProvider = Pick<
@@ -20,6 +21,8 @@ interface ListEnvironment {
   readonly threadAutoSettleOptOut: boolean;
   readonly snoozePresets: ServerConfig["settings"]["snoozePresets"];
   readonly highPriorityThreads: Readonly<Record<string, boolean>>;
+  readonly backgroundAgentThreads: Readonly<Record<string, number>>;
+  readonly criticalPriorityThreads: Readonly<Record<string, CriticalPriorityEntry>>;
 }
 
 function sameProviders(
@@ -66,6 +69,48 @@ function sameHighPriorityThreads(
   const rightKeys = Object.keys(right);
   if (leftKeys.length !== rightKeys.length) return false;
   return leftKeys.every((key) => left[key] === right[key]);
+}
+
+function sameBackgroundAgentThreads(
+  left: Readonly<Record<string, number>>,
+  right: Readonly<Record<string, number>>,
+) {
+  if (left === right) return true;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key) => left[key] === right[key]);
+}
+
+function sameCriticalPriorityEntry(
+  left: CriticalPriorityEntry | undefined,
+  right: CriticalPriorityEntry | undefined,
+) {
+  if (left === right) return true;
+  if (left === undefined || right === undefined) return false;
+  return left.triggeredAt === right.triggeredAt && left.reason === right.reason;
+}
+
+function sameCriticalPriorityThreads(
+  left: Readonly<Record<string, CriticalPriorityEntry>>,
+  right: Readonly<Record<string, CriticalPriorityEntry>>,
+) {
+  if (left === right) return true;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key) => sameCriticalPriorityEntry(left[key], right[key]));
+}
+
+function sameCriticalPriorityMap(
+  left: ReadonlyMap<string, CriticalPriorityEntry>,
+  right: ReadonlyMap<string, CriticalPriorityEntry>,
+) {
+  if (left.size !== right.size) return false;
+  for (const [key, value] of left) {
+    if (!right.has(key) || !sameCriticalPriorityEntry(value, right.get(key))) return false;
+  }
+  return true;
 }
 
 function sameMap<K, V>(left: ReadonlyMap<K, V>, right: ReadonlyMap<K, V>) {
@@ -117,6 +162,18 @@ function selectEnvironment(
     sameHighPriorityThreads(prior.highPriorityThreads, nextHighPriorityThreads)
       ? prior.highPriorityThreads
       : nextHighPriorityThreads;
+  const nextBackgroundAgentThreads = config.settings.backgroundAgentThreads ?? {};
+  const backgroundAgentThreads =
+    prior !== undefined &&
+    sameBackgroundAgentThreads(prior.backgroundAgentThreads, nextBackgroundAgentThreads)
+      ? prior.backgroundAgentThreads
+      : nextBackgroundAgentThreads;
+  const nextCriticalPriorityThreads = config.settings.criticalPriorityThreads ?? {};
+  const criticalPriorityThreads =
+    prior !== undefined &&
+    sameCriticalPriorityThreads(prior.criticalPriorityThreads, nextCriticalPriorityThreads)
+      ? prior.criticalPriorityThreads
+      : nextCriticalPriorityThreads;
   return {
     config,
     isConnected,
@@ -125,6 +182,8 @@ function selectEnvironment(
     threadAutoSettleOptOut,
     snoozePresets,
     highPriorityThreads,
+    backgroundAgentThreads,
+    criticalPriorityThreads,
   };
 }
 
@@ -140,6 +199,8 @@ interface ThreadListEnvironments {
   readonly titleRegenerationEnvironmentIds: Set<EnvironmentId>;
   readonly snoozePresetsByEnvironmentId: Map<EnvironmentId, ListEnvironment["snoozePresets"]>;
   readonly highPriorityThreadKeys: Set<string>;
+  readonly backgroundAgentOrderByKey: Map<string, number>;
+  readonly criticalPriorityByKey: Map<string, CriticalPriorityEntry>;
 }
 
 function collectEnvironments(
@@ -157,6 +218,8 @@ function collectEnvironments(
     ListEnvironment["snoozePresets"]
   >();
   const nextHighPriorityThreadKeys = new Set<string>();
+  const nextBackgroundAgentOrderByKey = new Map<string, number>();
+  const nextCriticalPriorityByKey = new Map<string, CriticalPriorityEntry>();
   for (const [
     id,
     {
@@ -166,6 +229,8 @@ function collectEnvironments(
       isConnected,
       snoozePresets,
       highPriorityThreads,
+      backgroundAgentThreads,
+      criticalPriorityThreads,
     },
   ] of environments) {
     nextProvidersByEnvironmentId.set(id, providers);
@@ -177,6 +242,16 @@ function collectEnvironments(
     for (const [threadId, isHigh] of Object.entries(highPriorityThreads)) {
       if (isHigh === true) {
         nextHighPriorityThreadKeys.add(`${id}:${threadId}`);
+      }
+    }
+    for (const [threadId, order] of Object.entries(backgroundAgentThreads)) {
+      if (typeof order === "number") {
+        nextBackgroundAgentOrderByKey.set(`${id}:${threadId}`, order);
+      }
+    }
+    for (const [threadId, entry] of Object.entries(criticalPriorityThreads)) {
+      if (entry && typeof entry.triggeredAt === "string") {
+        nextCriticalPriorityByKey.set(`${id}:${threadId}`, entry);
       }
     }
   }
@@ -212,6 +287,16 @@ function collectEnvironments(
     previous !== undefined && sameSet(previous.highPriorityThreadKeys, nextHighPriorityThreadKeys)
       ? previous.highPriorityThreadKeys
       : nextHighPriorityThreadKeys;
+  const backgroundAgentOrderByKey =
+    previous !== undefined &&
+    sameMap(previous.backgroundAgentOrderByKey, nextBackgroundAgentOrderByKey)
+      ? previous.backgroundAgentOrderByKey
+      : nextBackgroundAgentOrderByKey;
+  const criticalPriorityByKey =
+    previous !== undefined &&
+    sameCriticalPriorityMap(previous.criticalPriorityByKey, nextCriticalPriorityByKey)
+      ? previous.criticalPriorityByKey
+      : nextCriticalPriorityByKey;
   if (
     previous !== undefined &&
     providersByEnvironmentId === previous.providersByEnvironmentId &&
@@ -220,7 +305,9 @@ function collectEnvironments(
     autoSettleOptOutEnvironmentIds === previous.autoSettleOptOutEnvironmentIds &&
     reorderableEnvironmentIds === previous.pinReorderEnvironmentIds &&
     snoozePresetsByEnvironmentId === previous.snoozePresetsByEnvironmentId &&
-    highPriorityThreadKeys === previous.highPriorityThreadKeys
+    highPriorityThreadKeys === previous.highPriorityThreadKeys &&
+    backgroundAgentOrderByKey === previous.backgroundAgentOrderByKey &&
+    criticalPriorityByKey === previous.criticalPriorityByKey
   ) {
     return previous;
   }
@@ -236,6 +323,8 @@ function collectEnvironments(
     titleRegenerationEnvironmentIds: loadedEnvironmentIds,
     snoozePresetsByEnvironmentId,
     highPriorityThreadKeys,
+    backgroundAgentOrderByKey,
+    criticalPriorityByKey,
   };
 }
 
@@ -260,6 +349,8 @@ export function createThreadListEnvironmentsAtom(
         prior.isConnected === selected.isConnected &&
         prior.snoozePresets === selected.snoozePresets &&
         prior.highPriorityThreads === selected.highPriorityThreads &&
+        prior.backgroundAgentThreads === selected.backgroundAgentThreads &&
+        prior.criticalPriorityThreads === selected.criticalPriorityThreads &&
         prior.threadAutoSettleOptOut === selected.threadAutoSettleOptOut;
       next.set(id, selected);
       if (!unchanged) changed = true;

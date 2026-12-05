@@ -13,7 +13,7 @@ import {
   type ThreadListV2ProjectFolders,
 } from "@t3tools/client-runtime/state/thread-list";
 import type { EnvironmentId } from "@t3tools/contracts";
-import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
+import type { CriticalPriorityEntry, SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { useLocale, useMessages } from "gt-react-native";
 import { useMemo, useState, useSyncExternalStore } from "react";
 
@@ -180,6 +180,9 @@ export function useThreadListV2(input: {
   readonly activeReorderEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly queuedThreadKeys: ReadonlySet<string>;
   readonly highPriorityThreadKeys?: ReadonlySet<string>;
+  readonly backgroundAgentOrderByKey?: ReadonlyMap<string, number>;
+  readonly criticalPriorityByKey?: ReadonlyMap<string, CriticalPriorityEntry>;
+  readonly backgroundOnly?: boolean;
   readonly settledLimit: number;
   readonly now: string;
   readonly pendingOrder: LayoutInput["pendingOrder"];
@@ -319,6 +322,9 @@ export function useThreadListV2(input: {
         snoozeEnvironmentIds: input.snoozeEnvironmentIds,
         queuedThreadKeys: input.queuedThreadKeys,
         highPriorityThreadKeys: input.highPriorityThreadKeys,
+        backgroundAgentOrderByKey: input.backgroundAgentOrderByKey,
+        criticalPriorityByKey: input.criticalPriorityByKey,
+        backgroundOnly: input.backgroundOnly,
         settledLimit: input.settledLimit,
         now: layoutTime,
         workingShelfEnabled,
@@ -355,6 +361,9 @@ export function useThreadListV2(input: {
       input.snoozeEnvironmentIds,
       input.queuedThreadKeys,
       input.highPriorityThreadKeys,
+      input.backgroundAgentOrderByKey,
+      input.criticalPriorityByKey,
+      input.backgroundOnly,
       input.settledLimit,
       layoutTime,
       workingShelfEnabled,
