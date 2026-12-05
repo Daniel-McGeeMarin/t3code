@@ -14,6 +14,10 @@ export type ThreadActionMenuId =
   | "unpin"
   | "priority-high"
   | "priority-default"
+  | "priority-critical"
+  | "priority-clear-critical"
+  | "background-add"
+  | "background-remove"
   | "settle"
   | "unsettle"
   | "auto-settle"
@@ -111,6 +115,8 @@ export interface ThreadActionMenuState {
   } | null;
   readonly isPinned: boolean;
   readonly isHighPriority?: boolean;
+  readonly isCriticalPriority?: boolean;
+  readonly isBackgroundAgent?: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
   readonly isSnoozed: boolean;
@@ -145,6 +151,10 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "project-settings",
     "priority-high",
     "priority-default",
+    "priority-critical",
+    "priority-clear-critical",
+    "background-add",
+    "background-remove",
     "mark-unread",
     "share-guest",
     "copy",
@@ -180,6 +190,16 @@ export function buildThreadActionMenuItems(
   resolve: MessageResolver = m,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
   const items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
+    ...(state.isCriticalPriority
+      ? [
+          {
+            id: "priority-clear-critical" as const,
+            label: resolve(msg("Clear critical priority")),
+            icon: "siren",
+            destructive: true,
+          },
+        ]
+      : []),
     ...(state.canFind
       ? [{ id: "find" as const, label: resolve(msg("Find in thread")), icon: "text-search" }]
       : []),
@@ -209,6 +229,26 @@ export function buildThreadActionMenuItems(
           id: "priority-high" as const,
           label: resolve(msg("High priority")),
           icon: "chevrons-up",
+        },
+    ...(!state.isCriticalPriority
+      ? [
+          {
+            id: "priority-critical" as const,
+            label: resolve(msg("Critical priority")),
+            icon: "siren",
+          },
+        ]
+      : []),
+    state.isBackgroundAgent
+      ? {
+          id: "background-remove" as const,
+          label: resolve(msg("Remove from background agents")),
+          icon: "bot",
+        }
+      : {
+          id: "background-add" as const,
+          label: resolve(msg("Move to background agents")),
+          icon: "bot",
         },
     ...(state.supports.settlement
       ? [

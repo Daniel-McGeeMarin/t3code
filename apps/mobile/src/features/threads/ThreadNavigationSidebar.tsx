@@ -77,6 +77,8 @@ import {
   ThreadListV2SnoozedShelfHeader,
   ThreadListV2WorkingShelfHeader,
 } from "./thread-list-v2-items";
+import { BackgroundAgentsSegmentBar } from "./BackgroundAgentsSegmentBar";
+import { useMobileThreadListView } from "./backgroundAgentsViewStore";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import { ThreadPrDemandProvider } from "../../state/thread-pr-demand";
@@ -308,9 +310,22 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     activeReorderEnvironmentIds,
     titleRegenerationEnvironmentIds,
     highPriorityThreadKeys,
+    backgroundAgentOrderByKey,
+    criticalPriorityByKey,
   } = listEnvironments;
   const { locale: snoozeMenuLocale, presetsByEnvironment: resolvedSnoozePresets } =
     useThreadListV2SnoozePresets(snoozePresetsByEnvironmentId, now);
+  const [threadListView, setThreadListView] = useMobileThreadListView();
+  const isBackgroundView = threadListView === "background-agents";
+  let backgroundCount = 0;
+  let hasCriticalBackground = false;
+  for (const thread of threads) {
+    if (thread.archivedAt !== null) continue;
+    const key = `${thread.environmentId}:${thread.id}`;
+    if (!backgroundAgentOrderByKey.has(key)) continue;
+    backgroundCount += 1;
+    if (criticalPriorityByKey.has(key)) hasCriticalBackground = true;
+  }
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const {
@@ -335,6 +350,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     activeReorderEnvironmentIds,
     queuedThreadKeys,
     highPriorityThreadKeys,
+    backgroundAgentOrderByKey,
+    criticalPriorityByKey,
+    backgroundOnly: isBackgroundView,
     settledLimit: settledVisibleCount,
     now,
     pendingOrder,
@@ -504,6 +522,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             snoozed={item.item.snoozed}
             pinned={item.item.pinned}
             highPriority={item.item.highPriority === true}
+            criticalPriority={item.item.criticalPriority ?? null}
+            backgroundAgent={item.item.backgroundAgent === true}
             wokeAt={item.item.wokeAt}
             snoozePresetMinute={item.snoozePresetMinute}
             resolvedSnoozePresets={
@@ -676,9 +696,11 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 : threadSearch.failed
                   ? gt`Couldn't search thread messages`
                   : gt`No matching threads`
-              : selectedProjectScope !== null
-                ? gt`No threads in ${{ project: selectedProjectScope.title }}`
-                : gt`No threads yet`}
+              : isBackgroundView
+                ? gt`No background agents yet`
+                : selectedProjectScope !== null
+                  ? gt`No threads in ${{ project: selectedProjectScope.title }}`
+                  : gt`No threads yet`}
       </Text>
       {showAddEnvironment ? (
         <View className={Platform.OS === "android" ? "self-center" : "px-2"}>
@@ -698,6 +720,15 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     return (
       <>
         {header}
+        {props.searchQuery.trim().length === 0 ? (
+          <BackgroundAgentsSegmentBar
+            compact
+            view={threadListView}
+            onChangeView={setThreadListView}
+            backgroundCount={backgroundCount}
+            hasCriticalBackground={hasCriticalBackground}
+          />
+        ) : null}
         <View className="flex-1">
           <SwipeableScrollGateProvider enabled={swipeEnabled}>
             <GestureDetector gesture={sidebarScrollGesture}>
@@ -762,6 +793,15 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           overflow: "hidden",
         }}
       >
+        {props.searchQuery.trim().length === 0 ? (
+          <BackgroundAgentsSegmentBar
+            compact
+            view={threadListView}
+            onChangeView={setThreadListView}
+            backgroundCount={backgroundCount}
+            hasCriticalBackground={hasCriticalBackground}
+          />
+        ) : null}
         {listItems.length === 0 ? (
           <View className="flex-1 items-center justify-center">{listEmpty}</View>
         ) : (

@@ -5,6 +5,7 @@ import {
   type ServerConfig,
   type ServerProvider,
 } from "@t3tools/contracts";
+import type { CriticalPriorityEntry } from "@t3tools/contracts/settings";
 import { Atom } from "effect/reactivity";
 
 export type ThreadListProvider = Pick<
@@ -31,6 +32,8 @@ function selectEnvironment(config: ServerConfig, isConnected: boolean) {
     capabilities: config.environment.capabilities,
     snoozePresets: config.settings.snoozePresets,
     highPriorityThreads: config.settings.highPriorityThreads ?? {},
+    backgroundAgentThreads: config.settings.backgroundAgentThreads ?? {},
+    criticalPriorityThreads: config.settings.criticalPriorityThreads ?? {},
   };
 }
 
@@ -65,9 +68,20 @@ function collectEnvironments(environments: ReadonlyMap<EnvironmentId, ListEnviro
   const reorderableEnvironmentIds = new Set<EnvironmentId>();
   const snoozePresetsByEnvironmentId = new Map<EnvironmentId, ListEnvironment["snoozePresets"]>();
   const highPriorityThreadKeys = new Set<string>();
+  const backgroundAgentOrderByKey = new Map<string, number>();
+  const criticalPriorityByKey = new Map<string, CriticalPriorityEntry>();
   for (const [
     id,
-    { providers, machineKind, capabilities, isConnected, snoozePresets, highPriorityThreads },
+    {
+      providers,
+      machineKind,
+      capabilities,
+      isConnected,
+      snoozePresets,
+      highPriorityThreads,
+      backgroundAgentThreads,
+      criticalPriorityThreads,
+    },
   ] of environments) {
     providersByEnvironmentId.set(id, providers);
     snoozePresetsByEnvironmentId.set(id, snoozePresets);
@@ -78,6 +92,16 @@ function collectEnvironments(environments: ReadonlyMap<EnvironmentId, ListEnviro
     for (const [threadId, isHigh] of Object.entries(highPriorityThreads)) {
       if (isHigh === true) {
         highPriorityThreadKeys.add(`${id}:${threadId}`);
+      }
+    }
+    for (const [threadId, order] of Object.entries(backgroundAgentThreads)) {
+      if (typeof order === "number") {
+        backgroundAgentOrderByKey.set(`${id}:${threadId}`, order);
+      }
+    }
+    for (const [threadId, entry] of Object.entries(criticalPriorityThreads)) {
+      if (entry && typeof entry.triggeredAt === "string") {
+        criticalPriorityByKey.set(`${id}:${threadId}`, entry);
       }
     }
   }
@@ -93,6 +117,8 @@ function collectEnvironments(environments: ReadonlyMap<EnvironmentId, ListEnviro
     titleRegenerationEnvironmentIds: loadedEnvironmentIds,
     snoozePresetsByEnvironmentId,
     highPriorityThreadKeys,
+    backgroundAgentOrderByKey,
+    criticalPriorityByKey,
   };
 }
 
@@ -122,6 +148,20 @@ export function createThreadListEnvironmentsAtom(
       ) {
         selected.highPriorityThreads = prior.highPriorityThreads;
       }
+      if (
+        prior &&
+        JSON.stringify(prior.backgroundAgentThreads) ===
+          JSON.stringify(selected.backgroundAgentThreads)
+      ) {
+        selected.backgroundAgentThreads = prior.backgroundAgentThreads;
+      }
+      if (
+        prior &&
+        JSON.stringify(prior.criticalPriorityThreads) ===
+          JSON.stringify(selected.criticalPriorityThreads)
+      ) {
+        selected.criticalPriorityThreads = prior.criticalPriorityThreads;
+      }
       const unchanged =
         prior &&
         prior.providers === selected.providers &&
@@ -129,6 +169,8 @@ export function createThreadListEnvironmentsAtom(
         prior.isConnected === selected.isConnected &&
         prior.snoozePresets === selected.snoozePresets &&
         prior.highPriorityThreads === selected.highPriorityThreads &&
+        prior.backgroundAgentThreads === selected.backgroundAgentThreads &&
+        prior.criticalPriorityThreads === selected.criticalPriorityThreads &&
         capabilityKeys.every(
           (key) => (prior.capabilities[key] === true) === (selected.capabilities[key] === true),
         );

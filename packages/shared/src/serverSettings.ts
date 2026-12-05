@@ -410,6 +410,8 @@ export function applyServerSettingsPatch(
     usageModelAliases: usageModelAliasesPatch,
     mcpServers: mcpServersPatch,
     highPriorityThreads: highPriorityThreadsPatch,
+    backgroundAgentThreads: backgroundAgentThreadsPatch,
+    criticalPriorityThreads: criticalPriorityThreadsPatch,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
@@ -656,6 +658,22 @@ export function applyServerSettingsPatch(
           highPriorityThreads: mergeSettingsEntries(
             current.highPriorityThreads,
             highPriorityThreadsPatch,
+          ),
+        }
+      : {}),
+    ...(backgroundAgentThreadsPatch !== undefined
+      ? {
+          backgroundAgentThreads: mergeSettingsEntries(
+            current.backgroundAgentThreads,
+            backgroundAgentThreadsPatch,
+          ),
+        }
+      : {}),
+    ...(criticalPriorityThreadsPatch !== undefined
+      ? {
+          criticalPriorityThreads: mergeSettingsEntries(
+            current.criticalPriorityThreads,
+            criticalPriorityThreadsPatch,
           ),
         }
       : {}),

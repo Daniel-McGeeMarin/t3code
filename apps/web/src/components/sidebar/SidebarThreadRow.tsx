@@ -56,6 +56,7 @@ import {
   PinIcon,
   PinOffIcon,
   ShieldQuestionIcon,
+  SirenIcon,
   SquarePenIcon,
   TerminalIcon,
   Undo2Icon,
@@ -82,6 +83,10 @@ import { useRightPanelStore } from "../../rightPanelStore";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useUiStateStore } from "../../uiStateStore";
 import { useIsThreadHighPriority, useThreadPriorityActions } from "../../hooks/useThreadPriority";
+import {
+  useBackgroundAndCriticalActions,
+  useThreadCriticalPriority,
+} from "../../hooks/useBackgroundAgents";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useNowSecond } from "../../hooks/useNowSecond";
@@ -850,6 +855,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
   const isHighPriority = useIsThreadHighPriority(threadRef);
   const { setPriority } = useThreadPriorityActions();
+  const criticalPriority = useThreadCriticalPriority(threadRef);
+  const isCriticalPriority = criticalPriority !== null;
+  const { clearCriticalPriority } = useBackgroundAndCriticalActions();
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
   const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
   const openPrLink = useOpenPrLink();
@@ -1162,19 +1170,23 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     variantAction === "unsettle" &&
       !props.isActive &&
       "[&:not(:hover):not(:focus-within)_*:not(.live-activity-focus_*)]:text-secondary-label",
-    props.isActive
-      ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
-      : isSelected || props.sweepAction !== null
-        ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
-        : hasUnsentDraft
-          ? cn(draftSurfaceClassName, "text-sidebar-foreground")
-          : isHighPriority
-            ? "bg-amber-500/[0.045] text-sidebar-foreground hover:bg-amber-500/[0.09]"
-            : shouldRecede
-              ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-              : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
-    isHighPriority &&
-      "before:pointer-events-none before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-amber-500/85",
+    isCriticalPriority
+      ? "critical-priority-row text-sidebar-foreground"
+      : props.isActive
+        ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+        : isSelected || props.sweepAction !== null
+          ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+          : hasUnsentDraft
+            ? cn(draftSurfaceClassName, "text-sidebar-foreground")
+            : isHighPriority
+              ? "bg-amber-500/[0.045] text-sidebar-foreground hover:bg-amber-500/[0.09]"
+              : shouldRecede
+                ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
+    isCriticalPriority
+      ? "before:pointer-events-none before:absolute before:inset-y-1 before:left-0 before:w-1 before:rounded-full before:bg-red-500"
+      : isHighPriority &&
+          "before:pointer-events-none before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-amber-500/85",
     shouldRecede &&
       (status === "preparing" || status === "working") &&
       "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
@@ -1385,12 +1397,46 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <SquarePenIcon aria-hidden className={draftPenClassName} />
     </SharedTooltipTrigger>
   ) : null;
+  const handleClearCriticalClick = (event: ReactMouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    clearCriticalPriority(threadRef);
+  };
   const handleClearPriorityClick = (event: ReactMouseEvent) => {
     event.preventDefault();
     event.stopPropagation();
     setPriority(threadRef, "default");
   };
-  const priorityIndicator = isHighPriority ? (
+  const priorityIndicator = isCriticalPriority ? (
+    !sortable?.isDragging ? (
+      <SharedTooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-label={gt("Clear critical priority")}
+            data-testid={`sidebar-critical-indicator-${thread.id}`}
+            onClick={handleClearCriticalClick}
+            className="inline-flex cursor-pointer items-center rounded-sm text-red-500 outline-none transition-colors hover:text-red-400 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          />
+        }
+        label={
+          criticalPriority.reason
+            ? gt("Critical priority: {reason} · Click to clear", {
+                reason: criticalPriority.reason,
+              })
+            : gt("Critical priority · Click to clear")
+        }
+      >
+        <SirenIcon aria-hidden className="size-3.5 shrink-0 animate-pulse" />
+      </SharedTooltipTrigger>
+    ) : (
+      <SirenIcon
+        aria-label={gt("Critical priority")}
+        role="img"
+        className="size-3.5 shrink-0 text-red-500 animate-pulse"
+      />
+    )
+  ) : isHighPriority ? (
     !sortable?.isDragging ? (
       <SharedTooltipTrigger
         render={
