@@ -212,10 +212,15 @@ export function useBackgroundAndCriticalActions() {
     });
   };
 
+  const toggleCriticalPriority = (ref: ScopedThreadRef) => {
+    setCriticalPriority(ref, readThreadCriticalPriority(ref) === null);
+  };
+
   return {
     setBackgroundAgent,
     toggleBackgroundAgent,
     setCriticalPriority,
+    toggleCriticalPriority,
     clearCriticalPriority: (ref: ScopedThreadRef) => setCriticalPriority(ref, false),
   };
 }

@@ -269,6 +269,10 @@ export const THREAD_ACTION_SHORTCUTS: Partial<Record<ThreadActionMenuId, Keybind
   unpin: "thread.pin",
   "priority-high": "thread.priority",
   "priority-default": "thread.priority",
+  "priority-critical": "thread.critical",
+  "priority-clear-critical": "thread.critical",
+  "background-add": "thread.background",
+  "background-remove": "thread.background",
   "regenerate-title": "thread.regenerateTitle",
 };
 

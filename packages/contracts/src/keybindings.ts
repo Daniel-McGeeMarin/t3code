@@ -45,6 +45,8 @@ const THREAD_KEYBINDING_COMMANDS = [
   "thread.pin",
   "thread.popout",
   "thread.priority",
+  "thread.critical",
+  "thread.background",
   "thread.regenerateTitle",
   "thread.undo",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
