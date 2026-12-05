@@ -40,6 +40,7 @@ import {
   installAgentNotificationNavigation,
   setAgentNotificationPathname,
 } from "./features/agent-awareness/notificationNavigation";
+import { CriticalPriorityAlertCoordinator } from "./features/agent-awareness/CriticalPriorityAlertCoordinator";
 import {
   installAppShortcuts,
   republishAppShortcuts,
@@ -359,6 +360,7 @@ function AppContent() {
       {hasCloudPublicConfig() ? <ConnectLaunch /> : <SplashScreenCoordinator />}
       <QuickActionsLanguage />
       <SubscriptionUsageCoordinator />
+      <CriticalPriorityAlertCoordinator />
       <ConnectDeviceApprovalCoordinator />
       <GestureHandlerRootView
         className="flex-1"

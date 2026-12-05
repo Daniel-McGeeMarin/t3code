@@ -1,6 +1,7 @@
 import type { ContextMenuItem, ScopedThreadRef } from "@t3tools/contracts";
 import {
   ArchiveIcon,
+  BotIcon,
   CheckIcon,
   ChevronsUpIcon,
   CircleCheckIcon,
@@ -20,6 +21,7 @@ import {
   PinIcon,
   PinOffIcon,
   RefreshCwIcon,
+  SirenIcon,
   SquareArrowDownLeftIcon,
   SquareArrowOutUpRightIcon,
   TimerIcon,
@@ -39,6 +41,7 @@ const ICONS: Record<string, LucideIcon> = {
   "list-tree": ListTreeIcon,
   ungroup: UngroupIcon,
   archive: ArchiveIcon,
+  bot: BotIcon,
   "chevrons-up": ChevronsUpIcon,
   "circle-check": CircleCheckIcon,
   clock: ClockIcon,
@@ -54,6 +57,7 @@ const ICONS: Record<string, LucideIcon> = {
   pin: PinIcon,
   "pin-off": PinOffIcon,
   "refresh-cw": RefreshCwIcon,
+  siren: SirenIcon,
   "square-arrow-down-left": SquareArrowDownLeftIcon,
   "square-arrow-out-up-right": SquareArrowOutUpRightIcon,
   timer: TimerIcon,
