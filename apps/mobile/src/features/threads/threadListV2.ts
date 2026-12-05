@@ -1,4 +1,5 @@
 import { msg } from "gt-react-native";
+import type { CriticalPriorityEntry } from "@t3tools/contracts/settings";
 import {
   canSnooze,
   effectiveSnoozed,
@@ -414,6 +415,8 @@ export interface ThreadListV2Item {
   readonly snoozed: boolean;
   readonly pinned: boolean;
   readonly highPriority?: boolean;
+  readonly criticalPriority?: CriticalPriorityEntry | null;
+  readonly backgroundAgent?: boolean;
   readonly wokeAt: string | null;
   readonly isLast: boolean;
 }
@@ -516,6 +519,11 @@ export function threadListV2ListItemsAreEqual(
         previous.item.snoozed === item.item.snoozed &&
         previous.item.pinned === item.item.pinned &&
         (previous.item.highPriority === true) === (item.item.highPriority === true) &&
+        (previous.item.criticalPriority?.triggeredAt ?? null) ===
+          (item.item.criticalPriority?.triggeredAt ?? null) &&
+        (previous.item.criticalPriority?.reason ?? null) ===
+          (item.item.criticalPriority?.reason ?? null) &&
+        (previous.item.backgroundAgent === true) === (item.item.backgroundAgent === true) &&
         previous.item.wokeAt === item.item.wokeAt &&
         previous.snoozeWakeLabelText === item.snoozeWakeLabelText &&
         previous.timeLabel === item.timeLabel &&
@@ -736,6 +744,9 @@ export function buildThreadListV2Items(input: {
   readonly selectedThreadKey?: string | null;
   readonly queuedThreadKeys?: ReadonlySet<string>;
   readonly highPriorityThreadKeys?: ReadonlySet<string>;
+  readonly backgroundAgentOrderByKey?: ReadonlyMap<string, number>;
+  readonly criticalPriorityByKey?: ReadonlyMap<string, CriticalPriorityEntry>;
+  readonly backgroundOnly?: boolean;
   /** Whether the shelf may list a settled row yet; older settled rows load in pages. */
   readonly isListedSettled?: (thread: EnvironmentThreadShell) => boolean;
   /** Settled threads in scope that are not local (older settled threads not loaded). */
@@ -825,8 +836,14 @@ export function buildThreadListV2Items(input: {
   }
 
   const highPriorityThreadKeys = input.highPriorityThreadKeys;
+  const backgroundAgentOrderByKey = input.backgroundAgentOrderByKey;
+  const criticalPriorityByKey = input.criticalPriorityByKey;
   const isHighPriority = (thread: EnvironmentThreadShell) =>
     highPriorityThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true;
+  const isBackgroundAgent = (thread: EnvironmentThreadShell) =>
+    backgroundAgentOrderByKey?.has(`${thread.environmentId}:${thread.id}`) === true;
+  const criticalPriorityOf = (thread: EnvironmentThreadShell): CriticalPriorityEntry | null =>
+    criticalPriorityByKey?.get(`${thread.environmentId}:${thread.id}`) ?? null;
   const promoteHighPriority = (list: readonly EnvironmentThreadShell[]) => {
     if (!highPriorityThreadKeys || highPriorityThreadKeys.size === 0) return list;
     let hasHigh = false;
@@ -871,6 +888,8 @@ export function buildThreadListV2Items(input: {
         snoozed: snoozedThreads.has(thread),
         pinned: pinnedThreads.has(thread),
         highPriority: isHighPriority(thread),
+        criticalPriority: criticalPriorityOf(thread),
+        backgroundAgent: isBackgroundAgent(thread),
         wokeAt: slim.has(thread) ? null : resolveThreadListV2WokeAt(thread, { now }),
         isLast: index === results.length - 1,
       })),
@@ -887,16 +906,72 @@ export function buildThreadListV2Items(input: {
     };
   }
 
+  if (input.backgroundOnly === true) {
+    const backgroundThreads = listedThreads
+      .filter((thread) => isBackgroundAgent(thread))
+      .sort((left, right) => {
+        const leftOrder =
+          backgroundAgentOrderByKey?.get(`${left.environmentId}:${left.id}`) ?? 0;
+        const rightOrder =
+          backgroundAgentOrderByKey?.get(`${right.environmentId}:${right.id}`) ?? 0;
+        return leftOrder - rightOrder || left.createdAt.localeCompare(right.createdAt);
+      });
+    const bgItems: ThreadListV2Item[] = backgroundThreads.map((thread, index) => ({
+      thread,
+      variant: "card",
+      snoozed: false,
+      pinned: thread.pinnedAt != null,
+      highPriority: isHighPriority(thread),
+      criticalPriority: criticalPriorityOf(thread),
+      backgroundAgent: true,
+      wokeAt: resolveThreadListV2WokeAt(thread, { now }),
+      isLast: index === backgroundThreads.length - 1,
+    }));
+    return {
+      items: bgItems,
+      hiddenSettledCount: 0,
+      listedSettledThreads: [],
+      workingCount: 0,
+      workingShelfHeaderIndex: null,
+      snoozedCount: 0,
+      snoozedShelfHeaderIndex: null,
+      settledCount: 0,
+      settledShelfHeaderIndex: null,
+      nextSnoozeWakeAt: null,
+      contentOnlyThreadKeys,
+    };
+  }
+
+  const criticalThreads = listedThreads
+    .filter((thread) => criticalPriorityOf(thread) !== null)
+    .sort((left, right) =>
+      (criticalPriorityOf(right)?.triggeredAt ?? "").localeCompare(
+        criticalPriorityOf(left)?.triggeredAt ?? "",
+      ),
+    );
+  const criticalKeySet = new Set(
+    criticalThreads.map((thread) => `${thread.environmentId}:${thread.id}`),
+  );
+  const excludeForMain = (thread: EnvironmentThreadShell) => {
+    const key = `${thread.environmentId}:${thread.id}`;
+    return criticalKeySet.has(key) || isBackgroundAgent(thread);
+  };
+
   const orderedActive = promoteHighPriority(
-    workingShelfEnabled
+    (workingShelfEnabled
       ? sortInboxThreadsByReturn(active, input.inboxReturnAt)
-      : applyPendingThreadOrder(sortThreadsForListV2(active), "active", pending),
+      : applyPendingThreadOrder(sortThreadsForListV2(active), "active", pending)
+    ).filter((thread) => !excludeForMain(thread)),
   );
-  const orderedWorking = promoteHighPriority(sortWorkingThreadsBySend(working));
-  const orderedSnoozed = [...snoozed].sort(
-    (left, right) =>
-      parseTimestampMs(left.snoozedUntil ?? "") - parseTimestampMs(right.snoozedUntil ?? ""),
+  const orderedWorking = promoteHighPriority(
+    sortWorkingThreadsBySend(working).filter((thread) => !excludeForMain(thread)),
   );
+  const orderedSnoozed = snoozed
+    .filter((thread) => !excludeForMain(thread))
+    .sort(
+      (left, right) =>
+        parseTimestampMs(left.snoozedUntil ?? "") - parseTimestampMs(right.snoozedUntil ?? ""),
+    );
   const selectedThreadKey = input.selectedThreadKey ?? null;
   const visibleWorking =
     input.workingShelfExpanded === true
@@ -910,7 +985,9 @@ export function buildThreadListV2Items(input: {
       : orderedSnoozed.filter(
           (thread) => `${thread.environmentId}:${thread.id}` === selectedThreadKey,
         );
-  const orderedSettled = sortSettledThreadsReusingLast(settled);
+  const orderedSettled = sortSettledThreadsReusingLast(
+    settled.filter((thread) => !excludeForMain(thread)),
+  );
   const listedSettled =
     input.isListedSettled === undefined
       ? orderedSettled
@@ -936,8 +1013,21 @@ export function buildThreadListV2Items(input: {
         );
 
   const items: ThreadListV2Item[] = [];
+  for (const thread of criticalThreads) {
+    items.push({
+      thread,
+      variant: "card",
+      snoozed: false,
+      pinned: thread.pinnedAt != null,
+      highPriority: isHighPriority(thread),
+      criticalPriority: criticalPriorityOf(thread),
+      backgroundAgent: isBackgroundAgent(thread),
+      wokeAt: resolveThreadListV2WokeAt(thread, { now }),
+      isLast: false,
+    });
+  }
   for (const thread of applyPendingThreadOrder(
-    sortPinnedThreadsByOrderKey(pinned),
+    sortPinnedThreadsByOrderKey(pinned.filter((candidate) => !excludeForMain(candidate))),
     "pinned",
     pending,
   )) {
@@ -947,6 +1037,8 @@ export function buildThreadListV2Items(input: {
       snoozed: false,
       pinned: true,
       highPriority: isHighPriority(thread),
+      criticalPriority: null,
+      backgroundAgent: false,
       wokeAt: resolveThreadListV2WokeAt(thread, { now }),
       isLast: false,
     });

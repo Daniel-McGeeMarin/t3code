@@ -1407,6 +1407,12 @@ export const CloudSpeechCredentials = Schema.Struct({
   openrouter: CloudSpeechCredential,
 });
 
+export const CriticalPriorityEntry = Schema.Struct({
+  triggeredAt: Schema.String,
+  reason: Schema.optionalKey(Schema.String),
+});
+export type CriticalPriorityEntry = typeof CriticalPriorityEntry.Type;
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1658,6 +1664,16 @@ export const ServerSettings = Schema.Struct({
 
   /** Fork: thread IDs marked High Priority, synced across desktop and mobile via settings.json. */
   highPriorityThreads: Schema.Record(Schema.String, Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+
+  /** Fork: thread IDs designated as Background Agents (value = order timestamp), synced across desktop and mobile via settings.json. */
+  backgroundAgentThreads: Schema.Record(Schema.String, Schema.Number).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+
+  /** Fork: thread IDs in Critical Priority (active T3 alert), synced across desktop and mobile via settings.json. */
+  criticalPriorityThreads: Schema.Record(Schema.String, CriticalPriorityEntry).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
 
@@ -2057,6 +2073,14 @@ export const ServerSettingsPatch = Schema.Struct({
 
   highPriorityThreads: Schema.optionalKey(
     Schema.Record(Schema.String, Schema.NullOr(Schema.Boolean)),
+  ),
+
+  backgroundAgentThreads: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.NullOr(Schema.Number)),
+  ),
+
+  criticalPriorityThreads: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.NullOr(CriticalPriorityEntry)),
   ),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;

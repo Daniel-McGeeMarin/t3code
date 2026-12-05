@@ -1,5 +1,6 @@
 import type { OlderSettledScope } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId } from "@t3tools/contracts";
+import type { CriticalPriorityEntry } from "@t3tools/contracts/settings";
 import { useMemo, useSyncExternalStore } from "react";
 
 import { keepMarked } from "../../i18n/messages";
@@ -58,6 +59,9 @@ export function useThreadListV2(input: {
   readonly activeReorderEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly queuedThreadKeys: ReadonlySet<string>;
   readonly highPriorityThreadKeys?: ReadonlySet<string>;
+  readonly backgroundAgentOrderByKey?: ReadonlyMap<string, number>;
+  readonly criticalPriorityByKey?: ReadonlyMap<string, CriticalPriorityEntry>;
+  readonly backgroundOnly?: boolean;
   readonly settledLimit: number;
   readonly now: string;
   readonly pendingOrder: LayoutInput["pendingOrder"];
@@ -146,6 +150,9 @@ export function useThreadListV2(input: {
         snoozeEnvironmentIds: input.snoozeEnvironmentIds,
         queuedThreadKeys: input.queuedThreadKeys,
         highPriorityThreadKeys: input.highPriorityThreadKeys,
+        backgroundAgentOrderByKey: input.backgroundAgentOrderByKey,
+        criticalPriorityByKey: input.criticalPriorityByKey,
+        backgroundOnly: input.backgroundOnly,
         settledLimit: input.settledLimit,
         now: layoutTime,
         workingShelfEnabled,
@@ -179,6 +186,9 @@ export function useThreadListV2(input: {
       input.snoozeEnvironmentIds,
       input.queuedThreadKeys,
       input.highPriorityThreadKeys,
+      input.backgroundAgentOrderByKey,
+      input.criticalPriorityByKey,
+      input.backgroundOnly,
       input.settledLimit,
       layoutTime,
       workingShelfEnabled,

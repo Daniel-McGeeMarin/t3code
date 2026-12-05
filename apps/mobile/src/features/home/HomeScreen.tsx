@@ -80,6 +80,8 @@ import {
   ThreadListV2SnoozedShelfHeader,
   ThreadListV2WorkingShelfHeader,
 } from "../threads/thread-list-v2-items";
+import { BackgroundAgentsSegmentBar } from "../threads/BackgroundAgentsSegmentBar";
+import { useMobileThreadListView } from "../threads/backgroundAgentsViewStore";
 import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider-instance";
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
@@ -411,7 +413,20 @@ export function HomeScreen(props: HomeScreenProps) {
     activeReorderEnvironmentIds,
     titleRegenerationEnvironmentIds,
     highPriorityThreadKeys,
+    backgroundAgentOrderByKey,
+    criticalPriorityByKey,
   } = listEnvironments;
+  const [threadListView, setThreadListView] = useMobileThreadListView();
+  const isBackgroundView = threadListView === "background-agents";
+  let backgroundCount = 0;
+  let hasCriticalBackground = false;
+  for (const thread of props.threads) {
+    if (thread.archivedAt !== null) continue;
+    const key = `${thread.environmentId}:${thread.id}`;
+    if (!backgroundAgentOrderByKey.has(key)) continue;
+    backgroundCount += 1;
+    if (criticalPriorityByKey.has(key)) hasCriticalBackground = true;
+  }
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const {
@@ -432,6 +447,9 @@ export function HomeScreen(props: HomeScreenProps) {
     activeReorderEnvironmentIds,
     queuedThreadKeys,
     highPriorityThreadKeys,
+    backgroundAgentOrderByKey,
+    criticalPriorityByKey,
+    backgroundOnly: isBackgroundView,
     settledLimit: settledVisibleCount,
     now,
     pendingOrder,
@@ -542,6 +560,8 @@ export function HomeScreen(props: HomeScreenProps) {
         snoozed={item.item.snoozed}
         pinned={item.item.pinned}
         highPriority={item.item.highPriority === true}
+        criticalPriority={item.item.criticalPriority ?? null}
+        backgroundAgent={item.item.backgroundAgent === true}
         wokeAt={item.item.wokeAt}
         snoozePresetMinute={item.snoozePresetMinute ?? ""}
         snoozeWakeLabelText={item.snoozeWakeLabelText}
@@ -686,6 +706,14 @@ export function HomeScreen(props: HomeScreenProps) {
   const v2ListHeader = (
     <>
       {listHeader}
+      {!hasSearchQuery ? (
+        <BackgroundAgentsSegmentBar
+          view={threadListView}
+          onChangeView={setThreadListView}
+          backgroundCount={backgroundCount}
+          hasCriticalBackground={hasCriticalBackground}
+        />
+      ) : null}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}
@@ -743,6 +771,12 @@ export function HomeScreen(props: HomeScreenProps) {
         detail={gt("Choose another environment or create a new task.")}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
+    ) : isBackgroundView ? (
+      <EmptyState
+        title={gt("No background agents yet")}
+        detail={gt("Long-press any thread and choose Move to background.")}
+        variant={Platform.OS === "android" ? "plain" : undefined}
+      />
     ) : (
       <EmptyState
         title={gt("No threads yet")}
@@ -754,6 +788,7 @@ export function HomeScreen(props: HomeScreenProps) {
   if (Platform.OS === "android" && threadListV2Items.length === 0) {
     return (
       <ScreenContent surface="screen">
+        {v2ListHeader}
         <View
           className="flex-1 items-center justify-center px-4"
           style={{ paddingBottom: insets.bottom }}

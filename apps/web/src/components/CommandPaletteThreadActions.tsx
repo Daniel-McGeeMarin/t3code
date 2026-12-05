@@ -1,6 +1,7 @@
 import type { ContextMenuItem, KeybindingCommand, ScopedThreadRef } from "@t3tools/contracts";
 import {
   ArchiveIcon,
+  BotIcon,
   ChevronsUpIcon,
   CircleCheckIcon,
   ClockIcon,
@@ -16,6 +17,7 @@ import {
   PinIcon,
   PinOffIcon,
   RefreshCwIcon,
+  SirenIcon,
   TimerIcon,
   Trash2Icon,
 } from "lucide-react";
@@ -31,6 +33,7 @@ import type { ThreadActionMenuId } from "./threadActionMenu.logic";
 
 const ICONS: Record<string, LucideIcon> = {
   archive: ArchiveIcon,
+  bot: BotIcon,
   "chevrons-up": ChevronsUpIcon,
   "circle-check": CircleCheckIcon,
   clock: ClockIcon,
@@ -45,6 +48,7 @@ const ICONS: Record<string, LucideIcon> = {
   pin: PinIcon,
   "pin-off": PinOffIcon,
   "refresh-cw": RefreshCwIcon,
+  siren: SirenIcon,
   timer: TimerIcon,
   trash: Trash2Icon,
 };

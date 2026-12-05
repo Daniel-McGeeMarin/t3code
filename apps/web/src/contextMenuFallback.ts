@@ -99,6 +99,23 @@ const ICON_PATHS: Record<string, ReadonlyArray<{ tag: string; attrs: Record<stri
     { tag: "path", attrs: { d: "m17 11-5-5-5 5" } },
     { tag: "path", attrs: { d: "m17 18-5-5-5 5" } },
   ],
+  siren: [
+    { tag: "path", attrs: { d: "M7 18v-6a5 5 0 1 1 10 0v6" } },
+    { tag: "path", attrs: { d: "M5 21a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-1a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2z" } },
+    { tag: "path", attrs: { d: "M21 12h1" } },
+    { tag: "path", attrs: { d: "M18.5 4.5 18 5" } },
+    { tag: "path", attrs: { d: "M2 12h1" } },
+    { tag: "path", attrs: { d: "M12 2v1" } },
+    { tag: "path", attrs: { d: "m4.929 4.929.707.707" } },
+  ],
+  bot: [
+    { tag: "path", attrs: { d: "M12 8V4H8" } },
+    { tag: "rect", attrs: { width: "16", height: "12", x: "4", y: "8", rx: "2" } },
+    { tag: "path", attrs: { d: "M2 14h2" } },
+    { tag: "path", attrs: { d: "M20 14h2" } },
+    { tag: "path", attrs: { d: "M15 13v2" } },
+    { tag: "path", attrs: { d: "M9 13v2" } },
+  ],
   "pin-off": [
     { tag: "path", attrs: { d: "M12 17v5" } },
     { tag: "path", attrs: { d: "M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89" } },
