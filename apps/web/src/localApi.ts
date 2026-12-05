@@ -54,14 +54,16 @@ export function createLocalApi(): LocalApi {
         position?: { x: number; y: number },
         source?: ContextMenuSource,
       ): Promise<T | null> => {
-        if (window.desktopBridge) {
+        // Linux Electron's native GTK menu ignores T3's dark/custom theme and strips icons;
+        // use T3's themed DOM menu on Linux while keeping native menus on macOS/Windows.
+        if (window.desktopBridge && window.desktopBridge.getClientPlatform() !== "linux") {
           return window.desktopBridge.showContextMenu(items, position, source) as Promise<T | null>;
         }
         return showContextMenuFallback(items, position, source);
       },
       // Unlike native menus, the DOM fallback needs dismissal when underlying state disappears.
       close: async () => {
-        if (!window.desktopBridge) {
+        if (!window.desktopBridge || window.desktopBridge.getClientPlatform() === "linux") {
           dismissContextMenu();
         }
       },
