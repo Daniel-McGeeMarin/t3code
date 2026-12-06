@@ -989,8 +989,8 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     ) : isBackgroundView ? (
       <EmptyState
-        title={gt("No background agents yet")}
-        detail={gt("Long-press any thread and choose Move to background.")}
+        title={gt`No background agents yet`}
+        detail={gt`Long-press any thread and choose Move to background.`}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     ) : (
