@@ -1303,7 +1303,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         ? [
             {
               id: "priority-clear-critical",
-              title: gt("Clear critical priority"),
+              title: gt`Clear critical priority`,
               image: "bell.badge",
               attributes: { destructive: true },
             } satisfies MenuAction,
@@ -1311,7 +1311,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         : [
             {
               id: "priority-critical",
-              title: gt("Critical priority"),
+              title: gt`Critical priority`,
               image: "bell.badge",
             } satisfies MenuAction,
           ]),
@@ -1329,23 +1329,23 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       highPriorityRow
         ? {
             id: "priority-default",
-            title: gt("Normal priority"),
+            title: gt`Normal priority`,
             image: "arrow.up.circle",
           }
         : {
             id: "priority-high",
-            title: gt("High priority"),
+            title: gt`High priority`,
             image: "arrow.up.circle",
           },
       backgroundAgentRow
         ? {
             id: "background-remove",
-            title: gt("Remove from background"),
+            title: gt`Remove from background`,
             image: "robot",
           }
         : {
             id: "background-add",
-            title: gt("Move to background"),
+            title: gt`Move to background`,
             image: "robot",
           },
     ],

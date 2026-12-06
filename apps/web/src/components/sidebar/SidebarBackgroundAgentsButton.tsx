@@ -54,7 +54,7 @@ export const SidebarBackgroundAgentsButton = memo(function SidebarBackgroundAgen
     }
   }
 
-  const label = gt("Background agents (Alt+Shift)");
+  const label = gt`Background agents (Alt+Shift)`;
   const handleClick = () => {
     setOpen(true);
     if (isOnUtilityPage) {

@@ -4001,7 +4001,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             type="button"
                             onClick={() => setSidebarView("threads")}
                             className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                            title={gt("Back to threads (Alt+Shift)")}
+                            title={gt`Back to threads (Alt+Shift)`}
                           >
                             <ArrowLeftIcon className="size-3" />
                             <span>Alt+Shift</span>

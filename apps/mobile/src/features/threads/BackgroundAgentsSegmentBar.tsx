@@ -37,7 +37,7 @@ export function BackgroundAgentsSegmentBar(props: {
               !isBg ? "text-foreground" : "text-muted-foreground",
             )}
           >
-            {gt("Threads")}
+            {gt`Threads`}
           </Text>
         </Pressable>
         <Pressable
@@ -72,8 +72,8 @@ export function BackgroundAgentsSegmentBar(props: {
             )}
           >
             {props.backgroundCount > 0
-              ? gt("Background ({count})", { count: props.backgroundCount })
-              : gt("Background")}
+              ? gt`Background (${{ count: props.backgroundCount }})`
+              : gt`Background`}
           </Text>
           {props.hasCriticalBackground ? (
             <View className="size-2 rounded-full bg-danger-foreground" />
