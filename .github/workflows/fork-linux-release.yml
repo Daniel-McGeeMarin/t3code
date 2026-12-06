@@ -87,7 +87,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y libsecret-1-dev pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1 imagemagick
+          sudo apt-get install -y libsecret-1-dev pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1 imagemagick patchelf
 
       - name: Cache Rust native helpers
         id: rust_cache
@@ -140,6 +140,37 @@ jobs:
           script="$(node -p "require('./package.json').scripts['build:desktop:bundle'] ? 'build:desktop:bundle' : 'build:desktop'")"
           vp run "$script"
 
+      - name: Stage resource monitor for CLI archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          target_dir="$RUNNER_TEMP/cli-resource-monitor/linux-x64"
+          mkdir -p "$target_dir"
+          cp "native/resource-monitor/target/x86_64-unknown-linux-gnu/release/t3-resource-monitor" "$target_dir/t3-resource-monitor"
+
+      - name: Build CLI single-executable
+        shell: bash
+        run: node apps/server/scripts/cli.ts build-exe --verbose
+
+      - name: Build and smoke-test Linux x64 CLI archive
+        shell: bash
+        env:
+          pnpm_config_cache_dir: ${{ steps.stage_pnpm.outputs.dir }}/cache
+          pnpm_config_store_dir: ${{ steps.stage_pnpm.outputs.dir }}/store
+          pnpm_config_prefer_offline: "true"
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ steps.stage_pnpm.outputs.dir }}"
+          node scripts/build-cli-archive.ts \
+            --platform linux \
+            --arch x64 \
+            --version "${{ steps.version.outputs.version }}" \
+            --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
+            --output-dir release-cli
+          node scripts/smoke-cli-archive.ts \
+            --archive release-cli/* \
+            --expect-version "${{ steps.version.outputs.version }}"
+
       - name: Package Linux x64 AppImage
         shell: bash
         env:
@@ -176,12 +207,20 @@ jobs:
             ls -la release/ || true
             exit 1
           fi
+          cli_archive="$(ls release-cli/t3-*-linux-x64.tar.gz | head -n 1)"
+          if [[ -z "$cli_archive" || ! -f "$cli_archive" ]]; then
+            echo "CLI archive not found in release-cli/" >&2
+            ls -la release-cli/ || true
+            exit 1
+          fi
           mkdir -p release-publish
           cp "$appimage" release-publish/T3-Code-x86_64.AppImage
+          cp "$cli_archive" "release-publish/$(basename "$cli_archive")"
+          cp "$cli_archive" release-publish/t3-linux-x64.tar.gz
           if [[ -f release/latest-linux.yml ]]; then
             cp release/latest-linux.yml release-publish/latest-linux.yml
           fi
-          (cd release-publish && sha256sum T3-Code-x86_64.AppImage > SHA256SUMS.txt)
+          (cd release-publish && sha256sum T3-Code-x86_64.AppImage "$(basename "$cli_archive")" t3-linux-x64.tar.gz > SHA256SUMS.txt)
           ls -lh release-publish/
 
       - name: Upload Linux AppImage artifact
