@@ -1413,7 +1413,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         render={
           <button
             type="button"
-            aria-label={gt("Clear critical priority")}
+            aria-label={gt`Clear critical priority`}
             data-testid={`sidebar-critical-indicator-${thread.id}`}
             onClick={handleClearCriticalClick}
             className="inline-flex cursor-pointer items-center rounded-sm text-red-500 outline-none transition-colors hover:text-red-400 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -1421,17 +1421,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         }
         label={
           criticalPriority.reason
-            ? gt("Critical priority: {reason} · Click to clear", {
-                reason: criticalPriority.reason,
-              })
-            : gt("Critical priority · Click to clear")
+            ? gt`Critical priority: ${{ reason: criticalPriority.reason }} · Click to clear`
+            : gt`Critical priority · Click to clear`
         }
       >
         <SirenIcon aria-hidden className="size-3.5 shrink-0 animate-pulse" />
       </SharedTooltipTrigger>
     ) : (
       <SirenIcon
-        aria-label={gt("Critical priority")}
+        aria-label={gt`Critical priority`}
         role="img"
         className="size-3.5 shrink-0 text-red-500 animate-pulse"
       />
@@ -1442,7 +1440,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         render={
           <button
             type="button"
-            aria-label={gt("Clear high priority")}
+            aria-label={gt`Clear high priority`}
             data-testid={`sidebar-priority-indicator-${thread.id}`}
             onClick={handleClearPriorityClick}
             className="inline-flex cursor-pointer items-center rounded-sm text-amber-500 outline-none transition-colors hover:text-amber-400 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -1458,7 +1456,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       </SharedTooltipTrigger>
     ) : (
       <ChevronsUpIcon
-        aria-label={gt("High priority")}
+        aria-label={gt`High priority`}
         role="img"
         className="size-3.5 shrink-0 text-amber-500"
       />
