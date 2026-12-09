@@ -1,5 +1,6 @@
 let criticalAudioContext: AudioContext | undefined;
 let lastPlayedAtMs = 0;
+const activeNodes = new Set<{ readonly osc: OscillatorNode; readonly gain: GainNode }>();
 
 const MIN_RETRIGGER_GAP_MS = 1200;
 
@@ -8,6 +9,27 @@ export function unlockCriticalPriorityAudio(): void {
   criticalAudioContext ??= new AudioContext();
   if (criticalAudioContext.state === "suspended") {
     void criticalAudioContext.resume().catch(() => undefined);
+  }
+}
+
+/**
+ * Immediately silences any currently playing critical alert chime notes.
+ */
+export function stopCriticalPrioritySound(): void {
+  const ctx = criticalAudioContext;
+  for (const node of [...activeNodes]) {
+    activeNodes.delete(node);
+    try {
+      if (ctx) {
+        node.gain.gain.cancelScheduledValues(ctx.currentTime);
+        node.gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      }
+      node.osc.stop();
+      node.osc.disconnect();
+      node.gain.disconnect();
+    } catch {
+      // Ignore already-stopped nodes.
+    }
   }
 }
 
@@ -44,6 +66,12 @@ export async function playCriticalPrioritySound(): Promise<void> {
   for (const tone of tones) {
     const oscillator = context.createOscillator();
     const gain = context.createGain();
+    const handle = { osc: oscillator, gain };
+    activeNodes.add(handle);
+    oscillator.addEventListener("ended", () => {
+      activeNodes.delete(handle);
+    });
+
     oscillator.type = "triangle";
     oscillator.frequency.setValueAtTime(tone.freq, baseTime + tone.start);
 

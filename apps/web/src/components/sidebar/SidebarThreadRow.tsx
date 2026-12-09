@@ -58,6 +58,7 @@ import {
   PinOffIcon,
   ShieldQuestionIcon,
   SirenIcon,
+  VolumeXIcon,
   SquarePenIcon,
   TerminalIcon,
   Undo2Icon,
@@ -149,6 +150,10 @@ import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import { InlineButton } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import {
+  silenceCriticalPrioritySound,
+  useIsCriticalThreadRinging,
+} from "../ThreadCriticalPriorityCoordinator";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   SidebarThreadHostPressureIcon,
@@ -855,6 +860,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const { setPriority } = useThreadPriorityActions();
   const criticalPriority = useThreadCriticalPriority(threadRef);
   const isCriticalPriority = criticalPriority !== null;
+  const isCriticalRinging = useIsCriticalThreadRinging(threadKey);
   const { clearCriticalPriority } = useBackgroundAndCriticalActions();
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
   const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
@@ -1407,26 +1413,49 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     event.stopPropagation();
     setPriority(threadRef, "default");
   };
+  const handleSilenceCriticalClick = (event: ReactMouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    silenceCriticalPrioritySound(threadKey);
+  };
   const priorityIndicator = isCriticalPriority ? (
     !sortable?.isDragging ? (
-      <SharedTooltipTrigger
-        render={
-          <button
-            type="button"
-            aria-label={gt`Clear critical priority`}
-            data-testid={`sidebar-critical-indicator-${thread.id}`}
-            onClick={handleClearCriticalClick}
-            className="inline-flex cursor-pointer items-center rounded-sm text-red-500 outline-none transition-colors hover:text-red-400 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          />
-        }
-        label={
-          criticalPriority.reason
-            ? gt`Critical priority: ${{ reason: criticalPriority.reason }} · Click to clear`
-            : gt`Critical priority · Click to clear`
-        }
-      >
-        <SirenIcon aria-hidden className="size-3.5 shrink-0 animate-pulse" />
-      </SharedTooltipTrigger>
+      <span className="inline-flex items-center gap-1">
+        {isCriticalRinging ? (
+          <SharedTooltipTrigger
+            render={
+              <button
+                type="button"
+                aria-label={gt`Silence alert sound`}
+                data-testid={`sidebar-critical-silence-${thread.id}`}
+                onClick={handleSilenceCriticalClick}
+                className="inline-flex cursor-pointer items-center rounded-sm text-red-500 outline-none transition-colors hover:text-red-300 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              />
+            }
+            label={gt`Silence alert sound (keeps critical priority)`}
+          >
+            <VolumeXIcon aria-hidden className="size-3.5 shrink-0" />
+          </SharedTooltipTrigger>
+        ) : null}
+        <SharedTooltipTrigger
+          render={
+            <button
+              type="button"
+              aria-label={gt`Clear critical priority`}
+              data-testid={`sidebar-critical-indicator-${thread.id}`}
+              onClick={handleClearCriticalClick}
+              className="inline-flex cursor-pointer items-center rounded-sm text-red-500 outline-none transition-colors hover:text-red-400 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            />
+          }
+          label={
+            criticalPriority.reason
+              ? gt`Critical priority: ${{ reason: criticalPriority.reason }} · Click to clear`
+              : gt`Critical priority · Click to clear`
+          }
+        >
+          <SirenIcon aria-hidden className="size-3.5 shrink-0 animate-pulse" />
+        </SharedTooltipTrigger>
+      </span>
     ) : (
       <SirenIcon
         aria-label={gt`Critical priority`}
