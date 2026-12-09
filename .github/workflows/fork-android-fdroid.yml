@@ -183,6 +183,7 @@ jobs:
           path: release-android/*
           if-no-files-found: error
           compression-level: 0
+          retention-days: 1
           retention-days: 7
 
       - name: Publish Android APK GitHub Release
