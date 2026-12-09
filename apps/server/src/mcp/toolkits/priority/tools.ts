@@ -12,11 +12,11 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadPriorityTool = Tool.make("t3_thread_priority", {
   description:
-    "Set a thread's T3 priority: 'critical' raises the T3 Critical Priority alert (above Pinned, flashing red, plays T3 sound; does not ring founder-alarm), 'high' promotes it, 'normal' clears critical/high once resolved. Omit `threadId` for this thread.",
+    "Manage a thread's T3 priority and Background Agents tab membership. Omit `threadId` for this thread. `priority` (optional when only toggling `background`): 'critical' raises the T3 Critical Priority alert (above Pinned, flashing red, plays T3 sound; does not ring founder-alarm), 'clear_critical' clears Critical Priority while preserving High Priority if set, 'high' promotes it (clearing critical), and 'normal' clears both critical and high. `background`: true adds to Background Agents tab, false removes it.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
-    priority: Schema.Literals(["critical", "high", "normal"]),
+    priority: Schema.optional(Schema.Literals(["critical", "high", "normal", "clear_critical"])),
     reason: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
     background: Schema.optional(Schema.Boolean),
   }),

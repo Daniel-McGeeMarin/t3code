@@ -20,8 +20,8 @@ export const layer = McpToolAccess.toLayer(PriorityToolkit, {
       const nowMs = yield* Clock.currentTimeMillis;
       const triggeredAt = input.priority === "critical" ? DateTime.formatIso(now) : undefined;
 
-      const patch: ServerSettingsPatch = {
-        ...(triggeredAt !== undefined
+      const priorityPatch: ServerSettingsPatch =
+        input.priority === "critical" && triggeredAt !== undefined
           ? {
               criticalPriorityThreads: {
                 [threadId]:
@@ -30,30 +30,51 @@ export const layer = McpToolAccess.toLayer(PriorityToolkit, {
                     : { triggeredAt },
               },
             }
-          : input.priority === "high"
+          : input.priority === "clear_critical"
             ? {
                 criticalPriorityThreads: { [threadId]: null },
-                highPriorityThreads: { [threadId]: true },
               }
-            : {
-                criticalPriorityThreads: { [threadId]: null },
-                highPriorityThreads: { [threadId]: null },
-              }),
-        ...(input.background === true && current.backgroundAgentThreads[threadId] === undefined
+            : input.priority === "high"
+              ? {
+                  criticalPriorityThreads: { [threadId]: null },
+                  highPriorityThreads: { [threadId]: true },
+                }
+              : input.priority === "normal"
+                ? {
+                    criticalPriorityThreads: { [threadId]: null },
+                    highPriorityThreads: { [threadId]: null },
+                  }
+                : {};
+
+      const backgroundPatch: ServerSettingsPatch =
+        input.background === true && current.backgroundAgentThreads[threadId] === undefined
           ? { backgroundAgentThreads: { [threadId]: nowMs } }
           : input.background === false
             ? { backgroundAgentThreads: { [threadId]: null } }
-            : {}),
+            : {};
+
+      const patch: ServerSettingsPatch = {
+        ...priorityPatch,
+        ...backgroundPatch,
       };
 
-      const updated = yield* settingsService
-        .updateSettings(patch)
-        .pipe(Effect.mapError(unavailable));
+      const updated =
+        Object.keys(patch).length > 0
+          ? yield* settingsService.updateSettings(patch).pipe(Effect.mapError(unavailable))
+          : current;
+
+      const activeCritical = updated.criticalPriorityThreads[threadId];
+      const effectivePriority: "critical" | "high" | "normal" =
+        activeCritical !== undefined
+          ? "critical"
+          : updated.highPriorityThreads[threadId] === true
+            ? "high"
+            : "normal";
 
       return {
         threadId,
-        priority: input.priority,
-        ...(triggeredAt !== undefined ? { triggeredAt } : {}),
+        priority: effectivePriority,
+        ...(activeCritical !== undefined ? { triggeredAt: activeCritical.triggeredAt } : {}),
         background: updated.backgroundAgentThreads[threadId] !== undefined,
       };
     }),

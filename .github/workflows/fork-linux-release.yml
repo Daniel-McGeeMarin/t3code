@@ -76,7 +76,8 @@ jobs:
           (cd apps/server && vp exec effect-tsgo tsrs --noEmit) > /tmp/server-tc.log 2>&1 || { grep -v "suggestion TS377141" /tmp/server-tc.log || tail -n 50 /tmp/server-tc.log; exit 1; }
           (cd apps/web && vp exec effect-tsgo tsrs --noEmit)
           (cd apps/web && vp test run --project unit src/uiStateStore.test.ts src/components/threadActionMenu.logic.test.ts)
-          (cd apps/server && vp test run src/speech/CloudSpeech.test.ts)
+          (cd apps/server && vp test run src/speech/CloudSpeech.test.ts src/mcp/toolkits/priority/handlers.test.ts)
+          (cd packages/provider-core && vp test run src/server/orchestrationInstructions.test.ts)
           (cd packages/client-runtime && vp test run src/voice-input/controller.test.ts)
 
       - name: Align package versions

@@ -74,4 +74,11 @@ describe("T3 device instructions", () => {
     assert.include(withProxy, "tool_call({ name, arguments })");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
   });
+
+  it("documents t3_thread_priority background, high, critical, and clear_critical modes", () => {
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "`t3_thread_priority`");
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "`background:true`/`false`");
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, '`"clear_critical"`');
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, '`"high"`');
+  });
 });
