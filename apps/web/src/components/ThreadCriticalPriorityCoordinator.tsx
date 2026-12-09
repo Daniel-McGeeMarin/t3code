@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { msg } from "gt-react";
 import { m } from "../i18n/messages";
 import type { AnyRouter } from "@tanstack/react-router";
@@ -10,6 +11,7 @@ import { SirenIcon } from "lucide-react";
 
 import {
   playCriticalPrioritySound,
+  stopCriticalPrioritySound,
   unlockCriticalPriorityAudio,
 } from "../lib/criticalPrioritySound";
 import { environmentSummaries } from "../state/presentation";
@@ -18,7 +20,8 @@ import { environmentShell } from "../state/shell";
 import { threadNotificationTag } from "../threadNotifications";
 import { toastManager } from "./ui/toast";
 
-const REMINDER_INTERVAL_MS = 20_000;
+const REMINDER_INTERVAL_MS = 15_000;
+const MAX_RING_DURATION_MS = 45_000;
 
 interface WatchedEnv {
   readonly unsubscribe: () => void;
@@ -26,20 +29,53 @@ interface WatchedEnv {
   readonly seenTriggeredAt: Map<string, string>;
 }
 
+// Reactive store of currently ringing thread keys so UI (e.g. sidebar rows) can offer 1-click silence
+// without clearing the visual Critical Priority state.
+let activeRingingSnapshot: ReadonlySet<string> = new Set();
+const ringingListeners = new Set<() => void>();
+let activeSilenceHandler: ((key?: string) => void) | null = null;
+
+function publishRingingKeys(keys: Iterable<string>): void {
+  activeRingingSnapshot = new Set(keys);
+  for (const listener of ringingListeners) listener();
+}
+
+function subscribeRingingKeys(listener: () => void): () => void {
+  ringingListeners.add(listener);
+  return () => {
+    ringingListeners.delete(listener);
+  };
+}
+
+export function useIsCriticalThreadRinging(key: string): boolean {
+  const snapshot = useSyncExternalStore(
+    subscribeRingingKeys,
+    () => activeRingingSnapshot,
+    () => activeRingingSnapshot,
+  );
+  return snapshot.has(key);
+}
+
+/** Silences a ringing critical alert's sound (or all ringing alerts if omitted) without clearing Critical Priority. */
+export function silenceCriticalPrioritySound(key?: string): void {
+  activeSilenceHandler?.(key);
+}
+
 /**
  * Watches ServerSettings.criticalPriorityThreads across all environments.
  * When a new critical alert fires, plays the T3 critical sound, shows an urgent toast or
- * desktop notification, and repeats the reminder sound every 20s until the user opens the
- * thread or clears Critical Priority.
+ * desktop notification, and repeats the reminder sound for up to 45s until silenced,
+ * opened, dismissed, or cleared.
  */
 export function startCriticalPriorityCoordinator(
   registry: AtomRegistry.AtomRegistry,
   router: AnyRouter,
 ): () => void {
   const watched = new Map<EnvironmentId, WatchedEnv>();
-  // Thread keys currently ringing reminders until opened or cleared.
-  const ringingKeys = new Set<string>();
+  // Thread keys currently ringing -> epoch ms deadline (capped at MAX_RING_DURATION_MS).
+  const ringingDeadlines = new Map<string, number>();
   const openToasts = new Map<string, ReturnType<typeof toastManager.add>>();
+  const openNotifications = new Map<string, Notification>();
   let reminderTimer: ReturnType<typeof setInterval> | null = null;
 
   if (window.desktopBridge) {
@@ -57,10 +93,46 @@ export function startCriticalPriorityCoordinator(
     return threadKey({ environmentId: params.environmentId, threadId: params.threadId });
   };
 
+  const closeToastForKey = (key: string) => {
+    const toastId = openToasts.get(key);
+    if (toastId !== undefined) {
+      openToasts.delete(key);
+      toastManager.close(toastId);
+    }
+  };
+
+  const closeNotificationForKey = (key: string) => {
+    const notification = openNotifications.get(key);
+    if (notification !== undefined) {
+      openNotifications.delete(key);
+      try {
+        notification.close();
+      } catch {
+        // Ignore platform notification close failure.
+      }
+    }
+  };
+
+  const pruneExpiredRinging = (nowMs: number) => {
+    let changed = false;
+    for (const [key, deadlineMs] of [...ringingDeadlines.entries()]) {
+      if (nowMs >= deadlineMs) {
+        ringingDeadlines.delete(key);
+        closeToastForKey(key);
+        closeNotificationForKey(key);
+        changed = true;
+      }
+    }
+    if (changed) {
+      publishRingingKeys(ringingDeadlines.keys());
+    }
+  };
+
   const syncReminderTimer = () => {
-    if (ringingKeys.size > 0 && reminderTimer === null) {
+    if (ringingDeadlines.size > 0 && reminderTimer === null) {
       reminderTimer = setInterval(() => {
-        if (ringingKeys.size === 0) {
+        pruneExpiredRinging(Date.now());
+        if (ringingDeadlines.size === 0) {
           if (reminderTimer !== null) {
             clearInterval(reminderTimer);
             reminderTimer = null;
@@ -69,24 +141,43 @@ export function startCriticalPriorityCoordinator(
         }
         void playCriticalPrioritySound();
       }, REMINDER_INTERVAL_MS);
-    } else if (ringingKeys.size === 0 && reminderTimer !== null) {
+    } else if (ringingDeadlines.size === 0 && reminderTimer !== null) {
       clearInterval(reminderTimer);
       reminderTimer = null;
     }
   };
 
-  const closeToastForKey = (key: string) => {
-    const toastId = openToasts.get(key);
-    if (toastId !== undefined) {
-      toastManager.close(toastId);
-      openToasts.delete(key);
+  const stopRingingKey = (key: string) => {
+    const wasRinging = ringingDeadlines.delete(key);
+    closeToastForKey(key);
+    closeNotificationForKey(key);
+    if (wasRinging) {
+      publishRingingKeys(ringingDeadlines.keys());
     }
+    if (ringingDeadlines.size === 0) {
+      stopCriticalPrioritySound();
+    }
+    syncReminderTimer();
   };
 
-  const stopRingingKey = (key: string) => {
-    ringingKeys.delete(key);
-    closeToastForKey(key);
+  const stopAllRinging = () => {
+    const hadAny = ringingDeadlines.size > 0;
+    ringingDeadlines.clear();
+    for (const key of [...openToasts.keys()]) closeToastForKey(key);
+    for (const key of [...openNotifications.keys()]) closeNotificationForKey(key);
+    stopCriticalPrioritySound();
+    if (hadAny) {
+      publishRingingKeys(ringingDeadlines.keys());
+    }
     syncReminderTimer();
+  };
+
+  activeSilenceHandler = (key?: string) => {
+    if (key) {
+      stopRingingKey(key);
+    } else {
+      stopAllRinging();
+    }
   };
 
   const resolveThreadTitle = (environmentId: EnvironmentId, threadId: ThreadId): string => {
@@ -113,7 +204,8 @@ export function startCriticalPriorityCoordinator(
     void playCriticalPrioritySound();
 
     if (!isViewing) {
-      ringingKeys.add(key);
+      ringingDeadlines.set(key, Date.now() + MAX_RING_DURATION_MS);
+      publishRingingKeys(ringingDeadlines.keys());
       syncReminderTimer();
     }
 
@@ -123,12 +215,25 @@ export function startCriticalPriorityCoordinator(
         type: "error",
         title: m(msg("Critical priority")),
         description: detail,
+        timeout: MAX_RING_DURATION_MS,
         onRemove: () => {
-          if (openToasts.get(key) === toastId) openToasts.delete(key);
+          if (openToasts.get(key) === toastId) {
+            openToasts.delete(key);
+            stopRingingKey(key);
+          }
         },
         data: {
           hideCopyButton: true,
           leadingIcon: <SirenIcon aria-hidden className="size-4 text-red-500 animate-pulse" />,
+          onClose: () => {
+            stopRingingKey(key);
+          },
+          secondaryActionProps: {
+            children: m(msg("Silence")),
+            onClick: () => {
+              stopRingingKey(key);
+            },
+          },
         },
         actionProps: {
           children: m(msg("Open thread")),
@@ -147,13 +252,14 @@ export function startCriticalPriorityCoordinator(
 
     if (typeof Notification !== "undefined" && Notification.permission === "granted") {
       try {
+        closeNotificationForKey(key);
         const notification = new Notification(m(msg("Critical priority")), {
           body: detail,
           tag: `critical:${threadNotificationTag(environmentId, threadId)}`,
           requireInteraction: true,
         });
+        openNotifications.set(key, notification);
         notification.addEventListener("click", () => {
-          notification.close();
           stopRingingKey(key);
           window.focus();
           void window.desktopBridge?.revealWindow().catch(() => undefined);
@@ -161,6 +267,12 @@ export function startCriticalPriorityCoordinator(
             to: "/$environmentId/$threadId",
             params: { environmentId, threadId },
           });
+        });
+        notification.addEventListener("close", () => {
+          if (openNotifications.get(key) === notification) {
+            openNotifications.delete(key);
+            stopRingingKey(key);
+          }
         });
       } catch {
         // Ignore platform notification rejection.
@@ -233,7 +345,7 @@ export function startCriticalPriorityCoordinator(
 
   const silenceOpenedThread = () => {
     const opened = activeRouteThreadKey();
-    if (opened && ringingKeys.has(opened)) {
+    if (opened && ringingDeadlines.has(opened)) {
       stopRingingKey(opened);
     }
   };
@@ -247,6 +359,7 @@ export function startCriticalPriorityCoordinator(
   syncEnvironments();
 
   return () => {
+    activeSilenceHandler = null;
     unsubscribeEnvs();
     unsubscribeRoute();
     window.removeEventListener("focus", silenceOpenedThread);
@@ -254,11 +367,6 @@ export function startCriticalPriorityCoordinator(
     document.removeEventListener("keydown", unlockCriticalPriorityAudio);
     for (const entry of watched.values()) entry.unsubscribe();
     watched.clear();
-    for (const key of [...openToasts.keys()]) closeToastForKey(key);
-    ringingKeys.clear();
-    if (reminderTimer !== null) {
-      clearInterval(reminderTimer);
-      reminderTimer = null;
-    }
+    stopAllRinging();
   };
 }
