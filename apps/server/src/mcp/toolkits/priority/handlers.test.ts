@@ -20,12 +20,12 @@ import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testk
 import * as PriorityHandlers from "./handlers.ts";
 import { PriorityToolkit } from "./tools.ts";
 
-interface PriorityToolCallArgs {
+type PriorityToolCallArgs = {
   readonly threadId?: ThreadId;
   readonly priority?: "critical" | "high" | "normal" | "clear_critical";
   readonly reason?: string;
   readonly background?: boolean;
-}
+};
 
 const makeHarness = (initialSettings?: Partial<ServerSettingsModel>) => {
   const threadId = ThreadId.make("priority-thread");
