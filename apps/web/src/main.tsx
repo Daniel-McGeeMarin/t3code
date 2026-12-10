@@ -5,6 +5,7 @@ import "@fontsource-variable/inter";
 import "./index.css";
 
 import { trackKeyboardLayout } from "./keyboardLayout";
+import { trackActivityTelemetry } from "./activityTelemetry";
 import { hasCloudPublicConfig } from "./cloud/publicConfig";
 import { isElectron } from "./env";
 import { startAppServices } from "./appInit";
@@ -14,6 +15,9 @@ import { chunkLoadState } from "./lib/chunkReloadGuard";
 
 const stopTrackingKeyboardLayout = trackKeyboardLayout();
 import.meta.hot?.dispose(stopTrackingKeyboardLayout);
+
+const stopTrackingActivityTelemetry = trackActivityTelemetry();
+import.meta.hot?.dispose(stopTrackingActivityTelemetry);
 
 const router = startAppServices();
 
