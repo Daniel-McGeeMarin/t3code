@@ -91,7 +91,7 @@ jobs:
         run: |
           set -euo pipefail
           vp run --filter @t3tools/contracts --filter @t3tools/shared --filter @t3tools/client-runtime --filter @t3tools/mobile typecheck
-          (cd apps/mobile && vp test run --project unit --project react src/features/voice-input/VoiceInputProvider.test.ts src/features/voice-input/useVoiceInputController.test.tsx src/features/voice-input/voiceDestination.test.ts)
+          (cd apps/mobile && vp test run --project unit --project react src/features/voice-input/VoiceInputProvider.test.ts src/features/voice-input/useVoiceInputController.test.tsx src/features/voice-input/voiceDestination.test.ts src/state/use-composer-drafts.test.ts src/features/cloud/CloudAuthProvider.test.ts)
 
       - name: Setup Java 17
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
@@ -336,10 +336,10 @@ jobs:
           ls -la "$FDROID_DIR/repo/"
 
       - name: Upload GitHub Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: ${{ runner.temp }}/fdroid-site
 
       - name: Deploy F-Droid repo to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
