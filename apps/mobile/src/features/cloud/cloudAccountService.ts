@@ -16,6 +16,7 @@ import { runtime } from "../../lib/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   getComposerCloudAccountId,
+  isComposerDraftPersistenceError,
   restoreCloudComposerDrafts,
 } from "../../state/use-composer-drafts";
 import {
@@ -93,12 +94,33 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
   onSignOutTransition: clearConnectOnboardingRequest,
   cleanUp: ({ source, accountId, wasActive }) => cleanUpCloudAccount(source, accountId, wasActive),
   prepare: async ({ source, accountId, isCurrent }) => {
-    const storedAccount = await getComposerCloudAccountId();
+    let storedAccount: string | null = null;
+    let draftsAvailable = true;
+    try {
+      storedAccount = await getComposerCloudAccountId();
+    } catch (error) {
+      if (!isComposerDraftPersistenceError(error)) throw error;
+      draftsAvailable = false;
+      console.warn(
+        "[cloud-account] composer drafts unavailable during activation; continuing without draft restore:",
+        error.message,
+        String(error.cause),
+      );
+    }
     if (storedAccount !== null && storedAccount !== accountId) {
       await cleanUpCloudAccount(source, storedAccount, false);
     }
-    if (!isCurrent()) return;
-    await restoreCloudComposerDrafts(accountId);
+    if (!isCurrent() || !draftsAvailable) return;
+    try {
+      await restoreCloudComposerDrafts(accountId);
+    } catch (error) {
+      if (!isComposerDraftPersistenceError(error)) throw error;
+      console.warn(
+        "[cloud-account] failed to restore composer drafts during activation; continuing:",
+        error.message,
+        String(error.cause),
+      );
+    }
   },
   activate: ({ source, accountId, isAccountTransition }) => {
     activateCloudRelayAccount(accountId, clerkTokenReader(source));

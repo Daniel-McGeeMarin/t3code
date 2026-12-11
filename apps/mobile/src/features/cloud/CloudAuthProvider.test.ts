@@ -9,7 +9,10 @@ import {
 } from "./cloudAccountService";
 import { setAgentAwarenessRelayTokenProvider } from "../agent-awareness/remoteRegistration";
 import { requestConnectOnboarding } from "./connectOnboarding";
-import { restoreCloudComposerDrafts } from "../../state/use-composer-drafts";
+import {
+  getComposerCloudAccountId,
+  restoreCloudComposerDrafts,
+} from "../../state/use-composer-drafts";
 
 vi.mock("@clerk/expo", () => ({
   ClerkProvider: vi.fn(),
@@ -38,6 +41,11 @@ vi.mock("./connectOnboarding", () => ({
   requestConnectOnboarding: vi.fn(),
 }));
 vi.mock("../../state/use-composer-drafts", () => ({
+  isComposerDraftPersistenceError: (value: unknown) =>
+    typeof value === "object" &&
+    value !== null &&
+    "_tag" in value &&
+    value._tag === "ComposerDraftPersistenceError",
   getComposerCloudAccountId: vi.fn(async () => null),
   restoreCloudComposerDrafts: vi.fn(async () => undefined),
 }));
@@ -107,5 +115,32 @@ describe("cloudAccountService", () => {
     expect(vi.mocked(restoreCloudComposerDrafts)).toHaveBeenCalledWith("account-1");
     // Clerk already had this account on its first emission, so this is not a fresh sign-in.
     expect(vi.mocked(requestConnectOnboarding)).not.toHaveBeenCalled();
+  });
+
+  it("still activates the signed-in account when composer draft persistence fails to decode", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      vi.mocked(getComposerCloudAccountId).mockRejectedValueOnce(
+        Object.assign(new Error("Composer draft persistence operation decode failed for composer-drafts/drafts.json."), {
+          _tag: "ComposerDraftPersistenceError",
+          operation: "decode",
+          directory: "composer-drafts",
+          fileName: "drafts.json",
+          cause: new Error("bad draft"),
+        }),
+      );
+      const { clerk, emit } = fakeClerk();
+      using _detach = { [Symbol.dispose]: cloudAccountService.attach(clerk) };
+
+      emit("account-1");
+
+      await vi.waitFor(() =>
+        expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-1"),
+      );
+      expect(vi.mocked(restoreCloudComposerDrafts)).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

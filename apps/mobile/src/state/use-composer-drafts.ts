@@ -467,7 +467,7 @@ export class ComposerDraftPersistenceError extends Schema.TaggedError<ComposerDr
   }
 }
 
-const isComposerDraftPersistenceError = Schema.is(ComposerDraftPersistenceError);
+export const isComposerDraftPersistenceError = Schema.is(ComposerDraftPersistenceError);
 
 export interface ComposerDraft {
   readonly text: string;
@@ -585,6 +585,150 @@ const PersistedComposerDraftsSchema = Schema.Struct({
 const decodePersistedComposerDraftsDocument = Schema.decodeUnknownSync(
   PersistedComposerDraftsSchema,
 );
+const decodeComposerDraftOption = Schema.decodeUnknownOption(ComposerDraftSchema);
+const decodeDraftAttachmentOption = Schema.decodeUnknownOption(DraftComposerAttachmentSchema);
+const decodePersistedContextOption = Schema.decodeUnknownOption(PersistedComposerContextSchema);
+const decodeModelSelectionOption = Schema.decodeUnknownOption(ModelSelectionSchema);
+const decodeRuntimeModeOption = Schema.decodeUnknownOption(RuntimeModeSchema);
+const decodeInteractionModeOption = Schema.decodeUnknownOption(ProviderInteractionModeSchema);
+const decodeWorkspaceSelectionOption = Schema.decodeUnknownOption(
+  ComposerDraftWorkspaceSelectionSchema,
+);
+const decodeProjectOption = Schema.decodeUnknownOption(ComposerDraftProjectSchema);
+const decodeProviderOptionSelectionsOption = Schema.decodeUnknownOption(
+  Schema.Array(ProviderOptionSelectionSchema),
+);
+const decodeQueuedThreadMessageOption = Schema.decodeUnknownOption(QueuedThreadMessageSchema);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function salvageDraftEntry(raw: unknown): typeof ComposerDraftSchema.Type | null {
+  const strict = decodeComposerDraftOption(raw);
+  if (Option.isSome(strict)) return strict.value;
+  if (!isPlainRecord(raw) || typeof raw.text !== "string") return null;
+
+  const attachments: Array<typeof DraftComposerAttachmentSchema.Type> = [];
+  if (Array.isArray(raw.attachments)) {
+    for (const item of raw.attachments) {
+      const decoded = decodeDraftAttachmentOption(item);
+      if (Option.isSome(decoded)) attachments.push(decoded.value);
+    }
+  }
+  const context =
+    raw.context !== undefined ? Option.getOrUndefined(decodePersistedContextOption(raw.context)) : undefined;
+  const importedShareIds = Array.isArray(raw.importedShareIds)
+    ? raw.importedShareIds.filter((id): id is string => typeof id === "string")
+    : undefined;
+  const modelSelection =
+    raw.modelSelection !== undefined
+      ? Option.getOrUndefined(decodeModelSelectionOption(raw.modelSelection))
+      : undefined;
+  const runtimeMode =
+    raw.runtimeMode !== undefined
+      ? Option.getOrUndefined(decodeRuntimeModeOption(raw.runtimeMode))
+      : undefined;
+  const interactionMode =
+    raw.interactionMode !== undefined
+      ? Option.getOrUndefined(decodeInteractionModeOption(raw.interactionMode))
+      : undefined;
+  const freshContext = typeof raw.freshContext === "boolean" ? raw.freshContext : undefined;
+  const workspaceSelection =
+    raw.workspaceSelection !== undefined
+      ? Option.getOrUndefined(decodeWorkspaceSelectionOption(raw.workspaceSelection))
+      : undefined;
+  const project =
+    raw.project !== undefined ? Option.getOrUndefined(decodeProjectOption(raw.project)) : undefined;
+
+  return {
+    text: raw.text,
+    attachments,
+    ...(context !== undefined ? { context } : {}),
+    ...(importedShareIds && importedShareIds.length > 0 ? { importedShareIds } : {}),
+    ...(modelSelection !== undefined ? { modelSelection } : {}),
+    ...(runtimeMode !== undefined ? { runtimeMode } : {}),
+    ...(interactionMode !== undefined ? { interactionMode } : {}),
+    ...(freshContext !== undefined ? { freshContext } : {}),
+    ...(workspaceSelection !== undefined ? { workspaceSelection } : {}),
+    ...(project !== undefined ? { project } : {}),
+  };
+}
+
+function salvageDraftRecord(raw: unknown): Record<string, typeof ComposerDraftSchema.Type> {
+  if (!isPlainRecord(raw)) return {};
+  const result: Record<string, typeof ComposerDraftSchema.Type> = {};
+  for (const [key, entry] of Object.entries(raw)) {
+    const salvaged = salvageDraftEntry(entry);
+    if (salvaged !== null) result[key] = salvaged;
+  }
+  return result;
+}
+
+function salvageModelOptionMemory(raw: unknown): ModelOptionMemoryState {
+  if (!isPlainRecord(raw)) return {};
+  const result: Record<string, Record<string, ReadonlyArray<ProviderOptionSelection>>> = {};
+  for (const [instanceId, models] of Object.entries(raw)) {
+    if (!isPlainRecord(models)) continue;
+    const validModels: Record<string, ReadonlyArray<ProviderOptionSelection>> = {};
+    for (const [modelId, options] of Object.entries(models)) {
+      const decoded = decodeProviderOptionSelectionsOption(options);
+      if (Option.isSome(decoded)) validModels[modelId] = decoded.value;
+    }
+    if (Object.keys(validModels).length > 0) result[instanceId] = validModels;
+  }
+  return result;
+}
+
+function salvagePersistedComposerDraftsDocument(
+  raw: Record<string, unknown>,
+  strictError: unknown,
+): typeof PersistedComposerDraftsSchema.Type {
+  console.warn(
+    "[composer-drafts] strict decode failed on current schemaVersion; salvaging valid entries:",
+    String(strictError),
+  );
+  const drafts = salvageDraftRecord(raw.drafts);
+  const stickyModelSelection =
+    raw.stickyModelSelection !== undefined
+      ? Option.getOrUndefined(decodeModelSelectionOption(raw.stickyModelSelection))
+      : undefined;
+  const modelOptionMemory = salvageModelOptionMemory(raw.modelOptionMemory);
+  const cloudAccountId = typeof raw.cloudAccountId === "string" ? raw.cloudAccountId : undefined;
+
+  const signedOutDrafts: Record<
+    string,
+    {
+      readonly drafts: Record<string, typeof ComposerDraftSchema.Type>;
+      readonly queuedMessages: ReadonlyArray<typeof QueuedThreadMessageSchema.Type>;
+    }
+  > = {};
+  if (isPlainRecord(raw.signedOutDrafts)) {
+    for (const [accountId, saved] of Object.entries(raw.signedOutDrafts)) {
+      if (!isPlainRecord(saved)) continue;
+      const queuedMessages: Array<typeof QueuedThreadMessageSchema.Type> = [];
+      if (Array.isArray(saved.queuedMessages)) {
+        for (const item of saved.queuedMessages) {
+          const decoded = decodeQueuedThreadMessageOption(item);
+          if (Option.isSome(decoded)) queuedMessages.push(decoded.value);
+        }
+      }
+      signedOutDrafts[accountId] = {
+        drafts: salvageDraftRecord(saved.drafts),
+        queuedMessages,
+      };
+    }
+  }
+
+  return {
+    schemaVersion: COMPOSER_DRAFTS_SCHEMA_VERSION,
+    drafts,
+    ...(stickyModelSelection !== undefined ? { stickyModelSelection } : {}),
+    ...(Object.keys(modelOptionMemory).length > 0 ? { modelOptionMemory } : {}),
+    ...(cloudAccountId !== undefined ? { cloudAccountId } : {}),
+    ...(Object.keys(signedOutDrafts).length > 0 ? { signedOutDrafts } : {}),
+  };
+}
 
 const EMPTY_DRAFT: ComposerDraft = {
   text: "",
@@ -792,7 +936,16 @@ export function decodePersistedComposerState(value: unknown): {
   readonly modelOptionMemory: ModelOptionMemoryState;
   readonly cloudDrafts: ComposerCloudDraftState;
 } {
-  const parsed = decodePersistedComposerDraftsDocument(value);
+  let parsed: typeof PersistedComposerDraftsSchema.Type;
+  try {
+    parsed = decodePersistedComposerDraftsDocument(value);
+  } catch (strictError) {
+    if (isPlainRecord(value) && value.schemaVersion === COMPOSER_DRAFTS_SCHEMA_VERSION) {
+      parsed = salvagePersistedComposerDraftsDocument(value, strictError);
+    } else {
+      throw strictError;
+    }
+  }
   const now = new Date().toISOString();
   return {
     drafts: Object.fromEntries(
@@ -862,7 +1015,22 @@ async function loadPersistedComposerState(): Promise<
     operation = "read";
     const raw = await file.text();
     operation = "decode";
-    return decodePersistedComposerState(JSON.parse(raw) as unknown);
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(raw) as unknown;
+    } catch (parseError) {
+      console.warn(
+        "[composer-drafts] corrupt JSON in drafts.json; resetting to empty state:",
+        String(parseError),
+      );
+      return {
+        drafts: {},
+        stickyModelSelection: null,
+        modelOptionMemory: {},
+        cloudDrafts: { accountId: null, signedOut: {} },
+      };
+    }
+    return decodePersistedComposerState(parsedJson);
   } catch (cause) {
     throw new ComposerDraftPersistenceError({
       operation,
@@ -1200,16 +1368,18 @@ export function ensureComposerDraftsLoaded(): void {
   loadPromise = loading;
   void loading.catch((cause) => {
     if (loadPromise === loading) loadPromise = null;
+    const persistenceError = isComposerDraftPersistenceError(cause)
+      ? cause
+      : new ComposerDraftPersistenceError({
+          operation: "hydrate",
+          directory: COMPOSER_DRAFTS_DIRECTORY,
+          fileName: COMPOSER_DRAFTS_FILE,
+          cause,
+        });
     console.warn(
       "[composer-drafts] failed to hydrate drafts",
-      isComposerDraftPersistenceError(cause)
-        ? cause
-        : new ComposerDraftPersistenceError({
-            operation: "hydrate",
-            directory: COMPOSER_DRAFTS_DIRECTORY,
-            fileName: COMPOSER_DRAFTS_FILE,
-            cause,
-          }),
+      persistenceError,
+      String(persistenceError.cause),
     );
   });
 }

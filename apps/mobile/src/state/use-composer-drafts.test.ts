@@ -59,6 +59,9 @@ const composerDraftFileMocks = vi.hoisted(() => {
     setDocument(value: unknown) {
       document = JSON.stringify(value);
     },
+    setRawDocument(raw: string) {
+      document = raw;
+    },
     setReadError(error: Error | null) {
       readError = error;
     },
@@ -192,6 +195,7 @@ import {
   subscribeComposerDraftModelReconciliation,
   clearComposerDraftsEnvironment,
   composerDraftsAtom,
+  composerDraftsLoadedAtom,
   composerCloudDraftsAtom,
   createNewTaskDraft,
   createComposerDraftContextHistory,
@@ -1828,5 +1832,62 @@ describe("mobile composer drafts", () => {
       },
     });
     expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
+  });
+
+  it("salvages valid drafts, text, and cloudAccountId when a schemaVersion 1 document contains drifted entries", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const decoded = decodePersistedComposerState({
+        schemaVersion: 1,
+        cloudAccountId: "user_123",
+        stickyModelSelection: { instanceId: "", model: "" },
+        modelOptionMemory: {
+          codex: {
+            "gpt-5.6-sol": [{ id: "reasoningEffort", value: "high" }],
+            broken: [{ id: "", value: 123 }],
+          },
+        },
+        drafts: {
+          "env-1:good": { text: "still works", attachments: [] },
+          "env-1:drifted-model": {
+            text: "keep my text",
+            attachments: [
+              { id: "bad-image", type: "image", previewUri: "file:///x.png", name: "x.png", mimeType: "image/png", sizeBytes: 10 },
+            ],
+            modelSelection: { instanceId: "", model: "" },
+          },
+          "env-1:corrupt": "not-an-object",
+        },
+      });
+
+      expect(decoded.cloudDrafts.accountId).toBe("user_123");
+      expect(decoded.stickyModelSelection).toBeNull();
+      expect(decoded.modelOptionMemory).toEqual({
+        codex: {
+          "gpt-5.6-sol": [{ id: "reasoningEffort", value: "high" }],
+        },
+      });
+      expect(decoded.drafts).toEqual({
+        "env-1:good": { text: "still works", attachments: [] },
+        "env-1:drifted-model": { text: "keep my text", attachments: [] },
+      });
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("recovers to empty state when drafts.json contains truncated JSON", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      composerDraftFileMocks.setRawDocument('{"schemaVersion":1,"drafts":{');
+      resetComposerDraftsLoadState();
+      await waitForComposerDraftsLoaded();
+      expect(appAtomRegistry.get(composerDraftsLoadedAtom)).toBe(true);
+      expect(appAtomRegistry.get(composerDraftsAtom)).toEqual({});
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
