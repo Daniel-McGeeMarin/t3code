@@ -7,6 +7,7 @@ import { useScratchProject } from "../../hooks/useScratchProject";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   type EnvironmentId,
+  type ProjectId,
   type ProviderDriverKind,
   ProviderInstanceId,
   resolveProjectProviderInstanceEnabled,
@@ -135,6 +136,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   const allProjects = useProjects();
   const readRefs = useAtomCommand(vcsEnvironment.readRefs, { reportFailure: false });
   const { openScratchProject } = useScratchProject();
+  const openScratchProjectStable = useStableCallback(openScratchProject);
   const needsLoadBalancing = automaticEnvironment && !draftThread?.loadBalancedEnvironmentId;
   const loadBalancingCandidates = automaticEnvironment
     ? logicalProjectEnvironments
@@ -153,7 +155,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
                   (activeProviderInstanceId === null ||
                     provider.instanceId === activeProviderInstanceId) &&
                   provider.driver === selectedProvider &&
-                  (environment.serverConfig?.settings
+                  (environment.serverConfig?.settings && candidate.projectId !== null
                     ? resolveProjectProviderInstanceEnabled(
                         environment.serverConfig.settings,
                         candidate.projectId,
@@ -266,7 +268,12 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       const target = current.input.logicalProjectEnvironments.find(
         (candidate) => candidate.environmentId === environmentId,
       );
-      if (!target?.projectId) {
+      const resolvedProjectId =
+        target?.projectId ??
+        (activeProjectIsScratch && target
+          ? ((await openScratchProject(target.environmentId))?.id ?? null)
+          : null);
+      if (!target || !resolvedProjectId) {
         toastManager.add({
           type: "warning",
           ...loadBalancingSendWarning({
@@ -277,7 +284,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         });
         return false;
       }
-      const projectRef = scopeProjectRef(target.environmentId, target.projectId);
+      const projectRef = scopeProjectRef(target.environmentId, resolvedProjectId);
       const moved = changesProject(originalDraft, projectRef);
       const workspace = moved ? await readDestinationWorkspace(originalDraft, projectRef) : {};
       const isWorktree = (workspace.envMode ?? originalDraft.envMode) === "worktree";
@@ -290,7 +297,9 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       if (
         !readCurrentRouting()?.input.logicalProjectEnvironments.some(
           (candidate) =>
-            candidate.environmentId === environmentId && candidate.projectId === target.projectId,
+            candidate.environmentId === environmentId &&
+            (candidate.projectId === resolvedProjectId ||
+              (activeProjectIsScratch && candidate.projectId === null)),
         )
       )
         return false;
@@ -331,61 +340,101 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     const target = logicalProjectEnvironments.find(
       (environment) => environment.environmentId === loadBalancing.environmentId,
     );
-    if (!target?.projectId) return;
-    const draft = getDraftSession(draftId);
-    if (!draft) return;
-    const projectRef = scopeProjectRef(target.environmentId, target.projectId);
-    const base = worktreeBase(draft);
-    carryFanoutSelections(draft, target.environmentId);
-    setDraftThreadContext(draftId, {
-      projectRef,
-      environmentSelection: "auto",
-      loadBalancedEnvironmentId: target.environmentId,
-      ...(base === null ? {} : { branch: base }),
-    });
-    if (changesProject(draft, projectRef)) {
-      const current = { envMode: draft.envMode, startFromOrigin: draft.startFromOrigin };
-      const workspace = readDestinationWorkspace(draft, projectRef);
-      trackPendingWorkspaceDefault(
-        draftId,
-        projectRef,
-        current,
-        workspace.then((resolved) => ({ ...current, ...resolved })),
-      );
-      if (base !== null) {
-        // The base stays only while the destination keeps the draft a worktree and has the branch.
-        void Promise.all([workspace, readWorktreeBaseStable(projectRef, base)]).then(
-          ([resolvedWorkspace, resolvedBase]) => {
-            const latest = getDraftSession(draftId);
-            if (
-              latest?.environmentId !== projectRef.environmentId ||
-              latest.projectId !== projectRef.projectId ||
-              latest.environmentSelection !== "auto" ||
-              latest.worktreePath !== null ||
-              latest.branch !== base
-            )
-              return;
-            const branch =
-              (resolvedWorkspace.envMode ?? draft.envMode) !== "worktree"
-                ? null
-                : (resolvedBase ?? base);
-            if (branch !== base)
-              setDraftThreadContext(draftId, { environmentSelection: "auto", branch });
+    if (!target) return;
+    const applyResolvedTarget = (resolvedProjectId: ProjectId) => {
+      const draft = getDraftSession(draftId);
+      if (!draft) return;
+      const projectRef = scopeProjectRef(target.environmentId, resolvedProjectId);
+      const base = worktreeBase(draft);
+      carryFanoutSelections(draft, target.environmentId);
+      const destination = activeProjectIsScratch
+        ? allProjects.find(
+            (project) =>
+              project.environmentId === target.environmentId && project.id === resolvedProjectId,
+          )
+        : undefined;
+      if (activeProjectIsScratch && destination) {
+        setLogicalProjectDraftThreadId(
+          deriveLogicalProjectKeyFromSettings(destination, projectGroupingSettings),
+          projectRef,
+          draftId,
+          {
+            environmentSelection: "auto",
+            loadBalancedEnvironmentId: target.environmentId,
+            ...(base === null ? {} : { branch: base }),
           },
         );
+      } else {
+        setDraftThreadContext(draftId, {
+          projectRef,
+          environmentSelection: "auto",
+          loadBalancedEnvironmentId: target.environmentId,
+          ...(base === null ? {} : { branch: base }),
+        });
       }
+      if (changesProject(draft, projectRef)) {
+        const current = { envMode: draft.envMode, startFromOrigin: draft.startFromOrigin };
+        const workspace = readDestinationWorkspace(draft, projectRef);
+        trackPendingWorkspaceDefault(
+          draftId,
+          projectRef,
+          current,
+          workspace.then((resolved) => ({ ...current, ...resolved })),
+        );
+        if (base !== null) {
+          // The base stays only while the destination keeps the draft a worktree and has the branch.
+          void Promise.all([workspace, readWorktreeBaseStable(projectRef, base)]).then(
+            ([resolvedWorkspace, resolvedBase]) => {
+              const latest = getDraftSession(draftId);
+              if (
+                latest?.environmentId !== projectRef.environmentId ||
+                latest.projectId !== projectRef.projectId ||
+                latest.environmentSelection !== "auto" ||
+                latest.worktreePath !== null ||
+                latest.branch !== base
+              )
+                return;
+              const branch =
+                (resolvedWorkspace.envMode ?? draft.envMode) !== "worktree"
+                  ? null
+                  : (resolvedBase ?? base);
+              if (branch !== base)
+                setDraftThreadContext(draftId, { environmentSelection: "auto", branch });
+            },
+          );
+        }
+      }
+    };
+    if (target.projectId) {
+      applyResolvedTarget(target.projectId);
+      return;
     }
+    if (!activeProjectIsScratch) return;
+    let cancelled = false;
+    void openScratchProjectStable(target.environmentId).then((opened) => {
+      if (!cancelled && opened && !sendInFlightRef.current) {
+        applyResolvedTarget(opened.id);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [
     needsLoadBalancing,
     loadBalancing.pending,
     loadBalancing.environmentId,
     isEnvironmentChanging,
     draftId,
+    activeProjectIsScratch,
+    allProjects,
+    projectGroupingSettings,
     logicalProjectEnvironments,
+    openScratchProjectStable,
     sendInFlightRef,
     getDraftSession,
     setDraftThreadContext,
     readWorktreeBaseStable,
+    setLogicalProjectDraftThreadId,
   ]);
   // A change in flight belongs to the draft and project it started on.
   const environmentChangeRef = useRef<{
