@@ -27,6 +27,12 @@ type PriorityToolCallArgs = {
   readonly background?: boolean;
 };
 
+type AlertToolCallArgs = {
+  readonly threadId?: ThreadId;
+  readonly state: "needs_human" | "clear";
+  readonly reason?: string;
+};
+
 const makeHarness = (initialSettings?: Partial<ServerSettingsModel>) => {
   const threadId = ThreadId.make("priority-thread");
   const shell = liveThreadShell(threadId);
@@ -80,9 +86,23 @@ const makeHarness = (initialSettings?: Partial<ServerSettingsModel>) => {
       return chunks.at(-1)?.result;
     });
 
+  const callAlert = (args: AlertToolCallArgs) =>
+    Effect.gen(function* () {
+      const toolkit = yield* PriorityToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(PriorityHandlers.layer).pipe(Layer.provide(deps)),
+        ),
+      );
+      const chunks = yield* toolkit
+        .handle("t3_thread_alert", args)
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(deps));
+      return chunks.at(-1)?.result;
+    });
+
   return {
     threadId,
     call,
+    callAlert,
     getSettings: () => settings,
     getUpdateCount: () => updateCount,
   };
@@ -135,34 +155,96 @@ it.effect("clear_critical restores normal when thread was not high before critic
   }),
 );
 
-it.effect("toggling background without priority preserves existing high/critical priority", () =>
-  Effect.gen(function* () {
-    const h = makeHarness();
+it.effect(
+  "priority normal on a non-background high-priority thread clears critical but preserves high",
+  () =>
+    Effect.gen(function* () {
+      const h = makeHarness();
 
-    yield* h.call({ priority: "high" });
-    const bgOn = yield* h.call({ background: true });
-    expect(bgOn).toEqual({ threadId: h.threadId, priority: "high", background: true });
-    expect(h.getSettings().highPriorityThreads[h.threadId]).toBe(true);
-    const firstOrder = h.getSettings().backgroundAgentThreads[h.threadId];
+      yield* h.call({ priority: "high" });
+      yield* h.call({ priority: "critical", reason: "Need Tailscale OAuth" });
+      expect(h.getSettings().highPriorityThreads[h.threadId]).toBe(true);
+      expect(h.getSettings().criticalPriorityThreads[h.threadId]?.reason).toBe(
+        "Need Tailscale OAuth",
+      );
 
-    // Calling background:true again is a no-op and preserves ordering timestamp.
-    const updatesBefore = h.getUpdateCount();
-    const bgAgain = yield* h.call({ background: true });
-    expect(bgAgain).toEqual({ threadId: h.threadId, priority: "high", background: true });
-    expect(h.getSettings().backgroundAgentThreads[h.threadId]).toBe(firstOrder);
-    expect(h.getUpdateCount()).toBe(updatesBefore);
+      const cleared = yield* h.call({ priority: "normal" });
+      expect(cleared).toEqual({
+        threadId: h.threadId,
+        priority: "high",
+        preservedHighPriority: true,
+        background: false,
+      });
+      expect(h.getSettings().criticalPriorityThreads[h.threadId]).toBeUndefined();
+      expect(h.getSettings().highPriorityThreads[h.threadId]).toBe(true);
+    }),
+);
 
-    // Raising critical and toggling background off preserves critical.
-    yield* h.call({ priority: "critical", reason: "Urgent" });
-    const bgOff = yield* h.call({ background: false });
-    expect(bgOff).toMatchObject({ threadId: h.threadId, priority: "critical", background: false });
-    expect(h.getSettings().criticalPriorityThreads[h.threadId]?.reason).toBe("Urgent");
-    expect(h.getSettings().highPriorityThreads[h.threadId]).toBe(true);
+it.effect(
+  "t3_thread_alert raises and clears critical alert without ever modifying highPriorityThreads",
+  () =>
+    Effect.gen(function* () {
+      const h = makeHarness();
 
-    // Explicit normal clears both critical and high.
-    const normal = yield* h.call({ priority: "normal" });
-    expect(normal).toEqual({ threadId: h.threadId, priority: "normal", background: false });
-    expect(h.getSettings().criticalPriorityThreads[h.threadId]).toBeUndefined();
-    expect(h.getSettings().highPriorityThreads[h.threadId]).toBeUndefined();
-  }),
+      yield* h.call({ priority: "high" });
+      const raised = yield* h.callAlert({ state: "needs_human", reason: "Ready for cutover" });
+      expect(raised).toMatchObject({
+        threadId: h.threadId,
+        alert: "needs_human",
+        priority: "critical",
+        background: false,
+      });
+      expect(h.getSettings().criticalPriorityThreads[h.threadId]?.reason).toBe("Ready for cutover");
+      expect(h.getSettings().highPriorityThreads[h.threadId]).toBe(true);
+
+      const cleared = yield* h.callAlert({ state: "clear" });
+      expect(cleared).toEqual({
+        threadId: h.threadId,
+        alert: "clear",
+        priority: "high",
+        background: false,
+      });
+      expect(h.getSettings().criticalPriorityThreads[h.threadId]).toBeUndefined();
+      expect(h.getSettings().highPriorityThreads[h.threadId]).toBe(true);
+    }),
+);
+
+it.effect(
+  "toggling background without priority preserves existing high/critical priority, and background normal clears both",
+  () =>
+    Effect.gen(function* () {
+      const h = makeHarness();
+
+      yield* h.call({ priority: "high" });
+      const bgOn = yield* h.call({ background: true });
+      expect(bgOn).toEqual({ threadId: h.threadId, priority: "high", background: true });
+      expect(h.getSettings().highPriorityThreads[h.threadId]).toBe(true);
+      const firstOrder = h.getSettings().backgroundAgentThreads[h.threadId];
+
+      // Calling background:true again is a no-op and preserves ordering timestamp.
+      const updatesBefore = h.getUpdateCount();
+      const bgAgain = yield* h.call({ background: true });
+      expect(bgAgain).toEqual({ threadId: h.threadId, priority: "high", background: true });
+      expect(h.getSettings().backgroundAgentThreads[h.threadId]).toBe(firstOrder);
+      expect(h.getUpdateCount()).toBe(updatesBefore);
+
+      // Raising critical and clearing with normal on a background agent clears both critical and high.
+      yield* h.call({ priority: "critical", reason: "Urgent" });
+      const bgNormal = yield* h.call({ priority: "normal", background: true });
+      expect(bgNormal).toEqual({ threadId: h.threadId, priority: "normal", background: true });
+      expect(h.getSettings().criticalPriorityThreads[h.threadId]).toBeUndefined();
+      expect(h.getSettings().highPriorityThreads[h.threadId]).toBeUndefined();
+
+      // Removing background preserves high/critical when priority is omitted.
+      yield* h.call({ priority: "high" });
+      yield* h.call({ priority: "critical", reason: "Still urgent" });
+      const bgOff = yield* h.call({ background: false });
+      expect(bgOff).toMatchObject({
+        threadId: h.threadId,
+        priority: "critical",
+        background: false,
+      });
+      expect(h.getSettings().criticalPriorityThreads[h.threadId]?.reason).toBe("Still urgent");
+      expect(h.getSettings().highPriorityThreads[h.threadId]).toBe(true);
+    }),
 );
