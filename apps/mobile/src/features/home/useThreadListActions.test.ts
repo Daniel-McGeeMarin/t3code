@@ -30,8 +30,15 @@ const state = vi.hoisted(() => ({
   requests: [] as {
     action: string;
     environmentId: string;
-    input: { threadId: string; orderKey?: string; snoozedUntil?: string; reason?: string };
+    input: {
+      threadId?: string;
+      orderKey?: string;
+      snoozedUntil?: string;
+      reason?: string;
+      patch?: Record<string, unknown>;
+    };
   }[],
+  backgroundAgentThreadsByEnv: new Map<string, Record<string, number>>(),
   dialogs: [] as { onConfirm: () => void; onCancel?: () => void }[],
   alerts: [] as {
     title: string;
@@ -81,6 +88,18 @@ vi.mock("../../state/presentation", () => ({
 }));
 vi.mock("../../state/server", () => ({
   environmentServerConfigsAtom: "server-configs",
+  serverEnvironment: {
+    updateSettings: async (request: {
+      environmentId: string;
+      input: { patch: Record<string, unknown> };
+    }) => {
+      state.requests.push({ action: "updateSettings", ...request });
+      if (state.failedAction === "updateSettings") {
+        return AsyncResult.failure(Cause.fail(new Error(state.failedMessage)));
+      }
+      return AsyncResult.success(undefined);
+    },
+  },
 }));
 vi.mock("../../state/atom-registry", async () => {
   const registry = (await import("effect/reactivity")).AtomRegistry.make();
@@ -111,6 +130,10 @@ vi.mock("../../state/atom-registry", async () => {
                             threadPinReorder: true,
                             threadTitleRegeneration: true,
                           },
+                        },
+                        settings: {
+                          backgroundAgentThreads:
+                            state.backgroundAgentThreadsByEnv.get(environmentId) ?? {},
                         },
                       },
                     ]),
@@ -851,5 +874,58 @@ describe("bulk thread actions", () => {
 
     actions.confirmDeleteThreads([first]);
     expect(state.dialogs).toHaveLength(2);
+  });
+
+  it("reorders background agent threads up and down via ServerSettings", async () => {
+    const first = makeThread({ id: ThreadId.make("bg-1"), title: "First" });
+    const second = makeThread({ id: ThreadId.make("bg-2"), title: "Second" });
+    state.shells = [first, second];
+    state.backgroundAgentThreadsByEnv = new Map([
+      [first.environmentId, { [first.id]: 100, [second.id]: 200 }],
+    ]);
+    try {
+      expect(await useThreadListActions().moveThread(second, "up")).toBe(true);
+      expect(state.requests).toEqual([
+        {
+          action: "updateSettings",
+          environmentId: first.environmentId,
+          input: {
+            patch: {
+              backgroundAgentThreads: {
+                [second.id]: 100,
+                [first.id]: 200,
+              },
+            },
+          },
+        },
+      ]);
+    } finally {
+      state.backgroundAgentThreadsByEnv = new Map();
+    }
+  });
+
+  it("auto-removes a background agent on settle", async () => {
+    const bg = makeThread({ id: ThreadId.make("bg-settle"), title: "Watcher" });
+    state.shells = [bg];
+    state.backgroundAgentThreadsByEnv = new Map([[bg.environmentId, { [bg.id]: 555 }]]);
+    try {
+      expect(await useThreadListActions().settleThread(bg)).toBe(true);
+      expect(state.requests).toEqual([
+        expect.objectContaining({ action: "settle", input: { threadId: bg.id } }),
+        {
+          action: "updateSettings",
+          environmentId: bg.environmentId,
+          input: {
+            patch: {
+              backgroundAgentThreads: {
+                [bg.id]: null,
+              },
+            },
+          },
+        },
+      ]);
+    } finally {
+      state.backgroundAgentThreadsByEnv = new Map();
+    }
   });
 });

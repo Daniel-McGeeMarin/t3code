@@ -904,10 +904,35 @@ export const make = Effect.gen(function* () {
       ),
   );
 
+  const clearBackgroundAgentThread = Effect.fn(
+    "ThreadSettlementServiceV2.clearBackgroundAgentThread",
+  )(
+    function* (threadId: ThreadId) {
+      const currentSettings = yield* settingsService.getSettings;
+      if (Object.hasOwn(currentSettings.backgroundAgentThreads, threadId)) {
+        yield* settingsService.updateSettings({
+          backgroundAgentThreads: { [threadId]: null },
+        });
+      }
+    },
+    (effect, threadId) =>
+      effect.pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) =>
+            Effect.logWarning("removing thread from background agents failed", {
+              threadId,
+              cause: Cause.pretty(cause),
+            }),
+        ),
+      ),
+  );
+
   const cleanUpSettledThread = Effect.fn("ThreadSettlementServiceV2.cleanUpSettledThread")(
     function* (threadId: ThreadId) {
       const settled = yield* projections.getThread(threadId);
       if (settled.deletedAt !== null || settled.settledOverride !== "settled") return;
+      yield* clearBackgroundAgentThread(threadId);
       const settledAt =
         settled.worktreePath !== null &&
         settled.settledAt !== null &&
@@ -940,7 +965,7 @@ export const make = Effect.gen(function* () {
         return cleanUpSettledThread(event.threadId).pipe(Effect.andThen(enqueueFullSweep()));
       case "thread.archived":
       case "thread.deleted":
-        return enqueueFullSweep();
+        return clearBackgroundAgentThread(event.threadId).pipe(Effect.andThen(enqueueFullSweep()));
       case "thread.pull-request-link-updated":
       case "thread.pull-request-synced":
       case "thread.issue-synced":

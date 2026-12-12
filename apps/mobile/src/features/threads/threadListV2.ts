@@ -609,7 +609,7 @@ export function buildThreadListV2ListItems(input: {
         : undefined;
     const reorderSupported =
       !item.snoozed &&
-      (item.pinned
+      (item.backgroundAgent === true || item.pinned
         ? input.pinReorderEnvironmentIds?.has(item.thread.environmentId) === true
         : input.workingShelfEnabled !== true &&
           input.activeReorderEnvironmentIds?.has(item.thread.environmentId) === true);

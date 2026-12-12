@@ -1900,6 +1900,54 @@ describe("ThreadSettlementServiceV2 terminals", () => {
       }).pipe(Effect.provide(fixture.layer));
     }),
   );
+
+  it.effect("removes a background agent from ServerSettings when settled or archived", () =>
+    Effect.gen(function* () {
+      const settledBg = appThread("bg-settled", "settled");
+      const archivedBg = appThread("bg-archived", null);
+      const keptBg = appThread("bg-kept", null);
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([]),
+        currentThreads: [settledBg, archivedBg, keptBg],
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          backgroundAgentThreads: {
+            [settledBg.id]: 100,
+            [archivedBg.id]: 200,
+            [keptBg.id]: 300,
+          },
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+
+        yield* fixture.publishEvent(settledEvent(settledBg));
+        yield* Queue.take(fixture.closedIdle);
+        yield* service.drain;
+
+        assert.deepEqual((yield* Ref.get(fixture.settings)).backgroundAgentThreads, {
+          [archivedBg.id]: 200,
+          [keptBg.id]: 300,
+        });
+
+        yield* fixture.publishEvent({
+          type: "thread.archived",
+          id: EventId.make("event:archived:bg-archived"),
+          threadId: archivedBg.id,
+          occurredAt: DateTime.makeUnsafe(NOW),
+          payload: { ...archivedBg, archivedAt: DateTime.makeUnsafe(NOW) },
+        });
+        yield* Queue.take(fixture.snapshotReads);
+        yield* service.drain;
+
+        assert.deepEqual((yield* Ref.get(fixture.settings)).backgroundAgentThreads, {
+          [keptBg.id]: 300,
+        });
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
 });
 
 describe("isSnoozed", () => {

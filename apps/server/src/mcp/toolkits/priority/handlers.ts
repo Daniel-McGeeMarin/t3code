@@ -46,9 +46,13 @@ export const layer = McpToolAccess.toLayer(PriorityToolkit, {
                   }
                 : {};
 
+      const nextBackgroundOrder = Object.values(current.backgroundAgentThreads).reduce(
+        (max, order) => (order >= max ? order + 1 : max),
+        nowMs,
+      );
       const backgroundPatch: ServerSettingsPatch =
         input.background === true && current.backgroundAgentThreads[threadId] === undefined
-          ? { backgroundAgentThreads: { [threadId]: nowMs } }
+          ? { backgroundAgentThreads: { [threadId]: nextBackgroundOrder } }
           : input.background === false
             ? { backgroundAgentThreads: { [threadId]: null } }
             : {};

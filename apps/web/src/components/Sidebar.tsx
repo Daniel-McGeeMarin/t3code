@@ -17,6 +17,7 @@ import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import {
+  closestCenter,
   DndContext,
   useSensor,
   useSensors,
@@ -26,7 +27,12 @@ import {
   type DragStartEvent,
   type Modifier,
 } from "@dnd-kit/core";
-import { SortableContext } from "@dnd-kit/sortable";
+import {
+  arrayMove,
+  SortableContext,
+  verticalListSortingStrategy,
+  type SortingStrategy,
+} from "@dnd-kit/sortable";
 import { restrictToFirstScrollableAncestor, restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import {
   canSnooze,
@@ -439,6 +445,12 @@ function threadShellKey(thread: Pick<SidebarThreadSummary, "environmentId" | "id
 }
 
 const NO_DRAGGED_ORDER: readonly string[] = [];
+const STATIONARY_SORTING_STRATEGY: SortingStrategy = () => ({
+  x: 0,
+  y: 0,
+  scaleX: 1,
+  scaleY: 1,
+});
 function resolveDraggedSettledOrder(
   drag: { readonly activeKey: string; readonly occurredAt: string },
   threadByKey: ReadonlyMap<string, EnvironmentThreadShell>,
@@ -1098,6 +1110,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const { setPriority: setThreadPrioritySynced } = useThreadPriorityActions();
   const {
     setBackgroundAgent: setThreadBackgroundSynced,
+    reorderBackgroundAgents,
     setCriticalPriority: setThreadCriticalSynced,
   } = useBackgroundAndCriticalActions();
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
@@ -1874,7 +1887,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   ): (() => void) | null => {
     if (readRouteThreadKey(router) !== threadKey) return null;
     const shell = threadByKeyRef.current.get(threadKey);
-    const orderedKeys = orderedThreadKeysRef.current;
+    const orderedKeys = isBackgroundView
+      ? backgroundThreadsRef.current.map(threadShellKey)
+      : orderedThreadKeysRef.current;
     const settledKeys = settledThreadKeysRef.current;
     const snoozedKeys = snoozedThreadKeysRef.current;
     const anchorKey = routeThreadKey === threadKey ? routeRowThreadKey : null;
@@ -2038,7 +2053,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   // Folder rows only drag out to the composer; folders own their order, so nothing drops in the list.
   const isContextDrag =
-    projectFolders !== null ||
+    (!isBackgroundView && projectFolders !== null) ||
     dragState?.contextDrag === true ||
     dragState?.activeSection === "working";
   const dragTargetSection = isContextDrag ? null : (dragState?.targetSection ?? null);
@@ -2228,9 +2243,38 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     })();
   };
 
+  const backgroundThreadKeys = backgroundThreads.map(threadShellKey);
   const handleThreadDragStart = (event: DragStartEvent) => {
     const activeKey = String(event.active.id);
     contextDragKeyRef.current = activeKey;
+    if (isBackgroundView) {
+      if (!backgroundThreadKeys.includes(activeKey)) return;
+      listMotionRef.current?.suspend();
+      const list = threadListRef.current;
+      const viewport = list?.closest('[data-slot="scroll-area-viewport"]');
+      dragScrollRef.current = viewport
+        ? { viewport, top: viewport.scrollTop, labelHeight: 0, outside: false }
+        : null;
+      const header = list?.querySelector<HTMLElement>(
+        '[data-testid="sidebar-background-agents-header"]',
+      );
+      if (list && header) {
+        dragLabelOffsetRef.current =
+          header.getBoundingClientRect().bottom - list.getBoundingClientRect().top;
+      } else {
+        dragLabelOffsetRef.current = 0;
+      }
+      setDragState({
+        activeKey,
+        activeSection: "active",
+        targetSection: "active",
+        contextDrag: false,
+        occurredAt: new Date().toISOString(),
+        activationY:
+          event.activatorEvent instanceof PointerEvent ? event.activatorEvent.clientY : null,
+      });
+      return;
+    }
     const activeSection = sectionByThreadKey.get(activeKey);
     if (activeSection === undefined) return;
     listMotionRef.current?.suspend();
@@ -2353,16 +2397,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   }
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels the dnd-kit drag sensor when the dragged row leaves the list
   useEffect(() => {
-    if (
-      dragState !== null &&
-      !sidebarListItems.some((item) => item.kind === "thread" && item.key === dragState.activeKey)
-    ) {
+    if (dragState === null) return;
+    const stillListed = isBackgroundView
+      ? backgroundThreadKeys.includes(dragState.activeKey)
+      : sidebarListItems.some((item) => item.kind === "thread" && item.key === dragState.activeKey);
+    if (!stillListed) {
       cancelThreadDrag();
     }
-  }, [cancelThreadDrag, dragState, sidebarListItems]);
+  }, [backgroundThreadKeys, cancelThreadDrag, dragState, isBackgroundView, sidebarListItems]);
   // Only order, section, or draft changes need layout reads and motion.
   const listMotionLayoutKey = [
     sidebarListItemsKey,
+    isBackgroundView ? backgroundThreadKeys.join("\n") : "",
     projectFolders
       ?.map(
         (folder) =>
@@ -2371,7 +2417,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       .join("\n") ?? "",
     draftIds.join("\n"),
   ].join("\0");
-  const listMotionAnimate = dragState === null && sidebarListItems.length + draftIds.length > 0;
+  const listMotionAnimate =
+    dragState === null &&
+    (isBackgroundView ? backgroundThreads.length > 0 : sidebarListItems.length + draftIds.length > 0);
   // Cache on both fields so layout-key changes trigger the effect even when animate is unchanged.
   const listMotionPass = { layoutKey: listMotionLayoutKey, animate: listMotionAnimate };
   const shelfLayoutKey = [
@@ -2379,6 +2427,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     snoozedShelfExpanded,
     settledShelfExpanded,
     showEmptyState,
+    isBackgroundView,
   ].join(":");
   const previousShelfLayoutKeyRef = useRef(shelfLayoutKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records moved rows and updates list motion after each layout-affecting commit
@@ -2390,6 +2439,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     listMotionRef.current?.update(listMotionPass.animate && shelvesUnchanged);
   }, [listMotionPass, shelfLayoutKey]);
   const handleThreadDragOver = (event: DragOverEvent) => {
+    if (isBackgroundView) return;
     const target = event.over
       ? resolveSidebarDropTarget(sidebarListItems, String(event.active.id), String(event.over.id))
       : null;
@@ -2401,7 +2451,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : { ...current, targetSection: target?.section ?? null },
     );
   };
-  const sortableIds = sidebarListItems.map(sidebarListItemId);
+  const sortableIds = isBackgroundView
+    ? backgroundThreadKeys
+    : sidebarListItems.map(sidebarListItemId);
   // Keep non-drag orders constant to preserve sorting strategy and row identity during streaming.
   const draggedSettledOrder =
     dragState === null
@@ -2461,6 +2513,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     );
   })();
   const handleThreadDragEnd = (event: DragEndEvent) => {
+    if (isBackgroundView) {
+      const activeKey = String(event.active.id);
+      // dnd-kit publishes `over` in an effect, one commit behind the measured collisions.
+      const overId = event.collisions?.[0]?.id ?? event.over?.id;
+      const overKey = overId === undefined ? null : String(overId);
+      if (overKey === null || overKey === activeKey) return;
+      const oldIndex = backgroundThreadKeys.indexOf(activeKey);
+      const newIndex = backgroundThreadKeys.indexOf(overKey);
+      if (oldIndex === -1 || newIndex === -1 || oldIndex === newIndex) return;
+      const reordered = arrayMove(backgroundThreads, oldIndex, newIndex);
+      reorderBackgroundAgents(
+        reordered.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
+        serverConfigs,
+      );
+      return;
+    }
     if (projectFolders !== null) return;
     const activeKey = String(event.active.id);
     const activeSection = sectionByThreadKey.get(activeKey);
@@ -3868,13 +3936,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             <DndContext
               sensors={dndSensors}
               autoScroll={isContextDrag ? false : SIDEBAR_AUTO_SCROLL}
-              collisionDetection={dndCollisionDetection}
+              collisionDetection={isBackgroundView ? closestCenter : dndCollisionDetection}
               modifiers={dndModifiers}
               onDragStart={handleThreadDragStart}
               onDragOver={handleThreadDragOver}
               onDragEnd={handleThreadDragEnd}
             >
-              <SortableContext items={sortableIds} strategy={sidebarSortingStrategy}>
+              <SortableContext
+                items={sortableIds}
+                strategy={
+                  isBackgroundView
+                    ? isContextDrag
+                      ? STATIONARY_SORTING_STRATEGY
+                      : verticalListSortingStrategy
+                    : sidebarSortingStrategy
+                }
+              >
                 <ul
                   ref={attachTreeRef}
                   // Presentation flattens VoiceOver's list interaction boundary while preserving descendant
@@ -3882,7 +3959,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   role="presentation"
                   className={cn(
                     "relative flex flex-col gap-px",
-                    sidebarListItems.length > 0 && "flex-1",
+                    (isBackgroundView ? backgroundThreads.length > 0 : sidebarListItems.length > 0) &&
+                      "flex-1",
                     actionSweep !== null && "**:pointer-events-none",
                     // Projected rows (two boundary labels, two hints) extend the scroll range; a range that
                     // shrinks as the target changes clamps scrollTop and flips the target under a still pointer.
@@ -4015,6 +4093,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       const bgItems: ReactNode[] = [
                         <li
                           key="background-agents-header"
+                          data-testid="sidebar-background-agents-header"
                           className="mb-1 flex list-none items-center justify-between gap-2 px-2 py-1 text-xs font-medium text-sidebar-muted-foreground"
                         >
                           <span className="inline-flex items-center gap-1.5 text-sidebar-foreground">

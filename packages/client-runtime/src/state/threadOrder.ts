@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { mFallback, msg, type M } from "gt-i18n";
 
 import type { EnvironmentThreadShell } from "./models.ts";
@@ -309,4 +309,69 @@ export function threadDragAction(
   if (source === "pinned") return resolve(msg({ context: "verb, thread action" })`Unpin`);
   if (source === "settled") return resolve(msg({ context: "verb, thread action" })`Unsettle`);
   return resolve(msg({ context: "verb, thread action" })`Unsnooze`);
+}
+
+export interface BackgroundAgentOrderPatch {
+  readonly environmentId: EnvironmentId;
+  readonly patch: Readonly<Record<string, number>>;
+}
+
+export interface BackgroundAgentReorderPlan {
+  readonly patches: ReadonlyArray<BackgroundAgentOrderPatch>;
+  readonly nextOrderByKey: Readonly<Record<string, number>>;
+}
+
+/**
+ * Reassigns strictly increasing numeric orders to background agent threads in their
+ * new display order, reusing existing sorted slot values where possible so unmoved
+ * items skip writes, hidden/filtered items keep relative position, and newly added
+ * entries (using `Date.now()`) continue to append to the end.
+ */
+export function planBackgroundAgentReorder(
+  orderedRefs: ReadonlyArray<ScopedThreadRef>,
+  currentOrdersByKey: ReadonlyMap<string, number>,
+): BackgroundAgentReorderPlan {
+  const entries: Array<{
+    readonly ref: ScopedThreadRef;
+    readonly key: string;
+    readonly currentOrder: number;
+  }> = [];
+  for (const ref of orderedRefs) {
+    const key = `${ref.environmentId}:${ref.threadId}`;
+    const currentOrder = currentOrdersByKey.get(key);
+    if (currentOrder !== undefined) {
+      entries.push({ ref, key, currentOrder });
+    }
+  }
+  if (entries.length < 2) {
+    return { patches: [], nextOrderByKey: {} };
+  }
+
+  const rawSlots = entries.map((entry) => entry.currentOrder).sort((left, right) => left - right);
+  const slots: number[] = [];
+  for (const raw of rawSlots) {
+    const previous = slots.at(-1);
+    slots.push(previous === undefined || raw > previous ? raw : previous + 1);
+  }
+
+  const patchesByEnv = new Map<EnvironmentId, Record<string, number>>();
+  const nextOrderByKey: Record<string, number> = {};
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index]!;
+    const nextOrder = slots[index]!;
+    if (nextOrder === entry.currentOrder) continue;
+    nextOrderByKey[entry.key] = nextOrder;
+    let envPatch = patchesByEnv.get(entry.ref.environmentId);
+    if (envPatch === undefined) {
+      envPatch = {};
+      patchesByEnv.set(entry.ref.environmentId, envPatch);
+    }
+    envPatch[entry.ref.threadId] = nextOrder;
+  }
+
+  const patches: Array<BackgroundAgentOrderPatch> = [];
+  for (const [environmentId, patch] of patchesByEnv) {
+    patches.push({ environmentId, patch });
+  }
+  return { patches, nextOrderByKey };
 }
