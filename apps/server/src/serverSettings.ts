@@ -28,6 +28,7 @@ import {
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Equal from "effect/Equal";
@@ -925,9 +926,10 @@ function foldLegacyProjectSettings(
 }
 
 const make = Effect.gen(function* () {
-  const { settingsPath } = yield* ServerConfig.ServerConfig;
+  const { settingsPath, logsDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
+  const priorityAuditPath = pathService.join(logsDir, "priority-audit.ndjson");
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const sql = yield* SqlClient.SqlClient;
   const {
@@ -948,6 +950,62 @@ const make = Effect.gen(function* () {
   const startedDeferred = yield* Deferred.make<void, ServerSettingsError>();
   const watcherScope = yield* Scope.make("sequential");
   yield* Effect.addFinalizer(() => Scope.close(watcherScope, Exit.void));
+
+  const recordPriorityAuditEntries = Effect.fn("ServerSettings.recordPriorityAuditEntries")(
+    function* (previous: ServerSettings, next: ServerSettings) {
+      const entries: Array<Record<string, unknown>> = [];
+      const occurredAt = DateTime.formatIso(yield* DateTime.now);
+
+      const highIds = new Set([
+        ...Object.keys(previous.highPriorityThreads),
+        ...Object.keys(next.highPriorityThreads),
+      ]);
+      for (const threadId of highIds) {
+        const from = previous.highPriorityThreads[threadId] === true;
+        const to = next.highPriorityThreads[threadId] === true;
+        if (from !== to) {
+          entries.push({ occurredAt, threadId, field: "highPriorityThreads", from, to });
+        }
+      }
+
+      const criticalIds = new Set([
+        ...Object.keys(previous.criticalPriorityThreads),
+        ...Object.keys(next.criticalPriorityThreads),
+      ]);
+      for (const threadId of criticalIds) {
+        const from = previous.criticalPriorityThreads[threadId] ?? null;
+        const to = next.criticalPriorityThreads[threadId] ?? null;
+        if (
+          (from === null) !== (to === null) ||
+          from?.triggeredAt !== to?.triggeredAt ||
+          from?.reason !== to?.reason
+        ) {
+          entries.push({ occurredAt, threadId, field: "criticalPriorityThreads", from, to });
+        }
+      }
+
+      const bgIds = new Set([
+        ...Object.keys(previous.backgroundAgentThreads),
+        ...Object.keys(next.backgroundAgentThreads),
+      ]);
+      for (const threadId of bgIds) {
+        const from = previous.backgroundAgentThreads[threadId] ?? null;
+        const to = next.backgroundAgentThreads[threadId] ?? null;
+        if (from !== to) {
+          entries.push({ occurredAt, threadId, field: "backgroundAgentThreads", from, to });
+        }
+      }
+
+      if (entries.length === 0) return;
+      const payload = `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
+      yield* Effect.forEach(entries, (entry) => Effect.logInfo("thread.priority.audit", entry), {
+        discard: true,
+      });
+      yield* fs.makeDirectory(logsDir, { recursive: true });
+      yield* fs.writeFileString(priorityAuditPath, payload, { flag: "a" });
+    },
+    Effect.ignore({ log: true }),
+  );
 
   const emitChange = (settings: ServerSettings) =>
     PubSub.publish(changesPubSub, settings).pipe(Effect.asVoid);
@@ -1567,6 +1625,7 @@ const make = Effect.gen(function* () {
             return materialized.value;
           }).pipe(Effect.ensuring(bumpSecretWriteGeneration)),
         );
+        yield* recordPriorityAuditEntries(current, next);
         yield* emitChange(resolved);
         return resolved;
       }),

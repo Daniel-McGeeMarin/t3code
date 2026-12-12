@@ -754,16 +754,19 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         ),
       );
     },
-    "thread.priority": () => {
-      if (!activeThreadShell || activeThreadRef === null) return;
+    "thread.priority": ({ event }) => {
+      if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null) return false;
+      if (event.repeat || !activeThreadShell || activeThreadRef === null) return;
       togglePriority(activeThreadRef);
     },
-    "thread.critical": () => {
-      if (!activeThreadShell || activeThreadRef === null) return;
+    "thread.critical": ({ event }) => {
+      if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null) return false;
+      if (event.repeat || !activeThreadShell || activeThreadRef === null) return;
       toggleCriticalPriority(activeThreadRef);
     },
-    "thread.background": () => {
-      if (!activeThreadShell || activeThreadRef === null) return;
+    "thread.background": ({ event }) => {
+      if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null) return false;
+      if (event.repeat || !activeThreadShell || activeThreadRef === null) return;
       toggleBackgroundAgent(activeThreadRef);
     },
     "thread.regenerateTitle": ({ event }) => {

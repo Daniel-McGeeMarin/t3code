@@ -75,7 +75,8 @@ describe("T3 device instructions", () => {
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
   });
 
-  it("documents t3_thread_priority background, high, critical, and clear_critical modes", () => {
+  it("documents t3_thread_alert and t3_thread_priority background, high, critical, and clear_critical modes", () => {
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "`t3_thread_alert");
     assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "`t3_thread_priority`");
     assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "`background:true`/`false`");
     assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, '`"clear_critical"`');

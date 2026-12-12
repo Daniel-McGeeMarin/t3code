@@ -2,8 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import { msg } from "gt-react";
 import { create } from "zustand";
 
+import { stackedThreadToast, toastManager } from "../components/ui/toast";
+import { m } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { serverEnvironment } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -83,8 +86,13 @@ export function useThreadPriorityActions() {
     reportFailure: false,
   });
 
-  const setPriority = (ref: ScopedThreadRef, priority: ThreadPriority) => {
+  const setPriority = (
+    ref: ScopedThreadRef,
+    priority: ThreadPriority,
+    options?: { readonly showUndo?: boolean },
+  ) => {
     const key = scopedThreadKey(ref);
+    const previousPriority: ThreadPriority = readThreadHighPriority(ref) ? "high" : "default";
     const isHigh = priority === "high";
     usePendingThreadPriorityStore.getState().setOverride(key, isHigh);
     useUiStateStore.getState().setThreadPriority(key, priority);
@@ -100,6 +108,23 @@ export function useThreadPriorityActions() {
     }).finally(() => {
       usePendingThreadPriorityStore.getState().clearOverride(key);
     });
+    if (options?.showUndo !== false && previousPriority !== priority) {
+      let toastId: ReturnType<typeof toastManager.add> | undefined;
+      toastId = toastManager.add(
+        stackedThreadToast({
+          type: "info",
+          title: isHigh ? m(msg("Marked High Priority")) : m(msg("Removed High Priority")),
+          timeout: 5_000,
+          actionProps: {
+            children: m(msg("Undo")),
+            onClick: () => {
+              if (toastId !== undefined) toastManager.close(toastId);
+              setPriority(ref, previousPriority, { showUndo: false });
+            },
+          },
+        }),
+      );
+    }
   };
 
   const togglePriority = (ref: ScopedThreadRef) => {

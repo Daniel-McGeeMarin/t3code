@@ -85,7 +85,7 @@ import type { MessageResolver } from "../../i18n/messages";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useUiStateStore } from "../../uiStateStore";
-import { useIsThreadHighPriority, useThreadPriorityActions } from "../../hooks/useThreadPriority";
+import { useIsThreadHighPriority } from "../../hooks/useThreadPriority";
 import {
   useBackgroundAndCriticalActions,
   useThreadCriticalPriority,
@@ -857,7 +857,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const isRegeneratingTitle = thread.titleRegeneration != null;
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
   const isHighPriority = useIsThreadHighPriority(threadRef);
-  const { setPriority } = useThreadPriorityActions();
   const criticalPriority = useThreadCriticalPriority(threadRef);
   const isCriticalPriority = criticalPriority !== null;
   const isCriticalRinging = useIsCriticalThreadRinging(threadKey);
@@ -1408,11 +1407,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     event.stopPropagation();
     clearCriticalPriority(threadRef);
   };
-  const handleClearPriorityClick = (event: ReactMouseEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-    setPriority(threadRef, "default");
-  };
   const handleSilenceCriticalClick = (event: ReactMouseEvent) => {
     event.preventDefault();
     event.stopPropagation();
@@ -1467,17 +1461,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     !sortable?.isDragging ? (
       <SharedTooltipTrigger
         render={
-          <button
-            type="button"
-            aria-label={gt`Clear high priority`}
+          <span
+            aria-label={gt`High priority`}
+            role="img"
             data-testid={`sidebar-priority-indicator-${thread.id}`}
-            onClick={handleClearPriorityClick}
-            className="inline-flex cursor-pointer items-center rounded-sm text-amber-500 outline-none transition-colors hover:text-amber-400 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className="inline-flex items-center rounded-sm text-amber-500"
           />
         }
         label={
           <>
-            <T>High priority · Click to clear</T>
+            <T>High priority · Right-click or Ctrl+I to change</T>
           </>
         }
       >

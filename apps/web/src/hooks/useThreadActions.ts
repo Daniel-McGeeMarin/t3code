@@ -196,6 +196,32 @@ export class ThreadActiveReorderUnsupportedError extends Schema.TaggedError<Thre
   }
 }
 
+async function requestHighPrioritySettleConfirmation(input: {
+  isCritical: boolean;
+  title: string | null;
+  confirm: ((message: string) => Promise<boolean>) | null;
+}) {
+  const { confirm } = input;
+  if (confirm === null) {
+    return AsyncResult.success(true);
+  }
+
+  return settlePromise(() =>
+    confirm(
+      [
+        input.isCritical
+          ? input.title === null
+            ? m(msg("Settle critical-priority thread?"))
+            : m(msg`Settle critical-priority thread "${{ title: input.title }}"?`)
+          : input.title === null
+            ? m(msg("Settle high-priority thread?"))
+            : m(msg`Settle high-priority thread "${{ title: input.title }}"?`),
+        m(msg("This thread is marked priority. Settling moves it out of your active list.")),
+      ].join("\n"),
+    ),
+  );
+}
+
 async function requestThreadUnpinConfirmation(input: {
   enabled: boolean;
   title: string | null;
@@ -902,6 +928,26 @@ export function useThreadActions() {
       );
     }
     const resolved = resolveThreadTarget(target);
+    const serverConfig = appAtomRegistry
+      .get(environmentServerConfigsAtom)
+      .get(target.environmentId);
+    const isCritical =
+      serverConfig?.settings?.criticalPriorityThreads?.[target.threadId] !== undefined;
+    const isHigh = serverConfig?.settings?.highPriorityThreads?.[target.threadId] === true;
+    if (isCritical || isHigh) {
+      const localApi = readLocalApi();
+      const confirmationResult = await requestHighPrioritySettleConfirmation({
+        isCritical,
+        title: resolved?.thread.title ?? null,
+        confirm: localApi ? (message) => localApi.dialogs.confirm(message) : null,
+      });
+      if (confirmationResult._tag === "Failure") {
+        return confirmationResult;
+      }
+      if (!confirmationResult.value) {
+        return AsyncResult.success(undefined);
+      }
+    }
     const nowIso = new Date().toISOString();
     const wokeAt = resolved ? threadWokeAt(resolved.thread, { now: nowIso }) : null;
     const previousBackgroundOrder = readThreadBackgroundOrder(target);

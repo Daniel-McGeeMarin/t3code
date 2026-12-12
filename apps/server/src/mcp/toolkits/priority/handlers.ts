@@ -1,4 +1,7 @@
-import type { ServerSettingsPatch } from "@t3tools/contracts";
+import type {
+  ServerSettings as ServerSettingsModel,
+  ServerSettingsPatch,
+} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -8,10 +11,19 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { readThread, unavailable } from "../../threadAccess.ts";
 import { PriorityToolkit } from "./tools.ts";
 
+function resolveEffectivePriority(
+  settings: ServerSettingsModel,
+  threadId: string,
+): "critical" | "high" | "normal" {
+  if (settings.criticalPriorityThreads[threadId] !== undefined) return "critical";
+  if (settings.highPriorityThreads[threadId] === true) return "high";
+  return "normal";
+}
+
 export const layer = McpToolAccess.toLayer(PriorityToolkit, {
   t3_thread_priority: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
-      const { projection } = yield* readThread(input.threadId);
+      const { projection, caller } = yield* readThread(input.threadId);
       const threadId = projection.thread.id;
       const settingsService = yield* ServerSettings.ServerSettingsService;
       const current = yield* settingsService.getSettings.pipe(Effect.mapError(unavailable));
@@ -19,6 +31,12 @@ export const layer = McpToolAccess.toLayer(PriorityToolkit, {
       const now = yield* DateTime.now;
       const nowMs = yield* Clock.currentTimeMillis;
       const triggeredAt = input.priority === "critical" ? DateTime.formatIso(now) : undefined;
+      const isBackgroundThread =
+        input.background === true ||
+        (input.background !== false && current.backgroundAgentThreads[threadId] !== undefined);
+      const wasHighPriority = current.highPriorityThreads[threadId] === true;
+      const preservedHighPriority =
+        input.priority === "normal" && !isBackgroundThread && wasHighPriority;
 
       const priorityPatch: ServerSettingsPatch =
         input.priority === "critical" && triggeredAt !== undefined
@@ -40,10 +58,16 @@ export const layer = McpToolAccess.toLayer(PriorityToolkit, {
                   highPriorityThreads: { [threadId]: true },
                 }
               : input.priority === "normal"
-                ? {
-                    criticalPriorityThreads: { [threadId]: null },
-                    highPriorityThreads: { [threadId]: null },
-                  }
+                ? isBackgroundThread
+                  ? {
+                      criticalPriorityThreads: { [threadId]: null },
+                      highPriorityThreads: { [threadId]: null },
+                    }
+                  : {
+                      // High Priority on non-background threads is human-owned; clearing via MCP
+                      // can only clear the ephemeral Critical Priority alert.
+                      criticalPriorityThreads: { [threadId]: null },
+                    }
                 : {};
 
       const nextBackgroundOrder = Object.values(current.backgroundAgentThreads).reduce(
@@ -68,18 +92,82 @@ export const layer = McpToolAccess.toLayer(PriorityToolkit, {
           : current;
 
       const activeCritical = updated.criticalPriorityThreads[threadId];
-      const effectivePriority: "critical" | "high" | "normal" =
-        activeCritical !== undefined
-          ? "critical"
-          : updated.highPriorityThreads[threadId] === true
-            ? "high"
-            : "normal";
+      const fromPriority = resolveEffectivePriority(current, threadId);
+      const effectivePriority = resolveEffectivePriority(updated, threadId);
+      const isBackgroundAfter = updated.backgroundAgentThreads[threadId] !== undefined;
+
+      yield* Effect.logInfo("thread.priority.mcp", {
+        tool: "t3_thread_priority",
+        threadId,
+        callerThreadId: caller?.id ?? null,
+        requestedPriority: input.priority ?? null,
+        requestedBackground: input.background ?? null,
+        fromPriority,
+        toPriority: effectivePriority,
+        preservedHighPriority,
+        background: isBackgroundAfter,
+        reason: trimmedReason || null,
+      });
 
       return {
         threadId,
         priority: effectivePriority,
         ...(activeCritical !== undefined ? { triggeredAt: activeCritical.triggeredAt } : {}),
-        background: updated.backgroundAgentThreads[threadId] !== undefined,
+        ...(preservedHighPriority ? { preservedHighPriority: true } : {}),
+        background: isBackgroundAfter,
+      };
+    }),
+  ),
+  t3_thread_alert: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const { projection, caller } = yield* readThread(input.threadId);
+      const threadId = projection.thread.id;
+      const settingsService = yield* ServerSettings.ServerSettingsService;
+      const current = yield* settingsService.getSettings.pipe(Effect.mapError(unavailable));
+      const trimmedReason = input.reason?.trim();
+      const now = yield* DateTime.now;
+      const triggeredAt = input.state === "needs_human" ? DateTime.formatIso(now) : undefined;
+
+      // Structurally orthogonal to highPriorityThreads: only criticalPriorityThreads is ever written.
+      const patch: ServerSettingsPatch =
+        input.state === "needs_human" && triggeredAt !== undefined
+          ? {
+              criticalPriorityThreads: {
+                [threadId]:
+                  trimmedReason && trimmedReason.length > 0
+                    ? { triggeredAt, reason: trimmedReason }
+                    : { triggeredAt },
+              },
+            }
+          : {
+              criticalPriorityThreads: { [threadId]: null },
+            };
+
+      const updated = yield* settingsService
+        .updateSettings(patch)
+        .pipe(Effect.mapError(unavailable));
+      const activeCritical = updated.criticalPriorityThreads[threadId];
+      const fromPriority = resolveEffectivePriority(current, threadId);
+      const effectivePriority = resolveEffectivePriority(updated, threadId);
+      const isBackgroundAfter = updated.backgroundAgentThreads[threadId] !== undefined;
+
+      yield* Effect.logInfo("thread.priority.mcp", {
+        tool: "t3_thread_alert",
+        threadId,
+        callerThreadId: caller?.id ?? null,
+        alertState: input.state,
+        fromPriority,
+        toPriority: effectivePriority,
+        background: isBackgroundAfter,
+        reason: trimmedReason || null,
+      });
+
+      return {
+        threadId,
+        alert: input.state,
+        ...(activeCritical !== undefined ? { triggeredAt: activeCritical.triggeredAt } : {}),
+        priority: effectivePriority,
+        background: isBackgroundAfter,
       };
     }),
   ),
