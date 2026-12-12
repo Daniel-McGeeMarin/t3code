@@ -21,6 +21,7 @@ import {
   usePrimaryEnvironmentId,
 } from "~/state/environments";
 import { projectEnvironment } from "~/state/projects";
+import { useClientSettings } from "./useSettings";
 import { type NewThreadHandler, useNewThreadHandler } from "./useHandleNewThread";
 
 function reportScratchFailure(title: string, error: unknown) {
@@ -37,9 +38,15 @@ type ScratchEnvironment = Pick<EnvironmentPresentation, "connection" | "serverCo
   readonly environmentId: EnvironmentId;
 };
 
+export interface ScratchLoadBalancingSettings {
+  readonly enabled: boolean;
+  readonly weights: Readonly<Record<string, number>>;
+}
+
 export function createScratchProjectActions(input: {
   readonly environments: () => Iterable<ScratchEnvironment>;
   readonly primaryEnvironmentId: () => EnvironmentId | null;
+  readonly loadBalancing?: () => ScratchLoadBalancingSettings;
   readonly registry: AtomRegistry.AtomRegistry;
   readonly handleNewThread: NewThreadHandler;
 }) {
@@ -51,9 +58,31 @@ export function createScratchProjectActions(input: {
     return availableScratchWorkspaceRoot(environment?.connection.phase, environment?.serverConfig);
   };
 
-  // The primary (local) environment wins; `fallback` only applies when it offers no scratch root.
+  // When load balancing is enabled, prefer the highest-weighted connected machine
+  // offering a scratch root; otherwise (or if all positive-weight machines are offline),
+  // fall back to the primary environment, then `fallback`, then a single offering machine.
   const scratchEnvironmentId = (fallback: EnvironmentId | null): EnvironmentId | null => {
     const primary = input.primaryEnvironmentId();
+    const lb = input.loadBalancing?.();
+    if (lb?.enabled) {
+      const weighted = [...input.environments()]
+        .filter((entry) => scratchWorkspaceRootFor(entry.environmentId) !== null)
+        .map((entry, index) => ({
+          environmentId: entry.environmentId,
+          weight: lb.weights[entry.environmentId] ?? 50,
+          index,
+        }))
+        .filter((entry) => entry.weight > 0)
+        .toSorted((a, b) => {
+          if (a.weight !== b.weight) return b.weight - a.weight;
+          if (a.environmentId === primary) return -1;
+          if (b.environmentId === primary) return 1;
+          if (a.environmentId === fallback) return -1;
+          if (b.environmentId === fallback) return 1;
+          return a.index - b.index;
+        });
+      if (weighted[0]) return weighted[0].environmentId;
+    }
     if (primary !== null && scratchWorkspaceRootFor(primary) !== null) return primary;
     if (fallback !== null && scratchWorkspaceRootFor(fallback) !== null) return fallback;
     const offering = [...input.environments()].filter(
@@ -97,11 +126,16 @@ export function createScratchProjectActions(input: {
 export function useScratchProject() {
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const loadBalancing = useClientSettings((settings) => ({
+    enabled: settings.loadBalancingEnabled,
+    weights: settings.loadBalancingWeights,
+  }));
   const registry = useContext(RegistryContext);
   const handleNewThread = useNewThreadHandler();
   return createScratchProjectActions({
     environments: () => environments,
     primaryEnvironmentId: () => primaryEnvironmentId,
+    loadBalancing: () => loadBalancing,
     registry,
     handleNewThread,
   });
