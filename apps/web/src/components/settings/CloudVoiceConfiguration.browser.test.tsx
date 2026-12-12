@@ -278,7 +278,13 @@ it("updates the read-aloud missing-key warning after saving and removing a key",
       (url, request, init) => {
         if (url.pathname === "/api/voice/cloud/keys")
           return Promise.resolve(
-            Response.json({ openai: false, xai: hasXaiKey, openrouter: false, elevenlabs: false }),
+            Response.json({
+              openai: false,
+              xai: hasXaiKey,
+              openrouter: false,
+              elevenlabs: false,
+              deepgram: false,
+            }),
           );
         if (url.pathname === "/api/voice/cloud/xai/key")
           return new Request(request, init).json().then((body: { key: unknown }) => {

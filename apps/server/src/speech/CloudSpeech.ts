@@ -32,6 +32,7 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as HttpBody from "effect/http/HttpBody";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import { isEncodableFormat, MAX_SYNTHESIS_BYTES, streamingMp3Encoder } from "./synthesisAudio.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -135,16 +136,19 @@ const endpoints = {
   xai: { url: "https://api.x.ai/v1/stt", model: "grok-voice-transcribe-2.0" },
   openrouter: { url: "https://openrouter.ai/api/v1/audio/transcriptions" },
   elevenlabs: { url: "https://api.elevenlabs.io/v1/speech-to-text", model: "scribe_v3" },
+  deepgram: { url: "https://api.deepgram.com/v1/listen", model: "nova-3" },
 };
 const ELEVENLABS_API = "https://api.elevenlabs.io";
 const ELEVENLABS_DEFAULT_MODEL = "eleven_multilingual_v2";
 // George, a premade voice every account has, as in ElevenLabs' own examples.
 const ELEVENLABS_DEFAULT_VOICE = "JBFqnCBsd6RMkjVDRZzb";
-// ElevenLabs authenticates with its own header rather than a bearer token.
+// ElevenLabs uses xi-api-key; Deepgram uses Token auth; the rest take a bearer token.
 const authorize = (provider: CloudSpeechProvider, key: string) =>
   provider === "elevenlabs"
     ? HttpClientRequest.setHeader("xi-api-key", key)
-    : HttpClientRequest.bearerToken(Redacted.make(key));
+    : provider === "deepgram"
+      ? HttpClientRequest.setHeader("authorization", `Token ${key}`)
+      : HttpClientRequest.bearerToken(Redacted.make(key));
 const OPENROUTER_CATALOG_URL =
   "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true";
 const isApiKey = Schema.is(CloudSpeechApiKey);
@@ -152,6 +156,15 @@ const isModelId = Schema.is(CloudSpeechModelId);
 const sameCredential = Schema.toEquivalence(SettingsSecretValue);
 const OpenRouterCatalog = Schema.Struct({
   data: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.optionalKey(Schema.String) })),
+});
+const DeepgramTranscriptionResponse = Schema.Struct({
+  results: Schema.Struct({
+    channels: Schema.Array(
+      Schema.Struct({
+        alternatives: Schema.Array(Schema.Struct({ transcript: Schema.String })),
+      }),
+    ),
+  }),
 });
 
 const OPENROUTER_DEFAULT_SYNTHESIS_MODEL = "qwen/qwen-audio-3.0-tts-flash";
@@ -384,6 +397,34 @@ function openRouterBody(model: string, audio: ArrayBuffer, language: string) {
   });
 }
 
+function deepgramRequest(
+  audio: ArrayBuffer,
+  language: string,
+  options: SpeechTranscriptionOptions,
+) {
+  const url = new URL(endpoints.deepgram.url);
+  url.searchParams.set("model", endpoints.deepgram.model);
+  url.searchParams.set("smart_format", "true");
+  if (language !== "auto") {
+    url.searchParams.set("language", language);
+  } else {
+    url.searchParams.set("detect_language", "true");
+  }
+  url.searchParams.set(
+    "filler_words",
+    String(!options.speechRemoveFillerWords || Boolean(options.speechCorrectionWord)),
+  );
+  for (const term of speechRecognitionWords(
+    options.speechHints,
+    options.speechCustomWords.map(({ term }) => term),
+  )) {
+    url.searchParams.append("keyterm", term);
+  }
+  return HttpClientRequest.post(url.toString()).pipe(
+    HttpClientRequest.setBody(HttpBody.uint8Array(new Uint8Array(audio), "audio/wav")),
+  );
+}
+
 export class CloudSpeech extends Context.Service<
   CloudSpeech,
   {
@@ -433,11 +474,12 @@ export const layer = Layer.effect(
       return key;
     });
     const configured = credentials.pipe(
-      Effect.map(({ openai, xai, openrouter, elevenlabs }) => ({
+      Effect.map(({ openai, xai, openrouter, elevenlabs, deepgram }) => ({
         openai: Boolean(openai),
         xai: Boolean(xai),
         openrouter: Boolean(openrouter),
         elevenlabs: Boolean(elevenlabs),
+        deepgram: Boolean(deepgram),
       })),
     );
     const execute = (request: HttpClientRequest.HttpClientRequest) =>
@@ -931,14 +973,17 @@ export const layer = Layer.effect(
         ) {
           yield* ensureCredentialUnchanged;
           const audio = wave(chunk);
-          const request = HttpClientRequest.post(endpoints[provider].url).pipe(
-            authorize(provider, key),
-            provider === "openrouter"
-              ? openRouterBody(model!, audio, language)
-              : provider === "elevenlabs"
-                ? elevenLabsAudioBody(audio, language, options)
-                : audioBody(provider, audio, language, options),
-          );
+          const request = (
+            provider === "deepgram"
+              ? deepgramRequest(audio, language, options)
+              : HttpClientRequest.post(endpoints[provider].url).pipe(
+                  provider === "openrouter"
+                    ? openRouterBody(model!, audio, language)
+                    : provider === "elevenlabs"
+                      ? elevenLabsAudioBody(audio, language, options)
+                      : audioBody(provider, audio, language, options),
+                )
+          ).pipe(authorize(provider, key));
           const response = yield* execute(request).pipe(Effect.mapError(unavailable));
           if (response.status < 200 || response.status >= 300) {
             yield* Effect.logWarning("CloudSpeech upstream request failed", {
@@ -960,6 +1005,12 @@ export const layer = Layer.effect(
                       ? "model-unavailable"
                       : "unavailable",
             });
+          }
+          if (provider === "deepgram") {
+            const body = yield* HttpClientResponse.schemaBodyJson(DeepgramTranscriptionResponse)(
+              response,
+            ).pipe(Effect.mapError(unavailable));
+            return body.results.channels[0]?.alternatives[0]?.transcript ?? "";
           }
           const { text } = yield* HttpClientResponse.schemaBodyJson(
             EnvironmentSpeechTranscriptionResult,
