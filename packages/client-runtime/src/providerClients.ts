@@ -33,6 +33,17 @@ export const elevenLabsIcon: ProviderIcon = {
   paths: [{ d: "M7 3h3.5v18H7zM13.5 3H17v18h-3.5z" }],
 };
 
+// Deepgram's stylized D waveform mark.
+export const deepgramIcon: ProviderIcon = {
+  viewBox: "0 0 24 24",
+  fill: { light: "#000000", dark: "#FFFFFF" },
+  paths: [
+    {
+      d: "M4 3.5h6.8c5.1 0 9.2 3.8 9.2 8.5s-4.1 8.5-9.2 8.5H4V17h6.8c3.1 0 5.6-2.2 5.6-5s-2.5-5-5.6-5H7.5v6.8H4V3.5Z",
+    },
+  ],
+};
+
 // xAI's mark, used by its speech APIs.
 export const xaiIcon: ProviderIcon = {
   viewBox: "0 0 24 24",

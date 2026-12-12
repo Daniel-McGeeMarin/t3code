@@ -67,6 +67,7 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
         xai: provider !== "elevenlabs",
         openrouter: false,
         elevenlabs: provider === "elevenlabs",
+        deepgram: false,
       });
       yield* Effect.flip(transcribe(new Uint8Array(3)));
       expect(upstream).not.toHaveBeenCalled();
@@ -279,6 +280,111 @@ it.effect("uploads to OpenRouter only for a listed exact model, as zero-retentio
     const wav = Buffer.from(body.input_audio.data, "base64");
     expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
     expect(wav.readInt16LE(46)).toBe(16384);
+  }),
+);
+
+it.effect("sends directly to Deepgram Nova-3 using Token auth, raw WAV, and keyterms", () =>
+  Effect.gen(function* () {
+    const reference = {
+      provider: SecretProviderId.make("work"),
+      reference: "op://Work/Voice/deepgram",
+    };
+    let resolved: string | undefined;
+    let cached: string | undefined;
+    const read = vi.fn(() => Effect.sync(() => [(cached ??= resolved)]));
+    const upstream = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        results: { channels: [{ alternatives: [{ transcript: "hello from deepgram" }] }] },
+      }),
+    );
+    const service = yield* CloudSpeech.CloudSpeech.pipe(
+      Effect.provide(
+        CloudSpeech.layer.pipe(
+          Layer.provide(NodeServices.layer),
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+          Layer.provide(
+            Layer.mock(SecretResolver.SecretResolver)({
+              read,
+              label: () => Effect.succeed("Work"),
+              invalidate: () =>
+                Effect.sync(() => {
+                  cached = undefined;
+                }),
+            }),
+          ),
+        ),
+      ),
+    );
+    const words = Array.from({ length: 99 }, (_, index) => `word${index}`);
+    const transcribe = (
+      speechLanguage = "en",
+      pcm = new Uint8Array(new Float32Array([0, 0.5]).buffer),
+    ) =>
+      service
+        .transcribe("deepgram", pcm, {
+          ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+          speechLanguage,
+          speechCustomWords: ["T3 Code", ...words].map((term) => ({ term, aliases: [] })),
+          speechHints: ["Server"],
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+    yield* service.setKey("openai", Redacted.make("other"));
+    expect((yield* Effect.flip(transcribe()))._tag).toBe("CloudSpeechError");
+    yield* service.setKey("deepgram", Redacted.make("dg-secret"));
+    expect(yield* service.configured).toEqual({
+      openai: true,
+      xai: false,
+      openrouter: false,
+      elevenlabs: false,
+      deepgram: true,
+    });
+    expect(yield* transcribe("en")).toBe("hello from deepgram");
+    const [rawUrl, init] = upstream.mock.calls[0]!;
+    const parsed = new URL(String(rawUrl));
+    expect(`${parsed.origin}${parsed.pathname}`).toBe("https://api.deepgram.com/v1/listen");
+    expect(parsed.searchParams.get("model")).toBe("nova-3");
+    expect(parsed.searchParams.get("smart_format")).toBe("true");
+    expect(parsed.searchParams.get("language")).toBe("en");
+    expect(parsed.searchParams.get("detect_language")).toBeNull();
+    expect(parsed.searchParams.get("filler_words")).toBe("false");
+    expect(parsed.searchParams.getAll("keyterm")).toEqual(["Server", "T3 Code", ...words.slice(0, 98)]);
+    expect(init?.redirect).toBe("error");
+    const headers = new Headers(init?.headers);
+    expect(headers.get("authorization")).toBe("Token dg-secret");
+    expect(headers.get("content-type")).toBe("audio/wav");
+    const wavBytes = new Uint8Array(yield* Effect.promise(() => new Response(init?.body).arrayBuffer()));
+    const wav = new DataView(wavBytes.buffer, wavBytes.byteOffset, wavBytes.byteLength);
+    expect(new TextDecoder().decode(wavBytes.subarray(0, 4))).toBe("RIFF");
+    expect(wav.getUint32(24, true)).toBe(16_000);
+    expect(wav.getInt16(46, true)).toBe(16384);
+
+    // Auto language sends detect_language=true instead of language.
+    expect(yield* transcribe("auto")).toBe("hello from deepgram");
+    const autoUrl = new URL(String(upstream.mock.calls[1]![0]));
+    expect(autoUrl.searchParams.get("language")).toBeNull();
+    expect(autoUrl.searchParams.get("detect_language")).toBe("true");
+
+    // 401 maps to rejected-key.
+    upstream.mockResolvedValueOnce(new Response("unauthorized", { status: 401 }));
+    expect(yield* Effect.flip(transcribe())).toMatchObject({
+      provider: "deepgram",
+      reason: "rejected-key",
+    });
+
+    // Clearing key prevents upstream calls; secret reference resolves at call time.
+    yield* service.setKey("deepgram", null);
+    expect((yield* service.configured).deepgram).toBe(false);
+    yield* Effect.flip(transcribe());
+    expect(upstream).toHaveBeenCalledTimes(3);
+
+    yield* service.setKey("deepgram", reference);
+    resolved = "dg-vault-key";
+    expect(yield* transcribe()).toBe("hello from deepgram");
+    expect(new Headers(upstream.mock.calls[3]?.[1]?.headers).get("authorization")).toBe(
+      "Token dg-vault-key",
+    );
   }),
 );
 
