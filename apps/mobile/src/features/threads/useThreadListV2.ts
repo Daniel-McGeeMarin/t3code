@@ -29,7 +29,7 @@ import {
   threadListV2LayoutTime,
   type ThreadListV2Item,
 } from "./threadListV2";
-import { computeThreadMoveAvailability } from "./threadOrder";
+import { computeThreadMoveAvailability, type ThreadMoveAvailability } from "./threadOrder";
 
 /**
  * Screens' select handlers read the content-only key set; a fresh one per list rebuild gave
@@ -109,7 +109,7 @@ function visibleReorderSupportMask(
   for (const item of items) {
     const supported =
       !item.snoozed &&
-      (item.pinned
+      (item.backgroundAgent === true || item.pinned
         ? pinReorderEnvironmentIds.has(item.thread.environmentId)
         : !workingShelfEnabled && activeReorderEnvironmentIds.has(item.thread.environmentId));
     if (supported) {
@@ -140,7 +140,7 @@ function visibleReorderEnvironmentIdsForMask(
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index];
     if (item === undefined || mask[index] !== "1") continue;
-    if (item.pinned) {
+    if (item.pinned || item.backgroundAgent === true) {
       pinReorderEnvironmentIds.add(item.thread.environmentId);
     } else {
       activeReorderEnvironmentIds.add(item.thread.environmentId);
@@ -405,6 +405,31 @@ export function useThreadListV2(input: {
     input.activeReorderEnvironmentIds,
     activeReorderDisabled,
   );
+  const effectiveMoveAvailability = useMemo(() => {
+    if (input.backgroundOnly !== true || input.searchQuery.trim().length > 0) {
+      return moveAvailability;
+    }
+    const backgroundAvailability = new Map<string, ThreadMoveAvailability>();
+    for (let index = 0; index < layout.items.length; index += 1) {
+      const item = layout.items[index]!;
+      const canEdit = input.pinReorderEnvironmentIds.has(item.thread.environmentId);
+      const prev = index > 0 ? layout.items[index - 1] : undefined;
+      const next = index < layout.items.length - 1 ? layout.items[index + 1] : undefined;
+      backgroundAvailability.set(`${item.thread.environmentId}:${item.thread.id}`, {
+        canMoveUp:
+          canEdit && prev !== undefined && input.pinReorderEnvironmentIds.has(prev.thread.environmentId),
+        canMoveDown:
+          canEdit && next !== undefined && input.pinReorderEnvironmentIds.has(next.thread.environmentId),
+      });
+    }
+    return backgroundAvailability;
+  }, [
+    input.backgroundOnly,
+    input.pinReorderEnvironmentIds,
+    input.searchQuery,
+    layout.items,
+    moveAvailability,
+  ]);
   const items = useMemo(() => {
     const visibleReorderEnvironmentIds = visibleReorderEnvironmentIdsForMask(
       layout.items,
@@ -429,7 +454,7 @@ export function useThreadListV2(input: {
       activeReorderEnvironmentIds: visibleReorderEnvironmentIds.activeReorderEnvironmentIds,
       workingShelfEnabled: activeReorderDisabled,
       queuedThreadKeys: input.queuedThreadKeys,
-      moveAvailability,
+      moveAvailability: effectiveMoveAvailability,
       shelfPreferencesLoading: !input.shelfPreferencesLoaded,
       resolve: messages,
     });
@@ -444,7 +469,7 @@ export function useThreadListV2(input: {
     visibleReorderMask,
     activeReorderDisabled,
     input.queuedThreadKeys,
-    moveAvailability,
+    effectiveMoveAvailability,
     input.shelfPreferencesLoaded,
     messages,
   ]);

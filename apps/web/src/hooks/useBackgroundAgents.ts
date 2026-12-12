@@ -1,12 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { planBackgroundAgentReorder } from "@t3tools/client-runtime/state/thread-order";
 import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import type { CriticalPriorityEntry } from "@t3tools/contracts/settings";
 import { create } from "zustand";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { serverEnvironment } from "../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
 
 export type SidebarViewMode = "threads" | "background-agents";
@@ -29,7 +30,11 @@ interface BackgroundAgentsUiStore {
   readonly setSidebarView: (view: SidebarViewMode) => void;
   readonly toggleSidebarView: () => SidebarViewMode;
   readonly setPendingBackground: (threadKey: string, value: number | null) => void;
+  readonly setPendingBackgroundBatch: (entries: Readonly<Record<string, number | null>>) => void;
   readonly clearPendingBackground: (threadKey: string) => void;
+  readonly clearPendingBackgroundMatching: (
+    expected: Readonly<Record<string, number | null>>,
+  ) => void;
   readonly setPendingCritical: (threadKey: string, value: CriticalPriorityEntry | null) => void;
   readonly clearPendingCritical: (threadKey: string) => void;
 }
@@ -49,12 +54,28 @@ export const useBackgroundAgentsStore = create<BackgroundAgentsUiStore>((set, ge
     set((state) => ({
       pendingBackground: { ...state.pendingBackground, [threadKey]: value },
     })),
+  setPendingBackgroundBatch: (entries) =>
+    set((state) => ({
+      pendingBackground: { ...state.pendingBackground, ...entries },
+    })),
   clearPendingBackground: (threadKey) =>
     set((state) => {
       if (!(threadKey in state.pendingBackground)) return state;
       const next = { ...state.pendingBackground };
       delete next[threadKey];
       return { pendingBackground: next };
+    }),
+  clearPendingBackgroundMatching: (expected) =>
+    set((state) => {
+      let changed = false;
+      const next = { ...state.pendingBackground };
+      for (const [threadKey, value] of Object.entries(expected)) {
+        if (threadKey in next && next[threadKey] === value) {
+          delete next[threadKey];
+          changed = true;
+        }
+      }
+      return changed ? { pendingBackground: next } : state;
     }),
   setPendingCritical: (threadKey, value) =>
     set((state) => ({
@@ -96,14 +117,19 @@ export function resolveThreadCriticalPriority(
   return serverConfig?.settings.criticalPriorityThreads?.[ref.threadId] ?? null;
 }
 
-export function readThreadBackgroundAgent(ref: ScopedThreadRef): boolean {
+export function readThreadBackgroundOrder(ref: ScopedThreadRef): number | null {
   const key = scopedThreadKey(ref);
   const pending = useBackgroundAgentsStore.getState().pendingBackground;
   if (key in pending) {
-    return pending[key] !== null;
+    return pending[key] ?? null;
   }
-  const serverConfig = appAtomRegistry.get(serverEnvironment.configValueAtom(ref.environmentId));
-  return typeof serverConfig?.settings.backgroundAgentThreads?.[ref.threadId] === "number";
+  const serverConfig = appAtomRegistry.get(environmentServerConfigsAtom).get(ref.environmentId);
+  const order = serverConfig?.settings?.backgroundAgentThreads?.[ref.threadId];
+  return typeof order === "number" ? order : null;
+}
+
+export function readThreadBackgroundAgent(ref: ScopedThreadRef): boolean {
+  return readThreadBackgroundOrder(ref) !== null;
 }
 
 export function readThreadCriticalPriority(ref: ScopedThreadRef): CriticalPriorityEntry | null {
@@ -112,8 +138,8 @@ export function readThreadCriticalPriority(ref: ScopedThreadRef): CriticalPriori
   if (key in pending) {
     return pending[key] ?? null;
   }
-  const serverConfig = appAtomRegistry.get(serverEnvironment.configValueAtom(ref.environmentId));
-  return serverConfig?.settings.criticalPriorityThreads?.[ref.threadId] ?? null;
+  const serverConfig = appAtomRegistry.get(environmentServerConfigsAtom).get(ref.environmentId);
+  return serverConfig?.settings?.criticalPriorityThreads?.[ref.threadId] ?? null;
 }
 
 export function useIsThreadBackgroundAgent(ref: ScopedThreadRef): boolean {
@@ -167,26 +193,74 @@ export function useBackgroundAndCriticalActions() {
     reportFailure: false,
   });
 
-  const setBackgroundAgent = (ref: ScopedThreadRef, enabled: boolean) => {
+  const setBackgroundAgent = (
+    ref: ScopedThreadRef,
+    enabled: boolean,
+    explicitOrder?: number,
+  ) => {
     const key = scopedThreadKey(ref);
-    const order = enabled ? Date.now() : null;
+    const order = enabled
+      ? (explicitOrder ??
+        Object.values(
+          appAtomRegistry.get(environmentServerConfigsAtom).get(ref.environmentId)?.settings
+            ?.backgroundAgentThreads ?? {},
+        ).reduce((max, existing) => (existing >= max ? existing + 1 : max), Date.now()))
+      : null;
     useBackgroundAgentsStore.getState().setPendingBackground(key, order);
-    void updateSettings({
-      environmentId: ref.environmentId,
-      input: {
-        patch: {
-          backgroundAgentThreads: {
-            [ref.threadId]: order,
+    void Promise.resolve(
+      updateSettings({
+        environmentId: ref.environmentId,
+        input: {
+          patch: {
+            backgroundAgentThreads: {
+              [ref.threadId]: order,
+            },
           },
         },
-      },
-    }).finally(() => {
-      useBackgroundAgentsStore.getState().clearPendingBackground(key);
+      }),
+    ).finally(() => {
+      useBackgroundAgentsStore.getState().clearPendingBackgroundMatching({ [key]: order });
     });
   };
 
   const toggleBackgroundAgent = (ref: ScopedThreadRef) => {
     setBackgroundAgent(ref, !readThreadBackgroundAgent(ref));
+  };
+
+  const reorderBackgroundAgents = (
+    orderedRefs: ReadonlyArray<ScopedThreadRef>,
+    serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>,
+  ) => {
+    const pending = useBackgroundAgentsStore.getState().pendingBackground;
+    const currentOrdersByKey = new Map<string, number>();
+    for (const ref of orderedRefs) {
+      const order = resolveThreadBackgroundOrder(ref, serverConfigs, pending);
+      if (order !== null) {
+        currentOrdersByKey.set(scopedThreadKey(ref), order);
+      }
+    }
+    const { patches, nextOrderByKey } = planBackgroundAgentReorder(orderedRefs, currentOrdersByKey);
+    if (patches.length === 0) return;
+
+    useBackgroundAgentsStore.getState().setPendingBackgroundBatch(nextOrderByKey);
+    for (const { environmentId, patch } of patches) {
+      const expected: Record<string, number> = {};
+      for (const [threadId, order] of Object.entries(patch)) {
+        expected[scopedThreadKey(scopeThreadRef(environmentId, threadId as ThreadId))] = order;
+      }
+      void Promise.resolve(
+        updateSettings({
+          environmentId,
+          input: {
+            patch: {
+              backgroundAgentThreads: patch,
+            },
+          },
+        }),
+      ).finally(() => {
+        useBackgroundAgentsStore.getState().clearPendingBackgroundMatching(expected);
+      });
+    }
   };
 
   const setCriticalPriority = (ref: ScopedThreadRef, enabled: boolean, reason?: string) => {
@@ -219,6 +293,7 @@ export function useBackgroundAndCriticalActions() {
   return {
     setBackgroundAgent,
     toggleBackgroundAgent,
+    reorderBackgroundAgents,
     setCriticalPriority,
     toggleCriticalPriority,
     clearCriticalPriority: (ref: ScopedThreadRef) => setCriticalPriority(ref, false),

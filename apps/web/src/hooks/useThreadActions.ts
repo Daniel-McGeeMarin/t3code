@@ -42,6 +42,10 @@ import {
   readArchivedThreadShells,
   refreshArchivedThreadsForEnvironment,
 } from "../lib/archivedThreadsState";
+import {
+  readThreadBackgroundOrder,
+  useBackgroundAndCriticalActions,
+} from "./useBackgroundAgents";
 import { releaseComposerDraftUploads } from "../lib/composerDraftUploads";
 import { announce } from "../lib/announce";
 import { m } from "../i18n/messages";
@@ -302,6 +306,7 @@ function threadOperationFailure(target: ScopedThreadRef) {
 }
 
 export function useThreadActions() {
+  const { setBackgroundAgent } = useBackgroundAndCriticalActions();
   const archiveThreadMutation = useOrchestrationCommand(threadEnvironment.archive, {
     reportFailure: false,
   });
@@ -973,6 +978,7 @@ export function useThreadActions() {
     const resolved = resolveThreadTarget(target);
     const nowIso = new Date().toISOString();
     const wokeAt = resolved ? threadWokeAt(resolved.thread, { now: nowIso }) : null;
+    const previousBackgroundOrder = readThreadBackgroundOrder(target);
     const undoPlan = ThreadUndo.planThreadUndo("settle", resolved?.thread);
     // An older unpin/snooze Undo would re-pin or re-snooze, and the server
     // treats either as a promotion that un-settles; settling supersedes them.
@@ -987,13 +993,22 @@ export function useThreadActions() {
       action.finish();
       return result;
     }
+    if (previousBackgroundOrder !== null) {
+      setBackgroundAgent(target, false);
+    }
     if (wokeAt !== null) {
       markThreadVisited(scopedThreadKey(target), wokeAt);
     }
     showThreadUndoNotice({
       action: "Settled",
       claim: action,
-      undo: () => runUndoPlan(target, undoPlan),
+      undo: async () => {
+        const undoResult = await runUndoPlan(target, undoPlan);
+        if (previousBackgroundOrder !== null && undoResult._tag === "Success") {
+          setBackgroundAgent(target, true, previousBackgroundOrder);
+        }
+        return undoResult;
+      },
       failureTitle: m(msg("Failed to undo settle")),
     });
     return result;
