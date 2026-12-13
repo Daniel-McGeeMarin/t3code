@@ -159,7 +159,8 @@ jobs:
           WORK_DIR="$RUNNER_TEMP/apk-sign"
           mkdir -p "$WORK_DIR" release-android
           cp "$RAW_APK" "$WORK_DIR/unsigned.apk"
-          zip -d "$WORK_DIR/unsigned.apk" 'META-INF/*' >/dev/null 2>&1 || true
+          # Strip only JAR signature files — preserve META-INF/services/* (required by kotlin-reflect BuiltInsLoader & ServiceLoader)
+          zip -d "$WORK_DIR/unsigned.apk" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 'META-INF/MANIFEST.MF' >/dev/null 2>&1 || true
           "$BUILD_TOOLS/zipalign" -p -f 4 "$WORK_DIR/unsigned.apk" "$WORK_DIR/aligned.apk"
 
           printf '%s' "$ANDROID_RELEASE_KEYSTORE_B64" | base64 --decode > "$WORK_DIR/release.p12"
@@ -176,6 +177,10 @@ jobs:
             "$WORK_DIR/aligned.apk"
 
           "$BUILD_TOOLS/apksigner" verify --print-certs "$OUT_APK"
+          unzip -Z1 "$OUT_APK" | grep -q '^META-INF/services/' || {
+            echo "ERROR: META-INF/services/ entries missing from signed APK" >&2
+            exit 1
+          }
           (cd release-android && sha256sum T3-Code-Fork-arm64.apk > SHA256SUMS-android.txt)
           cp apps/mobile/assets/android-icon-foreground.png release-android/fdroid-icon.png
           ls -lh release-android/
