@@ -745,6 +745,30 @@ describe("HostResources pressure on Linux", () => {
       ),
     ),
   );
+
+  it.effect("subtracts reclaimable page cache and slab from agent memory usage", () =>
+    Effect.gen(function* () {
+      setup();
+      const pressure = yield* (yield* HostResources.HostResources).readPressure;
+      expect(pressure.memory).toBe("severe");
+      // 44 GiB current - (39 GiB file - 1 GiB dirty - 0 writeback) - 3 GiB slab_reclaimable = 3 GiB.
+      expect(pressure.heaviestAgents).toEqual([
+        { threadId: "thread-1", agent: "claude", memoryBytes: 3 * GiB, cpuCores: null },
+      ]);
+    }).pipe(
+      Effect.provide(
+        pressured({
+          "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+          "/proc/pressure/memory": ["some avg10=45.00 avg60=40.00\nfull avg10=12.00 avg60=10.00\n"],
+          "/sys/fs/cgroup/agents/memory.pressure": ["some avg10=45.00\nfull avg10=12.00\n"],
+          [`/sys/fs/cgroup${scope}/memory.current`]: [`${44 * GiB}\n`],
+          [`/sys/fs/cgroup${scope}/memory.stat`]: [
+            `anon ${2 * GiB}\nfile ${39 * GiB}\nfile_dirty ${1 * GiB}\nfile_writeback 0\ninactive_file ${11 * GiB}\nactive_file ${28 * GiB}\nslab_reclaimable ${3 * GiB}\n`,
+          ],
+        }),
+      ),
+    ),
+  );
 });
 
 const answersOnce = (level: number) => {

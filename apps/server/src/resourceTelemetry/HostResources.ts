@@ -609,6 +609,26 @@ function cgroupNumber(text: string, pattern: RegExp): number | null {
   return value === undefined ? null : Number(value);
 }
 
+/**
+ * Subtract reclaimable Linux cgroup v2 page cache and slab cache from `memory.current`.
+ * Heavy disk I/O (e.g. VM images or builds) inflates `file` (active + inactive page cache)
+ * and `slab_reclaimable`, which the kernel evicts before real memory pressure occurs.
+ * Dirty/writeback file pages remain counted since they cannot be evicted until flushed.
+ */
+function cgroupWorkingMemory(currentBytes: number, memoryStat: string): number {
+  if (currentBytes <= 0 || !memoryStat) return Math.max(0, currentBytes);
+  const slabReclaimable = cgroupNumber(memoryStat, /^slab_reclaimable (\d+)$/m) ?? 0;
+  const file = cgroupNumber(memoryStat, /^file (\d+)$/m);
+  if (file !== null) {
+    const fileDirty = cgroupNumber(memoryStat, /^file_dirty (\d+)$/m) ?? 0;
+    const fileWriteback = cgroupNumber(memoryStat, /^file_writeback (\d+)$/m) ?? 0;
+    const reclaimableFile = Math.max(0, file - fileDirty - fileWriteback);
+    return Math.max(0, currentBytes - reclaimableFile - slabReclaimable);
+  }
+  const inactiveFile = cgroupNumber(memoryStat, /^inactive_file (\d+)$/m) ?? 0;
+  return Math.max(0, currentBytes - inactiveFile - slabReclaimable);
+}
+
 const make = Effect.fn("makeHostResources")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const platform = yield* HostProcess.Platform;
@@ -1080,14 +1100,18 @@ const make = Effect.fn("makeHostResources")(function* () {
       rankBy === null || agents === undefined
         ? []
         : yield* Effect.forEach(agents.scopes, (scope) =>
-            readFile(`/sys/fs/cgroup${scope.path}/memory.current`).pipe(
-              Effect.map((text): HostPressureAgent => {
+            Effect.all([
+              readFile(`/sys/fs/cgroup${scope.path}/memory.current`),
+              readFile(`/sys/fs/cgroup${scope.path}/memory.stat`),
+            ]).pipe(
+              Effect.map(([currentText, statText]): HostPressureAgent => {
                 const usage = cpuUsage.get(scope.path);
                 const before = previousCpu?.usage.get(scope.path);
+                const currentBytes = Number(currentText.trim()) || 0;
                 return {
                   threadId: scope.threadId === undefined ? null : ThreadId.make(scope.threadId),
                   agent: scope.agent,
-                  memoryBytes: Number(text.trim()) || 0,
+                  memoryBytes: cgroupWorkingMemory(currentBytes, statText),
                   cpuCores:
                     elapsedMicros === null ||
                     elapsedMicros <= 0 ||
@@ -1169,13 +1193,10 @@ const make = Effect.fn("makeHostResources")(function* () {
     // Without usage, a capped total would read as a near-empty cgroup; keep host values instead.
     if (memoryMax !== null && memoryCurrent !== null) {
       totalMemoryBytes = Math.min(totalMemoryBytes, memoryMax);
-      // inactive_file is page cache the kernel reclaims before hitting memory.max.
+      // Clean file page cache and reclaimable slab are evicted before hitting memory.max.
       const stat = yield* readFile(`${cgroup}/memory.stat`);
-      const reclaimable = cgroupNumber(stat, /^inactive_file (\d+)$/m) ?? 0;
-      availableMemoryBytes = Math.min(
-        availableMemoryBytes,
-        memoryMax - (memoryCurrent - reclaimable),
-      );
+      const workingMemory = cgroupWorkingMemory(memoryCurrent, stat);
+      availableMemoryBytes = Math.min(availableMemoryBytes, memoryMax - workingMemory);
     }
     const { disk, disks } = yield* sampleDisks;
     return {
