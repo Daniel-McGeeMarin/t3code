@@ -101,7 +101,9 @@ export function SegmentedControl<Value extends string | number>(
     Platform.OS,
     themeId,
   );
-  const minHeight = props.size === "compact" ? 32 : Platform.OS === "android" ? 40 : 36;
+  const trackHeight = props.size === "compact" ? 32 : Platform.OS === "android" ? 40 : 36;
+  // Hit slop stops at the parent. Inset the track inside the full-height buttons instead.
+  const inset = (44 - trackHeight) / 2;
 
   return (
     <View collapsable={false} className={props.className}>
@@ -135,18 +137,21 @@ export function SegmentedControl<Value extends string | number>(
       </View>
       <View
         onLayout={(event) => setLayout(event.nativeEvent.layout)}
-        className="flex-row rounded-full p-[3px]"
-        style={{
-          minHeight,
-          backgroundColor: trackColor,
-        }}
+        className="min-h-[44px] flex-row px-[3px]"
       >
+        <View
+          pointerEvents="none"
+          className="absolute inset-x-0 rounded-full"
+          style={{ top: inset, bottom: inset, backgroundColor: trackColor }}
+        />
         {selectedIndex >= 0 && width > 0 ? (
           <Animated.View
             pointerEvents="none"
-            className="absolute bottom-[3px] start-[3px] top-[3px] rounded-full"
+            className="absolute start-[3px] rounded-full"
             style={[
               {
+                top: inset + 3,
+                bottom: inset + 3,
                 backgroundColor: selectedColor,
               },
               selectionStyle,
@@ -165,10 +170,10 @@ export function SegmentedControl<Value extends string | number>(
               onPress={() => props.onSelect(option.value)}
               className={cn(
                 segmentWidth === undefined && "flex-1",
-                "items-center justify-center rounded-full px-2 py-1 active:opacity-70",
+                "items-center justify-center rounded-full px-2 active:opacity-70",
               )}
               style={{
-                minHeight: minHeight - 6,
+                paddingVertical: inset + 3,
                 ...(segmentWidth !== undefined ? { width: segmentWidth } : undefined),
               }}
             >

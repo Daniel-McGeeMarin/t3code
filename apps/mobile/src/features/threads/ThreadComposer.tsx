@@ -544,6 +544,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     sendBlockedReason === null &&
     !modelUnavailable;
   const canSend = canSendAfterDictation && hasContent && !isSubmissionLocked;
+  const showErrand =
+    canSendAsErrand(props.selectedThread) &&
+    props.queueCount === 0 &&
+    !props.activeThreadBusy &&
+    !dictationOwnsSend &&
+    !draftRunsLocally &&
+    !queuedEdit;
+  const attachmentsAbove = isExpanded || showErrand;
   const canTapSend = isRecordingDictation
     ? canSendAfterDictation && !voiceInput.sendPending
     : canSend;
@@ -894,7 +902,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           }}
         >
           {showsCommandMenu ? dictationError : null}
-          {isExpanded ? editingAttachments : null}
+          {attachmentsAbove ? editingAttachments : null}
           {attachmentBlockReason !== null ? (
             <View className="flex-row items-center gap-1.5 px-4 py-1.5">
               <SymbolView
@@ -930,12 +938,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 onLayout={compactEditor.onEditorLayout}
                 style={[
                   {
-                    minWidth:
-                      compactEditor.isExpanded ||
-                      stripAttachments.length > 0 ||
-                      compactControl !== null
-                        ? 0
-                        : INLINE_EDITOR_MIN_WIDTH,
+                    minWidth: compactEditor.isExpanded
+                      ? 0
+                      : showErrand
+                        ? 44
+                        : stripAttachments.length > 0 || compactControl !== null
+                          ? 0
+                          : INLINE_EDITOR_MIN_WIDTH,
                   },
                   compactEditor.containerStyle,
                   compactEditor.isExpanded ? { flex: 0, width: 0 } : undefined,
@@ -1127,7 +1136,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   </View>
                 ) : null}
               </Animated.View>
-              {!isExpanded && stripAttachments.length > 0 ? (
+              {!attachmentsAbove && stripAttachments.length > 0 ? (
                 <View className="h-[44px] shrink-0 flex-row items-center gap-1 pl-1">
                   {stripAttachments.slice(0, compactAttachmentLimit).map((attachment) => (
                     <ComposerAttachmentThumbnail
@@ -1158,7 +1167,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               >
                 <Animated.View
                   key={compactEditor.isExpanded ? "expanded" : "compact"}
-                  className="min-w-0 shrink flex-row items-center"
+                  className={cn(
+                    "min-w-0 flex-row items-center",
+                    showErrand && !compactEditor.isExpanded ? "shrink-0" : "shrink",
+                  )}
                   entering={compactEditor.toolbarControlsEntering}
                 >
                   {compactControl}
@@ -1174,28 +1186,28 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   onStop={voiceInput.stop}
                   onCancel={voiceInput.cancel}
                 />
-                {canSendAsErrand(props.selectedThread) &&
-                props.queueCount === 0 &&
-                !props.activeThreadBusy &&
-                !dictationOwnsSend &&
-                !draftRunsLocally &&
-                !queuedEdit ? (
+                {showErrand ? (
                   <Pressable
                     accessibilityRole="button"
+                    accessibilityLabel={gt`Errand`}
                     accessibilityHint={messages(SEND_AS_ERRAND_HINT)}
                     accessibilityState={{ disabled: !canSend }}
                     disabled={!canSend}
                     onPress={() => void handleSend("errand")}
                     onLongPress={() => Dialog.alert(gt`Errand`, messages(SEND_AS_ERRAND_HINT))}
                     className={cn(
-                      "min-h-11 justify-center px-2 active:opacity-70",
+                      "min-h-[44px] min-w-[44px] shrink justify-center px-1 active:opacity-60",
                       !canSend && "opacity-60",
                     )}
                   >
-                    <Text
-                      numberOfLines={1}
-                      className="text-xs font-t3-medium text-foreground-muted"
-                    >{gt`Errand`}</Text>
+                    <View className="min-h-8 justify-center rounded-full bg-subtle px-1.5">
+                      <Text
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.85}
+                        className="text-center text-xs font-t3-medium text-foreground"
+                      >{gt`Errand`}</Text>
+                    </View>
                   </Pressable>
                 ) : null}
                 {showStopAction && !dictationOwnsSend ? (

@@ -72,6 +72,7 @@ import { ThreadPullRequestsSheet } from "./features/threads/ThreadPullRequestsSh
 import { ThreadAgentsSheet } from "./features/threads/ThreadAgentsSheet";
 import { LinkedThreadSheet } from "./features/threads/LinkedThreadSheet";
 import { TaskGraphScreen } from "./features/threads/TaskGraphScreen";
+import { CustomerWatchScreen } from "./features/threads/CustomerWatchScreen";
 import { ThreadGuestShareSheet } from "./features/threads/ThreadGuestShareSheet";
 import { ThreadWorkspaceSheet } from "./features/threads/ThreadWorkspaceSheet";
 import { ThreadHandoffSheet } from "./features/threads/ThreadHandoffSheet";
@@ -839,6 +840,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
     }),
     TaskGraph: createNativeStackScreen({
       screen: TaskGraphScreen,
+      options: pageRoute({ duoMinimize: "never" }),
+    }),
+    CustomerWatch: createNativeStackScreen({
+      screen: CustomerWatchScreen,
       options: pageRoute({ duoMinimize: "never" }),
     }),
     ThreadGuestShare: createNativeStackScreen({

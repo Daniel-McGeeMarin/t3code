@@ -4,6 +4,7 @@ import {
   defaultFocusExpansion,
   focusTime,
   focusCountdown,
+  selectCustomerWatch,
   supportsFocus,
   type FocusLane,
   type FocusMode,
@@ -19,14 +20,18 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { steadyFocusThreadShellsAtom } from "../../state/threads";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
 import { useGT, useMessages } from "gt-react-native";
+import { workflowOneLine } from "@t3tools/client-runtime/workflows";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { cn } from "../../lib/cn";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useNowMinuteMs } from "../../lib/clock";
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useIncidentActions } from "./useIncidentActions";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { openSettings } from "../settings/settings-navigation";
@@ -83,12 +88,17 @@ export function ThreadFocusSwitch({
 }) {
   const gt = useGT();
   const navigation = useNavigation();
+  const tone = useAtomValue(
+    focusEnvironment.servers,
+    (servers) => selectCustomerWatch(servers)[0]?.tone ?? null,
+  );
   if (!focus.available) return null;
   return (
-    <View className={compact ? "px-2.5 pt-1 pb-1.5" : "px-4 pt-1.5 pb-2"}>
+    <View className={cn("flex-row items-center gap-1 pb-1", compact ? "pr-1 pl-2.5" : "pr-2 pl-4")}>
       <SegmentedControl<FocusMode | "graph">
+        className="min-w-0 flex-1"
         role="tab"
-        size="compact"
+        size={compact ? "compact" : "default"}
         options={[
           { value: "focus", label: gt`Focus` },
           { value: "all", label: gt`All` },
@@ -104,6 +114,27 @@ export function ThreadFocusSwitch({
             });
         }}
       />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Customer Watch`}
+        className="size-[44px] items-center justify-center rounded-full active:bg-secondary"
+        onPress={() => navigation.navigate("CustomerWatch")}
+      >
+        <SymbolView
+          name={tone === "red" || tone === "amber" ? "exclamationmark.shield" : "checkmark.shield"}
+          size={20}
+          tintColorClassName="accent-foreground-muted"
+        />
+        {tone ? (
+          <View className="absolute top-1.5 right-1.5" pointerEvents="none">
+            <ConnectionStatusDot
+              state={tone === "red" ? "error" : tone === "amber" ? "connecting" : "connected"}
+              size={6}
+              pulse={tone === "amber"}
+            />
+          </View>
+        ) : null}
+      </Pressable>
     </View>
   );
 }
@@ -145,15 +176,15 @@ export function ThreadFocusShelf({
   const { kind, view, expanded } = item;
   if (kind === "empty")
     return (
-      <Text className="px-4 py-5 text-center text-sm text-foreground-muted">{gt`Nothing needs you`}</Text>
+      <Text className="px-4 py-3 text-center text-sm text-foreground-muted">{gt`Nothing needs you`}</Text>
     );
   if (kind === "actions")
     return (
-      <View className="flex-row gap-2 px-3">
+      <View className="flex-row flex-wrap gap-2 px-2">
         {view.signIn.length > 0 ? (
           <Pressable
             accessibilityRole="button"
-            className="px-2 py-3"
+            className="min-h-[44px] justify-center rounded-lg px-3 active:bg-secondary"
             onPress={() => {
               if (hasCloudPublicConfig()) navigation.navigate("SettingsAuth");
               else openSettings(navigation, "SettingsEnvironments");
@@ -165,7 +196,7 @@ export function ThreadFocusShelf({
         {view.retry.length > 0 ? (
           <Pressable
             accessibilityRole="button"
-            className="px-2 py-3"
+            className="min-h-[44px] justify-center rounded-lg px-3 active:bg-secondary"
             onPress={() => {
               for (const id of view.retry) appAtomRegistry.refresh(focusEnvironment.board(id));
             }}
@@ -182,7 +213,8 @@ export function ThreadFocusShelf({
     return (
       <Pressable
         accessibilityRole="button"
-        className="px-4 py-2"
+        accessibilityState={{ expanded: expanded.extraBlocked }}
+        className="min-h-[44px] justify-center px-4 active:opacity-60"
         onPress={() => onToggle("extraBlocked")}
       >
         <Text className="text-foreground-muted text-xs">
@@ -232,48 +264,34 @@ function MobileWatch({
 }) {
   const gt = useGT();
   const navigation = useNavigation();
-  const command = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
-  const preferred = useAtomValue(defaultGraphEnvironmentAtom);
+  const chat = useIncidentActions();
   const now = new Date(useNowMinuteMs()).toISOString();
   const m = useMessages();
-  const [busy, setBusy] = useState(false);
   const [details, setDetails] = useState<string | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
-  const open = async (item: CustomerWatchItem) => {
+  const open = (item: CustomerWatchItem) => {
     const { incident, thread, stale, tone } = item;
-    const environmentId =
-      preferred && item.replicas.includes(preferred) ? preferred : item.environmentId;
+    const environmentId = chat.environmentFor(item);
     const nodeId = incident.hotpatch?.wave2TodoId;
-    if (tone === "green" && nodeId) {
-      navigation.navigate("TaskGraph", { environmentId, nodeId });
-      return;
-    }
-    if (tone !== "green" && thread) return actions.onOpen(thread);
-    if (tone === "green" || stale || !actions.canOperate(environmentId)) {
+    if (tone === "green" && nodeId)
+      navigation.navigate("TaskGraph", { environmentId, nodeId, explicit: true });
+    else if (tone !== "green" && thread) actions.onOpen(thread);
+    else if (tone === "green" || stale || !actions.canOperate(environmentId))
       setDetails(details === incident.generation ? null : incident.generation);
-      return;
-    }
-    if (busy) return;
-    setBusy(true);
-    setFailure(null);
-    const result = await command({
-      environmentId,
-      input: {
-        environmentId,
-        action: "incident_chat",
-        generation: incident.generation,
-        evidenceRev: incident.evidenceRev,
-      },
-    });
-    setBusy(false);
-    if (result._tag === "Success" && result.value.threadId)
-      actions.onOpen({ environmentId, threadId: result.value.threadId });
-    else setFailure(incident.generation);
+    else void chat.start(item, actions.onOpen);
   };
   return (
-    <View className="mx-3 mb-2 gap-0.5 border-b border-border pb-2">
+    <View className="mx-2 mb-1 border-b border-border pb-1">
       {items.some((i) => i.tone !== "green") ? (
-        <Text className="px-1 py-2 text-sm font-t3-medium text-foreground">{gt`Customer Watch`}</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityHint={gt`History`}
+          className="min-h-[44px] flex-row items-center gap-1 rounded-lg px-2 active:bg-secondary"
+          onPress={() => navigation.navigate("CustomerWatch")}
+        >
+          <Text className="flex-1 text-sm font-t3-medium text-foreground">{gt`Customer Watch`}</Text>
+          <Text className="text-xs text-foreground-muted">{gt`History`}</Text>
+          <SymbolView name="chevron.right" size={12} tintColorClassName="accent-foreground-muted" />
+        </Pressable>
       ) : null}
       {items.map((item) => {
         const { incident, tone, stale } = item;
@@ -283,8 +301,8 @@ function MobileWatch({
           <Pressable
             accessibilityRole="button"
             key={incident.generation}
-            className="rounded-lg px-1 py-1.5 active:bg-secondary"
-            onPress={() => void open(item)}
+            className="min-h-[44px] justify-center rounded-lg px-2 py-1 active:bg-secondary"
+            onPress={() => open(item)}
           >
             {tone === "green" ? (
               <Text className="text-xs text-adaptive-emerald-700-300" numberOfLines={2}>
@@ -321,8 +339,11 @@ function MobileWatch({
                 text={incident.hotpatch?.summary || incident.impact || incident.whatBroke}
               />
             ) : null}
-            {failure === incident.generation ? (
-              <Text className="text-xs text-danger-foreground">{gt`Couldn’t open incident chat`}</Text>
+            {chat.failure?.generation === incident.generation ? (
+              <Text
+                accessibilityLiveRegion="polite"
+                className="text-xs text-danger-foreground"
+              >{gt`Couldn’t open incident chat`}</Text>
             ) : null}
           </Pressable>
         );
@@ -330,73 +351,98 @@ function MobileWatch({
     </View>
   );
 }
+
+const briefAction =
+  "min-h-[44px] min-w-[44px] items-center justify-center rounded-full px-3 py-1 active:opacity-70";
+
 function MobileBrief({ row, actions }: { row: FocusRow; actions: MobileActions }) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
   const { overview, thread } = row;
   const safe = overview?.safeToClose ?? null;
   const readOnly = row.receded || !actions.canOperate(thread.environmentId);
+  const outcome = workflowOneLine(overview?.whatChanged || overview?.goal || "") || thread.title;
+  const settle = readOnly ? null : (
+    <Pressable
+      accessibilityRole="button"
+      className={cn(briefAction, "bg-primary", expanded ? "flex-1" : "max-w-[50%]")}
+      onPress={() => void actions.onSettle(thread)}
+    >
+      <Text className="text-center text-sm font-t3-medium text-primary-foreground">
+        {gt`Approve & settle`}
+      </Text>
+    </Pressable>
+  );
   return (
-    <View className="mx-3 mb-2 rounded-xl bg-secondary/60 px-3">
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        className="flex-row flex-wrap items-center justify-between gap-1 py-2.5"
-        onPress={() => setExpanded(!expanded)}
-      >
-        <Text className="text-sm font-t3-medium text-foreground">{gt`Overview`}</Text>
-        {safe === null ? null : (
-          <Text
-            className={
-              safe ? "text-xs text-adaptive-emerald-700-300" : "text-xs text-warning-foreground"
-            }
-          >
-            {safe ? gt`Safe to close` : gt`Check risk`}
+    <View className="mx-3 mb-2 rounded-2xl bg-secondary/60 px-1.5 py-1">
+      <View className="flex-row items-center gap-2">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityHint={gt`Details`}
+          accessibilityState={{ expanded }}
+          className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 rounded-xl py-1 pr-1 pl-1.5 active:bg-secondary"
+          onPress={() => setExpanded(!expanded)}
+        >
+          <SymbolView
+            name={expanded ? "chevron.up" : "chevron.down"}
+            size={16}
+            tintColorClassName="accent-foreground-muted"
+          />
+          <Text numberOfLines={expanded ? 1 : 2} className="min-w-0 flex-1 text-xs text-foreground">
+            {safe === null ? null : (
+              <Text
+                className={cn(
+                  "font-t3-medium",
+                  safe ? "text-adaptive-emerald-700-300" : "text-warning-foreground",
+                )}
+              >
+                {safe ? gt`Safe to close` : gt`Check risk`}
+                {" · "}
+              </Text>
+            )}
+            {expanded ? gt`Overview` : outcome}
           </Text>
-        )}
-      </Pressable>
+        </Pressable>
+        {expanded ? null : settle}
+      </View>
       {expanded ? (
-        <View className="gap-3 border-t border-border pt-3 pb-2">
+        <View className="gap-2 border-t border-border px-1.5 pt-2 pb-1">
           {[
             [gt`Goal`, overview?.goal ?? thread.title],
             [gt`What changed`, overview?.whatChanged],
             [gt`Verified`, overview?.verifiedStatus],
             [gt`Sharpest risk`, overview?.sharpestRisk],
           ].map(([label, body]) => (
-            <View key={label} className="gap-1">
+            <View key={label}>
               <Text className="text-xs font-t3-medium text-foreground-muted">{label}</Text>
               <TaskMarkdown text={body || gt`Not reported`} />
             </View>
           ))}
-          <View className="flex-row flex-wrap justify-between gap-1">
-            {!readOnly ? (
-              <Pressable
-                accessibilityRole="button"
-                className="grow items-center rounded-lg bg-card/60 p-2.5"
-                onPress={() => void actions.onSettle(thread)}
-              >
-                <Text className="text-sm font-t3-medium text-foreground">{gt`Approve & settle`}</Text>
-              </Pressable>
-            ) : null}
+          <View className="flex-row items-center gap-2 pt-1">
+            {settle}
             <Pressable
               accessibilityRole="button"
-              className="grow items-center p-2.5"
+              className={cn(briefAction, "flex-1 bg-card")}
               onPress={() =>
                 actions.onOpen({ environmentId: thread.environmentId, threadId: thread.id })
               }
             >
-              <Text className="text-sm text-foreground">{gt`Open chat`}</Text>
+              <Text className="text-center text-sm font-t3-medium text-foreground">
+                {gt`Open chat`}
+              </Text>
             </Pressable>
             {!readOnly ? (
               <Pressable
                 accessibilityRole="button"
-                className="grow items-center p-2.5"
+                className={cn(briefAction, "flex-1 bg-card")}
                 accessibilityLabel={gt`Snooze for one hour`}
                 onPress={() =>
                   actions.onSnooze(thread, new Date(Date.now() + 3600000).toISOString())
                 }
               >
-                <Text className="text-sm text-foreground">{gt`Snooze`}</Text>
+                <Text className="text-center text-sm font-t3-medium text-foreground">
+                  {gt`Snooze`}
+                </Text>
               </Pressable>
             ) : null}
           </View>

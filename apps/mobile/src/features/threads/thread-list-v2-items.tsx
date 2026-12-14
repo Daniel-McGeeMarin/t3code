@@ -498,7 +498,7 @@ export function ThreadShelfButton(
         disabled: props.disabled,
         expanded: props.expanded,
       }}
-      className={cn("min-h-8 flex-row items-center gap-2", sidebarPane ? "px-3" : "px-5")}
+      className={cn("min-h-[44px] flex-row items-center gap-2", sidebarPane ? "px-3" : "px-5")}
       disabled={props.disabled}
       onPress={props.onToggle}
       style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}

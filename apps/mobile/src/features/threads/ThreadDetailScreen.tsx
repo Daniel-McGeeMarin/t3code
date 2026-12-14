@@ -1928,6 +1928,7 @@ function ThreadDetailBody(
                     />
                     {!props.draftMode ? (
                       <ThreadTaskActions
+                        key={selectedThreadKey}
                         thread={{
                           environmentId: props.environmentId,
                           threadId: props.selectedThread.id,

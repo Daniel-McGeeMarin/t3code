@@ -214,7 +214,7 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
               <Pressable
                 accessibilityRole="button"
                 onPress={() => setFeedback(null)}
-                className="bg-secondary px-4 py-2"
+                className="min-h-[44px] justify-center bg-secondary px-4 py-2 active:opacity-70"
               >
                 <Text
                   accessibilityLiveRegion="polite"
@@ -292,16 +292,28 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   );
 }
 
-function Body({ children }: { children: ReactNode }) {
+function Body({ children, footer }: { children: ReactNode; footer?: ReactNode }) {
   const insets = useSafeAreaInsets();
   return (
-    <ScrollView
-      contentInsetAdjustmentBehavior="automatic"
-      keyboardShouldPersistTaps="handled"
-      contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
-    >
-      <View className="gap-4 p-4">{children}</View>
-    </ScrollView>
+    <View className="flex-1">
+      <ScrollView
+        className="flex-1"
+        contentInsetAdjustmentBehavior="automatic"
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ paddingBottom: footer ? 8 : insets.bottom + 24 }}
+      >
+        <View className="gap-4 p-4">{children}</View>
+      </ScrollView>
+      {footer ? (
+        <ScrollView
+          className="max-h-[50%] grow-0 border-t border-border bg-screen"
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ paddingBottom: insets.bottom + 8 }}
+        >
+          <View className="gap-2 px-3 pt-2">{footer}</View>
+        </ScrollView>
+      ) : null}
+    </View>
   );
 }
 
@@ -374,9 +386,10 @@ function NativeGraph({
     ref.current?.scrollTo({ y: Math.max(0, layout.now - size.height * 0.22), animated: true });
   return (
     <View className="flex-1">
-      <View className="gap-2 px-3 py-2">
+      <View className="gap-1 px-3 pt-1 pb-1.5">
         {machines.length > 1 ? (
           <ChoiceRow
+            inline
             label={gt`Server`}
             choices={machines}
             value={data.environmentId}
@@ -389,6 +402,14 @@ function NativeGraph({
             size="compact"
             onPress={onIntake}
           />
+          {data.activeSlots.used !== null && data.activeSlots.cap !== null ? (
+            <Text
+              numberOfLines={2}
+              className="min-w-[56px] flex-1 text-center text-xs text-foreground-muted"
+            >
+              {slotUsageLabel(data.activeSlots, m)}
+            </Text>
+          ) : null}
           {actions.readOnly ? (
             <Text className="text-sm text-foreground-muted">{gt`Read only`}</Text>
           ) : (
@@ -401,49 +422,39 @@ function NativeGraph({
             />
           )}
         </View>
-        <SegmentedControl
-          role="tab"
-          size="compact"
-          options={[
-            { value: "all", label: gt`All` },
-            { value: "core", label: gt`Core & goals` },
-          ]}
-          selected={filter.coreOnly ? "core" : "all"}
-          onSelect={(v) => onFilter({ ...filter, coreOnly: v === "core" })}
-        />
-        <View className="flex-row flex-wrap items-center justify-between">
-          <Pressable
-            accessibilityRole="checkbox"
-            accessibilityState={{ checked: filter.includeParked }}
-            onPress={() => onFilter({ ...filter, includeParked: !filter.includeParked })}
-            className="flex-row items-center gap-1 py-2"
-          >
-            <SymbolView
-              name={filter.includeParked ? "checkmark.circle.fill" : "circle"}
-              size={16}
-              tintColorClassName="accent-primary"
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View className="flex-row items-center gap-2">
+            <Chip
+              role="radio"
+              label={gt`All`}
+              checked={!filter.coreOnly}
+              onPress={() => onFilter({ ...filter, coreOnly: false })}
             />
-            <Text className="text-sm text-foreground">{gt`Include parked`}</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="checkbox"
-            accessibilityState={{ checked: filter.allOwners }}
-            onPress={() => onFilter({ ...filter, allOwners: !filter.allOwners })}
-            className="flex-row items-center gap-1 py-2"
-          >
-            <SymbolView
-              name={filter.allOwners ? "checkmark.circle.fill" : "circle"}
-              size={16}
-              tintColorClassName="accent-primary"
+            <Chip
+              role="radio"
+              label={gt`Core & goals`}
+              checked={filter.coreOnly}
+              onPress={() => onFilter({ ...filter, coreOnly: true })}
             />
-            <Text className="text-sm text-foreground">{gt`All owners`}</Text>
-          </Pressable>
-          {data.activeSlots.used !== null && data.activeSlots.cap !== null ? (
-            <Text className="text-xs text-foreground-muted">
-              {slotUsageLabel(data.activeSlots, m)}
-            </Text>
-          ) : null}
-        </View>
+            <View className="h-5 w-px bg-border" />
+            <Chip
+              role="checkbox"
+              label={gt`All owners`}
+              checked={filter.allOwners}
+              onPress={() => onFilter({ ...filter, allOwners: !filter.allOwners })}
+            />
+            <Chip
+              role="checkbox"
+              label={gt`Parked`}
+              checked={filter.includeParked}
+              onPress={() => onFilter({ ...filter, includeParked: !filter.includeParked })}
+            />
+          </View>
+        </ScrollView>
       </View>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
@@ -577,7 +588,10 @@ function NativeGraph({
                         : taskCardLabel(node, singleton, m)}
                     </Text>
                     {done && (node.reportRef || node.reportSummary) ? (
-                      <Text className="text-xs text-adaptive-emerald-700-300">{gt`Report`}</Text>
+                      <Text
+                        numberOfLines={1}
+                        className="shrink text-xs text-adaptive-emerald-700-300"
+                      >{gt`Report`}</Text>
                     ) : null}
                     {owner ? <OwnerPill owner={owner} /> : null}
                     {node.mode === "ship" ? (
@@ -641,7 +655,11 @@ function NativeGraph({
         ) : null}
       </ScrollView>
       {hasNow && away ? (
-        <View className="absolute inset-x-0 bottom-6 items-center" pointerEvents="box-none">
+        <View
+          className="absolute inset-x-0 items-center"
+          style={{ bottom: insets.bottom + 16 }}
+          pointerEvents="box-none"
+        >
           <View>
             <Button onPress={jump} size="compact" label={gt`Jump to Now`} />
           </View>
@@ -651,8 +669,50 @@ function NativeGraph({
   );
 }
 
+/** A 44dp pill that is one of a set (radio) or an independent filter (checkbox). */
+function Chip({
+  role,
+  label,
+  checked,
+  disabled = false,
+  onPress,
+}: {
+  role: "radio" | "checkbox";
+  label: string;
+  checked: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole={role}
+      disabled={disabled}
+      accessibilityState={{ checked, disabled }}
+      className={cn(
+        "min-h-[44px] min-w-[44px] flex-row items-center justify-center gap-1.5 rounded-full bg-secondary px-3.5 active:opacity-60",
+        checked && "bg-primary/15",
+        disabled && "opacity-50",
+      )}
+      onPress={onPress}
+    >
+      {role === "checkbox" ? (
+        <SymbolView
+          name={checked ? "checkmark.circle.fill" : "circle"}
+          size={16}
+          tintColorClassName={checked ? "accent-primary" : "accent-foreground-muted"}
+        />
+      ) : null}
+      <Text
+        className={checked ? "text-sm font-t3-medium text-primary-text" : "text-sm text-foreground"}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
 function ChoiceRow<T extends string>({
   disabled = false,
+  inline = false,
   label,
   choices,
   value,
@@ -660,41 +720,31 @@ function ChoiceRow<T extends string>({
 }: {
   label: string;
   disabled?: boolean;
+  /** Puts the label beside the choices to save a line. */
+  inline?: boolean;
   choices: readonly { id: T; label: string }[];
   value: T | null;
   onSelect: (id: T) => void;
 }) {
   return (
-    <View className="gap-1.5">
+    <View className={inline ? "flex-row items-center gap-2" : "gap-1.5"}>
       <Text className="text-xs font-t3-medium text-foreground-muted">{label}</Text>
       <ScrollView
         horizontal
+        className={inline ? "flex-1" : undefined}
         showsHorizontalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        <View className="flex-row gap-1.5">
+        <View className="flex-row gap-2">
           {choices.map((c) => (
-            <Pressable
+            <Chip
               key={c.id}
-              accessibilityRole="radio"
+              role="radio"
+              label={c.label}
+              checked={value === c.id}
               disabled={disabled}
-              accessibilityState={{ checked: value === c.id, disabled }}
-              className={cn(
-                "min-h-10 justify-center rounded-xl bg-secondary px-3 active:opacity-70",
-                value === c.id && "bg-primary/15",
-              )}
               onPress={() => onSelect(c.id)}
-            >
-              <Text
-                className={
-                  value === c.id
-                    ? "text-sm font-t3-medium text-primary-text"
-                    : "text-sm text-foreground"
-                }
-              >
-                {c.label}
-              </Text>
-            </Pressable>
+            />
           ))}
         </View>
       </ScrollView>
@@ -724,7 +774,7 @@ function Field({
         editable={!readOnly}
         multiline={!!multiline}
         className={cn(
-          "min-h-11 rounded-xl border border-border bg-secondary/50 px-3 py-2 text-sm text-foreground",
+          "min-h-[44px] rounded-xl border border-border bg-secondary/50 px-3 py-2 text-sm text-foreground",
           multiline && "min-h-20",
         )}
         textAlignVertical={multiline ? "top" : "center"}
@@ -737,7 +787,7 @@ function TaskLink({ node, onPress }: { node: Task; onPress: () => void }) {
     <Pressable
       accessibilityRole="button"
       onPress={onPress}
-      className="flex-row items-center gap-2 rounded-xl bg-secondary px-3 py-3 active:opacity-70"
+      className="min-h-[44px] flex-row items-center gap-2 rounded-xl bg-secondary px-3 py-3 active:opacity-70"
     >
       <SymbolView
         name={taskSymbols[taskIcon(node)]}
@@ -768,10 +818,10 @@ function TaskChoices({
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
-        className="flex-row items-center justify-between py-2"
+        className="min-h-[44px] flex-row items-center justify-between gap-2 active:opacity-60"
         onPress={() => setOpen(!open)}
       >
-        <Text className="text-sm font-t3-medium text-foreground">{title}</Text>
+        <Text className="shrink text-sm font-t3-medium text-foreground">{title}</Text>
         <SymbolView
           name={open ? "chevron.down" : "chevron.right"}
           size={13}
@@ -790,7 +840,7 @@ function TaskChoices({
             key={node.id}
             accessibilityRole="checkbox"
             accessibilityState={{ checked: selected.includes(node.id) }}
-            className="flex-row items-center gap-2 rounded-lg px-1 py-2"
+            className="min-h-[44px] flex-row items-center gap-2 rounded-lg px-1 py-2 active:bg-secondary"
             onPress={() => onSelect(node.id)}
           >
             <SymbolView
@@ -1055,6 +1105,53 @@ function ReportEditor({
   );
 }
 
+/** An equal-width 44dp action for the inspector's bottom bar. */
+function BarButton({
+  label,
+  tone = "secondary",
+  disabled = false,
+  onPress,
+}: {
+  label: string;
+  tone?: "primary" | "secondary";
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={disabled}
+      accessibilityState={{ disabled }}
+      className={cn(
+        "min-h-[44px] min-w-0 flex-1 items-center justify-center rounded-full px-2 active:opacity-70",
+        disabled
+          ? "bg-subtle-strong opacity-50"
+          : tone === "primary"
+            ? "bg-primary"
+            : "bg-secondary",
+      )}
+      onPress={onPress}
+    >
+      <Text
+        numberOfLines={2}
+        adjustsFontSizeToFit
+        minimumFontScale={0.85}
+        className={cn(
+          "text-center text-sm font-t3-medium",
+          disabled
+            ? "text-foreground-muted"
+            : tone === "primary"
+              ? "text-primary-foreground"
+              : "text-secondary-foreground",
+        )}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
 function NativeInspector({
   node,
   index,
@@ -1110,8 +1207,93 @@ function NativeInspector({
   const alternatives = [...index.tasks.values()].filter(
     (n) => n.id !== node.id && !teammate(n, index) && taskBand(n) !== "completed",
   );
+  const canStart = !owner && !node.threadId && !readOnly && !done && !parked;
+  const go =
+    owner && !actions.readOnly ? (
+      <View className="flex-row gap-2">
+        {!done ? (
+          <BarButton
+            label={gt`Bump priority`}
+            disabled={disabled}
+            onPress={() => void actions.submit({ ...subject, action: "bump" })}
+          />
+        ) : null}
+        <BarButton
+          tone="primary"
+          label={gt`Chat about this`}
+          disabled={disabled || (!projectId && projects.length > 1)}
+          onPress={() => void start()}
+        />
+      </View>
+    ) : !owner && node.threadId ? (
+      <Button
+        label={gt`Open agent chat`}
+        icon="bubble.left"
+        fullWidth
+        onPress={() => {
+          if (node.threadId)
+            actions.open({
+              environmentId: node.environmentId ?? environmentId,
+              threadId: node.threadId,
+            });
+        }}
+      />
+    ) : canStart ? (
+      <>
+        <Text className="text-center text-xs text-foreground-muted">
+          {node.blockedBy.length
+            ? gt`Finish the prerequisites first.`
+            : prompt.trim()
+              ? gt`Sends the prompt and context.`
+              : gt`Opens a draft for you to send.`}
+        </Text>
+        <Button
+          label={phase === "starting" ? gt`Resume start` : gt`Start agent`}
+          tone="primary"
+          fullWidth
+          onPress={() => void start()}
+          disabled={
+            disabled || obsolete || node.blockedBy.length > 0 || (!projectId && projects.length > 1)
+          }
+        />
+      </>
+    ) : null;
+  const lifecycle =
+    !done && !readOnly ? (
+      <View className="flex-row gap-2">
+        {node.activeSlot || parked || node.kind === "errand" ? null : (
+          <BarButton
+            disabled={disabled}
+            label={gt`Promote to Now`}
+            onPress={() => act("promote")}
+          />
+        )}
+        {node.kind !== "incident" ? (
+          <BarButton
+            label={parked ? gt`Unpark` : gt`Park / Snooze`}
+            disabled={disabled}
+            onPress={() => act(parked ? "unpark" : "park")}
+          />
+        ) : null}
+        <BarButton
+          label={gt`Mark done`}
+          tone={canStart ? "secondary" : "primary"}
+          disabled={disabled}
+          onPress={() => act("done")}
+        />
+      </View>
+    ) : null;
   return (
-    <Body>
+    <Body
+      footer={
+        go || lifecycle ? (
+          <>
+            {lifecycle}
+            {go}
+          </>
+        ) : undefined
+      }
+    >
       <View className="gap-1.5">
         <View className="flex-row items-center gap-2">
           <SymbolView
@@ -1144,26 +1326,7 @@ function NativeInspector({
         </Text>
       </View>
       {owner && !actions.readOnly ? (
-        <>
-          {workspace}
-          <View className="flex-row flex-wrap gap-2">
-            {!done ? (
-              <Button
-                size="compact"
-                label={gt`Bump priority`}
-                disabled={disabled}
-                onPress={() => void actions.submit({ ...subject, action: "bump" })}
-              />
-            ) : null}
-            <Button
-              size="compact"
-              tone="primary"
-              label={gt`Chat about this`}
-              disabled={disabled || (!projectId && projects.length > 1)}
-              onPress={() => void start()}
-            />
-          </View>
-        </>
+        workspace
       ) : !done && !readOnly ? (
         <ChoiceRow
           label={gt`Priority`}
@@ -1247,43 +1410,7 @@ function NativeInspector({
           {showContext ? <TaskMarkdown text={node.contextPacket} /> : null}
         </View>
       ) : null}
-      {owner ? null : node.threadId ? (
-        <Button
-          label={gt`Open agent chat`}
-          icon="bubble.left"
-          fullWidth
-          onPress={() => {
-            if (node.threadId)
-              actions.open({
-                environmentId: node.environmentId ?? environmentId,
-                threadId: node.threadId,
-              });
-          }}
-        />
-      ) : !readOnly && !done && !parked ? (
-        <>
-          {workspace}
-          <Text className="text-xs text-foreground-muted">
-            {node.blockedBy.length
-              ? gt`Finish the prerequisites first.`
-              : prompt.trim()
-                ? gt`Sends the prompt and context.`
-                : gt`Opens a draft for you to send.`}
-          </Text>
-          <Button
-            label={phase === "starting" ? gt`Resume start` : gt`Start agent`}
-            tone="primary"
-            fullWidth
-            onPress={() => void start()}
-            disabled={
-              disabled ||
-              obsolete ||
-              node.blockedBy.length > 0 ||
-              (!projectId && projects.length > 1)
-            }
-          />
-        </>
-      ) : null}
+      {canStart ? workspace : null}
       {links.map((edge) => {
         const upstream = edge.to === node.id;
         const other = index.tasks.get(upstream ? edge.from : edge.to);
@@ -1408,33 +1535,6 @@ function NativeInspector({
       ) : null}
       {reporting && !readOnly ? (
         <ReportEditor node={node} actions={actions} onDone={() => setReporting(false)} />
-      ) : null}
-      {!done && !readOnly ? (
-        <View className="flex-row flex-wrap gap-2">
-          {node.activeSlot || parked || node.kind === "errand" ? null : (
-            <Button
-              size="compact"
-              disabled={disabled}
-              label={gt`Promote to Now`}
-              onPress={() => act("promote")}
-            />
-          )}
-          {node.kind !== "incident" ? (
-            <Button
-              label={parked ? gt`Unpark` : gt`Park / Snooze`}
-              size="compact"
-              disabled={disabled}
-              onPress={() => act(parked ? "unpark" : "park")}
-            />
-          ) : null}
-          <Button
-            label={gt`Mark done`}
-            size="compact"
-            tone="primary"
-            disabled={disabled}
-            onPress={() => act("done")}
-          />
-        </View>
       ) : null}
     </Body>
   );
