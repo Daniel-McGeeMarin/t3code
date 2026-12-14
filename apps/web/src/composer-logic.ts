@@ -28,7 +28,12 @@ import {
 
 export type ComposerTriggerKind = "path" | "pull-request" | "slash-command" | "skill";
 export type ComposerSlashCommand = "model" | "side" | "btw" | "clear";
-export type ComposerSubmissionIntent = "foreground" | "background" | "next" | "alternate";
+export type ComposerSubmissionIntent =
+  | "foreground"
+  | "errand"
+  | "background"
+  | "next"
+  | "alternate";
 
 export interface ComposerTrigger {
   kind: ComposerTriggerKind;

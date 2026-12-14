@@ -127,7 +127,9 @@ export interface LocalThread {
 
 function taskFields(t: Pick<Todo, keyof typeof task>) {
   const kind: FactoryGraphNode["kind"] =
-    t.kind === "goal" || t.kind === "lever" || t.kind === "incident" ? t.kind : "task";
+    t.kind === "goal" || t.kind === "lever" || t.kind === "incident" || t.kind === "errand"
+      ? t.kind
+      : "task";
   return {
     id: t.id,
     title: t.title,
@@ -218,7 +220,8 @@ export function project(
         t.triage_state === "intake" || t.triage_state === "parked" ? t.triage_state : "placed",
       effectivePriority: t.effective_priority ?? t.priority ?? "p2",
       mode: t.mode === "ship" ? "ship" : "probe",
-      activeSlot: Number.isInteger(slot) && slot >= 1 && slot <= 4 ? slot : null,
+      activeSlot:
+        t.kind !== "errand" && Number.isInteger(slot) && slot >= 1 && slot <= 4 ? slot : null,
       unlocksIds,
       unlocksCount: complete ? unlocksIds.length : (t.unlocks_count ?? unlocksIds.length),
       blockedBy: complete

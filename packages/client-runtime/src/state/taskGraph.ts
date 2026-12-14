@@ -6,6 +6,7 @@ import type {
   ProjectId,
 } from "@t3tools/contracts";
 import { mFallback, msg, type M } from "gt-i18n";
+import { workflowOneLine } from "../workflows.ts";
 
 const taskBands = ["completed", "p0", "p1", "upcoming", "parked"] as const;
 export type TaskBand = (typeof taskBands)[number];
@@ -124,6 +125,7 @@ export function taskIcon(node: Task, singleton = false) {
   if (node.kind === "incident") return taskBand(node) === "completed" ? "shield-check" : "flame";
   if (node.kind === "lever") return "zap";
   if (node.kind === "goal") return "target";
+  if (node.kind === "errand") return "circle-dot";
   if (node.mode === "probe") return "flask-conical";
   return singleton ? "circle-dot" : "check-circle";
 }
@@ -140,6 +142,8 @@ export function taskKindLabel(kind: Task["kind"], m: M = mFallback) {
       return m(msg("Core lever"));
     case "goal":
       return m(msg("Goal"));
+    case "errand":
+      return m(msg("Errand"));
     case "task":
       return m(msg("Task"));
     case "incident":
@@ -165,15 +169,14 @@ export function landmark(node: Pick<Task, "title" | "landmark">) {
   return node.landmark?.trim() || node.title;
 }
 export function taskPreview(node: Task) {
-  return (
+  const text =
     (taskBand(node) === "completed" ? node.reportSummary : null) ||
     node.description ||
     node.acceptance ||
     (node.title !== landmark(node) ? node.title : null) ||
     node.starterPrompt ||
-    node.contextPacket ||
-    node.project
-  );
+    node.contextPacket;
+  return (text && workflowOneLine(text)) || node.project;
 }
 export function graphSubject(environmentId: EnvironmentId, node: Task) {
   return {
@@ -283,7 +286,7 @@ export function graphLayers(
     const band = taskBand(node);
     if (
       (band === "parked" && !filter.includeParked) ||
-      (band !== "completed" && node.triageState === "intake") ||
+      (band !== "completed" && node.triageState === "intake" && node.kind !== "errand") ||
       (filter.coreOnly && node.kind !== "lever" && node.kind !== "goal")
     )
       continue;
@@ -397,11 +400,21 @@ function connector(
   return { edge, key, start, end: from.row === to.row ? { x: x2, y: y1 } : end, path };
 }
 
-export function graphLayout(layers: readonly TaskLayer[], graph: GraphIndex, width: number) {
+export const defaultGraphZoom = 85;
+
+export function graphLayout(
+  layers: readonly TaskLayer[],
+  graph: GraphIndex,
+  viewportWidth: number,
+  { zoom, compact = false }: { zoom?: number; compact?: boolean } = {},
+) {
+  const scale = (zoom ?? 100) / 100;
+  const width =
+    zoom === undefined ? viewportWidth : Math.min(1500, Math.floor(viewportWidth / scale));
   const margin = width < 560 ? 21 : width < 880 ? 28 : 32;
   const gap = width < 880 ? 16 : 26;
   const inner = Math.max(1, width - margin * 2);
-  const columns = Math.max(1, Math.min(4, Math.floor((inner + gap) / (208 + gap))));
+  const columns = Math.max(1, Math.min(5, Math.floor((inner + gap) / (208 + gap))));
   const cardWidth = Math.min(
     columns === 1 ? 400 : 310,
     Math.floor((inner - (columns - 1) * gap) / columns),
@@ -416,8 +429,8 @@ export function graphLayout(layers: readonly TaskLayer[], graph: GraphIndex, wid
     const completed = band === "completed";
     if (!completed && now === null) now = y;
     bands.push({ band, y, count });
-    y += 54;
-    const height = completed ? 116 : 156;
+    y += compact ? 44 : 54;
+    const height = (completed ? 116 : 156) - (compact ? 12 : 0);
     for (const tasks of layer.rows) {
       const lines = Math.ceil(tasks.length / columns);
       const perLine = Math.ceil(tasks.length / lines);
@@ -429,7 +442,7 @@ export function graphLayout(layers: readonly TaskLayer[], graph: GraphIndex, wid
           cards.set(node.id, { node, x, y, width: cardWidth, height, row });
         }
         row++;
-        y += height + 40;
+        y += height + (compact ? 32 : 40);
       }
     }
     y -= 20;
@@ -449,7 +462,15 @@ export function graphLayout(layers: readonly TaskLayer[], graph: GraphIndex, wid
   }
   for (const edge of spanning.sort((a, b) => top(a) - top(b)))
     connectors.push(connector(edge, cards.get(edge.from)!, cards.get(edge.to)!, width, rails));
-  return { cards, bands, connectors, width, height: y + 16, now: now ?? Math.max(0, y - 160) };
+  return {
+    cards,
+    bands,
+    connectors,
+    width,
+    height: y + 16,
+    scale,
+    now: now ?? Math.max(0, y - 160),
+  };
 }
 export type TaskLayout = ReturnType<typeof graphLayout>;
 

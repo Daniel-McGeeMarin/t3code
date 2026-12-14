@@ -96,7 +96,7 @@ import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/mod
 import { AuthOrchestrationOperateScope, isProviderNativeSubagentThread } from "@t3tools/contracts";
 import type { QueuedRunEdit } from "../../state/queued-run-edit";
 import type { FollowUpBehavior } from "../../lib/followUpBehavior";
-import type { ActiveTurnComposerAction } from "@t3tools/client-runtime/state/composer-dispatch";
+import type { ComposerSendAction } from "@t3tools/client-runtime/state/composer-dispatch";
 import * as Haptics from "expo-haptics";
 import {
   useCallback,
@@ -339,7 +339,7 @@ export interface ThreadDetailScreenProps {
   readonly missingWorkspace?: ReturnType<typeof useMissingWorkspace>;
   readonly offersSideChat: boolean;
   readonly onSendMessage: (
-    followUp?: ActiveTurnComposerAction,
+    followUp?: ComposerSendAction,
     beforeDispatch?: (
       text: string,
       hasAttachmentsOrContext: boolean,
@@ -1417,7 +1417,7 @@ function ThreadDetailBody(
           environmentThreadDetails.pendingRequestsAtom(props.selectedThreadDetailRef),
         )?.approvals ?? []);
   const handleSendMessage = async (
-    followUp?: ActiveTurnComposerAction,
+    followUp?: ComposerSendAction,
     stillSendable?: () => boolean,
   ) => {
     const scope = threadScope.current.signal;

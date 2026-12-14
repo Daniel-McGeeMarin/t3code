@@ -294,6 +294,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
 import { openAssistantCitation } from "../../lib/assistantCitationNavigation";
 import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { closeOpenPopups } from "../ui/open-popups";
 import { Spinner } from "../ui/spinner";
 import { useManagedPolicy } from "../../state/managedPolicy";
@@ -308,6 +309,8 @@ import {
 import { usePendingUserInputDraft } from "./usePendingThreadRequests";
 import type { PendingApproval, PendingUserInput } from "../../session-logic";
 import {
+  canSendAsErrand,
+  SEND_AS_ERRAND_HINT,
   composerRunsDraftLocally,
   resolveComposerDispatchMode,
   type ComposerDispatchMode,
@@ -4443,6 +4446,38 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : shortcutLabelForCommand(keybindings, "thread.stop", {
         context: { composerEmpty: true, turnRunning: true },
       });
+  const errandButton =
+    (routeKind === "draft" || canSendAsErrand(activeThread)) &&
+    !activeThreadRuns.length &&
+    !isSendBusy &&
+    !isEditingQueuedMessage &&
+    !draftRunsLocally &&
+    !pendingPrimaryAction &&
+    !showResumeAction &&
+    canOperateThread ? (
+      <SharedTooltipTrigger
+        label={m(SEND_AS_ERRAND_HINT)}
+        render={<span className="inline-flex shrink-0" />}
+      >
+        <Button
+          size="sm-pill"
+          variant="ghost-muted"
+          disabled={
+            composerSendHeld ||
+            primaryActionSendDisabledReason !== null ||
+            primaryActionEnvironmentUnavailable ||
+            (!hasMessageToSend && !voiceInputActive)
+          }
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.stopPropagation();
+            submitComposerStable(event, "auto", "errand");
+          }}
+        >
+          {gt`Errand`}
+        </Button>
+      </SharedTooltipTrigger>
+    ) : null;
   const composerForm = (
     <form
       ref={composerFormRef}
@@ -4609,6 +4644,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   )}
                 </button>
                 {collapsedComposerImagePreviews}
+                {errandButton}
                 <CollapsedComposerStopAction
                   key={`${environmentId}:${activeThreadId ?? "new"}`}
                   canOperateThread={canOperateThread}
@@ -4971,6 +5007,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       onCancelDownload={() => void speechInput.setup.cancelDownload()}
                       onStartRecording={() => void speechInput.setup.startRecording()}
                     />
+                    {errandButton}
                   </ComposerFooterPrimaryActions>
                 </div>
               </div>

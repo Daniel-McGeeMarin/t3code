@@ -1,10 +1,31 @@
+import { msg } from "gt-i18n";
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 
+import type { EnvironmentThreadShell } from "./models.ts";
 import { parseCodexFeedbackCommand } from "./threadFeedback.ts";
 
 export type ComposerDispatchMode = "auto" | "queue" | "steer" | "restart";
 export type ActiveTurnComposerAction = Exclude<ComposerDispatchMode, "auto">;
+
+export type ComposerSendAction = ActiveTurnComposerAction | "errand";
+
+// oxlint-disable-next-line t3code/no-em-dash-copy -- Keep the requested tooltip verbatim across desktop and mobile.
+export const SEND_AS_ERRAND_HINT = msg("Send as errand — runs off your 4 priority slots");
+
+export function canSendAsErrand(thread: EnvironmentThreadShell | null | undefined) {
+  return (
+    !!thread &&
+    thread.itemCount === 0 &&
+    !thread.latestRun &&
+    !thread.runtime &&
+    !thread.lineage.parentThreadId &&
+    !thread.workflowRun &&
+    !thread.delegatedFrom &&
+    thread.source.createdBy === "user" &&
+    (thread.source.creationSource === "web" || thread.source.creationSource === "mobile")
+  );
+}
 
 export function resolveComposerDispatchMode(input: {
   readonly running: boolean;

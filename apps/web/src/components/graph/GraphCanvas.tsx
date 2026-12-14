@@ -1,5 +1,6 @@
 import {
   bandLabel,
+  defaultGraphZoom,
   graphLayers,
   graphLayout,
   landmark,
@@ -32,6 +33,8 @@ import {
   LoaderCircleIcon,
   LockOpenIcon,
   MessageSquareIcon,
+  MinusIcon,
+  PlusIcon,
   ShieldCheckIcon,
   TargetIcon,
   ZapIcon,
@@ -291,12 +294,14 @@ export function GraphCanvas({
   const [hover, setHover] = useState<string | null>(null);
   const [away, setAway] = useState<"up" | "down" | null>(null);
   const layers = graphLayers(data, index, filter);
-  const layout = graphLayout(layers, index, Math.min(1224, size.width));
+  const [zoom, setZoom] = useState(defaultGraphZoom);
+  const layout = graphLayout(layers, index, size.width, { zoom });
+  const now = layout.now * layout.scale;
   const target = hover ?? selected;
   const chain = taskChain(index, target);
   const selectedRect = selected ? layout.cards.get(selected) : undefined;
-  const selectedY = selectedRect ? selectedRect.y + selectedRect.height / 2 : null;
-  const nowTop = Math.max(0, layout.now - Math.min(size.height * 0.26, 240));
+  const selectedY = selectedRect ? (selectedRect.y + selectedRect.height / 2) * layout.scale : null;
+  const nowTop = Math.max(0, now - Math.min(size.height * 0.26, 240));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measure the scroll viewport, including the space given back by closing the inspector.
   useLayoutEffect(() => {
     const el = viewport.current;
@@ -305,18 +310,47 @@ export function GraphCanvas({
     update();
     return observeResize(el, update);
   }, []);
-  const positioned = useRef<{ selected: string | null; width: number; top: number } | null>(null);
+  const zoomAnchor = useRef<{ id: string; offset: number } | null>(null);
+  const changeZoom = (next: number) => {
+    const el = viewport.current;
+    if (!el || zoom === next) return;
+    if (!selected) {
+      const center = el.scrollTop + el.clientHeight / 2;
+      let nearest = Infinity;
+      for (const card of layout.cards.values()) {
+        const offset = (card.y + card.height / 2) * layout.scale - center;
+        if (Math.abs(offset) >= nearest) continue;
+        nearest = Math.abs(offset);
+        zoomAnchor.current = { id: card.node.id, offset };
+      }
+    }
+    setZoom(next);
+  };
+  const positioned = useRef<{
+    selected: string | null;
+    width: number;
+    top: number;
+    zoom: number;
+  } | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Position only on entry, selection and reflow. A periodic refresh must never pull someone out of history.
   useLayoutEffect(() => {
     const el = viewport.current;
     if (!el || !size.width || !size.height || !layout.cards.size) return;
     const previous = positioned.current;
     const top = selectedY === null ? nowTop : Math.max(0, selectedY - size.height / 2);
-    positioned.current = { selected, width: size.width, top };
+    positioned.current = { selected, width: size.width, top, zoom };
+    const anchor = zoomAnchor.current;
+    zoomAnchor.current = null;
+    const card = anchor && layout.cards.get(anchor.id);
+    if (card && anchor) {
+      el.scrollTop = (card.y + card.height / 2) * layout.scale - size.height / 2 - anchor.offset;
+      return;
+    }
     if (
       previous &&
       previous.selected === selected &&
       previous.width === size.width &&
+      previous.zoom === zoom &&
       previous.top === top
     )
       return;
@@ -332,7 +366,19 @@ export function GraphCanvas({
         ? "instant"
         : "smooth",
     });
-  }, [size.width, size.height, selected, selectedY, layout.cards.size, nowTop]);
+  }, [size.width, size.height, selected, selectedY, layout.cards, layout.scale, nowTop, zoom]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A reflow can move Now offscreen even when the viewport's scroll offset stays the same.
+  useLayoutEffect(() => {
+    const el = viewport.current;
+    if (!el) return;
+    const update = () => {
+      const top = el.scrollTop;
+      setAway(now + 50 * layout.scale < top ? "up" : now > top + size.height - 56 ? "down" : null);
+    };
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    return () => el.removeEventListener("scroll", update);
+  }, [now, layout.scale, size.height]);
   const hasNow = layout.bands.some(
     (b) => b.band === "p0" || b.band === "p1" || b.band === "upcoming",
   );
@@ -354,15 +400,12 @@ export function GraphCanvas({
         data-task-viewport=""
         aria-label={gt`Task dependencies`}
         className="absolute inset-0 overflow-auto overscroll-contain [scrollbar-gutter:stable_both-edges]"
-        onScroll={(e) => {
-          const top = e.currentTarget.scrollTop;
-          setAway(
-            layout.now + 50 < top ? "up" : layout.now > top + size.height - 56 ? "down" : null,
-          );
-        }}
       >
         {size.width && layout.cards.size ? (
-          <div className="relative mx-auto" style={{ width: layout.width, height: layout.height }}>
+          <div
+            className="relative mx-auto"
+            style={{ width: layout.width, height: layout.height, zoom: layout.scale }}
+          >
             {layout.bands.map(({ band, y, count }) => (
               <div
                 key={band}
@@ -480,11 +523,42 @@ export function GraphCanvas({
           </div>
         ) : null}
       </div>
+      {layout.cards.size > 0 ? (
+        <div className="absolute bottom-3 left-3 flex items-center gap-0.5 rounded-full border border-border/75 bg-card/95 p-1 shadow-xs">
+          <Button
+            variant="ghost-muted"
+            size="icon-xs"
+            aria-label={gt`Zoom out`}
+            disabled={zoom <= 70}
+            onClick={() => changeZoom(zoom - 15)}
+          >
+            <MinusIcon />
+          </Button>
+          <Button
+            variant="ghost"
+            size="xs"
+            aria-label={gt`Reset zoom`}
+            title={gt`Reset zoom`}
+            onClick={() => changeZoom(defaultGraphZoom)}
+          >
+            <span className="min-w-8 tabular-nums">{zoom}%</span>
+          </Button>
+          <Button
+            variant="ghost-muted"
+            size="icon-xs"
+            aria-label={gt`Zoom in`}
+            disabled={zoom >= 115}
+            onClick={() => changeZoom(zoom + 15)}
+          >
+            <PlusIcon />
+          </Button>
+        </div>
+      ) : null}
       {away && hasNow ? (
         <div
           className={cn(
             "pointer-events-none absolute inset-x-0 flex justify-center",
-            away === "up" ? "top-4" : "bottom-4",
+            away === "up" ? "top-4" : "bottom-4 pl-32 @xl/graph:pl-0",
           )}
         >
           <div className="pointer-events-auto">

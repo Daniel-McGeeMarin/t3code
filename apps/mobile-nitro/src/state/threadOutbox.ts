@@ -68,6 +68,7 @@ const QueuedAttachment = Schema.Struct({
 });
 
 const QueuedNewChat = Schema.Struct({
+  asErrand: Schema.optional(Schema.Boolean),
   environmentId: EnvironmentId,
   threadId: ThreadId,
   messageId: MessageId,
@@ -351,6 +352,7 @@ async function deliver(chat: QueuedNewChat) {
         environmentId: chat.environmentId,
         input: {
           commandId: chat.commandId,
+          ...(chat.asErrand ? { asErrand: true } : {}),
           creationSource: "mobile",
           threadId: chat.threadId,
           message: {

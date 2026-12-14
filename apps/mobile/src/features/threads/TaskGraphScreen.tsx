@@ -62,7 +62,7 @@ import { cn } from "../../lib/cn";
 import { useResolveClassNames } from "uniwind";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { uuidv4 } from "../../lib/uuid";
-import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
+import { TaskMarkdown } from "./TaskMarkdown";
 import { useProjects } from "../../state/entities";
 import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentQuery } from "../../state/query";
@@ -74,7 +74,6 @@ import {
   setComposerDraftText,
 } from "../../state/use-composer-drafts";
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
-import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
 const colorOf = (style: ReturnType<typeof useResolveClassNames>) =>
@@ -342,7 +341,9 @@ function NativeGraph({
   const [topTile, setTopTile] = useState(0);
   const ref = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const positioned = useRef(false);
-  const layout = graphLayout(graphLayers(data, index, filter), index, size.width);
+  const layout = graphLayout(graphLayers(data, index, filter), index, size.width, {
+    compact: true,
+  });
   const chain = taskChain(index, trace);
   const tiles = visibleConnectorTiles(layout, size.height, topTile);
   const hasNow = layout.bands.some(
@@ -481,7 +482,7 @@ function NativeGraph({
               <View
                 key={band}
                 style={{ top: y }}
-                className="absolute inset-x-5 h-12 flex-row items-center gap-2"
+                className="absolute inset-x-5 h-10 flex-row items-center gap-2"
               >
                 <Text
                   className={cn(
@@ -518,7 +519,7 @@ function NativeGraph({
                   onPressOut={() => setTrace(null)}
                   style={{ top: y, left: x, width, height }}
                   className={cn(
-                    "absolute justify-between overflow-hidden rounded-2xl border border-border bg-card p-3 active:bg-secondary",
+                    "absolute justify-between overflow-hidden rounded-2xl border border-border bg-card px-3 py-2 active:bg-secondary",
                     done && "border-adaptive-emerald-700-300/40",
                     chain.nodes.has(node.id) && "border-primary",
                     trace && !chain.nodes.has(node.id) && "opacity-75",
@@ -560,7 +561,10 @@ function NativeGraph({
                       />
                     ) : null}
                   </View>
-                  <Text numberOfLines={2} className="text-base font-t3-bold text-foreground">
+                  <Text
+                    numberOfLines={2}
+                    className="text-base leading-5 font-t3-bold text-foreground"
+                  >
                     {landmark(node)}
                   </Text>
                   {!done ? (
@@ -895,9 +899,7 @@ function Detail({ title, body }: { title: string; body: string }) {
   return (
     <View className="gap-1">
       <Text className="text-xs font-t3-medium text-foreground-muted">{title}</Text>
-      <Text selectable className="text-sm text-foreground">
-        {body}
-      </Text>
+      <TaskMarkdown text={body} />
     </View>
   );
 }
@@ -908,7 +910,6 @@ function ReportViewer({ node, environmentId }: { node: Task; environmentId: Envi
   );
   const report = query.data;
   const [full, setFull] = useState(false);
-  const styles = useMarkdownPreviewStyles();
   const markdown =
     (report && (!full && report.tier !== "1m" ? report.summary : report.body)) ||
     node.reportSummary;
@@ -929,9 +930,7 @@ function ReportViewer({ node, environmentId }: { node: Task; environmentId: Envi
           onSelect={(v) => setFull(v === "full")}
         />
       ) : null}
-      {markdown ? (
-        <SelectableMarkdownText markdown={markdown} textStyle={styles.nativeTextStyle} />
-      ) : null}
+      {markdown ? <TaskMarkdown text={markdown} /> : null}
       {report?.verifiedStatus ? <Detail title={gt`Verified`} body={report.verifiedStatus} /> : null}
       {report?.safeToClose != null ? (
         <Text
@@ -1152,11 +1151,7 @@ function NativeInspector({
             label={gt`Context packet`}
             onPress={() => setShowContext(!showContext)}
           />
-          {showContext ? (
-            <Text className="text-sm text-foreground" selectable>
-              {node.contextPacket}
-            </Text>
-          ) : null}
+          {showContext ? <TaskMarkdown text={node.contextPacket} /> : null}
         </View>
       ) : null}
       {node.threadId ? (
@@ -1326,7 +1321,7 @@ function NativeInspector({
       ) : null}
       {!done && !readOnly ? (
         <View className="flex-row flex-wrap gap-2">
-          {node.activeSlot || parked ? null : (
+          {node.activeSlot || parked || node.kind === "errand" ? null : (
             <Button
               size="compact"
               disabled={disabled}

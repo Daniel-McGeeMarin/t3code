@@ -404,6 +404,7 @@ export function selectFocus(input: {
     const wait = waits.get(key);
     const run = thread.latestRun;
     const task = tasks.get(key);
+    const errand = task ? task.errand : thread.source.tags?.includes("errand");
     const cached = reviews.get(key);
     const overview = cached && (!cached.runId || cached.runId === run?.runId) ? cached : undefined;
     const active =
@@ -419,7 +420,8 @@ export function selectFocus(input: {
       thread.delegatedFrom ||
       thread.lineage.relationshipToParent === "subagent";
     const complete =
-      run?.status === "completed" && (duration >= 120_000 || spawned || task?.mode === "probe");
+      run?.status === "completed" &&
+      (duration >= 120_000 || spawned || errand || task?.mode === "probe");
     const ready =
       !active &&
       (overview ||
@@ -429,7 +431,7 @@ export function selectFocus(input: {
     const authored = Date.parse(thread.latestUserAuthoredMessageAt ?? "");
     const steering = now >= authored && now - authored < 120_000 && !thread.blockedOnThreadWait;
     const high = input.highPriorityThreadKeys?.has(key);
-    const commitment = !!slot || !!thread.pinnedAt || high || steering;
+    const commitment = !errand && (!!slot || !!thread.pinnedAt || high || steering);
     const lane = human
       ? "blocked"
       : ready

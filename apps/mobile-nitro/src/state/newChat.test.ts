@@ -51,12 +51,13 @@ beforeEach(() => {
   });
 });
 
-const send = (overrides: { readonly isGitRepo?: boolean } = {}) => {
+const send = (overrides: { readonly isGitRepo?: boolean; readonly asErrand?: boolean } = {}) => {
   const draft = appAtomRegistry.get(newChatDraftAtom);
   if (draft === null) throw new Error("no draft");
   return startNewChat({
     draft: { ...draft, threadId: ThreadId.make("thread") },
     text: "hello",
+    asErrand: overrides.asErrand ?? false,
     attachments: [],
     currentBranch: "main",
     isGitRepo: overrides.isGitRepo ?? true,
@@ -64,9 +65,15 @@ const send = (overrides: { readonly isGitRepo?: boolean } = {}) => {
   });
 };
 
+it("preserves explicit errand intent in the new chat outbox", async () => {
+  await send({ asErrand: true });
+  expect(enqueueNewChat.mock.calls[0]?.[0]).toMatchObject({ asErrand: true });
+});
+
 it("starts a pull request chat switched to the current checkout without the pull request", async () => {
   updateNewChat({ workspaceMode: "local" });
   await send();
+  expect(enqueueNewChat.mock.calls[0]?.[0]).not.toHaveProperty("asErrand");
   expect(enqueueNewChat.mock.calls[0]?.[0]).toMatchObject({ workspaceMode: "local" });
   expect(enqueueNewChat.mock.calls[0]?.[0].pullRequestReference).toBeUndefined();
 });

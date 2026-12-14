@@ -5,10 +5,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type * as CheckInDeliveries from "./CheckInDeliveries.ts";
 import { compact, humanMessage } from "./ThreadLedger.ts";
 
-type Run = Pick<
-  OrchestrationV2Run,
-  "threadId" | "id" | "startedAt" | "completedAt" | "delegatedTaskId"
->;
+type Intake = Pick<OrchestrationV2Run, "threadId"> &
+  Partial<Pick<OrchestrationV2Run, "id" | "startedAt" | "completedAt" | "delegatedTaskId">>;
 
 export const make = Effect.fn("ManualIntake.make")(function* (
   deliveries: Effect.Success<ReturnType<typeof CheckInDeliveries.make>>,
@@ -17,19 +15,25 @@ export const make = Effect.fn("ManualIntake.make")(function* (
   // Check-In's source key remains authoritative after a restart, eviction or lost receipt.
   const linked = new Set<string>();
   return Effect.fn("ManualIntake.enroll")(
-    function* (run: Run) {
+    function* (run: Intake) {
       const { threadId, id, startedAt, completedAt } = run;
       if (linked.has(threadId) || threadId.startsWith("workflow:") || run.delegatedTaskId) return;
       const long =
         startedAt &&
         completedAt &&
         DateTime.toEpochMillis(completedAt) - DateTime.toEpochMillis(startedAt) > 120_000;
-      const messages = yield* sql<{ title: string; request: string; worked: number }>`
+      const messages = yield* sql<{
+        title: string;
+        request: string;
+        worked: number;
+        errand: number;
+      }>`
       SELECT t.title, substr(json_extract(m.payload_json,'$.text'),1,480) request,
+        EXISTS(SELECT 1 FROM json_each(t.payload_json,'$.tags') WHERE value='errand') errand,
         (EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items i
-          WHERE i.run_id=${id} AND i.type IN ('file_change','subagent') AND i.status='completed')
+          WHERE i.run_id=${id ?? null} AND i.type IN ('file_change','subagent') AND i.status='completed')
         OR EXISTS(SELECT 1 FROM orchestration_v2_projection_subagents s
-          WHERE s.thread_id=t.thread_id AND s.run_id=${id})) worked
+          WHERE s.thread_id=t.thread_id AND s.run_id=${id ?? null})) worked
       FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_messages m
         ON t.thread_id=m.thread_id
       WHERE t.thread_id=${threadId} AND t.deleted_at IS NULL AND t.archived_at IS NULL
@@ -41,15 +45,19 @@ export const make = Effect.fn("ManualIntake.make")(function* (
         AND m.streaming=0 AND ${humanMessage(sql)}
       ORDER BY m.created_at,m.rowid LIMIT 2`;
       const first = messages[0];
-      if (!first || (messages.length < 2 && !long && !first.worked) || linked.has(threadId)) return;
+      if (!first || linked.has(threadId)) return;
+      if (!first.errand && (!id || (messages.length < 2 && !long && !first.worked))) return;
       const title = compact(first.title, 160) || compact(first.request, 160) || "Untitled chat";
-      const description = [compact(first.request, 240), "Latest turn completed."]
+      const description = [
+        Array.from(first.request.trim()).slice(0, 240).join(""),
+        completedAt ? "Latest turn completed." : null,
+      ]
         .filter(Boolean)
         .join("\n");
       if (linked.size >= 4096) linked.delete(linked.values().next().value!);
       linked.add(threadId);
       yield* deliveries
-        .enroll(threadId, title, description)
+        .enroll(threadId, title, description, first.errand ? "errand" : "task")
         .pipe(Effect.onError(() => Effect.sync(() => linked.delete(threadId))));
     },
     (effect) =>

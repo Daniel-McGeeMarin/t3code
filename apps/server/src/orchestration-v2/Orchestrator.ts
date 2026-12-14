@@ -8924,6 +8924,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.createdBy === "user" &&
       (command.creationSource === "web" || command.creationSource === "mobile") &&
       command.scheduledTaskId === undefined;
+    // Commit the tag with the first message so every client sees it before Check-In refreshes.
+    if (
+      command.asErrand &&
+      sentByUserFromClient &&
+      projection.thread.createdBy === "user" &&
+      !projection.thread.lineage.parentThreadId &&
+      !projection.thread.delegatedFrom &&
+      !projection.thread.workflowRun &&
+      !projection.runs.length &&
+      !(yield* projectionStore.getMessageCount(command.threadId).pipe(mapDispatchError(command)))
+    ) {
+      const event = yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.tags-updated",
+        threadId: command.threadId,
+        providerInstanceId: projection.thread.providerInstanceId,
+        occurredAt: yield* DateTime.now,
+        payload: {
+          ...projection.thread,
+          tags: [...new Set([...(projection.thread.tags ?? []), "errand"])],
+        },
+      });
+      projection = applyToProjection(projection, event);
+    }
     const heldRunsToRelease =
       sentByUserFromClient && startsOrQueuesRun && !worktreeSetupUnresolved
         ? projection.runs.filter((run) => run.status === "queued" && run.queueHeld === true)

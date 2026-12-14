@@ -1467,6 +1467,7 @@ export function useComposerSend(input: ComposerSendInput) {
     });
     if (multipleModelSelections !== null) {
       await sendToMultipleModels({
+        asErrand: submissionIntent === "errand",
         threadId: threadIdForSend,
         project: activeProject,
         branch: activeThreadBranch!,
@@ -1659,6 +1660,7 @@ export function useComposerSend(input: ComposerSendInput) {
       const startPromise = startThreadTurn({
         environmentId,
         input: {
+          ...(submissionIntent === "errand" ? { asErrand: true } : {}),
           threadId: threadIdForSend,
           message: {
             messageId: messageIdForSend,

@@ -118,7 +118,7 @@ import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2T
 import {
   compactionBlocksSteering,
   resolveComposerDispatchMode,
-  type ActiveTurnComposerAction,
+  type ComposerSendAction,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import { Atom } from "effect/reactivity";
 import { AsyncResult } from "effect/reactivity";
@@ -658,7 +658,7 @@ export function useThreadComposerState(input: {
   };
 
   const onSendMessage = async (
-    followUpOverride?: ActiveTurnComposerAction,
+    action?: ComposerSendAction,
     beforeDispatch?: (
       text: string,
       hasAttachmentsOrContext: boolean,
@@ -911,6 +911,7 @@ export function useThreadComposerState(input: {
 
     // Resolve at send time because outbox delivery may be delayed.
     // An approval redirect must steer the waiting turn instead of queueing behind it.
+    const followUpOverride = action === "errand" ? undefined : action;
     const activeTurnDefault = beforeDispatch !== undefined ? "steer" : followUpBehavior;
     const followUpAction = resolveComposerDispatchMode({
       running: activeThreadBusy && canSteerActiveTurn,
@@ -956,6 +957,7 @@ export function useThreadComposerState(input: {
         : followUpDispatchMode === null
           ? {}
           : { dispatchMode: followUpDispatchMode }),
+      ...(action === "errand" ? { asErrand: true } : {}),
       ...(freshContext ? { freshContext: true } : {}),
       createdAt: metadata.createdAt,
     });

@@ -141,6 +141,7 @@ export const read = Effect.fn("CheckInSource.read")(function* (io: SourceIO, now
     }
     const slot = Number(row.active_slot);
     const active =
+      row.kind !== "errand" &&
       Number.isInteger(slot) &&
       slot >= 1 &&
       slot <= 4 &&

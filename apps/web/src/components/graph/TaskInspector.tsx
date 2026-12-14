@@ -33,7 +33,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useProjects } from "../../state/entities";
 import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentQuery } from "../../state/query";
-import ChatMarkdown from "../ChatMarkdown";
+import { TaskMarkdown } from "./TaskMarkdown";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
@@ -43,7 +43,7 @@ import { Choice, TaskPicker, type Creation, type GraphCommands } from "./GraphCo
 
 function Section({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <section className="min-w-0 space-y-1.5">
+    <section className="min-w-0 space-y-2">
       <h3 className="text-xs font-medium text-muted-foreground">{label}</h3>
       {children}
     </section>
@@ -61,7 +61,7 @@ function Report({ node, commands }: { node: Task; commands: GraphCommands }) {
   const summary = report?.summary || node.reportSummary;
   const tiers = report && report.tier !== "1m" && summary;
   return (
-    <section className="min-w-0 space-y-2 rounded-lg border border-border/70 bg-card/30 p-3">
+    <section className="min-w-0 space-y-3 border-y border-border/65 py-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-1.5 text-xs font-medium">
           <FileTextIcon aria-hidden className="size-3.5 text-muted-foreground" />
@@ -83,12 +83,9 @@ function Report({ node, commands }: { node: Task; commands: GraphCommands }) {
         ) : null}
       </div>
       {report || summary ? (
-        <ChatMarkdown
+        <TaskMarkdown
           text={(tiers && !expanded ? summary : report?.body) || summary || ""}
-          cwd={undefined}
           environmentId={environmentId}
-          parseRawHtml={false}
-          className="text-sm leading-relaxed wrap-anywhere"
         />
       ) : !result.error ? (
         <p role="status" className="text-xs text-muted-foreground">
@@ -96,12 +93,9 @@ function Report({ node, commands }: { node: Task; commands: GraphCommands }) {
         </p>
       ) : null}
       {report?.verifiedStatus ? (
-        <p className="text-xs leading-relaxed wrap-anywhere text-muted-foreground">
-          <span className="mr-1.5 font-medium text-foreground">
-            <T>Verified</T>
-          </span>
-          {report.verifiedStatus}
-        </p>
+        <Section label={gt`Verified`}>
+          <TaskMarkdown text={report.verifiedStatus} environmentId={environmentId} />
+        </Section>
       ) : null}
       {report?.safeToClose != null ? (
         <p
@@ -275,9 +269,7 @@ function AgentControls({
             ) : null}
           </h3>
           {readOnly || done ? (
-            <p dir="auto" className="text-sm whitespace-pre-wrap wrap-anywhere">
-              {prompt || gt`No starter prompt`}
-            </p>
+            <TaskMarkdown text={prompt || gt`No starter prompt`} environmentId={environmentId} />
           ) : (
             <Textarea
               aria-label={gt`Starter prompt`}
@@ -310,9 +302,9 @@ function AgentControls({
             />
             <T>Context packet</T>
           </summary>
-          <p dir="auto" className="pt-2 text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere">
-            {node.contextPacket}
-          </p>
+          <div className="pt-3">
+            <TaskMarkdown text={node.contextPacket} environmentId={environmentId} />
+          </div>
         </details>
       ) : null}
       {node.threadId ? (
@@ -601,7 +593,7 @@ export function TaskInspector({
           <XIcon />
         </Button>
       </div>
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 pt-4 pb-6 text-sm">
+      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-5 pt-5 pb-6 text-sm">
         <div className="space-y-2">
           <h2
             dir="auto"
@@ -627,16 +619,12 @@ export function TaskInspector({
         </div>
         {node.description ? (
           <Section label={gt`Description`}>
-            <p dir="auto" className="leading-relaxed whitespace-pre-wrap wrap-anywhere">
-              {node.description}
-            </p>
+            <TaskMarkdown text={node.description} environmentId={environmentId} />
           </Section>
         ) : null}
         {node.acceptance ? (
           <Section label={gt`Acceptance criteria`}>
-            <p dir="auto" className="leading-relaxed whitespace-pre-wrap wrap-anywhere">
-              {node.acceptance}
-            </p>
+            <TaskMarkdown text={node.acceptance} environmentId={environmentId} />
           </Section>
         ) : null}
         {node.reportRef ||
@@ -715,7 +703,7 @@ export function TaskInspector({
       </div>
       {!readOnly && !done ? (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-t border-border/75 px-3 py-3">
-          {!parked && !node.activeSlot ? (
+          {!parked && !node.activeSlot && node.kind !== "errand" ? (
             <Button size="sm" variant="outline" disabled={busy} onClick={() => act("promote")}>
               <ArrowUpIcon />
               <T>Promote to Now</T>

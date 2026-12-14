@@ -10,6 +10,7 @@ import {
   connectorTileHeight,
   visibleConnectorTiles,
   graphLayers,
+  defaultGraphZoom,
   graphLayout,
   graphSubject,
   initialGraphFilter,
@@ -176,6 +177,28 @@ describe("Task graph", () => {
     expect(layout.cards.size).toBe(index.tasks.size - 1);
     expect(taskChain(index, "agent").nodes.has("b")).toBe(true);
   });
+  it("shows intake errands, fits more siblings by default and keeps mobile rows compact", () => {
+    const data = {
+      ...graph(),
+      nodes: Array.from({ length: 5 }, (_, i) =>
+        task("quick" + i, {
+          kind: "errand",
+          triageState: "intake",
+          effectivePriority: "p2",
+        }),
+      ),
+    };
+    const index = graphIndex(data);
+    const layers = graphLayers(data, index, initialGraphFilter);
+    const full = graphLayout(layers, index, 1060);
+    const desktop = graphLayout(layers, index, 1060, { zoom: defaultGraphZoom });
+    expect(desktop.scale).toBe(0.85);
+    expect(desktop.width * desktop.scale).toBeLessThanOrEqual(1060);
+    expect(desktop.cards.get("quick4")!.row).toBeLessThan(full.cards.get("quick4")!.row);
+    expect(taskCardLabel(desktop.cards.get("quick4")!.node, true)).toBe("Errand");
+    const mobile = graphLayout(layers, index, 375, { compact: true });
+    expect(mobile.height).toBeLessThan(graphLayout(layers, index, 375).height);
+  });
   it.each([208, 375, 640, 738, 960, 1224])(
     "uses finite, non-overlapping geometry and anchors at Now at %d pixels",
     (width) => {
@@ -256,6 +279,9 @@ describe("Task graph", () => {
     expect(landmark({ title, landmark: "  Cache repair  " })).toBe("Cache repair");
     expect(taskPreview(task(title, { landmark: "Cache repair" }))).toBe(title);
     expect(taskPreview(task("New task", { acceptance: "Prove it." }))).toBe("Prove it.");
+    expect(taskPreview(task("Release", { description: "### Plan\n\n1. Run `preflight`." }))).toBe(
+      "Run preflight.",
+    );
     expect(graphSubject(environmentId, task("new"))).toEqual({
       environmentId,
       nodeId: "new",

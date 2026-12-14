@@ -1,3 +1,4 @@
+import { canSendAsErrand } from "@t3tools/client-runtime/state/composer-dispatch";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   resolveThreadWorkingStartedAt,
@@ -1649,6 +1650,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             </View>
           ) : (
             <Composer
+              emptyThread={canSendAsErrand(shell)}
               threadRef={threadRef}
               bottomInset={insets.bottom}
               workspaceMissing={missingWorkspace !== null}

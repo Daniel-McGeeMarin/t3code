@@ -821,7 +821,7 @@ it.effect("rebuilds the DAG from legacy Check-In lists until the graph endpoint 
         blocked_by: [{ id: "lever" }],
         triage_state: "intake",
       },
-      { id: "alone", title: "Alone", status: "ready" },
+      { id: "alone", title: "Alone", status: "ready", kind: "errand", active_slot: 2 },
     ];
     const graph = yield* ops.graph(false);
     expect(isGraph(graph)).toBe(true);
@@ -829,7 +829,15 @@ it.effect("rebuilds the DAG from legacy Check-In lists until the graph endpoint 
     expect(graph.nodes).toMatchObject([
       { id: "lever", activeSlot: 2, blockedBy: [], unlocksIds: ["goal"], proposedPrereqs: [] },
       { id: "goal", blockedBy: ["lever"] },
-      { id: "alone", mode: "probe", threadId: null, blockedBy: [], unlocksCount: 0 },
+      {
+        id: "alone",
+        kind: "errand",
+        activeSlot: null,
+        mode: "probe",
+        threadId: null,
+        blockedBy: [],
+        unlocksCount: 0,
+      },
     ]);
     expect(graph.leverageRanking).toEqual(["lever"]);
     expect(graph.activeSlots).toEqual({ used: 4, cap: 4, incidentBorrowed: 2 });
@@ -1087,7 +1095,7 @@ it.effect(
         [
           "2",
           "assistant",
-          "[5m] Cache report\nWhat changed: Reused manifests.\nVerified: 12 checks passed.\nRisk: Missing cache key.",
+          "[5m] Cache report\n### What changed\n- Reused **manifests**.\n- Warmed `cache`.\n**Verified:** 12 checks passed.\nRisk: Missing cache key.",
         ],
         ["3", "assistant", 'assistant to=functions.exec\n{"cmd":"ignored"}'],
         ["4", "assistant", "Copy that."],
@@ -1099,7 +1107,7 @@ it.effect(
         {
           threadId: "root",
           goal: "Keep the cache warm",
-          whatChanged: "Reused manifests.",
+          whatChanged: "- Reused **manifests**.\n- Warmed `cache`.",
           verifiedStatus: "12 checks passed.",
           sharpestRisk: "Missing cache key.",
           safeToClose: null,
@@ -1112,7 +1120,7 @@ it.effect(
       expect(report).toMatchObject({
         tier: "5m",
         source: "ledger",
-        body: expect.stringContaining("Reused manifests."),
+        body: expect.stringContaining("Reused **manifests**."),
       });
       expect(report.body).not.toMatch(/Copy that|functions|ignored/);
       expect(launched).toEqual([]);

@@ -27,6 +27,7 @@ import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/prefer
 import { useAtomCommand } from "../../state/use-atom-command";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { openSettings } from "../settings/settings-navigation";
+import { TaskMarkdown } from "./TaskMarkdown";
 import { ThreadShelfButton } from "./thread-list-v2-items";
 import type { FocusListItem } from "./threadListV2";
 
@@ -303,18 +304,16 @@ function MobileBrief({ row, actions }: { row: FocusRow; actions: MobileActions }
         )}
       </Pressable>
       {expanded ? (
-        <View className="gap-2 pb-2">
+        <View className="gap-3 border-t border-border pt-3 pb-2">
           {[
             [gt`Goal`, overview?.goal ?? thread.title],
             [gt`What changed`, overview?.whatChanged],
             [gt`Verified`, overview?.verifiedStatus],
             [gt`Sharpest risk`, overview?.sharpestRisk],
           ].map(([label, body]) => (
-            <View key={label}>
+            <View key={label} className="gap-1">
               <Text className="text-xs font-t3-medium text-foreground-muted">{label}</Text>
-              <Text className="text-sm text-foreground" selectable>
-                {body || gt`Not reported`}
-              </Text>
+              <TaskMarkdown text={body || gt`Not reported`} />
             </View>
           ))}
           <View className="flex-row flex-wrap justify-between gap-1">

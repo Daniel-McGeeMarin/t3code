@@ -222,6 +222,42 @@ describe("Focus", () => {
     expect(selectCustomerWatch([ask, first])[0]?.tone).toBe("red");
     expect(selectCustomerWatch([first, ask])[0]?.tone).toBe("red");
   });
+  it("keeps recent errands in Working until review, before and after triage", () => {
+    const active = {
+      ...shell("manual"),
+      latestUserAuthoredMessageAt: now,
+      runtime: sample.runtime,
+    };
+    const tagged = { ...active, source: { ...active.source, tags: ["errand"] } };
+    const triaged = { ...active, id: ThreadId.make("triaged") };
+    const servers = [
+      live({
+        ...board(),
+        taskLinks: [
+          { threadId: triaged.id, nodeId: "linked", mode: "ship", phase: null, errand: true },
+        ],
+      }),
+    ];
+    const threads = [tagged, triaged];
+    const view = selectFocus({ servers, threads, now });
+    expect(view.shelves.now.rows).toEqual([]);
+    expect(view.shelves.working.rows.map((r) => r.thread.id)).toEqual(["manual", "triaged"]);
+    const completed = threads.map((t) => ({
+      ...t,
+      runtime: null,
+      latestRun: {
+        runId: RunId.make("done"),
+        status: "completed" as const,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: now,
+        assistantMessageId: null,
+      },
+    }));
+    expect(
+      selectFocus({ servers, threads: completed, now }).shelves.review.rows.map((r) => r.thread.id),
+    ).toEqual(["manual", "triaged"]);
+  });
   it("uses four priority slots and keeps quiet agents in collapsed Working", () => {
     const slots = Array.from({ length: 4 }, (_, i) => ({
       ...item("slot" + i, "decision"),

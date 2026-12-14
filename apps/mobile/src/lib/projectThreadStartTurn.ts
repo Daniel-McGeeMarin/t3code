@@ -29,6 +29,7 @@ export interface ProjectThreadStartTurnSpec {
   readonly createdAt: string;
   readonly text: string;
   readonly titleText?: string;
+  readonly asErrand?: boolean;
   readonly context?: OrchestrationMessageContext;
   readonly uploadedAttachments: ReadonlyArray<UploadedMobileAttachment | ChatAttachment>;
   readonly modelSelection: ModelSelection;
@@ -52,6 +53,7 @@ export function buildProjectThreadStartTurnInput(spec: ProjectThreadStartTurnSpe
   return {
     commandId: CommandId.make(spec.commandId),
     creationSource: "mobile" as const,
+    ...(spec.asErrand ? { asErrand: true } : {}),
     threadId: ThreadId.make(spec.threadId),
     message: {
       messageId: MessageId.make(spec.messageId),

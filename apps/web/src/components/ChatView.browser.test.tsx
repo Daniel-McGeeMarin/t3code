@@ -141,6 +141,57 @@ it("a new draft does not load its reserved thread before the server lists it", a
   expect(threadRequests).toEqual([]);
 });
 
+it.each(["draft", "empty thread"] as const)(
+  "sends the first message in a %s as an errand",
+  async (kind) => {
+    const thread = threadWithHistory(kind === "draft" ? "errand-draft" : "errand-empty", 0);
+    const threadId = thread.id;
+    using _environment = installFakeEnvironment(kind === "draft" ? [] : [thread], {
+      acceptCommands: true,
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const draftId = DraftId.make("draft-errand");
+    if (kind === "draft") {
+      useComposerDraftStore
+        .getState()
+        .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+          threadId,
+        });
+    }
+    using launch = holdRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, Effect.interrupt);
+    const path = kind === "draft" ? `/draft/${draftId}` : `/${ENVIRONMENT_ID}/${threadId}`;
+    const router = getRouter(createMemoryHistory({ initialEntries: [path] }));
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+    const errand = page.getByRole("button", { name: "Errand", exact: true });
+    await expect.element(errand).toBeDisabled();
+    await userEvent.click(page.getByTestId("composer-editor"));
+    const text = "Summarize the release notes in three bullets.";
+    await insertText(text);
+    await expect.element(errand).toBeEnabled();
+    await errand.click();
+    if (kind === "draft") {
+      await vi.waitFor(() =>
+        expect(launch.calls).toMatchObject([
+          { threadId, initialMessage: { text, asErrand: true } },
+        ]),
+      );
+      await expect.element(errand).not.toBeInTheDocument();
+      launch.release();
+    } else {
+      await vi.waitFor(() =>
+        expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toMatchObject(
+          [{ threadId, text, asErrand: true }],
+        ),
+      );
+    }
+  },
+);
+
 it.each(["image only", "text with an image"] as const)(
   "a failed first send (%s) keeps the new draft and lets the user copy any failed message text",
   async (kind) => {

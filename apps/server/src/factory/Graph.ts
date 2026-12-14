@@ -159,6 +159,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
           taskLinks.push({
             threadId: ThreadId.make(id),
             nodeId: t.id,
+            ...(t.kind === "errand" ? { errand: true } : {}),
             mode: t.mode === "ship" ? "ship" : "probe",
             phase:
               t.status === "review_pending" ? "ready_for_review" : (t.execution?.phase ?? null),

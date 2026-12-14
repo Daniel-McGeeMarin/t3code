@@ -205,6 +205,7 @@ export const FactoryOpsStrip = Schema.Struct({
       Schema.Struct({
         threadId: ThreadId,
         nodeId: Schema.String,
+        errand: Schema.optionalKey(Schema.Boolean),
         mode,
         phase: Schema.NullOr(executionPhase),
       }),
@@ -224,7 +225,7 @@ export const FactoryOpsStrip = Schema.Struct({
 export type FactoryOpsStrip = typeof FactoryOpsStrip.Type;
 
 const mainSlot = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 }));
-const kind = Schema.Literals(["goal", "lever", "task", "incident"]);
+const kind = Schema.Literals(["goal", "lever", "task", "incident", "errand"]);
 const taskFields = {
   id: Schema.NonEmptyString,
   title: Schema.String,

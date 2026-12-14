@@ -241,6 +241,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
     text: string,
     attachments: ReadonlyArray<DraftAttachment>,
     mentions: OrchestrationMessageContext | undefined,
+    asErrand = false,
   ) => {
     if (submitting) return m(msg("Starting the thread…"));
     if (cloning) return m(msg("Wait for the project clone to finish."));
@@ -250,6 +251,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
     setSubmitting(true);
     const result = await startNewChat({
       draft: effective,
+      asErrand,
       text,
       attachments,
       mentions,

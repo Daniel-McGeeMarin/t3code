@@ -3735,6 +3735,7 @@ export const OrchestrationV2Command = Schema.Union([
      */
     initialMessage: Schema.optional(
       Schema.Struct({
+        asErrand: Schema.optional(Schema.Literal(true)),
         messageId: MessageId,
         text: Schema.String,
         attachments: Schema.Array(ChatAttachment),
@@ -4011,6 +4012,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("message.dispatch"),
+    asErrand: Schema.optional(Schema.Literal(true)),
     notification: Schema.optional(OrchestrationV2Notification),
     /** Sends this pending guest message; the server uses the guest's text, not `text`. */
     guestMessageId: Schema.optional(GuestMessageId),
@@ -4668,6 +4670,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   group: Schema.optional(ThreadGroup),
   initialMessage: Schema.optional(
     Schema.Struct({
+      asErrand: Schema.optional(Schema.Literal(true)),
       messageId: Schema.optional(MessageId),
       text: Schema.String,
       context: Schema.optional(OrchestrationMessageContext),

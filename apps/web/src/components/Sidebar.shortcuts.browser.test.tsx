@@ -379,6 +379,16 @@ it("opens a task-only graph with Alt+G, traces both directions, filters and retu
   await using screen = await openFocus(268, { focusApi });
   await openGraph();
   await expect.element(button("Archive migration")).toBeInTheDocument();
+  await expect.element(button("Reset zoom")).toHaveTextContent("85%");
+  const height = () => button("Shared build cache").element().getBoundingClientRect().height;
+  expect(Math.abs(height() - 156 * 0.85)).toBeLessThan(1);
+  await button("Zoom in").click();
+  await vi.waitFor(() => expect(height()).toBe(156));
+  await button("Zoom out").click();
+  await button("Zoom out").click();
+  await expect.element(button("Zoom out")).toBeDisabled();
+  await button("Reset zoom").click();
+  await expect.element(button("Reset zoom")).toHaveTextContent("85%");
   await expect.element(button("Changelog review")).toBeVisible();
   expect(screen.container.querySelectorAll("[data-task-node]")).toHaveLength(14);
   await userEvent.hover(button("Faster feedback"));
@@ -404,14 +414,29 @@ it("opens a task-only graph with Alt+G, traces both directions, filters and retu
 it("opens a linked chat's inspector, reads the original Markdown report and accepts proposals against the selected revision", async () => {
   const { focusApi, state } = graphApi();
   await using screen = await openFocus(268, { focusApi });
+  await expect.element(button("Errand")).not.toBeInTheDocument();
   await button("Open in Graph").click();
   const drawer = page.getByRole("complementary", { name: "Task inspector" });
   await expect.element(drawer.getByRole("heading", { name: "Release gates" })).toBeVisible();
   await expect.element(drawer.getByText("Release controls", { exact: true })).toBeVisible();
+  await expect.element(drawer.getByRole("heading", { name: "Release plan" })).toBeVisible();
+  expect(drawer.element().querySelector("ol li code")?.textContent).toBe("preflight");
   await expect.element(drawer.getByText("Prove rollback on a fresh worker.")).toBeVisible();
   await expect.element(drawer.getByText("release gates", { exact: true })).toBeVisible();
   await drawer.getByRole("button", { name: "5m" }).click();
   await expect.element(drawer.getByText("38 seconds", { exact: true })).toBeVisible();
+  await expect.element(drawer.getByRole("heading", { name: "Gate checks" })).toBeVisible();
+  expect(drawer.element().querySelector("ul li code")?.textContent).toBe("health");
+  expect(drawer.element().querySelector("ul li strong")?.textContent).toBe("38 seconds");
+  await expect.element(drawer.getByRole("table")).toBeVisible();
+  await expect.element(drawer.getByRole("link", { name: "Review the checklist" })).toBeVisible();
+  await button("Zoom in").click();
+  const viewport = screen.container.querySelector<HTMLElement>("[data-task-viewport]")!;
+  await vi.waitFor(() => {
+    const card = button("Release controls").element().getBoundingClientRect();
+    const center = card.top + card.height / 2 - viewport.getBoundingClientRect().top;
+    expect(Math.abs(center - viewport.clientHeight / 2)).toBeLessThan(2);
+  });
   await drawer.getByRole("button", { name: "Accept prereqs" }).click();
   await expect.element(button("Check rollback capacity").first()).toBeInTheDocument();
   expect(state.actions).toEqual([
@@ -428,6 +453,32 @@ it("opens a linked chat's inspector, reads the original Markdown report and acce
   );
 });
 
+it("renders diagrams and keeps untrusted markup inert in a context packet", async () => {
+  const { focusApi, state } = graphApi();
+  const contextPacket = [
+    "### Handoff",
+    "<button>Untrusted action</button>",
+    "```html\n<div>Preview</div>\n```",
+    "```mermaid\nflowchart LR\n  Build --> Verify\n```",
+  ].join("\n\n");
+  state.graph = {
+    ...state.graph,
+    nodes: state.graph.nodes.map((n) => (n.id === "rollout" ? { ...n, contextPacket } : n)),
+  };
+  await using _screen = await openFocus(268, { focusApi });
+  await button("Open in Graph").click();
+  const drawer = page.getByRole("complementary", { name: "Task inspector" });
+  await drawer.getByText("Context packet").click();
+  await expect.element(drawer.getByRole("heading", { name: "Handoff" })).toBeVisible();
+  await expect.element(drawer.getByRole("button", { name: "Expand diagram" })).toBeVisible();
+  await expect
+    .element(drawer.getByRole("button", { name: "Untrusted action" }))
+    .not.toBeInTheDocument();
+  await vi.waitFor(() =>
+    expect(drawer.element().querySelector("pre code")?.textContent).toContain("<div>Preview</div>"),
+  );
+});
+
 it("keeps all four shelves, watch, and a cached review accessible at the narrowest sidebar width", async () => {
   const { focusApi, state } = graphApi();
   await using screen = await openFocus(208, { focusApi });
@@ -438,6 +489,10 @@ it("keeps all four shelves, watch, and a cached review accessible at the narrowe
   expect(screen.container.querySelectorAll("[data-watch]")).toHaveLength(3);
   await page.getByRole("button", { name: /Overview.*Safe to close/ }).click();
   await expect.element(page.getByText("All 12 replay cases passed.")).toBeVisible();
+  await expect.element(page.getByRole("heading", { name: "Notifications" })).toBeVisible();
+  const brief = screen.container.querySelector("[data-review-brief]")!;
+  expect(brief.querySelector("li strong")?.textContent).toBe("duplicate alerts");
+  expect(brief.querySelector("li code")?.textContent).toBe("delivery");
   await expect.element(button("Approve & settle")).toBeEnabled();
   await expect.element(button("Snooze for one hour")).toBeEnabled();
   const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
@@ -490,10 +545,18 @@ it("scrolls from completed history to Now, runs Plan Triage and creates a task w
     .element(page.getByText("2 of 4 personal slots used · 2 reserved for incidents"))
     .toBeVisible();
   const viewport = screen.container.querySelector<HTMLElement>("[data-task-viewport]")!;
-  await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(800));
-  viewport.scrollTo({ top: 0, behavior: "instant" });
-  await button("Jump to Now").click();
-  await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(800));
+  const checkNow = () => {
+    const band = viewport.querySelector('[data-task-band="p0"]')!;
+    const offset = band.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+    expect(Math.abs(offset - Math.min(viewport.clientHeight * 0.26, 240))).toBeLessThan(2);
+  };
+  await vi.waitFor(checkNow);
+  for (const control of ["Zoom in", "Reset zoom"]) {
+    viewport.scrollTo({ top: 0, behavior: "instant" });
+    await button(control).click();
+    await button("Jump to Now").click();
+    await vi.waitFor(checkNow);
+  }
   await button("Intake (2)").click();
   await button("Run Plan Triage").click();
   await expect.element(page.getByText("Plan Triage started")).toBeVisible();

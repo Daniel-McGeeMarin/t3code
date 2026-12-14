@@ -11,6 +11,7 @@ import {
   ListChecksIcon,
   CheckIcon,
 } from "lucide-react";
+import { TaskMarkdown } from "../graph/TaskMarkdown";
 import { toggleTaskGraph } from "../graph/navigation";
 import { useSidebar } from "../ui/sidebar";
 import { Link, useLocation, useRouter } from "@tanstack/react-router";
@@ -438,7 +439,7 @@ function ReviewBrief({ row, actions }: { row: FocusRow; actions: FocusActions })
         </button>
         {expanded ? (
           <>
-            <dl className="space-y-2 px-2 pt-1 pb-2.5 leading-relaxed text-sidebar-foreground">
+            <dl className="space-y-3 border-t border-sidebar-border/60 px-2.5 py-3 leading-relaxed text-sidebar-foreground">
               {[
                 [gt`Goal`, overview?.goal ?? thread.title],
                 [gt`What changed`, overview?.whatChanged],
@@ -446,11 +447,15 @@ function ReviewBrief({ row, actions }: { row: FocusRow; actions: FocusActions })
                 [gt`Sharpest risk`, overview?.sharpestRisk],
               ].map(([label, value]) => (
                 <div key={label}>
-                  <dt className="mb-0.5 text-2xs font-medium text-sidebar-muted-foreground">
+                  <dt className="mb-1 text-2xs font-medium text-sidebar-muted-foreground">
                     {label}
                   </dt>
-                  <dd className="wrap-anywhere" dir="auto">
-                    {value || gt`Not reported`}
+                  <dd className="min-w-0">
+                    {value ? (
+                      <TaskMarkdown text={value} environmentId={thread.environmentId} compact />
+                    ) : (
+                      gt`Not reported`
+                    )}
                   </dd>
                 </div>
               ))}

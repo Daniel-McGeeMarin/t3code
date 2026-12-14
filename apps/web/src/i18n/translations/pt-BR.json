@@ -23601,7 +23601,6 @@
   "e9a7fc0776bccfe1": "Retomar",
   "e5d4661d3502fecd": "Adiar / Pausar",
   "a068d310dc910779": "Carregando relatório…",
-  "87b8fbdbdea64174": "Verificado",
   "7c7329ab1300fc78": "Relatório completo indisponível.",
   "28a42ba3924b882d": "Enviar relatório",
   "735cd8120cca9330": "Prompt inicial",
@@ -23635,5 +23634,7 @@
   "ed8d707ee743c02a": "Aprovar e encerrar",
   "39b4070d872d2028": "Adiar",
   "86f5e2991e736522": "Concluir",
-  "c91d2d65854a0683": "Adiar"
+  "c91d2d65854a0683": "Adiar",
+  "4a9ef503e8559ee2": "Tarefa rápida",
+  "45d64be2142abec8": "Enviar como tarefa rápida — não ocupa nenhuma das suas 4 vagas prioritárias"
 }

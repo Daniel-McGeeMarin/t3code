@@ -1,3 +1,4 @@
+import { cn } from "../../lib/cn";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
@@ -30,7 +31,7 @@ import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/n
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
-import { Keyboard, Platform, View } from "react-native";
+import { Keyboard, Platform, Pressable, View } from "react-native";
 import { composerImageGallery } from "../../lib/composerImageGallery";
 import { filePreviewGallery } from "../../lib/filePreviewGallery";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
@@ -96,6 +97,9 @@ import { useComposerTextRole } from "../settings/appearance/useScaledTextRole";
 import type { RemoteClientConnectionState } from "../../lib/connection";
 import { Menu } from "../../components/ui/Menu";
 import {
+  canSendAsErrand,
+  SEND_AS_ERRAND_HINT,
+  type ComposerSendAction,
   composerRunsDraftLocally,
   type ActiveTurnComposerAction,
 } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -185,7 +189,7 @@ export interface ThreadComposerProps {
   readonly onResumeQueue: (() => Promise<void>) | null;
   /** `stillSendable` reports whether the draft is unchanged after any wait before sending. */
   readonly onSendMessage: (
-    followUp?: ActiveTurnComposerAction,
+    followUp?: ComposerSendAction,
     stillSendable?: () => boolean,
   ) => Promise<MessageId | null>;
   readonly onShowUsageLimits: (report: UsageLimitsReport | null) => void;
@@ -588,7 +592,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     settingsSheetPresentation.onEditorFocusChange(false);
     onEditorFocusChange?.(false);
   };
-  const handleSend = async (followUp?: ActiveTurnComposerAction) => {
+  const handleSend = async (followUp?: ComposerSendAction) => {
     if (isSubmissionLocked || sendBlockedReason !== null) return;
     // Sending now would leave a still-converting pasted image out of the turn, so wait for it.
     if (nativeImageSubmit.deferSend(followUp)) return;
@@ -1170,6 +1174,30 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   onStop={voiceInput.stop}
                   onCancel={voiceInput.cancel}
                 />
+                {canSendAsErrand(props.selectedThread) &&
+                props.queueCount === 0 &&
+                !props.activeThreadBusy &&
+                !dictationOwnsSend &&
+                !draftRunsLocally &&
+                !queuedEdit ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityHint={messages(SEND_AS_ERRAND_HINT)}
+                    accessibilityState={{ disabled: !canSend }}
+                    disabled={!canSend}
+                    onPress={() => void handleSend("errand")}
+                    onLongPress={() => Dialog.alert(gt`Errand`, messages(SEND_AS_ERRAND_HINT))}
+                    className={cn(
+                      "min-h-11 justify-center px-2 active:opacity-70",
+                      !canSend && "opacity-60",
+                    )}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      className="text-xs font-t3-medium text-foreground-muted"
+                    >{gt`Errand`}</Text>
+                  </Pressable>
+                ) : null}
                 {showStopAction && !dictationOwnsSend ? (
                   <ComposerActionButton
                     size={usesLargeControls ? "large" : "regular"}

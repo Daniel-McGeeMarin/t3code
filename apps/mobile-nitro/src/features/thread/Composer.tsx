@@ -7,6 +7,7 @@ import {
 import {
   type ActiveTurnComposerAction,
   composerRunsDraftLocally,
+  SEND_AS_ERRAND_HINT,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
 import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
@@ -542,6 +543,7 @@ export function insertComposerCitation(ref: ScopedThreadRef, citation: Assistant
 
 /** The thread's glass composer: a growing multi-line draft, dictation and send. */
 export function Composer(props: {
+  readonly emptyThread?: boolean;
   readonly threadRef: ScopedThreadRef;
   readonly bottomInset: number;
   /**
@@ -553,6 +555,7 @@ export function Composer(props: {
     attachments: ReadonlyArray<DraftAttachment>,
     /** The records the text's mention chips name. */
     context: OrchestrationMessageContext | undefined,
+    asErrand?: boolean,
   ) => Promise<string | null>;
   readonly placeholder?: string;
   /** True when the thread's workspace folder is missing; blocks sending new messages. */
@@ -842,7 +845,7 @@ export function Composer(props: {
   const failureText = (cause: Cause.Cause<unknown>) => Cause.pretty(cause).split("\n")[0] ?? null;
 
   // Attachments upload with their progress in the strip, then leave the draft with the text.
-  const send = async (followUp?: ActiveTurnComposerAction) => {
+  const send = async (followUp?: ActiveTurnComposerAction, asErrand = false) => {
     if (!canSend) return;
     setError(null);
     const sending = attachments;
@@ -944,13 +947,15 @@ export function Composer(props: {
       // stored draft, so only that clears. Held until it answers, so a running upload finishes.
       clearComposerDraft(composerKey);
       setHandingOff(true);
-      const failure = await props.onSend(text, sending, context).catch((error: unknown) => {
-        // A failed save may follow the chat's queueing, so the text is not restored as a draft.
-        setHandingOff(false);
-        release();
-        setError(error instanceof Error ? error.message : String(error));
-        return undefined;
-      });
+      const failure = await props
+        .onSend(text, sending, context, asErrand)
+        .catch((error: unknown) => {
+          // A failed save may follow the chat's queueing, so the text is not restored as a draft.
+          setHandingOff(false);
+          release();
+          setError(error instanceof Error ? error.message : String(error));
+          return undefined;
+        });
       if (failure === undefined) return;
       if (failure === null) {
         release();
@@ -1011,6 +1016,7 @@ export function Composer(props: {
       compaction.compactsOnSend(reviewComments.text);
     const result = await sendMessage({
       ...props.threadRef,
+      asErrand,
       text: reviewComments.text,
       attachments: references,
       ...(mergedRecords.length > 0 ? { context: { version: 1, records: mergedRecords } } : {}),
@@ -1264,6 +1270,27 @@ export function Composer(props: {
           enabled={!dictation.sendQueued && !handingOff}
           busy={dictationBusy}
         />
+      ) : null}
+      {(props.onSend || props.emptyThread) &&
+      !dictating &&
+      !draftRunsLocally &&
+      !queuedEdit &&
+      !handingOff ? (
+        <Pressable
+          onPress={() => {
+            if (canSend) void send(undefined, true);
+          }}
+          onLongPress={() => void showAlert(m(msg("Errand")), m(SEND_AS_ERRAND_HINT))}
+          layout={{ height: BUTTON, paddingLeft: 6, paddingRight: 6, justifyContent: "center" }}
+        >
+          <Text
+            fontSize={13}
+            color={canSend ? theme.foreground : theme.secondary}
+            numberOfLines={1}
+          >
+            {m(msg("Errand"))}
+          </Text>
+        </Pressable>
       ) : null}
       {dictating ? (
         <SendButton

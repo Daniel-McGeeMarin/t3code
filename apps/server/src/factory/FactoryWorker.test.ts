@@ -107,6 +107,37 @@ const manual = (id: string, duration = 120_000, extra = {}) =>
     };
   });
 
+it.effect(
+  "enrolls a tagged first message before completion without duplicating its later run",
+  () =>
+    Effect.gen(function* () {
+      const test = harness();
+      const worker = yield* test.worker;
+      const { run } = yield* manual("quick", 200, {
+        creationSource: "mobile",
+        tags: ["other", "errand"],
+      });
+      yield* worker.enroll({ threadId: run.threadId });
+      expect(test.requests).toMatchObject([
+        {
+          kind: "errand",
+          priority: "p2",
+          triage_state: "intake",
+          source_key: "t3-thread:quick",
+          description: "Test\nthis",
+          t3_thread_id: "quick",
+          t3_environment_id: environmentId,
+        },
+      ]);
+      yield* worker.enroll(run);
+      yield* worker.enroll(
+        (yield* manual("child", 10, { tags: ["errand"], lineage: { parentThreadId: "top" } })).run,
+      );
+      expect(test.lookups).toBe(1);
+      expect(test.tags).toMatchObject([{ thread_id: "quick", role: "primary" }]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("admits real work once, ignoring a short Q&A and synthetic messages", () =>
   Effect.gen(function* () {
     const test = harness();
@@ -125,7 +156,7 @@ it.effect("admits real work once, ignoring a short Q&A and synthetic messages", 
         owner: "dan",
         source_key: "t3-thread:chat",
         title: "Plan work",
-        description: "Test this\nLatest turn completed.",
+        description: "Test\nthis\nLatest turn completed.",
         t3_thread_id: "chat",
         t3_environment_id: environmentId,
         priority: "p2",

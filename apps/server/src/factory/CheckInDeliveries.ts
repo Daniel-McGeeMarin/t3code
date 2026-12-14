@@ -64,6 +64,7 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
     threadId: string,
     title: string,
     description: string,
+    kind: "task" | "errand",
   ) {
     const key = "t3-thread:" + threadId;
     // The graph only includes recent completions. Older links still own their threads.
@@ -84,7 +85,7 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
         description,
         triage_state: "intake",
         t3_status: "ready",
-        kind: "task",
+        kind,
         priority: "p2",
         mode: "probe",
       }));

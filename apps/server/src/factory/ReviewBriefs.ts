@@ -43,40 +43,44 @@ export function cleanReport(value: string) {
     .trim();
 }
 function compact(content: string, limit: number) {
-  const line = cleanReport(content)
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/[*`#]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const line = cleanReport(content);
   return line.length > limit ? line.slice(0, limit - 1).trimEnd() + "…" : line;
 }
 function overview(e: Evidence, t?: Todo, report?: FactoryGraphReport): FocusOverview {
   const answer = report?.body || e.answer;
-  const lines = answer
-    .split(/\r?\n/)
-    .map((line) =>
-      line
-        .replace(/^\s*(?:[#]{1,6}\s+|>\s*|[-+*]\s+|\d+[.)]\s+)*/, "")
-        .replaceAll("**", "")
-        .trim(),
-    )
-    .filter(Boolean);
-  const field = (label: RegExp) => {
-    const i = lines.findIndex((line) => label.test(line));
-    return i < 0 ? "" : lines[i]!.replace(label, "").trim() || lines[i + 1] || "";
+  // Match labels on their own, preserving the Markdown inside each section.
+  const labels = {
+    changed: /^(?:what changed|changes|result|summary|verdict)\b/i,
+    risk: /^(?:(?:sharpest|main|remaining|biggest|known) )?(?:risks?|caveats?|limitations?|blockers?)\b/i,
+    verified: /^(?:verified(?: status)?|verification|checks|testing|tests)\b/i,
+    close: /^safe to close\b/i,
   };
-  const changed = field(/^(?:what changed|changes|result|summary|verdict)\b\s*[:–—-]?\s*/i);
-  const risk = field(
-    /^(?:(?:sharpest|main|remaining|biggest|known) )?(?:risk[s]?|caveat[s]?|limitation[s]?|blockers?)\b\s*[:–—-]?\s*/i,
-  );
-  const verified = field(
-    /^(?:verified(?: status)?|verification|checks|testing|tests)\b\s*[:–—-]?\s*/i,
-  );
-  const close = field(/^safe to close\s*[:–—-]\s*/i);
+  const lines = answer.split(/\r?\n/);
+  const sections = lines.map((raw) => {
+    const line = raw.replace(/^\s*(?:#{1,6}\s+|>\s*|[-+*]\s+|\d+[.)]\s+)*(?:\*\*)?/, "");
+    for (const [key, label] of Object.entries(labels)) {
+      const match = label.exec(line);
+      if (!match) continue;
+      const rest = line.slice(match[0].length).replace(/^\*\*/, "").trimStart();
+      if (key === "close" && !/^[:–—-]/.test(rest)) continue;
+      const text = rest.replace(/^[:–—-](?:\*\*)?\s*/, "");
+      return { key, text };
+    }
+    return null;
+  });
+  const field = (key: keyof typeof labels) => {
+    const i = sections.findIndex((section) => section?.key === key);
+    if (i < 0) return "";
+    let end = i + 1;
+    while (end < lines.length && !sections[end] && !/^\s*#{1,6}\s/.test(lines[end]!)) end++;
+    return [sections[i]!.text, ...lines.slice(i + 1, end)].join("\n").trim();
+  };
+  const changed = field("changed");
+  const risk = field("risk");
+  const verified = field("verified");
+  const close = field("close").replaceAll("**", "");
   const explicitClose = /^yes[.!]?$/i.test(close) ? true : /^no[.!]?$/i.test(close) ? false : null;
-  const extract = lines.find(
-    (l) => l.length > 12 && !/^(?:risk|goal|verifi|safe to close|tests|checks)\b/i.test(l),
-  );
+  const extract = lines.find((l, i) => !sections[i] && l.length > 12 && !/^goal\b/i.test(l));
   return {
     threadId: ThreadId.make(e.threadId),
     runId: e.runId,
@@ -193,6 +197,7 @@ export const make = Effect.gen(function* () {
       if (
         !row.agent &&
         !(row.duration >= 120) &&
+        t?.kind !== "errand" &&
         t?.mode !== "probe" &&
         t?.status !== "review_pending" &&
         t?.execution?.phase !== "ready_for_review"

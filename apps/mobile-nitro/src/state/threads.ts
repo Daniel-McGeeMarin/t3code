@@ -307,6 +307,7 @@ const BUSY_THREAD_STATUSES: ReadonlySet<string> = new Set([
  */
 export function sendMessage(
   input: ThreadRef & {
+    readonly asErrand?: boolean;
     readonly text: string;
     /** Uploaded attachment references, in composer order. */
     readonly attachments?: ReadonlyArray<ChatAttachment>;
@@ -366,6 +367,7 @@ export function sendMessage(
     runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
       environmentId: input.environmentId,
       input: {
+        ...(input.asErrand ? { asErrand: true } : {}),
         threadId: input.threadId,
         message: {
           messageId: MessageId.make(randomUUID()),

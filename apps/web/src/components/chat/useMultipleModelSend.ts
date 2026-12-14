@@ -91,6 +91,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     draftSendState(routeThreadKey);
 
   return async ({
+    asErrand,
     threadId,
     project,
     branch,
@@ -105,6 +106,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     isCurrentSend,
     draftChangedDuringPreparation,
   }: {
+    readonly asErrand: boolean;
     readonly threadId: ThreadId;
     readonly project: EnvironmentProject;
     readonly branch: string;
@@ -182,6 +184,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                 environmentId,
                 input: {
                   threadId: targetThreadId,
+                  ...(asErrand ? { asErrand } : {}),
                   message: {
                     messageId: newMessageId(),
                     role: "user",

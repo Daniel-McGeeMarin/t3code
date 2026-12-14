@@ -156,11 +156,17 @@ const make = Effect.gen(function* () {
   const worker = yield* makeWithDispatch(engine.dispatch, yield* identity.getEnvironmentId);
   yield* forkParked(
     engine.streamDomainEvents.pipe(
-      Stream.filter((event) => event.type === "run.updated"),
-      Stream.filter(({ payload }) => payload.status === "completed"),
+      Stream.map((event) => {
+        if (event.type === "run.updated" && event.payload.status === "completed")
+          return event.payload;
+        if (event.type === "thread.tags-updated" && event.payload.tags?.includes("errand"))
+          return { threadId: event.payload.id };
+        return null;
+      }),
+      Stream.filter((input) => input !== null),
       // Discard streaming output before waiting on external I/O.
       Stream.buffer({ capacity: 64 }),
-      Stream.runForEach(({ payload }) => worker.enroll(payload)),
+      Stream.runForEach(worker.enroll),
       Effect.catchCause(() => Effect.logWarning("Manual thread intake stopped")),
     ),
   );

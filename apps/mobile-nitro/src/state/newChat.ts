@@ -191,6 +191,7 @@ export function defaultWorkspaceMode(
  * its environment (`queued`) rather than starting now.
  */
 export async function startNewChat(input: {
+  readonly asErrand?: boolean;
   readonly draft: NewChatDraft;
   readonly text: string;
   readonly attachments: ReadonlyArray<DraftAttachment>;
@@ -252,6 +253,7 @@ export async function startNewChat(input: {
     messageId: MessageId.make(randomUUID()),
     commandId: CommandId.make(randomUUID()),
     text: chips.text,
+    ...(input.asErrand ? { asErrand: true } : {}),
     ...(records.length > 0 ? { context: { version: 1 as const, records } } : {}),
     ...(workspaceMode === "worktree" && draft.pullRequestReference
       ? { pullRequestReference: draft.pullRequestReference }

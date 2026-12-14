@@ -1049,6 +1049,7 @@ export function createThreadOutboxDelivery(): {
         interactionMode: sendSettings.interactionMode,
         createdAt: queuedMessage.createdAt,
         dispatchMode: queuedMessage.dispatchMode ?? "start",
+        ...(queuedMessage.asErrand ? { asErrand: true } : {}),
         ...(queuedMessage.freshContext ? { freshContext: true } : {}),
         resendAfterSocketLoss: false,
       },
@@ -1217,6 +1218,7 @@ export function createThreadOutboxDelivery(): {
         messageId: queuedMessage.messageId,
         createdAt: queuedMessage.createdAt,
         titleText: queuedMessage.text,
+        ...(queuedMessage.asErrand ? { asErrand: true } : {}),
         ...serializeComposerMessageForServer(
           trimMessageText(queuedMessage.text),
           uploadedComposerContext(

@@ -65,6 +65,7 @@ describe("project thread title", () => {
       messageId: "message",
       createdAt: "2026-09-04T00:00:00Z",
       text: "Fix the build",
+      asErrand: true,
       uploadedAttachments: [],
       modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" },
       runtimeMode: "full-access",
@@ -77,6 +78,7 @@ describe("project thread title", () => {
       worktreeBranchName: "t3/new",
     });
 
+    expect(input.asErrand).toBe(true);
     expect(input.bootstrap.prepareWorktree).toEqual({
       projectCwd: "/workspace",
       baseBranch: "HEAD",

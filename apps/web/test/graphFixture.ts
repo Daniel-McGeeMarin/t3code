@@ -105,7 +105,7 @@ function reviewBoard(): FactoryOpsStrip {
         threadId: threads[6]!.id,
         runId: threads[6]!.runs[0]!.id,
         goal: "Send one alert per incident.",
-        whatChanged: "Grouped duplicate alerts across machines.",
+        whatChanged: "### Notifications\n\n- Grouped **duplicate alerts**.\n- Checked `delivery`.",
         verifiedStatus: "All 12 replay cases passed.",
         sharpestRisk: "Offline devices may show an earlier status.",
         safeToClose: true,
@@ -174,8 +174,9 @@ function taskData(): FactoryGraphResponse {
       graphTask("rollout", "Release controls", {
         landmark: "Release gates",
         kind: "lever",
-        description: "Verify the release gates before widening access.",
-        acceptance: "Prove rollback on a fresh worker.",
+        description:
+          "### Release plan\n\n1. Check both regions with `preflight`.\n2. Confirm rollback capacity.",
+        acceptance: "- Prove rollback on a fresh worker.",
         mode: "probe",
         starterPrompt: "Check both regions and record rollback timings.",
         contextPacket: "Start from the verified baseline. Do not change live traffic.",
@@ -308,7 +309,7 @@ export function graphApi() {
           source: "checkin",
           summary:
             "Both regions passed the **release gates**. Rollback capacity still needs proof.",
-          body: "### Gate checks\n\n- Both health checks passed.\n- Rollback took **38 seconds** on the test worker.",
+          body: "### Gate checks\n\n- Both `health` checks passed.\n- Rollback took **38 seconds** on the test worker.\n\n| Region | Status |\n| --- | --- |\n| East | Passed |\n| West | Passed |\n\n[Review the checklist](https://example.org/checklist)",
           verifiedStatus: "2 of 2 regions passed",
           safeToClose: false,
         });

@@ -845,6 +845,43 @@ it.effect("keeps native maintenance commands out of steering and restart message
   }),
 );
 
+it.effect(
+  "tags only the first manual dispatch as an errand, including a deferred workspace launch",
+  () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const input = launchInput({ command: "errand", thread: "quick", message: "Check the list" });
+      const launched = yield* launches.launch({
+        ...input,
+        initialMessage: { ...input.initialMessage!, asErrand: true },
+      });
+      const first = yield* threads.getThreadProjection(launched.threadId);
+      assert.deepEqual(first.thread.tags, ["errand"]);
+      assert.equal(first.messages[0]?.text, "Check the list");
+
+      const regular = yield* launches.launch(
+        launchInput({ command: "regular", thread: "regular", message: "First" }),
+      );
+      yield* threads.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("follow-up"),
+        threadId: regular.threadId,
+        messageId: MessageId.make("second"),
+        createdBy: "user",
+        creationSource: "mobile",
+        asErrand: true,
+        text: "Second",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+      });
+      const after = yield* threads.getThreadProjection(regular.threadId);
+      assert.deepEqual(after.thread.tags ?? [], []);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
 it.effect("arms durable title generation after accepting the first message", () =>
   Effect.gen(function* () {
     const harness = makeHarness({

@@ -23434,7 +23434,6 @@
   "e9a7fc0776bccfe1": "Återaktivera",
   "e5d4661d3502fecd": "Parkera / pausa",
   "a068d310dc910779": "Läser in rapport…",
-  "87b8fbdbdea64174": "Verifierat",
   "7c7329ab1300fc78": "Hela rapporten är inte tillgänglig.",
   "28a42ba3924b882d": "Skicka rapport",
   "735cd8120cca9330": "Startinstruktion",
@@ -23468,5 +23467,7 @@
   "ed8d707ee743c02a": "Godkänn och avsluta",
   "39b4070d872d2028": "Pausa",
   "86f5e2991e736522": "Avsluta",
-  "c91d2d65854a0683": "Pausa"
+  "c91d2d65854a0683": "Pausa",
+  "4a9ef503e8559ee2": "Ärende",
+  "45d64be2142abec8": "Skicka som ärende — tar ingen av dina 4 prioritetsplatser"
 }

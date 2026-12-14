@@ -23593,7 +23593,6 @@
   "e9a7fc0776bccfe1": "Reactivar",
   "e5d4661d3502fecd": "Aplazar",
   "a068d310dc910779": "Cargando informe…",
-  "87b8fbdbdea64174": "Verificado",
   "7c7329ab1300fc78": "El informe completo no está disponible.",
   "28a42ba3924b882d": "Enviar informe",
   "735cd8120cca9330": "Instrucción inicial",
@@ -23627,5 +23626,7 @@
   "ed8d707ee743c02a": "Aprobar y cerrar",
   "39b4070d872d2028": "Posponer",
   "86f5e2991e736522": "Finalizar",
-  "c91d2d65854a0683": "Posponer"
+  "c91d2d65854a0683": "Posponer",
+  "4a9ef503e8559ee2": "Encargo",
+  "45d64be2142abec8": "Enviar como encargo — no ocupa ninguna de tus 4 plazas prioritarias"
 }
