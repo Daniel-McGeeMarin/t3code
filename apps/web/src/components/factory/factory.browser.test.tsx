@@ -201,7 +201,7 @@ describe("OpsCommandDrawer", () => {
   it("lists slots by lane with their blocking contract and acks a handoff in one click", async () => {
     const onAction = ok();
     await using _screen = await render(drawer("handoffs", onAction));
-    expect((await find("[data-slots-used]")).textContent).toBe("4/4incident slot in use");
+    expect((await find("[data-slots-used]")).textContent).toBe("4/4Incidents 1 · reserved 2");
     const waiting = await find('[data-slot-lane="waiting"] [data-slot-thread="thread-wait"]');
     expect(waiting.textContent).toBe("Cache migrationon Ben2h 0m leftunblocks 3");
     await click(await buttonNamed("Ack"));

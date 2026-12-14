@@ -522,9 +522,13 @@ function SlotRow(props: {
   return (
     <li data-slot-thread={slot.threadId} className="flex min-w-0 items-center gap-2 text-xs">
       <span className="min-w-0 flex-1 truncate">
-        <InlineButton onClick={() => props.actions.openThread(slot.threadId)}>
-          {slot.title}
-        </InlineButton>
+        {slot.threadId ? (
+          <InlineButton onClick={() => props.actions.openThread(slot.threadId!)}>
+            {slot.title}
+          </InlineButton>
+        ) : (
+          slot.title
+        )}
       </span>
       {slot.isIncident ? (
         <Badge variant="error" size="sm">
@@ -656,9 +660,24 @@ function HandoffsTab(props: {
         aside={
           <span className="font-mono tabular-nums" data-slots-used>
             {`${activeSlots.used}/${activeSlots.cap}`}
-            {activeSlots.incidentSlotUsed ? (
+            {activeSlots.incidentUsed > 0 ? (
               <span className="ml-1.5 text-warning-foreground">
-                <T>incident slot in use</T>
+                <T>
+                  Incidents <Var>{activeSlots.incidentUsed}</Var> · reserved{" "}
+                  <Var>{activeSlots.incidentCap}</Var>
+                </T>
+                {activeSlots.incidentBorrowed > 0 ? (
+                  <T>
+                    {" "}
+                    · borrowed <Var>{activeSlots.incidentBorrowed}</Var>
+                  </T>
+                ) : null}
+                {activeSlots.incidentOverflow > 0 ? (
+                  <T>
+                    {" "}
+                    · overflow <Var>{activeSlots.incidentOverflow}</Var>
+                  </T>
+                ) : null}
               </span>
             ) : null}
           </span>
@@ -678,7 +697,7 @@ function HandoffsTab(props: {
                 <ul className="flex flex-col gap-1">
                   {slots.map((slot) => (
                     <SlotRow
-                      key={slot.threadId}
+                      key={slot.id}
                       slot={slot}
                       nowMs={props.nowMs}
                       actions={props.actions}

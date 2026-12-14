@@ -172,10 +172,14 @@ export const FactoryOpsStrip = Schema.Struct({
   activeSlots: Schema.Struct({
     used: Schema.Int,
     cap: Schema.Int,
-    incidentSlotUsed: Schema.Boolean,
+    incidentUsed: Schema.Int,
+    incidentCap: Schema.Int,
+    incidentBorrowed: Schema.Int,
+    incidentOverflow: Schema.Int,
     items: Schema.Array(
       Schema.Struct({
-        threadId: Schema.String,
+        id: Schema.String,
+        threadId: nullable,
         title: Schema.String,
         lane: Schema.Literals(["now", "waiting", "next"]),
         isIncident: Schema.Boolean,

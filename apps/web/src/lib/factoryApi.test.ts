@@ -96,7 +96,15 @@ describe("factory response readers", () => {
     });
     expect(snapshot.incidents).toHaveLength(1);
     expect(snapshot.incidents[0]).toMatchObject({ status: "contained", wave2ThreadId: null });
-    expect(snapshot.activeSlots).toEqual({ used: 0, cap: 0, incidentSlotUsed: false, items: [] });
+    expect(snapshot.activeSlots).toEqual({
+      used: 0,
+      cap: 0,
+      incidentUsed: 0,
+      incidentCap: 0,
+      incidentBorrowed: 0,
+      incidentOverflow: 0,
+      items: [],
+    });
     expect(snapshot.customerHealth.alerts).toEqual([]);
     expect(snapshot.degradedSources).toEqual(["customer-health"]);
   });

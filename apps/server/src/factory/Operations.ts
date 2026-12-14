@@ -96,6 +96,68 @@ const options = (raw: unknown) =>
         })
         .filter((x) => x.id)
     : [];
+// Only Check-In allocates capacity. Running turns and child agents do not consume slots.
+export function projectBoard(
+  board: Row,
+  localIds: ReadonlySet<string>,
+): Pick<FactoryOpsStrip, "activeSlots" | "needsYou"> {
+  const cap = object(board.slot_cap);
+  const localThread = (item: Row) =>
+    [str(item.t3_thread_id), ...rows(item.t3_threads).map((link) => str(link.thread_id))].find(
+      (id) => localIds.has(id),
+    ) ?? null;
+  const laneItems = (value: unknown, lane: "now" | "waiting" | "next") =>
+    rows(value).map((item) => ({
+      id: str(item.id),
+      title: str(item.title ?? item.task),
+      threadId: localThread(item),
+      lane,
+      isIncident: item.kind === "incident",
+      owner: str(item.blocker_owner) || null,
+      deadlineAt: str(item.countdown_deadline ?? item.due_at) || null,
+      unblocks: Number(item.unblocks_count ?? 0),
+    }));
+  return {
+    activeSlots: {
+      used: Number(cap.main_used ?? 0),
+      cap: Number(cap.main_cap ?? 0),
+      incidentUsed: Number(cap.incident_used ?? 0),
+      incidentCap: Number(cap.incident_cap ?? 0),
+      incidentBorrowed: Number(cap.incident_borrowed ?? 0),
+      incidentOverflow: Number(cap.incident_overflow ?? 0),
+      items: [
+        ...laneItems(board.now_slots, "now"),
+        ...laneItems(board.blocked_countdowns, "waiting"),
+        ...laneItems(board.next_ranked, "next"),
+      ],
+    },
+    needsYou: rows(board.needs_you).flatMap((item) => {
+      const reasons = Array.isArray(item.attention_reasons) ? item.attention_reasons : [];
+      const incident =
+        reasons.includes("incident_overflow") || reasons.includes("inactive_incident");
+      const late = reasons.includes("deadline_breached");
+      if (!incident && !late && !reasons.includes("newly_unblocked")) return [];
+      return [
+        {
+          id: "checkin:" + str(item.id),
+          title: str(item.title ?? item.task),
+          kind: "decision" as const,
+          threadId: localThread(item),
+          deadlineAt: str(item.due_at ?? object(item.blocking_contract).deadline) || null,
+          recommendation: incident
+            ? "Assign a responder. This incident needs capacity."
+            : late
+              ? "Complete this commitment or reschedule it with a reason."
+              : "Resume the unblocked work.",
+          consequenceOfDelay: "",
+          options: [],
+          evidence: [{ label: str(item.id), threadId: null, url: null }],
+        },
+      ];
+    }),
+  };
+}
+
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const runner = yield* ProcessRunner.ProcessRunner;
@@ -112,23 +174,25 @@ export const make = Effect.gen(function* () {
           return Effect.succeed<Row>({});
         }),
       );
-    const [pager, mitigations, handoffs, ben, customers, joins, questions] = yield* Effect.all(
-      [
-        read("incidents", sources.run("gcb-ops", ["incident", "list", "--json"])),
-        read("mitigationLedger", sources.pager("ledger")),
-        read("handoffs", sources.hub("handoffs", "list", "--status", "open")),
-        read("ben", sources.hub("ben", "list", "--status", "open")),
-        read("customerHealth", sources.hub("customers", "status")),
-        read("vipSignons", sources.hub("customers", "joins")),
-        workflows.questions.pipe(
-          Effect.catch(() => {
-            degraded.add("workflows");
-            return Effect.succeed([]);
-          }),
-        ),
-      ],
-      { concurrency: 7 },
-    );
+    const [pager, mitigations, handoffs, ben, customers, joins, board, questions] =
+      yield* Effect.all(
+        [
+          read("incidents", sources.run("gcb-ops", ["incident", "list", "--json"])),
+          read("mitigationLedger", sources.pager("ledger")),
+          read("handoffs", sources.hub("handoffs", "list", "--status", "open")),
+          read("ben", sources.hub("ben", "list", "--status", "open")),
+          read("customerHealth", sources.hub("customers", "status")),
+          read("vipSignons", sources.hub("customers", "joins")),
+          read("checkin", sources.hub("todos", "board", "--owner", "dan")),
+          workflows.questions.pipe(
+            Effect.catch(() => {
+              degraded.add("workflows");
+              return Effect.succeed([]);
+            }),
+          ),
+        ],
+        { concurrency: 8 },
+      );
     const updatedAt = yield* nowIso;
     const linked = yield* sql<{
       ref: string;
@@ -231,33 +295,34 @@ export const make = Effect.gen(function* () {
         };
       }),
     ];
-    const active = yield* sql<{
+    const local = yield* sql<{
+      thread_id: string;
+    }>`SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL AND archived_at IS NULL`;
+    const localIds = new Set(local.map((row) => row.thread_id));
+    const boardView = projectBoard(board, localIds);
+    if (board.ok !== true || !board.slot_cap) degraded.add("checkin");
+    // Awaiting an artifact is durable even when the producer has no Check-In link.
+    const waits = yield* sql<{
       threadId: string;
       title: string;
-      owner: string | null;
-      deadlineAt: string | null;
+      owner: string;
+      deadlineAt: string;
       unblocks: number;
     }>`
-      SELECT t.thread_id threadId,t.title,w.producer owner,min(w.deadline) deadlineAt,
+      SELECT t.thread_id threadId, t.title, w.producer owner, min(w.deadline) deadlineAt,
         (SELECT count(*) FROM factory_awaits WHERE producer=t.thread_id AND done_at IS NULL) unblocks
-      FROM orchestration_v2_projection_threads t LEFT JOIN factory_awaits w ON t.thread_id=w.consumer AND w.done_at IS NULL
-      WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND (w.producer IS NOT NULL OR EXISTS(
-        SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id AND r.status IN ('running','queued','preparing','starting','waiting')))
-      GROUP BY t.thread_id ORDER BY t.updated_at DESC`;
-    const cap = 4;
-    let used = 0;
-    let incidentSlotUsed = false;
-    const items: FactoryOpsStrip["activeSlots"]["items"] = active.map((item) => {
-      const isIncident = incidents.some((i) => i.wave2ThreadId === item.threadId);
-      if (item.owner) return { ...item, isIncident, lane: "waiting" };
-      if (isIncident && !incidentSlotUsed) {
-        incidentSlotUsed = true;
-        return { ...item, isIncident, lane: "now" };
-      }
-      if (used >= cap) return { ...item, isIncident, lane: "next" };
-      used++;
-      return { ...item, isIncident, lane: "now" };
-    });
+      FROM factory_awaits w JOIN orchestration_v2_projection_threads t ON t.thread_id=w.consumer
+      WHERE w.done_at IS NULL AND t.deleted_at IS NULL AND t.archived_at IS NULL
+      GROUP BY t.thread_id ORDER BY deadlineAt`;
+    const linkedThreads = new Set(boardView.activeSlots.items.map((row) => row.threadId));
+    const pending = waits
+      .filter((row) => !linkedThreads.has(row.threadId))
+      .map((row) => ({
+        ...row,
+        id: "await:" + row.threadId,
+        isIncident: false,
+        lane: "waiting" as const,
+      }));
     return {
       incidents,
       mitigationLedger,
@@ -285,12 +350,10 @@ export const make = Effect.gen(function* () {
           at: timestamp(c.updated_at) || updatedAt,
         })),
       },
-      needsYou,
+      needsYou: [...boardView.needsYou, ...needsYou],
       activeSlots: {
-        used,
-        cap,
-        incidentSlotUsed,
-        items,
+        ...boardView.activeSlots,
+        items: [...boardView.activeSlots.items, ...pending],
       },
       degradedSources: [...degraded].sort(),
       updatedAt,

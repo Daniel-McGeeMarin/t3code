@@ -87,7 +87,8 @@ export interface NeedsYouItem {
 }
 
 export interface ActiveSlotItem {
-  readonly threadId: string;
+  readonly id: string;
+  readonly threadId: string | null;
   readonly title: string;
   readonly lane: "now" | "waiting" | "next";
   readonly isIncident: boolean;
@@ -100,7 +101,10 @@ export interface ActiveSlotItem {
 export interface ActiveSlots {
   readonly used: number;
   readonly cap: number;
-  readonly incidentSlotUsed: boolean;
+  readonly incidentUsed: number;
+  readonly incidentCap: number;
+  readonly incidentBorrowed: number;
+  readonly incidentOverflow: number;
   readonly items: ReadonlyArray<ActiveSlotItem>;
 }
 
@@ -343,11 +347,12 @@ const readNeedsYou = (row: Json): NeedsYouItem | null =>
       };
 
 const readSlotItem = (row: Json): ActiveSlotItem | null =>
-  typeof row.threadId !== "string"
+  typeof row.id !== "string"
     ? null
     : {
-        threadId: row.threadId,
-        title: text(row.title, row.threadId),
+        id: row.id,
+        threadId: textOrNull(row.threadId),
+        title: text(row.title, row.id),
         lane: oneOf(row.lane, ["now", "waiting", "next"], "now"),
         isIncident: row.isIncident === true,
         owner: textOrNull(row.owner),
@@ -360,7 +365,10 @@ function readActiveSlots(value: unknown): ActiveSlots {
   return {
     used: count(row.used),
     cap: count(row.cap),
-    incidentSlotUsed: row.incidentSlotUsed === true,
+    incidentUsed: count(row.incidentUsed),
+    incidentCap: count(row.incidentCap),
+    incidentBorrowed: count(row.incidentBorrowed),
+    incidentOverflow: count(row.incidentOverflow),
     items: rows(row.items, readSlotItem),
   };
 }

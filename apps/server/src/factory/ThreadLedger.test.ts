@@ -395,3 +395,38 @@ it.effect("records a mitigation revert only after a supported, fenced undo succe
     expect(calls.slice(-2)).toEqual(["host undrain hst_test", "ledger/4/revert"]);
   }).pipe(Effect.provide(layer)),
 );
+
+it("shows every incident, overdue work and unlinked commitments using Check-In capacity", () => {
+  const board = Operations.projectBoard(
+    {
+      slot_cap: {
+        main_used: 4,
+        main_cap: 4,
+        incident_used: 4,
+        incident_cap: 2,
+        incident_borrowed: 1,
+        incident_overflow: 1,
+      },
+      now_slots: ["a", "b", "c", "d"].map((id) => ({
+        id,
+        title: id,
+        kind: "incident",
+        t3_thread_id: id,
+      })),
+      next_ranked: [{ id: "task", title: "Unlinked" }],
+      needs_you: [
+        { id: "d", attention_reasons: ["incident_overflow"] },
+        { id: "late", due_at: time, attention_reasons: ["deadline_breached"] },
+      ],
+    },
+    new Set(["a"]),
+  );
+  expect(board.activeSlots).toMatchObject({
+    used: 4,
+    incidentUsed: 4,
+    incidentBorrowed: 1,
+    incidentOverflow: 1,
+  });
+  expect(board.activeSlots.items.map((i) => i.threadId)).toEqual(["a", null, null, null, null]);
+  expect(board.needsYou.map((i) => i.id)).toEqual(["checkin:d", "checkin:late"]);
+});

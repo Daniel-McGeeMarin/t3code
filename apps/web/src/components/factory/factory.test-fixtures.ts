@@ -21,7 +21,15 @@ export const HEALTHY_SNAPSHOT: OpsStripSnapshot = {
     dailySpendBudgetUsd: 900,
   },
   needsYou: [],
-  activeSlots: { used: 2, cap: 4, incidentSlotUsed: false, items: [] },
+  activeSlots: {
+    used: 2,
+    cap: 4,
+    incidentUsed: 0,
+    incidentCap: 2,
+    incidentBorrowed: 0,
+    incidentOverflow: 0,
+    items: [],
+  },
   degradedSources: [],
   updatedAt: "2026-12-14T07:59:30Z",
 };
@@ -96,9 +104,13 @@ export const INCIDENT_SNAPSHOT: OpsStripSnapshot = {
   activeSlots: {
     used: 4,
     cap: 4,
-    incidentSlotUsed: true,
+    incidentUsed: 1,
+    incidentCap: 2,
+    incidentBorrowed: 0,
+    incidentOverflow: 0,
     items: [
       {
+        id: "fix",
         threadId: "thread-fix",
         title: "Pool floor fix",
         lane: "now",
@@ -108,6 +120,7 @@ export const INCIDENT_SNAPSHOT: OpsStripSnapshot = {
         unblocks: 0,
       },
       {
+        id: "wait",
         threadId: "thread-wait",
         title: "Cache migration",
         lane: "waiting",
