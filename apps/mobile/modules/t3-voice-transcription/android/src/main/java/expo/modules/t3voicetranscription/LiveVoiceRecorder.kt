@@ -233,30 +233,37 @@ internal class LiveVoiceRecorder(
 private class PcmEventOutput(
   private val onChunk: (ByteArray, Int) -> Unit
 ) : PcmOutput {
+  private val lock = Any()
   private val batch = ByteArray(6400)
   private var length = 0
 
-  @Synchronized
   override suspend fun write(buffer: ByteArray, count: Int) {
-    var offset = 0
-    while (offset < count) {
-      val copy = minOf(count - offset, batch.size - length)
-      System.arraycopy(buffer, offset, batch, length, copy)
-      length += copy
-      offset += copy
-      if (length == batch.size) {
-        onChunk(batch.copyOf(length), length)
-        length = 0
+    val ready = mutableListOf<ByteArray>()
+    synchronized(lock) {
+      var offset = 0
+      while (offset < count) {
+        val copy = minOf(count - offset, batch.size - length)
+        System.arraycopy(buffer, offset, batch, length, copy)
+        length += copy
+        offset += copy
+        if (length == batch.size) {
+          ready.add(batch.copyOf(length))
+          length = 0
+        }
       }
     }
+    for (chunk in ready) onChunk(chunk, chunk.size)
   }
 
-  @Synchronized
   override fun finish() {
-    if (length > 0) {
-      onChunk(batch.copyOf(length), length)
-      length = 0
+    val trailing = synchronized(lock) {
+      if (length > 0) {
+        batch.copyOf(length).also { length = 0 }
+      } else {
+        null
+      }
     }
+    if (trailing != null) onChunk(trailing, trailing.size)
   }
 
   override fun verifyConsumed() = Unit
