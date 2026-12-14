@@ -2,17 +2,26 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
 
+export const reviewChoices = [
+  { id: "finish", label: "Ship & settle", recommended: true, requireReason: false },
+  { id: "continue", label: "Another round", recommended: false, requireReason: false },
+  { id: "park", label: "Park", recommended: false, requireReason: false },
+];
+
+export type ReviewTarget = { type: "review" } & (
+  | { token: string; retry?: boolean }
+  | { runId: string | null; updatedAt: string }
+);
+
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  // One atomic reservation per command, including concurrent calls and receipt replays.
   const reserve = (threadId: string, key: string) =>
     sql.withTransaction(
       Effect.gen(function* () {
         const now = yield* nowIso;
         const rows =
           yield* sql`INSERT OR IGNORE INTO review_rounds(thread_id,request_key,created_at)
-      SELECT ${threadId},${key},${now} WHERE (SELECT count(*) FROM review_rounds WHERE thread_id=${threadId})
-        < 2 + coalesce((SELECT bonus_rounds FROM review_decisions WHERE thread_id=${threadId}),0)
+      SELECT ${threadId},${key},${now} WHERE (SELECT count(*) FROM review_rounds WHERE thread_id=${threadId} AND active=1) < 2
       RETURNING request_key`;
         if (rows.length) return "reserved" as const;
         if (
@@ -20,9 +29,8 @@ export const make = Effect.gen(function* () {
             .length
         )
           return "replay" as const;
-        yield* sql`INSERT INTO review_decisions(thread_id,choice,updated_at) VALUES(${threadId},NULL,${now})
-          ON CONFLICT(thread_id) DO UPDATE SET choice=NULL,updated_at=excluded.updated_at
-          WHERE choice='allow_one' `;
+        yield* sql`INSERT INTO review_decisions(thread_id,choice,updated_at,token) VALUES(${threadId},NULL,${now},hex(randomblob(16)))
+          ON CONFLICT(thread_id) DO UPDATE SET choice=NULL,updated_at=excluded.updated_at,token=excluded.token WHERE choice='continue'`;
         return "exhausted" as const;
       }),
     );
@@ -30,36 +38,52 @@ export const make = Effect.gen(function* () {
     sql.withTransaction(
       Effect.gen(function* () {
         const released =
-          yield* sql`DELETE FROM review_rounds WHERE thread_id=${threadId} AND request_key=${key} RETURNING request_key`;
-        if (!released.length) return;
-        yield* sql`UPDATE review_decisions SET choice='allow_one' WHERE thread_id=${threadId} AND choice IS NULL AND bonus_rounds>0`;
-        yield* sql`DELETE FROM review_decisions WHERE thread_id=${threadId} AND choice IS NULL`;
+          yield* sql`DELETE FROM review_rounds WHERE thread_id=${threadId} AND request_key=${key} AND active=1 RETURNING request_key`;
+        if (released.length)
+          yield* sql`DELETE FROM review_decisions WHERE thread_id=${threadId} AND choice IS NULL`;
       }),
     );
   const decide = Effect.fn("ReviewBudgetService.decide")(function* (
     threadId: string,
     choice: string,
-    openedAt: string,
-    bonusRounds: number,
+    target: ReviewTarget,
+    commandId: string,
     apply: Effect.Effect<void, FactoryError>,
   ) {
-    if (!["finish", "continue", "park", "allow_one"].includes(choice))
+    if (!reviewChoices.some((o) => o.id === choice))
       return yield* invalid("Invalid review decision.");
     const now = yield* nowIso;
-    // Claim exactly one choice before dispatch. Orchestration owns its own SQLite
-    // transaction, so never hold the reservation transaction across a dispatch.
-    const rows = yield* sql`UPDATE review_decisions SET choice=${choice},updated_at=${now},
-      bonus_rounds=bonus_rounds+${choice === "allow_one" ? 1 : 0}
-      WHERE thread_id=${threadId} AND choice IS NULL AND updated_at=${openedAt}
-        AND bonus_rounds=${bonusRounds} RETURNING thread_id`;
-    if (!rows.length)
+    // The claim is also the closeout message ID. A completed but unsettled
+    // closeout may be answered again, always against a new revision.
+    // Orchestration owns its own transaction, so claim before dispatch.
+    const [claimed] =
+      "token" in target
+        ? yield* sql<{
+            token: string;
+          }>`UPDATE review_decisions SET choice=${choice},updated_at=${now},token=${commandId}
+          WHERE thread_id=${threadId} AND choice IS ${target.retry ? "finish" : null} AND token=${target.token} RETURNING token`
+        : yield* sql<{
+            token: string;
+          }>`INSERT OR IGNORE INTO review_decisions(thread_id,choice,updated_at,token)
+          SELECT ${threadId},${choice},${now},${commandId}
+          WHERE EXISTS (SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id=${threadId} AND updated_at=${target.updatedAt})
+          AND (SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=${threadId} ORDER BY ordinal DESC LIMIT 1) IS ${target.runId}
+          RETURNING token`;
+    if (!claimed)
       return yield* new FactoryError({ status: 409, message: "This review decision has changed." });
-    yield* apply.pipe(
-      Effect.onError(() =>
-        sql`UPDATE review_decisions SET choice=NULL, updated_at=${openedAt}
-      WHERE thread_id=${threadId} AND choice=${choice} AND updated_at=${now}`.pipe(Effect.orDie),
-      ),
-    );
+    const restore =
+      "token" in target
+        ? sql`UPDATE review_decisions SET choice=${target.retry ? "finish" : null},token=${target.token} WHERE thread_id=${threadId} AND token=${claimed.token}`
+        : sql`DELETE FROM review_decisions WHERE thread_id=${threadId} AND token=${claimed.token}`;
+    yield* apply.pipe(Effect.onError(() => restore.pipe(Effect.orDie)));
+    if (choice === "continue")
+      yield* sql`UPDATE review_rounds SET active=0 WHERE thread_id=${threadId} AND active=1 AND EXISTS (
+        SELECT 1 FROM review_decisions WHERE thread_id=${threadId} AND token=${claimed.token})`;
+    if (choice === "park") {
+      if ("token" in target)
+        yield* sql`UPDATE review_decisions SET choice=NULL WHERE thread_id=${threadId} AND token=${claimed.token}`;
+      else yield* restore;
+    }
   }, Effect.uninterruptible);
   return { reserve, release, decide };
 });

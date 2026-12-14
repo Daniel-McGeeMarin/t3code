@@ -181,14 +181,15 @@ export const make = Effect.gen(function* () {
         (SELECT max(l.seq) FROM thread_ledger l WHERE l.thread_id=t.thread_id) ledger,
         (SELECT count(*) FROM ledger_transitions l WHERE l.thread_id=t.thread_id) transitions,
         (json_extract(t.payload_json,'$.createdBy')='agent' OR json_extract(t.payload_json,'$.delegatedFrom') IS NOT NULL OR
-          json_extract(t.payload_json,'$.lineage.relationshipToParent')='subagent') agent,
+          json_extract(t.payload_json,'$.lineage.relationshipToParent')='subagent' OR
+          EXISTS(SELECT 1 FROM json_each(t.payload_json,'$.tags') WHERE value='errand')) agent,
         (unixepoch(r.completed_at,'subsec') - unixepoch(coalesce(json_extract(r.payload_json,'$.startedAt'),r.requested_at),'subsec')) duration
       FROM orchestration_v2_projection_threads t
       LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=(
         SELECT last.run_id FROM orchestration_v2_projection_runs last WHERE last.thread_id=t.thread_id ORDER BY last.ordinal DESC LIMIT 1)
       WHERE t.archived_at IS NULL AND t.deleted_at IS NULL AND json_extract(t.payload_json,'$.settledOverride') IS NOT 'settled'
         AND json_extract(t.payload_json,'$.settledAt') IS NULL AND
-        (r.status='completed' OR t.thread_id IN (SELECT value FROM json_each(${encodeJson(requested)})))
+        (r.status='completed' OR (r.run_id IS NULL AND t.thread_id IN (SELECT value FROM json_each(${encodeJson(requested)}))))
       ORDER BY r.completed_at DESC`;
     const next = new Map<string, { key: string; value: FocusOverview }>();
     const needed = new Map<string, string>();

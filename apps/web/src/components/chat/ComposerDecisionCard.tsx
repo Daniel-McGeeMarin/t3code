@@ -118,7 +118,7 @@ function DecisionRequest({
       <ComposerBanner.Root
         variant="info"
         role="group"
-        aria-label={item.title}
+        aria-label={summary.title}
         tabIndex={0}
         data-pending-decision=""
         className="rounded-t-2xl outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
@@ -139,8 +139,8 @@ function DecisionRequest({
             <CollapsibleTrigger
               render={<ComposerBanner.Row render={<button type="button" />} />}
               className="flex-1"
-              aria-label={item.title}
-              title={item.title}
+              aria-label={summary.title}
+              title={summary.title}
             >
               <ComposerBanner.Icon>
                 <MessageCircleQuestionIcon className="size-3.5" />
@@ -152,7 +152,7 @@ function DecisionRequest({
                   }
                   dir="auto"
                 >
-                  {expanded ? item.title : summary.title}
+                  {summary.title}
                 </span>
               </ComposerBanner.Content>
               <ComposerBanner.Actions>
@@ -219,13 +219,7 @@ function DecisionRequest({
                   <p className="text-muted-foreground">{focusTime(item.deadlineAt, true)}</p>
                 ) : null}
                 {review ? (
-                  <p className="text-foreground/90">
-                    <T>
-                      The agent reached its review limit. Settle this chat, keep working without
-                      another review, or snooze for 24 hours. One extra review applies only to this
-                      chat.
-                    </T>
-                  </p>
+                  <p className="text-foreground/90">{summary.description}</p>
                 ) : item.recommendation ? (
                   <p className="whitespace-pre-line text-foreground/90">
                     {item.options.length && item.kind !== "needs_human" ? (
@@ -236,7 +230,7 @@ function DecisionRequest({
                     <bdi>{item.recommendation}</bdi>
                   </p>
                 ) : null}
-                {item.consequenceOfDelay ? (
+                {!review && item.consequenceOfDelay ? (
                   <p className="text-foreground/90">
                     <span className="me-2 font-medium text-muted-foreground">
                       <T>If this waits</T>
@@ -252,7 +246,7 @@ function DecisionRequest({
                       </p>
                     ) : null}
                     <div className="flex flex-wrap gap-1.5">
-                      {item.options.map((option) => (
+                      {summary.options.map((option) => (
                         <Button
                           key={option.id}
                           ref={option.recommended ? recommended : undefined}

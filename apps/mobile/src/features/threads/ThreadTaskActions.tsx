@@ -98,6 +98,8 @@ function Decision({
   const answer = useAtomCommand(focusEnvironment.answer, { reportFailure: false });
   const {
     title,
+    description,
+    options,
     expanded,
     toggle,
     quickActions,
@@ -119,7 +121,7 @@ function Decision({
         {graph}
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={item.title}
+          accessibilityLabel={title}
           accessibilityState={{ expanded }}
           className="min-h-9 min-w-0 flex-1 flex-row items-center gap-1 px-1 active:opacity-60"
           onPress={toggle}
@@ -128,7 +130,7 @@ function Decision({
             numberOfLines={expanded ? 2 : 1}
             className="min-w-0 flex-1 text-xs font-t3-medium text-foreground"
           >
-            {expanded ? item.title : title}
+            {title}
           </Text>
           <SymbolView
             name={expanded ? "chevron.down" : "chevron.up"}
@@ -177,12 +179,8 @@ function Decision({
                   {focusTime(item.deadlineAt, true)}
                 </Text>
               ) : null}
-              <Text className="text-xs text-foreground-muted">
-                {item.kind === "review_budget"
-                  ? gt`Review limit reached. Snoozing parks this chat for 24 hours. One extra review applies only here.`
-                  : item.recommendation}
-              </Text>
-              {item.consequenceOfDelay ? (
+              <Text className="text-xs text-foreground-muted">{description}</Text>
+              {item.kind !== "review_budget" && item.consequenceOfDelay ? (
                 <View className="gap-0.5">
                   <Text className="text-xs font-t3-medium text-foreground">{gt`If this waits`}</Text>
                   <Text className="text-xs text-foreground-muted">{item.consequenceOfDelay}</Text>
@@ -212,7 +210,7 @@ function Decision({
                 </>
               ) : (
                 <View className="flex-row flex-wrap gap-1">
-                  {item.options.map((option) => (
+                  {options.map((option) => (
                     <Button
                       key={option.id}
                       label={option.label}

@@ -1,4 +1,9 @@
-import { CommandId, type EnvironmentId, type FactoryOpsAction } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  type EnvironmentId,
+  type FactoryOpsAction,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -29,7 +34,9 @@ export const make = Effect.gen(function* () {
     sessionId?: string,
   ) {
     const { board, targets } = current;
-    const item = board.needsYou.find((r) => r.id === input.id && r.threadId === input.threadId);
+    const item = [...board.needsYou, ...(board.reviewActions ?? [])].find(
+      (r) => r.id === input.id && r.threadId === input.threadId,
+    );
     const target = targets.get(input.id);
     const choice = item?.options.find((o) => o.id === input.optionId);
     if (
@@ -51,7 +58,35 @@ export const make = Effect.gen(function* () {
           commandId: CommandId.make(`factory:review:${item.revision}:${choice.id}`),
         };
         const apply = Effect.gen(function* () {
-          if (choice.id === "finish") yield* threads.settleThread({ ...common, byOwnAgent: false });
+          if (choice.id === "continue")
+            yield* threads.dispatch({
+              ...common,
+              type: "thread.interaction-mode.set",
+              interactionMode: "plan",
+            });
+          if (choice.id === "finish") {
+            const linked = board.taskLinks?.find((t) => t.threadId === item.threadId);
+            if (linked?.phase === "completed") {
+              yield* threads.settleThread({ ...common, byOwnAgent: false });
+              return;
+            }
+            yield* threads.dispatch({
+              ...common,
+              commandId: CommandId.make(common.commandId + ":execute"),
+              type: "thread.interaction-mode.set",
+              interactionMode: "default",
+            });
+            yield* threads.dispatch({
+              ...common,
+              type: "message.dispatch",
+              messageId: MessageId.make(common.commandId),
+              createdBy: "agent",
+              creationSource: "server",
+              text: "Ship & settle. Complete the agreed work, merge or deploy where authorized, verify the outcome and report it. If already shipped, verify it. On success call t3_thread_organize with action settle for this thread. If checks fail or approval is missing, keep the thread open and explain the blocker.",
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+            });
+          }
           if (choice.id === "park")
             yield* threads.dispatch({
               ...common,
@@ -68,7 +103,7 @@ export const make = Effect.gen(function* () {
               }),
           ),
         );
-        yield* reviews.decide(item.threadId, choice.id, target.openedAt, target.bonusRounds, apply);
+        yield* reviews.decide(item.threadId, choice.id, target, common.commandId, apply);
         break;
       }
       case "workflow":

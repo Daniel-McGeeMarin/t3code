@@ -8919,15 +8919,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Client messages resume held queues; server continuations and scheduled tasks do not.
     // Provider failure or usage limits re-hold the queue.
     const worktreeSetupUnresolved = worktreeSetupPending(projection);
-    const sentByUserFromClient =
+    const humanRequest =
       command.steerFollowUpOfRunId === undefined &&
       command.createdBy === "user" &&
-      (command.creationSource === "web" || command.creationSource === "mobile") &&
       command.scheduledTaskId === undefined;
+    const sentByUserFromClient =
+      humanRequest && (command.creationSource === "web" || command.creationSource === "mobile");
     // Commit the tag with the first message so every client sees it before Check-In refreshes.
     if (
       command.asErrand &&
-      sentByUserFromClient &&
+      (sentByUserFromClient || (humanRequest && command.creationSource === "server")) &&
       projection.thread.createdBy === "user" &&
       !projection.thread.lineage.parentThreadId &&
       !projection.thread.delegatedFrom &&

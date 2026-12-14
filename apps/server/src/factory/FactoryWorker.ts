@@ -21,8 +21,13 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
   const runner = yield* ProcessRunner.ProcessRunner;
   const deliveries = yield* CheckInDeliveries.make(environmentId, yield* SourceIO.make);
   const enroll = yield* ManualIntake.make(deliveries);
-  const settle = Effect.fn("FactoryWorker.settle")(function* (threadId: string, at: string) {
+  const settle = Effect.fn("FactoryWorker.settle")(function* (
+    threadId: string,
+    at: string,
+    finishLinked: boolean,
+  ) {
     const { location } = yield* ledger.read(threadId);
+    if (finishLinked) yield* deliveries.finishLinked(threadId);
     const dirty = location.cwd
       ? yield* runner
           .run({
@@ -97,8 +102,10 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
     const pending = yield* sql<{
       thread_id: string;
       settled_at: string;
+      finish_linked: number;
     }>`SELECT * FROM factory_settlements WHERE receipt_json IS NULL AND thread_id IN (SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL) LIMIT 50`;
-    for (const row of pending) yield* report(settle(row.thread_id, row.settled_at));
+    for (const row of pending)
+      yield* report(settle(row.thread_id, row.settled_at, !!row.finish_linked));
     const exports = yield* sql<{ thread_id: string; entry_id: string; text: string }>`
       SELECT x.thread_id,x.entry_id,l.text FROM factory_exports x JOIN current_thread_ledger l
       ON x.thread_id=l.thread_id AND x.entry_id=l.id WHERE x.todo_id IS NULL AND (l.status='active' OR x.source_key IS NOT NULL) LIMIT 25`;

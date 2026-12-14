@@ -281,6 +281,22 @@ export function graphApi() {
           state.graph = { ...state.graph, nodes: [created, ...state.graph.nodes] };
           return Response.json({ environmentId, nodeId: "new" });
         }
+        if (action.action === "discuss")
+          return Response.json({ environmentId, nodeId: action.nodeId, threadId: threads[2]!.id });
+        if (action.action === "priority")
+          state.graph = {
+            ...state.graph,
+            nodes: state.graph.nodes.map((n) =>
+              n.id === action.nodeId
+                ? {
+                    ...n,
+                    priority: action.priority,
+                    effectivePriority: action.priority,
+                    revision: Number(n.revision) + 1,
+                  }
+                : n,
+            ),
+          };
         if (action.action === "start")
           return Response.json({
             environmentId,

@@ -11,8 +11,17 @@ import { workflowOneLine } from "../workflows.ts";
 const taskBands = ["completed", "p0", "p1", "upcoming", "parked"] as const;
 export type TaskBand = (typeof taskBands)[number];
 export type Task = FactoryGraphNode;
-export type GraphFilter = { readonly coreOnly: boolean; readonly includeParked: boolean };
-export const initialGraphFilter: GraphFilter = { coreOnly: false, includeParked: true };
+export const taskPriorities = ["p0", "p1", "p2", "p3"] as const;
+export type GraphFilter = {
+  readonly allOwners: boolean;
+  readonly coreOnly: boolean;
+  readonly includeParked: boolean;
+};
+export const initialGraphFilter: GraphFilter = {
+  allOwners: false,
+  coreOnly: false,
+  includeParked: true,
+};
 export type TaskPhase =
   | "completed"
   | "working"
@@ -111,9 +120,6 @@ export function taskIcon(node: Task, singleton = false) {
     case "lever":
     case "zap":
       return "zap";
-    case "probe":
-    case "flask-conical":
-      return "flask-conical";
     case "shield-check":
     case "check-circle":
     case "circle-dot":
@@ -125,14 +131,12 @@ export function taskIcon(node: Task, singleton = false) {
   if (node.kind === "incident") return taskBand(node) === "completed" ? "shield-check" : "flame";
   if (node.kind === "lever") return "zap";
   if (node.kind === "goal") return "target";
-  if (node.kind === "errand") return "circle-dot";
-  if (node.mode === "probe") return "flask-conical";
-  return singleton ? "circle-dot" : "check-circle";
+  if (node.kind === "errand") return "check-circle";
+  return singleton ? "circle-dot" : "circle";
 }
 
 export function taskCardLabel(node: Task, singleton: boolean, m: M = mFallback) {
   if (node.kind !== "task") return taskKindLabel(node.kind, m);
-  if (node.mode === "probe") return m(msg("Probe"));
   return singleton ? m(msg("Standalone")) : taskKindLabel(node.kind, m);
 }
 
@@ -203,7 +207,14 @@ export function matchTaskProject(project: string | null, projects: readonly Task
   return matching.length === 1 ? matching[0]!.id : null;
 }
 
+export function teammate(node: Task, index: GraphIndex) {
+  const owner = node.owner;
+  if (!owner || owner === index.primaryOwner) return null;
+  return owner.charAt(0).toUpperCase() + owner.slice(1);
+}
+
 export interface GraphIndex {
+  readonly primaryOwner: string | undefined;
   readonly tasks: ReadonlyMap<string, Task>;
   readonly incoming: ReadonlyMap<string, readonly FactoryGraphEdge[]>;
   readonly outgoing: ReadonlyMap<string, readonly FactoryGraphEdge[]>;
@@ -229,7 +240,7 @@ export function graphIndex(data: FactoryGraphResponse): GraphIndex {
     targets.push(edge);
     outgoing.set(from, targets);
   }
-  return { tasks, incoming, outgoing, edges: [...edges.values()] };
+  return { primaryOwner: data.primaryOwner, tasks, incoming, outgoing, edges: [...edges.values()] };
 }
 function edgeKey({ from, to }: FactoryGraphEdge) {
   return JSON.stringify([from, to]);
@@ -275,6 +286,31 @@ export interface TaskLayer {
   readonly rows: readonly (readonly Task[])[];
   readonly count: number;
 }
+function matchesFilters(node: Task, filter: GraphFilter, external = false) {
+  const band = taskBand(node);
+  return (
+    (band !== "parked" || filter.includeParked) &&
+    (external || band === "completed" || node.triageState !== "intake" || node.kind === "errand") &&
+    (!filter.coreOnly || node.kind === "lever" || node.kind === "goal")
+  );
+}
+
+export function visibleTask(node: Task, index: GraphIndex, filter: GraphFilter) {
+  // Incoming personal work waits in Intake. A teammate's blocker can already affect a placed task.
+  const external = !!teammate(node, index);
+  if (!matchesFilters(node, filter, external)) return false;
+  if (filter.allOwners || !external) return true;
+  const own = (id: string) => {
+    const neighbor = index.tasks.get(id);
+    return neighbor && !teammate(neighbor, index) && matchesFilters(neighbor, filter);
+  };
+  return (
+    index.incoming.get(node.id)?.some((e) => e.kind !== "retires" && own(e.from)) ||
+    index.outgoing.get(node.id)?.some((e) => e.kind !== "retires" && own(e.to)) ||
+    false
+  );
+}
+
 export function graphLayers(
   data: FactoryGraphResponse,
   index: GraphIndex,
@@ -284,12 +320,7 @@ export function graphLayers(
   const groups = new Map<TaskBand, Task[]>();
   for (const node of index.tasks.values()) {
     const band = taskBand(node);
-    if (
-      (band === "parked" && !filter.includeParked) ||
-      (band !== "completed" && node.triageState === "intake" && node.kind !== "errand") ||
-      (filter.coreOnly && node.kind !== "lever" && node.kind !== "goal")
-    )
-      continue;
+    if (!visibleTask(node, index, filter)) continue;
     const group = groups.get(band) ?? [];
     group.push(node);
     groups.set(band, group);

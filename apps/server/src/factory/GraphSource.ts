@@ -215,6 +215,7 @@ export function project(
     }
     (complete ? completedNodes : nodes).push({
       ...taskFields(t),
+      ...(t.owner ? { owner: t.owner } : {}),
       status: t.status,
       triageState:
         t.triage_state === "intake" || t.triage_state === "parked" ? t.triage_state : "placed",

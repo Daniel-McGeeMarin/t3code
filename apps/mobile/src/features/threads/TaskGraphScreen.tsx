@@ -27,6 +27,8 @@ import {
   phaseLabel,
   slotUsageLabel,
   taskBand,
+  teammate,
+  taskPriorities,
   taskChain,
   taskIcon,
   taskCardLabel,
@@ -298,12 +300,23 @@ function Body({ children }: { children: ReactNode }) {
 const taskSymbols: Record<ReturnType<typeof taskIcon>, AppSymbolName> = {
   target: "target",
   zap: "bolt.circle",
-  "flask-conical": "flask",
+  circle: "circle",
   flame: "flame",
   "shield-check": "checkmark.shield",
   "check-circle": "checkmark.circle",
   "circle-dot": "circle.dashed.inset.filled",
 };
+
+function OwnerPill({ owner }: { owner: string }) {
+  return (
+    <Text
+      numberOfLines={1}
+      className="max-w-[40%] rounded-full bg-adaptive-amber-700-300/15 px-2 py-0.5 text-xs font-t3-medium text-adaptive-amber-700-300"
+    >
+      {owner}
+    </Text>
+  );
+}
 
 function NativeGraph({
   anchor,
@@ -404,6 +417,19 @@ function NativeGraph({
             />
             <Text className="text-sm text-foreground">{gt`Include parked`}</Text>
           </Pressable>
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: filter.allOwners }}
+            onPress={() => onFilter({ ...filter, allOwners: !filter.allOwners })}
+            className="flex-row items-center gap-1 py-2"
+          >
+            <SymbolView
+              name={filter.allOwners ? "checkmark.circle.fill" : "circle"}
+              size={16}
+              tintColorClassName="accent-primary"
+            />
+            <Text className="text-sm text-foreground">{gt`All owners`}</Text>
+          </Pressable>
           {data.activeSlots.used !== null && data.activeSlots.cap !== null ? (
             <Text className="text-xs text-foreground-muted">
               {slotUsageLabel(data.activeSlots, m)}
@@ -503,6 +529,7 @@ function NativeGraph({
               </View>
             ))}
             {[...layout.cards.values()].map(({ node, x, y, width, height }) => {
+              const owner = teammate(node, index);
               const done = taskBand(node) === "completed";
               const phase = taskPhase(node);
               const busy = phase === "working" || phase === "starting" || phase === "proving";
@@ -521,6 +548,8 @@ function NativeGraph({
                   className={cn(
                     "absolute justify-between overflow-hidden rounded-2xl border border-border bg-card px-3 py-2 active:bg-secondary",
                     done && "border-adaptive-emerald-700-300/40",
+                    owner &&
+                      "border-dashed border-adaptive-amber-700-300/60 bg-adaptive-amber-700-300/10",
                     chain.nodes.has(node.id) && "border-primary",
                     trace && !chain.nodes.has(node.id) && "opacity-75",
                   )}
@@ -542,7 +571,14 @@ function NativeGraph({
                     {done && (node.reportRef || node.reportSummary) ? (
                       <Text className="text-xs text-adaptive-emerald-700-300">{gt`Report`}</Text>
                     ) : null}
-                    {!done && node.activeSlot ? (
+                    {owner ? <OwnerPill owner={owner} /> : null}
+                    {node.mode === "ship" ? (
+                      <Text
+                        numberOfLines={1}
+                        className="max-w-[40%] rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary-text"
+                      >{gt`Auto-ship`}</Text>
+                    ) : null}
+                    {!owner && !done && node.activeSlot ? (
                       <Text
                         numberOfLines={1}
                         className="max-w-[35%] text-xs text-foreground-muted"
@@ -551,7 +587,7 @@ function NativeGraph({
                     {busy ? (
                       <AppActivityIndicator size="small" colorClassName="accent-primary" />
                     ) : null}
-                    {node.threadId ? (
+                    {!owner && node.threadId ? (
                       <SymbolView
                         name="bubble.left"
                         size={14}
@@ -608,12 +644,14 @@ function NativeGraph({
 }
 
 function ChoiceRow<T extends string>({
+  disabled = false,
   label,
   choices,
   value,
   onSelect,
 }: {
   label: string;
+  disabled?: boolean;
   choices: readonly { id: T; label: string }[];
   value: T | null;
   onSelect: (id: T) => void;
@@ -631,7 +669,8 @@ function ChoiceRow<T extends string>({
             <Pressable
               key={c.id}
               accessibilityRole="radio"
-              accessibilityState={{ checked: value === c.id }}
+              disabled={disabled}
+              accessibilityState={{ checked: value === c.id, disabled }}
               className={cn(
                 "min-h-10 justify-center rounded-xl bg-secondary px-3 active:opacity-70",
                 value === c.id && "bg-primary/15",
@@ -843,8 +882,8 @@ function TaskEditor({
       <ChoiceRow
         label={gt`Mode`}
         choices={[
-          { id: "probe", label: gt`Probe` },
-          { id: "ship", label: gt`Ship` },
+          { id: "probe", label: gt`Review first` },
+          { id: "ship", label: gt`Auto-ship` },
         ]}
         value={mode}
         onSelect={setMode}
@@ -854,7 +893,6 @@ function TaskEditor({
         choices={[
           { id: "auto", label: gt`Automatic` },
           { id: "target", label: gt`Target` },
-          { id: "flask-conical", label: gt`Flask` },
           { id: "zap", label: gt`Bolt` },
           { id: "shield-check", label: gt`Shield` },
           { id: "check-circle", label: gt`Check` },
@@ -1020,7 +1058,10 @@ function NativeInspector({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { environmentId, readOnly, disabled } = actions;
+  const { environmentId, disabled } = actions;
+  const owner = teammate(node, index);
+  const readOnly = actions.readOnly || !!owner;
+  const [requestId] = useState(() => uuidv4());
   const subject = graphSubject(environmentId, node);
   const [draft, setDraft] = useState<{ prompt: string; revision: Task["revision"] } | null>(null);
   const [chosen, setChosen] = useState<ProjectId | null>(null);
@@ -1041,15 +1082,25 @@ function NativeInspector({
   const start = async () => {
     const result = await actions.submit({
       ...subject,
-      action: "start",
-      starterPrompt: prompt.trim() || null,
+      ...(owner
+        ? { action: "discuss" as const, requestId }
+        : { action: "start" as const, starterPrompt: prompt.trim() || null }),
       ...(projectId ? { projectId } : {}),
     });
     if (result?.threadId) actions.open({ environmentId, threadId: result.threadId }, result.draft);
   };
   const links = [...(index.incoming.get(node.id) ?? []), ...(index.outgoing.get(node.id) ?? [])];
+  const workspace =
+    projects.length > 1 ? (
+      <ChoiceRow
+        label={gt`Agent workspace`}
+        choices={projects.map((p) => ({ id: p.id, label: p.title }))}
+        value={projectId}
+        onSelect={setChosen}
+      />
+    ) : null;
   const alternatives = [...index.tasks.values()].filter(
-    (n) => n.id !== node.id && taskBand(n) !== "completed",
+    (n) => n.id !== node.id && !teammate(n, index) && taskBand(n) !== "completed",
   );
   return (
     <Body>
@@ -1063,10 +1114,11 @@ function NativeInspector({
           <Text className="flex-1 text-xs font-t3-medium text-foreground-muted">
             {[
               taskKindLabel(node.kind, m),
-              node.effectivePriority.toUpperCase(),
-              node.mode === "ship" ? gt`Ship` : gt`Probe`,
+              node.priority.toUpperCase(),
+              node.mode === "ship" ? gt`Auto-ship` : gt`Review first`,
             ].join("  ·  ")}
           </Text>
+          {owner ? <OwnerPill owner={owner} /> : null}
         </View>
         <Text className="font-t3-bold text-xl text-foreground">{landmark(node)}</Text>
         {landmark(node) !== node.title ? (
@@ -1083,6 +1135,39 @@ function NativeInspector({
             .join("  ·  ")}
         </Text>
       </View>
+      {owner && !actions.readOnly ? (
+        <>
+          {workspace}
+          <View className="flex-row flex-wrap gap-2">
+            {!done ? (
+              <Button
+                size="compact"
+                label={gt`Bump priority`}
+                disabled={disabled}
+                onPress={() => void actions.submit({ ...subject, action: "bump" })}
+              />
+            ) : null}
+            <Button
+              size="compact"
+              tone="primary"
+              label={gt`Chat about this`}
+              disabled={disabled || (!projectId && projects.length > 1)}
+              onPress={() => void start()}
+            />
+          </View>
+        </>
+      ) : !done && !readOnly ? (
+        <ChoiceRow
+          label={gt`Priority`}
+          disabled={disabled}
+          choices={taskPriorities.map((id) => ({ id, label: id.toUpperCase() }))}
+          value={taskPriorities.find((p) => p === node.priority) ?? null}
+          onSelect={(priority) => {
+            if (priority !== node.priority)
+              void actions.submit({ ...subject, action: "priority", priority });
+          }}
+        />
+      ) : null}
       {node.description ? <Detail title={gt`Description`} body={node.description} /> : null}
       {node.acceptance ? <Detail title={gt`Acceptance criteria`} body={node.acceptance} /> : null}
       {node.reportRef || node.reportSummary || ((done || phase === "review") && node.threadId) ? (
@@ -1154,7 +1239,7 @@ function NativeInspector({
           {showContext ? <TaskMarkdown text={node.contextPacket} /> : null}
         </View>
       ) : null}
-      {node.threadId ? (
+      {owner ? null : node.threadId ? (
         <Button
           label={gt`Open agent chat`}
           icon="bubble.left"
@@ -1169,14 +1254,7 @@ function NativeInspector({
         />
       ) : !readOnly && !done && !parked ? (
         <>
-          {projects.length > 1 ? (
-            <ChoiceRow
-              label={gt`Agent workspace`}
-              choices={projects.map((p) => ({ id: p.id, label: p.title }))}
-              value={projectId}
-              onSelect={setChosen}
-            />
-          ) : null}
+          {workspace}
           <Text className="text-xs text-foreground-muted">
             {node.blockedBy.length
               ? gt`Finish the prerequisites first.`
@@ -1219,7 +1297,11 @@ function NativeInspector({
           <View key={other.id + edge.kind} className="gap-1">
             <Text className="text-xs font-t3-medium text-foreground-muted">{label}</Text>
             <TaskLink node={other} onPress={() => actions.pick(other.id)} />
-            {editLinks && !done && !readOnly && taskBand(other) !== "completed" ? (
+            {editLinks &&
+            !done &&
+            !readOnly &&
+            !teammate(other, index) &&
+            taskBand(other) !== "completed" ? (
               <Button
                 size="compact"
                 tone="text"

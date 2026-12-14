@@ -16,7 +16,7 @@ export const digest = (...parts: readonly unknown[]) => sha256Hex(encodeParts(pa
 
 export type Target =
   | { type: "workflow"; runId: string; name: string }
-  | { type: "review"; openedAt: string; bonusRounds: number }
+  | import("./ReviewBudgetService.ts").ReviewTarget
   | { type: "clear"; triggeredAt: string }
   | { type: "undo"; ledgerId: string; token: string; incidentKey: string; evidenceRev: number };
 

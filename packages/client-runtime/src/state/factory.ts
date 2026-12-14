@@ -276,7 +276,8 @@ export function createFocusEnvironmentAtoms<R, E>(
                 : "title" in input
                   ? !!result.nodeId
                   : result.nodeId === input.nodeId &&
-                    (input.action !== "start" || !!result.threadId)),
+                    ((input.action !== "start" && input.action !== "discuss") ||
+                      !!result.threadId)),
             () =>
               new FocusRequestError({
                 status: 409,

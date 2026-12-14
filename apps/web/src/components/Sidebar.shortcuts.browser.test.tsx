@@ -325,50 +325,78 @@ it("guards read-only and stale decisions, requires a reason and sends only the s
   await expect.element(page.getByText("Partial", { exact: true })).toBeVisible();
 });
 
-it("leaves the composer available for read-only notices and exposes only the four real review choices", async () => {
-  let board = {
-    ...data(),
-    needsYou: [
-      { ...choice, kind: "incident" as const, source: "pager" as const, options: [] },
-    ] as ReturnType<typeof data>["needsYou"],
-  };
-  await using screen = await openFocus(268, { focusApi: () => Response.json(board) });
-  await expect
-    .element(page.getByRole("button", { name: /^Now/ }).first())
-    .toHaveTextContent("Now4");
-  expect(screen.container.querySelector("[data-pending-decision]")).toBeNull();
-  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
-  const options = [
-    { id: "finish", label: "Wrap up & settle" },
-    { id: "continue", label: "Keep going (no more reviews)" },
-    { id: "park", label: "Snooze / Park" },
-    { id: "allow_one", label: "Allow 1 extra review" },
-  ].map((o, i) => ({ ...o, requireReason: false, recommended: i === 0 }));
-  board = {
-    ...board,
-    needsYou: [
-      ...board.needsYou,
-      { ...choice, kind: "review_budget", title: "Review cap (2/2)", options, incidentId: null },
-    ],
-  };
-  refresh();
-  const toggle = page.getByRole("button", { name: "Review cap (2/2)", exact: true });
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect.element(button("Wrap up & settle")).toHaveTextContent("Wrap up");
-  await expect.element(button("Snooze / Park")).toBeVisible();
-  await expect.element(button("Allow 1 extra review")).not.toBeInTheDocument();
-  await toggle.click();
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
-  for (const { label } of options)
-    await expect.element(page.getByRole("button", { name: label, exact: true })).toBeEnabled();
-  await toggle.click();
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect.element(button("Allow 1 extra review")).not.toBeInTheDocument();
-  await expect.element(page.getByRole("button", { name: "Next request" })).not.toBeInTheDocument();
-});
+const reviewOptions = [
+  { id: "finish", label: "Ship & settle" },
+  { id: "continue", label: "Another round" },
+  { id: "park", label: "Park" },
+].map((o, i) => ({ ...o, requireReason: false, recommended: i === 0 }));
+it.each(reviewOptions)(
+  "keeps the composer available and submits $label for the current review",
+  async ({ id, label }) => {
+    let board = {
+      ...data(),
+      needsYou: [
+        { ...choice, kind: "incident" as const, source: "pager" as const, options: [] },
+      ] as ReturnType<typeof data>["needsYou"],
+    };
+    const responses: unknown[] = [];
+    await using screen = await openFocus(268, {
+      focusApi: async (request) => {
+        if (new URL(request.url).pathname === "/api/factory/ops-action") {
+          responses.push(await request.json());
+          return Response.json({ threadId, environmentId });
+        }
+        return Response.json(board);
+      },
+    });
+    await expect
+      .element(page.getByRole("button", { name: /^Now/ }).first())
+      .toHaveTextContent("Now4");
+    expect(screen.container.querySelector("[data-pending-decision]")).toBeNull();
+    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+    board = {
+      ...board,
+      needsYou: [
+        ...board.needsYou,
+        {
+          ...choice,
+          kind: "review_budget",
+          title: "Ready for review",
+          source: "threads",
+          options: reviewOptions,
+          incidentId: null,
+        },
+      ],
+    };
+    refresh();
+    const toggle = page.getByRole("button", { name: "Ready for review", exact: true });
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect.element(button("Ship & settle")).toHaveTextContent("Ship & settle");
+    await expect.element(button("Park")).toBeVisible();
+    await expect.element(button("Another round")).not.toBeInTheDocument();
+    await toggle.click();
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    for (const { label } of reviewOptions)
+      await expect.element(page.getByRole("button", { name: label, exact: true })).toBeEnabled();
+    await toggle.click();
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect.element(button("Another round")).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: "Next request" }))
+      .not.toBeInTheDocument();
+    if (id === "continue") await toggle.click();
+    await button(label).click();
+    await expect
+      .poll(() => responses)
+      .toEqual([
+        { environmentId, threadId, id: choice.id, revision: choice.revision, optionId: id },
+      ]);
+  },
+);
 
 const button = (name: string) => page.getByRole("button", { name, exact: true });
 const openGraph = async () => {
+  appAtomRegistry.refresh(environmentSession.sessionStateAtom(environmentId));
   appAtomRegistry.refresh(focusEnvironment.graph({ environmentId }));
   await userEvent.keyboard("{Alt>}g{/Alt}");
   await expect.element(button("Shared build cache")).toBeVisible();
@@ -612,7 +640,6 @@ it("keeps completed reports readable on a read-only connection, including at pho
     focusApi,
     sessionScopes: () => [AuthOrchestrationReadScope],
   });
-  appAtomRegistry.refresh(environmentSession.sessionStateAtom(environmentId));
   await openGraph();
   await page.viewport(387, 812);
   await expect.element(button("New task")).not.toBeInTheDocument();
@@ -623,4 +650,100 @@ it("keeps completed reports readable on a read-only connection, including at pho
   expect(drawer.scrollWidth).toBeLessThanOrEqual(drawer.clientWidth);
   await userEvent.keyboard("{Escape}");
   await expect.element(button("Close inspector")).not.toBeInTheDocument();
+});
+
+it("keeps a direct external blocker visible and limits the inspector to a bump and an errand", async () => {
+  const { focusApi, state } = graphApi();
+  const blocker = graphTask("access", "Signing access", {
+    owner: "teammate",
+    mode: "probe",
+    priority: "p2",
+    effectivePriority: "p0",
+    unlocksCount: 2,
+    unlocksIds: ["cache", "rollout"],
+    description: "Enable signing for the next release and confirm access for both build workers.",
+    starterPrompt: "Confirm each worker can sign.",
+    threadId: threads[3]!.id,
+  });
+  state.graph = {
+    ...state.graph,
+    primaryOwner: "alice",
+    nodes: [
+      blocker,
+      graphTask("extra", "Unrelated work", { owner: "teammate" }),
+      ...state.graph.nodes,
+    ],
+    edges: [
+      { from: "access", to: "cache", kind: "blocks" },
+      { from: "access", to: "rollout", kind: "blocks" },
+      ...state.graph.edges,
+    ],
+  };
+  await using screen = await openFocus(268, { focusApi });
+  await openGraph();
+  await expect.element(button("Signing access")).toBeVisible();
+  await expect.element(button("Unrelated work")).not.toBeInTheDocument();
+  expect(getComputedStyle(button("Signing access").element()).borderStyle).toBe("dashed");
+  expect(button("Signing access").element().textContent).toContain("Teammate");
+  expect(button("Shared build cache").element().textContent).toContain("Auto-ship");
+  await button("All owners").click();
+  await expect.element(button("Unrelated work")).toBeVisible();
+  await button("All owners").click();
+  await expect.element(button("Unrelated work")).not.toBeInTheDocument();
+  await button("Signing access").click();
+  const drawer = page.getByRole("complementary", { name: "Task inspector" });
+  await expect.element(drawer.getByText("Review first")).toBeVisible();
+  for (const name of [
+    "Mark done",
+    "Park / Snooze",
+    "Promote to Now",
+    "Edit links",
+    "Submit report",
+    "Add follow-up",
+    "Start agent",
+    "Open agent chat",
+    "P1",
+  ])
+    await expect.element(drawer.getByRole("button", { name, exact: true })).not.toBeInTheDocument();
+  await expect.element(drawer.getByRole("textbox")).not.toBeInTheDocument();
+  await expect.element(button("Chat about this")).toBeEnabled();
+  await button("Bump priority").click();
+  await vi.waitFor(() =>
+    expect(state.actions[0]).toEqual({
+      environmentId,
+      nodeId: "access",
+      expectedRevision: 3,
+      action: "bump",
+    }),
+  );
+  await button("Chat about this").click();
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[2]!.id}`),
+  );
+  expect(state.actions[1]).toMatchObject({
+    nodeId: "access",
+    action: "discuss",
+    requestId: expect.any(String),
+  });
+});
+
+it("edits personal priorities against the current revision and refreshes the graph", async () => {
+  const { focusApi, state } = graphApi();
+  await using _screen = await openFocus(268, { focusApi });
+  await openGraph();
+  await button("Changelog review").click();
+  const drawer = page.getByRole("complementary", { name: "Task inspector" });
+  await expect.element(drawer.getByText("Auto-ship")).toBeVisible();
+  for (const [i, priority] of ["p1", "p2", "p3", "p0"].entries()) {
+    const toggle = drawer.getByRole("button", { name: priority.toUpperCase(), exact: true });
+    await toggle.click();
+    await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(state.actions[i]).toEqual({
+      environmentId,
+      nodeId: "notes",
+      action: "priority",
+      expectedRevision: 3 + i,
+      priority,
+    });
+  }
 });

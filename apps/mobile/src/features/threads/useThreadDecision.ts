@@ -59,6 +59,8 @@ export function useThreadDecision(
   };
   return {
     title: summary.title,
+    options: summary.options,
+    description: summary.description,
     expanded,
     toggle: () => setExpanded(!expanded),
     quickActions: expanded || choice || state === "saved" ? [] : summary.actions,

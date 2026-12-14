@@ -113,14 +113,60 @@ function graph(): FactoryGraphResponse {
   };
 }
 describe("Task graph", () => {
-  it("preserves an explicit icon across clients and derives the fallback from role, mode and history", () => {
+  it("preserves an explicit icon across clients and derives the fallback from role and history", () => {
     expect(taskIcon(task("a", { kind: "lever", icon: "shield-check" }))).toBe("shield-check");
     expect(taskIcon(task("a", { kind: "lever", icon: "unrecognized" }))).toBe("zap");
     expect(taskIcon(task("b", { kind: "incident", doneAt: stamp }))).toBe("shield-check");
-    expect(taskIcon(task("c", { mode: "probe" }), true)).toBe("flask-conical");
+    expect(taskIcon(task("c", { mode: "probe" }), true)).toBe("circle-dot");
     expect(taskIcon(task("d"), true)).toBe("circle-dot");
     expect(taskCardLabel(task("d"), true)).toBe("Standalone");
-    expect(taskCardLabel(task("d", { mode: "probe" }), true)).toBe("Probe");
+    expect(taskCardLabel(task("d", { mode: "probe" }), true)).toBe("Standalone");
+  });
+  it("shows only direct teammate dependencies of visible personal tasks until All owners is enabled", () => {
+    const other = (id: string) => task(id, { owner: "teammate" });
+    const data = {
+      ...graph(),
+      primaryOwner: "alice",
+      completedNodes: [],
+      nodes: [
+        task("own", { owner: "alice" }),
+        task("hidden", { owner: "alice", triageState: "parked" }),
+        task("incoming", { owner: "teammate", triageState: "intake" }),
+        ...["up", "down", "parent", "child", "far", "solo", "retired", "parked-link"].map(other),
+      ],
+      edges: [
+        edge("up", "own"),
+        edge("incoming", "own"),
+        edge("own", "down"),
+        edge("own", "parent", "parent"),
+        edge("child", "own", "parent"),
+        edge("far", "up"),
+        edge("retired", "own", "retires"),
+        edge("parked-link", "hidden"),
+      ],
+    };
+    const ids = (allOwners: boolean) =>
+      graphLayers(data, graphIndex(data), {
+        ...initialGraphFilter,
+        includeParked: false,
+        allOwners,
+      })
+        .flatMap((l) => l.rows.flat().map((t) => t.id))
+        .sort();
+    expect(initialGraphFilter.allOwners).toBe(false);
+    expect(ids(false)).toEqual(["child", "down", "incoming", "own", "parent", "up"]);
+    expect(ids(true)).toEqual([
+      "child",
+      "down",
+      "far",
+      "incoming",
+      "own",
+      "parent",
+      "parked-link",
+      "retired",
+      "solo",
+      "up",
+    ]);
   });
   it("distinguishes borrowed capacity from the owner's personal work", () => {
     expect(slotUsageLabel({ used: 4, cap: 4, incidentBorrowed: 2 })).toBe(
@@ -144,7 +190,11 @@ describe("Task graph", () => {
     expect(index.incoming.has("solo")).toBe(false);
     expect(index.outgoing.has("solo")).toBe(false);
     expect(leverageLabel(index.tasks.get("agent")!, index)).toBe("Unlocks 2 P0s");
-    const subset = graphLayers(data, index, { coreOnly: true, includeParked: false });
+    const subset = graphLayers(data, index, {
+      ...initialGraphFilter,
+      coreOnly: true,
+      includeParked: false,
+    });
     expect(subset.flatMap((l) => l.rows.flat().map((n) => n.id))).toEqual([
       "agent",
       "a",

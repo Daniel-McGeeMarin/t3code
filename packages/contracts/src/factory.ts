@@ -200,6 +200,8 @@ const slotUsage = {
 };
 export const FactoryOpsStrip = Schema.Struct({
   reviews: Schema.optionalKey(Schema.Array(FocusOverview)),
+  planning: Schema.optionalKey(Schema.Array(ThreadId)),
+  reviewActions: Schema.optionalKey(Schema.Array(FocusItem)),
   taskLinks: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -237,6 +239,7 @@ const taskFields = {
   starterPrompt: nullable,
 };
 export const FactoryGraphNode = Schema.Struct({
+  owner: Schema.optionalKey(Schema.String),
   ...taskFields,
   status: Schema.String,
   triageState: Schema.Literals(["intake", "placed", "parked"]),
@@ -277,6 +280,7 @@ export const FactoryGraphEdge = Schema.Struct({
 });
 export type FactoryGraphEdge = typeof FactoryGraphEdge.Type;
 export const FactoryGraphResponse = Schema.Struct({
+  primaryOwner: Schema.optionalKey(Schema.String),
   environmentId: EnvironmentId,
   updatedAt: Schema.String,
   nodes: Schema.Array(FactoryGraphNode),
@@ -308,11 +312,12 @@ const subject = {
   nodeId,
   expectedRevision: Schema.optionalKey(Schema.Int),
 };
+const priority = Schema.Literals(["p0", "p1", "p2", "p3"]);
 const newTask = {
   title: Schema.NonEmptyString.check(Schema.isMaxLength(300)),
   description: Schema.optionalKey(Schema.String),
   kind: Schema.optionalKey(kind),
-  priority: Schema.optionalKey(Schema.Literals(["p0", "p1", "p2", "p3"])),
+  priority: Schema.optionalKey(priority),
   mode: Schema.optionalKey(mode),
   icon: Schema.optionalKey(nullable),
   starterPrompt: Schema.optionalKey(nullable),
@@ -349,6 +354,14 @@ export const FactoryGraphAction = Schema.Union([
     action: Schema.Literal("start"),
     projectId: Schema.optionalKey(ProjectId),
     starterPrompt: Schema.optionalKey(nullable),
+  }),
+  Schema.Struct({ ...subject, action: Schema.Literal("priority"), priority }),
+  Schema.Struct({ ...subject, action: Schema.Literal("bump") }),
+  Schema.Struct({
+    ...subject,
+    action: Schema.Literal("discuss"),
+    projectId: Schema.optionalKey(ProjectId),
+    requestId: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
   }),
   Schema.Struct({ ...subject, action: Schema.Literal("save_prompt"), starterPrompt: nullable }),
   Schema.Struct({

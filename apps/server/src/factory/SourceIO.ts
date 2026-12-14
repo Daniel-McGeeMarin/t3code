@@ -37,6 +37,11 @@ try:
 except urllib.error.HTTPError as ex:
     sys.exit({400:64,401:77,403:77,404:66,409:75}.get(ex.code,1))`;
 
+const boardIdentity = decode(
+  "Check-In board",
+  Schema.Struct({ ok: Schema.Literal(true), owner: Schema.NonEmptyString }),
+);
+
 export const make = Effect.gen(function* () {
   const runner = yield* ProcessRunner.ProcessRunner;
   const run = Effect.fn("FocusSources.run")(function* (
@@ -78,9 +83,21 @@ export const make = Effect.gen(function* () {
   });
   const todo = (method: "GET" | "POST" | "PATCH", path: string, body?: object) =>
     run("python3", ["-I", "-c", request, "hub", method, path], body ? encodeJson(body) : "");
+  const hub = (...args: string[]) => run("hub", [...args, "--json"]);
+  const [board, clearBoard] = yield* Effect.cachedInvalidateWithTTL(
+    hub("todos", "board"),
+    "30 seconds",
+  );
+  const primaryOwner = board.pipe(
+    Effect.flatMap(boardIdentity),
+    Effect.map((b) => b.owner),
+  );
   return {
     todo,
-    hub: (...args: string[]) => run("hub", [...args, "--json"]),
+    hub,
+    board,
+    clearBoard,
+    primaryOwner,
     createTodo: (body: object) => todo("POST", "", body),
     pager: (path: string, body?: object) =>
       run("python3", ["-I", "-c", request, "pager", path], body ? encodeJson(body) : ""),

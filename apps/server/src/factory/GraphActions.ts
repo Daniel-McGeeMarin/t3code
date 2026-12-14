@@ -15,9 +15,16 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import { digest } from "./BoardProjection.ts";
-import { receipt, taskLinks, todo, type Todo } from "./GraphSource.ts";
+import {
+  load,
+  project as projectGraph,
+  receipt,
+  taskLinks,
+  todo,
+  type Todo,
+} from "./GraphSource.ts";
 import { decode, type SourceIO } from "./SourceIO.ts";
-import { compact, FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
+import { compact, encodeJson, FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
 
 const decodeModel = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
 const reservation = decode(
@@ -96,12 +103,31 @@ export const make = Effect.fn("GraphActions.make")(function* (
     return r.todo;
   });
 
+  const downstream = Effect.fn("GraphActions.downstream")(function* (
+    task: Todo,
+    environmentId: FactoryGraphAction["environmentId"],
+  ) {
+    const graph = projectGraph(yield* load(io), environmentId, yield* nowIso, new Map(), true);
+    const node = graph.nodes.find((n) => n.id === task.id);
+    if (!node && task.status !== "done") return yield* conflict();
+    const ids = new Set(node?.unlocksIds);
+    return graph.nodes
+      .filter((t) => ids.has(t.id))
+      .sort((a, b) => a.priority.localeCompare(b.priority) || a.title.localeCompare(b.title));
+  });
+  const requireOwned = (task: Todo, primaryOwner: string) =>
+    task.owner && task.owner !== primaryOwner
+      ? Effect.fail(
+          new FactoryError({ status: 403, message: "Only the task owner can make this change." }),
+        )
+      : Effect.void;
+
   const start = Effect.fn("GraphActions.start")(function* (
-    input: Extract<FactoryGraphAction, { action: "start" }>,
+    input: Extract<FactoryGraphAction, { action: "start" | "discuss" }>,
+    current: Todo,
   ) {
     const { nodeId, environmentId } = input;
-    const current = yield* get(nodeId);
-    const linked = taskLinks(current)[0];
+    const linked = input.action === "start" && taskLinks(current)[0];
     if (linked) {
       if (linked.environment_id && linked.environment_id !== environmentId)
         return yield* new FactoryError({
@@ -124,6 +150,46 @@ export const make = Effect.fn("GraphActions.make")(function* (
     const project = projects[0];
     if (!project || (projects.length > 1 && (!project.matched || projects[1]?.matched)))
       return yield* invalid("Choose a workspace for this agent.");
+    const launchOptions = {
+      projectId: ProjectId.make(project.id),
+      titleRenamed: true,
+      modelSelection: Option.getOrElse(decodeModel(project.model), () => ({
+        instanceId: ProviderInstanceId.make("codex"),
+        model: DEFAULT_MODEL,
+      })),
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      workspaceStrategy: { type: "root" },
+      createdBy: "user",
+      creationSource: "server",
+    } as const;
+    if (input.action === "discuss") {
+      const blocked = yield* downstream(current, environmentId);
+      const text = [
+        "Check the status of this teammate’s task and draft a short follow-up for me. Leave the task and its ownership unchanged. Do not send the draft.",
+        encodeJson({
+          title: current.title,
+          owner: current.owner,
+          status: current.status,
+          description: current.description || current.notes || current.detail || "",
+          blocks: blocked.map(({ title, priority }) => ({ title, priority })),
+        }),
+      ].join("\n\n");
+      const result = yield* launch
+        .launch({
+          ...launchOptions,
+          commandId: CommandId.make("discuss:" + digest(environmentId, nodeId, input.requestId)),
+          title: current.title,
+          initialMessage: { text, attachments: [], asErrand: true },
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new FactoryError({ status: 503, cause, message: "Could not start the discussion." }),
+          ),
+        );
+      return { environmentId, nodeId, threadId: result.threadId };
+    }
     if (current.status === "done" || current.triage_state === "parked")
       return yield* new FactoryError({ status: 409, message: "This task is no longer active." });
 
@@ -181,19 +247,9 @@ export const make = Effect.fn("GraphActions.make")(function* (
       const launched = yield* launch
         .launch({
           commandId: CommandId.make(ref),
-          projectId: ProjectId.make(project.id),
+          ...launchOptions,
           title: task.title,
-          titleRenamed: true,
-          modelSelection: Option.getOrElse(decodeModel(project.model), () => ({
-            instanceId: ProviderInstanceId.make("codex"),
-            model: DEFAULT_MODEL,
-          })),
-          runtimeMode: "approval-required",
-          interactionMode: "default",
-          workspaceStrategy: { type: "root" },
           ...(prompt ? { initialMessage: { text: content, attachments: [] } } : {}),
-          createdBy: "user",
-          creationSource: "server",
         })
         .pipe(
           Effect.mapError(
@@ -235,6 +291,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
   ) {
     const { environmentId, action } = input;
     if (!input.title.trim()) return yield* invalid("Enter a task title.");
+    const primaryOwner = yield* io.primaryOwner;
     const body = {
       title: input.title.trim(),
       description: input.description?.trim(),
@@ -246,8 +303,8 @@ export const make = Effect.fn("GraphActions.make")(function* (
       context_packet: input.contextPacket,
       acceptance: input.acceptance,
       ...(input.project ? { project: input.project } : {}),
-      owner: "dan",
-      created_by: "dan",
+      owner: primaryOwner,
+      created_by: primaryOwner,
       triage_state: "placed",
       prep_mode: "none",
       sync_handoff: false,
@@ -309,11 +366,22 @@ export const make = Effect.fn("GraphActions.make")(function* (
         );
       return { environmentId, nodeId: null, runId };
     }
-    if ("title" in input) return yield* create(input);
+    if (action === "create") return yield* create(input);
     const { nodeId } = input;
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(nodeId)) return yield* invalid("Choose a task.");
-    if (action === "start") return yield* start(input);
-    const expected = revision(input.expectedRevision);
+    const primaryOwner = yield* io.primaryOwner;
+    const current = yield* get(nodeId);
+    const external = !!current.owner && current.owner !== primaryOwner;
+    if (action !== "bump" && action !== "discuss") yield* requireOwned(current, primaryOwner);
+    if (action === "start") return yield* start(input, current);
+    if (input.expectedRevision !== undefined && current.revision !== input.expectedRevision)
+      return yield* conflict();
+    if (action === "discuss") {
+      if (!external) return yield* invalid("Choose a teammate’s task.");
+      return yield* start(input, current);
+    }
+    if ("title" in input) return yield* create(input);
+    const expected = currentRevision(current);
     const post = (verb: string, data: object = {}) =>
       io.todo("POST", "/" + nodeId + "/" + verb, { ...data, ...expected }).pipe(
         Effect.flatMap(receipt),
@@ -321,6 +389,56 @@ export const make = Effect.fn("GraphActions.make")(function* (
       );
     let result: Todo;
     switch (input.action) {
+      case "priority":
+      case "bump": {
+        if (current.status === "done" || typeof current.revision !== "number")
+          return yield* conflict();
+        const priority =
+          input.action === "priority"
+            ? input.priority
+            : current.priority === "p3"
+              ? "p2"
+              : current.priority === "p2"
+                ? "p1"
+                : "p0";
+        let notes: string | undefined;
+        if (external) {
+          const blocked = yield* downstream(current, environmentId);
+          const critical = blocked.filter((n) => n.priority === "p0");
+          const targets = critical.length ? critical : blocked;
+          const count = targets.length;
+          const detail = count
+            ? "Blocking " +
+              count +
+              (critical.length ? " P0" : "") +
+              " task" +
+              (count === 1 ? "" : "s") +
+              " (" +
+              targets.map((t) => t.title).join(", ") +
+              ")."
+            : "No open downstream tasks.";
+          const at = new Intl.DateTimeFormat("en-US", {
+            timeZone: "America/Los_Angeles",
+            dateStyle: "medium",
+            timeStyle: "short",
+          }).format(Date.parse(yield* nowIso));
+          notes = [
+            current.notes || current.description || current.detail,
+            "[" + at + " PT] Priority bump to " + priority.toUpperCase() + ". " + detail,
+          ]
+            .filter(Boolean)
+            .join("\n\n")
+            .trim();
+          if (Array.from(notes).length > 2000)
+            return yield* invalid(
+              "The full priority note would exceed Check-In’s 2,000 character limit.",
+            );
+        }
+        result = yield* patch(nodeId, { ...expected, priority, ...(notes ? { notes } : {}) });
+        if (result.priority !== priority || (notes && result.notes !== notes))
+          return yield* conflict();
+        break;
+      }
       case "promote":
         result = yield* post("activate", input.slot ? { active_slot: input.slot } : {});
         if (result.status !== "active" || (input.slot && result.active_slot !== input.slot))
@@ -368,9 +486,6 @@ export const make = Effect.fn("GraphActions.make")(function* (
         )
           return yield* invalid("Choose another task and a dependency type.");
         const link = action === "link";
-        const current = yield* get(nodeId);
-        if (input.expectedRevision !== undefined && current.revision !== input.expectedRevision)
-          return yield* conflict();
         if (edgeKind === "parent") {
           if ((!link || current.parent_todo_id) && current.parent_todo_id !== targetNodeId)
             return yield* conflict();
@@ -385,6 +500,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
           if (result.parent_todo_id !== (link ? targetNodeId : null)) return yield* conflict();
         } else {
           const target = yield* get(targetNodeId);
+          yield* requireOwned(target, primaryOwner);
           if (target.status === "done") return yield* conflict();
           const values = new Set(current[edgeKind]);
           // Either endpoint can own a blocking edge. Avoid writing a second copy or

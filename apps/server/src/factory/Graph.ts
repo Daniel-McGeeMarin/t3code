@@ -137,6 +137,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       board.sources.checkin.status === "fresh" && slots.used === used && slots.cap === cap;
     return {
       ...view,
+      primaryOwner: yield* io.primaryOwner,
       environmentId,
       updatedAt: now,
       intakeCount: view.intakeCount + handoffs,
@@ -149,10 +150,12 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   });
   const focus = Effect.fn("FactoryGraph.focus")(function* () {
     const data = yield* snapshot.pipe(Effect.option);
+    const primaryOwner = yield* io.primaryOwner.pipe(Effect.orElseSucceed(() => null));
     const linked = new Map<string, Todo>();
     const taskLinks: NonNullable<FactoryOpsStrip["taskLinks"]>[number][] = [];
     if (data._tag === "Some") {
       for (const t of tasks(data.value)) {
+        if (t.owner && t.owner !== primaryOwner) continue;
         for (const id of new Set(localIds(t))) {
           if (linked.has(id)) continue;
           linked.set(id, t);
@@ -162,7 +165,11 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
             ...(t.kind === "errand" ? { errand: true } : {}),
             mode: t.mode === "ship" ? "ship" : "probe",
             phase:
-              t.status === "review_pending" ? "ready_for_review" : (t.execution?.phase ?? null),
+              t.status === "done"
+                ? "completed"
+                : t.status === "review_pending"
+                  ? "ready_for_review"
+                  : (t.execution?.phase ?? null),
           });
         }
       }
@@ -186,7 +193,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     );
   });
   const action = Effect.fn("FactoryGraph.action")(function* (input: FactoryGraphAction) {
-    return yield* apply(input).pipe(Effect.ensuring(clear));
+    return yield* apply(input).pipe(Effect.ensuring(clear), Effect.ensuring(io.clearBoard));
   }, lock.withPermits(1));
   return { read, action, report, focus, warm };
 });

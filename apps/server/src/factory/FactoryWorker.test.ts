@@ -28,13 +28,18 @@ function harness(loseFirstReceipt = false) {
     Effect.provideService(ProcessRunner.ProcessRunner, {
       run: ({ command, args, stdin }) => {
         if (command === "git") return Effect.succeed({ ...successfulProcess, stdout: " M file" });
+        if (command === "hub" && args[1] === "board")
+          return Effect.succeed({
+            ...successfulProcess,
+            stdout: JSON.stringify({ ok: true, owner: "alice" }),
+          });
         if (command === "hub") {
           expect(args.slice(0, 2)).toEqual(["todos", "done"]);
           const id = args[2]!;
           finished.push(id);
           return Effect.succeed({
             ...successfulProcess,
-            stdout: JSON.stringify({ ok: true, todo: { id, status: "done", owner: "dan" } }),
+            stdout: JSON.stringify({ ok: true, todo: { id, status: "done", owner: "alice" } }),
           });
         }
         if (args[4] === "GET") {
@@ -44,6 +49,15 @@ function harness(loseFirstReceipt = false) {
             stdout: JSON.stringify({ ok: true, todos: existing }),
           });
         }
+        if (args[5]?.endsWith("/done")) {
+          const id = args[5].split("/")[1]!;
+          expect(JSON.parse(stdin!)).toEqual({ expected_revision: 3, notify_requester: false });
+          finished.push(id);
+          return Effect.succeed({
+            ...successfulProcess,
+            stdout: JSON.stringify({ ok: true, todo: { id, status: "done", owner: "alice" } }),
+          });
+        }
         const data = JSON.parse(stdin!) as { source_key: string };
         if (args[5]?.endsWith("/threads")) {
           tags.push(data);
@@ -51,7 +65,7 @@ function harness(loseFirstReceipt = false) {
             ...successfulProcess,
             stdout: JSON.stringify({
               ok: true,
-              todo: { id: "todo-0", owner: "dan", status: "ready" },
+              todo: { id: "todo-0", owner: "alice", status: "ready" },
             }),
           });
         }
@@ -64,7 +78,7 @@ function harness(loseFirstReceipt = false) {
           ...successfulProcess,
           stdout: JSON.stringify({
             ok: true,
-            todo: { id, source_key: data.source_key, status: "blocked", owner: "dan" },
+            todo: { id, source_key: data.source_key, status: "blocked", owner: "alice" },
           }),
         });
       },
@@ -153,7 +167,7 @@ it.effect("admits real work once, ignoring a short Q&A and synthetic messages", 
     expect(test.lookups).toBe(1);
     expect(test.requests).toMatchObject([
       {
-        owner: "dan",
+        owner: "alice",
         source_key: "t3-thread:chat",
         title: "Plan work",
         description: "Test\nthis\nLatest turn completed.",
@@ -341,5 +355,43 @@ it.effect("reports a breach once, keeps the todo open, and wakes separately on l
     expect(test.commands.map((id) => id.split(":")[1])).toEqual(["park", "breach", "delivery"]);
     expect(test.finished).toEqual(["todo-0"]);
     expect((yield* WorkflowSource.local).rows).toEqual([]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("completes only owned primary links, once, after the requested shipment settles", () =>
+  Effect.gen(function* () {
+    const test = harness();
+    const worker = yield* test.worker;
+    const sql = yield* SqlClient.SqlClient;
+    yield* thread("ship");
+    yield* thread("normal");
+    const task = {
+      id: "release",
+      owner: "alice",
+      revision: 3,
+      status: "ready",
+      title: "Release",
+      t3_thread_id: "ship",
+      t3_environment_id: environmentId,
+    };
+    test.existing.push(
+      task,
+      { ...task, id: "other", owner: "teammate" },
+      { ...task, id: "remote", t3_environment_id: "remote" },
+      { ...task, id: "ordinary", t3_thread_id: "normal" },
+      {
+        ...task,
+        id: "history",
+        t3_thread_id: "new",
+        t3_threads: [{ thread_id: "ship", role: "related" }],
+      },
+    );
+    yield* sql`INSERT INTO review_decisions(thread_id,choice,updated_at,token) VALUES('ship','finish',${time},'decision')`;
+    yield* worker.drain();
+    expect(test.finished).toEqual([]);
+    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"settledOverride":"settled","settledAt":"2099-01-01"}'`;
+    yield* worker.drain();
+    yield* worker.drain();
+    expect(test.finished).toEqual(["release"]);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

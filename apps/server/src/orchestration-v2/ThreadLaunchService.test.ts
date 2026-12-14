@@ -860,6 +860,14 @@ it.effect(
       const first = yield* threads.getThreadProjection(launched.threadId);
       assert.deepEqual(first.thread.tags, ["errand"]);
       assert.equal(first.messages[0]?.text, "Check the list");
+      const graph = yield* launches.launch({
+        ...launchInput({ command: "discuss", thread: "discuss", message: "Status" }),
+        creationSource: "server",
+        initialMessage: { text: "Status", attachments: [], asErrand: true },
+      });
+      assert.deepEqual((yield* threads.getThreadProjection(graph.threadId)).thread.tags, [
+        "errand",
+      ]);
 
       const regular = yield* launches.launch(
         launchInput({ command: "regular", thread: "regular", message: "First" }),

@@ -47,7 +47,7 @@ export interface FocusRow {
 /** A completed turn can still be waiting for a decision. Show the live
  * obligation before the last-turn badge on both clients. */
 export function focusRowLabel(row: FocusRow, resolve: M = mFallback) {
-  if (row.wall === "review_budget") return resolve(msg("Review limit"));
+  if (row.wall === "review_budget") return resolve(msg("Ready for review"));
   if (row.wall === "decision") return resolve(msg("Decision"));
   if (row.wall === "needs_human") return resolve(msg("Input"));
   if (row.externalWait) return resolve(msg("Waiting"));
@@ -114,11 +114,9 @@ export function pendingDecisions(
   threadId: ThreadId,
 ) {
   const server = servers.find((s) => s.environmentId === environmentId);
-  return (
-    server?.board?.needsYou
-      .filter((item) => item.threadId === threadId && item.environmentId === environmentId)
-      .map((item) => ({ item, fresh: itemIsFresh(server, item) })) ?? []
-  );
+  return (server?.board ? [...server.board.needsYou, ...(server.board.reviewActions ?? [])] : [])
+    .filter((item) => item.threadId === threadId && item.environmentId === environmentId)
+    .map((item) => ({ item, fresh: !!server && itemIsFresh(server, item) }));
 }
 
 export function threadActions(
@@ -146,18 +144,37 @@ export function threadActions(
 
 export function decisionSummary(item: FocusItem, resolve: M = mFallback) {
   if (item.kind === "review_budget") {
+    const options = item.options.flatMap((option) => {
+      const label =
+        option.id === "finish"
+          ? resolve(msg("Ship & settle"))
+          : option.id === "continue"
+            ? resolve(msg("Another round"))
+            : option.id === "park"
+              ? resolve(msg("Park"))
+              : null;
+      return label ? [{ ...option, label }] : [];
+    });
     return {
-      title: resolve(msg("Review limit")),
-      actions: item.options
+      title: resolve(msg("Ready for review")),
+      options,
+      description: resolve(
+        msg(
+          "Ship after verification, start a new plan with two fresh reviews, or park this chat for 24 hours.",
+        ),
+      ),
+      actions: options
         .filter((o) => o.id === "finish" || o.id === "park")
-        .map((option) => ({
-          option,
-          label: option.id === "finish" ? resolve(msg("Wrap up")) : resolve(msg("Park")),
-        })),
+        .map((option) => ({ option, label: option.label })),
     };
   }
   const primary = item.options.find((o) => o.recommended);
-  return { title: item.title, actions: primary ? [{ option: primary, label: primary.label }] : [] };
+  return {
+    title: item.title,
+    options: item.options,
+    description: item.recommendation,
+    actions: primary ? [{ option: primary, label: primary.label }] : [],
+  };
 }
 
 const severity = { red: 0, amber: 1, green: 2 };
@@ -315,6 +332,7 @@ export function selectFocus(input: {
   const waits = new Map<string, FocusSlot>();
   const walls = new Map<string, FocusItem>();
   const reviews = new Map<string, FocusOverview>();
+  const planning = new Set<string>();
   const tasks = new Map<string, NonNullable<FactoryOpsStrip["taskLinks"]>[number]>();
   const occupied = new Set<number>();
   const permitted = (t: EnvironmentThreadShell) =>
@@ -345,6 +363,10 @@ export function selectFocus(input: {
         incidents.add(scopedThreadKey({ environmentId, threadId: i.threadId }));
     for (const t of board.taskLinks ?? [])
       tasks.set(scopedThreadKey({ environmentId, threadId: t.threadId }), t);
+    for (const threadId of board.planning ?? []) {
+      const key = scopedThreadKey({ environmentId, threadId });
+      if (admit(key, "now")) planning.add(key);
+    }
     for (const r of board.reviews ?? []) {
       const key = scopedThreadKey({ environmentId, threadId: r.threadId });
       if (known.has(key) && admit(key, "review")) reviews.set(key, r);
@@ -406,7 +428,9 @@ export function selectFocus(input: {
     const task = tasks.get(key);
     const errand = task ? task.errand : thread.source.tags?.includes("errand");
     const cached = reviews.get(key);
-    const overview = cached && (!cached.runId || cached.runId === run?.runId) ? cached : undefined;
+    const plan = planning.has(key);
+    const overview =
+      !plan && cached && (!cached.runId || cached.runId === run?.runId) ? cached : undefined;
     const active =
       status === "working" ||
       status === "preparing" ||
@@ -423,6 +447,7 @@ export function selectFocus(input: {
       run?.status === "completed" &&
       (duration >= 120_000 || spawned || errand || task?.mode === "probe");
     const ready =
+      !plan &&
       !active &&
       (overview ||
         complete ||
@@ -431,14 +456,14 @@ export function selectFocus(input: {
     const authored = Date.parse(thread.latestUserAuthoredMessageAt ?? "");
     const steering = now >= authored && now - authored < 120_000 && !thread.blockedOnThreadWait;
     const high = input.highPriorityThreadKeys?.has(key);
-    const commitment = !errand && (!!slot || !!thread.pinnedAt || high || steering);
+    const commitment = !errand && (plan || !!slot || !!thread.pinnedAt || high || steering);
     const lane = human
       ? "blocked"
       : ready
         ? "review"
-        : commitment && !wait
+        : commitment && (plan || !wait)
           ? "now"
-          : active || wait
+          : active || wait || plan
             ? "working"
             : null;
     if (!lane) continue;
@@ -454,7 +479,7 @@ export function selectFocus(input: {
         : lane === "now"
           ? slot
             ? 4
-            : high || thread.pinnedAt
+            : plan || high || thread.pinnedAt
               ? 5
               : 6
           : lane === "review"
@@ -477,8 +502,9 @@ export function selectFocus(input: {
   for (const row of rows.now.splice(4)) {
     const t = row.thread;
     if (
-      t.runtime &&
-      ["preparing", "queued", "starting", "running", "waiting"].includes(t.runtime.status)
+      planning.has(keyOf(t)) ||
+      (t.runtime &&
+        ["preparing", "queued", "starting", "running", "waiting"].includes(t.runtime.status))
     )
       rows.working.push({ ...row, rank: 8 });
   }

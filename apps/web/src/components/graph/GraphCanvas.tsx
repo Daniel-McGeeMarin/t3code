@@ -7,6 +7,7 @@ import {
   leverageLabel,
   phaseLabel,
   taskBand,
+  teammate,
   taskChain,
   taskIcon,
   taskCardLabel,
@@ -27,7 +28,7 @@ import {
   CheckCircle2Icon,
   CircleDotIcon,
   FlameIcon,
-  FlaskConicalIcon,
+  CircleIcon,
   FileTextIcon,
   LayersIcon,
   LoaderCircleIcon,
@@ -49,7 +50,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 const symbols: Record<ReturnType<typeof taskIcon>, LucideIcon> = {
   target: TargetIcon,
   zap: ZapIcon,
-  "flask-conical": FlaskConicalIcon,
+  circle: CircleIcon,
   flame: FlameIcon,
   "shield-check": ShieldCheckIcon,
   "check-circle": CheckCircle2Icon,
@@ -106,6 +107,14 @@ export function Phase({ node }: { node: Task }) {
   );
 }
 
+export function OwnerPill({ owner }: { owner: string }) {
+  return (
+    <bdi className="max-w-[42%] truncate rounded-full bg-warning/15 px-2 py-0.5 text-2xs font-semibold text-warning-foreground">
+      {owner}
+    </bdi>
+  );
+}
+
 function TaskCard({
   rect,
   index,
@@ -129,9 +138,10 @@ function TaskCard({
   const done = taskBand(node) === "completed";
   const phase = taskPhase(node);
   const singleton = !index.incoming.has(node.id) && !index.outgoing.has(node.id);
+  const owner = teammate(node, index);
   const kind = taskCardLabel(node, singleton, m);
   const leverage = leverageLabel(node, index, m);
-  const compact = width < 244;
+  const compact = width < 244 || (node.mode === "ship" && width < 285);
   const preview = taskPreview(node);
   const doneTime = done ? focusTime(node.doneAt ?? node.updatedAt, true) : null;
   return (
@@ -140,7 +150,7 @@ function TaskCard({
       data-task-node={node.id}
       aria-pressed={selected}
       aria-label={node.title}
-      aria-description={[doneTime ?? kind, phaseLabel(phase, m), leverage]
+      aria-description={[owner, doneTime ?? kind, phaseLabel(phase, m), leverage]
         .filter(Boolean)
         .join(" · ")}
       style={{ left: x, top: y, width, height }}
@@ -159,12 +169,13 @@ function TaskCard({
       className={cn(
         "group absolute flex cursor-pointer flex-col gap-1 overflow-hidden rounded-xl border border-border/85 [--graph-card:var(--card)] dark:[--graph-card:var(--surface-raised)] [html[data-theme-id]_&]:[--graph-card:var(--app-theme-surface-raised)] bg-(--graph-card)/(--glass-opacity) px-3.5 py-3 text-left text-foreground shadow-xs backdrop-blur-lg transition-[background-color,border-color,box-shadow,opacity,transform] duration-150 outline-none hover:border-foreground/35 hover:shadow-md focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-safe:hover:-translate-y-0.5 motion-reduce:transition-none",
         done && "border-success/28 inset-shadow-2xs inset-shadow-success/10",
+        owner && "border-dashed border-warning/70 bg-warning/10 hover:border-warning",
         muted && "opacity-85",
         highlighted && (done ? "border-success/65" : "border-info-foreground/55"),
         selected && "border-info-foreground/75 ring-2 ring-inset ring-info-foreground/20",
       )}
     >
-      <span className="flex min-w-0 items-center gap-2">
+      <span className="flex min-w-0 items-center gap-1.5">
         <TaskIcon
           node={node}
           singleton={singleton}
@@ -183,6 +194,10 @@ function TaskCard({
         >
           {done ? doneTime : kind}
         </span>
+        {owner ? <OwnerPill owner={owner} /> : null}
+        {node.mode === "ship" ? (
+          <span className="max-w-[44%] shrink-0 truncate rounded-full bg-info-foreground/10 px-2 py-0.5 text-2xs font-medium text-info-foreground">{gt`Auto-ship`}</span>
+        ) : null}
         {done ? (
           node.reportRef || node.reportSummary || node.threadId ? (
             <SharedTooltipTrigger
@@ -200,10 +215,10 @@ function TaskCard({
           ) : null
         ) : (
           <>
-            {node.activeSlot ? (
-              <span className="font-mono text-2xs text-muted-foreground tabular-nums">{gt`Slot ${{ slot: node.activeSlot }}`}</span>
+            {!owner && node.activeSlot ? (
+              <span className="shrink-0 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">{gt`Slot ${{ slot: node.activeSlot }}`}</span>
             ) : null}
-            {node.threadId ? (
+            {!owner && node.threadId ? (
               <span
                 className={cn(
                   "relative flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/5",

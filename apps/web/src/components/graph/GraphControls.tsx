@@ -316,8 +316,8 @@ export function TaskDialog({
                 value={mode}
                 onChange={setMode}
                 options={[
-                  { value: "probe", label: gt`Probe` },
-                  { value: "ship", label: gt`Ship` },
+                  { value: "probe", label: gt`Review first` },
+                  { value: "ship", label: gt`Auto-ship` },
                 ]}
               />
             </Field>
@@ -330,7 +330,6 @@ export function TaskDialog({
                   { value: "auto", label: gt`Automatic` },
                   { value: "target", label: gt`Target` },
                   { value: "zap", label: gt`Bolt` },
-                  { value: "flask-conical", label: gt`Flask` },
                   { value: "shield-check", label: gt`Shield` },
                   { value: "check-circle", label: gt`Check` },
                 ]}

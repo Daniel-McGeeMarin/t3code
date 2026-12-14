@@ -1,4 +1,9 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, ProviderInstanceId } from "@t3tools/contracts";
+import * as Ref from "effect/Ref";
+import {
+  makeCapturingCodexAdapter,
+  type CapturedTurn,
+} from "../orchestration-v2/testkit/CapturingCodexAdapter.ts";
 import * as Effect from "effect/Effect";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -9,7 +14,16 @@ import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts"
 
 export const threadManagementLayer = layerWithRegistry(
   { name: "factory-reviews" },
-  layerFromAdapters([]),
+  Layer.unwrap(
+    Effect.map(Ref.make<readonly CapturedTurn[]>([]), (turns) =>
+      layerFromAdapters([
+        makeCapturingCodexAdapter(turns, {
+          response: "Done",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+        }),
+      ]),
+    ),
+  ),
   { runEffectWorker: false },
 );
 

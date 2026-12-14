@@ -4,8 +4,9 @@ import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
   graphIndex,
   initialGraphFilter,
+  visibleTask,
+  teammate,
   slotUsageLabel,
-  taskBand,
   type GraphFilter,
 } from "@t3tools/client-runtime/state/task-graph";
 import {
@@ -326,12 +327,13 @@ function LoadedGraph({
   const node = selected ? index.tasks.get(selected) : undefined;
   const pick = (id: string) => {
     const task = index.tasks.get(id);
-    if (
-      task &&
-      ((filter.coreOnly && task.kind !== "goal" && task.kind !== "lever") ||
-        (taskBand(task) === "parked" && !filter.includeParked))
-    )
-      setFilter(initialGraphFilter);
+    if (task && !visibleTask(task, index, filter))
+      setFilter({
+        ...initialGraphFilter,
+        allOwners:
+          filter.allOwners ||
+          (!!teammate(task, index) && !visibleTask(task, index, initialGraphFilter)),
+      });
     onPick(id);
   };
   const openChat = (ref: ScopedThreadRef, draft?: string) => {
@@ -342,12 +344,7 @@ function LoadedGraph({
   };
   const changeFilter = (next: GraphFilter) => {
     setFilter(next);
-    if (
-      node &&
-      ((next.coreOnly && node.kind !== "goal" && node.kind !== "lever") ||
-        (!next.includeParked && taskBand(node) === "parked"))
-    )
-      onPick();
+    if (node && !visibleTask(node, index, next)) onPick();
   };
   return (
     <>
@@ -387,6 +384,15 @@ function LoadedGraph({
                   <T>Core & goals</T>
                 </Toggle>
               </ToggleGroup>
+              <Toggle
+                variant="pill"
+                size="xs"
+                pressed={filter.allOwners}
+                onPressedChange={(allOwners) => changeFilter({ ...filter, allOwners })}
+              >
+                {filter.allOwners ? <CheckIcon /> : null}
+                <T>All owners</T>
+              </Toggle>
               <Toggle
                 variant="pill"
                 size="xs"

@@ -279,7 +279,38 @@ describe("Focus", () => {
       selectFocus({ servers: [live()], threads, now }).shelves.now.rows.map((r) => r.thread.id),
     ).toEqual(["extra", "steering"]);
   });
-  it("only brings completed deep work, probes, agent completions and pending reviews back for review", () => {
+  it("puts a fresh plan in Now ahead of an old brief and queues it when four slots are taken", () => {
+    const task = shell("plan");
+    const plan = {
+      ...board(),
+      planning: [task.id],
+      taskLinks: [
+        {
+          threadId: task.id,
+          nodeId: "1",
+          mode: "probe" as const,
+          phase: "ready_for_review" as const,
+        },
+      ],
+    };
+    const view = selectFocus({ servers: [live(plan)], threads: [task], now });
+    expect(view.shelves.now.rows[0]?.thread.id).toBe(task.id);
+    expect(view.shelves.review.rows).toEqual([]);
+    const slots = Array.from({ length: 4 }, (_, i) => ({
+      ...item("slot" + i, "decision"),
+      source: "checkin" as const,
+      lane: "now" as const,
+      activeSlot: i + 1,
+    }));
+    const full = selectFocus({
+      servers: [live({ ...plan, activeSlots: { items: slots, used: 4, cap: 4 } })],
+      threads: [task, ...slots.map((s) => shell(s.id))],
+      now,
+    });
+    expect(full.shelves.now.rows).toHaveLength(4);
+    expect(full.shelves.working.rows[0]?.thread.id).toBe(task.id);
+  });
+  it("only brings completed deep work, review-first tasks, agent completions and pending reviews back for review", () => {
     const finished = (id: string, seconds: number) => ({
       ...shell(id),
       latestRun: {

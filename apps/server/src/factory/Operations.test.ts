@@ -54,6 +54,10 @@ const setup = Effect.gen(function* () {
   const answers: unknown[] = [];
   const writes: string[] = [];
   const options = {
+    teammate: false,
+    taskPriority: "p3",
+    notes: "Retain prior context.",
+    patches: [] as object[],
     revision: 7,
     sweep: undefined as string | undefined,
     detectorsOk: true,
@@ -135,11 +139,12 @@ const setup = Effect.gen(function* () {
                 code: ChildProcessSpawner.ExitCode(code),
               });
               if (command === "hub") {
-                if (args[0] === "todos" && args[1] === "list" && options.legacyTodos)
-                  return respond({ todos: options.legacyTodos });
+                if (args[0] === "todos" && args[1] === "list")
+                  return respond({ todos: options.legacyTodos ?? [] });
                 if (args[0] === "todos")
                   return respond(
                     {
+                      owner: "alice",
                       generated_at: now,
                       slot_cap: options.capacity,
                       now_slots: [
@@ -181,6 +186,9 @@ const setup = Effect.gen(function* () {
                   id: "a",
                   title: "First",
                   landmark: "Build cache",
+                  ...(options.teammate ? { owner: "teammate" } : {}),
+                  notes: options.notes,
+                  priority: options.taskPriority,
                   kind: "lever",
                   status: "ready",
                   blocks: options.blocks,
@@ -286,6 +294,11 @@ const setup = Effect.gen(function* () {
                   return respond({ todo: { ...a, status: "active", ...payload } });
                 if (path === "/a/done") return respond({ todo: { ...a, status: "done" } });
                 if (method === "PATCH") {
+                  options.patches.push(payload);
+                  if ("priority" in payload && typeof payload.priority === "string")
+                    options.taskPriority = payload.priority;
+                  if ("notes" in payload && typeof payload.notes === "string")
+                    options.notes = payload.notes;
                   if (path === "/b") {
                     if (options.patchExit) return respond({}, options.patchExit);
                     if ("execution" in payload && payload.execution)
@@ -1114,6 +1127,19 @@ it.effect(
         },
       ]);
       expect((yield* ops.strip()).reviews[0]).toBe(first.reviews[0]);
+      expect(first.reviewActions[0]?.options.map((o) => o.label)).toEqual([
+        "Ship & settle",
+        "Another round",
+        "Park",
+      ]);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.snoozedUntil','2099-01-01T00:00:00.000Z'), updated_at='2026-02-01' WHERE thread_id='root'`;
+      expect((yield* ops.strip()).reviewActions).toEqual([]);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_remove(payload_json,'$.snoozedUntil'), updated_at='2026-02-02' WHERE thread_id='root'`;
+      const resumed = (yield* ops.strip()).reviewActions[0]!;
+      expect(resumed.revision).not.toBe(first.reviewActions[0]!.revision);
+      expect(yield* Effect.flip(ops.action(action(first.reviewActions[0]!, "park")))).toMatchObject(
+        { status: 409 },
+      );
       yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at=${time} WHERE thread_id='root'`;
       expect((yield* ops.strip()).reviews).toEqual([]);
       const report = yield* ops.graphReport("a");
@@ -1193,4 +1219,62 @@ it.effect("surfaces every active incident including overflow and filters closed 
     expect(board.incidents.at(-1)).toMatchObject({ threadId: "root", needsDecision: false });
     expect(board.activeSlots.items).toEqual([]);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "guards teammate tasks, bumps priority with the blocked work and starts an unlinked errand",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options, writes, launched } = yield* setup;
+      options.rich = true;
+      options.teammate = true;
+      options.peers = [
+        { id: "gate", title: "Release gates", status: "ready", priority: "p0", depends_on: ["b"] },
+      ];
+      const task = { environmentId, nodeId: "a", expectedRevision: 3 };
+      const graph = yield* ops.graph(true);
+      expect(graph.primaryOwner).toBe("alice");
+      expect(graph.nodes[0]?.owner).toBe("teammate");
+      for (const cmd of [
+        { action: "done" },
+        { action: "promote" },
+        { action: "park" },
+        { action: "save_prompt", starterPrompt: "Edit" },
+        { action: "priority", priority: "p0" },
+        { action: "start" },
+        { action: "attach_child", title: "Child" },
+      ] as const)
+        expect(yield* Effect.flip(ops.graphAction({ ...task, ...cmd }))).toMatchObject({
+          status: 403,
+        });
+      expect(writes).toEqual([]);
+      for (const priority of ["p2", "p1", "p0", "p0"]) {
+        yield* ops.graphAction({ ...task, action: "bump" });
+        expect(options.patches.at(-1)).toMatchObject({ priority, expected_revision: 3 });
+        expect(options.notes).toMatch(/^Retain prior context.\n\n\[.+ PT\] Priority bump/);
+        expect(options.notes).toContain("Blocking 2 P0 tasks (Release gates, Second).");
+      }
+      options.notes = "a".repeat(1990);
+      expect(yield* Effect.flip(ops.graphAction({ ...task, action: "bump" }))).toMatchObject({
+        status: 400,
+      });
+      const chat = yield* ops.graphAction({ ...task, action: "discuss", requestId: "talk" });
+      expect(chat.threadId).toBe("new1");
+      expect(launched[0]?.initialMessage).toMatchObject({ asErrand: true });
+      const text = launched[0]?.initialMessage?.text;
+      for (const field of ["First", "ready", "Keep build artifacts", "Release gates", "Second"])
+        expect(text).toContain(field);
+      expect(writes).toEqual(Array(4).fill("PATCH /a"));
+      options.teammate = false;
+      expect(
+        yield* Effect.flip(
+          ops.graphAction({ ...task, action: "priority", priority: "p0", expectedRevision: 2 }),
+        ),
+      ).toMatchObject({ status: 409 });
+      for (const priority of ["p0", "p1", "p2", "p3"] as const) {
+        yield* ops.graphAction({ ...task, action: "priority", priority });
+        expect(options.patches.at(-1)).toEqual({ expected_revision: 3, priority });
+        expect((yield* ops.graph(true)).nodes[0]?.effectivePriority).toBe(priority);
+      }
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

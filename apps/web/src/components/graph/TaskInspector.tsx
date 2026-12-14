@@ -5,6 +5,8 @@ import {
   leverageLabel,
   matchTaskProject,
   taskBand,
+  teammate,
+  taskPriorities,
   taskKindLabel,
   taskPhase,
   type Task,
@@ -38,7 +40,8 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { Phase, TaskIcon } from "./GraphCanvas";
+import { randomUUID } from "../../lib/utils";
+import { Phase, TaskIcon, OwnerPill } from "./GraphCanvas";
 import { Choice, TaskPicker, type Creation, type GraphCommands } from "./GraphControls";
 
 function Section({ label, children }: { label: string; children: ReactNode }) {
@@ -218,10 +221,12 @@ function SubmitReport({
 }
 
 function AgentControls({
+  external,
   node,
   commands,
   onOpen,
 }: {
+  external: boolean;
   node: Task;
   commands: GraphCommands;
   onOpen: (ref: ScopedThreadRef, draft?: string) => void;
@@ -231,6 +236,7 @@ function AgentControls({
   const projects = useProjects().filter((p) => p.environmentId === environmentId && !p.archivedAt);
   const [chosen, setChosen] = useState<ProjectId | null>(null);
   const [edit, setEdit] = useState<{ prompt: string; revision: Task["revision"] } | null>(null);
+  const [requestId] = useState(() => randomUUID());
   const original = node.starterPrompt ?? "";
   const prompt = edit?.prompt ?? original;
   const obsolete = !!edit && edit.revision !== node.revision && prompt !== original;
@@ -241,9 +247,10 @@ function AgentControls({
   const start = async () => {
     const result = await commands.submit({
       ...graphSubject(environmentId, node),
-      action: "start",
+      ...(external
+        ? { action: "discuss" as const, requestId }
+        : { action: "start" as const, starterPrompt: prompt.trim() || null }),
       ...(projectId ? { projectId } : {}),
-      starterPrompt: prompt.trim() || null,
     });
     if (result?.threadId) onOpen({ environmentId, threadId: result.threadId }, result.draft);
   };
@@ -255,6 +262,46 @@ function AgentControls({
     });
     if (saved) setEdit(null);
   };
+  const workspace =
+    projects.length > 1 ? (
+      <Choice
+        label={gt`Agent workspace`}
+        placeholder={gt`Choose a workspace`}
+        options={projects.map((p) => ({ label: p.title, value: p.id }))}
+        value={projectId}
+        onChange={setChosen}
+        disabled={busy}
+      />
+    ) : null;
+  if (external)
+    return readOnly ? null : (
+      <section className="space-y-2">
+        {workspace}
+        <div className="flex flex-wrap items-center gap-2">
+          {!done ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() =>
+                void commands.submit({ ...graphSubject(environmentId, node), action: "bump" })
+              }
+            >
+              <ArrowUpIcon />
+              {gt`Bump priority`}
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            disabled={busy || (!projectId && projects.length > 1)}
+            onClick={() => void start()}
+          >
+            <MessageSquareIcon />
+            {gt`Chat about this`}
+          </Button>
+        </div>
+      </section>
+    );
   if (!canStart && !node.threadId && !original && !node.contextPacket) return null;
   return (
     <section className="space-y-2">
@@ -325,16 +372,7 @@ function AgentControls({
         </Button>
       ) : canStart && !readOnly ? (
         <>
-          {projects.length > 1 ? (
-            <Choice
-              label={gt`Agent workspace`}
-              placeholder={gt`Choose a workspace`}
-              options={projects.map((p) => ({ label: p.title, value: p.id }))}
-              value={projectId}
-              onChange={setChosen}
-              disabled={busy}
-            />
-          ) : null}
+          {workspace}
           <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
@@ -376,7 +414,7 @@ function Relationships({
   const complete = taskBand(node) === "completed";
   const incoming = index.incoming.get(node.id) ?? [];
   const outgoing = index.outgoing.get(node.id) ?? [];
-  const editable = !readOnly && !complete;
+  const editable = !readOnly && !complete && !teammate(node, index);
   const [editing, setEditing] = useState(false);
   const change = (action: "link" | "unlink", edge: FactoryGraphEdge) => {
     const source = index.tasks.get(edge.from);
@@ -411,7 +449,10 @@ function Relationships({
                     {landmark(other)}
                   </span>
                 </Button>
-                {editing && editable && taskBand(other) !== "completed" ? (
+                {editing &&
+                editable &&
+                !teammate(other, index) &&
+                taskBand(other) !== "completed" ? (
                   <Button
                     size="icon-xs"
                     variant="ghost-muted"
@@ -430,7 +471,7 @@ function Relationships({
     );
   };
   const alternatives = [...index.tasks.values()].filter(
-    (n) => n.id !== node.id && taskBand(n) !== "completed",
+    (n) => n.id !== node.id && !teammate(n, index) && taskBand(n) !== "completed",
   );
   const unique = (edges: readonly FactoryGraphEdge[]) =>
     edges.filter(
@@ -545,7 +586,9 @@ export function TaskInspector({
   const m = useMessages();
   const closeButton = useRef<HTMLButtonElement>(null);
   const [reporting, setReporting] = useState(false);
-  const { busy, readOnly, environmentId } = commands;
+  const { busy, environmentId } = commands;
+  const owner = teammate(node, index);
+  const readOnly = commands.readOnly || !!owner;
   const done = taskBand(node) === "completed";
   const parked = node.triageState === "parked";
   const leverage = leverageLabel(node, index, m);
@@ -577,11 +620,14 @@ export function TaskInspector({
           <span aria-hidden className="text-border">
             /
           </span>
-          <span>{node.effectivePriority.toUpperCase()}</span>
+          <span>{node.priority.toUpperCase()}</span>
           <span aria-hidden className="text-border">
             /
           </span>
-          <span>{node.mode === "ship" ? gt`Ship` : gt`Probe`}</span>
+          <span className="truncate rounded-full bg-foreground/5 px-2 py-0.5 text-2xs">
+            {node.mode === "ship" ? gt`Auto-ship` : gt`Review first`}
+          </span>
+          {owner ? <OwnerPill owner={owner} /> : null}
         </div>
         <Button
           size="icon-sm"
@@ -617,6 +663,33 @@ export function TaskInspector({
             ) : null}
           </div>
         </div>
+        {owner ? (
+          <AgentControls external node={node} commands={commands} onOpen={onOpen} />
+        ) : !readOnly && !done ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-xs font-medium text-muted-foreground">{gt`Priority`}</span>
+            <ToggleGroup
+              aria-label={gt`Priority`}
+              value={[node.priority]}
+              disabled={busy}
+              onValueChange={(values) => {
+                const priority = taskPriorities.find((p) => p === values[0]);
+                if (priority && priority !== node.priority)
+                  void commands.submit({
+                    ...graphSubject(environmentId, node),
+                    action: "priority",
+                    priority,
+                  });
+              }}
+            >
+              {taskPriorities.map((p) => (
+                <Toggle key={p} value={p}>
+                  {p.toUpperCase()}
+                </Toggle>
+              ))}
+            </ToggleGroup>
+          </div>
+        ) : null}
         {node.description ? (
           <Section label={gt`Description`}>
             <TaskMarkdown text={node.description} environmentId={environmentId} />
@@ -660,7 +733,9 @@ export function TaskInspector({
             ) : null}
           </section>
         ) : null}
-        <AgentControls node={node} commands={commands} onOpen={onOpen} />
+        {!owner ? (
+          <AgentControls external={false} node={node} commands={commands} onOpen={onOpen} />
+        ) : null}
         <Relationships node={node} index={index} commands={commands} onPick={onPick} />
         {!readOnly ? (
           <div className="flex flex-wrap gap-1 border-t border-border/70 pt-3">

@@ -45,10 +45,11 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
     key: string,
     body: object,
   ) {
+    const primaryOwner = yield* io.primaryOwner;
     const { todo } = yield* io
       .createTodo({
         ...body,
-        owner: "dan",
+        owner: primaryOwner,
         prep_mode: "none",
         sync_handoff: false,
         t3_thread_id: thread,
@@ -56,7 +57,7 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
         source_key: key,
       })
       .pipe(Effect.flatMap(receipt));
-    if (todo.source_key !== key || todo.owner !== "dan")
+    if (todo.source_key !== key || todo.owner !== primaryOwner)
       return yield* invalid("Check-In receipt identity mismatch.");
     return todo.id;
   });
@@ -146,11 +147,40 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
     return id;
   });
   const finish = Effect.fn("CheckInDeliveries.finish")(function* (id: string, text: string) {
+    const primaryOwner = yield* io.primaryOwner;
     const { todo } = yield* io
       .hub("todos", "done", id, "--note", text, "--no-notify")
       .pipe(Effect.flatMap(receipt));
-    if (todo.id !== id || todo.owner !== "dan" || todo.status !== "done")
+    if (todo.id !== id || todo.owner !== primaryOwner || todo.status !== "done")
       return yield* invalid("Check-In did not confirm completion.");
   });
-  return { enroll, exportOpen, register, finish };
+  const finishLinked = Effect.fn("CheckInDeliveries.finishLinked")(function* (threadId: string) {
+    const primaryOwner = yield* io.primaryOwner;
+    const { todos } = yield* io
+      .todo("GET", "?owner=" + encodeURIComponent(primaryOwner) + "&status=all")
+      .pipe(Effect.flatMap(list));
+    for (const task of todos) {
+      if (task.owner !== primaryOwner || task.status === "done") continue;
+      const link = task.execution?.thread_id
+        ? task.execution
+        : task.t3_thread_id
+          ? { thread_id: task.t3_thread_id, environment_id: task.t3_environment_id }
+          : task.t3_threads?.find((l) => l.role === "primary");
+      if (
+        link?.thread_id !== threadId ||
+        (link.environment_id && link.environment_id !== environmentId)
+      )
+        continue;
+      if (typeof task.revision !== "number") return yield* invalid("Missing task revision.");
+      const { todo } = yield* io
+        .todo("POST", "/" + encodeURIComponent(task.id) + "/done", {
+          expected_revision: task.revision,
+          notify_requester: false,
+        })
+        .pipe(Effect.flatMap(receipt));
+      if (todo.id !== task.id || todo.owner !== primaryOwner || todo.status !== "done")
+        return yield* invalid("Check-In did not confirm completion.");
+    }
+  });
+  return { enroll, exportOpen, register, finish, finishLinked };
 });

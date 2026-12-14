@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { digest, type Candidate, type Feed } from "./BoardProjection.ts";
 import { generationOf } from "./PagerSource.ts";
+import { reviewChoices } from "./ReviewBudgetService.ts";
 import { nowIso } from "./ThreadLedger.ts";
 
 const text = Schema.optional(Schema.NullOr(Schema.String));
@@ -116,12 +117,18 @@ export const local = Effect.gen(function* () {
   const decisions = yield* sql<{
     threadId: string;
     title: string;
-    openedAt: string;
-    bonusRounds: number;
+    token: string;
+    retry: number;
   }>`
-    SELECT t.thread_id AS threadId, t.title, d.updated_at AS openedAt, d.bonus_rounds AS bonusRounds
+    SELECT t.thread_id AS threadId, t.title, d.token, d.choice IS 'finish' retry
       FROM review_decisions d JOIN orchestration_v2_projection_threads t ON d.thread_id=t.thread_id
-      WHERE d.choice IS NULL AND t.deleted_at IS NULL AND t.archived_at IS NULL ORDER BY d.updated_at`;
+      WHERE (d.choice IS NULL OR (d.choice='finish' AND EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_messages m JOIN orchestration_v2_projection_runs r ON r.run_id=m.run_id
+          WHERE m.message_id=d.token AND m.thread_id=t.thread_id AND r.completed_at IS NOT NULL
+            AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id))))
+        AND t.deleted_at IS NULL AND t.archived_at IS NULL AND json_extract(t.payload_json,'$.settledAt') IS NULL
+      AND json_extract(t.payload_json,'$.settledOverride') IS NOT 'settled'
+      AND coalesce(json_extract(t.payload_json,'$.snoozedUntil'),'')<=${yield* nowIso} ORDER BY d.updated_at`;
   const waits = yield* sql<{
     threadId: string;
     title: string;
@@ -153,32 +160,14 @@ export const local = Effect.gen(function* () {
     });
   }
   for (const d of decisions) {
-    const cap = 2 + d.bonusRounds;
     rows.push({
       id: "review:" + d.threadId,
-      title: `${d.title} · Review cap (${cap}/${cap})`,
+      title: d.title,
       links: [{ threadId: d.threadId }],
       kind: "review_budget",
-      target: { type: "review", openedAt: d.openedAt, bonusRounds: d.bonusRounds },
-      version: digest(d.openedAt, d.bonusRounds),
-      recommendation: `An agent tried to start ${cap === 2 ? "a 3rd" : "another"} review round. Wrap up and settle this thread, keep chatting without more reviews, snooze it for later, or allow 1 extra review.`,
-      consequenceOfDelay: "No additional review delegates can run until you choose.",
-      options: [
-        { id: "finish", label: "Wrap up & settle", recommended: true, requireReason: false },
-        {
-          id: "continue",
-          label: "Keep going (no more reviews)",
-          recommended: false,
-          requireReason: false,
-        },
-        { id: "park", label: "Snooze / Park", recommended: false, requireReason: false },
-        {
-          id: "allow_one",
-          label: "Allow 1 extra review",
-          recommended: false,
-          requireReason: false,
-        },
-      ],
+      target: { type: "review", token: d.token, retry: !!d.retry },
+      version: d.token,
+      options: reviewChoices,
     });
   }
   for (const w of waits)

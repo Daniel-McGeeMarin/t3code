@@ -7,6 +7,7 @@ const text = Schema.optional(Schema.NullOr(Schema.String));
 export const record = Schema.Struct({
   id: Schema.NonEmptyString,
   title: Schema.NonEmptyString,
+  owner: text,
   status: Schema.String,
   kind: text,
   priority: text,
@@ -121,7 +122,7 @@ function candidate(row: typeof record.Type, prefix: string) {
 }
 
 export const read = Effect.fn("CheckInSource.read")(function* (io: SourceIO, now: string) {
-  const data = yield* io.hub("todos", "board", "--owner", "dan").pipe(Effect.flatMap(board));
+  const data = yield* io.board.pipe(Effect.flatMap(board));
   const rows = new Map<string, Candidate>();
   const slots = new Map<number, string>();
   const countdowns = new Set(data.blocked_countdowns.map((row) => row.id));
@@ -183,7 +184,7 @@ export const read = Effect.fn("CheckInSource.read")(function* (io: SourceIO, now
 
 export const handoffs = Effect.fn("CheckInSource.handoffs")(function* (io: SourceIO) {
   const { handoffs } = yield* io
-    .hub("handoffs", "list", "--from", "ben", "--status", "open")
+    .hub("handoffs", "list", "--status", "open")
     .pipe(Effect.flatMap(incoming));
   return {
     rows: [],
@@ -193,12 +194,13 @@ export const handoffs = Effect.fn("CheckInSource.handoffs")(function* (io: Sourc
 });
 
 export const waiting = Effect.fn("CheckInSource.waiting")(function* (io: SourceIO) {
+  const primaryOwner = yield* io.primaryOwner;
   const { todos } = yield* io
-    .hub("ben", "list", "--from", "dan", "--status", "open")
+    .hub("todos", "list", "--owner", "all", "--from", primaryOwner, "--status", "open")
     .pipe(Effect.flatMap(outgoing));
   return {
     rows: todos
-      .filter((row) => row.status !== "done")
+      .filter((row) => row.owner && row.owner !== primaryOwner && row.status !== "done")
       .map((row): Candidate => ({
         ...candidate(row, "outgoing"),
         lane: "waiting",
