@@ -463,10 +463,14 @@ it.effect(
               ...successfulProcess,
               stdout:
                 command === "gcb-ops"
-                  ? '{"incidents":[{"state":"PROVED"},{"state":"FIX_VERIFIED"},{"state":"OWNED"},{"state":"NOT_OURS"}]}'
-                  : args.join(" ") === "todos board --owner dan --json"
-                    ? '{"ok":true,"slot_cap":{"main_used":2}}'
-                    : "{}",
+                  ? '{"incidents":[{"state":"PROVED"},{"state":"FIX_VERIFIED"},{"state":"OWNED","fault_class":"left","alarms":[{"alarm_id":"a"}]},{"state":"NOT_OURS"}],"alarms":[{"incident_id":"a","who":"Example","line":"Jobs moved"}]}'
+                  : args.join(" ") === "handoffs list --from ben --status open --json"
+                    ? '{"handoffs":[{"id":"received","unblocks_count":2}]}'
+                    : args.join(" ") === "ben list --from dan --status open --json"
+                      ? '{"todos":[{"id":"sent"}]}'
+                      : args.join(" ") === "todos board --owner dan --json"
+                        ? '{"ok":true,"slot_cap":{"main_used":2}}'
+                        : "{}",
             }),
         }),
       );
@@ -476,6 +480,11 @@ it.effect(
         "resolved",
         "uncontained",
         "resolved",
+      ]);
+      expect(view.incidents[2]).toMatchObject({ title: "Example · left", whatBroke: "Jobs moved" });
+      expect(view.handoffs).toMatchObject([
+        { id: "received", direction: "from_ben", unblocks: 2 },
+        { id: "sent", direction: "waiting_on_ben" },
       ]);
       expect(view.activeSlots.used).toBe(2);
       expect(view.degradedSources).not.toContain("checkin");

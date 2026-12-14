@@ -185,8 +185,8 @@ export const make = Effect.gen(function* () {
         [
           read("incidents", sources.run("gcb-ops", ["incident", "list", "--json"])),
           read("mitigationLedger", sources.pager("ledger")),
-          read("handoffs", sources.hub("handoffs", "list", "--status", "open")),
-          read("ben", sources.hub("ben", "list", "--status", "open")),
+          read("handoffs", sources.hub("handoffs", "list", "--from", "ben", "--status", "open")),
+          read("ben", sources.hub("ben", "list", "--from", "dan", "--status", "open")),
           read("customerHealth", sources.hub("customers", "status")),
           read("vipSignons", sources.hub("customers", "joins")),
           read("checkin", sources.hub("todos", "board", "--owner", "dan")),
@@ -205,13 +205,23 @@ export const make = Effect.gen(function* () {
       thread_id: string;
     }>`SELECT ref,thread_id FROM factory_launches`;
     const links = new Map(linked.map((l) => [l.ref, l.thread_id]));
+    // Incident records carry durable state. Live alarm descriptions are keyed by alarm ID.
+    const alarmById = new Map(
+      rows(pager.alarms)
+        .filter((a) => str(a.incident_id))
+        .map((a) => [str(a.incident_id), a]),
+    );
     const incidents: FactoryOpsStrip["incidents"] = rows(pager.incidents).map((i) => {
       const id = str(i.id ?? i.incident_id);
       const state = str(i.state).toLowerCase();
+      const alarm = rows(i.alarms)
+        .map((a) => alarmById.get(str(a.alarm_id)))
+        .find((a) => a !== undefined);
+      const title = str(i.fault_class ?? i.trigger ?? id);
       return {
         id,
-        title: str(i.fault_class ?? i.trigger ?? id),
-        whatBroke: str(i.line ?? i.note ?? i.blast_scope),
+        title: alarm?.who ? str(alarm.who) + " · " + title : title,
+        whatBroke: str(alarm?.line ?? i.line ?? i.note ?? i.blast_scope),
         status:
           i.closed_at || ["resolved", "closed", "not_ours", "fix_verified"].includes(state)
             ? "resolved"
@@ -258,7 +268,7 @@ export const make = Effect.gen(function* () {
             ? "delegated"
             : "open",
       deadlineAt: str(item.deadline ?? item.due_at) || null,
-      unblocks: Number(item.dependents_count ?? 0),
+      unblocks: Number(item.unblocks_count ?? item.dependents_count ?? 0),
       threadId: links.get("handoff:" + str(item.id)) ?? (str(item.t3_thread_id) || null),
     }));
     const health = rows(customers.customers);
@@ -423,7 +433,7 @@ export const make = Effect.gen(function* () {
       case "handoff_delegate": {
         const id = input.payload.handoffId;
         const item = rows(
-          (yield* sources.hub("handoffs", "list", "--status", "open")).handoffs,
+          (yield* sources.hub("handoffs", "list", "--from", "ben", "--status", "open")).handoffs,
         ).find((h) => h.id === id);
         if (!item || !id || id.startsWith("-")) return yield* invalid("Unknown handoff.");
         if (input.action === "handoff_delegate")
