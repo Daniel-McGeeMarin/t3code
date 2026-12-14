@@ -337,7 +337,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
   });
 
   return Effect.fn("GraphActions.apply")(function* (
-    input: FactoryGraphAction,
+    input: Exclude<FactoryGraphAction, { generation: string }>,
   ): Effect.fn.Return<
     FactoryGraphActionResult,
     FactoryError | import("effect/sql/SqlError").SqlError

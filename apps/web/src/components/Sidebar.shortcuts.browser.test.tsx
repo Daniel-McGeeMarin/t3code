@@ -349,10 +349,12 @@ it.each(reviewOptions)(
         return Response.json(board);
       },
     });
+    // Each case reuses the environment id. Wait for this case's initial board.
+    refresh();
     await expect
       .element(page.getByRole("button", { name: /^Now/ }).first())
       .toHaveTextContent("Now4");
-    expect(screen.container.querySelector("[data-pending-decision]")).toBeNull();
+    await expect.poll(() => screen.container.querySelector("[data-pending-decision]")).toBeNull();
     await expect.element(page.getByTestId("composer-editor")).toBeVisible();
     board = {
       ...board,
@@ -515,7 +517,11 @@ it("keeps all four shelves, watch, and a cached review accessible at the narrowe
     .element(page.getByRole("button", { name: /^Working/ }).first())
     .toHaveAttribute("aria-expanded", "false");
   expect(screen.container.querySelectorAll("[data-watch]")).toHaveLength(3);
-  await page.getByRole("button", { name: /Overview.*Safe to close/ }).click();
+  const overview = page.getByRole("button", { name: /Overview.*Safe to close/ });
+  await expect.element(overview).toHaveAttribute("aria-expanded", "false");
+  (overview.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(overview).toHaveAttribute("aria-expanded", "true");
   await expect.element(page.getByText("All 12 replay cases passed.")).toBeVisible();
   await expect.element(page.getByRole("heading", { name: "Notifications" })).toBeVisible();
   const brief = screen.container.querySelector("[data-review-brief]")!;
@@ -543,15 +549,111 @@ it("keeps all four shelves, watch, and a cached review accessible at the narrowe
     ),
   };
   appAtomRegistry.refresh(focusEnvironment.board(environmentId));
-  await expect.element(page.getByText("Customer is safe", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Northwind mitigated", { exact: true })).toBeVisible();
   appAtomRegistry.refresh(focusEnvironment.board(environmentId));
   await vi.waitFor(() =>
-    expect(screen.container.querySelectorAll('[data-watch="green"]')).toHaveLength(2),
+    expect(screen.container.querySelectorAll('[data-watch="green"]')).toHaveLength(1),
   );
-  await page.getByRole("button", { name: /Sync conflict.*Critical/ }).click();
+  await page.getByRole("button", { name: /Sync conflict.*Needs you/ }).click();
   await vi.waitFor(() =>
     expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[3]!.id}`),
   );
+});
+
+it("starts a missing escalation chat only on a deliberate click", async () => {
+  const { focusApi, state } = graphApi();
+  const fire = state.board.incidents[0]!;
+  const unlinked = { ...fire, title: "Northwind · Checkout delay" };
+  delete unlinked.threadId;
+  state.board = { ...state.board, incidents: [unlinked] };
+  await using screen = await openFocus(268, { focusApi });
+  refresh();
+  const red = page.getByRole("button", { name: /Northwind · Checkout delay.*Needs you/ });
+  await expect.element(red).toBeVisible();
+  expect(state.actions).toEqual([]);
+  await red.click();
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[2]!.id}`),
+  );
+  expect(state.actions).toEqual([
+    { action: "incident_chat", environmentId, generation: fire.generation, evidenceRev: 1 },
+  ]);
+});
+
+it("keeps quiet incidents in history and opens a cleared notification at the matching card", async () => {
+  const { focusApi, state } = graphApi();
+  const [fire, queue, patch] = state.board.incidents;
+  const closed = {
+    ...queue!,
+    title: "Northwind · Queue delay",
+    state: "CLEARED",
+    closedAt: state.board.updatedAt,
+    evidenceRev: 2,
+    impact: "**Three builds** waited for capacity. All completed successfully.",
+  };
+  state.board = { ...state.board, incidents: [], customerWatchHistory: [closed] };
+  await using screen = await openFocus(294, { focusApi });
+  await expect.element(button("Customer Watch")).toBeVisible();
+  await expect.element(page.getByText("Ready for review", { exact: true })).toBeVisible();
+  refresh();
+  await vi.waitFor(() => expect(screen.container.querySelector("[data-watch]")).toBeNull());
+  await button("Customer Watch").click();
+  await expect.element(page.getByRole("heading", { name: "Customer Watch" })).toBeVisible();
+  await expect.element(page.getByText("No active incidents")).toBeVisible();
+  await expect.element(page.getByText("Three builds", { exact: true })).toBeVisible();
+  expect(page.getByText("Three builds", { exact: true }).element().tagName).toBe("STRONG");
+  state.board = {
+    ...state.board,
+    incidents: [
+      {
+        ...fire!,
+        title: "Acme · Sync conflict",
+        impact: "**Four runs** stopped during checkout. A retry is available.",
+      },
+      patch!,
+      {
+        ...queue!,
+        id: "capacity",
+        generation: "capacity",
+        title: "Northwind · Capacity delay",
+        impact: "Jobs are waiting for a worker.",
+      },
+    ],
+  };
+  refresh();
+  await expect.element(button("Open fix in Graph")).toBeVisible();
+  await expect.element(button("Dismiss (false alarm)")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /Acme · Hotpatch active/ })).toBeVisible();
+  await expect.element(page.getByText("Two uploads", { exact: true })).toBeVisible();
+  using _notifications = {
+    [Symbol.dispose]: startThreadNotifications(appAtomRegistry, screen.router),
+  };
+  state.board = {
+    ...state.board,
+    incidents: state.board.incidents.slice(0, 2),
+    customerWatchHistory: [
+      closed,
+      { ...closed, id: "capacity", generation: "capacity", title: "Northwind · Capacity delay" },
+    ],
+  };
+  refresh();
+  await expect.element(page.getByText("Northwind cleared", { exact: true })).toBeVisible();
+  await button("View history").click();
+  await expect
+    .element(page.getByRole("article", { name: "Northwind · Capacity delay" }))
+    .toHaveAttribute("aria-current", "true");
+  expect(screen.router.state.location.pathname).toBe("/customer-watch");
+  expect(screen.router.state.location.search).toMatchObject({ incident: "capacity" });
+  await button("Dismiss (false alarm)").click();
+  expect(state.actions).toEqual([]);
+  await button("Confirm false alarm").click();
+  await vi.waitFor(() =>
+    expect(state.actions).toEqual([
+      { action: "dismiss_incident", generation: "sync", environmentId, evidenceRev: 1 },
+    ]),
+  );
+  await button("Open fix in Graph").click();
+  await expect.element(page.getByRole("heading", { name: "Release gates" })).toBeVisible();
 });
 
 it("scrolls from completed history to Now, runs Plan Triage and creates a task with two upstream dependencies", async () => {

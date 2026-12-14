@@ -66,7 +66,7 @@ import { RefreshControl } from "../../components/ui/RefreshControl";
 import { uuidv4 } from "../../lib/uuid";
 import { TaskMarkdown } from "./TaskMarkdown";
 import { useProjects } from "../../state/entities";
-import { focusEnvironment } from "../../state/focus";
+import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -82,6 +82,7 @@ const colorOf = (style: ReturnType<typeof useResolveClassNames>) =>
   String((StyleSheet.flatten(style) as Record<string, unknown>).color ?? "transparent");
 
 type GraphTarget = {
+  readonly explicit?: boolean;
   readonly environmentId: EnvironmentId;
   readonly nodeId?: string;
 };
@@ -101,7 +102,12 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const navigation = useNavigation();
   const servers = useAtomValue(focusEnvironment.servers);
   const labels = useSavedEnvironmentLabels();
-  const { environmentId, nodeId } = route.params;
+  const preferred = useAtomValue(defaultGraphEnvironmentAtom);
+  const { nodeId } = route.params;
+  // Keep in-progress edits on the server where the user opened the graph.
+  const [environmentId] = useState(() =>
+    route.params.explicit ? route.params.environmentId : (preferred ?? route.params.environmentId),
+  );
   const server = servers.find((s) => s.environmentId === environmentId);
   const query = useEnvironmentQuery(server ? focusEnvironment.graph({ environmentId }) : null);
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
@@ -273,7 +279,9 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
                   label: labels.get(s.environmentId) ?? s.environmentId,
                 }))}
                 onMachine={(id) =>
-                  navigation.dispatch(StackActions.push("TaskGraph", { environmentId: id }))
+                  navigation.dispatch(
+                    StackActions.push("TaskGraph", { environmentId: id, explicit: true }),
+                  )
                 }
               />
             )}

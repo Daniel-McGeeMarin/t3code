@@ -3,6 +3,7 @@ import { useNavigation } from "@react-navigation/native";
 import {
   defaultFocusExpansion,
   focusTime,
+  focusCountdown,
   supportsFocus,
   type FocusLane,
   type FocusMode,
@@ -17,15 +18,17 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { steadyFocusThreadShellsAtom } from "../../state/threads";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { focusEnvironment } from "../../state/focus";
+import { useNowMinuteMs } from "../../lib/clock";
+import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
+import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { openSettings } from "../settings/settings-navigation";
 import { TaskMarkdown } from "./TaskMarkdown";
 import { ThreadShelfButton } from "./thread-list-v2-items";
@@ -39,6 +42,7 @@ export function useThreadFocus(
 ) {
   const servers = useAtomValue(focusEnvironment.servers);
   const preferences = useAtomValue(mobilePreferencesAtom);
+  const preferred = useAtomValue(defaultGraphEnvironmentAtom);
   const save = useAtomCommand(saveMobilePreferences);
   const [expanded, setExpanded] = useState(defaultFocusExpansion);
   const available = supportsFocus(servers, environmentId) && searchQuery.trim() === "";
@@ -58,10 +62,8 @@ export function useThreadFocus(
     );
   return {
     available,
-    environmentId:
-      environmentId ??
-      servers.find((s) => s.status === "live")?.environmentId ??
-      servers[0]?.environmentId,
+    environmentId: environmentId ?? preferred,
+    explicit: environmentId !== null,
     selected,
     selectedThreadKey: direct ? openThreadKey : ancestor,
     layout: active ? { servers, expanded, allThreads } : undefined,
@@ -96,7 +98,10 @@ export function ThreadFocusSwitch({
         onSelect={(v) => {
           if (v !== "graph") focus.select(v);
           else if (focus.environmentId)
-            navigation.navigate("TaskGraph", { environmentId: focus.environmentId });
+            navigation.navigate("TaskGraph", {
+              environmentId: focus.environmentId,
+              explicit: focus.explicit,
+            });
         }}
       />
     </View>
@@ -227,54 +232,101 @@ function MobileWatch({
 }) {
   const gt = useGT();
   const navigation = useNavigation();
+  const command = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+  const preferred = useAtomValue(defaultGraphEnvironmentAtom);
+  const now = new Date(useNowMinuteMs()).toISOString();
+  const m = useMessages();
+  const [busy, setBusy] = useState(false);
   const [details, setDetails] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const open = async (item: CustomerWatchItem) => {
+    const { incident, thread, stale, tone } = item;
+    const environmentId =
+      preferred && item.replicas.includes(preferred) ? preferred : item.environmentId;
+    const nodeId = incident.hotpatch?.wave2TodoId;
+    if (tone === "green" && nodeId) {
+      navigation.navigate("TaskGraph", { environmentId, nodeId });
+      return;
+    }
+    if (tone !== "green" && thread) return actions.onOpen(thread);
+    if (tone === "green" || stale || !actions.canOperate(environmentId)) {
+      setDetails(details === incident.generation ? null : incident.generation);
+      return;
+    }
+    if (busy) return;
+    setBusy(true);
+    setFailure(null);
+    const result = await command({
+      environmentId,
+      input: {
+        environmentId,
+        action: "incident_chat",
+        generation: incident.generation,
+        evidenceRev: incident.evidenceRev,
+      },
+    });
+    setBusy(false);
+    if (result._tag === "Success" && result.value.threadId)
+      actions.onOpen({ environmentId, threadId: result.value.threadId });
+    else setFailure(incident.generation);
+  };
   return (
     <View className="mx-3 mb-2 gap-0.5 border-b border-border pb-2">
-      <View className="flex-row items-center justify-between px-1 py-2">
-        <Text className="text-sm font-t3-medium text-foreground">{gt`Customer Watch`}</Text>
-        <Text className="text-xs text-foreground-muted">{items.length}</Text>
-      </View>
-      {items.map(({ incident, thread, tone, stale, environmentId }) => (
-        <Pressable
-          accessibilityRole="button"
-          key={incident.generation}
-          className="rounded-lg px-1 py-1.5 active:bg-secondary"
-          onPress={() =>
-            thread
-              ? actions.onOpen(thread)
-              : incident.nodeId
-                ? navigation.navigate("TaskGraph", { environmentId, nodeId: incident.nodeId })
-                : setDetails(details === incident.generation ? null : incident.generation)
-          }
-        >
-          <Text className="text-sm font-t3-medium text-foreground" numberOfLines={2}>
-            {incident.title}
-          </Text>
-          <Text
-            className={
-              tone === "green"
-                ? "text-xs text-adaptive-emerald-700-300"
-                : tone === "red"
-                  ? "text-xs text-danger-foreground"
-                  : "text-xs text-warning-foreground"
-            }
+      {items.some((i) => i.tone !== "green") ? (
+        <Text className="px-1 py-2 text-sm font-t3-medium text-foreground">{gt`Customer Watch`}</Text>
+      ) : null}
+      {items.map((item) => {
+        const { incident, tone, stale } = item;
+        const customer = incident.customerName ?? incident.title;
+        const expiry = focusCountdown(incident.hotpatch?.expiresAt ?? null, now, m);
+        return (
+          <Pressable
+            accessibilityRole="button"
+            key={incident.generation}
+            className="rounded-lg px-1 py-1.5 active:bg-secondary"
+            onPress={() => void open(item)}
           >
-            {tone === "red"
-              ? gt`Critical`
-              : tone === "green"
-                ? gt`Safe`
-                : incident.state === "HOTPATCHING"
-                  ? gt`Fixing`
-                  : gt`Diagnosing`}
-            {stale ? gt` · Last known` : null}
-          </Text>
-          {details === incident.generation ? (
-            <Text className="py-1 text-xs text-foreground-muted">
-              {incident.whatBroke || gt`No details yet.`}
-            </Text>
-          ) : null}
-        </Pressable>
-      ))}
+            {tone === "green" ? (
+              <Text className="text-xs text-adaptive-emerald-700-300" numberOfLines={2}>
+                {expiry && !expiry.late
+                  ? gt`${{ customer }} · Hotpatch active (expires ${{ duration: expiry.text }})`
+                  : gt`${{ customer }} · Hotpatch active`}
+              </Text>
+            ) : (
+              <>
+                <Text className="text-sm font-t3-medium text-foreground" numberOfLines={2}>
+                  {incident.title}
+                </Text>
+                <View className="flex-row items-center">
+                  <ConnectionStatusDot
+                    state={tone === "red" ? "error" : "connecting"}
+                    size={6}
+                    pulse={tone === "amber"}
+                  />
+                  <Text
+                    className={
+                      tone === "red"
+                        ? "text-xs text-danger-foreground"
+                        : "text-xs text-warning-foreground"
+                    }
+                  >
+                    {tone === "red" ? gt`Needs you` : gt`Diagnosing`}
+                    {stale ? gt` · Last known` : null}
+                  </Text>
+                </View>
+              </>
+            )}
+            {details === incident.generation ? (
+              <TaskMarkdown
+                text={incident.hotpatch?.summary || incident.impact || incident.whatBroke}
+              />
+            ) : null}
+            {failure === incident.generation ? (
+              <Text className="text-xs text-danger-foreground">{gt`Couldn’t open incident chat`}</Text>
+            ) : null}
+          </Pressable>
+        );
+      })}
     </View>
   );
 }

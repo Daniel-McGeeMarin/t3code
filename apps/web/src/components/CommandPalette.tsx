@@ -2050,7 +2050,7 @@ function OpenCommandPaletteDialog(props: {
       icon: <WorkflowIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "graph.toggle",
       run: async () => {
-        await toggleTaskGraph(router, currentProjectEnvironmentId ?? undefined);
+        await toggleTaskGraph(router);
       },
     });
     actionItems.push({

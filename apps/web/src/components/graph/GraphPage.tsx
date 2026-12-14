@@ -1,5 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
+import { preferredGraphEnvironment } from "@t3tools/client-runtime/state/focus";
+import { useClientSettings } from "../../hooks/useSettings";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
   graphIndex,
@@ -174,14 +176,13 @@ export function GraphPage() {
     value: s.environmentId,
     label: environments.find((e) => e.environmentId === s.environmentId)?.label ?? s.environmentId,
   }));
-  const asked = search.env ?? primary;
-  const environmentId =
-    servers.find((s) => s.environmentId === asked)?.environmentId ??
-    (search.env
-      ? null
-      : (servers.find((s) => s.status === "live")?.environmentId ??
-        servers[0]?.environmentId ??
-        null));
+  const settings = useClientSettings((s) => ({
+    loadBalancingEnabled: s.loadBalancingEnabled,
+    loadBalancingWeights: s.loadBalancingWeights,
+  }));
+  const environmentId = search.env
+    ? (servers.find((s) => s.environmentId === search.env)?.environmentId ?? null)
+    : preferredGraphEnvironment(servers, primary, settings);
   return (
     <SidebarInset
       {...workspaceAreaProps("graph", 1)}

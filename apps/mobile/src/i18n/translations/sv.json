@@ -14108,12 +14108,8 @@
   "cb18cebb050f521a": "Visa färre förfrågningar",
   "af3c0fab21079601": ["Visa fler förfrågningar (", ["count"], ")"],
   "42cab2eb103868bf": "Kundbevakning",
-  "fdaf1d1de0dbf627": "Kritiskt",
-  "52ee652d9d5dec9f": "Trygg",
-  "d9ad92e1f38b52d6": "Åtgärdas",
   "0d1c758379391db4": "Felsökning pågår",
   "2c6242031515778d": " · Senast kända läge",
-  "bd0ca6e24f55e06f": "Inga detaljer ännu.",
   "9579fd42445723b0": "Granska risk",
   "ee88fc0957ebdee2": "Ändringar",
   "390b955fe2e559d3": "Största risken",
@@ -14137,5 +14133,11 @@
   "e037787d7044cc05": "Publicera automatiskt",
   "1206f677e9ab53db": "Granska först",
   "a3e5a4c726a8c5d8": "Höj prioritet",
-  "232dde36f2660ee3": "Chatta om detta"
+  "232dde36f2660ee3": "Chatta om detta",
+  "f93b287819a0e818": "Routningsvikt för uppgiftsgrafen",
+  "27bbc25a2a4a3ffa": "Nya uppgifter använder den anslutna servern med högst vikt på den här enheten.",
+  "1b1166f3a53c9234": [["customer"], " · Snabbkorrigering aktiv (löper ut ", ["duration"], ")"],
+  "f6978333e4deae1d": [["customer"], " · Snabbkorrigering aktiv"],
+  "4b4347a583a51a97": "Kräver din insats",
+  "38c2c999a2dd5fd7": "Kunde inte öppna incidentchatten"
 }

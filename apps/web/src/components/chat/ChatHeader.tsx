@@ -438,7 +438,7 @@ export const ChatHeader = memo(function ChatHeader({
             </SharedTooltipTrigger>
           )}
           {renamingTitle === null && isServerThread && taskId ? (
-            <ThreadGraphButton environmentId={activeThreadEnvironmentId} nodeId={taskId} />
+            <ThreadGraphButton nodeId={taskId} />
           ) : null}
           {renamingTitle === null && isServerThread ? (
             <GoalDecisionsMenu

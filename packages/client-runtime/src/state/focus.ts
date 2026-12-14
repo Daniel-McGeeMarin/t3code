@@ -1,3 +1,4 @@
+import { incidentVerdict } from "@t3tools/contracts";
 import type {
   EnvironmentId,
   FactoryOpsStrip,
@@ -23,6 +24,51 @@ export interface FocusServer {
   readonly board: FactoryOpsStrip | null;
   readonly status: "loading" | "live" | "stale" | "offline" | "unauthorized";
 }
+export function preferredWeightedEnvironment(
+  available: readonly EnvironmentId[],
+  weights: Readonly<Record<string, number>>,
+  primary: EnvironmentId | null,
+  fallback?: EnvironmentId | null,
+) {
+  let best: EnvironmentId | null = null;
+  let highest = 0;
+  for (const id of available) {
+    const weight = weights[id] ?? 50;
+    if (weight <= 0) continue;
+    if (
+      weight > highest ||
+      (weight === highest && (id === primary || (id === fallback && best !== primary)))
+    ) {
+      best = id;
+      highest = weight;
+    }
+  }
+  return best;
+}
+
+export function preferredGraphEnvironment(
+  servers: readonly FocusServer[],
+  primary: EnvironmentId | null,
+  settings: {
+    readonly loadBalancingEnabled: boolean;
+    readonly loadBalancingWeights: Readonly<Record<string, number>>;
+  },
+) {
+  const live = servers
+    .filter((server) => server.status === "live")
+    .map((server) => server.environmentId);
+  const preferred = settings.loadBalancingEnabled
+    ? preferredWeightedEnvironment(live, settings.loadBalancingWeights, primary)
+    : null;
+  return (
+    preferred ??
+    servers.find((s) => s.environmentId === primary)?.environmentId ??
+    live[0] ??
+    servers[0]?.environmentId ??
+    null
+  );
+}
+
 /** An explicit machine filter should fall back to All on an older server.
  * With no filter, any capable server enables the merged view. */
 export function supportsFocus(
@@ -85,6 +131,9 @@ export function visibleFocusRows(view: FocusView, lane: FocusLane, expanded: Foc
 }
 export interface CustomerWatchItem {
   readonly incident: FocusIncident;
+  readonly verdict: NonNullable<FocusIncident["verdict"]>;
+  /** Only these live machines can start a chat against the displayed evidence. */
+  readonly replicas: readonly EnvironmentId[];
   readonly environmentId: EnvironmentId;
   readonly thread: ScopedThreadRef | null;
   readonly tone: "amber" | "green" | "red";
@@ -178,8 +227,20 @@ export function decisionSummary(item: FocusItem, resolve: M = mFallback) {
 }
 
 const severity = { red: 0, amber: 1, green: 2 };
+export function isActiveWatchItem(item: CustomerWatchItem) {
+  return (
+    item.tone !== "green" ||
+    (item.verdict === "mitigated" && item.incident.hotpatch?.active === true)
+  );
+}
+
 export function selectCustomerWatch(servers: readonly FocusServer[]) {
-  const live = new Map<string, CustomerWatchItem>();
+  return selectCustomerWatchHistory(servers).filter(isActiveWatchItem);
+}
+
+export function selectCustomerWatchHistory(servers: readonly FocusServer[]) {
+  const live = new Map<string, Omit<CustomerWatchItem, "replicas">>();
+  const revisions = new Map<string, Map<EnvironmentId, number | null>>();
   const chats = new Map<string, ScopedThreadRef>();
   for (const server of servers) {
     const { board, environmentId } = server;
@@ -197,9 +258,10 @@ export function selectCustomerWatch(servers: readonly FocusServer[]) {
       if (item.source === "workflows" || !decisions.has(item.incidentId))
         decisions.set(item.incidentId, item);
     }
-    for (const incident of board.incidents) {
-      if (incident.closedAt || ["CLOSED", "CLEARED", "NOT_OURS"].includes(incident.state)) continue;
-      const decision = decisions.get(incident.id);
+    for (const incident of [...board.incidents, ...(board.customerWatchHistory ?? [])]) {
+      const outcome = incident.verdict ?? incidentVerdict(incident);
+      const closed = outcome === "resolved" || outcome === "false_alarm";
+      const decision = closed ? undefined : decisions.get(incident.id);
       const id = decision?.threadId ?? incident.threadId;
       const thread =
         id && (decision || !incident.environmentId || incident.environmentId === environmentId)
@@ -209,63 +271,97 @@ export function selectCustomerWatch(servers: readonly FocusServer[]) {
       // need not be the same. Never infer a machine from a bare remote id.
       if (thread && !stale && (decision?.source === "workflows" || !chats.has(incident.generation)))
         chats.set(incident.generation, thread);
-      const critical =
-        incident.state === "ESCALATED" ||
-        incident.needsDecision ||
-        decision?.source === "workflows";
-      const safe = ["CONTAINED", "PROVED", "FIX_VERIFIED"].includes(incident.state);
-      const tone = critical ? "red" : safe ? "green" : "amber";
+      const verdict =
+        !closed && (incident.needsDecision || decision?.source === "workflows")
+          ? "needs_human"
+          : outcome;
+      const tone = verdict === "needs_human" ? "red" : verdict === "diagnosing" ? "amber" : "green";
+      const updatedAt = incident.closedAt ?? incident.updatedAt ?? incident.startedAt;
+      if (
+        tone === "green" &&
+        !incident.hotpatch?.active &&
+        Date.parse(board.updatedAt) - Date.parse(updatedAt) > 86_400_000
+      )
+        continue;
+      if (!stale) {
+        const replicas =
+          revisions.get(incident.generation) ?? new Map<EnvironmentId, number | null>();
+        replicas.set(environmentId, incident.evidenceRev);
+        revisions.set(incident.generation, replicas);
+      }
       const prior = live.get(incident.generation);
       if (prior) {
         if (stale && !prior.stale) continue;
         if (stale === prior.stale) {
           const rev = (incident.evidenceRev ?? -1) - (prior.incident.evidenceRev ?? -1);
-          if (rev < 0) continue;
+          const at = updatedAt.localeCompare(
+            prior.incident.closedAt ?? prior.incident.updatedAt ?? prior.incident.startedAt,
+          );
+          if (rev < 0 || (rev === 0 && at < 0)) continue;
           if (
             rev === 0 &&
-            (severity[prior.tone] < severity[tone] ||
+            at === 0 &&
+            !closed &&
+            (prior.verdict === "resolved" ||
+              prior.verdict === "false_alarm" ||
+              severity[prior.tone] < severity[tone] ||
               (prior.tone === tone && prior.thread && !thread))
           )
             continue;
         }
       }
-      live.set(incident.generation, { environmentId, incident, thread, tone, stale });
+      live.set(incident.generation, { environmentId, incident, thread, tone, stale, verdict });
     }
   }
   return [...live.values()]
-    .map((item) =>
-      item.thread || !chats.has(item.incident.generation)
-        ? item
-        : { ...item, thread: chats.get(item.incident.generation)! },
-    )
+    .map((item) => ({
+      ...item,
+      thread: item.thread ?? chats.get(item.incident.generation) ?? null,
+      replicas: Array.from(revisions.get(item.incident.generation) ?? [])
+        .filter(([, rev]) => rev === item.incident.evidenceRev)
+        .map(([id]) => id),
+    }))
     .sort(
       (a, b) =>
         severity[a.tone] - severity[b.tone] ||
-        b.incident.startedAt.localeCompare(a.incident.startedAt),
+        (b.incident.closedAt ?? b.incident.updatedAt ?? b.incident.startedAt).localeCompare(
+          a.incident.closedAt ?? a.incident.updatedAt ?? a.incident.startedAt,
+        ),
     );
 }
 
 /** A shared pager generation can appear on more than one connected machine. */
 export function createWatchTransitionTracker() {
-  const tones = new Map<string, { tone: CustomerWatchItem["tone"]; rev: number }>();
+  const tones = new Map<
+    string,
+    { verdict: CustomerWatchItem["verdict"]; rev: number; at: string }
+  >();
   const initialized = new Set<EnvironmentId>();
   return (servers: readonly FocusServer[]) => {
     const changed: CustomerWatchItem[] = [];
-    const current = selectCustomerWatch(servers);
+    const current = selectCustomerWatchHistory(servers);
     for (const item of current) {
       if (item.stale) continue;
       const key = item.incident.generation;
       const last = tones.get(key);
       const rev = item.incident.evidenceRev ?? -1;
-      if (last && rev < last.rev) continue;
-      const before = last?.tone;
+      const at = item.incident.closedAt ?? item.incident.updatedAt ?? item.incident.startedAt;
       if (
-        before !== item.tone &&
+        last &&
+        (rev < last.rev ||
+          (rev === last.rev && at < last.at) ||
+          last.verdict === "resolved" ||
+          last.verdict === "false_alarm")
+      )
+        continue;
+      const before = last?.verdict;
+      if (
+        before !== item.verdict &&
         ((item.tone === "green" && before !== undefined) ||
           (item.tone === "red" && (before !== undefined || initialized.has(item.environmentId))))
       )
         changed.push(item);
-      tones.set(key, { tone: item.tone, rev });
+      tones.set(key, { verdict: item.verdict, rev, at });
     }
     for (const server of servers)
       if (server.status === "live" && server.board?.sources.pager.status === "fresh")

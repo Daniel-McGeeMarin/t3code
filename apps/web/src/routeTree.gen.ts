@@ -25,6 +25,7 @@ import { Route as ChatPullRequestsRouteImport } from './routes/_chat.pull-reques
 import { Route as ChatNewRouteImport } from './routes/_chat.new'
 import { Route as ChatIssuesRouteImport } from './routes/_chat.issues'
 import { Route as ChatGraphRouteImport } from './routes/_chat.graph'
+import { Route as ChatCustomerWatchRouteImport } from './routes/_chat.customer-watch'
 import { Route as ThreadsEnvironmentIdThreadIdRouteImport } from './routes/threads.$environmentId.$threadId'
 import { Route as ChatSettingsWorktreesRouteImport } from './routes/_chat.settings.worktrees'
 import { Route as ChatSettingsVoiceRouteImport } from './routes/_chat.settings.voice'
@@ -135,6 +136,11 @@ const ChatIssuesRoute = ChatIssuesRouteImport.update({
 const ChatGraphRoute = ChatGraphRouteImport.update({
   id: '/graph',
   path: '/graph',
+  getParentRoute: () => ChatRoute,
+} as any)
+const ChatCustomerWatchRoute = ChatCustomerWatchRouteImport.update({
+  id: '/customer-watch',
+  path: '/customer-watch',
   getParentRoute: () => ChatRoute,
 } as any)
 const ThreadsEnvironmentIdThreadIdRoute =
@@ -315,6 +321,7 @@ export interface FileRoutesByFullPath {
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
+  '/customer-watch': typeof ChatCustomerWatchRoute
   '/graph': typeof ChatGraphRoute
   '/issues': typeof ChatIssuesRoute
   '/new': typeof ChatNewRoute
@@ -363,6 +370,7 @@ export interface FileRoutesByTo {
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
+  '/customer-watch': typeof ChatCustomerWatchRoute
   '/graph': typeof ChatGraphRoute
   '/issues': typeof ChatIssuesRoute
   '/new': typeof ChatNewRoute
@@ -414,6 +422,7 @@ export interface FileRoutesById {
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
+  '/_chat/customer-watch': typeof ChatCustomerWatchRoute
   '/_chat/graph': typeof ChatGraphRoute
   '/_chat/issues': typeof ChatIssuesRoute
   '/_chat/new': typeof ChatNewRoute
@@ -466,6 +475,7 @@ export interface FileRouteTypes {
     | '/guest'
     | '/pair'
     | '/welcome'
+    | '/customer-watch'
     | '/graph'
     | '/issues'
     | '/new'
@@ -514,6 +524,7 @@ export interface FileRouteTypes {
     | '/guest'
     | '/pair'
     | '/welcome'
+    | '/customer-watch'
     | '/graph'
     | '/issues'
     | '/new'
@@ -564,6 +575,7 @@ export interface FileRouteTypes {
     | '/guest'
     | '/pair'
     | '/welcome'
+    | '/_chat/customer-watch'
     | '/_chat/graph'
     | '/_chat/issues'
     | '/_chat/new'
@@ -731,6 +743,13 @@ declare module '@tanstack/react-router' {
       path: '/graph'
       fullPath: '/graph'
       preLoaderRoute: typeof ChatGraphRouteImport
+      parentRoute: typeof ChatRoute
+    }
+    '/_chat/customer-watch': {
+      id: '/_chat/customer-watch'
+      path: '/customer-watch'
+      fullPath: '/customer-watch'
+      preLoaderRoute: typeof ChatCustomerWatchRouteImport
       parentRoute: typeof ChatRoute
     }
     '/threads/$environmentId/$threadId': {
@@ -1027,6 +1046,7 @@ const ChatSettingsRouteWithChildren = ChatSettingsRoute._addFileChildren(
 )
 
 interface ChatRouteChildren {
+  ChatCustomerWatchRoute: typeof ChatCustomerWatchRoute
   ChatGraphRoute: typeof ChatGraphRoute
   ChatIssuesRoute: typeof ChatIssuesRoute
   ChatNewRoute: typeof ChatNewRoute
@@ -1041,6 +1061,7 @@ interface ChatRouteChildren {
 }
 
 const ChatRouteChildren: ChatRouteChildren = {
+  ChatCustomerWatchRoute: ChatCustomerWatchRoute,
   ChatGraphRoute: ChatGraphRoute,
   ChatIssuesRoute: ChatIssuesRoute,
   ChatNewRoute: ChatNewRoute,

@@ -37,6 +37,8 @@ import { OutdatedServerUpdateSection } from "./OutdatedServerUpdateSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import {
   canMaintainEnvironment,
@@ -55,6 +57,39 @@ export function SettingsEnvironmentDetailRouteScreen({
       key={route.params.environmentId}
       environmentId={route.params.environmentId}
     />
+  );
+}
+
+function GraphWeight({ environmentId }: { environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const prefs = useAtomValue(mobilePreferencesAtom);
+  const save = useAtomCommand(saveMobilePreferences);
+  if (!AsyncResult.isSuccess(prefs)) return null;
+  const weight = prefs.value.loadBalancingWeights?.[environmentId];
+  return (
+    <View className="gap-2 px-4 py-3">
+      <Text className="text-base text-foreground">{gt`Task Graph routing weight`}</Text>
+      <SegmentedControl<number | "auto">
+        variant="card"
+        size="compact"
+        options={[
+          { value: "auto", label: gt`Auto` },
+          ...[0, 50, 100].map((value) => ({ value, label: String(value) })),
+        ]}
+        selected={weight ?? "auto"}
+        onSelect={(value) =>
+          void save({
+            transform: (current) => {
+              const weights = { ...current.loadBalancingWeights };
+              if (value === "auto") delete weights[environmentId];
+              else weights[environmentId] = value;
+              return { loadBalancingEnabled: true, loadBalancingWeights: weights };
+            },
+          })
+        }
+      />
+      <Text className="text-sm text-foreground-muted">{gt`New tasks use the connected server with the highest weight on this device.`}</Text>
+    </View>
   );
 }
 
@@ -241,6 +276,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                   void connections.onSetEnvironmentPinned(environmentId, pinned)
                 }
               />
+              {capabilities?.focus ? <GraphWeight environmentId={environmentId} /> : null}
             </SettingsSection>
             <EnvironmentRoutesSection
               environmentId={environmentId}

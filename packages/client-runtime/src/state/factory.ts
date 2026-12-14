@@ -273,11 +273,14 @@ export function createFocusEnvironmentAtoms<R, E>(
               result.environmentId === environmentId &&
               (input.action === "triage"
                 ? !!result.runId
-                : "title" in input
-                  ? !!result.nodeId
-                  : result.nodeId === input.nodeId &&
-                    ((input.action !== "start" && input.action !== "discuss") ||
-                      !!result.threadId)),
+                : "generation" in input
+                  ? result.nodeId === null &&
+                    (input.action !== "incident_chat" || !!result.threadId)
+                  : "title" in input
+                    ? !!result.nodeId
+                    : result.nodeId === input.nodeId &&
+                      ((input.action !== "start" && input.action !== "discuss") ||
+                        !!result.threadId)),
             () =>
               new FocusRequestError({
                 status: 409,

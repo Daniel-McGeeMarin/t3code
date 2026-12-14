@@ -21,6 +21,7 @@ import {
   usePrimaryEnvironmentId,
 } from "~/state/environments";
 import { projectEnvironment } from "~/state/projects";
+import { preferredWeightedEnvironment } from "@t3tools/client-runtime/state/focus";
 import { useClientSettings } from "./useSettings";
 import { type NewThreadHandler, useNewThreadHandler } from "./useHandleNewThread";
 
@@ -65,23 +66,15 @@ export function createScratchProjectActions(input: {
     const primary = input.primaryEnvironmentId();
     const lb = input.loadBalancing?.();
     if (lb?.enabled) {
-      const weighted = [...input.environments()]
-        .filter((entry) => scratchWorkspaceRootFor(entry.environmentId) !== null)
-        .map((entry, index) => ({
-          environmentId: entry.environmentId,
-          weight: lb.weights[entry.environmentId] ?? 50,
-          index,
-        }))
-        .filter((entry) => entry.weight > 0)
-        .toSorted((a, b) => {
-          if (a.weight !== b.weight) return b.weight - a.weight;
-          if (a.environmentId === primary) return -1;
-          if (b.environmentId === primary) return 1;
-          if (a.environmentId === fallback) return -1;
-          if (b.environmentId === fallback) return 1;
-          return a.index - b.index;
-        });
-      if (weighted[0]) return weighted[0].environmentId;
+      const weighted = preferredWeightedEnvironment(
+        [...input.environments()]
+          .map((entry) => entry.environmentId)
+          .filter((id) => scratchWorkspaceRootFor(id) !== null),
+        lb.weights,
+        primary,
+        fallback,
+      );
+      if (weighted) return weighted;
     }
     if (primary !== null && scratchWorkspaceRootFor(primary) !== null) return primary;
     if (fallback !== null && scratchWorkspaceRootFor(fallback) !== null) return fallback;

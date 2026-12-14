@@ -26,7 +26,7 @@ import {
   PullRequestMergeMethod,
   type SidebarProjectGroupingMode,
 } from "@t3tools/contracts";
-import { ToolCallVisibility } from "@t3tools/contracts/settings";
+import { LoadBalancingWeights, ToolCallVisibility } from "@t3tools/contracts/settings";
 import type { AndroidNavigationStyle } from "../lib/androidNavigationStyle";
 import type { MobileFontId, MobileMonoFontId } from "../lib/fontFamilies";
 import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
@@ -123,6 +123,7 @@ export type PullRequestActivityVisibility = typeof PullRequestActivityVisibility
 const isThreadListFilters = Schema.is(ThreadListFilters);
 const isPullRequestActivityVisibility = Schema.is(PullRequestActivityVisibility);
 const isWorkspaceSelections = Schema.is(WorkspaceSelections);
+const isLoadBalancingWeights = Schema.is(LoadBalancingWeights);
 const isPullRequestListPreferences = Schema.is(PullRequestListPreferences);
 const ThreadProject = Schema.Struct({
   environmentId: Schema.NonEmptyString,
@@ -192,6 +193,8 @@ export interface Preferences {
   }>;
   readonly threadListSettledShelfExpanded?: boolean;
   readonly threadListFocus?: boolean;
+  readonly loadBalancingEnabled?: boolean;
+  readonly loadBalancingWeights?: typeof LoadBalancingWeights.Type;
   readonly threadListSnoozedShelfExpanded?: boolean;
   readonly threadListWorkingShelfExpanded?: boolean;
   readonly threadListCollapsedProjectFolders?: readonly string[];
@@ -296,6 +299,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     modelFavorites?: Preferences["modelFavorites"];
     threadListSettledShelfExpanded?: boolean;
     threadListFocus?: boolean;
+    loadBalancingEnabled?: boolean;
+    loadBalancingWeights?: typeof LoadBalancingWeights.Type;
     threadListSnoozedShelfExpanded?: boolean;
     threadListWorkingShelfExpanded?: boolean;
     threadListCollapsedProjectFolders?: readonly string[];
@@ -501,6 +506,10 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (typeof parsed.threadListSettledShelfExpanded === "boolean") {
     preferences.threadListSettledShelfExpanded = parsed.threadListSettledShelfExpanded;
   }
+  if (typeof parsed.loadBalancingEnabled === "boolean")
+    preferences.loadBalancingEnabled = parsed.loadBalancingEnabled;
+  if (isLoadBalancingWeights(parsed.loadBalancingWeights))
+    preferences.loadBalancingWeights = parsed.loadBalancingWeights;
   if (typeof parsed.threadListFocus === "boolean")
     preferences.threadListFocus = parsed.threadListFocus;
   if (typeof parsed.threadListSnoozedShelfExpanded === "boolean") {

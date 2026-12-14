@@ -5,9 +5,7 @@ import {
   CircleAlertIcon,
   ChevronDownIcon,
   Clock3Icon,
-  ArrowUpRightIcon,
   ShieldCheckIcon,
-  ActivityIcon,
   ListChecksIcon,
   CheckIcon,
 } from "lucide-react";
@@ -18,6 +16,7 @@ import { Link, useLocation, useRouter } from "@tanstack/react-router";
 import {
   focusLanes,
   focusTime,
+  focusCountdown,
   selectFocus,
   supportsFocus,
   visibleFocusRows,
@@ -28,7 +27,8 @@ import {
   type FocusShelf,
 } from "@t3tools/client-runtime/state/focus";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { T, useGT } from "gt-react";
+import { useWatchActions } from "../../hooks/useWatchActions";
+import { T, useGT, useMessages } from "gt-react";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
@@ -186,7 +186,9 @@ export function FocusShelves({
   };
   return (
     <>
-      {view.watch.length ? <CustomerWatch watch={view.watch} onOpen={actions.onOpen} /> : null}
+      {view.watch.length ? (
+        <CustomerWatch watch={view.watch} now={focus.now} onOpen={actions.onOpen} />
+      ) : null}
       {focusLanes.map((lane) => {
         const shelf = view.shelves[lane];
         const pending = shelf.status === "loading";
@@ -289,106 +291,102 @@ interface FocusActions {
 
 function CustomerWatch({
   watch,
+  now,
   onOpen,
 }: {
   watch: readonly CustomerWatchItem[];
+  now: string;
   onOpen: FocusActions["onOpen"];
 }) {
   const gt = useGT();
-  const router = useRouter();
-  const { isMobile, setOpenMobile } = useSidebar();
-  const [details, setDetails] = useState<string | null>(null);
   return (
     <li
       data-thread-selection-safe
       className="mx-1 mb-1.5 border-b border-sidebar-border/70 pb-2"
       aria-label={gt`Customer Watch`}
     >
-      <div className="flex h-8 items-center justify-between gap-2 px-1.5 text-xs font-medium text-sidebar-foreground/80">
-        <span className="truncate">
+      {watch.some((item) => item.tone !== "green") ? (
+        <Link
+          to="/customer-watch"
+          search={{}}
+          className="flex h-8 items-center px-1.5 text-xs font-medium text-sidebar-foreground/80 hover:text-sidebar-foreground"
+        >
           <T>Customer Watch</T>
-        </span>
-        <span className="text-sidebar-muted-foreground tabular-nums">{watch.length}</span>
-      </div>
-      {watch.map(({ tone, incident, thread, environmentId, stale }) => {
-        const { title, whatBroke, generation, nodeId } = incident;
-        const Icon =
-          tone === "red" ? CircleAlertIcon : tone === "green" ? ShieldCheckIcon : ActivityIcon;
-        const label =
-          tone === "red"
-            ? gt`Critical`
-            : tone === "green"
-              ? gt`Safe`
-              : incident.state === "HOTPATCHING"
-                ? gt`Fixing`
-                : gt`Diagnosing`;
-        const expanded = details === generation;
-        return (
-          <button
-            type="button"
-            key={generation}
-            data-watch={tone}
-            className={cn(
-              "group mb-0.5 flex w-full items-start gap-1.5 rounded-md px-1.5 py-1.5 text-left text-xs hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-              tone === "red"
-                ? "bg-status-critical/10 text-status-critical"
-                : tone === "green"
-                  ? "text-success-foreground"
-                  : "text-status-attention",
-              stale && "opacity-70",
-            )}
-            aria-description={whatBroke || undefined}
-            aria-expanded={thread || nodeId ? undefined : expanded}
-            onClick={() => {
-              if (thread) onOpen(thread);
-              else if (nodeId) {
-                if (isMobile) setOpenMobile(false);
-                void router.navigate({
-                  to: "/graph",
-                  search: { env: environmentId, node: nodeId },
-                  state: { graphOrigin: router.state.location.state.__TSR_index },
-                });
-              } else setDetails(expanded ? null : generation);
-            }}
-          >
-            <Icon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-            <span className="min-w-0 flex-1">
-              <span dir="auto" className="block truncate font-medium text-sidebar-foreground">
-                {title}
-              </span>
-              <span className="mt-0.5 flex items-center gap-1 text-2xs font-medium">
-                {label}
-                {stale ? (
-                  <span className="truncate text-sidebar-muted-foreground">
-                    {" "}
-                    · <T>Last known</T>
-                  </span>
-                ) : null}
-              </span>
-              {expanded ? (
-                <span className="mt-1 block text-xs wrap-anywhere text-sidebar-foreground/80">
-                  {whatBroke || gt`No details yet.`}
-                </span>
-              ) : null}
-            </span>
-            {thread || nodeId ? (
-              <ArrowUpRightIcon
-                aria-hidden
-                className="mt-0.5 size-3 shrink-0 text-sidebar-muted-foreground group-hover:text-sidebar-foreground"
-              />
-            ) : (
-              <ChevronDownIcon
-                aria-hidden
-                className={cn(
-                  "mt-0.5 size-3 shrink-0 text-sidebar-muted-foreground",
-                  expanded && "rotate-180",
-                )}
-              />
-            )}
-          </button>
-        );
-      })}
+        </Link>
+      ) : null}
+      {watch.map((item) => (
+        <WatchRow key={item.incident.generation} item={item} now={now} onOpen={onOpen} />
+      ))}
     </li>
+  );
+}
+
+function WatchRow({
+  item,
+  now,
+  onOpen,
+}: {
+  item: CustomerWatchItem;
+  now: string;
+  onOpen: FocusActions["onOpen"];
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const actions = useWatchActions(item, onOpen);
+  const { tone, incident, stale } = item;
+  const expiry = focusCountdown(incident.hotpatch?.expiresAt ?? null, now, m);
+  const customer = incident.customerName ?? incident.title;
+  const label =
+    expiry && !expiry.late
+      ? gt`${{ customer }} · Hotpatch active (expires ${{ duration: expiry.text }})`
+      : gt`${{ customer }} · Hotpatch active`;
+  return (
+    <button
+      type="button"
+      data-watch={tone}
+      disabled={actions.busy}
+      className={cn(
+        "flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-xs hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        tone === "red" && "bg-status-critical/10",
+        stale && "opacity-70",
+      )}
+      onClick={tone === "green" ? actions.fix : actions.chat}
+    >
+      {tone === "green" ? (
+        <>
+          <ShieldCheckIcon aria-hidden className="size-3.5 shrink-0 text-success-foreground" />
+          <span className="line-clamp-2 min-w-0 text-sidebar-muted-foreground wrap-anywhere">
+            {label}
+          </span>
+        </>
+      ) : (
+        <>
+          {tone === "red" ? (
+            <CircleAlertIcon aria-hidden className="size-3.5 shrink-0 text-status-critical" />
+          ) : (
+            <span
+              aria-hidden
+              className="mx-1 size-1.5 shrink-0 rounded-full bg-status-attention motion-safe:animate-status-pulse"
+              style={{ animationIterationCount: 3 }}
+            />
+          )}
+          <span className="min-w-0 flex-1">
+            <span className="block truncate font-medium" dir="auto">
+              {incident.title}
+            </span>
+            <span
+              className={cn(
+                "mt-0.5 block text-2xs font-medium",
+                tone === "red" ? "text-status-critical" : "text-status-attention",
+              )}
+            >
+              {tone === "red" ? gt`Needs you` : gt`Diagnosing`}
+              {stale ? gt` · Last known` : null}
+            </span>
+          </span>
+        </>
+      )}
+    </button>
   );
 }
 

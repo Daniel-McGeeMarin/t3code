@@ -1,3 +1,4 @@
+import { incidentVerdict } from "@t3tools/contracts";
 import type {
   EnvironmentId,
   FactoryOpsStrip,
@@ -47,7 +48,12 @@ export interface Candidate {
 export interface Feed {
   readonly rows: ReadonlyArray<Candidate>;
   readonly incidents?: ReadonlyArray<FocusIncident>;
+  readonly dismissals?: ReadonlyMap<
+    string,
+    import("effect/Effect").Effect<void, import("./ThreadLedger.ts").FactoryError>
+  >;
   readonly generationBySource?: ReadonlyMap<string, string>;
+  readonly incidentThreadIds?: ReadonlyMap<string, readonly string[]>;
   readonly intakeCount?: number;
   readonly capacity?: { used: number; cap: number; incidentBorrowed?: number };
   readonly asOf?: string | null;
@@ -221,11 +227,25 @@ export function projectBoard(
       consequenceOfDelay: row.consequenceOfDelay ?? "",
     });
   }
+  const history = (feeds.pager.incidents ?? []).filter(
+    (i) =>
+      !isLiveIncident(i) &&
+      i.closedAt &&
+      Date.parse(updatedAt) - Date.parse(i.closedAt) <= 86_400_000,
+  );
   const board: FactoryOpsStrip = {
     environmentId,
     updatedAt,
     sources: health,
     needsYou,
+    customerWatchHistory: history.map((incident) => {
+      const threadId = links.get("incident:" + incident.generation);
+      return {
+        ...incident,
+        verdict: incidentVerdict(incident),
+        ...(threadId ? { environmentId, threadId } : {}),
+      };
+    }),
     incidents: (feeds.pager.incidents ?? []).filter(isLiveIncident).map((incident) => {
       const threadId = links.get("incident:" + incident.generation);
       const nodeId = nodeByGeneration.get(incident.generation);
@@ -241,6 +261,7 @@ export function projectBoard(
         ...(threadId ? { environmentId, threadId } : {}),
         ...(nodeId ? { nodeId } : {}),
         needsDecision,
+        verdict: incidentVerdict({ ...incident, needsDecision }),
       };
     }),
     intakeCount: (feeds.checkin.intakeCount ?? 0) + (feeds.handoffs.intakeCount ?? 0),

@@ -530,18 +530,23 @@ export function startThreadNotifications(
         soundEnabled()
       )
         void playNotificationSound("input", soundEnabled);
-      for (const { incident, environmentId, thread, tone } of changes) {
+      for (const { incident, verdict, thread, tone } of changes) {
         const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
         const critical = tone === "red";
-        const title = critical ? m(msg("Customer incident needs you")) : m(msg("Customer is safe"));
+        const customer = incident.customerName ?? incident.title;
+        const title = critical
+          ? m(msg("Customer incident needs you"))
+          : verdict === "mitigated"
+            ? m(msg`${{ customer }} mitigated`)
+            : m(msg`${{ customer }} cleared`);
         const open = () => {
-          if (thread) {
+          if (critical && thread) {
             if (revealThreadPopout(thread)) return;
             void router.navigate({ to: "/$environmentId/$threadId", params: thread });
           } else {
             void router.navigate({
-              to: "/graph",
-              search: { env: environmentId, node: incident.nodeId },
+              to: "/customer-watch",
+              search: { incident: incident.generation },
             });
           }
         };
@@ -554,7 +559,9 @@ export function startThreadNotifications(
           const toastId: ToastId = toastManager.add({
             title,
             type: critical ? "error" : "success",
-            description: incident.title,
+            description: critical
+              ? incident.title
+              : (incident.hotpatch?.summary ?? incident.impact ?? incident.title),
             data: {
               hideCopyButton: true,
               leadingIcon: critical ? (
@@ -563,17 +570,13 @@ export function startThreadNotifications(
                 <CircleCheckIcon aria-hidden className="size-4 text-success-foreground" />
               ),
             },
-            ...(thread || incident.nodeId
-              ? {
-                  actionProps: {
-                    children: thread ? m(msg("Open thread")) : m(msg("Open in Graph")),
-                    onClick: () => {
-                      toastManager.close(toastId);
-                      open();
-                    },
-                  },
-                }
-              : {}),
+            actionProps: {
+              children: critical && thread ? m(msg("Open thread")) : m(msg("View history")),
+              onClick: () => {
+                toastManager.close(toastId);
+                open();
+              },
+            },
           });
         }
         if (

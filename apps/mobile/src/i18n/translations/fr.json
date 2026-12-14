@@ -14295,12 +14295,8 @@
   "cb18cebb050f521a": "Afficher moins de demandes",
   "af3c0fab21079601": ["Afficher les autres demandes (", ["count"], ")"],
   "42cab2eb103868bf": "Suivi des clients",
-  "fdaf1d1de0dbf627": "Critique",
-  "52ee652d9d5dec9f": "À l’abri",
-  "d9ad92e1f38b52d6": "Correction en cours",
   "0d1c758379391db4": "Diagnostic en cours",
   "2c6242031515778d": " · Dernier état connu",
-  "bd0ca6e24f55e06f": "Pas encore de détails.",
   "9579fd42445723b0": "Vérifier le risque",
   "ee88fc0957ebdee2": "Modifications",
   "390b955fe2e559d3": "Risque principal",
@@ -14324,5 +14320,11 @@
   "e037787d7044cc05": "Publication auto",
   "1206f677e9ab53db": "Vérifier d’abord",
   "a3e5a4c726a8c5d8": "Augmenter la priorité",
-  "232dde36f2660ee3": "En discuter"
+  "232dde36f2660ee3": "En discuter",
+  "f93b287819a0e818": "Poids de routage du graphe des tâches",
+  "27bbc25a2a4a3ffa": "Les nouvelles tâches utilisent le serveur connecté ayant le poids le plus élevé sur cet appareil.",
+  "1b1166f3a53c9234": [["customer"], " · Correctif actif (expire ", ["duration"], ")"],
+  "f6978333e4deae1d": [["customer"], " · Correctif actif"],
+  "4b4347a583a51a97": "Votre intervention est requise",
+  "38c2c999a2dd5fd7": "Impossible d’ouvrir la discussion de l’incident"
 }

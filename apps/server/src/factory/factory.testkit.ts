@@ -1,4 +1,5 @@
-import { EnvironmentId, ThreadId, ProviderInstanceId } from "@t3tools/contracts";
+import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
+import { ProjectId, EnvironmentId, ThreadId, ProviderInstanceId } from "@t3tools/contracts";
 import * as Ref from "effect/Ref";
 import {
   makeCapturingCodexAdapter,
@@ -28,15 +29,21 @@ export const threadManagementLayer = layerWithRegistry(
 );
 
 export const threadLaunchLayer = (launch: ThreadLaunchService["Service"]["launch"]) =>
-  Layer.succeed(ThreadLaunchService, {
-    launch,
-    checkWorktreeBase: () => Effect.void,
-    isNonGitProject: () => Effect.succeed(false),
-    childWorktreeRepositories: () => Effect.undefined,
-    resolveClientWorkspaceStrategy: (input) => Effect.succeed(input.workspaceStrategy),
-    retryPreparation: () => Effect.die("No preparation expected"),
-    prepareRun: () => Effect.void,
-  });
+  Layer.merge(
+    Layer.mock(ManagedProjectFolders)({
+      namedProjectsRoot: "/projects",
+      ensureScratchProject: Effect.succeed({ projectId: ProjectId.make("project") }),
+    }),
+    Layer.succeed(ThreadLaunchService, {
+      launch,
+      checkWorktreeBase: () => Effect.void,
+      isNonGitProject: () => Effect.succeed(false),
+      childWorktreeRepositories: () => Effect.undefined,
+      resolveClientWorkspaceStrategy: (input) => Effect.succeed(input.workspaceStrategy),
+      retryPreparation: () => Effect.die("No preparation expected"),
+      prepareRun: () => Effect.void,
+    }),
+  );
 
 export const environmentId = EnvironmentId.make("lab");
 export const time = "2026-01-01T00:00:00.000Z";

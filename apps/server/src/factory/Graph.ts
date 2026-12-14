@@ -151,11 +151,14 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   const focus = Effect.fn("FactoryGraph.focus")(function* () {
     const data = yield* snapshot.pipe(Effect.option);
     const primaryOwner = yield* io.primaryOwner.pipe(Effect.orElseSucceed(() => null));
+    const fixes = new Map<string, string>();
     const linked = new Map<string, Todo>();
     const taskLinks: NonNullable<FactoryOpsStrip["taskLinks"]>[number][] = [];
     if (data._tag === "Some") {
       for (const t of tasks(data.value)) {
         if (t.owner && t.owner !== primaryOwner) continue;
+        if (t.source_key?.startsWith("incident-wave2:"))
+          fixes.set(t.source_key.slice("incident-wave2:".length), t.id);
         for (const id of new Set(localIds(t))) {
           if (linked.has(id)) continue;
           linked.set(id, t);
@@ -175,7 +178,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       }
     }
     const reviews = yield* briefs.summaries(linked, reports);
-    return { reviews, taskLinks };
+    return { reviews, taskLinks, fixes };
   });
   // Warm immutable report bodies in the worker, never on the client read path.
   const warm = Effect.fn("FactoryGraph.warm")(function* (board: FactoryOpsStrip) {
@@ -192,7 +195,9 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       { concurrency: 2, discard: true },
     );
   });
-  const action = Effect.fn("FactoryGraph.action")(function* (input: FactoryGraphAction) {
+  const action = Effect.fn("FactoryGraph.action")(function* (
+    input: Exclude<FactoryGraphAction, { generation: string }>,
+  ) {
     return yield* apply(input).pipe(Effect.ensuring(clear), Effect.ensuring(io.clearBoard));
   }, lock.withPermits(1));
   return { read, action, report, focus, warm };

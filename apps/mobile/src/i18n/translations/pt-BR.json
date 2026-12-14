@@ -14234,12 +14234,8 @@
   "cb18cebb050f521a": "Mostrar menos solicitações",
   "af3c0fab21079601": ["Mostrar mais solicitações (", ["count"], ")"],
   "42cab2eb103868bf": "Status dos clientes",
-  "fdaf1d1de0dbf627": "Crítico",
-  "52ee652d9d5dec9f": "Seguro",
-  "d9ad92e1f38b52d6": "Em correção",
   "0d1c758379391db4": "Em diagnóstico",
   "2c6242031515778d": " · Último estado conhecido",
-  "bd0ca6e24f55e06f": "Ainda não há detalhes.",
   "9579fd42445723b0": "Verificar risco",
   "ee88fc0957ebdee2": "O que mudou",
   "390b955fe2e559d3": "Maior risco",
@@ -14263,5 +14259,11 @@
   "e037787d7044cc05": "Publicação automática",
   "1206f677e9ab53db": "Revisar primeiro",
   "a3e5a4c726a8c5d8": "Aumentar prioridade",
-  "232dde36f2660ee3": "Conversar sobre isso"
+  "232dde36f2660ee3": "Conversar sobre isso",
+  "f93b287819a0e818": "Peso de roteamento do grafo de tarefas",
+  "27bbc25a2a4a3ffa": "Novas tarefas usam o servidor conectado de maior peso neste dispositivo.",
+  "1b1166f3a53c9234": [["customer"], " · Correção ativa (expira ", ["duration"], ")"],
+  "f6978333e4deae1d": [["customer"], " · Correção ativa"],
+  "4b4347a583a51a97": "Precisa da sua atenção",
+  "38c2c999a2dd5fd7": "Não foi possível abrir o chat do incidente"
 }

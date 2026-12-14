@@ -20,6 +20,8 @@ import {
   createFocusInterruptTracker,
   createWatchTransitionTracker,
   selectCustomerWatch,
+  selectCustomerWatchHistory,
+  preferredGraphEnvironment,
   defaultFocusExpansion,
   visibleFocusRows,
   pendingDecisions,
@@ -104,6 +106,25 @@ const live = (data = board()): FocusServer => ({
 });
 
 describe("Focus", () => {
+  it("routes the graph to the highest-weighted live host and honors primary fallback", () => {
+    const local = live();
+    const cloud = live(board(b));
+    const policy = { loadBalancingEnabled: true, loadBalancingWeights: { [a]: 0, [b]: 100 } };
+    expect(preferredGraphEnvironment([local, cloud], a, policy)).toBe(b);
+    expect(preferredGraphEnvironment([{ ...cloud, status: "offline" }, local], a, policy)).toBe(a);
+    expect(
+      preferredGraphEnvironment([cloud, local], a, { ...policy, loadBalancingEnabled: false }),
+    ).toBe(a);
+    expect(
+      preferredGraphEnvironment([cloud, local], a, { ...policy, loadBalancingWeights: {} }),
+    ).toBe(a);
+    expect(
+      preferredGraphEnvironment([cloud, local], a, {
+        ...policy,
+        loadBalancingWeights: { [a]: 0, [b]: 0 },
+      }),
+    ).toBe(a);
+  });
   it("keeps a combined view and falls back to All when filtering to an older server", () => {
     expect(supportsFocus([])).toBe(false);
     expect(supportsFocus([live(), live(board(b))])).toBe(true);
@@ -165,6 +186,7 @@ describe("Focus", () => {
       ...v,
       state: ["OPEN", "OWNED", "CONTAINED", "PROVED", "FIX_VERIFIED", "ESCALATED", "CLOSED"][i]!,
       threadId: notices[i]!.threadId,
+      ...(i === 2 ? { hotpatch: { active: true, summary: "Moved traffic" } } : {}),
     }));
     const servers = [
       live({ ...source, incidents }),
@@ -175,15 +197,9 @@ describe("Focus", () => {
       threads: notices.map((n) => ({ ...shell(n.id), pinnedAt: now })),
       now,
     });
-    expect(view.watch.map((i) => i.tone)).toEqual([
-      "red",
-      "amber",
-      "amber",
-      "green",
-      "green",
-      "green",
-    ]);
+    expect(view.watch.map((i) => i.tone)).toEqual(["red", "amber", "amber", "green"]);
     expect(view.watch[0]?.thread?.environmentId).toBe(a);
+    expect(selectCustomerWatchHistory(servers)).toHaveLength(7);
     expect(view.shelves.now.rows).toHaveLength(1);
     expect(view.shelves.blocked.rows).toEqual([]);
     expect(selectCustomerWatch([{ ...servers[0]!, status: "unauthorized" }])).toEqual([]);
@@ -212,15 +228,35 @@ describe("Focus", () => {
     const changes = createWatchTransitionTracker();
     expect(changes([first])).toEqual([]);
     expect(changes([first, fresh])).toMatchObject([{ thread: chat, tone: "green" }]);
-    expect(selectCustomerWatch([fresh, first])).toMatchObject([{ thread: chat, tone: "green" }]);
+    expect(selectCustomerWatchHistory([fresh, first])).toMatchObject([
+      { thread: chat, tone: "green", replicas: [b] },
+    ]);
     expect(changes([first])).toEqual([]);
     expect(changes([first, fresh])).toEqual([]);
     expect(
-      selectCustomerWatch([{ ...first, status: "unauthorized" }, fresh])[0]?.thread,
+      selectCustomerWatchHistory([{ ...first, status: "unauthorized" }, fresh])[0]?.thread,
     ).toBeNull();
     const ask = live({ ...board(b), incidents: [{ ...incident, needsDecision: true }] });
     expect(selectCustomerWatch([ask, first])[0]?.tone).toBe("red");
     expect(selectCustomerWatch([first, ask])[0]?.tone).toBe("red");
+  });
+  it("clears fires into recent history once, even when a replica still reports an escalation", () => {
+    const initial = board(a, [item("incident", "incident")]).incidents[0]!;
+    const fire = live({ ...board(), incidents: [{ ...initial, state: "ESCALATED" }] });
+    const changes = createWatchTransitionTracker();
+    expect(changes([fire])).toEqual([]);
+    expect(changes([{ ...fire, status: "offline" }])).toEqual([]);
+    const closed = { ...initial, state: "NOT_OURS", closedAt: now };
+    const recent = live({ ...board(b), customerWatchHistory: [closed] });
+    expect(changes([recent, fire])).toMatchObject([{ verdict: "false_alarm", tone: "green" }]);
+    expect(selectCustomerWatch([fire, recent])).toEqual([]);
+    expect(changes([fire])).toEqual([]);
+    expect(changes([recent])).toEqual([]);
+    expect(
+      selectCustomerWatchHistory([
+        live({ ...recent.board!, updatedAt: "2026-12-15T10:24:00.000Z" }),
+      ]),
+    ).toEqual([]);
   });
   it("keeps recent errands in Working until review, before and after triage", () => {
     const active = {

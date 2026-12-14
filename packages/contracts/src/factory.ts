@@ -131,7 +131,27 @@ export const FocusItem = Schema.Struct({
 });
 export type FocusItem = typeof FocusItem.Type;
 
+const verdict = Schema.Literals([
+  "diagnosing",
+  "mitigated",
+  "false_alarm",
+  "needs_human",
+  "resolved",
+]);
 export const FocusIncident = Schema.Struct({
+  customerName: Schema.optionalKey(Schema.String),
+  verdict: Schema.optionalKey(verdict),
+  impact: Schema.optionalKey(Schema.String),
+  updatedAt: Schema.optionalKey(Schema.String),
+  hotpatch: Schema.optionalKey(
+    Schema.Struct({
+      active: Schema.Boolean,
+      summary: Schema.String,
+      confidence: Schema.optionalKey(Schema.String),
+      expiresAt: Schema.optionalKey(Schema.String),
+      wave2TodoId: Schema.optionalKey(Schema.String),
+    }),
+  ),
   threadId: Schema.optionalKey(ThreadId),
   environmentId: Schema.optionalKey(EnvironmentId),
   nodeId: Schema.optionalKey(Schema.String),
@@ -164,6 +184,21 @@ export const FocusIncident = Schema.Struct({
   ),
 });
 export type FocusIncident = typeof FocusIncident.Type;
+
+export function incidentVerdict(
+  incident: Pick<FocusIncident, "state" | "closedAt" | "needsDecision" | "hotpatch">,
+): typeof verdict.Type {
+  if (incident.state === "NOT_OURS") return "false_alarm";
+  if (incident.closedAt || incident.state === "CLOSED" || incident.state === "CLEARED")
+    return "resolved";
+  if (incident.state === "ESCALATED" || incident.needsDecision) return "needs_human";
+  if (
+    incident.hotpatch?.active ||
+    ["CONTAINED", "PROVED", "FIX_OPEN", "FIX_VERIFIED"].includes(incident.state)
+  )
+    return "mitigated";
+  return "diagnosing";
+}
 export const FocusSlot = Schema.Struct({
   ...target,
   source: FocusSource,
@@ -215,6 +250,7 @@ export const FactoryOpsStrip = Schema.Struct({
   ),
   environmentId: EnvironmentId,
   incidents: Schema.Array(FocusIncident),
+  customerWatchHistory: Schema.optionalKey(Schema.Array(FocusIncident)),
   intakeCount: Schema.optionalKey(Schema.Int),
   needsYou: Schema.Array(FocusItem),
   activeSlots: Schema.Struct({
@@ -327,6 +363,12 @@ const newTask = {
   requestId,
 };
 export const FactoryGraphAction = Schema.Union([
+  Schema.Struct({
+    environmentId: EnvironmentId,
+    action: Schema.Literals(["incident_chat", "dismiss_incident"]),
+    generation: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+    evidenceRev: Schema.NullOr(Schema.Int),
+  }),
   Schema.Struct({ environmentId: EnvironmentId, action: Schema.Literal("triage"), requestId }),
   Schema.Struct({
     environmentId: EnvironmentId,

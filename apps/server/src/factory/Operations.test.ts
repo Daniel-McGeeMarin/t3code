@@ -335,6 +335,11 @@ const setup = Effect.gen(function* () {
                   db_at: now,
                   detectors_ok: options.detectorsOk,
                 });
+              if (args.at(-1)?.endsWith("/ack")) {
+                writes.push(args.at(-1)!);
+                options.patches.push(JSON.parse(String(stdin)));
+                return respond({});
+              }
               if (args.at(-1) === "incidents")
                 return respond(
                   {
@@ -1187,6 +1192,155 @@ it.effect(
       ]);
       yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at=${time} WHERE thread_id='root'`;
       expect((yield* ops.graphReport("a")).body).toContain("Earlier run passed.");
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "projects pager observations, verified temporary fixes and recent outcomes without leaking ownership",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options } = yield* setup;
+      const incident = {
+        id: 9,
+        incident_key: "test",
+        generation: 42,
+        state: "FIX_OPEN",
+        evidence_rev: 4,
+        fencing_token: "opaque",
+        fault_class: "run_anomaly",
+        blast_scope: "customer:12345",
+        opened_at: 0,
+        closed_at: null,
+        observations: [
+          {
+            payload: {
+              who: "customer:12345",
+              case: { repo: "Acme/Example", workflow: "build.yml" },
+              sees: "Two delayed jobs",
+            },
+          },
+        ],
+        alarms: [],
+        ledger: [
+          {
+            id: 3,
+            target: "pool",
+            action_kind: "move_traffic",
+            status: "verified",
+            fencing_token: "opaque",
+            expires_at: 3600,
+          },
+        ],
+      };
+      options.incidents = [
+        incident,
+        {
+          ...incident,
+          id: 10,
+          incident_key: "older",
+          state: "CLOSED",
+          closed_at: -90000,
+          ledger: [],
+        },
+        {
+          ...incident,
+          id: 11,
+          incident_key: "recent",
+          state: "NOT_OURS",
+          closed_at: 0,
+          ledger: [],
+          observations: [{ payload: { who: "Northwind" } }],
+          alarms: [
+            { alarm_id: "one", ack_json: JSON.stringify({ thread_id: "unavailable" }) },
+            { alarm_id: "two", ack_json: JSON.stringify({ thread_id: "root" }) },
+          ],
+        },
+      ];
+      options.peers = [
+        {
+          id: "fix",
+          title: "Permanent fix",
+          kind: "task",
+          status: "ready",
+          source_key: "incident-wave2:" + generationOf("test", "opaque"),
+        },
+      ];
+      const board = yield* ops.strip();
+      expect(isBoard(board)).toBe(true);
+      expect(board.incidents[0]).toMatchObject({
+        title: "Acme · build.yml",
+        customerName: "Acme",
+        impact: "Two delayed jobs",
+        verdict: "mitigated",
+        hotpatch: {
+          active: true,
+          summary: "move traffic · pool",
+          confidence: "Verified",
+          expiresAt: "1970-01-01T01:00:00.000Z",
+          wave2TodoId: "fix",
+        },
+      });
+      expect(board.customerWatchHistory).toMatchObject([
+        {
+          customerName: "Northwind",
+          title: "Northwind · Workflow anomaly",
+          threadId: "root",
+          environmentId,
+          verdict: "false_alarm",
+        },
+      ]);
+      expect(JSON.stringify(board)).not.toContain("opaque");
+      yield* TestClock.adjust("61 minutes");
+      expect((yield* ops.strip()).incidents[0]?.hotpatch?.active).toBe(false);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "launches a single requested incident chat and fences false-alarm acknowledgement to current escalations",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options, launched, writes } = yield* setup;
+      options.incidents = [
+        {
+          id: 2,
+          incident_key: "sample",
+          state: "ESCALATED",
+          evidence_rev: 3,
+          fencing_token: "private",
+          fault_class: "queue_delay",
+          opened_at: 0,
+          closed_at: null,
+          alarms: [],
+          ledger: [],
+        },
+      ];
+      const generation = generationOf("sample", "private");
+      const chat = { action: "incident_chat", environmentId, generation, evidenceRev: 3 } as const;
+      const [one, two] = yield* Effect.all([ops.graphAction(chat), ops.graphAction(chat)], {
+        concurrency: 2,
+      });
+      expect(one.threadId).toBe(two.threadId);
+      expect(launched).toHaveLength(1);
+      expect(launched[0]?.interactionMode).toBe("plan");
+      expect((yield* ops.strip()).incidents[0]?.threadId).toBe(one.threadId);
+      const dismiss = { ...chat, action: "dismiss_incident" } as const;
+      expect(yield* Effect.flip(ops.graphAction({ ...dismiss, evidenceRev: 2 }))).toMatchObject({
+        status: 409,
+      });
+      expect(
+        yield* Effect.flip(
+          ops.graphAction({ ...dismiss, generation: generationOf("one", "owner"), evidenceRev: 7 }),
+        ),
+      ).toMatchObject({ status: 409 });
+      options.detectorsOk = false;
+      expect(yield* Effect.flip(ops.graphAction(dismiss))).toMatchObject({ status: 409 });
+      expect(writes).toEqual([]);
+      options.detectorsOk = true;
+      yield* ops.graphAction(dismiss);
+      expect(writes).toEqual(["incidents/sample/ack"]);
+      expect(options.patches).toMatchObject([
+        { state: "NOT_OURS", outcome: "false_alarm", reviewed_rev: 3, fencing_token: "private" },
+      ]);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 

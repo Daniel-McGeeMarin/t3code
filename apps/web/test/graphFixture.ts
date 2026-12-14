@@ -52,6 +52,7 @@ function incident(id: string, state: string, title: string, thread: number): Foc
     id,
     generation: id,
     title,
+    customerName: id === "queue" ? "Northwind" : "Acme",
     state,
     threadId: threads[thread]!.id,
     environmentId,
@@ -70,7 +71,17 @@ function reviewBoard(): FactoryOpsStrip {
     incidents: [
       incident("sync", "ESCALATED", "Sync conflict", 3),
       incident("queue", "OWNED", "Queue delay", 4),
-      incident("upload", "FIX_VERIFIED", "Artifact uploads", 5),
+      {
+        ...incident("upload", "FIX_OPEN", "Acme · Artifact uploads", 5),
+        hotpatch: {
+          active: true,
+          summary: "Rerouted uploads",
+          confidence: "Verified",
+          expiresAt: "2026-12-14T14:23:00.000Z",
+          wave2TodoId: "rollout",
+        },
+        impact: "**Two uploads** delayed. Retries succeeded.",
+      },
     ],
     taskLinks: [{ nodeId: "rollout", mode: "ship", phase: "working", threadId: threads[0]!.id }],
     activeSlots: {
@@ -274,6 +285,12 @@ export function graphApi() {
       if (path.endsWith("/graph/action")) {
         const action = (await request.json()) as FactoryGraphAction;
         state.actions.push(action);
+        if ("generation" in action)
+          return Response.json({
+            environmentId,
+            nodeId: null,
+            ...(action.action === "incident_chat" ? { threadId: threads[2]!.id } : {}),
+          });
         if (action.action === "triage")
           return Response.json({ environmentId, nodeId: null, runId: "triage-1" });
         if ("title" in action) {

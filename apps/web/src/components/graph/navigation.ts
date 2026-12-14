@@ -7,12 +7,12 @@ declare module "@tanstack/react-router" {
 }
 
 /** Node changes replace the current entry so returning takes a single keystroke. */
-export function toggleTaskGraph(router: AnyRouter, env?: string) {
+export function toggleTaskGraph(router: AnyRouter) {
   const location = router.state.location;
   if (location.pathname !== "/graph") {
     return router.navigate({
       to: "/graph",
-      search: env ? { env } : {},
+      search: {},
       state: { graphOrigin: location.state.__TSR_index },
     });
   }

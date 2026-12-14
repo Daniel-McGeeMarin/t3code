@@ -14027,12 +14027,8 @@
   "cb18cebb050f521a": "Show fewer requests",
   "af3c0fab21079601": ["Show ", ["count"], " more requests"],
   "42cab2eb103868bf": "Customer Watch",
-  "fdaf1d1de0dbf627": "Critical",
-  "52ee652d9d5dec9f": "Safe",
-  "d9ad92e1f38b52d6": "Fixing",
   "0d1c758379391db4": "Diagnosing",
   "2c6242031515778d": " · Last known",
-  "bd0ca6e24f55e06f": "No details yet.",
   "9579fd42445723b0": "Check risk",
   "ee88fc0957ebdee2": "What changed",
   "390b955fe2e559d3": "Sharpest risk",
@@ -14056,5 +14052,11 @@
   "e037787d7044cc05": "Auto-ship",
   "1206f677e9ab53db": "Review first",
   "a3e5a4c726a8c5d8": "Bump priority",
-  "232dde36f2660ee3": "Chat about this"
+  "232dde36f2660ee3": "Chat about this",
+  "f93b287819a0e818": "Task Graph routing weight",
+  "27bbc25a2a4a3ffa": "New tasks use the connected server with the highest weight on this device.",
+  "1b1166f3a53c9234": [["customer"], " · Hotpatch active (expires ", ["duration"], ")"],
+  "f6978333e4deae1d": [["customer"], " · Hotpatch active"],
+  "4b4347a583a51a97": "Needs you",
+  "38c2c999a2dd5fd7": "Couldn’t open incident chat"
 }

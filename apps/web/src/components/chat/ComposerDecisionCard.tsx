@@ -133,9 +133,7 @@ function DecisionRequest({
       >
         <Collapsible open={expanded} onOpenChange={setExpanded}>
           <div className="flex min-w-0 items-center gap-1 px-1">
-            {nodeId ? (
-              <ThreadGraphButton environmentId={item.environmentId} nodeId={nodeId} />
-            ) : null}
+            {nodeId ? <ThreadGraphButton nodeId={nodeId} /> : null}
             <CollapsibleTrigger
               render={<ComposerBanner.Row render={<button type="button" />} />}
               className="flex-1"
