@@ -352,6 +352,68 @@ const makeTestRelay = Effect.fnUntraced(function* (
 });
 
 describe("AgentAwarenessRelay", () => {
+  it.effect(
+    "publishes one notification per Focus wait, never its reason, through refresh, rename and recovery",
+    () =>
+      Effect.gen(function* () {
+        const { relay, publications, currentShell } = yield* makeTestRelay();
+        const fresh = { status: "fresh", asOf: NOW } as const;
+        const sources = {
+          threads: fresh,
+          pager: fresh,
+          checkin: fresh,
+          outgoing: fresh,
+          handoffs: fresh,
+          workflows: fresh,
+        };
+        const ask = {
+          environmentId: EnvironmentId.make("env"),
+          threadId: THREAD_ID,
+          id: "ask",
+          source: "threads",
+          raisedAt: NOW,
+          title: "private ask",
+          kind: "needs_human",
+          recommendation: "private answer",
+          consequenceOfDelay: "",
+          revision: "a",
+          deadlineAt: null,
+          incidentId: null,
+          options: [],
+        } as const;
+        const sync = (board: Parameters<typeof relay.syncFocus>[0]) =>
+          relay.syncFocus(board).pipe(Effect.andThen(relay.drain));
+        yield* sync({ needsYou: [ask], sources });
+        yield* sync({ needsYou: [{ ...ask, revision: "b" }], sources });
+        yield* sync({
+          needsYou: [],
+          sources: { ...sources, threads: { ...fresh, status: "stale" } },
+        });
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications.length, 1);
+        assert.equal(publications[0]?.state?.phase, "waiting_for_input");
+        assert.equal(publications[0]?.state?.updatedAt, NOW);
+        assert.equal(JSON.stringify(publications).includes("private"), false);
+        yield* Ref.set(
+          currentShell,
+          shell({ title: "Updated", updatedAt: DateTime.makeUnsafe("2026-09-04T13:00:00Z") }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications.at(-1)?.state?.updatedAt, NOW);
+        yield* sync({ needsYou: [], sources });
+        assert.equal(publications.at(-1)?.state?.phase, "running");
+        const incident = {
+          ...ask,
+          kind: "incident",
+          source: "pager",
+          raisedAt: "2026-09-04T14:00:00.000Z",
+        } as const;
+        yield* sync({ needsYou: [incident], sources });
+        yield* sync({ needsYou: [incident], sources });
+        assert.equal(publications.length, 4);
+        assert.equal(publications.at(-1)?.state?.updatedAt, incident.raisedAt);
+      }),
+  );
   it.effect("publishes the parent as needing approval while its subagent waits", () =>
     Effect.gen(function* () {
       const shells = yield* Ref.make(

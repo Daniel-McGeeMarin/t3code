@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import { EnvironmentId, ThreadId } from "./baseSchemas.ts";
 
 export const LedgerKind = Schema.Literals([
   "charter",
@@ -92,137 +93,128 @@ export const FactoryRecall = Schema.Struct({
   elapsedMs: Schema.Number,
 });
 export type FactoryRecall = typeof FactoryRecall.Type;
+
+export const DecisionHits = Schema.Array(
+  Schema.Struct({
+    id: Schema.String,
+    threadId: ThreadId,
+    threadTitle: Schema.String,
+    text: Schema.String,
+    evidenceMessageId: Schema.NullOr(Schema.String),
+    createdAt: Schema.String,
+  }),
+);
+export type DecisionHits = typeof DecisionHits.Type;
+
+export const FocusSource = Schema.Literals([
+  "pager",
+  "checkin",
+  "handoffs",
+  "outgoing",
+  "workflows",
+  "threads",
+]);
+export type FocusSource = typeof FocusSource.Type;
+export const FocusFreshness = Schema.Literals(["fresh", "stale", "offline", "unauthorized"]);
+export type FocusFreshness = typeof FocusFreshness.Type;
+const sourceStatus = Schema.Struct({
+  status: FocusFreshness,
+  asOf: Schema.NullOr(Schema.String),
+});
+const target = { environmentId: EnvironmentId, threadId: ThreadId };
 const nullable = Schema.NullOr(Schema.String);
-const needsYou = Schema.Struct({
-  id: Schema.String,
-  kind: Schema.Literals(["decision", "review_budget"]),
+const option = Schema.Struct({
+  id: Schema.NonEmptyString,
+  label: Schema.NonEmptyString,
+  recommended: Schema.Boolean,
+  requireReason: Schema.Boolean,
+});
+export const FocusItem = Schema.Struct({
+  ...target,
+  source: FocusSource,
+  id: Schema.NonEmptyString,
+  revision: Schema.NonEmptyString,
+  kind: Schema.Literals([
+    "incident",
+    "deadline",
+    "needs_human",
+    "decision",
+    "review_budget",
+    "handoff",
+    "indeterminate",
+  ]),
   title: Schema.String,
   recommendation: Schema.String,
   consequenceOfDelay: Schema.String,
-  options: Schema.Array(
+  options: Schema.Array(option),
+  deadlineAt: nullable,
+  incidentId: nullable,
+  staleEvidence: Schema.optionalKey(Schema.Literal(true)),
+  raisedAt: Schema.optionalKey(Schema.String),
+});
+export type FocusItem = typeof FocusItem.Type;
+
+export const FocusIncident = Schema.Struct({
+  id: Schema.NonEmptyString,
+  generation: Schema.NonEmptyString,
+  evidenceRev: Schema.NullOr(Schema.Int),
+  state: Schema.NonEmptyString,
+  title: Schema.String,
+  whatBroke: Schema.String,
+  startedAt: Schema.String,
+  closedAt: nullable,
+  mitigations: Schema.Array(
     Schema.Struct({
-      id: Schema.String,
-      label: Schema.String,
-      recommended: Schema.Boolean,
-      requireReason: Schema.optionalKey(Schema.Boolean),
+      id: Schema.NonEmptyString,
+      summary: Schema.String,
+      status: Schema.Literals([
+        "intent",
+        "applied",
+        "verified",
+        "reverted",
+        "expired",
+        "failed",
+        "unknown",
+      ]),
+      revertible: Schema.Boolean,
+      expiresAt: nullable,
     }),
   ),
-  evidence: Schema.Array(
-    Schema.Struct({ label: Schema.String, url: nullable, threadId: nullable }),
-  ),
-  threadId: nullable,
+});
+export type FocusIncident = typeof FocusIncident.Type;
+export const FocusSlot = Schema.Struct({
+  ...target,
+  source: FocusSource,
+  id: Schema.NonEmptyString,
+  title: Schema.String,
+  lane: Schema.Literals(["now", "waiting"]),
   deadlineAt: nullable,
 });
+export type FocusSlot = typeof FocusSlot.Type;
 export const FactoryOpsStrip = Schema.Struct({
-  incidents: Schema.Array(
-    Schema.Struct({
-      id: Schema.String,
-      title: Schema.String,
-      whatBroke: Schema.String,
-      status: Schema.Literals(["uncontained", "contained", "resolved"]),
-      startedAt: Schema.String,
-      wave1Summary: nullable,
-      wave2ThreadId: nullable,
-    }),
-  ),
-  mitigationLedger: Schema.Array(
-    Schema.Struct({
-      id: Schema.String,
-      incidentId: nullable,
-      summary: Schema.String,
-      status: Schema.Literals(["active", "reverted", "expired", "superseded"]),
-      appliedAt: Schema.String,
-      expiresAt: nullable,
-      revertible: Schema.Boolean,
-      wave2ThreadId: nullable,
-    }),
-  ),
-  handoffs: Schema.Array(
-    Schema.Struct({
-      id: Schema.String,
-      title: Schema.String,
-      direction: Schema.Literals(["from_ben", "waiting_on_ben"]),
-      status: Schema.Literals(["open", "acked", "delegated", "done"]),
-      deadlineAt: nullable,
-      unblocks: Schema.Int,
-      threadId: nullable,
-    }),
-  ),
-  vipSignons: Schema.Array(
-    Schema.Struct({
-      id: Schema.String,
-      customer: Schema.String,
-      stage: Schema.String,
-      detail: nullable,
-      needsAttention: Schema.Boolean,
-      at: Schema.String,
-    }),
-  ),
-  customerHealth: Schema.Struct({
-    alerts: Schema.Array(
-      Schema.Struct({
-        id: Schema.String,
-        customer: Schema.String,
-        summary: Schema.String,
-        severity: Schema.Literals(["warning", "critical"]),
-        at: Schema.String,
-      }),
-    ),
-    healthyCustomers: Schema.Int,
-    totalCustomers: Schema.Int,
-    dailySpendUsd: Schema.NullOr(Schema.Number),
-    dailySpendBudgetUsd: Schema.NullOr(Schema.Number),
-  }),
-  needsYou: Schema.Array(needsYou),
+  environmentId: EnvironmentId,
+  incidents: Schema.Array(FocusIncident),
+  needsYou: Schema.Array(FocusItem),
   activeSlots: Schema.Struct({
-    used: Schema.Int,
-    cap: Schema.Int,
-    incidentUsed: Schema.Int,
-    incidentCap: Schema.Int,
-    incidentBorrowed: Schema.Int,
-    incidentOverflow: Schema.Int,
-    items: Schema.Array(
-      Schema.Struct({
-        id: Schema.String,
-        threadId: nullable,
-        title: Schema.String,
-        lane: Schema.Literals(["now", "waiting", "next"]),
-        isIncident: Schema.Boolean,
-        owner: nullable,
-        deadlineAt: nullable,
-        unblocks: Schema.Int,
-      }),
-    ),
+    used: Schema.NullOr(Schema.Int),
+    cap: Schema.NullOr(Schema.Int),
+    items: Schema.Array(FocusSlot),
   }),
-  degradedSources: Schema.Array(Schema.String),
+  sources: Schema.Record(FocusSource, sourceStatus),
   updatedAt: Schema.String,
 });
 export type FactoryOpsStrip = typeof FactoryOpsStrip.Type;
-const choice = Schema.Struct({ id: Schema.String, optionId: Schema.String });
-export const FactoryOpsAction = Schema.Union([
-  Schema.Struct({
-    action: Schema.Literal("ledger_revert"),
-    payload: Schema.Struct({ ledgerId: Schema.String }),
-  }),
-  Schema.Struct({
-    action: Schema.Literal("open_wave2_neon_thread"),
-    payload: Schema.Struct({ incidentId: nullable, ledgerId: nullable }),
-  }),
-  Schema.Struct({
-    action: Schema.Literals(["handoff_ack", "handoff_delegate"]),
-    payload: Schema.Struct({ handoffId: Schema.String }),
-  }),
-  Schema.Struct({
-    action: Schema.Literal("review_budget_decide"),
-    payload: choice,
-  }),
-  Schema.Struct({
-    action: Schema.Literal("workflow_answer"),
-    payload: Schema.Struct({ ...choice.fields, reason: Schema.optionalKey(Schema.String) }),
-  }),
-]);
+
+export const FactoryOpsAction = Schema.Struct({
+  ...target,
+  id: Schema.NonEmptyString,
+  revision: Schema.NonEmptyString,
+  optionId: Schema.NonEmptyString,
+  reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2000))),
+});
 export type FactoryOpsAction = typeof FactoryOpsAction.Type;
-export const FactoryOpsActionResult = Schema.Struct({ threadId: nullable });
+export const FactoryOpsActionResult = Schema.Struct(target);
+
 export const LedgerNoteInput = Schema.Struct({
   kind: Schema.Literals(["charter", "constraint", "decision", "rejected", "open"]),
   text: LedgerText,

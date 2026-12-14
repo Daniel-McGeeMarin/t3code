@@ -292,7 +292,7 @@ export const make = Effect.gen(function* () {
       consumer: string;
       want_id: string | null;
       predicate: string;
-    }>`SELECT consumer,want_id,predicate FROM factory_awaits WHERE producer=${producer} AND name=${name} AND artifact_id IS NULL AND done_at IS NULL AND deadline>${yield* nowIso}`;
+    }>`SELECT consumer,want_id,predicate FROM factory_awaits WHERE producer=${producer} AND name=${name} AND artifact_id IS NULL AND done_at IS NULL`;
     for (const wait of waits) {
       if (
         !Object.entries(decodeFields(wait.predicate)).every(([key, value]) =>

@@ -40,6 +40,7 @@ import {
   steadyNavigationThreadShellsAtom,
   useThreadListOnScreen,
 } from "../../state/threads";
+import { ThreadFocusShelf, ThreadFocusSwitch, useThreadFocus } from "./ThreadFocus";
 import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
 import { useThreadListNow } from "./use-thread-list-now";
 import { usePendingThreadOrder } from "../../state/thread-order";
@@ -59,7 +60,6 @@ import {
   useThreadListV2,
   useThreadListV2SnoozePresets,
 } from "./useThreadListV2";
-import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
 import { requestThreadMessageJump } from "./threadMessageJump";
 import { useThreadListSearchMatches } from "./useThreadListSearchMatches";
@@ -91,8 +91,6 @@ import {
   ThreadListV2SnoozedShelfHeader,
   ThreadListV2WorkingShelfHeader,
 } from "./thread-list-v2-items";
-import { BackgroundAgentsSegmentBar } from "./BackgroundAgentsSegmentBar";
-import { useMobileThreadListView } from "./backgroundAgentsViewStore";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import { ThreadPrDemandProvider } from "../../state/thread-pr-demand";
@@ -182,7 +180,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     searching ? searchThreadShellsAtom : steadyNavigationThreadShellsAtom,
     tabActive,
   );
-  const selectedThreadKey = useSidebarRowThreadKey(props.selectedThreadKey);
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const environmentLabelsById = useSavedEnvironmentLabels();
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
@@ -221,6 +218,12 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   );
   const { options, setSelectedEnvironmentId, setSelectedProjectKey } =
     useHomeListOptions(availableEnvironmentIds);
+  const focus = useThreadFocus(
+    props.searchQuery,
+    props.selectedThreadKey,
+    options.selectedEnvironmentId,
+  );
+  const selectedThreadKey = focus.selectedThreadKey;
   const searchEnvironmentIds =
     options.selectedEnvironmentId === null
       ? workspaceEnvironments
@@ -359,23 +362,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     activeReorderEnvironmentIds,
     titleRegenerationEnvironmentIds,
     highPriorityThreadKeys,
-    backgroundAgentOrderByKey,
-    criticalPriorityByKey,
   } = listEnvironments;
   const rowPermissionsByEnvironmentId = useAtomValue(threadRowPermissionsAtom);
   const { locale: snoozeMenuLocale, presetsByEnvironment: resolvedSnoozePresets } =
     useThreadListV2SnoozePresets(snoozePresetsByEnvironmentId, now);
-  const [threadListView, setThreadListView] = useMobileThreadListView();
-  const isBackgroundView = threadListView === "background-agents";
-  let backgroundCount = 0;
-  let hasCriticalBackground = false;
-  for (const thread of threads) {
-    if (thread.archivedAt !== null) continue;
-    const key = `${thread.environmentId}:${thread.id}`;
-    if (!backgroundAgentOrderByKey.has(key)) continue;
-    backgroundCount += 1;
-    if (criticalPriorityByKey.has(key)) hasCriticalBackground = true;
-  }
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const {
@@ -384,6 +374,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
+    focus: focus.layout,
     threads: launchingThreads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
@@ -400,9 +391,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     activeReorderEnvironmentIds,
     queuedThreadKeys,
     highPriorityThreadKeys,
-    backgroundAgentOrderByKey,
-    criticalPriorityByKey,
-    backgroundOnly: isBackgroundView,
     settledLimit: settledVisibleCount,
     now,
     pendingOrder,
@@ -617,9 +605,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             hasQueuedMessages={item.hasQueuedMessages}
             snoozed={item.item.snoozed}
             pinned={item.item.pinned}
+            receded={item.item.receded}
             highPriority={item.item.highPriority === true}
-            criticalPriority={item.item.criticalPriority ?? null}
-            backgroundAgent={item.item.backgroundAgent === true}
             wokeAt={item.item.wokeAt}
             snoozePresetMinute={item.snoozePresetMinute}
             resolvedSnoozePresets={
@@ -707,6 +694,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           onToggleShowAll: toggleProjectFolderShowAll,
           pane: "sidebar",
         });
+      case "v2-focus":
+        return <ThreadFocusShelf item={item} onToggle={focus.toggle} pane="sidebar" />;
       case "v2-working-shelf":
         return (
           <ThreadListV2WorkingShelfHeader
@@ -806,11 +795,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 : threadSearch.failed
                   ? gt`Couldn't search thread messages`
                   : gt`No matching threads`
-              : isBackgroundView
-                ? gt`No background agents yet`
-                : selectedProjectScope !== null
-                  ? gt`No threads in ${{ project: selectedProjectScope.title }}`
-                  : gt`No threads yet`}
+              : selectedProjectScope !== null
+                ? gt`No threads in ${{ project: selectedProjectScope.title }}`
+                : gt`No threads yet`}
       </Text>
       {showAddEnvironment ? (
         <View className={Platform.OS === "android" ? "self-center" : "px-2"}>
@@ -830,15 +817,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     return (
       <>
         {header}
-        {props.searchQuery.trim().length === 0 ? (
-          <BackgroundAgentsSegmentBar
-            compact
-            view={threadListView}
-            onChangeView={setThreadListView}
-            backgroundCount={backgroundCount}
-            hasCriticalBackground={hasCriticalBackground}
-          />
-        ) : null}
+        <ThreadFocusSwitch focus={focus} compact />
         <View ref={bindContainer} className="flex-1">
           <SwipeableScrollGateProvider enabled={swipeEnabled}>
             <GestureDetector gesture={sidebarScrollGesture}>
@@ -906,15 +885,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           overflow: "hidden",
         }}
       >
-        {props.searchQuery.trim().length === 0 ? (
-          <BackgroundAgentsSegmentBar
-            compact
-            view={threadListView}
-            onChangeView={setThreadListView}
-            backgroundCount={backgroundCount}
-            hasCriticalBackground={hasCriticalBackground}
-          />
-        ) : null}
+        <ThreadFocusSwitch focus={focus} compact />
         {listItems.length === 0 ? (
           <View className="flex-1 items-center justify-center">{listEmpty}</View>
         ) : (

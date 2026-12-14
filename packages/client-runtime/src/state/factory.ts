@@ -1,0 +1,238 @@
+import {
+  DecisionHits,
+  EnvironmentAuthInvalidError,
+  type EnvironmentId,
+  FactoryCapsule,
+  FactoryLineage,
+  type FactoryOpsAction,
+  FactoryOpsActionResult,
+  FactoryOpsStrip,
+  type ServerConfig,
+  type OrchestrationV2ShellSnapshot,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { HttpBody, HttpClient, type HttpClientError, HttpClientRequest } from "effect/http";
+import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentRegistry } from "../connection/registry.ts";
+import { RemoteEnvironmentAuthFetchError } from "../rpc/http.ts";
+import { executeConnectedEnvironmentHttpRequest } from "./environmentHttpAuth.ts";
+import type { FocusServer } from "./focus.ts";
+import { createEnvironmentCommand, createEnvironmentQueryAtomFamily } from "./runtime.ts";
+
+export class FocusRequestError extends Schema.TaggedError<FocusRequestError>()(
+  "FocusRequestError",
+  {
+    status: Schema.Number,
+    message: Schema.String,
+  },
+) {}
+export const isFocusRequestError = Schema.is(FocusRequestError);
+const isAuthInvalid = Schema.is(EnvironmentAuthInvalidError);
+const isRemoteAuthFetchError = Schema.is(RemoteEnvironmentAuthFetchError);
+const unauthorized = new FocusRequestError({ status: 401, message: "Sign in" });
+const unauthorizedResponse = Schema.is(Schema.Struct({ status: Schema.Literal(401) }));
+const decodeProblem = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.String }));
+
+// Use the same signed URL for proof and transport on each attempt. In particular,
+// a relay can renew its credential *and* switch origins after a 401.
+export const requestFocus = Effect.fnUntraced(function* <A, I>(
+  path: string,
+  schema: Schema.Codec<A, I>,
+  action?: FactoryOpsAction,
+) {
+  const http = yield* HttpClient.HttpClient;
+  const method = action ? "POST" : "GET";
+  const response = yield* executeConnectedEnvironmentHttpRequest<
+    "metadata",
+    { status: number; json: boolean; body: unknown },
+    HttpClientError.HttpClientError,
+    never
+  >({
+    group: "metadata",
+    method,
+    url: (urls) => new URL("/api/factory/" + path, urls.descriptor()).toString(),
+    timeoutMs: action ? 120_000 : 15_000,
+    requestInit: { cache: "no-store", redirect: "error" },
+    isUnauthorizedResponse: (r) => r.status === 401,
+    request: ({ headers, url }) => {
+      const request = HttpClientRequest.make(method)(url).pipe(
+        HttpClientRequest.setHeaders({ accept: "application/json", ...headers }),
+      );
+      return http
+        .execute(
+          action
+            ? HttpClientRequest.setBody(
+                request,
+                HttpBody.text(JSON.stringify(action), "application/json"),
+              )
+            : request,
+        )
+        .pipe(
+          Effect.flatMap((r) => {
+            const json = r.headers["content-type"]?.includes("application/json") === true;
+            return (
+              json ? r.json.pipe(Effect.orElseSucceed(() => null)) : Effect.succeed(null)
+            ).pipe(Effect.map((body) => ({ status: r.status, body, json })));
+          }),
+        );
+    },
+  }).pipe(
+    Effect.mapError((error) =>
+      isAuthInvalid(error) || (isRemoteAuthFetchError(error) && unauthorizedResponse(error.cause))
+        ? unauthorized
+        : error,
+    ),
+  );
+  if (response.status === 401) return yield* unauthorized;
+  if (response.status < 200 || response.status >= 300 || !response.json) {
+    const problem = Option.getOrNull(decodeProblem(response.body));
+    return yield* new FocusRequestError({
+      status: response.status === 200 && !response.json ? 404 : response.status,
+      message: problem?.error ?? "This request is unavailable.",
+    });
+  }
+  return yield* Schema.decodeUnknownEffect(schema)(response.body);
+});
+
+export function readFocusServer(
+  environmentId: EnvironmentId,
+  result: AsyncResult.AsyncResult<FactoryOpsStrip, unknown>,
+  connected: boolean,
+): FocusServer | null {
+  const board = Option.getOrNull(AsyncResult.value(result));
+  if (result._tag === "Failure") {
+    const error = Option.getOrNull(Cause.findErrorOption(result.cause));
+    if (isFocusRequestError(error) && (error.status === 404 || error.status === 501)) return null;
+    if (isAuthInvalid(error) || (isFocusRequestError(error) && error.status === 401)) {
+      return { environmentId, status: "unauthorized", board: null };
+    }
+  }
+  if (
+    board &&
+    (board.environmentId !== environmentId ||
+      board.needsYou.some((row) => row.environmentId !== environmentId) ||
+      board.activeSlots.items.some((row) => row.environmentId !== environmentId))
+  )
+    return { environmentId, status: "offline", board: null };
+  if (!connected || result._tag === "Failure")
+    return { environmentId, status: board ? "stale" : "offline", board };
+  return { environmentId, status: board ? "live" : "loading", board };
+}
+
+export function createFocusEnvironmentAtoms<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | HttpClient.HttpClient | R, E>,
+  configs: Atom.Atom<ReadonlyMap<EnvironmentId, ServerConfig>>,
+  connected: Atom.Atom<readonly EnvironmentId[]>,
+  snapshot: (id: EnvironmentId) => Atom.Atom<OrchestrationV2ShellSnapshot | null>,
+  mountFamily: (environmentId: EnvironmentId, threadId: ThreadId, scope: string) => Atom.Atom<null>,
+) {
+  const query = createEnvironmentQueryAtomFamily(runtime, {
+    label: "focus:threads",
+    refreshIntervalMs: 10_000,
+    staleTimeMs: 5_000,
+    execute: (_: null) => requestFocus("ops-strip", FactoryOpsStrip),
+  });
+  const board = (environmentId: EnvironmentId) => query({ environmentId, input: null });
+  const servers = Atom.make((get): readonly FocusServer[] => {
+    const active = new Set(get(connected));
+    const results: FocusServer[] = [];
+    for (const [id, config] of get(configs)) {
+      if (!config.environment.capabilities.focus) continue;
+      const server = readFocusServer(id, get(board(id)), active.has(id));
+      if (server) results.push(server);
+    }
+    const previous = Option.getOrNull(get.self<readonly FocusServer[]>());
+    return previous &&
+      previous.length === results.length &&
+      previous.every(
+        (s, i) =>
+          s.environmentId === results[i]?.environmentId &&
+          s.status === results[i]?.status &&
+          s.board === results[i]?.board,
+      )
+      ? previous
+      : results;
+  }).pipe(Atom.withLabel("focus:servers"));
+  // Cold shells omit older settled threads and idle children. Mount only
+  // missing families, using the raw shell to avoid unmounting our own results.
+  const mountRows = Atom.make((get) => {
+    for (const server of get(servers)) {
+      if (!server.board) continue;
+      const { needsYou, activeSlots } = server.board;
+      if (!needsYou.length && !activeSlots.items.length) continue;
+      const shell = get(snapshot(server.environmentId));
+      if (!shell) continue;
+      const needed = new Set([...needsYou, ...activeSlots.items].map((item) => item.threadId));
+      for (const row of shell.threads) {
+        needed.delete(row.id);
+        if (needed.size === 0) break;
+      }
+      for (const id of needed) get(mountFamily(server.environmentId, id, "focus"));
+    }
+    return null;
+  }).pipe(Atom.setIdleTTL(0), Atom.withLabel("focus:missing-threads"));
+  const decisionHits = createEnvironmentQueryAtomFamily(runtime, {
+    label: "focus:decisions",
+    idleTtlMs: 30_000,
+    execute: (q: string) => requestFocus("decisions?q=" + encodeURIComponent(q), DecisionHits),
+  });
+  const decisions = Atom.family((query: string) =>
+    Atom.make((get) => {
+      if (query.trim().length < 2 || query.length > 240) return [];
+      return get(servers)
+        .flatMap(({ environmentId, status }) => {
+          if (status !== "live") return [];
+          const result = get(decisionHits({ environmentId, input: query }));
+          return AsyncResult.getOrElse(result, () => []).map((hit) => ({ ...hit, environmentId }));
+        })
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 8);
+    }),
+  );
+  return {
+    board,
+    servers,
+    mountRows,
+    inactive: Atom.make(null),
+    decisions,
+    related: createEnvironmentQueryAtomFamily(runtime, {
+      label: "focus:related",
+      execute: (threadId: ThreadId) =>
+        requestFocus("lineage?threadId=" + encodeURIComponent(threadId), FactoryLineage),
+    }),
+    goal: createEnvironmentQueryAtomFamily(runtime, {
+      label: "focus:goal",
+      staleTimeMs: 5_000,
+      execute: (threadId: ThreadId) =>
+        requestFocus("thread/" + encodeURIComponent(threadId) + "/capsule", FactoryCapsule),
+    }),
+    answer: createEnvironmentCommand(runtime, {
+      label: "focus:answer",
+      execute: (input: FactoryOpsAction, registry, environmentId) => {
+        if (input.environmentId !== environmentId)
+          return Effect.fail(
+            new FocusRequestError({
+              status: 409,
+              message: "This request belongs to another server.",
+            }),
+          );
+        return requestFocus("ops-action", FactoryOpsActionResult, input).pipe(
+          Effect.filterOrFail(
+            (result) =>
+              result.environmentId === environmentId && result.threadId === input.threadId,
+            () =>
+              new FocusRequestError({
+                status: 409,
+                message: "The server returned a different thread.",
+              }),
+          ),
+          Effect.ensuring(Effect.sync(() => registry.refresh(board(environmentId)))),
+        );
+      },
+    }),
+  };
+}

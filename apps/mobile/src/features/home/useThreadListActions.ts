@@ -15,10 +15,9 @@ import * as Dialog from "../../components/ui/Dialog";
 import { m } from "../../i18n/messages";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { refreshArchivedThreadsForEnvironment } from "../archive/useArchivedThreadSnapshots";
-import { planBackgroundAgentReorder } from "@t3tools/client-runtime/state/thread-order";
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
+import { environmentServerConfigsAtom } from "../../state/server";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { readEnvironmentScope, readEnvironmentScopeDenied } from "../../state/session";
 import { clearComposerDraft } from "../../state/use-composer-drafts";
@@ -407,16 +406,12 @@ export function useThreadListActions(): {
       (result) => result,
     );
   };
-  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
-    reportFailure: false,
-  });
   const offerUndo = (
     thread: EnvironmentThreadShell,
     action: "Settled" | "Snoozed" | "Unpinned",
     claim: ReturnType<typeof ThreadUndo.begin>,
     plan: ThreadUndo.ThreadUndoPlan,
     sequence: number,
-    onAfterUndo?: () => Promise<void> | void,
   ) =>
     showThreadUndoNotice({
       action,
@@ -424,10 +419,7 @@ export function useThreadListActions(): {
       claim,
       undo: async () => {
         try {
-          const undone = await runUndoPlan(thread, action, plan);
-          if (undone) {
-            await onAfterUndo?.();
-          }
+          await runUndoPlan(thread, action, plan);
         } catch (error) {
           Dialog.alert(
             m(msg("Could not undo thread action")),
@@ -485,9 +477,6 @@ export function useThreadListActions(): {
   };
   const settleThread = async (thread: EnvironmentThreadShell) => {
     const key = scopedThreadKey(thread.environmentId, thread.id);
-    const previousBackgroundOrder =
-      appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId)?.settings
-        ?.backgroundAgentThreads?.[thread.id];
     const plan = ThreadUndo.planThreadUndo("settle", thread);
     const sequence = ThreadUndo.nextSequence();
     let claim: ReturnType<typeof ThreadUndo.begin> | undefined;
@@ -496,41 +485,9 @@ export function useThreadListActions(): {
       ThreadUndo.invalidate("snooze", key);
       claim = ThreadUndo.begin("settle", key);
     });
-    if (succeeded && typeof previousBackgroundOrder === "number") {
-      void updateServerSettings({
-        environmentId: thread.environmentId,
-        input: {
-          patch: {
-            backgroundAgentThreads: {
-              [thread.id]: null,
-            },
-          },
-        },
-      });
-    }
     if (claim) {
       if (succeeded) {
-        offerUndo(
-          thread,
-          "Settled",
-          claim,
-          plan,
-          sequence,
-          typeof previousBackgroundOrder === "number"
-            ? async () => {
-                await updateServerSettings({
-                  environmentId: thread.environmentId,
-                  input: {
-                    patch: {
-                      backgroundAgentThreads: {
-                        [thread.id]: previousBackgroundOrder,
-                      },
-                    },
-                  },
-                });
-              }
-            : undefined,
-        );
+        offerUndo(thread, "Settled", claim, plan, sequence);
       } else {
         claim.finish();
       }
@@ -923,67 +880,6 @@ export function useThreadListActions(): {
         ),
       );
       return false;
-    }
-    const backgroundOrder =
-      configs.get(thread.environmentId)?.settings?.backgroundAgentThreads?.[thread.id];
-    if (typeof direction === "string" && typeof backgroundOrder === "number") {
-      const currentOrdersByKey = new Map<string, number>();
-      const bgOrdered: EnvironmentThreadShell[] = [];
-      for (const row of shells) {
-        if (row.archivedAt !== null) continue;
-        const order = configs.get(row.environmentId)?.settings?.backgroundAgentThreads?.[row.id];
-        if (typeof order !== "number") continue;
-        currentOrdersByKey.set(scopedThreadKey(row.environmentId, row.id), order);
-        bgOrdered.push(row);
-      }
-      bgOrdered.sort((left, right) => {
-        const leftOrder = currentOrdersByKey.get(scopedThreadKey(left.environmentId, left.id)) ?? 0;
-        const rightOrder =
-          currentOrdersByKey.get(scopedThreadKey(right.environmentId, right.id)) ?? 0;
-        return leftOrder - rightOrder || left.createdAt.localeCompare(right.createdAt);
-      });
-      const from = bgOrdered.findIndex(
-        (row) => row.id === thread.id && row.environmentId === thread.environmentId,
-      );
-      const to = from + (direction === "up" ? -1 : 1);
-      if (from < 0 || to < 0 || to >= bgOrdered.length) return false;
-      const swapTarget = bgOrdered[to]!;
-      if (!connectedEnvironmentIds.has(swapTarget.environmentId)) return false;
-      const reordered = [...bgOrdered];
-      const [moved] = reordered.splice(from, 1);
-      reordered.splice(to, 0, moved!);
-      const { patches } = planBackgroundAgentReorder(
-        reordered.map((row) => ({ environmentId: row.environmentId, threadId: row.id })),
-        currentOrdersByKey,
-      );
-      if (patches.length === 0) return false;
-      selectionHaptic();
-      appAtomRegistry.set(threadDropBusyAtom, true);
-      try {
-        for (const { environmentId, patch } of patches) {
-          const result = await updateServerSettings({
-            environmentId,
-            input: {
-              patch: {
-                backgroundAgentThreads: patch,
-              },
-            },
-          });
-          if (result._tag === "Failure") {
-            const error = Cause.squash(result.cause);
-            Dialog.alert(
-              m(msg("Could not move thread")),
-              error instanceof Error && errorDisplayMessage(error, m) !== null
-                ? (errorDisplayMessage(error, m) ?? error.message)
-                : m(msg("The background agents order could not be saved.")),
-            );
-            return false;
-          }
-        }
-        return true;
-      } finally {
-        appAtomRegistry.set(threadDropBusyAtom, false);
-      }
     }
     const ordered = getThreadListV2OrderedSection({
       threads: shells,

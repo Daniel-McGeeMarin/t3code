@@ -5,7 +5,6 @@ import {
   type ThreadGroupRow,
 } from "@t3tools/client-runtime/state/thread-groups";
 import { msg, plural, part as gtPart } from "gt-react-native";
-import type { CriticalPriorityEntry } from "@t3tools/contracts/settings";
 import {
   canSnooze,
   effectiveSnoozed,
@@ -17,6 +16,16 @@ import {
   threadWokeAt,
   type SnoozePreset,
 } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  focusLanes,
+  focusCountdown,
+  selectFocus,
+  visibleFocusRows,
+  type FocusExpansion,
+  type FocusLane,
+  type FocusServer,
+  type FocusView,
+} from "@t3tools/client-runtime/state/focus";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { resolveThreadProviderStack } from "@t3tools/client-runtime/state/models";
 import {
@@ -353,19 +362,20 @@ export function getThreadListV2OrderedSection(input: {
 }
 
 export interface ThreadListV2Item {
+  readonly receded?: boolean;
+  readonly countdown?: string | null;
   readonly outline?: ThreadGroupRow | undefined;
   readonly thread: EnvironmentThreadShell;
   readonly variant: ThreadListV2Variant;
   readonly snoozed: boolean;
   readonly pinned: boolean;
   readonly highPriority?: boolean;
-  readonly criticalPriority?: CriticalPriorityEntry | null;
-  readonly backgroundAgent?: boolean;
   readonly wokeAt: string | null;
   readonly isLast: boolean;
 }
 
 export interface ThreadListV2Layout {
+  readonly focus?: { view: FocusView; expanded: FocusExpansion } | undefined;
   readonly items: ThreadListV2Item[];
   readonly projectFolders?: ReadonlyArray<ThreadListV2ProjectFolder> | null;
   readonly hiddenSettledCount: number;
@@ -431,7 +441,16 @@ export interface ThreadListV2SettledShelfListItem {
   readonly disabled: boolean;
 }
 
+export interface FocusListItem {
+  readonly type: "v2-focus";
+  readonly key: string;
+  readonly kind: FocusLane | "empty" | "actions";
+  readonly view: FocusView;
+  readonly expanded: FocusExpansion;
+}
+
 export type ThreadListV2ListItem =
+  | FocusListItem
   | ThreadListV2ThreadListItem
   | ThreadListV2PendingListItem
   | ThreadListV2ProjectFolderListItem
@@ -444,6 +463,7 @@ export function isThreadListV2ListItem(value: {
   readonly type: string;
 }): value is ThreadListV2ListItem {
   return (
+    value.type === "v2-focus" ||
     value.type === "v2-thread" ||
     value.type === "v2-pending" ||
     value.type === "v2-project-folder" ||
@@ -460,21 +480,24 @@ export function threadListV2ListItemsAreEqual(
   item: ThreadListV2ListItem,
 ): boolean {
   switch (item.type) {
+    case "v2-focus":
+      return (
+        previous.type === "v2-focus" &&
+        previous.key === item.key &&
+        previous.view === item.view &&
+        previous.expanded === item.expanded
+      );
     case "v2-thread":
       return (
         previous.type === "v2-thread" &&
         previous.key === item.key &&
         previous.item.thread === item.item.thread &&
+        previous.item.receded === item.item.receded &&
         groupRowsEqual(previous.item.outline, item.item.outline) &&
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
         previous.item.pinned === item.item.pinned &&
         (previous.item.highPriority === true) === (item.item.highPriority === true) &&
-        (previous.item.criticalPriority?.triggeredAt ?? null) ===
-          (item.item.criticalPriority?.triggeredAt ?? null) &&
-        (previous.item.criticalPriority?.reason ?? null) ===
-          (item.item.criticalPriority?.reason ?? null) &&
-        (previous.item.backgroundAgent === true) === (item.item.backgroundAgent === true) &&
         previous.item.wokeAt === item.item.wokeAt &&
         previous.snoozeWakeLabelText === item.snoozeWakeLabelText &&
         previous.timeLabel === item.timeLabel &&
@@ -544,6 +567,7 @@ function resolveThreadListV2ItemTimeLabel(
 }
 
 export function buildThreadListV2ListItems(input: {
+  readonly focus?: ThreadListV2Layout["focus"];
   readonly items: ReadonlyArray<ThreadListV2Item>;
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly projectFolders?: ThreadListV2Layout["projectFolders"];
@@ -571,7 +595,8 @@ export function buildThreadListV2ListItems(input: {
   const threadItems = input.items.map((item): ThreadListV2ListItem => {
     const snoozeWakeLabelText =
       item.snoozed && item.thread.snoozedUntil != null && input.snoozeLabelNow !== undefined
-        ? snoozeWakeLabel(item.thread.snoozedUntil, { now: input.snoozeLabelNow }, resolve)
+        ? (item.countdown ??
+          snoozeWakeLabel(item.thread.snoozedUntil, { now: input.snoozeLabelNow }, resolve))
         : undefined;
     // Put the clock on items so recycler equality limits ticks to rows displaying snooze preset times.
     const snoozePresetMinute =
@@ -587,7 +612,7 @@ export function buildThreadListV2ListItems(input: {
         : undefined;
     const reorderSupported =
       !item.snoozed &&
-      (item.backgroundAgent === true || item.pinned
+      (item.pinned
         ? input.pinReorderEnvironmentIds?.has(item.thread.environmentId) === true
         : input.workingShelfEnabled !== true &&
           input.activeReorderEnvironmentIds?.has(item.thread.environmentId) === true);
@@ -596,7 +621,9 @@ export function buildThreadListV2ListItems(input: {
       key: `v2-thread:${item.thread.environmentId}:${item.thread.id}`,
       item,
       snoozeWakeLabelText,
-      timeLabel: resolveThreadListV2ItemTimeLabel(item, snoozeWakeLabelText !== undefined, resolve),
+      timeLabel:
+        item.countdown ??
+        resolveThreadListV2ItemTimeLabel(item, snoozeWakeLabelText !== undefined, resolve),
       snoozePresetMinute,
       showTrailingDivider: false,
       hasQueuedMessages:
@@ -606,6 +633,26 @@ export function buildThreadListV2ListItems(input: {
       canMoveDown: move?.canMoveDown === true,
     };
   });
+  if (input.focus) {
+    const { view, expanded } = input.focus;
+    const row = (kind: FocusListItem["kind"]): FocusListItem => ({
+      type: "v2-focus",
+      key: "focus-" + kind,
+      kind,
+      view,
+      expanded,
+    });
+    if (view.empty) return [row("empty")];
+    const result: ThreadListV2ListItem[] = [];
+    let start = 0;
+    for (const lane of focusLanes) {
+      const end = start + visibleFocusRows(view, lane, expanded).length;
+      result.push(row(lane), ...threadItems.slice(start, end));
+      start = end;
+    }
+    if (view.signIn.length || view.retry.length) result.push(row("actions"));
+    return result;
+  }
   const pendingItems = input.pendingTasks.map((pendingTask, index): ThreadListV2ListItem => ({
     type: "v2-pending",
     key: `v2-${pendingTask.key}`,
@@ -673,6 +720,14 @@ export function buildThreadListV2ListItems(input: {
 const sortSettledThreadsReusingLast = createMemoizedSettledThreadSorter<EnvironmentThreadShell>();
 
 export function buildThreadListV2Items(input: {
+  readonly resolve?: MessageResolver;
+  readonly focus?:
+    | {
+        readonly servers: readonly FocusServer[];
+        readonly expanded: FocusExpansion;
+        readonly allThreads?: readonly EnvironmentThreadShell[];
+      }
+    | undefined;
   readonly pendingOrder?: PendingThreadOrder | null;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly environmentId: EnvironmentId | null;
@@ -699,9 +754,6 @@ export function buildThreadListV2Items(input: {
   readonly selectedThreadKey?: string | null;
   readonly queuedThreadKeys?: ReadonlySet<string>;
   readonly highPriorityThreadKeys?: ReadonlySet<string>;
-  readonly backgroundAgentOrderByKey?: ReadonlyMap<string, number>;
-  readonly criticalPriorityByKey?: ReadonlyMap<string, CriticalPriorityEntry>;
-  readonly backgroundOnly?: boolean;
   /** Whether the shelf may list a settled row yet; older settled rows load in pages. */
   readonly isListedSettled?: (thread: EnvironmentThreadShell) => boolean;
   /** Settled threads in scope that are not local (older settled threads not loaded). */
@@ -741,14 +793,8 @@ export function buildThreadListV2Items(input: {
   });
 
   const highPriorityThreadKeys = input.highPriorityThreadKeys;
-  const backgroundAgentOrderByKey = input.backgroundAgentOrderByKey;
-  const criticalPriorityByKey = input.criticalPriorityByKey;
   const isHighPriority = (thread: EnvironmentThreadShell) =>
     highPriorityThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true;
-  const isBackgroundAgent = (thread: EnvironmentThreadShell) =>
-    backgroundAgentOrderByKey?.has(`${thread.environmentId}:${thread.id}`) === true;
-  const criticalPriorityOf = (thread: EnvironmentThreadShell): CriticalPriorityEntry | null =>
-    criticalPriorityByKey?.get(`${thread.environmentId}:${thread.id}`) ?? null;
   const promoteHighPriority = (list: readonly EnvironmentThreadShell[]) => {
     if (!highPriorityThreadKeys || highPriorityThreadKeys.size === 0) return list;
     let hasHigh = false;
@@ -808,8 +854,6 @@ export function buildThreadListV2Items(input: {
         snoozed: snoozedThreads.has(thread),
         pinned: pinnedThreads.has(thread),
         highPriority: isHighPriority(thread),
-        criticalPriority: criticalPriorityOf(thread),
-        backgroundAgent: isBackgroundAgent(thread),
         wokeAt: slim.has(thread) ? null : resolveThreadListV2WokeAt(thread, { now }),
         isLast: index === results.length - 1,
       })),
@@ -826,29 +870,35 @@ export function buildThreadListV2Items(input: {
     };
   }
 
-  if (input.backgroundOnly === true) {
-    const backgroundThreads = partition.visibleThreads
-      .filter((thread) => isBackgroundAgent(thread))
-      .sort((left, right) => {
-        const leftOrder =
-          backgroundAgentOrderByKey?.get(`${left.environmentId}:${left.id}`) ?? 0;
-        const rightOrder =
-          backgroundAgentOrderByKey?.get(`${right.environmentId}:${right.id}`) ?? 0;
-        return leftOrder - rightOrder || left.createdAt.localeCompare(right.createdAt);
-      });
-    const bgItems: ThreadListV2Item[] = backgroundThreads.map((thread, index) => ({
-      thread,
-      variant: "card",
-      snoozed: false,
-      pinned: thread.pinnedAt != null,
-      highPriority: isHighPriority(thread),
-      criticalPriority: criticalPriorityOf(thread),
-      backgroundAgent: true,
-      wokeAt: resolveThreadListV2WokeAt(thread, { now }),
-      isLast: index === backgroundThreads.length - 1,
-    }));
+  if (input.focus) {
+    const { servers, expanded } = input.focus;
+    const view = selectFocus({
+      servers,
+      threads: partition.searchableThreads,
+      allThreads: input.focus.allThreads ?? input.threads,
+      scopedProjectKeys,
+      environmentId: input.environmentId,
+      now,
+    });
+    const snoozed = new Set(partition.snoozedThreads);
+    const pinned = new Set(partition.pinnedThreads);
     return {
-      items: bgItems,
+      focus: { view, expanded },
+      items: focusLanes.flatMap((lane) => {
+        const rows = visibleFocusRows(view, lane, expanded);
+        return rows.map(({ thread, receded, deadlineAt }, index): ThreadListV2Item => ({
+          thread,
+          variant: "card",
+          snoozed: snoozed.has(thread),
+          pinned: pinned.has(thread),
+          highPriority: isHighPriority(thread),
+          wokeAt: resolveThreadListV2WokeAt(thread, { now }),
+          isLast: index === rows.length - 1,
+          receded,
+          countdown:
+            lane === "now" ? null : (focusCountdown(deadlineAt, now, input.resolve)?.text ?? null),
+        }));
+      }),
       hiddenSettledCount: 0,
       listedSettledThreads: [],
       workingCount: 0,
@@ -857,50 +907,28 @@ export function buildThreadListV2Items(input: {
       snoozedShelfHeaderIndex: null,
       settledCount: 0,
       settledShelfHeaderIndex: null,
-      nextSnoozeWakeAt: null,
-      contentOnlyThreadKeys: new Set<string>(),
+      nextSnoozeWakeAt: partition.nextSnoozeWakeAt,
+      contentOnlyThreadKeys: new Set(),
     };
   }
 
-  const criticalThreads = partition.visibleThreads
-    .filter((thread) => criticalPriorityOf(thread) !== null)
-    .sort((left, right) =>
-      (criticalPriorityOf(right)?.triggeredAt ?? "").localeCompare(
-        criticalPriorityOf(left)?.triggeredAt ?? "",
-      ),
-    );
-  const criticalKeySet = new Set(
-    criticalThreads.map((thread) => `${thread.environmentId}:${thread.id}`),
-  );
-  const excludeForMain = (thread: EnvironmentThreadShell) => {
-    const key = `${thread.environmentId}:${thread.id}`;
-    return criticalKeySet.has(key) || isBackgroundAgent(thread);
-  };
-
   // A pending reorder can split a group, so its members are put back together.
   const orderedPinned = adjacentGroupMembers(
-    applyPendingThreadOrder(
-      partition.pinnedThreads.filter((candidate) => !excludeForMain(candidate)),
-      "pinned",
-      pending,
-    ),
+    applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending),
   );
   const orderedActive = promoteHighPriority(
-    (projectFolders !== null || workingShelfEnabled
+    projectFolders !== null || workingShelfEnabled
       ? partition.activeThreads
       : adjacentGroupMembers(
           applyPendingThreadOrder(partition.activeThreads, "active", pending),
           true,
-        )
-    ).filter((thread) => !excludeForMain(thread)),
+        ),
   );
   const selectedThreadKey = input.selectedThreadKey ?? null;
   const shelves = deriveThreadListShelves({
-    workingThreads: promoteHighPriority(
-      partition.workingThreads.filter((thread) => !excludeForMain(thread)),
-    ),
-    snoozedThreads: partition.snoozedThreads.filter((thread) => !excludeForMain(thread)),
-    settledThreads: partition.settledThreads.filter((thread) => !excludeForMain(thread)),
+    workingThreads: promoteHighPriority(partition.workingThreads),
+    snoozedThreads: partition.snoozedThreads,
+    settledThreads: partition.settledThreads,
     workingShelfExpanded: input.workingShelfExpanded === true,
     snoozedShelfExpanded: input.snoozedShelfExpanded === true,
     settledShelfExpanded: input.settledShelfExpanded !== false,
@@ -912,19 +940,6 @@ export function buildThreadListV2Items(input: {
   });
 
   const items: ThreadListV2Item[] = [];
-  for (const thread of criticalThreads) {
-    items.push({
-      thread,
-      variant: "card",
-      snoozed: false,
-      pinned: thread.pinnedAt != null,
-      highPriority: isHighPriority(thread),
-      criticalPriority: criticalPriorityOf(thread),
-      backgroundAgent: isBackgroundAgent(thread),
-      wokeAt: resolveThreadListV2WokeAt(thread, { now }),
-      isLast: false,
-    });
-  }
   const orderedPinnedGroups = threadGroupRows(orderedPinned);
   for (const thread of orderedPinned) {
     items.push({
@@ -934,8 +949,6 @@ export function buildThreadListV2Items(input: {
       snoozed: false,
       pinned: thread.pinnedAt != null,
       highPriority: isHighPriority(thread),
-      criticalPriority: null,
-      backgroundAgent: false,
       wokeAt: resolveThreadListV2WokeAt(thread, { now }),
       isLast: false,
     });

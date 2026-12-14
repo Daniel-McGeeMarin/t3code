@@ -58,8 +58,6 @@ import {
   PinIcon,
   PinOffIcon,
   ShieldQuestionIcon,
-  SirenIcon,
-  VolumeXIcon,
   SquarePenIcon,
   TerminalIcon,
   Undo2Icon,
@@ -87,10 +85,6 @@ import { useRightPanelStore } from "../../rightPanelStore";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useUiStateStore } from "../../uiStateStore";
 import { useIsThreadHighPriority } from "../../hooks/useThreadPriority";
-import {
-  useBackgroundAndCriticalActions,
-  useThreadCriticalPriority,
-} from "../../hooks/useBackgroundAgents";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
@@ -148,10 +142,6 @@ import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import { InlineButton } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
-import {
-  silenceCriticalPrioritySound,
-  useIsCriticalThreadRinging,
-} from "../ThreadCriticalPriorityCoordinator";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   SidebarThreadHostPressureIcon,
@@ -317,6 +307,7 @@ function SidebarProviderStack(props: {
 
 function SidebarThreadTooltip({
   thread,
+  deadlineLabel,
   project,
   projectIconFallbacks,
   projectDisplayName,
@@ -332,6 +323,7 @@ function SidebarThreadTooltip({
   terminalProcessCount,
 }: {
   thread: SidebarThreadSummary;
+  deadlineLabel?: string | undefined;
   project: ProjectFaviconProject | null;
   projectIconFallbacks: ReadonlyArray<ProjectFaviconProject>;
   projectDisplayName: string | null;
@@ -397,6 +389,12 @@ function SidebarThreadTooltip({
               className="size-3 shrink-0 stroke-muted-foreground"
             />
             <div className="min-w-0 truncate text-foreground/75">{environmentLabel}</div>
+          </div>
+        ) : null}
+        {deadlineLabel ? (
+          <div className="flex min-w-0 items-center gap-2 text-foreground/75">
+            <ClockIcon className="size-3 shrink-0 stroke-muted-foreground" />
+            {deadlineLabel}
           </div>
         ) : null}
         {thread.branch ? (
@@ -687,6 +685,8 @@ function TopStatusIcon(props: { icon: keyof typeof TOP_STATUS_ICONS; className: 
 }
 
 type SidebarThreadRowProps = {
+  countdown?: { text: string; title: string; late: boolean } | null;
+  receded?: boolean | undefined;
   thread: SidebarThreadSummary;
   // "folder" is a one-line row inside a boring sidebar project folder;
   // "folder-multiline" adds the card's top and bottom line items under it.
@@ -725,6 +725,7 @@ type SidebarThreadRowProps = {
   // Read at click time; a prop would re-render every row on entering or leaving a thread route.
   readOpensPullRequestsInRightPanel: () => boolean;
   jumpLabel: string | null;
+  priorityShortcutLabel?: string | null;
   environmentLabel: string | null;
   environmentMachine: EnvironmentMachineKind;
   project: EnvironmentProject | null;
@@ -881,10 +882,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const isRegeneratingTitle = thread.titleRegeneration != null;
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
   const isHighPriority = useIsThreadHighPriority(threadRef);
-  const criticalPriority = useThreadCriticalPriority(threadRef);
-  const isCriticalPriority = criticalPriority !== null;
-  const isCriticalRinging = useIsCriticalThreadRinging(threadKey);
-  const { clearCriticalPriority } = useBackgroundAndCriticalActions();
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
   const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
   const openPrLink = useOpenPrLink();
@@ -1050,6 +1047,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const detailsTooltip = (
     <SidebarThreadTooltip
       thread={checkoutThread}
+      deadlineLabel={props.countdown?.title}
       project={props.project}
       projectIconFallbacks={projectIconFallbacks}
       projectDisplayName={props.projectDisplayName}
@@ -1198,26 +1196,23 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     variantAction === "unsettle" &&
       !props.isActive &&
       "[&:not(:hover):not(:focus-within)_*:not(.live-activity-focus_*)]:text-secondary-label",
-    isCriticalPriority
-      ? "critical-priority-row text-sidebar-foreground"
-      : props.isActive
-        ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70 forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
-        : isSelected || props.sweepAction !== null
-          ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
-          : hasUnsentDraft
-            ? cn(draftSurfaceClassName, "text-sidebar-foreground")
-            : isHighPriority
-              ? "bg-amber-500/[0.045] text-sidebar-foreground hover:bg-amber-500/[0.09]"
-              : shouldRecede
-                ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
-    isCriticalPriority
-      ? "before:pointer-events-none before:absolute before:inset-y-1 before:left-0 before:w-1 before:rounded-full before:bg-red-500"
-      : isHighPriority &&
-          "before:pointer-events-none before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-amber-500/85",
+    props.isActive
+      ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70 forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
+      : isSelected || props.sweepAction !== null
+        ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+        : hasUnsentDraft
+          ? cn(draftSurfaceClassName, "text-sidebar-foreground")
+          : isHighPriority
+            ? "bg-warning/[0.045] text-sidebar-foreground hover:bg-warning/[0.09]"
+            : shouldRecede
+              ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+              : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
+    isHighPriority &&
+      "before:pointer-events-none before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-warning/85",
     shouldRecede &&
       (status === "preparing" || status === "working") &&
       "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
+    props.receded && "opacity-60 hover:opacity-100 focus-within:opacity-100",
     isFileDragOver && "ring-1 ring-inset ring-primary/70",
     isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
     props.sortable?.isDragging &&
@@ -1259,7 +1254,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
-    statusLabel: pendingSync ? gt`Pending` : (topStatus?.label ?? null),
+    statusLabel: props.countdown?.text ?? (pendingSync ? gt`Pending` : (topStatus?.label ?? null)),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
@@ -1402,62 +1397,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <SquarePenIcon aria-hidden className={draftPenClassName} />
     </SharedTooltipTrigger>
   ) : null;
-  const handleClearCriticalClick = (event: ReactMouseEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-    clearCriticalPriority(threadRef);
-  };
-  const handleSilenceCriticalClick = (event: ReactMouseEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-    silenceCriticalPrioritySound(threadKey);
-  };
-  const priorityIndicator = isCriticalPriority ? (
-    !sortable?.isDragging ? (
-      <span className="inline-flex items-center gap-1">
-        {isCriticalRinging ? (
-          <SharedTooltipTrigger
-            render={
-              <button
-                type="button"
-                aria-label={gt`Silence alert sound`}
-                data-testid={`sidebar-critical-silence-${thread.id}`}
-                onClick={handleSilenceCriticalClick}
-                className="inline-flex cursor-pointer items-center rounded-sm text-red-500 outline-none transition-colors hover:text-red-300 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-              />
-            }
-            label={gt`Silence alert sound (keeps critical priority)`}
-          >
-            <VolumeXIcon aria-hidden className="size-3.5 shrink-0" />
-          </SharedTooltipTrigger>
-        ) : null}
-        <SharedTooltipTrigger
-          render={
-            <button
-              type="button"
-              aria-label={gt`Clear critical priority`}
-              data-testid={`sidebar-critical-indicator-${thread.id}`}
-              onClick={handleClearCriticalClick}
-              className="inline-flex cursor-pointer items-center rounded-sm text-red-500 outline-none transition-colors hover:text-red-400 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            />
-          }
-          label={
-            criticalPriority.reason
-              ? gt`Critical priority: ${{ reason: criticalPriority.reason }} · Click to clear`
-              : gt`Critical priority · Click to clear`
-          }
-        >
-          <SirenIcon aria-hidden className="size-3.5 shrink-0 animate-pulse" />
-        </SharedTooltipTrigger>
-      </span>
-    ) : (
-      <SirenIcon
-        aria-label={gt`Critical priority`}
-        role="img"
-        className="size-3.5 shrink-0 text-red-500 animate-pulse"
-      />
-    )
-  ) : isHighPriority ? (
+  const priorityIndicator = isHighPriority ? (
     !sortable?.isDragging ? (
       <SharedTooltipTrigger
         render={
@@ -1465,13 +1405,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             aria-label={gt`High priority`}
             role="img"
             data-testid={`sidebar-priority-indicator-${thread.id}`}
-            className="inline-flex items-center rounded-sm text-amber-500"
+            className="inline-flex items-center rounded-sm text-warning-foreground"
           />
         }
         label={
-          <>
-            <T>High priority · Right-click or Ctrl+I to change</T>
-          </>
+          <span className="flex items-center gap-1.5">
+            {gt`High priority`}
+            {props.isActive && canOperateThread && props.priorityShortcutLabel ? (
+              <Kbd>{props.priorityShortcutLabel}</Kbd>
+            ) : null}
+          </span>
         }
       >
         <ChevronsUpIcon aria-hidden className="size-3.5 shrink-0" />
@@ -1480,7 +1423,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <ChevronsUpIcon
         aria-label={gt`High priority`}
         role="img"
-        className="size-3.5 shrink-0 text-amber-500"
+        className="size-3.5 shrink-0 text-warning-foreground"
       />
     )
   ) : null;
@@ -1617,7 +1560,21 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       </SharedTooltipTrigger>
     ) : null;
   // The status takes the time's place, wherever the layout puts the time.
-  const statusNode = pendingSync ? (
+  const statusNode = props.countdown ? (
+    <SharedTooltipTrigger
+      label={props.countdown.title}
+      render={
+        <span
+          className={cn(
+            "pointer-events-auto whitespace-nowrap tabular-nums",
+            props.countdown.late && "text-warning-foreground",
+          )}
+        />
+      }
+    >
+      {props.countdown.text}
+    </SharedTooltipTrigger>
+  ) : pendingSync ? (
     <PendingSyncLabel />
   ) : topStatus ? (
     isWokeStatus ? (

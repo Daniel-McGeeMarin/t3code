@@ -14,10 +14,6 @@ export type ThreadActionMenuId =
   | "unpin"
   | "priority-high"
   | "priority-default"
-  | "priority-critical"
-  | "priority-clear-critical"
-  | "background-add"
-  | "background-remove"
   | "settle"
   | "unsettle"
   | "auto-settle"
@@ -123,8 +119,6 @@ export interface ThreadActionMenuState {
   readonly branch: string | null;
   readonly isPinned: boolean;
   readonly isHighPriority?: boolean;
-  readonly isCriticalPriority?: boolean;
-  readonly isBackgroundAgent?: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
   readonly isSnoozed: boolean;
@@ -180,10 +174,6 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "project-settings",
     "priority-high",
     "priority-default",
-    "priority-critical",
-    "priority-clear-critical",
-    "background-add",
-    "background-remove",
     "mark-unread",
     "share-guest",
     "copy",
@@ -269,10 +259,6 @@ export const THREAD_ACTION_SHORTCUTS: Partial<Record<ThreadActionMenuId, Keybind
   unpin: "thread.pin",
   "priority-high": "thread.priority",
   "priority-default": "thread.priority",
-  "priority-critical": "thread.critical",
-  "priority-clear-critical": "thread.critical",
-  "background-add": "thread.background",
-  "background-remove": "thread.background",
   "regenerate-title": "thread.regenerateTitle",
 };
 
@@ -394,15 +380,6 @@ export function buildSidebarThreadMenuItems(
   resolve: MessageResolver = m,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
   const status: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
-    ...(state.isCriticalPriority
-      ? [
-          {
-            id: "priority-clear-critical" as const,
-            label: resolve(msg("Clear critical priority")),
-            destructive: true,
-          },
-        ]
-      : []),
     ...(state.supports.pinning
       ? [
           state.isPinned
@@ -421,23 +398,6 @@ export function buildSidebarThreadMenuItems(
       : {
           id: "priority-high" as const,
           label: resolve(msg("High priority")),
-        },
-    ...(!state.isCriticalPriority
-      ? [
-          {
-            id: "priority-critical" as const,
-            label: resolve(msg("Critical priority")),
-          },
-        ]
-      : []),
-    state.isBackgroundAgent
-      ? {
-          id: "background-remove" as const,
-          label: resolve(msg("Remove from background agents")),
-        }
-      : {
-          id: "background-add" as const,
-          label: resolve(msg("Move to background agents")),
         },
     ...(state.supports.snooze
       ? [
@@ -592,16 +552,6 @@ export function buildThreadActionMenuItems(
   resolve: MessageResolver = m,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
   const menuItems: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
-    ...(state.isCriticalPriority
-      ? [
-          {
-            id: "priority-clear-critical" as const,
-            label: resolve(msg("Clear critical priority")),
-            icon: "siren",
-            destructive: true,
-          },
-        ]
-      : []),
     // The way back leads a popped-out thread's menu.
     ...(state.canPopout && state.isPoppedOut
       ? [
@@ -650,26 +600,6 @@ export function buildThreadActionMenuItems(
           id: "priority-high" as const,
           label: resolve(msg("High priority")),
           icon: "chevrons-up",
-        },
-    ...(!state.isCriticalPriority
-      ? [
-          {
-            id: "priority-critical" as const,
-            label: resolve(msg("Critical priority")),
-            icon: "siren",
-          },
-        ]
-      : []),
-    state.isBackgroundAgent
-      ? {
-          id: "background-remove" as const,
-          label: resolve(msg("Remove from background agents")),
-          icon: "bot",
-        }
-      : {
-          id: "background-add" as const,
-          label: resolve(msg("Move to background agents")),
-          icon: "bot",
         },
     ...(state.supports.settlement
       ? [

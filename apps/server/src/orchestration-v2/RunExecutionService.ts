@@ -42,6 +42,8 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
+import type * as SqlClient from "effect/sql/SqlClient";
+import { makeLivenessReporter } from "../factory/ThreadAlerts.ts";
 import * as Stream from "effect/Stream";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
@@ -741,6 +743,7 @@ export const layer: Layer.Layer<
   RunExecutionServiceV2,
   never,
   | CheckpointService.CheckpointServiceV2
+  | SqlClient.SqlClient
   | EventSink.EventSinkV2
   | IdAllocator.IdAllocatorV2
   | ProviderEventIngestor.ProviderEventIngestorV2
@@ -753,6 +756,7 @@ export const layer: Layer.Layer<
   RunExecutionServiceV2,
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
+    const reportLiveness = yield* makeLivenessReporter;
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const eventSink = yield* EventSink.EventSinkV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -2069,8 +2073,13 @@ export const layer: Layer.Layer<
           liveness.progress(clock.currentTimeMillisUnsafe(), true),
         );
         const monitor = liveness
-          .watch(input.session, input.run.threadId, input.run.id, () =>
-            Ref.getUnsafe(rootTerminalSeen) ? undefined : Ref.getUnsafe(latestRootProviderTurn),
+          .watch(
+            input.session,
+            input.run.threadId,
+            input.run.id,
+            () =>
+              Ref.getUnsafe(rootTerminalSeen) ? undefined : Ref.getUnsafe(latestRootProviderTurn),
+            (reason) => reportLiveness(input.run.threadId, input.run.id, reason),
           )
           .pipe(
             Effect.flatMap(({ turn, result }) =>

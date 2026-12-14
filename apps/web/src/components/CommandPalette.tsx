@@ -1,8 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
-import { DecisionRecall } from "./factory/FactoryHost";
-import { openLineageTree, openOpsDrawer, useFactoryOps } from "./factory/factoryStore";
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
 import { threadPullRequestLinkMode } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
@@ -76,14 +74,13 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
-  HistoryIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
+  ListFilterIcon,
   PaletteIcon,
   RotateCcwIcon,
   SettingsIcon,
-  ShieldCheckIcon,
   MonitorIcon,
   PinIcon,
   PinOffIcon,
@@ -91,7 +88,6 @@ import {
   SquarePenIcon,
   TextSearchIcon,
   UserPlusIcon,
-  WaypointsIcon,
   WorkflowIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
@@ -131,6 +127,10 @@ import { useClientSettings } from "../hooks/useSettings";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
+import { focusEnvironment } from "../state/focus";
+import { focusTime } from "@t3tools/client-runtime/state/focus";
+import { toggleSidebarFocus } from "../hooks/useFocusPreference";
+import { useDebouncedValue } from "../state/queries";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesystem";
 import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
@@ -361,10 +361,8 @@ export function CommandPalette({ children }: { children: ReactNode }) {
   useCommandPaletteMount();
   const state = useCommandPaletteStore();
   const setOpen = (open: boolean) => dispatchCommandPalette({ _tag: "SetOpen", open });
-  const openChildSearch = (
-    mode: "files" | "content" | "recall",
-    context: CommandPaletteReturnContext,
-  ) => dispatchCommandPalette({ _tag: "OpenChildSearch", mode, context });
+  const openChildSearch = (mode: "files" | "content", context: CommandPaletteReturnContext) =>
+    dispatchCommandPalette({ _tag: "OpenChildSearch", mode, context });
   const composerHandleRef = useRef<ChatComposerHandle | null>(null);
 
   return (
@@ -396,7 +394,6 @@ export function CommandPalette({ children }: { children: ReactNode }) {
           setOpen={setOpen}
           openChildSearch={openChildSearch}
           initialContext={state.restoredSearch}
-          recallQuery={state.parentSearch?.query ?? ""}
         />
       </CommandDialog>
     </ComposerHandleContext>
@@ -414,11 +411,10 @@ function CommandPaletteDialog(props: {
   readonly openIntent: CommandPaletteOpenIntent | null;
   readonly setOpen: (open: boolean) => void;
   readonly openChildSearch: (
-    mode: "files" | "content" | "recall",
+    mode: "files" | "content",
     context: CommandPaletteReturnContext,
   ) => void;
   readonly initialContext: CommandPaletteReturnContext | undefined;
-  readonly recallQuery: string;
 }) {
   const gt = useGT();
   const composerHandleRef = useComposerHandleContext();
@@ -430,14 +426,9 @@ function CommandPaletteDialog(props: {
           ? gt`File picker`
           : props.mode === "content"
             ? gt`Search project contents`
-            : props.mode === "recall"
-              ? gt`Decision recall`
-              : gt`Command palette`
+            : gt`Command palette`
       }
-      className={cn(
-        "overflow-hidden",
-        (props.mode === "content" || props.mode === "recall") && "h-105",
-      )}
+      className={cn("overflow-hidden", props.mode === "content" && "h-105")}
       data-command-palette="true"
       data-palette-mode={props.mode}
       data-testid="command-palette"
@@ -460,12 +451,6 @@ function CommandPaletteDialog(props: {
         <ProjectFilePicker setOpen={props.setOpen} />
       ) : props.mode === "content" ? (
         <ProjectContentSearchDialog onOpenChange={props.setOpen} />
-      ) : props.mode === "recall" ? (
-        <DecisionRecall
-          key={props.session}
-          initialQuery={props.recallQuery}
-          setOpen={props.setOpen}
-        />
       ) : (
         <OpenCommandPaletteDialog
           key={props.session}
@@ -483,7 +468,7 @@ function OpenCommandPaletteDialog(props: {
   readonly openIntent: CommandPaletteOpenIntent | null;
   readonly setOpen: (open: boolean) => void;
   readonly openChildSearch: (
-    mode: "files" | "content" | "recall",
+    mode: "files" | "content",
     context: CommandPaletteReturnContext,
   ) => void;
   readonly initialContext: CommandPaletteReturnContext | undefined;
@@ -561,7 +546,6 @@ function OpenCommandPaletteDialog(props: {
   });
   const { scratchEnvironmentId, scratchWorkspaceRootFor, startScratchThread } = useScratchProject();
   const startTriage = useStartTriage();
-  const factoryAvailable = useFactoryOps((state) => state.availability === "available");
   const lookupRepository = useAtomQueryRunner(sourceControlEnvironment.repository, {
     reportFailure: false,
   });
@@ -655,6 +639,9 @@ function OpenCommandPaletteDialog(props: {
   });
   const currentView = viewStack.at(-1)?.view ?? null;
   const threadSearchQuery = currentView === null && !isActionsOnly ? deferredQuery : "";
+  const hasFocus = useAtomValue(focusEnvironment.servers).length > 0;
+  const decisionQuery = useDebouncedValue(hasFocus ? threadSearchQuery.trim() : "", 180);
+  const decisionHits = useAtomValue(focusEnvironment.decisions(decisionQuery));
   const [previousThreadSearchQuery, setPreviousThreadSearchQuery] = useState(threadSearchQuery);
   if (previousThreadSearchQuery !== threadSearchQuery) {
     setPreviousThreadSearchQuery(threadSearchQuery);
@@ -1902,43 +1889,6 @@ function OpenCommandPaletteDialog(props: {
     },
   });
 
-  if (factoryAvailable) {
-    actionItems.push(
-      {
-        kind: "action",
-        value: "action:recall-decision",
-        searchTerms: ["recall", "decision", "decided", "lineage", "history", "why"],
-        title: gt`Recall a decision`,
-        icon: <HistoryIcon className={ITEM_ICON_CLASS} />,
-        keepOpen: true,
-        shortcutCommand: "commandPalette.toggle",
-        run: async () => {
-          openChildSearch("recall", { query, linkedThreadSearch });
-        },
-      },
-      {
-        kind: "action",
-        value: "action:open-chat-lineage",
-        searchTerms: ["lineage", "tree", "detour", "spinoff", "fork", "family", "map"],
-        title: gt`Open chat lineage`,
-        icon: <WaypointsIcon className={ITEM_ICON_CLASS} />,
-        run: async () => {
-          openLineageTree();
-        },
-      },
-      {
-        kind: "action",
-        value: "action:open-operations",
-        searchTerms: ["ops", "operations", "incidents", "ledger", "handoffs", "slots", "health"],
-        title: gt`Open operations`,
-        icon: <ShieldCheckIcon className={ITEM_ICON_CLASS} />,
-        run: async () => {
-          openOpsDrawer();
-        },
-      },
-    );
-  }
-
   if (newProjectEnvironmentOptions.length > 0) {
     actionItems.push({
       kind: "action",
@@ -2090,6 +2040,18 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  if (hasFocus)
+    actionItems.push({
+      kind: "action",
+      value: "action:sidebar-focus",
+      searchTerms: ["sidebar", "focus", "all", "threads"],
+      title: gt`Toggle Focus`,
+      icon: <ListFilterIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "sidebar.focus",
+      run: async () => {
+        toggleSidebarFocus();
+      },
+    });
   actionItems.push({
     kind: "action",
     value: "action:usage",
@@ -2278,6 +2240,39 @@ function OpenCommandPaletteDialog(props: {
     );
     return { ...group, items: group.items.map((item) => jumpItems.get(item.value) ?? item) };
   });
+  if (!isLinkedThreadSearch && decisionQuery === threadSearchQuery.trim() && decisionHits.length) {
+    const items = decisionHits.flatMap((hit): CommandPaletteActionItem[] => {
+      const ref = scopeThreadRef(hit.environmentId, hit.threadId);
+      if (
+        hiddenKeys.has(scopedThreadKey(ref)) ||
+        (hidingAnywhere &&
+          !threads.some((t) => t.environmentId === hit.environmentId && t.id === hit.threadId))
+      )
+        return [];
+      const machine =
+        environmentLabelById.size > 1 ? environmentLabelById.get(hit.environmentId) : null;
+      return [
+        {
+          kind: "action",
+          value: "decision:" + scopedThreadKey(ref) + ":" + hit.id,
+          searchTerms: [hit.text, hit.threadTitle],
+          title: hit.text,
+          description: [hit.threadTitle, machine].filter(Boolean).join(" · "),
+          descriptionBelow: true,
+          icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
+          timestamp: focusTime(hit.createdAt, true),
+          threadRef: ref,
+          run: async () => {
+            await navigate({
+              to: "/$environmentId/$threadId",
+              params: buildThreadRouteParams(ref),
+            });
+          },
+        },
+      ];
+    });
+    if (items.length) filteredGroups.push({ value: "decisions", label: gt`Decisions`, items });
+  }
 
   function captureProjectViewCurrent(): () => boolean {
     const palette = useCommandPaletteStore.getState();

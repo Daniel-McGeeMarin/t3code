@@ -32,11 +32,12 @@ export const make = Effect.gen(function* () {
   const decide = Effect.fn("ReviewBudgetService.decide")(function* (
     threadId: string,
     choice: string,
+    openedAt?: string,
   ) {
     if (!["finish", "park"].includes(choice))
       return yield* invalid("Choose finish or park. Review rounds cannot exceed two.");
     const rows = yield* sql`UPDATE review_decisions SET choice=${choice},updated_at=${yield* nowIso}
-      WHERE thread_id=${threadId} AND choice IS NULL RETURNING thread_id`;
+      WHERE thread_id=${threadId} AND choice IS NULL AND (${openedAt ?? null} IS NULL OR updated_at=${openedAt ?? null}) RETURNING thread_id`;
     if (!rows.length) return yield* invalid("No pending review decision for this thread.");
   });
   return { reserve, release, decide };

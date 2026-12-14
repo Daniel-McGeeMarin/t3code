@@ -552,8 +552,7 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "thread.pin": msg("Thread: Pin"),
   "thread.popout": msg("Thread: Pop Out into Window"),
   "thread.priority": msg("Thread: Toggle High Priority"),
-  "thread.critical": msg("Thread: Toggle Critical Priority"),
-  "thread.background": msg("Thread: Toggle Background Agent"),
+  "sidebar.focus": msg("Sidebar: Toggle Focus"),
   "thread.regenerateTitle": msg("Thread: Regenerate Title"),
   "thread.undo": msg("Thread: Undo"),
 };

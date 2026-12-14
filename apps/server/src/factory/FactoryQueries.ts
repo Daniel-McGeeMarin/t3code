@@ -1,4 +1,5 @@
 import type {
+  DecisionHits,
   FactoryLineage,
   FactoryRecall,
   LineageTreeNode,
@@ -48,7 +49,28 @@ function forest(rows: ReadonlyArray<ThreadRow>) {
 }
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const load = Effect.fn("FactoryQueries.load")(function* () {
+  const load = Effect.fn("FactoryQueries.load")(function* (threadId?: string) {
+    // Follow native roots and explicit splits before doing any per-thread
+    // message or run lookups. UNION visits a linked family just once, even
+    // for a cycle. Match the shell's root expression index verbatim.
+    const scope = !threadId
+      ? sql``
+      : sql`AND t.thread_id IN (
+      WITH RECURSIVE members(id) AS (
+        SELECT thread_id FROM orchestration_v2_projection_threads
+          WHERE thread_id=${threadId} AND deleted_at IS NULL
+        UNION
+        SELECT coalesce(s.parent_id,json_extract(child.payload_json,'$.lineage.rootThreadId'))
+          FROM members m JOIN orchestration_v2_projection_threads child ON child.thread_id=m.id
+          LEFT JOIN factory_splits s ON s.child_id=m.id WHERE child.deleted_at IS NULL
+        UNION
+        SELECT child.thread_id FROM members m JOIN orchestration_v2_projection_threads child
+          ON CASE WHEN json_valid(child.payload_json) THEN json_extract(child.payload_json, '$.lineage.rootThreadId') END=m.id
+          WHERE child.deleted_at IS NULL
+        UNION
+        SELECT s.child_id FROM members m JOIN factory_splits s ON s.parent_id=m.id
+      ) SELECT id FROM members
+    )`;
     const rows = yield* sql<ThreadRow>`
       WITH counts AS (
         SELECT thread_id, sum(kind='artifact') artifacts, sum(kind IN ('want','open')) blockers,
@@ -69,11 +91,17 @@ export const make = Effect.gen(function* () {
           ORDER BY m.created_at,m.rowid LIMIT 1)) latestCharter
       FROM orchestration_v2_projection_threads t LEFT JOIN factory_splits s ON t.thread_id=s.child_id
       LEFT JOIN counts c ON c.thread_id=t.thread_id LEFT JOIN waiting w ON t.thread_id=w.consumer
-      WHERE t.deleted_at IS NULL ORDER BY t.updated_at DESC,t.thread_id`;
+      WHERE t.deleted_at IS NULL ${scope} ORDER BY t.updated_at DESC,t.thread_id`;
     return forest(rows);
   });
-  const lineage = Effect.fn("FactoryQueries.lineage")(function* () {
-    const { roots, totalThreads } = yield* load();
+  const lineage = Effect.fn("FactoryQueries.lineage")(function* (threadId?: string) {
+    const { roots, totalThreads, family } = yield* load(threadId);
+    if (threadId) {
+      const root = family.get(threadId);
+      const count = (node: Node): number =>
+        1 + node.children.reduce((n, child) => n + count(child), 0);
+      return { roots: root ? [root] : [], totalThreads: root ? count(root) : 0 };
+    }
     return { roots, totalThreads } satisfies FactoryLineage;
   });
   const recall = Effect.fn("FactoryQueries.recall")(function* (query: string) {
@@ -129,5 +157,18 @@ export const make = Effect.gen(function* () {
       elapsedMs: (yield* Clock.currentTimeMillis) - start,
     } satisfies FactoryRecall;
   });
-  return { lineage, recall };
+  // Palette queries run as the user types. Search only decisions and load
+  // their thread titles, without walking the entire message archive.
+  const decisions = Effect.fn("FactoryQueries.decisions")(function* (query: string) {
+    const q = query.trim().toLowerCase();
+    if (!q || q.length > 240) return [];
+    return yield* sql<DecisionHits[number]>`
+      SELECT l.id,l.thread_id AS threadId,t.title AS threadTitle,l.text,
+        l.evidence_message_id AS evidenceMessageId,l.created_at AS createdAt
+      FROM current_thread_ledger l JOIN orchestration_v2_projection_threads t ON t.thread_id=l.thread_id
+      WHERE t.deleted_at IS NULL AND l.status='active' AND l.kind='decision'
+        AND (instr(lower(l.text),${q})>0 OR instr(lower(t.title),${q})>0)
+      ORDER BY l.created_at DESC LIMIT 8`;
+  });
+  return { lineage, recall, decisions };
 });

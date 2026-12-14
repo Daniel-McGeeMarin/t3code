@@ -1,5 +1,6 @@
 import {
   MAX_KEYBINDINGS_COUNT,
+  STATIC_KEYBINDING_COMMANDS,
   canonicalJsonDigest,
   type KeybindingRule,
   type ResolvedKeybindingsConfig,
@@ -16,6 +17,18 @@ import {
   mergeWithDefaultKeybindings,
   resolveShortcutForComposerModifier,
 } from "./keybindings.ts";
+
+it("keeps just the Focus toggle, human priority and ordinary composer shortcuts", () => {
+  const keys = (command: KeybindingRule["command"]) =>
+    DEFAULT_KEYBINDINGS.filter((rule) => rule.command === command).map((rule) => rule.key);
+  expect(keys("sidebar.focus")).toEqual(["alt+a"]);
+  expect(keys("thread.priority")).toEqual(["mod+i"]);
+  expect(keys("composer.sendBackground")).toEqual(["mod+enter", "mod+alt+enter"]);
+  expect(
+    STATIC_KEYBINDING_COMMANDS.filter((id) => /^thread\.(critical|background)/.test(id)),
+  ).toEqual([]);
+  expect(DEFAULT_KEYBINDINGS.filter(({ key }) => /^alt\+(shift|[zxcvbnm])$/.test(key))).toEqual([]);
+});
 
 describe("KEYBINDINGS_DEFAULTS_DIGEST", () => {
   it("computes a stable deterministic hex digest that changes when defaults change", () => {

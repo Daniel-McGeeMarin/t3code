@@ -2,7 +2,6 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useThreadActions } from "./useThreadActions";
-import { useBackgroundAgentsStore } from "./useBackgroundAgents";
 import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { toastManager } from "../components/ui/toast";
@@ -276,39 +275,6 @@ describe("settle and snooze Undo", () => {
       environmentId: target.environmentId,
       input: { threadId: target.threadId, snoozedUntil },
     });
-  });
-
-  it("auto-removes a background agent when settled and restores its order on Undo", async () => {
-    const key = `${target.environmentId}:${target.threadId}`;
-    useBackgroundAgentsStore.getState().setPendingBackground(key, 420);
-    try {
-      const actions = useThreadActions();
-      await actions.settleThread(target);
-      expect(commands.updateSettings).toHaveBeenCalledWith({
-        environmentId: target.environmentId,
-        input: {
-          patch: {
-            backgroundAgentThreads: {
-              [target.threadId]: null,
-            },
-          },
-        },
-      });
-      await currentUndo()();
-      expect(commands.unsettle).toHaveBeenCalledOnce();
-      expect(commands.updateSettings).toHaveBeenLastCalledWith({
-        environmentId: target.environmentId,
-        input: {
-          patch: {
-            backgroundAgentThreads: {
-              [target.threadId]: 420,
-            },
-          },
-        },
-      });
-    } finally {
-      useBackgroundAgentsStore.getState().clearPendingBackground(key);
-    }
   });
 
   // regression: #12972 the sidebar undo notice must reverse a snooze

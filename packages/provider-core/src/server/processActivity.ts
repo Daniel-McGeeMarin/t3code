@@ -9,8 +9,7 @@ const sample = Effect.fn("processActivity.sample")(function* (
   root: number,
   threadId: string,
 ) {
-  const cpu = new Map<string, number>();
-  const sockets = new Set<string>();
+  const counters = new Map<string, { cpu: number; io: number | null }>();
   const visited = new Set<number>();
   const queue = [root];
   for (const pid of queue) {
@@ -23,42 +22,43 @@ const sample = Effect.fn("processActivity.sample")(function* (
       const owner = env.split("\0").find((v) => v.startsWith("T3CODE_THREAD_ID="));
       if (owner && owner !== "T3CODE_THREAD_ID=" + threadId) continue;
       const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-      cpu.set(`${pid}:${fields[19]}`, Number(fields[11]) + Number(fields[12]));
-      for (const fd of yield* fs.readDirectory(base + "/fd")) {
-        // FDs can close while the directory is being read.
-        const link = yield* fs.readLink(base + "/fd/" + fd).pipe(Effect.orElseSucceed(() => ""));
-        const inode = /^socket:\[(\d+)\]$/.exec(link)?.[1];
-        if (inode) sockets.add(inode);
-      }
+      // Kernel character counters include network reads/writes. A connection
+      // can stay established for hours without transferring a single byte.
+      const io = yield* fs.readFileString(base + "/io").pipe(Effect.orElseSucceed(() => ""));
+      const chars = [...io.matchAll(/^(?:rchar|wchar):\s*(\d+)/gm)];
+      counters.set(`${pid}:${fields[19]}`, {
+        cpu: Number(fields[11]) + Number(fields[12]),
+        io: chars.length === 2 ? Number(chars[0]![1]) + Number(chars[1]![1]) : null,
+      });
     }
     for (const tid of yield* fs.readDirectory(base + "/task")) {
       const children = yield* fs.readFileString(base + "/task/" + tid + "/children");
       for (const id of children.trim().split(/\s+/)) if (id) queue.push(Number(id));
     }
   }
-  return { cpu, sockets };
+  return counters;
 });
 
 export const processActivity = Effect.fn("processActivity")(
   function* (fs: FileSystem.FileSystem, pid: number | undefined, threadId: string) {
     if (!pid) return "unknown" as const;
     const first = yield* sample(fs, pid, threadId);
-    if (!first.cpu.size) return "quiet" as const;
+    if (!first.size) return "quiet" as const;
     yield* Effect.sleep("350 millis");
     const second = yield* sample(fs, pid, threadId);
-    for (const [id, ticks] of second.cpu) {
-      if (!first.cpu.has(id) || ticks > first.cpu.get(id)!) return "busy" as const;
+    let incomplete = false;
+    for (const [id, after] of second) {
+      const before = first.get(id);
+      if (
+        !before ||
+        after.cpu > before.cpu ||
+        (after.io !== null && before.io !== null && after.io > before.io)
+      )
+        return "busy" as const;
+      if (after.io === null || before.io === null || !Number.isFinite(after.cpu + before.cpu))
+        incomplete = true;
     }
-    if (second.sockets.size) {
-      for (const protocol of ["tcp", "tcp6"]) {
-        const table = yield* fs.readFileString(`/proc/${pid}/net/${protocol}`);
-        for (const line of table.split("\n")) {
-          const fields = line.trim().split(/\s+/);
-          if (fields[3] === "01" && second.sockets.has(fields[9]!)) return "busy" as const;
-        }
-      }
-    }
-    return "quiet" as const;
+    return incomplete ? ("unknown" as const) : ("quiet" as const);
   },
   (effect) =>
     effect.pipe(

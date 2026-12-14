@@ -66,7 +66,6 @@ import {
   useThreadListV2,
   useThreadListV2SnoozePresets,
 } from "../threads/useThreadListV2";
-import { useSidebarRowThreadKey } from "../threads/useSidebarRowThreadKey";
 import { useThreadListNow } from "../threads/use-thread-list-now";
 import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollRestoration";
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
@@ -87,8 +86,6 @@ import {
   ThreadListV2SnoozedShelfHeader,
   ThreadListV2WorkingShelfHeader,
 } from "../threads/thread-list-v2-items";
-import { BackgroundAgentsSegmentBar } from "../threads/BackgroundAgentsSegmentBar";
-import { useMobileThreadListView } from "../threads/backgroundAgentsViewStore";
 import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider-instance";
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
@@ -106,6 +103,7 @@ import {
   type ThreadListV2ShelfSpacerItem,
 } from "../threads/thread-list-shelf-anchor";
 import { useThreadListScrollAnchor } from "../threads/thread-list-scroll-anchor";
+import { ThreadFocusShelf, ThreadFocusSwitch, useThreadFocus } from "../threads/ThreadFocus";
 import { useThreadListV2ShelfPreferences } from "../threads/use-thread-list-v2-shelf-preferences";
 import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";
 import {
@@ -268,8 +266,12 @@ export function HomeScreen(props: HomeScreenProps) {
   );
   const columnMetrics = useNativeColumnLayoutMetrics();
   const activeNewTask = useActiveNewTask();
-  const sidebarRowThreadKey = useSidebarRowThreadKey(primaryColumn?.selectedThreadKey ?? null);
-  const selectedThreadKey = activeNewTask ? null : sidebarRowThreadKey;
+  const focus = useThreadFocus(
+    props.searchQuery,
+    primaryColumn?.selectedThreadKey ?? null,
+    props.selectedEnvironmentId,
+  );
+  const selectedThreadKey = activeNewTask ? null : focus.selectedThreadKey;
   const fullSwipeWidth = primaryColumn && columnMetrics ? columnMetrics.width - 20 : undefined;
   const queuedThreadKeys = useQueuedThreadKeys();
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
@@ -510,23 +512,10 @@ export function HomeScreen(props: HomeScreenProps) {
     activeReorderEnvironmentIds,
     titleRegenerationEnvironmentIds,
     highPriorityThreadKeys,
-    backgroundAgentOrderByKey,
-    criticalPriorityByKey,
   } = listEnvironments;
   const rowPermissionsByEnvironmentId = useAtomValue(threadRowPermissionsAtom);
   const { locale: snoozeMenuLocale, presetsByEnvironment: resolvedSnoozePresets } =
     useThreadListV2SnoozePresets(snoozePresetsByEnvironmentId, now);
-  const [threadListView, setThreadListView] = useMobileThreadListView();
-  const isBackgroundView = threadListView === "background-agents";
-  let backgroundCount = 0;
-  let hasCriticalBackground = false;
-  for (const thread of props.threads) {
-    if (thread.archivedAt !== null) continue;
-    const key = `${thread.environmentId}:${thread.id}`;
-    if (!backgroundAgentOrderByKey.has(key)) continue;
-    backgroundCount += 1;
-    if (criticalPriorityByKey.has(key)) hasCriticalBackground = true;
-  }
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const {
@@ -535,6 +524,7 @@ export function HomeScreen(props: HomeScreenProps) {
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
+    focus: focus.layout,
     threads: props.threads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
@@ -551,9 +541,6 @@ export function HomeScreen(props: HomeScreenProps) {
     activeReorderEnvironmentIds,
     queuedThreadKeys,
     highPriorityThreadKeys,
-    backgroundAgentOrderByKey,
-    criticalPriorityByKey,
-    backgroundOnly: isBackgroundView,
     settledLimit: settledVisibleCount,
     now,
     pendingOrder,
@@ -611,6 +598,7 @@ export function HomeScreen(props: HomeScreenProps) {
   });
   const homeListItems = insertThreadListShelfSpacer(threadListV2Items);
   const hasAnyThreads =
+    focus.available ||
     props.threads.some((thread) => thread.archivedAt === null) ||
     props.pendingTasks.length > 0 ||
     threadListV2Layout.settledCount > 0 ||
@@ -729,6 +717,14 @@ export function HomeScreen(props: HomeScreenProps) {
         pane: sidebarSurface ? "sidebar" : "screen",
       });
     }
+    if (item.type === "v2-focus")
+      return (
+        <ThreadFocusShelf
+          item={item}
+          onToggle={focus.toggle}
+          pane={sidebarSurface ? "sidebar" : "screen"}
+        />
+      );
     if (item.type === "v2-working-shelf") {
       return (
         <ThreadListV2WorkingShelfHeader
@@ -783,9 +779,8 @@ export function HomeScreen(props: HomeScreenProps) {
         hasQueuedMessages={item.hasQueuedMessages}
         snoozed={item.item.snoozed}
         pinned={item.item.pinned}
+        receded={item.item.receded}
         highPriority={item.item.highPriority === true}
-        criticalPriority={item.item.criticalPriority ?? null}
-        backgroundAgent={item.item.backgroundAgent === true}
         wokeAt={item.item.wokeAt}
         snoozePresetMinute={item.snoozePresetMinute}
         resolvedSnoozePresets={
@@ -956,14 +951,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const v2ListHeader = (
     <>
       {listHeader}
-      {!hasSearchQuery ? (
-        <BackgroundAgentsSegmentBar
-          view={threadListView}
-          onChangeView={setThreadListView}
-          backgroundCount={backgroundCount}
-          hasCriticalBackground={hasCriticalBackground}
-        />
-      ) : null}
+      <ThreadFocusSwitch focus={focus} />
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}
@@ -1023,12 +1011,6 @@ export function HomeScreen(props: HomeScreenProps) {
       <EmptyState
         title={gt`No threads in ${{ name: selectedEnvironmentLabel }}`}
         detail={gt`Choose another environment or create a new task.`}
-        variant={Platform.OS === "android" ? "plain" : undefined}
-      />
-    ) : isBackgroundView ? (
-      <EmptyState
-        title={gt`No background agents yet`}
-        detail={gt`Long-press any thread and choose Move to background.`}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     ) : (

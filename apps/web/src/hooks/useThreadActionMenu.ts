@@ -68,11 +68,6 @@ import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
 import { readThreadHighPriority, useThreadPriorityActions } from "./useThreadPriority";
-import {
-  readThreadBackgroundAgent,
-  readThreadCriticalPriority,
-  useBackgroundAndCriticalActions,
-} from "./useBackgroundAgents";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 
 function failureToast(title: string, error: unknown) {
@@ -143,7 +138,6 @@ export function useThreadActionMenu(input: {
   });
 
   const { setPriority } = useThreadPriorityActions();
-  const { setBackgroundAgent, setCriticalPriority } = useBackgroundAndCriticalActions();
   /** The thread's menu as of now, and a runner for its actions. Null until the thread loads. */
   const readMenu = (shortcutLabel?: ThreadActionMenuState["shortcutLabel"]) => {
     if (threadRef === null) return null;
@@ -175,8 +169,6 @@ export function useThreadActionMenu(input: {
       branch: thread.branch ?? null,
       isPinned: thread.pinnedAt != null,
       isHighPriority: readThreadHighPriority(threadRef),
-      isCriticalPriority: readThreadCriticalPriority(threadRef) !== null,
-      isBackgroundAgent: readThreadBackgroundAgent(threadRef),
       isSettled: supports.settlement && thread.settledOverride === "settled",
       autoSettleEnabled: thread.autoSettleDisabledAt == null,
       isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
@@ -321,18 +313,6 @@ export function useThreadActionMenu(input: {
           return;
         case "priority-default":
           setPriority(threadRef, "default");
-          return;
-        case "priority-critical":
-          setCriticalPriority(threadRef, true);
-          return;
-        case "priority-clear-critical":
-          setCriticalPriority(threadRef, false);
-          return;
-        case "background-add":
-          setBackgroundAgent(threadRef, true);
-          return;
-        case "background-remove":
-          setBackgroundAgent(threadRef, false);
           return;
         case "auto-settle:enabled":
         case "auto-settle:disabled":

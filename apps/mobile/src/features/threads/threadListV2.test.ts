@@ -67,6 +67,97 @@ function makeThread(
 
 const NOW = "2026-06-02T00:00:00.000Z";
 
+it("uses Focus's scoped shelves, normal thread rows and a collapsed waiting countdown", () => {
+  const needed = makeThread({
+    id: ThreadId.make("ask"),
+    title: "Input",
+    hasPendingUserInput: true,
+  });
+  const waiting = makeThread({ id: ThreadId.make("wait"), title: "Report" });
+  const child = makeThread({ id: ThreadId.make("child"), title: "A child request" });
+  const fresh = { status: "fresh", asOf: NOW } as const;
+  const servers = [
+    {
+      environmentId,
+      status: "live",
+      board: {
+        environmentId,
+        updatedAt: NOW,
+        incidents: [],
+        needsYou: [
+          {
+            id: "child-ask",
+            environmentId,
+            threadId: child.id,
+            source: "threads",
+            kind: "needs_human",
+            revision: "one",
+            title: child.title,
+            deadlineAt: null,
+            incidentId: null,
+            recommendation: "Review",
+            consequenceOfDelay: "",
+            options: [],
+          },
+        ],
+        sources: {
+          threads: fresh,
+          workflows: fresh,
+          checkin: fresh,
+          pager: fresh,
+          outgoing: fresh,
+          handoffs: fresh,
+        },
+        activeSlots: {
+          used: 0,
+          cap: 4,
+          items: [
+            {
+              id: "task",
+              threadId: waiting.id,
+              environmentId,
+              lane: "waiting",
+              source: "checkin",
+              deadlineAt: "2026-06-02T03:00:00.000Z",
+              title: waiting.title,
+            },
+          ],
+        },
+      },
+    },
+  ] as const;
+  const rows = (expand: boolean) => {
+    const layout = buildThreadListV2Items({
+      threads: [waiting, needed],
+      environmentId: null,
+      now: NOW,
+      searchQuery: "",
+      focus: {
+        servers,
+        allThreads: [child, waiting, needed],
+        expanded: { needs: true, now: true, waiting: expand },
+      },
+    });
+    return buildThreadListV2ListItems({
+      items: layout.items,
+      focus: layout.focus,
+      pendingTasks: [],
+    });
+  };
+  expect(rows(false).map((i) => i.key)).toEqual([
+    "focus-needs",
+    "v2-thread:environment-1:child",
+    "v2-thread:environment-1:ask",
+    "focus-now",
+    "focus-waiting",
+  ]);
+  expect(rows(true).at(-1)).toMatchObject({
+    type: "v2-thread",
+    item: { thread: waiting },
+    timeLabel: "in 3h",
+  });
+});
+
 describe("layoutThreadListV2RowMenuActions", () => {
   const actions = (...ids: string[]): MenuAction[] => ids.map((id) => ({ id, title: id }));
   const leafIds = (items: readonly MenuAction[]): string[] =>

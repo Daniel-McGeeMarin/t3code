@@ -47,6 +47,7 @@ export const requestAgentNotificationPermission: Effect.Effect<
         Notifications.setNotificationChannelAsync("agent-alerts", {
           name: m(msg("Agent alerts")),
           importance: Notifications.AndroidImportance.HIGH,
+          enableVibrate: true,
         }),
       catch: (cause) => new NotificationPermissionRequestError({ cause }),
     });

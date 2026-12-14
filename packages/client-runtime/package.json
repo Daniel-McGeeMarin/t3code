@@ -509,6 +509,8 @@
       "types": "./src/state/threadStatus.ts",
       "default": "./src/state/threadStatus.ts"
     },
+    "./state/factory": "./src/state/factory.ts",
+    "./state/focus": "./src/state/focus.ts",
     "./state/thread-list-environments": {
       "types": "./src/state/threadListEnvironments.ts",
       "default": "./src/state/threadListEnvironments.ts"

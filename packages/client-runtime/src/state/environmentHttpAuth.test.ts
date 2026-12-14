@@ -55,6 +55,7 @@ import { fetchEnvironmentThreadTranscript } from "./threadTranscriptHttp.ts";
 import { fetchEnvironmentBoundedThreadSnapshot } from "./boundedThreadSnapshotHttp.ts";
 import * as BoundedThreadSnapshotHttp from "./boundedThreadSnapshotHttp.ts";
 import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
+import { requestFocus } from "./factory.ts";
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 
 const encodeBoundedSnapshot = Schema.encodeSync(OrchestrationV2ThreadBoundedSnapshot);
@@ -191,6 +192,51 @@ function makeHarness(reply: (requestNumber: number) => Response | Promise<Respon
     httpLayer: RpcHttp.layerRemoteHttpClient(fetchFn),
   };
 }
+
+it.effect(
+  "signs Focus at the selected origin on each relay attempt, and surfaces a second 401",
+  () =>
+    Effect.gen(function* () {
+      const prepared = yield* SubscriptionRef.make(Option.some(PREPARED));
+      const harness = makeHarness(() => credentialRejectedResponse());
+      const state = yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE);
+      const session = yield* SubscriptionRef.make<Option.Option<RpcSession.RpcSession>>(
+        Option.none(),
+      );
+      const error = yield* requestFocus("ops-strip", Schema.String).pipe(
+        Effect.provide(harness.httpLayer),
+        Effect.provideService(
+          ManagedRelay.ManagedRelayDpopSigner,
+          Option.getOrThrow(harness.input.signer),
+        ),
+        Effect.provideService(
+          RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+          harness.remoteAuthorization,
+        ),
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, {
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+          checkHttpOrigin: Effect.void,
+          target: PREPARED.target,
+          prepared,
+          state,
+          session,
+        }),
+        Effect.flip,
+      );
+      expect(error).toMatchObject({ status: 401 });
+      expect(harness.calls.map((c) => c.url)).toEqual([
+        CURRENT_ORIGIN + "/api/factory/ops-strip",
+        RENEWED_ORIGIN + "/api/factory/ops-strip",
+      ]);
+      expect(harness.proofs.map((p) => p.url)).toEqual(harness.calls.map((c) => c.url));
+      expect(harness.calls.map((c) => new Headers(c.init.headers).get("dpop"))).toEqual([
+        "proof-1",
+        "proof-2",
+      ]);
+    }),
+);
 
 // Resolves "settled" instead of hanging when the load finishes without sending another request.
 function nextRequestOrSettled(requests: Queue.Queue<number>, load: Fiber.Fiber<unknown, unknown>) {

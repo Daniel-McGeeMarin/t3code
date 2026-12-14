@@ -33,25 +33,15 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import { type EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
 import { toServerClock } from "@t3tools/client-runtime/clock";
-import type { CriticalPriorityEntry, SnoozePresetSetting } from "@t3tools/contracts/settings";
+import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import type { MenuAction } from "@react-native-menu/menu";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react-native";
+import { memo, useCallback, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ComponentProps,
-  type ReactNode,
-} from "react";
-import {
-  Animated,
   Platform,
   Pressable,
   Text as RNText,
@@ -478,12 +468,31 @@ function ThreadListV2ShelfHeader(
 ) {
   const m = useMessages();
   const copy = SHELF_COPY[props.kind];
+  return (
+    <ThreadShelfButton
+      {...props}
+      label={m(copy.label)}
+      accessibilityHint={m(props.expanded ? copy.collapse : copy.expand)}
+      accessibilityLabel={m(copy.count({ count: props.count }))}
+    />
+  );
+}
+
+export function ThreadShelfButton(
+  props: Omit<ThreadListV2ShelfHeaderProps, "count"> & {
+    label: string;
+    count: string | number | null;
+    warning?: boolean;
+    accessibilityHint?: string;
+    accessibilityLabel?: string;
+  },
+) {
   const sidebarPane = props.pane === "sidebar";
   const textToneClassName = sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-muted";
   return (
     <Pressable
-      accessibilityHint={m(props.expanded ? copy.collapse : copy.expand)}
-      accessibilityLabel={m(copy.count({ count: props.count }))}
+      accessibilityHint={props.accessibilityHint}
+      accessibilityLabel={props.accessibilityLabel}
       accessibilityRole="button"
       accessibilityState={{
         disabled: props.disabled,
@@ -498,9 +507,16 @@ function ThreadListV2ShelfHeader(
         className={cn("min-w-0 flex-1 text-xs font-t3-medium", textToneClassName)}
         numberOfLines={1}
       >
-        {m(copy.label)}
+        {props.label}
       </Text>
-      <Text className={cn("shrink-0 text-xs tabular-nums", textToneClassName)}>{props.count}</Text>
+      <Text
+        className={cn(
+          "shrink-0 text-xs tabular-nums",
+          props.warning ? "text-warning-foreground" : textToneClassName,
+        )}
+      >
+        {props.count}
+      </Text>
       <SymbolView
         name="chevron.down"
         size={12}
@@ -1081,35 +1097,6 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
   );
 });
 
-const CriticalPriorityRowPulse = memo(function CriticalPriorityRowPulse() {
-  const opacity = useRef(new Animated.Value(0.14)).current;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives the flashing red Critical Priority overlay animation
-  useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(opacity, { toValue: 0.34, duration: 550, useNativeDriver: true }),
-        Animated.timing(opacity, { toValue: 0.12, duration: 550, useNativeDriver: true }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [opacity]);
-  return (
-    <Animated.View
-      pointerEvents="none"
-      style={{
-        position: "absolute",
-        top: 0,
-        right: 0,
-        bottom: 0,
-        left: 0,
-        backgroundColor: "#ef4444",
-        opacity,
-      }}
-    />
-  );
-});
-
 export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly outline?: ThreadGroupRow | undefined;
   readonly thread: EnvironmentThreadShell;
@@ -1118,11 +1105,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly snoozed?: boolean;
   readonly pinned?: boolean;
   readonly highPriority?: boolean;
-  readonly criticalPriority?: CriticalPriorityEntry | null;
-  readonly backgroundAgent?: boolean;
   readonly wokeAt: string | null;
   readonly snoozeWakeLabelText?: string;
   readonly timeLabel: string;
+  readonly receded?: boolean | undefined;
   readonly snoozePresetMinute: string | undefined;
   readonly resolvedSnoozePresets: ReadonlyArray<SnoozePreset> | undefined;
   readonly project: EnvironmentProject | null;
@@ -1216,8 +1202,6 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const multiSelected = selectionMode && props.multiSelected === true;
   const inFolder = variant === "folder";
   const highPriorityRow = props.highPriority === true;
-  const criticalPriorityRow = props.criticalPriority != null;
-  const backgroundAgentRow = props.backgroundAgent === true;
   const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
   });
@@ -1288,7 +1272,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   );
   const pendingSync = !props.preview && livePendingSync;
   // Busy rows already fade, and rows that ask for something or wait to send stay clear.
-  const syncDimmed = syncing && status === "ready" && !pendingSync;
+  const syncDimmed = props.receded === true || (syncing && status === "ready" && !pendingSync);
   const isRegeneratingTitle = thread.titleRegeneration != null;
   const pendingLabel = gt({ context: "thread waiting to sync with its environment" })`Pending`;
   const timeLabel = pendingSync ? pendingLabel : props.timeLabel;
@@ -1423,36 +1407,6 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     },
     [thread.environmentId, thread.id, updateServerSettings],
   );
-  const handleSetCriticalPriority = useCallback(
-    (isCritical: boolean) => {
-      void updateServerSettings({
-        environmentId: thread.environmentId,
-        input: {
-          patch: {
-            criticalPriorityThreads: {
-              [thread.id]: isCritical ? { triggeredAt: new Date().toISOString() } : null,
-            },
-          },
-        },
-      });
-    },
-    [thread.environmentId, thread.id, updateServerSettings],
-  );
-  const handleSetBackgroundAgent = useCallback(
-    (enabled: boolean) => {
-      void updateServerSettings({
-        environmentId: thread.environmentId,
-        input: {
-          patch: {
-            backgroundAgentThreads: {
-              [thread.id]: enabled ? Date.now() : null,
-            },
-          },
-        },
-      });
-    },
-    [thread.environmentId, thread.id, updateServerSettings],
-  );
   const handleUnpin = useCallback(() => onUnpinThread(thread), [onUnpinThread, thread]);
   const handleSetAutoSettle = useCallback(
     (enabled: boolean) => onSetThreadAutoSettle(thread, enabled),
@@ -1526,22 +1480,6 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   );
   const pinMenuItems = useMemo<MenuAction[]>(
     () => [
-      ...(criticalPriorityRow
-        ? [
-            {
-              id: "priority-clear-critical",
-              title: gt`Clear critical priority`,
-              image: "bell.badge",
-              attributes: { destructive: true },
-            } satisfies MenuAction,
-          ]
-        : [
-            {
-              id: "priority-critical",
-              title: gt`Critical priority`,
-              image: "bell.badge",
-            } satisfies MenuAction,
-          ]),
       ...(props.pinningSupported
         ? [
             thread.pinnedAt != null
@@ -1564,19 +1502,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             title: gt`High priority`,
             image: "arrow.up.circle",
           },
-      backgroundAgentRow
-        ? {
-            id: "background-remove",
-            title: gt`Remove from background`,
-            image: "robot",
-          }
-        : {
-            id: "background-add",
-            title: gt`Move to background`,
-            image: "robot",
-          },
     ],
-    [backgroundAgentRow, criticalPriorityRow, gt, highPriorityRow, props.pinningSupported, thread.pinnedAt],
+    [gt, highPriorityRow, props.pinningSupported, thread.pinnedAt],
   );
   const autoSettleMenuItems = useMemo<MenuAction[]>(
     () =>
@@ -1803,10 +1730,6 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (nativeEvent.event === "unpin") handleUnpin();
       if (nativeEvent.event === "priority-high") handleSetPriority(true);
       if (nativeEvent.event === "priority-default") handleSetPriority(false);
-      if (nativeEvent.event === "priority-critical") handleSetCriticalPriority(true);
-      if (nativeEvent.event === "priority-clear-critical") handleSetCriticalPriority(false);
-      if (nativeEvent.event === "background-add") handleSetBackgroundAgent(true);
-      if (nativeEvent.event === "background-remove") handleSetBackgroundAgent(false);
       if (nativeEvent.event === "auto-settle:enabled") handleSetAutoSettle(true);
       if (nativeEvent.event === "auto-settle:disabled") handleSetAutoSettle(false);
       if (nativeEvent.event === "arrange") appAtomRegistry.set(threadArrangementOpenAtom, true);
@@ -2030,7 +1953,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
   const hasTopTrailing = Boolean(
-    props.hasQueuedMessages || pinnedRow || criticalPriorityRow || highPriorityRow || hostPressure,
+    props.hasQueuedMessages || pinnedRow || highPriorityRow || hostPressure,
   );
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
@@ -2088,15 +2011,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 type="monochrome"
               />
             ) : null}
-            {criticalPriorityRow ? (
-              <SymbolView
-                name="bell.badge"
-                size={14}
-                tintColorClassName="accent-danger-foreground"
-                type="monochrome"
-                weight="semibold"
-              />
-            ) : highPriorityRow ? (
+            {highPriorityRow ? (
               <SymbolView
                 name="arrow.up.circle"
                 size={13}
@@ -2278,25 +2193,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         style={cardStyle}
       >
         {sidebarPane ? (
-          <View className="relative overflow-hidden rounded-lg">
-            {criticalPriorityRow ? <CriticalPriorityRowPulse /> : null}
-            {criticalPriorityRow ? (
-              <View
-                pointerEvents="none"
-                className="absolute bottom-1.5 left-0 top-1.5 w-[4px] rounded-full bg-danger-foreground"
-              />
-            ) : null}
-            {selectableCardContent}
-          </View>
+          <View className="relative overflow-hidden rounded-lg">{selectableCardContent}</View>
         ) : (
           <View className="relative overflow-hidden">
-            {criticalPriorityRow ? <CriticalPriorityRowPulse /> : null}
-            {criticalPriorityRow ? (
-              <View
-                pointerEvents="none"
-                className="absolute bottom-1.5 left-0 top-1.5 w-[4px] rounded-full bg-danger-foreground"
-              />
-            ) : highPriorityRow ? (
+            {highPriorityRow ? (
               <View
                 pointerEvents="none"
                 className="absolute bottom-2 left-0 top-2 w-[3px] rounded-full bg-warning-foreground"

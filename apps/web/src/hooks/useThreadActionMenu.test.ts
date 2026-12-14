@@ -44,7 +44,15 @@ vi.mock("../components/ThreadGroupDialog", () => ({
   ungrouped: vi.fn(),
   useSetThreadGroups: () => vi.fn(),
 }));
-vi.mock("react", () => ({
+vi.mock("./useThreadPriority", () => ({
+  readThreadHighPriority: () => false,
+  useThreadPriorityActions: () => ({
+    setPriority: (ref: typeof target, priority: string) =>
+      recordEffect(`${ref.environmentId}:${ref.threadId}:${priority}`),
+  }),
+}));
+vi.mock("react", async (original) => ({
+  ...(await original<typeof import("react")>()),
   useCallback: (callback: unknown) => callback,
   useMemo: (factory: () => unknown) => factory(),
 }));
@@ -190,6 +198,14 @@ beforeEach(() => {
 });
 
 describe("thread menu permissions", () => {
+  it("keeps the human high priority action scoped to the chosen thread", async () => {
+    state.granted.add("secondary");
+    state.show.mockResolvedValue("priority-high");
+    createMenu().openMenu(position);
+    await state.completed.promise;
+    expect(state.effects).toEqual(["secondary:thread:high"]);
+  });
+
   it.each(["delete"] as const)("%s rechecks after the native menu closes", async (action) => {
     state.granted.add("secondary");
     const choice = deferred<ThreadActionMenuId | null>();

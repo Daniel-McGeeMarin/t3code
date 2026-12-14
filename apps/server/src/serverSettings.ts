@@ -986,34 +986,6 @@ const make = Effect.gen(function* () {
         }
       }
 
-      const criticalIds = new Set([
-        ...Object.keys(previous.criticalPriorityThreads),
-        ...Object.keys(next.criticalPriorityThreads),
-      ]);
-      for (const threadId of criticalIds) {
-        const from = previous.criticalPriorityThreads[threadId] ?? null;
-        const to = next.criticalPriorityThreads[threadId] ?? null;
-        if (
-          (from === null) !== (to === null) ||
-          from?.triggeredAt !== to?.triggeredAt ||
-          from?.reason !== to?.reason
-        ) {
-          entries.push({ occurredAt, threadId, field: "criticalPriorityThreads", from, to });
-        }
-      }
-
-      const bgIds = new Set([
-        ...Object.keys(previous.backgroundAgentThreads),
-        ...Object.keys(next.backgroundAgentThreads),
-      ]);
-      for (const threadId of bgIds) {
-        const from = previous.backgroundAgentThreads[threadId] ?? null;
-        const to = next.backgroundAgentThreads[threadId] ?? null;
-        if (from !== to) {
-          entries.push({ occurredAt, threadId, field: "backgroundAgentThreads", from, to });
-        }
-      }
-
       if (entries.length === 0) return;
       const payload = `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
       yield* Effect.forEach(entries, (entry) => Effect.logInfo("thread.priority.audit", entry), {

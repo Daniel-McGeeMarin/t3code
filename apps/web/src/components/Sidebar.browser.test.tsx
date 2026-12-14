@@ -36,7 +36,6 @@ import { act, fakeTimers, render, stubGlobal } from "../../test/render";
 import { openCommandPalette } from "../commandPaletteBus";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { makeThreadFixture } from "../test-fixtures";
-import { useBackgroundAgentsStore } from "../hooks/useBackgroundAgents";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
@@ -497,7 +496,7 @@ describe("sidebar render isolation", () => {
       new Map([
         [
           activeProject.environmentId,
-          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+          { settings: {}, environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
         ],
       ]),
     );
@@ -600,7 +599,7 @@ describe("sidebar settle sweep", () => {
       new Map([
         [
           activeProject.environmentId,
-          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+          { settings: {}, environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
         ],
       ]),
     );
@@ -739,6 +738,7 @@ describe("sidebar settled pagination", () => {
         [
           activeProject.environmentId,
           {
+            settings: {},
             scratchWorkspaceRoot: null,
             shellThreadFamilies: false,
           } as unknown as EnvironmentServerConfig,
@@ -774,64 +774,6 @@ describe("sidebar settled pagination", () => {
     await act(() => (retryButton.element() as HTMLButtonElement).click());
     await expect.element(moreButton).toBeInTheDocument();
     expect(settledRows()).toBe(35);
-  });
-
-  it("hides the settled Show more button in the background agents tab", async () => {
-    const activeProject = project("active");
-    const bgThread = makeThreadFixture({
-      environmentId: activeProject.environmentId,
-      projectId: activeProject.id,
-      id: ThreadId.make("bg-1"),
-      title: "Background watcher",
-    });
-    const settledThreads = Array.from({ length: 40 }, (_, index) =>
-      makeThreadFixture({
-        environmentId: activeProject.environmentId,
-        projectId: activeProject.id,
-        id: ThreadId.make(`settled-${String(index).padStart(2, "0")}`),
-        title: `Settled thread ${index}`,
-        settledOverride: "settled",
-        settledAt: "2026-01-01T00:00:00.000Z",
-      }),
-    );
-    vi.mocked(useProjects).mockReturnValue([activeProject]);
-    vi.mocked(useQuietThreadShells).mockReturnValue([bgThread, ...settledThreads]);
-    vi.mocked(useServerConfigs).mockReturnValue(
-      new Map([
-        [
-          activeProject.environmentId,
-          {
-            scratchWorkspaceRoot: null,
-            shellThreadFamilies: false,
-            settings: {
-              backgroundAgentThreads: { [bgThread.id]: 1 },
-            },
-          } as unknown as EnvironmentServerConfig,
-        ],
-      ]),
-    );
-    useBackgroundAgentsStore.getState().setSidebarView("threads");
-    try {
-      await using screen = await render(
-        <SidebarProvider>
-          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
-        </SidebarProvider>,
-      );
-      const shelf = screen.container.querySelector<HTMLElement>(
-        '[data-sidebar-row="shelf:settled"]',
-      )!;
-      if (shelf.getAttribute("aria-expanded") === "false") await act(() => shelf.click());
-      const moreButton = screen.getByRole("button", { name: /^Show \d+ more$/ });
-      await expect.element(moreButton).toBeInTheDocument();
-
-      await act(() => {
-        useBackgroundAgentsStore.getState().setSidebarView("background-agents");
-      });
-      await expect.element(screen.getByText("Background watcher")).toBeInTheDocument();
-      await expect.element(moreButton).not.toBeInTheDocument();
-    } finally {
-      useBackgroundAgentsStore.getState().setSidebarView("threads");
-    }
   });
 });
 
@@ -1137,6 +1079,7 @@ describe("sidebar thread card layout", () => {
     stack.defer(() => vi.mocked(useThreadRunningTerminalIds).mockRestore());
     // A server config is what lets rows show linked pull requests and issues.
     const serverConfig = {
+      settings: {},
       environment: { capabilities: {} },
     } as unknown as EnvironmentServerConfig;
     vi.mocked(useServerConfigs).mockReturnValue(
@@ -1392,7 +1335,10 @@ describe("sidebar thread group collapse", () => {
     ]);
     vi.mocked(useServerConfigs).mockReturnValue(
       new Map([
-        [proj.environmentId, { environment: { environmentId: proj.environmentId } } as never],
+        [
+          proj.environmentId,
+          { settings: {}, environment: { environmentId: proj.environmentId } } as never,
+        ],
       ]),
     );
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);

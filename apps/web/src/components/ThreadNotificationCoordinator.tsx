@@ -1,3 +1,5 @@
+import { createFocusInterruptTracker } from "@t3tools/client-runtime/state/focus";
+import { focusEnvironment } from "../state/focus";
 import { msg } from "gt-react";
 import { m } from "../i18n/messages";
 import {
@@ -512,6 +514,16 @@ export function startThreadNotifications(
     applyMode();
     syncEnvironments();
   };
+  const enteredFocus = createFocusInterruptTracker();
+  const soundEnabled = () => hasNotificationSound(getClientSettings().notificationMode);
+  const unsubscribeFocus = registry.subscribe(
+    focusEnvironment.servers,
+    (servers) => {
+      if (enteredFocus(servers).length && soundEnabled())
+        void playNotificationSound("input", soundEnabled);
+    },
+    { immediate: true },
+  );
   const unsubscribeSettings = subscribeClientSettings(onSettings);
   const unsubscribeEnvironmentIds = registry.subscribe(
     environmentSummaries.environmentIdsAtom,
@@ -529,6 +541,7 @@ export function startThreadNotifications(
   onSettings();
 
   return () => {
+    unsubscribeFocus();
     unsubscribeSettings();
     unsubscribeProjectScope();
     for (const unsubscribe of unsubscribeProjects) unsubscribe();

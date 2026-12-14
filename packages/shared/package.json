@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./sha256": "./src/sha256.ts",
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {
       "types": "./src/formatBytes.ts",

@@ -13,7 +13,7 @@ import {
   type ThreadListV2ProjectFolders,
 } from "@t3tools/client-runtime/state/thread-list";
 import type { EnvironmentId } from "@t3tools/contracts";
-import type { CriticalPriorityEntry, SnoozePresetSetting } from "@t3tools/contracts/settings";
+import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { useLocale, useMessages } from "gt-react-native";
 import { useMemo, useState, useSyncExternalStore } from "react";
 
@@ -29,7 +29,7 @@ import {
   threadListV2LayoutTime,
   type ThreadListV2Item,
 } from "./threadListV2";
-import { computeThreadMoveAvailability, type ThreadMoveAvailability } from "./threadOrder";
+import { computeThreadMoveAvailability } from "./threadOrder";
 
 /**
  * Screens' select handlers read the content-only key set; a fresh one per list rebuild gave
@@ -109,7 +109,7 @@ function visibleReorderSupportMask(
   for (const item of items) {
     const supported =
       !item.snoozed &&
-      (item.backgroundAgent === true || item.pinned
+      (item.pinned
         ? pinReorderEnvironmentIds.has(item.thread.environmentId)
         : !workingShelfEnabled && activeReorderEnvironmentIds.has(item.thread.environmentId));
     if (supported) {
@@ -140,7 +140,7 @@ function visibleReorderEnvironmentIdsForMask(
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index];
     if (item === undefined || mask[index] !== "1") continue;
-    if (item.pinned || item.backgroundAgent === true) {
+    if (item.pinned) {
       pinReorderEnvironmentIds.add(item.thread.environmentId);
     } else {
       activeReorderEnvironmentIds.add(item.thread.environmentId);
@@ -165,6 +165,7 @@ function observeInbox(
  * its own memo boundary to preserve the list's identity during unrelated navigation renders.
  */
 export function useThreadListV2(input: {
+  readonly focus?: LayoutInput["focus"];
   readonly threads: LayoutInput["threads"];
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly environmentId: EnvironmentId | null;
@@ -180,9 +181,6 @@ export function useThreadListV2(input: {
   readonly activeReorderEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly queuedThreadKeys: ReadonlySet<string>;
   readonly highPriorityThreadKeys?: ReadonlySet<string>;
-  readonly backgroundAgentOrderByKey?: ReadonlyMap<string, number>;
-  readonly criticalPriorityByKey?: ReadonlyMap<string, CriticalPriorityEntry>;
-  readonly backgroundOnly?: boolean;
   readonly settledLimit: number;
   readonly now: string;
   readonly pendingOrder: LayoutInput["pendingOrder"];
@@ -197,7 +195,8 @@ export function useThreadListV2(input: {
   // Rows hold resolved text, so two builds of an unchanged row compare equal; a language switch rebuilds them.
   const messages = useMessages();
   const { threads, workingShelfEnabled, projectFolders = null } = input;
-  const activeReorderDisabled = workingShelfEnabled || projectFolders !== null;
+  const activeReorderDisabled =
+    workingShelfEnabled || projectFolders !== null || input.focus !== undefined;
   const layoutTime = useMemo(
     () => threadListV2LayoutTime({ threads, now: input.now, searchQuery: input.searchQuery }),
     [threads, input.now, input.searchQuery],
@@ -298,14 +297,17 @@ export function useThreadListV2(input: {
   );
   const olderSettledShelf = useOlderSettledShelf({
     scopes,
-    expanded: input.settledShelfExpanded,
+    expanded: !input.focus && input.settledShelfExpanded,
     // A search lists only matches, so the shelf would page forever; loaded pages stay.
     visibleCount: input.searchQuery.trim().length === 0 ? input.settledLimit : 0,
   });
   const { isListed, unloadedCount } = olderSettledShelf;
+  const partitionAt = input.focus ? input.now : layoutTime;
   const layout = useMemo(
     () =>
       buildThreadListV2Items({
+        resolve: messages,
+        focus: input.focus,
         pendingOrder: input.pendingOrder,
         threads: threads.filter((thread) => thread.archivedAt === null),
         environmentId: input.environmentId,
@@ -322,11 +324,8 @@ export function useThreadListV2(input: {
         snoozeEnvironmentIds: input.snoozeEnvironmentIds,
         queuedThreadKeys: input.queuedThreadKeys,
         highPriorityThreadKeys: input.highPriorityThreadKeys,
-        backgroundAgentOrderByKey: input.backgroundAgentOrderByKey,
-        criticalPriorityByKey: input.criticalPriorityByKey,
-        backgroundOnly: input.backgroundOnly,
         settledLimit: input.settledLimit,
-        now: layoutTime,
+        now: partitionAt,
         workingShelfEnabled,
         workingShelfExpanded: input.workingShelfExpanded,
         projectFolders,
@@ -350,6 +349,8 @@ export function useThreadListV2(input: {
       }),
     [
       input.pendingOrder,
+      input.focus,
+      messages,
       threads,
       input.environmentId,
       input.projectRefs,
@@ -361,11 +362,8 @@ export function useThreadListV2(input: {
       input.snoozeEnvironmentIds,
       input.queuedThreadKeys,
       input.highPriorityThreadKeys,
-      input.backgroundAgentOrderByKey,
-      input.criticalPriorityByKey,
-      input.backgroundOnly,
       input.settledLimit,
-      layoutTime,
+      partitionAt,
       workingShelfEnabled,
       input.workingShelfExpanded,
       projectFolders,
@@ -405,37 +403,13 @@ export function useThreadListV2(input: {
     input.activeReorderEnvironmentIds,
     activeReorderDisabled,
   );
-  const effectiveMoveAvailability = useMemo(() => {
-    if (input.backgroundOnly !== true || input.searchQuery.trim().length > 0) {
-      return moveAvailability;
-    }
-    const backgroundAvailability = new Map<string, ThreadMoveAvailability>();
-    for (let index = 0; index < layout.items.length; index += 1) {
-      const item = layout.items[index]!;
-      const canEdit = input.pinReorderEnvironmentIds.has(item.thread.environmentId);
-      const prev = index > 0 ? layout.items[index - 1] : undefined;
-      const next = index < layout.items.length - 1 ? layout.items[index + 1] : undefined;
-      backgroundAvailability.set(`${item.thread.environmentId}:${item.thread.id}`, {
-        canMoveUp:
-          canEdit && prev !== undefined && input.pinReorderEnvironmentIds.has(prev.thread.environmentId),
-        canMoveDown:
-          canEdit && next !== undefined && input.pinReorderEnvironmentIds.has(next.thread.environmentId),
-      });
-    }
-    return backgroundAvailability;
-  }, [
-    input.backgroundOnly,
-    input.pinReorderEnvironmentIds,
-    input.searchQuery,
-    layout.items,
-    moveAvailability,
-  ]);
   const items = useMemo(() => {
     const visibleReorderEnvironmentIds = visibleReorderEnvironmentIdsForMask(
       layout.items,
       visibleReorderMask,
     );
     return buildThreadListV2ListItems({
+      focus: layout.focus,
       items: layout.items,
       pendingTasks,
       projectFolders: layout.projectFolders,
@@ -454,7 +428,7 @@ export function useThreadListV2(input: {
       activeReorderEnvironmentIds: visibleReorderEnvironmentIds.activeReorderEnvironmentIds,
       workingShelfEnabled: activeReorderDisabled,
       queuedThreadKeys: input.queuedThreadKeys,
-      moveAvailability: effectiveMoveAvailability,
+      moveAvailability,
       shelfPreferencesLoading: !input.shelfPreferencesLoaded,
       resolve: messages,
     });
@@ -469,7 +443,7 @@ export function useThreadListV2(input: {
     visibleReorderMask,
     activeReorderDisabled,
     input.queuedThreadKeys,
-    effectiveMoveAvailability,
+    moveAvailability,
     input.shelfPreferencesLoaded,
     messages,
   ]);

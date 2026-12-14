@@ -42,10 +42,6 @@ import {
   readArchivedThreadShells,
   refreshArchivedThreadsForEnvironment,
 } from "../lib/archivedThreadsState";
-import {
-  readThreadBackgroundOrder,
-  useBackgroundAndCriticalActions,
-} from "./useBackgroundAgents";
 import { releaseComposerDraftUploads } from "../lib/composerDraftUploads";
 import { announce } from "../lib/announce";
 import { m } from "../i18n/messages";
@@ -204,7 +200,6 @@ export class ThreadActiveReorderUnsupportedError extends Schema.TaggedError<Thre
 }
 
 async function requestHighPrioritySettleConfirmation(input: {
-  isCritical: boolean;
   title: string | null;
   confirm: ((message: string) => Promise<boolean>) | null;
 }) {
@@ -216,13 +211,9 @@ async function requestHighPrioritySettleConfirmation(input: {
   return settlePromise(() =>
     confirm(
       [
-        input.isCritical
-          ? input.title === null
-            ? m(msg("Settle critical-priority thread?"))
-            : m(msg`Settle critical-priority thread "${{ title: input.title }}"?`)
-          : input.title === null
-            ? m(msg("Settle high-priority thread?"))
-            : m(msg`Settle high-priority thread "${{ title: input.title }}"?`),
+        input.title === null
+          ? m(msg("Settle high-priority thread?"))
+          : m(msg`Settle high-priority thread "${{ title: input.title }}"?`),
         m(msg("This thread is marked priority. Settling moves it out of your active list.")),
       ].join("\n"),
     ),
@@ -332,7 +323,6 @@ function threadOperationFailure(target: ScopedThreadRef) {
 }
 
 export function useThreadActions() {
-  const { setBackgroundAgent } = useBackgroundAndCriticalActions();
   const archiveThreadMutation = useOrchestrationCommand(threadEnvironment.archive, {
     reportFailure: false,
   });
@@ -1005,13 +995,10 @@ export function useThreadActions() {
     const serverConfig = appAtomRegistry
       .get(environmentServerConfigsAtom)
       .get(target.environmentId);
-    const isCritical =
-      serverConfig?.settings?.criticalPriorityThreads?.[target.threadId] !== undefined;
     const isHigh = serverConfig?.settings?.highPriorityThreads?.[target.threadId] === true;
-    if (isCritical || isHigh) {
+    if (isHigh) {
       const localApi = readLocalApi();
       const confirmationResult = await requestHighPrioritySettleConfirmation({
-        isCritical,
         title: resolved?.thread.title ?? null,
         confirm: localApi ? (message) => localApi.dialogs.confirm(message) : null,
       });
@@ -1024,7 +1011,6 @@ export function useThreadActions() {
     }
     const nowIso = new Date().toISOString();
     const wokeAt = resolved ? threadWokeAt(resolved.thread, { now: nowIso }) : null;
-    const previousBackgroundOrder = readThreadBackgroundOrder(target);
     const undoPlan = ThreadUndo.planThreadUndo("settle", resolved?.thread);
     // An older unpin/snooze Undo would re-pin or re-snooze, and the server
     // treats either as a promotion that un-settles; settling supersedes them.
@@ -1039,22 +1025,13 @@ export function useThreadActions() {
       action.finish();
       return result;
     }
-    if (previousBackgroundOrder !== null) {
-      setBackgroundAgent(target, false);
-    }
     if (wokeAt !== null) {
       markThreadVisited(scopedThreadKey(target), wokeAt);
     }
     showThreadUndoNotice({
       action: "Settled",
       claim: action,
-      undo: async () => {
-        const undoResult = await runUndoPlan(target, undoPlan);
-        if (previousBackgroundOrder !== null && undoResult._tag === "Success") {
-          setBackgroundAgent(target, true, previousBackgroundOrder);
-        }
-        return undoResult;
-      },
+      undo: () => runUndoPlan(target, undoPlan),
       failureTitle: m(msg("Failed to undo settle")),
     });
     return result;

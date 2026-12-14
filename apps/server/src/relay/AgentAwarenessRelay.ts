@@ -2,6 +2,7 @@ import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.t
 import {
   isListedThreadLineage,
   type EnvironmentId,
+  type FactoryOpsStrip,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
   type Project,
@@ -15,6 +16,7 @@ import {
   type RelayAgentActivityState,
 } from "@t3tools/contracts/relay";
 import {
+  buildAgentAwarenessDeepLink,
   type SubagentRequestAwareness,
   projectThreadAwarenessV2,
   subagentUserWait,
@@ -61,6 +63,9 @@ export class AgentAwarenessRelay extends Context.Service<
   AgentAwarenessRelay,
   {
     readonly publishThread: (threadId: ThreadId) => Effect.Effect<void>;
+    readonly syncFocus: (
+      board: Pick<FactoryOpsStrip, "needsYou" | "sources">,
+    ) => Effect.Effect<void>;
     readonly drain: Effect.Effect<void>;
     readonly requestCatchUp: () => Effect.Effect<void>;
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
@@ -352,6 +357,7 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
   readonly thread: Option.Option<AgentAwarenessThread>;
   readonly project: Option.Option<Project>;
   readonly pendingSubagentRequest: SubagentRequestAwareness | null;
+  readonly focusAt?: string | undefined;
 }): {
   readonly projectId: string | null;
   readonly state: RelayAgentActivityState | null;
@@ -380,6 +386,28 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
     project: input.project.value,
     thread: input.thread.value,
   };
+  if (input.focusAt) {
+    // Use the existing single wait notification and its deep link. Only the
+    // thread's ordinary public presentation goes to the relay, never an ask,
+    // a recommendation, evidence, or the incident's identifiers.
+    const { thread, environmentId, project } = awarenessInput;
+    return {
+      projectId: thread.projectId,
+      subagentWait: null,
+      reason: "snapshot",
+      state: {
+        environmentId,
+        threadId: thread.id,
+        projectTitle: project.title,
+        threadTitle: thread.title,
+        phase: "waiting_for_input",
+        headline: "Needs you",
+        modelTitle: thread.modelSelection.model,
+        updatedAt: input.focusAt,
+        deepLink: buildAgentAwarenessDeepLink({ environmentId, threadId: thread.id }),
+      },
+    };
+  }
   const state = projectThreadAwarenessV2({
     ...awarenessInput,
     pendingSubagentRequest: input.pendingSubagentRequest,
@@ -462,6 +490,7 @@ export const make = Effect.gen(function* () {
   // Threads last published as starting or running, the only ones the heartbeat renews. True once
   // the sweep owes one a re-publish, and until that publish succeeds, so a failed one is retried.
   const heartbeatDueByWorkingThread = new Map<ThreadId, boolean>();
+  let focusByThread = new Map<ThreadId, { source: "pager" | "threads"; at: string }>();
   // A project rename emits no thread event, so the sweep re-reads waiting threads. The thread's time
   // can move without a new wait, so a rename keeps the published time and Android does not re-alert.
   const publishedWaitByThread = new Map<
@@ -659,6 +688,7 @@ export const make = Effect.gen(function* () {
     if (
       threadShell !== null &&
       !isListedThreadLineage(threadShell.lineage) &&
+      !focusByThread.has(threadId) &&
       !hasLivePublishedState(yield* Ref.get(publishedStateByThreadRef), threadId)
     ) {
       // Subagents and side chats have no relay rows to clear; per-event tombstones would needlessly redeliver user aggregates.
@@ -676,8 +706,12 @@ export const make = Effect.gen(function* () {
       thread,
       project,
       pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
+      focusAt: focusByThread.get(threadId)?.at,
     });
-    const publishIdentity = agentAwarenessPublishIdentity(snapshot.state, snapshot.subagentWait);
+    const focusAt = focusByThread.get(threadId)?.at;
+    const publishIdentity =
+      agentAwarenessPublishIdentity(snapshot.state, snapshot.subagentWait) +
+      (snapshot.state && focusAt ? "/" + focusAt : "");
     const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
     if (
       (snapshot.state?.phase === "completed" || snapshot.state?.phase === "failed") &&
@@ -787,10 +821,11 @@ export const make = Effect.gen(function* () {
     const childRequestId = snapshot.subagentWait?.requestId;
     const childAlert = childAlertByThread.get(threadId);
     const publishedWait = publishedWaitByThread.get(threadId);
-    const projectedState =
-      snapshot.state !== null &&
-      childRequestId !== undefined &&
-      childAlert?.requestId === childRequestId
+    const projectedState = focusAt
+      ? snapshot.state
+      : snapshot.state !== null &&
+          childRequestId !== undefined &&
+          childAlert?.requestId === childRequestId
         ? { ...snapshot.state, updatedAt: childAlert.updatedAt }
         : snapshot.state !== null &&
             publishedWait !== undefined &&
@@ -945,6 +980,33 @@ export const make = Effect.gen(function* () {
   const publishThread: AgentAwarenessRelay["Service"]["publishThread"] = (threadId) =>
     enqueueThreadPublish(threadId).pipe(Effect.andThen(worker.drain));
 
+  // Reconcile only the two interrupting feeds. A stale read cannot close a
+  // wait, and neither polling nor a wording change can re-alert the phone.
+  const syncFocus: AgentAwarenessRelay["Service"]["syncFocus"] = Effect.fnUntraced(
+    function* (board) {
+      const next = new Map<ThreadId, { source: "pager" | "threads"; at: string }>();
+      for (const [id, prior] of focusByThread) {
+        if (board.sources[prior.source].status !== "fresh") next.set(id, prior);
+      }
+      for (const item of board.needsYou) {
+        if (
+          (item.kind !== "incident" && item.kind !== "needs_human") ||
+          (item.source !== "pager" && item.source !== "threads") ||
+          !item.raisedAt ||
+          board.sources[item.source].status !== "fresh"
+        )
+          continue;
+        if (!next.has(item.threadId) || item.kind === "incident")
+          next.set(item.threadId, { source: item.source, at: item.raisedAt });
+      }
+      const changed = [...new Set([...focusByThread.keys(), ...next.keys()])].filter(
+        (id) => focusByThread.get(id)?.at !== next.get(id)?.at,
+      );
+      focusByThread = next;
+      yield* Effect.forEach(changed, enqueueThreadPublish, { discard: true });
+    },
+  );
+
   schedulePublishRetry = Effect.fnUntraced(function* (threadId: ThreadId) {
     const attempts = publishRetries.get(threadId)?.attempts ?? 0;
     const delayMs =
@@ -1004,12 +1066,17 @@ export const make = Effect.gen(function* () {
     const activitySnapshot = yield* threads.getAgentAwarenessSnapshot(undefined, {
       completedAfter: DateTime.formatIso(DateTime.makeUnsafe(startedAt)),
     });
-    const activeThreadIds = resolveAgentAwarenessRelayActiveThreadIds({
-      environmentId,
-      startedAt,
-      projects: projectSnapshot.projects,
-      threads: activitySnapshot.threads,
-    });
+    const activeThreadIds = [
+      ...new Set([
+        ...focusByThread.keys(),
+        ...resolveAgentAwarenessRelayActiveThreadIds({
+          environmentId,
+          startedAt,
+          projects: projectSnapshot.projects,
+          threads: activitySnapshot.threads,
+        }),
+      ]),
+    ];
     if (activeThreadIds.length === 0) {
       yield* Effect.logDebug("agent activity snapshot has no publishable threads");
       return "published" as const;
@@ -1140,6 +1207,7 @@ export const make = Effect.gen(function* () {
 
   return AgentAwarenessRelay.of({
     publishThread,
+    syncFocus,
     drain: worker.drain,
     requestCatchUp: Effect.fn("AgentAwarenessRelay.requestCatchUp")(function () {
       return Queue.offer(catchUpRequests, undefined).pipe(Effect.asVoid);

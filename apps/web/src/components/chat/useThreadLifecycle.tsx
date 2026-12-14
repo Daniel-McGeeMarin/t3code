@@ -53,7 +53,6 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { useUiStateStore } from "../../uiStateStore";
 import { useThreadPriorityActions } from "../../hooks/useThreadPriority";
-import { useBackgroundAndCriticalActions } from "../../hooks/useBackgroundAgents";
 import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
 import { AlarmClockIcon, CheckCircle2Icon } from "lucide-react";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -629,6 +628,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     activeThread && activeGoal !== null
       ? goalNowItem(
           {
+            environmentId,
             threadId: activeThread.id,
             goal: activeGoal,
             driver: threadDriver,
@@ -731,7 +731,6 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       );
     };
   const { togglePriority } = useThreadPriorityActions();
-  const { toggleBackgroundAgent, toggleCriticalPriority } = useBackgroundAndCriticalActions();
   const shortcuts = {
     "thread.settle": ({ event }) => {
       if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
@@ -785,18 +784,6 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         return false;
       if (event.repeat || !activeThreadShell || activeThreadRef === null) return;
       togglePriority(activeThreadRef);
-    },
-    "thread.critical": ({ event }) => {
-      if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
-        return false;
-      if (event.repeat || !activeThreadShell || activeThreadRef === null) return;
-      toggleCriticalPriority(activeThreadRef);
-    },
-    "thread.background": ({ event }) => {
-      if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
-        return false;
-      if (event.repeat || !activeThreadShell || activeThreadRef === null) return;
-      toggleBackgroundAgent(activeThreadRef);
     },
     "thread.regenerateTitle": ({ event }) => {
       if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)

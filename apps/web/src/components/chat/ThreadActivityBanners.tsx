@@ -37,6 +37,7 @@ import { Fragment } from "react";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { tickTextContent } from "~/lib/tickTextContent";
 import { isMacPlatform } from "~/lib/utils";
+import { GoalDecisions } from "./RelatedThreads";
 import { BackgroundWorkDetails } from "./BackgroundWorkDetails";
 import { Button, InlineButton } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -125,6 +126,7 @@ export function childInputNowItem(
 export function goalNowItem(
   input: {
     readonly threadId: ThreadId;
+    readonly environmentId: EnvironmentId;
     readonly goal: OrchestrationV2ProviderGoal;
     /** The driver of the thread's provider; it decides which controls the server accepts. */
     readonly driver: ProviderDriverKind | null;
@@ -156,6 +158,10 @@ export function goalNowItem(
           aria-label={resolve(msg("Goal objective"))}
         >
           <p className="whitespace-pre-wrap wrap-anywhere text-sm">{presentation.objective}</p>
+          <GoalDecisions
+            thread={{ environmentId: input.environmentId, threadId: input.threadId }}
+            objective={presentation.objective}
+          />
         </PopoverPopup>
       </Popover>
     ),

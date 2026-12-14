@@ -393,7 +393,11 @@ object AgentNotifications {
     if (Build.VERSION.SDK_INT >= 26) {
       manager(context).createNotificationChannels(
         listOf(
-          NotificationChannel(ALERT_CHANNEL, "Agent alerts", NotificationManager.IMPORTANCE_HIGH),
+          NotificationChannel(ALERT_CHANNEL, "Agent alerts", NotificationManager.IMPORTANCE_HIGH).apply {
+            // The notification itself owns the haptic, including when the JS
+            // app is suspended. Android retains the user's channel overrides.
+            enableVibration(true)
+          },
           NotificationChannel(
             ACTIVITY_CHANNEL,
             "Ongoing agent activity",

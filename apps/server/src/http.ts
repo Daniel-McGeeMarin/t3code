@@ -574,6 +574,7 @@ const authenticateRawRouteWithScope =
     if (!session.scopes.includes(scope)) {
       return yield* failEnvironmentScopeRequired(scope);
     }
+    return session;
   });
 
 export const layerServerEnvironmentHttpApi = HttpApiBuilder.group(
@@ -1074,71 +1075,85 @@ export const layerStaticAndDevRoute = Layer.unwrap(
 
 const decodeFactoryAction = Schema.decodeUnknownEffect(FactoryOpsAction);
 const isFactoryError = Schema.is(ThreadLedger.FactoryError);
-const factoryRoute = (method: "GET" | "POST", path: `/api/factory/${string}`) =>
-  HttpRouter.add(
-    method,
-    path,
-    Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(
-        method === "GET" ? AuthOrchestrationReadScope : AuthOrchestrationOperateScope,
-      );
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      const url = Option.getOrUndefined(requestUrl(request));
-      const response = yield* Effect.gen(function* () {
-        switch (path) {
-          case "/api/factory/lineage":
-            return yield* (yield* FactoryQueries.make).lineage();
-          case "/api/factory/recall":
-            return yield* (yield* FactoryQueries.make).recall(url?.searchParams.get("q") ?? "");
-          case "/api/factory/ops-strip":
-            return yield* (yield* FactoryOperations.make).strip();
-          case "/api/factory/ops-action": {
-            const body = yield* request.json.pipe(
-              Effect.mapError(() => ThreadLedger.invalid("Expected a JSON body.")),
-            );
-            const input = yield* decodeFactoryAction(body).pipe(
-              Effect.mapError(() => ThreadLedger.invalid("Invalid operations action.")),
-            );
-            return yield* (yield* FactoryOperations.make).action(input);
+const factoryRoute =
+  (ops: Effect.Success<typeof FactoryOperations.make>) =>
+  (method: "GET" | "POST", path: `/api/factory/${string}`) =>
+    HttpRouter.add(
+      method,
+      path,
+      Effect.gen(function* () {
+        const session = yield* authenticateRawRouteWithScope(
+          method === "GET" ? AuthOrchestrationReadScope : AuthOrchestrationOperateScope,
+        );
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const url = Option.getOrUndefined(requestUrl(request));
+        const response = yield* Effect.gen(function* () {
+          switch (path) {
+            case "/api/factory/lineage":
+              return yield* (yield* FactoryQueries.make).lineage(
+                url?.searchParams.get("threadId") ?? undefined,
+              );
+            case "/api/factory/decisions":
+              return yield* (yield* FactoryQueries.make).decisions(
+                url?.searchParams.get("q") ?? "",
+              );
+            case "/api/factory/recall":
+              return yield* (yield* FactoryQueries.make).recall(url?.searchParams.get("q") ?? "");
+            case "/api/factory/ops-strip":
+              return yield* ops.strip();
+            case "/api/factory/ops-action": {
+              const body = yield* request.json.pipe(
+                Effect.mapError(() => ThreadLedger.invalid("Expected a JSON body.")),
+              );
+              const input = yield* decodeFactoryAction(body).pipe(
+                Effect.mapError(() => ThreadLedger.invalid("Invalid response.")),
+              );
+              return yield* ops.action(input, session.sessionId);
+            }
+            default: {
+              const { threadId } = yield* HttpRouter.params;
+              if (!threadId) return yield* ThreadLedger.invalid("Missing thread id.");
+              return (yield* (yield* ThreadLedger.make).read(threadId)).capsule;
+            }
           }
-          default: {
-            const { threadId } = yield* HttpRouter.params;
-            if (!threadId) return yield* ThreadLedger.invalid("Missing thread id.");
-            return (yield* (yield* ThreadLedger.make).read(threadId)).capsule;
-          }
-        }
-      }).pipe(
-        Effect.map((data) =>
-          HttpServerResponse.jsonUnsafe(data, {
-            headers: { "cache-control": "private, no-store" },
-          }),
-        ),
-        Effect.catch((error) =>
-          Effect.succeed(
-            isFactoryError(error)
-              ? HttpServerResponse.jsonUnsafe({ error: error.message }, { status: error.status })
-              : HttpServerResponse.jsonUnsafe(
-                  { error: "Factory request failed." },
-                  { status: 500 },
-                ),
+        }).pipe(
+          Effect.map((data) =>
+            HttpServerResponse.jsonUnsafe(data, {
+              headers: { "cache-control": "private, no-store" },
+            }),
           ),
-        ),
-      );
-      return response;
-    }).pipe(
-      Effect.catchTags({
-        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
-        EnvironmentInternalError: HttpServerRespondable.toResponse,
-        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
-      }),
-      HttpMiddleware.decompression({ maxDecompressedSize: 64 * 1024 }),
-    ),
-  );
+          Effect.catch((error) =>
+            Effect.succeed(
+              isFactoryError(error)
+                ? HttpServerResponse.jsonUnsafe({ error: error.message }, { status: error.status })
+                : HttpServerResponse.jsonUnsafe(
+                    { error: "Unable to load this request." },
+                    { status: 500 },
+                  ),
+            ),
+          ),
+        );
+        return response;
+      }).pipe(
+        Effect.catchTags({
+          EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+          EnvironmentInternalError: HttpServerRespondable.toResponse,
+          EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+        }),
+        HttpMiddleware.decompression({ maxDecompressedSize: 64 * 1024 }),
+      ),
+    );
 
-export const layerFactoryRoutes = Layer.mergeAll(
-  factoryRoute("GET", "/api/factory/ops-strip"),
-  factoryRoute("POST", "/api/factory/ops-action"),
-  factoryRoute("GET", "/api/factory/lineage"),
-  factoryRoute("GET", "/api/factory/recall"),
-  factoryRoute("GET", "/api/factory/thread/:threadId/capsule"),
+export const layerFactoryRoutes = Layer.unwrap(
+  Effect.gen(function* () {
+    const route = factoryRoute(yield* FactoryOperations.makeScoped);
+    return Layer.mergeAll(
+      route("GET", "/api/factory/ops-strip"),
+      route("POST", "/api/factory/ops-action"),
+      route("GET", "/api/factory/lineage"),
+      route("GET", "/api/factory/recall"),
+      route("GET", "/api/factory/decisions"),
+      route("GET", "/api/factory/thread/:threadId/capsule"),
+    );
+  }),
 );

@@ -2,10 +2,47 @@ import { describe, it, expect } from "vite-plus/test";
 import * as DateTime from "effect/DateTime";
 import type { OrchestrationV2ProviderTurn } from "@t3tools/contracts";
 import type { ProviderAdapterV2Event } from "@t3tools/provider-core/server/ProviderAdapter";
-import { RunLivenessSupervisor } from "./RunLivenessSupervisor.ts";
+import { assessLiveness, RunLivenessSupervisor } from "./RunLivenessSupervisor.ts";
 import { terminalTurnAfterFailure } from "./RunExecutionService.ts";
 
 describe("RunLivenessSupervisor", () => {
+  it("honors terminal provider evidence over a busy process or background children", () => {
+    const signals = {
+      turn: "running",
+      native: "active",
+      os: "busy",
+      child: "progress",
+      closed: false,
+      retrying: false,
+    } as const;
+    expect(assessLiveness({ ...signals, native: "completed" })).toBe("completed");
+    expect(assessLiveness({ ...signals, turn: "failed" })).toBe("dead");
+    expect(assessLiveness({ ...signals, native: "dead" })).toBe("dead");
+    expect(assessLiveness({ ...signals, closed: true })).toBe("dead");
+    expect(assessLiveness({ ...signals, child: "human_wait" })).toBe("human_wait");
+    expect(assessLiveness({ ...signals, native: "unknown", child: "quiet", os: "quiet" })).toBe(
+      "indeterminate",
+    );
+    expect(assessLiveness({ ...signals, child: "quiet", os: "quiet", retrying: true })).toBe(
+      "indeterminate",
+    );
+    expect(
+      assessLiveness({ ...signals, native: "unknown", child: "progress", os: "unknown" }),
+    ).toBe("progress");
+  });
+  it("escalates uncertainty and requires repeated agreement before interrupting", () => {
+    const watch = new RunLivenessSupervisor(0);
+    for (let now = 20_000; now < 900_000; now += 20_000) {
+      expect(watch.tick(now)?.("indeterminate") ?? "keep").toBe("keep");
+    }
+    expect(watch.tick(900_000)?.("indeterminate")).toBe("indeterminate");
+    expect(watch.tick(920_000)?.("quiet")).toBe("indeterminate");
+    expect(watch.tick(940_000)?.("indeterminate")).toBe("indeterminate");
+    expect(watch.tick(960_000)?.("quiet")).toBe("indeterminate");
+    expect(watch.tick(980_000)?.("quiet")).toBe("interrupt");
+    watch.progress(980_001);
+    expect(watch.tick(1_000_000)).toBeNull();
+  });
   it("distinguishes changed child progress from repeated markers and internal tool requests", () => {
     const watch = new RunLivenessSupervisor(0);
     const event = (e: unknown, t: number) => watch.observe(e as ProviderAdapterV2Event, t);
@@ -29,6 +66,47 @@ describe("RunLivenessSupervisor", () => {
     child("step two", 100);
     child("step two", 200);
     expect(watch.lastSemanticAt).toBe(100);
+  });
+  it("ignores replayed results, duration ticks and unchanged steer receipts", () => {
+    const watch = new RunLivenessSupervisor(0);
+    const event = (e: unknown, t: number) => watch.observe(e as ProviderAdapterV2Event, t);
+    const emit = (at: number, status = "pending") => {
+      event(
+        {
+          type: "turn_item.updated",
+          turnItem: {
+            type: "command_execution",
+            id: "result",
+            status: "completed",
+            output: "done",
+          },
+        },
+        at,
+      );
+      event(
+        {
+          type: "plan.updated",
+          plan: {
+            kind: "todo_list",
+            id: "plan",
+            status: "active",
+            steps: [
+              { id: "check", text: "Check", status, durationMs: at },
+              { id: "then", text: "Next".repeat(64), status: "pending" },
+            ],
+          },
+        },
+        at,
+      );
+      event({ type: "steer.updated", messageId: "receipt", status: "pending" }, at);
+    };
+    emit(1000);
+    emit(2000);
+    expect(watch.lastSemanticAt).toBe(1000);
+    expect(watch.lastOutputAt).toBe(1000);
+    emit(3000, "running");
+    expect(watch.lastSemanticAt).toBe(3000);
+    expect(watch.lastOutputAt).toBe(1000);
   });
   it("requires repeated silence through the hard deadline and discards stale probes", () => {
     const watch = new RunLivenessSupervisor(0);

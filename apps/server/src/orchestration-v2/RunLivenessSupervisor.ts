@@ -36,12 +36,44 @@ export const isHumanWait = (request: OrchestrationV2RuntimeRequest) =>
   request.kind !== "dynamic_tool_call" &&
   request.kind !== "auth_refresh";
 
+type Runtime = ProviderAdapter.ProviderAdapterV2SessionRuntime;
+type Probe<K extends "probeProcess" | "probeTurn" | "probeChildren"> = Effect.Success<
+  ReturnType<NonNullable<Runtime[K]>>
+>;
+
+export function assessLiveness({
+  turn,
+  native,
+  os,
+  child,
+  closed,
+  retrying,
+}: {
+  turn: OrchestrationV2ProviderTurn["status"] | null;
+  native: Probe<"probeTurn">;
+  os: Probe<"probeProcess">;
+  child: Probe<"probeChildren">;
+  closed: boolean;
+  retrying: boolean;
+}) {
+  if (turn === "completed") return "completed";
+  if (turn === "failed" || turn === "interrupted" || turn === "cancelled") return "dead";
+  if (native === "completed") return "completed";
+  if (native === "dead" || closed) return "dead";
+  if (child === "human_wait" || native === "human_wait") return "human_wait";
+  if (child === "progress" || native === "progress" || os === "busy") return "progress";
+  if (retrying || child === "unknown" || native === "unknown" || os === "unknown")
+    return "indeterminate";
+  return native === "post_settle_hold" ? "post_settle_hold" : "quiet";
+}
+
 export class RunLivenessSupervisor {
   lastSemanticAt: number;
   lastOutputAt: number;
   private lastTick: number;
   private strikes = 0;
   private generation = 0;
+  private previousSilence: "quiet" | "post_settle_hold" | "indeterminate" | undefined;
   private held = false;
   private readonly requests = new Set<string>();
   private readonly tools = new Set<string>();
@@ -85,6 +117,13 @@ export class RunLivenessSupervisor {
       }
       case "turn_item.updated": {
         const item = event.turnItem;
+        const output =
+          "text" in item
+            ? item.text
+            : "output" in item && typeof item.output === "string"
+              ? item.output
+              : undefined;
+        if (!this.changed("item:" + item.id, item.status, output)) return;
         const active = isOrchestrationV2WorkActive(item.status);
         if (item.type === "approval_request" || item.type === "user_input_request") {
           if (active) this.requests.add(item.requestId);
@@ -93,15 +132,7 @@ export class RunLivenessSupervisor {
           if (active) this.tools.add(item.id);
           else this.tools.delete(item.id);
         }
-        const output =
-          "text" in item
-            ? item.text
-            : "output" in item && typeof item.output === "string"
-              ? item.output
-              : undefined;
-        if ((active || this.snapshots.has(item.id)) && !this.changed(item.id, item.status, output))
-          return;
-        this.progress(now, true);
+        this.lastOutputAt = now;
         break;
       }
       case "subagent.updated": {
@@ -112,12 +143,30 @@ export class RunLivenessSupervisor {
         break;
       }
       case "message.updated":
-        if (!this.changed(event.message.id, String(event.message.streaming), event.message.text))
+        if (
+          !this.changed(
+            "message:" + event.message.id,
+            String(event.message.streaming),
+            event.message.text,
+          )
+        )
           return;
-        this.progress(now, true);
+        this.lastOutputAt = now;
         break;
-      case "plan.updated":
+      case "plan.updated": {
+        const plan = event.plan;
+        // Duration counters on a repeated plan are not a new step.
+        const content =
+          plan.kind === "proposed_plan"
+            ? plan.markdown
+            : plan.steps.map((step) => step.id + ":" + step.status + ":" + step.text).join("\n") +
+              (plan.explanation ?? "");
+        if (!this.changed("plan:" + plan.id, plan.status + ":" + content)) return;
+        break;
+      }
       case "steer.updated":
+        if (!this.changed("steer:" + event.messageId, event.status)) return;
+        break;
       case "turn.terminal":
         break;
       default:
@@ -138,16 +187,7 @@ export class RunLivenessSupervisor {
     const quiet = now - Math.max(this.lastSemanticAt, this.lastOutputAt);
     if (quiet < thresholds[this.phase][0] * minute) return null;
     const generation = this.generation;
-    return (
-      result:
-        | "dead"
-        | "completed"
-        | "quiet"
-        | "progress"
-        | "unknown"
-        | "human_wait"
-        | "post_settle_hold",
-    ) => {
+    return (result: ReturnType<typeof assessLiveness>) => {
       if (generation !== this.generation || this.phase === "human_wait") return "keep" as const;
       if (result === "human_wait" || result === "progress") {
         const hint = result === "progress" && !this.hinted;
@@ -155,16 +195,15 @@ export class RunLivenessSupervisor {
         this.hinted = true;
         return hint ? ("hint" as const) : ("keep" as const);
       }
-      if (result === "unknown") {
-        this.strikes = 0;
-        return "keep" as const;
-      }
       if (result === "dead" || result === "completed") return result;
-      this.held = result === "post_settle_hold";
+      if (result !== "indeterminate") this.held = result === "post_settle_hold";
+      const repeated = result === this.previousSilence;
+      this.previousSilence = result;
       this.strikes++;
-      return this.strikes >= 2 && quiet >= thresholds[this.phase][1] * minute
-        ? ("interrupt" as const)
-        : ("keep" as const);
+      if (this.strikes < 2 || quiet < thresholds[this.phase][1] * minute) return "keep" as const;
+      // An unavailable probe is evidence of uncertainty, never of progress or death.
+      if (!repeated || result === "indeterminate") return "indeterminate" as const;
+      return "interrupt" as const;
     };
   }
 
@@ -173,16 +212,30 @@ export class RunLivenessSupervisor {
     threadId: ThreadId,
     runId: RunId,
     readTurn: () => OrchestrationV2ProviderTurn | null | undefined,
+    report: (reason: string | null) => Effect.Effect<void> = () => Effect.void,
   ) {
     const state = this;
+    let warned = false;
+    const clear = Effect.suspend(() => {
+      if (!warned) return Effect.void;
+      warned = false;
+      return report(null);
+    });
     return Effect.gen(function* () {
       while (true) {
         yield* Effect.sleep(interval);
         const now = yield* Clock.currentTimeMillis;
         const decide = state.tick(now);
-        if (!decide) continue;
+        if (!decide) {
+          if (state.strikes === 0) yield* clear;
+          continue;
+        }
         const turn = readTurn();
-        if (turn === undefined) continue;
+        // A real terminal event already won. Its stream owns finalization.
+        if (turn === undefined) {
+          yield* clear;
+          return yield* Effect.never;
+        }
         const [os, native, child] = yield* Effect.all(
           [
             bounded(session.probeProcess?.(threadId) ?? Effect.succeed("unknown" as const)),
@@ -201,34 +254,44 @@ export class RunLivenessSupervisor {
           ],
           { concurrency: "unbounded" },
         );
+        const latest = readTurn();
+        if (latest === undefined || latest?.id !== turn?.id) continue;
         const result = decide(
-          child === "human_wait" || native === "human_wait"
-            ? "human_wait"
-            : os === "busy" || child === "progress" || native === "progress"
-              ? "progress"
-              : native === "completed" || turn?.status === "completed"
-                ? "completed"
-                : native === "dead" ||
-                    session.sessionClosed?.() ||
-                    ["error", "stopped"].includes(session.providerSession.status)
-                  ? "dead"
-                  : child === "unknown" ||
-                      (turn && session.retryPending?.(turn)) ||
-                      (state.phase === "tool_running" && os === "unknown")
-                    ? "unknown"
-                    : native === "post_settle_hold"
-                      ? native
-                      : "quiet",
+          assessLiveness({
+            os,
+            native,
+            child,
+            turn: latest?.status ?? null,
+            closed:
+              session.sessionClosed?.() ||
+              ["error", "stopped"].includes(session.providerSession.status),
+            retrying: !!(latest && session.retryPending?.(latest)),
+          }),
         );
+        if (result === "indeterminate") {
+          if (!warned) {
+            warned = true;
+            yield* report("Progress is unclear after repeated checks. The run is still open.");
+            yield* Effect.logWarning("Run progress is indeterminate", {
+              threadId,
+              runId,
+              phase: state.phase,
+              native,
+              os,
+              child,
+            });
+          }
+          continue;
+        }
+        if (state.strikes === 0) yield* clear;
         if (result === "hint")
           yield* Effect.logInfo("Run is quiet but background work is progressing", {
             threadId,
             phase: state.phase,
           });
         if (result === "keep" || result === "hint") continue;
-        if (readTurn() !== turn) continue;
-        return { turn, result };
+        return { turn: latest, result };
       }
-    });
+    }).pipe(Effect.ensuring(clear));
   }
 }

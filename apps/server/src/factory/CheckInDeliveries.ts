@@ -1,0 +1,116 @@
+import type { EnvironmentId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import { digest } from "./BoardProjection.ts";
+import { decode, type SourceIO } from "./SourceIO.ts";
+import { decodeFields, invalid } from "./ThreadLedger.ts";
+
+const receipt = decode(
+  "Check-In",
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    todo: Schema.Struct({
+      id: Schema.NonEmptyString,
+      owner: Schema.String,
+      source_key: Schema.optional(Schema.NullOr(Schema.String)),
+      status: Schema.String,
+    }),
+  }),
+);
+
+export interface Wait {
+  consumer: string;
+  producer: string;
+  name: string;
+  deadline: string;
+  predicate: string;
+  ref: string | null;
+  artifact_id: string | null;
+  todo_id: string | null;
+  source_key: string | null;
+  breached_at: string | null;
+}
+
+export const make = Effect.fn("CheckInDeliveries.make")(function* (
+  environmentId: EnvironmentId,
+  io: SourceIO,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  // Commit the identity before crossing the network. A lost reply replays the same
+  // Check-In insertion, even if the artifact arrives in the intervening restart.
+  const create = Effect.fn("CheckInDeliveries.create")(function* (
+    thread: string,
+    key: string,
+    body: object,
+  ) {
+    const { todo } = yield* io
+      .createTodo({
+        ...body,
+        owner: "dan",
+        prep_mode: "none",
+        sync_handoff: false,
+        t3_thread_id: thread,
+        t3_environment_id: environmentId,
+        source_key: key,
+      })
+      .pipe(Effect.flatMap(receipt));
+    if (todo.source_key !== key || todo.owner !== "dan")
+      return yield* invalid("Check-In receipt identity mismatch.");
+    return todo.id;
+  });
+  const exportOpen = Effect.fn("CheckInDeliveries.exportOpen")(function* (row: {
+    thread_id: string;
+    entry_id: string;
+    text: string;
+  }) {
+    const key = "t3:open:" + digest(environmentId, row.thread_id, row.entry_id);
+    const condition = sql`thread_id=${row.thread_id} AND entry_id=${row.entry_id} AND todo_id IS NULL`;
+    const [pending] = yield* sql<{
+      source_key: string;
+    }>`UPDATE factory_exports SET source_key=coalesce(source_key,${key})
+      WHERE ${condition} RETURNING source_key`;
+    if (!pending) return;
+    const id = yield* create(row.thread_id, pending.source_key, {
+      task: "Open loop · " + row.text,
+      description: `thread:${row.thread_id}#${row.entry_id}`,
+    });
+    yield* sql`UPDATE factory_exports SET todo_id=${id} WHERE ${condition} AND source_key=${pending.source_key}`;
+  });
+  const register = Effect.fn("CheckInDeliveries.register")(function* (w: Wait) {
+    const key = "t3:await:" + digest(environmentId, w.consumer, w.producer, w.name);
+    const condition = sql`consumer=${w.consumer} AND producer=${w.producer} AND name=${w.name}
+      AND todo_id IS NULL AND done_at IS NULL`;
+    const [pending] = yield* sql<{
+      source_key: string;
+    }>`UPDATE factory_awaits SET source_key=coalesce(source_key,${key})
+      WHERE ${condition} AND (artifact_id IS NULL OR source_key IS NOT NULL) RETURNING source_key`;
+    if (!pending) return;
+    const id = yield* create(w.consumer, pending.source_key, {
+      task: "Await " + w.name,
+      status: "blocked",
+      deadline: w.deadline,
+      blocking_contract: {
+        owner: "thread:" + w.producer,
+        unblock_condition: {
+          kind: "artifact_predicate",
+          ref: w.name,
+          predicate: decodeFields(w.predicate),
+        },
+        deadline: w.deadline,
+        ping_policy: { every_hours: 1, max_pings: 0, channel: "none" },
+        continuation_ref: { t3_thread_id: w.consumer },
+      },
+    });
+    yield* sql`UPDATE factory_awaits SET todo_id=${id} WHERE ${condition} AND source_key=${pending.source_key}`;
+    return id;
+  });
+  const finish = Effect.fn("CheckInDeliveries.finish")(function* (id: string, text: string) {
+    const { todo } = yield* io
+      .hub("todos", "done", id, "--note", text, "--no-notify")
+      .pipe(Effect.flatMap(receipt));
+    if (todo.id !== id || todo.owner !== "dan" || todo.status !== "done")
+      return yield* invalid("Check-In did not confirm completion.");
+  });
+  return { exportOpen, register, finish };
+});
