@@ -1273,6 +1273,7 @@ function TranscriptionTest(props: {
     projectId: props.projectId,
     projectName: props.projectName,
     ownerKey: JSON.stringify([props.environmentId, props.projectId]),
+    liveTyping: false,
     cleanup: false,
     readDraft: () => ({
       text: draftRef.current,

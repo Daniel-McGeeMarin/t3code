@@ -145,3 +145,37 @@ it("sends negotiated PCM16 in merged frames and accepts acknowledgements without
   await expect(final).resolves.toBe("hello");
   expect(onText).not.toHaveBeenCalled();
 });
+
+it("forwards cloudProvider and raw PCM16 chunks over feedPcm16", async () => {
+  const socket = new TestSocket();
+  const onText = vi.fn();
+  const stream = openSpeechStream({
+    url: "ws://environment/ws/voice?wsTicket=abc",
+    options: DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+    audioEncoding: "pcm16",
+    partialText: true,
+    cloudProvider: "deepgram",
+    signal: new AbortController().signal,
+    canSend: () => true,
+    onText,
+    onError: vi.fn(),
+    createSocket: () => socket as unknown as WebSocket,
+  });
+  socket.dispatchEvent(new Event("open"));
+  expect(JSON.parse(socket.sent.shift() as string)).toEqual({
+    type: "start",
+    options: DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+    audioEncoding: "pcm16",
+    cloudProvider: "deepgram",
+  });
+  socket.receive({ type: "ready" });
+  const rawPcm = new Uint8Array([1, 2, 3, 4]);
+  stream.feedPcm16(rawPcm);
+  expect(socket.sent).toHaveLength(1);
+  expect(Array.from(socket.sent[0] as Uint8Array)).toEqual([1, 2, 3, 4]);
+  socket.receive({ type: "update", revision: 1, text: { committed: "hi", tentative: "there" } });
+  expect(onText).toHaveBeenCalledWith({ committed: "hi", tentative: "there" });
+  const final = stream.finish();
+  socket.receive({ type: "finished", text: "hi there" });
+  await expect(final).resolves.toBe("hi there");
+});

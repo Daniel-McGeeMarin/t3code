@@ -8,7 +8,12 @@ import * as Schema from "effect/Schema";
 import * as Socket from "effect/socket/Socket";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { SpeechStreamEvent, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts";
+import {
+  CloudSpeechError,
+  SpeechStreamEvent,
+  DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+} from "@t3tools/contracts";
+import type { CloudSpeech, CloudSpeechStream } from "./CloudSpeech.ts";
 import type { SpeechService, SpeechStream } from "./SpeechService.ts";
 import { runSpeechSocket } from "./stream.ts";
 import type * as NetAddress from "effect/net/NetAddress";
@@ -259,4 +264,93 @@ it.effect("releases the stream when the engine never answers a frame", () =>
     yield* TestClock.adjust("2 minutes");
     expect(yield* Deferred.isDone(released)).toBe(true);
   }),
+);
+
+it.live(
+  "routes cloudProvider start commands through CloudSpeech and surfaces provider errors",
+  () => {
+    const routes = HttpRouter.add(
+      "GET",
+      "/ws/voice",
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const socket = yield* request.upgrade;
+        const cloud: Pick<CloudSpeech["Service"], "startStream"> = {
+          startStream: (provider) => {
+            if (provider === "xai") {
+              return Effect.fail(new CloudSpeechError({ provider: "xai", reason: "rejected-key" }));
+            }
+            const stream: CloudSpeechStream = {
+              feed: () =>
+                Effect.succeed({ revision: 1, text: { committed: "live", tentative: "words" } }),
+              finish: Effect.succeed("live words"),
+            };
+            return Effect.succeed(stream);
+          },
+        };
+        yield* runSpeechSocket(socket, { startStream: () => Effect.never }, cloud).pipe(
+          Effect.scoped,
+        );
+        return HttpServerResponse.empty();
+      }),
+    );
+    return Effect.gen(function* () {
+      yield* Layer.build(HttpRouter.serve(routes, { disableLogger: true, disableListenLog: true }));
+      const server = yield* HttpServer.HttpServer;
+      const address = server.address as NetAddress.InetAddress;
+      const host = address._tag === "InetAddressV6" ? "[::1]" : "127.0.0.1";
+      const url = `ws://${host}:${address.port}/ws/voice`;
+      yield* Effect.promise(async () => {
+        const ok = new WebSocket(url);
+        const okEvents: SpeechStreamEvent[] = [];
+        const nextOk = () =>
+          new Promise<SpeechStreamEvent>((resolve) => {
+            const existing = okEvents.shift();
+            if (existing) return resolve(existing);
+            ok.addEventListener("message", ({ data }) => resolve(decodeEvent(data)), {
+              once: true,
+            });
+          });
+        ok.addEventListener("open", () =>
+          ok.send(
+            JSON.stringify({
+              type: "start",
+              options: DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+              audioEncoding: "pcm16",
+              cloudProvider: "deepgram",
+            }),
+          ),
+        );
+        expect(await nextOk()).toEqual({ type: "ready" });
+        ok.send(new Uint8Array([0, 0, 1, 0]));
+        expect(await nextOk()).toEqual({
+          type: "update",
+          revision: 1,
+          text: { committed: "live", tentative: "words" },
+        });
+        ok.send(JSON.stringify({ type: "finish" }));
+        expect(await nextOk()).toEqual({ type: "finished", text: "live words" });
+        ok.close();
+
+        const bad = new WebSocket(url);
+        const badMessage = new Promise<SpeechStreamEvent>((resolve) =>
+          bad.addEventListener("message", ({ data }) => resolve(decodeEvent(data)), { once: true }),
+        );
+        bad.addEventListener("open", () =>
+          bad.send(
+            JSON.stringify({
+              type: "start",
+              options: DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+              cloudProvider: "xai",
+            }),
+          ),
+        );
+        expect(await badMessage).toEqual({
+          type: "error",
+          message: new CloudSpeechError({ provider: "xai", reason: "rejected-key" }).message,
+        });
+        bad.close();
+      });
+    }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest));
+  },
 );

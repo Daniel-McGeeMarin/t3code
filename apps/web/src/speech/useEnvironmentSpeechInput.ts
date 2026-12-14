@@ -107,12 +107,15 @@ type HookInput = {
   readonly inlineSetup?: boolean | undefined;
   /** False for editors that show neither the level nor live text, sparing them the many updates a second. */
   readonly readsActivity?: boolean | undefined;
+  /** False keeps live streaming text out of `commitDraft` (for surfaces that render `preview` separately). */
+  readonly liveTyping?: boolean | undefined;
   /** False keeps the transcript off the cleanup provider even when cleanup is on; the model test uses it. */
   readonly cleanup?: boolean | undefined;
   readonly readDraft: () => DraftInput;
   readonly commitDraft: (
     text: string,
     selection: { readonly start: number; readonly end: number },
+    meta?: { readonly live?: boolean },
   ) => void;
   /** Names the draft in the indicator shown while a recording's editor is off screen. */
   readonly label?: string | null | undefined;
@@ -350,7 +353,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
         clientSettings: current.clientSettings,
         cleanup: current.input.cleanup !== false,
         cleanupPrepared: current.cleanupPrepared,
-        partialText: current.input.readsActivity !== false,
+        liveTyping: current.input.liveTyping !== false,
+        partialText: current.input.liveTyping !== false || current.input.readsActivity !== false,
       };
     };
     // Once this editor shows another draft, its environment and cleanup must not see this one.
@@ -368,13 +372,13 @@ export function useEnvironmentSpeechInput(input: HookInput) {
         const text = persistent?.readStoredText();
         return text == null ? null : { text, selection: { start: text.length, end: text.length } };
       },
-      commitDraft: (text, selection) => {
+      commitDraft: (text, selection, meta) => {
         if (!live()) {
           persistent?.commitStoredText(text);
           return;
         }
         if (latestRef.current.input.disabled) return;
-        latestRef.current.input.commitDraft(text, selection);
+        latestRef.current.input.commitDraft(text, selection, meta);
       },
       readContext: () => (live() ? readContext() : startContext),
     };

@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.net.Uri
+import android.util.Base64
 import androidx.annotation.RequiresApi
 import expo.modules.audio.RecordingInputRoute
 import expo.modules.audio.getMapFromDeviceInfo
@@ -32,17 +33,25 @@ internal class LiveVoiceRecorder(
   private val route = RecordingInputRoute(manager)
   private var audio: AudioRecord? = null
   private var pipe: PcmPipe? = null
+  private var output: PcmOutput? = null
   private var capture: LivePcmCapture? = null
   private var inputSelection: Job? = null
   private var inputCanceled = false
   private var inferenceStarted = false
+  @Volatile private var streamPcm = false
   val uri: String? get() = capture?.file?.let { Uri.fromFile(it).toString() }
+
+  fun setStreamPcm(enabled: Boolean) {
+    streamPcm = enabled
+  }
 
   @Suppress("TooGenericExceptionCaught") // Release native handles for every setup failure.
   fun prepare() {
     check(capture?.isRecording != true) { "Another voice recording is active." }
     capture?.abort()
-    pipe?.close()
+    output?.close()
+    pipe = null
+    output = null
     inputCanceled = false
     inferenceStarted = false
     val capacity = maxOf(
@@ -64,7 +73,17 @@ internal class LiveVoiceRecorder(
       .build()
     try {
       check(recorder.state == AudioRecord.STATE_INITIALIZED) { "The microphone could not prepare." }
-      val output = PcmPipe.open()
+      val streaming = streamPcm
+      val livePipe = if (streaming) null else PcmPipe.open()
+      val pcmOutput: PcmOutput = livePipe ?: PcmEventOutput { chunk, count ->
+        emit(
+          "pcmChunk",
+          mapOf(
+            "id" to id,
+            "data" to Base64.encodeToString(chunk, 0, count, Base64.NO_WRAP)
+          )
+        )
+      }
       try {
         val file = File.createTempFile("dictation-live-", ".pcm", context.cacheDir)
         capture = LivePcmCapture(
@@ -98,12 +117,14 @@ internal class LiveVoiceRecorder(
             }
           },
           file,
-          output
+          pcmOutput,
+          paced = !streaming
         )
         audio = recorder
-        pipe = output
+        pipe = livePipe
+        output = pcmOutput
       } catch (error: Throwable) {
-        output.close()
+        pcmOutput.close()
         throw error
       }
     } catch (error: Throwable) {
@@ -130,15 +151,18 @@ internal class LiveVoiceRecorder(
 
   suspend fun stop() {
     val recording = capture
-    val output = pipe
+    val currentOutput = output
     try {
       val selection = synchronized(this) { inputSelection }
       selection?.cancel()
       selection?.join()
       recording?.stop()
+      if (streamPcm && recording?.hasStarted == true) {
+        runCatching { recording.awaitFinished() }
+      }
     } finally {
       // Recognition can start after Stop and still needs the captured PCM pipe.
-      if (recording?.hasStarted != true) output?.close()
+      if (recording?.hasStarted != true) currentOutput?.close()
     }
   }
 
@@ -186,17 +210,56 @@ internal class LiveVoiceRecorder(
     inputSelection?.cancel()
   }
 
-  suspend fun transcribe(uri: String, client: MlKitSpeechClient): String {
+  suspend fun transcribe(
+    uri: String,
+    client: MlKitSpeechClient,
+    onUpdate: (committed: String, tentative: String) -> Unit = { _, _ -> }
+  ): String {
     check(this.uri == uri && !inferenceStarted) { "The voice recording is no longer available." }
     inferenceStarted = true
-    return client.transcribeLive(requireNotNull(capture), requireNotNull(pipe))
+    return client.transcribeLive(requireNotNull(capture), requireNotNull(pipe), onUpdate)
   }
 
   override fun sharedObjectDidRelease() {
     super.sharedObjectDidRelease()
     cancelInputSelection()
     capture?.abort()
-    pipe?.close()
+    output?.close()
     onRelease(id)
   }
+}
+
+/** Batches ~200 ms (6,400 bytes at 16 kHz PCM16) before crossing the React Native bridge. */
+private class PcmEventOutput(
+  private val onChunk: (ByteArray, Int) -> Unit
+) : PcmOutput {
+  private val batch = ByteArray(6400)
+  private var length = 0
+
+  @Synchronized
+  override suspend fun write(buffer: ByteArray, count: Int) {
+    var offset = 0
+    while (offset < count) {
+      val copy = minOf(count - offset, batch.size - length)
+      System.arraycopy(buffer, offset, batch, length, copy)
+      length += copy
+      offset += copy
+      if (length == batch.size) {
+        onChunk(batch.copyOf(length), length)
+        length = 0
+      }
+    }
+  }
+
+  @Synchronized
+  override fun finish() {
+    if (length > 0) {
+      onChunk(batch.copyOf(length), length)
+      length = 0
+    }
+  }
+
+  override fun verifyConsumed() = Unit
+
+  override fun close() = finish()
 }

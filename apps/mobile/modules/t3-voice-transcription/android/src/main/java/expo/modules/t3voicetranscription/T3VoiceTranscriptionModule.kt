@@ -29,6 +29,8 @@ class T3VoiceTranscriptionModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("T3VoiceTranscription")
 
+    Events("transcriptionUpdate")
+
     defineDecodeRecording()
 
     AsyncFunction("checkAvailability").Coroutine<Boolean> {
@@ -83,7 +85,12 @@ class T3VoiceTranscriptionModule : Module() {
           ?: error("The voice recording is no longer available.")
         val context = requireNotNull(appContext.reactContext)
         MlKitSpeechClient(context, Locale.forLanguageTag(language), mode).use {
-          recorder.transcribe(uri, it)
+          recorder.transcribe(uri, it) { committed, tentative ->
+            sendEvent(
+              "transcriptionUpdate",
+              mapOf("id" to id, "committed" to committed, "tentative" to tentative)
+            )
+          }
         }
       }
     }
@@ -137,6 +144,9 @@ class T3VoiceTranscriptionModule : Module() {
       }
       Function("cancelInputSelection") { recorder: LiveVoiceRecorder ->
         recorder.cancelInputSelection()
+      }
+      Function("setStreamPcm") { recorder: LiveVoiceRecorder, enabled: Boolean ->
+        recorder.setStreamPcm(enabled)
       }
     }
   }

@@ -1,4 +1,5 @@
 import { errorDisplayMessage } from "../errors/translatable.ts";
+import type { SpeechStreamText } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { replaceTextRange } from "@t3tools/shared/composerTrigger";
 
@@ -62,6 +63,8 @@ export type VoiceInputState = {
   readonly error: string | null;
   readonly errorAction: "retry" | "settings" | null;
   readonly errorCode?: VoiceInputErrorCode;
+  /** True once live streaming transcription has typed visible text into the draft. */
+  readonly hasLiveText?: boolean;
 };
 
 type VoiceInputFailure = { readonly message: string; readonly code?: VoiceInputErrorCode };
@@ -122,6 +125,7 @@ export type VoiceInputControllerDependencies = {
   readonly commitDraft: (
     text: string,
     selection: { readonly start: number; readonly end: number },
+    meta?: { readonly live?: boolean },
   ) => void;
   readonly onStateChange: (state: VoiceInputState) => void;
   /** Resolves error copy in the UI language; English when omitted. */
@@ -138,6 +142,24 @@ type TranscriptCommitResult =
   | { readonly kind: "empty" };
 
 const WORD_SPACELESS_LANGUAGES = new Set(["ja", "zh", "cmn", "yue", "th", "lo", "km", "my"]);
+const SPACELESS_SCRIPT_CHAR =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+export function combineSpeechStreamText(preview: SpeechStreamText, locale: string): string {
+  const committed = preview.committed.trim();
+  const tentative = preview.tentative.trim();
+  if (!committed) return tentative;
+  if (!tentative) return committed;
+  const language = locale.split(/[-_]/)[0]!.toLowerCase();
+  if (WORD_SPACELESS_LANGUAGES.has(language)) return `${committed}${tentative}`;
+  const lastChar = Array.from(committed).at(-1) ?? "";
+  const firstChar = Array.from(tentative)[0] ?? "";
+  if (SPACELESS_SCRIPT_CHAR.test(lastChar) && SPACELESS_SCRIPT_CHAR.test(firstChar)) {
+    return `${committed}${tentative}`;
+  }
+  if (/^[,.;:!?)\]}'"]/.test(firstChar)) return `${committed}${tentative}`;
+  return `${committed} ${tentative}`;
+}
 
 const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
@@ -319,6 +341,10 @@ export class VoiceInputController {
   private postProcessingAbortController: AbortController | null = null;
   private skipPostProcessingRequested = false;
   private capturedDraft: VoiceDraftSnapshot | null = null;
+  private lastLiveDraftText: string | null = null;
+  private lastLivePreviewText = "";
+  private lastLiveCommittedText = "";
+  private liveDraftDetached = false;
   private recordingUri: string | null = null;
   private readonly ownedRecordingUris = new Set<string>();
   private recordingConfigured = false;
@@ -486,6 +512,49 @@ export class VoiceInputController {
     return this.finishRecording(false, null);
   }
 
+  /** Streams incremental transcript updates directly into the draft while recording. */
+  updateLiveTranscript(preview: SpeechStreamText): void {
+    if (this.state.phase !== "recording" || !this.capturedDraft || this.liveDraftDetached) return;
+    const locale = this.transcription?.locale ?? "auto";
+    this.lastLiveCommittedText = preview.committed.trim();
+    const combined = combineSpeechStreamText(preview, locale);
+    if (combined === this.lastLivePreviewText) return;
+    const current = this.dependencies.readDraft();
+    if (!current || current.ownerKey !== this.capturedDraft.ownerKey) return;
+    const expected = this.lastLiveDraftText ?? this.capturedDraft.text;
+    if (current.text !== expected) {
+      // The user edited or pasted into the draft while recording; stop overwriting live.
+      this.liveDraftDetached = true;
+      return;
+    }
+    if (!combined) {
+      if (this.lastLiveDraftText !== null) {
+        this.lastLiveDraftText = null;
+        this.lastLivePreviewText = "";
+        this.dependencies.commitDraft(this.capturedDraft.text, this.capturedDraft.selection, {
+          live: true,
+        });
+        if (this.state.hasLiveText) {
+          this.setState({ phase: "recording", error: null, errorAction: null });
+        }
+      }
+      return;
+    }
+    const result = resolveTranscriptCommit(
+      this.capturedDraft,
+      this.capturedDraft,
+      combined,
+      locale,
+    );
+    if (result.kind !== "commit") return;
+    this.lastLivePreviewText = combined;
+    this.lastLiveDraftText = result.text;
+    this.dependencies.commitDraft(result.text, result.selection, { live: true });
+    if (!this.state.hasLiveText) {
+      this.setState({ phase: "recording", error: null, errorAction: null, hasLiveText: true });
+    }
+  }
+
   cancel(): void {
     switch (this.state.phase) {
       case "idle":
@@ -504,6 +573,7 @@ export class VoiceInputController {
         return;
       case "transcribing":
       case "post-processing":
+        this.restoreLiveDraft(false);
         this.invalidateOperation();
         this.setState(IDLE_STATE);
         return;
@@ -589,7 +659,12 @@ export class VoiceInputController {
       return;
     this.finishing = true;
     const operationToken = this.operationToken;
-    this.setState({ phase: "transcribing", error: null, errorAction: null });
+    const hasLiveText = this.state.hasLiveText === true;
+    this.setState(
+      hasLiveText
+        ? { phase: "transcribing", error: null, errorAction: null, hasLiveText: true }
+        : { phase: "transcribing", error: null, errorAction: null },
+    );
 
     try {
       if (!alreadyStopped) await this.dependencies.recorder.stop();
@@ -661,7 +736,11 @@ export class VoiceInputController {
             })
           : null;
       if (cleanup) {
-        this.setState({ phase: "post-processing", error: null, errorAction: null });
+        this.setState(
+          hasLiveText
+            ? { phase: "post-processing", error: null, errorAction: null, hasLiveText: true }
+            : { phase: "post-processing", error: null, errorAction: null },
+        );
         this.postProcessingAbortController = postProcessingAbortController;
         this.skipPostProcessingRequested = false;
         const rawTranscript = transcript;
@@ -686,9 +765,16 @@ export class VoiceInputController {
         if (!this.isCurrent(operationToken)) return;
       }
 
+      const currentDraft = this.dependencies.readDraft();
+      const ownsLiveDraft =
+        this.lastLiveDraftText !== null &&
+        !this.liveDraftDetached &&
+        currentDraft !== null &&
+        currentDraft.ownerKey === capturedDraft.ownerKey &&
+        currentDraft.text === this.lastLiveDraftText;
       const result = resolveTranscriptCommit(
         capturedDraft,
-        this.dependencies.readDraft(),
+        ownsLiveDraft ? capturedDraft : currentDraft,
         transcript,
         transcription.locale,
       );
@@ -703,6 +789,11 @@ export class VoiceInputController {
         return;
       }
       if (result.kind === "empty") {
+        if (ownsLiveDraft) {
+          this.dependencies.commitDraft(capturedDraft.text, capturedDraft.selection, {
+            live: true,
+          });
+        }
         this.setError(this.text(msg("No speech was detected.")), "retry", "no-speech");
         return;
       }
@@ -723,10 +814,41 @@ export class VoiceInputController {
     }
   }
 
+  private restoreLiveDraft(preserveCommitted: boolean): void {
+    if (!this.capturedDraft || this.lastLiveDraftText === null || this.liveDraftDetached) return;
+    const current = this.dependencies.readDraft();
+    if (
+      !current ||
+      current.ownerKey !== this.capturedDraft.ownerKey ||
+      current.text !== this.lastLiveDraftText
+    ) {
+      return;
+    }
+    this.lastLiveDraftText = null;
+    this.lastLivePreviewText = "";
+    if (preserveCommitted && this.lastLiveCommittedText.length > 0) {
+      // Preserve already-committed words if the stream fails mid-recording.
+      const preserved = resolveTranscriptCommit(
+        this.capturedDraft,
+        this.capturedDraft,
+        this.lastLiveCommittedText,
+        this.transcription?.locale ?? "auto",
+      );
+      if (preserved.kind === "commit") {
+        this.dependencies.commitDraft(preserved.text, preserved.selection);
+        return;
+      }
+    }
+    this.dependencies.commitDraft(this.capturedDraft.text, this.capturedDraft.selection, {
+      live: true,
+    });
+  }
+
   private async discardRecording(
     error: string | null,
     errorCode?: VoiceInputErrorCode,
   ): Promise<void> {
+    this.restoreLiveDraft(error !== null);
     this.invalidateOperation();
     this.setState(
       error
@@ -759,6 +881,10 @@ export class VoiceInputController {
     releaseSession(this.sessionToken);
     this.sessionToken = null;
     this.capturedDraft = null;
+    this.lastLiveDraftText = null;
+    this.lastLivePreviewText = "";
+    this.lastLiveCommittedText = "";
+    this.liveDraftDetached = false;
     this.transcription = null;
     this.transcriptionAbortController = null;
     this.postProcessingAbortController = null;

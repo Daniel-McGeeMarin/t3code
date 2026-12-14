@@ -520,4 +520,63 @@ describe("VoiceInputController", () => {
     expect(harness.controller.currentState.error).toBe("Audio route changed");
     expect(harness.deleted).toEqual(["file:///voice.m4a", "file:///reset-empty.m4a"]);
   });
+
+  it("types live streaming updates into the draft and finalizes seamlessly", async () => {
+    let draft = { ownerKey: "thread-1", text: "Prefix", selection: { start: 6, end: 6 } };
+    const commits: Array<{ text: string; live: boolean | undefined }> = [];
+    const harness = createHarness({
+      readDraft: () => draft,
+      commitDraft: (text, selection, meta) => {
+        draft = { ...draft, text, selection };
+        commits.push({ text, live: meta?.live });
+      },
+      getTranscriber: () => ({
+        prepare: async () => ({
+          locale: "en-US",
+          streaming: {
+            finish: async () => "hello world.",
+          },
+          transcribe: async () => "unused",
+        }),
+      }),
+    });
+
+    await harness.controller.start();
+    expect(harness.controller.currentState.hasLiveText).toBeUndefined();
+
+    harness.controller.updateLiveTranscript({ committed: "", tentative: "hello" });
+    expect(draft.text).toBe("Prefix hello");
+    expect(harness.controller.currentState.hasLiveText).toBe(true);
+
+    harness.controller.updateLiveTranscript({ committed: "hello", tentative: "world" });
+    expect(draft.text).toBe("Prefix hello world");
+
+    await harness.controller.stop();
+    expect(draft.text).toBe("Prefix hello world.");
+    expect(commits.at(-1)).toEqual({ text: "Prefix hello world.", live: undefined });
+    expect(harness.controller.currentState.phase).toBe("idle");
+  });
+
+  it("restores the original draft on cancel and preserves committed text on mid-stream error", async () => {
+    let draft = { ownerKey: "thread-1", text: "Start", selection: { start: 5, end: 5 } };
+    const harness = createHarness({
+      readDraft: () => draft,
+      commitDraft: (text, selection) => {
+        draft = { ...draft, text, selection };
+      },
+    });
+
+    await harness.controller.start();
+    harness.controller.updateLiveTranscript({ committed: "typed live", tentative: "words" });
+    expect(draft.text).toBe("Start typed live words");
+    harness.controller.cancel();
+    expect(draft.text).toBe("Start");
+
+    await harness.controller.start();
+    harness.controller.updateLiveTranscript({ committed: "keep this", tentative: "drop this" });
+    expect(draft.text).toBe("Start keep this drop this");
+    await harness.controller.interruptRecording("Connection dropped");
+    expect(draft.text).toBe("Start keep this");
+    expect(harness.controller.currentState.phase).toBe("error");
+  });
 });

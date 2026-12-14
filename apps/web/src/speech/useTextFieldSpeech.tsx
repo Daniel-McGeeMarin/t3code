@@ -51,8 +51,9 @@ export function useTextFieldSpeech(input: {
         selection: { start: cursor, end: field?.selectionEnd ?? cursor },
       };
     },
-    commitDraft: (text, selection) => {
+    commitDraft: (text, selection, meta) => {
       latest.current.onTextChange(text);
+      if (meta?.live) return;
       window.requestAnimationFrame(() => {
         const field = latest.current.textareaRef.current;
         if (!field || !field.isConnected) return;
@@ -131,11 +132,12 @@ export function TextFieldDictationCover({
   children: ReactNode;
 }) {
   const phase = speech?.state.phase;
-  const hadText = speech?.draftHadText === true;
+  const showsDraft = speech?.draftHadText === true || speech?.state.hasLiveText === true;
   const covers =
-    !hadText && (phase === "recording" || phase === "transcribing" || phase === "post-processing");
+    !showsDraft &&
+    (phase === "recording" || phase === "transcribing" || phase === "post-processing");
   const levelFloats =
-    inset === "field" && hadText && (phase === "recording" || phase === "transcribing");
+    inset === "field" && showsDraft && (phase === "recording" || phase === "transcribing");
   return (
     <div
       className={cn(

@@ -432,6 +432,10 @@ export const SpeechStreamCommand = Schema.Union([
     ),
     /** False acknowledges each chunk with `text: null`, for clients that show no live text. */
     partialText: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+    /** When set, routes the live stream through this cloud speech provider instead of a local model. */
+    cloudProvider: Schema.optionalKey(CloudSpeechProvider),
+    /** The exact OpenRouter model when `cloudProvider` is `"openrouter"`. */
+    cloudModel: Schema.optionalKey(CloudSpeechModelId),
   }),
   Schema.Struct({ type: Schema.Literal("finish") }),
 ]);

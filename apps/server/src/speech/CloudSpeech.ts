@@ -11,26 +11,37 @@ import {
   CloudSpeechError,
   CloudSpeechModel,
   CloudSpeechModelId,
+  SPEECH_STREAM_MAX_CHUNK_BYTES,
   SettingsSecretValue,
   isSecretReference,
   type SecretReference,
   type ServerSettingsError,
   type CloudSpeechKeys,
   type CloudSpeechProvider,
+  type SpeechStreamText,
   EnvironmentSpeechTranscriptionResult,
   type SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { splitReadAloudSpans } from "@t3tools/shared/read-aloud";
-import { cloudSpeechLanguages, effectiveSpeechLanguage } from "@t3tools/shared/speech";
+import {
+  cloudSpeechLanguages,
+  effectiveSpeechLanguage,
+  encodeSpeechPcm16,
+} from "@t3tools/shared/speech";
 import * as Context from "effect/Context";
 import * as ByteSize from "effect/ByteSize";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import { WebSocket as UndiciWebSocket } from "undici";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
@@ -39,7 +50,11 @@ import * as ServerSettings from "../serverSettings.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import { applySpeechAliases, speechRecognitionWords } from "./customWords.ts";
 import { removeSpeechFillerWords } from "./fillerWords.ts";
-import { decodeSpeechPcm, SpeechInvalidAudioError } from "./SpeechService.ts";
+import {
+  decodeSpeechPcm,
+  SpeechInvalidAudioError,
+  type SpeechStreamWire,
+} from "./SpeechService.ts";
 import { alignedWords, mp3Duration, type CharacterAlignment } from "./synthesisTimings.ts";
 
 const isSynthesisError = Schema.is(SpeechSynthesisError);
@@ -166,6 +181,92 @@ const DeepgramTranscriptionResponse = Schema.Struct({
     ),
   }),
 });
+const decodeDeepgramStreamMessage = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      type: Schema.String,
+      is_final: Schema.optionalKey(Schema.Boolean),
+      channel: Schema.optionalKey(
+        Schema.Struct({
+          alternatives: Schema.Array(Schema.Struct({ transcript: Schema.String })),
+        }),
+      ),
+    }),
+  ),
+);
+
+export type CloudSpeechWebSocketHandle = {
+  readonly readyState: number;
+  send(data: string | Uint8Array): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: "open", listener: () => void, options?: { once?: boolean }): void;
+  addEventListener(
+    type: "message",
+    listener: (event: { readonly data: unknown }) => void,
+    options?: { once?: boolean },
+  ): void;
+  addEventListener(
+    type: "error",
+    listener: (event: unknown) => void,
+    options?: { once?: boolean },
+  ): void;
+  addEventListener(
+    type: "close",
+    listener: (event: { readonly code?: number; readonly reason?: string }) => void,
+    options?: { once?: boolean },
+  ): void;
+};
+
+/** Optional WebSocket factory override used by tests for cloud streaming providers. */
+export class CloudSpeechWebSocket extends Context.Service<
+  CloudSpeechWebSocket,
+  (url: string, headers: Readonly<Record<string, string>>) => CloudSpeechWebSocketHandle
+>()("t3/speech/CloudSpeechWebSocket") {}
+
+const STREAM_MIN_CHUNK_SAMPLES = 4 * 16_000;
+const STREAM_MAX_CHUNK_SAMPLES = 20 * 16_000;
+const STREAM_PAUSE_RMS = 0.012;
+const STREAM_SPEECH_RMS = 0.02;
+const STREAM_PAUSE_FRAMES = 18; // 360 ms at 20 ms/frame
+
+export function buildDeepgramStreamUrl(
+  language: string,
+  options: SpeechTranscriptionOptions,
+): string {
+  const url = new URL("wss://api.deepgram.com/v1/listen");
+  url.searchParams.set("model", endpoints.deepgram.model);
+  url.searchParams.set("encoding", "linear16");
+  url.searchParams.set("sample_rate", String(SAMPLE_RATE));
+  url.searchParams.set("channels", "1");
+  url.searchParams.set("smart_format", "true");
+  url.searchParams.set("interim_results", "true");
+  url.searchParams.set("endpointing", "300");
+  url.searchParams.set("language", language !== "auto" ? language : "multi");
+  url.searchParams.set(
+    "filler_words",
+    String(!options.speechRemoveFillerWords || Boolean(options.speechCorrectionWord)),
+  );
+  for (const term of speechRecognitionWords(
+    options.speechHints,
+    options.speechCustomWords.map(({ term }) => term),
+  )) {
+    url.searchParams.append("keyterm", term);
+  }
+  return url.toString();
+}
+
+export type CloudSpeechStream = {
+  readonly feed: (
+    pcm: Uint8Array,
+  ) => Effect.Effect<
+    { readonly revision: number; readonly text: SpeechStreamText | null },
+    CloudSpeechError | SpeechInvalidAudioError | ServerSettingsError
+  >;
+  readonly finish: Effect.Effect<
+    string,
+    CloudSpeechError | SpeechInvalidAudioError | ServerSettingsError
+  >;
+};
 
 const OPENROUTER_DEFAULT_SYNTHESIS_MODEL = "qwen/qwen-audio-3.0-tts-flash";
 
@@ -269,8 +370,7 @@ export function splitCloudSpeechAudio(samples: Float32Array): Float32Array[] {
         : MIN_CLOUD_CHUNK_SAMPLES);
     const maxCut =
       start + (balancedSplit ? remaining - MIN_CLOUD_TAIL_SAMPLES : MAX_CLOUD_CHUNK_SAMPLES);
-    const target =
-      start + (balancedSplit ? Math.floor(remaining / 2) : TARGET_CLOUD_CHUNK_SAMPLES);
+    const target = start + (balancedSplit ? Math.floor(remaining / 2) : TARGET_CLOUD_CHUNK_SAMPLES);
     const firstFrame = Math.max(1, Math.ceil(minCut / ENERGY_FRAME_SAMPLES));
     const lastFrame = Math.min(frameCount - 1, Math.floor(maxCut / ENERGY_FRAME_SAMPLES));
     let bestCut = Math.min(maxCut, Math.max(minCut, target));
@@ -449,6 +549,16 @@ export class CloudSpeech extends Context.Service<
       options: SpeechTranscriptionOptions,
       model?: string | undefined,
     ) => Effect.Effect<string, CloudSpeechError | SpeechInvalidAudioError | ServerSettingsError>;
+    readonly startStream: (
+      provider: CloudSpeechProvider,
+      options: SpeechTranscriptionOptions,
+      wire?: SpeechStreamWire,
+      model?: string | undefined,
+    ) => Effect.Effect<
+      CloudSpeechStream,
+      CloudSpeechError | SpeechInvalidAudioError | ServerSettingsError,
+      Scope.Scope
+    >;
   }
 >()("t3/speech/CloudSpeech") {}
 
@@ -930,10 +1040,15 @@ export const layer = Layer.effect(
         },
       });
     });
-    const transcribe = Effect.fn("CloudSpeech.transcribe")(
+    const customSocket = yield* Effect.serviceOption(CloudSpeechWebSocket);
+    const openWebSocket = (url: string, headers: Readonly<Record<string, string>>) =>
+      Option.isSome(customSocket)
+        ? customSocket.value(url, headers)
+        : (new UndiciWebSocket(url, { headers }) as unknown as CloudSpeechWebSocketHandle);
+
+    const prepareTranscriptionSession = Effect.fn("CloudSpeech.prepareTranscriptionSession")(
       function* (
         provider: CloudSpeechProvider,
-        pcm: Uint8Array,
         options: SpeechTranscriptionOptions,
         model?: string,
       ) {
@@ -941,14 +1056,6 @@ export const layer = Layer.effect(
         if (!source) return yield* new CloudSpeechError({ provider, reason: "missing-key" });
         if (provider === "openrouter" && (!model || !isModelId(model)))
           return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
-        const samples = yield* Effect.try({
-          try: () => decodeSpeechPcm(pcm),
-          catch: () =>
-            new SpeechInvalidAudioError({
-              byteLength: pcm.byteLength,
-              message: "Invalid PCM audio.",
-            }),
-        });
         const language = effectiveSpeechLanguage(cloudSpeechLanguages, options.speechLanguage);
         if (provider === "openrouter" && !(yield* models).some((entry) => entry.id === model))
           return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
@@ -966,10 +1073,19 @@ export const layer = Layer.effect(
               reason: current ? "key-changed" : "missing-key",
             });
         });
-        const chunks = splitCloudSpeechAudio(samples);
+        const finalize = (parts: ReadonlyArray<string>) => {
+          const text = joinCloudTranscripts(parts);
+          const corrected = applySpeechAliases(text, options.speechCustomWords);
+          return (
+            options.speechRemoveFillerWords
+              ? removeSpeechFillerWords(corrected, language, options.speechCorrectionWord)
+              : corrected
+          ).trim();
+        };
         const transcribeChunk = Effect.fn("CloudSpeech.transcribeChunk")(function* (
           chunk: Float32Array,
           index: number,
+          chunkCount?: number,
         ) {
           yield* ensureCredentialUnchanged;
           const audio = wave(chunk);
@@ -991,7 +1107,7 @@ export const layer = Layer.effect(
               ...(model ? { model } : {}),
               status: response.status,
               chunkIndex: index + 1,
-              chunkCount: chunks.length,
+              ...(chunkCount !== undefined ? { chunkCount } : {}),
               audioBytes: audio.byteLength,
             });
             return yield* new CloudSpeechError({
@@ -1017,16 +1133,33 @@ export const layer = Layer.effect(
           )(response).pipe(Effect.mapError(unavailable));
           return text;
         });
-        const parts = yield* Effect.forEach(chunks, transcribeChunk, {
-          concurrency: CLOUD_CHUNK_CONCURRENCY,
+        return { key, language, ensureCredentialUnchanged, finalize, transcribeChunk };
+      },
+    );
+
+    const transcribe = Effect.fn("CloudSpeech.transcribe")(
+      function* (
+        provider: CloudSpeechProvider,
+        pcm: Uint8Array,
+        options: SpeechTranscriptionOptions,
+        model?: string,
+      ) {
+        const session = yield* prepareTranscriptionSession(provider, options, model);
+        const samples = yield* Effect.try({
+          try: () => decodeSpeechPcm(pcm),
+          catch: () =>
+            new SpeechInvalidAudioError({
+              byteLength: pcm.byteLength,
+              message: "Invalid PCM audio.",
+            }),
         });
-        const text = joinCloudTranscripts(parts);
-        const corrected = applySpeechAliases(text, options.speechCustomWords);
-        return (
-          options.speechRemoveFillerWords
-            ? removeSpeechFillerWords(corrected, language, options.speechCorrectionWord)
-            : corrected
-        ).trim();
+        const chunks = splitCloudSpeechAudio(samples);
+        const parts = yield* Effect.forEach(
+          chunks,
+          (chunk, index) => session.transcribeChunk(chunk, index, chunks.length),
+          { concurrency: CLOUD_CHUNK_CONCURRENCY },
+        );
+        return session.finalize(parts);
       },
       (effect, provider) =>
         effect.pipe(
@@ -1036,6 +1169,367 @@ export const layer = Layer.effect(
           }),
         ),
     );
-    return CloudSpeech.of({ configured, models, setKey, transcribe, synthesisModels, stream });
+
+    const startStream: CloudSpeech["Service"]["startStream"] = Effect.fn("CloudSpeech.startStream")(
+      function* (provider, options, wire = { audioEncoding: "float32", partialText: true }, model) {
+        const session = yield* prepareTranscriptionSession(provider, options, model);
+        yield* session.ensureCredentialUnchanged;
+
+        // Native real-time WebSocket streaming for Deepgram Nova-3.
+        if (provider === "deepgram") {
+          const url = buildDeepgramStreamUrl(session.language, options);
+          const socket = openWebSocket(url, { authorization: `Token ${session.key}` });
+          const opened = Deferred.makeUnsafe<void, CloudSpeechError>();
+          const closed = Deferred.makeUnsafe<void>();
+          const committedParts: string[] = [];
+          let tentative = "";
+          let revision = 0;
+          let isOpen = false;
+          let closingGracefully = false;
+          const failureState: { error: CloudSpeechError | undefined } = { error: undefined };
+          const currentFailure = (): CloudSpeechError | undefined => failureState.error;
+
+          const recordUpstreamError = (reason: CloudSpeechError["reason"], cause?: unknown) => {
+            if (!failureState.error) {
+              failureState.error = new CloudSpeechError({ provider, reason, cause });
+            }
+            Deferred.doneUnsafe(opened, Exit.fail(failureState.error));
+          };
+
+          socket.addEventListener(
+            "open",
+            () => {
+              isOpen = true;
+              Deferred.doneUnsafe(opened, Exit.void);
+            },
+            { once: true },
+          );
+          socket.addEventListener("message", ({ data }) => {
+            if (typeof data !== "string") return;
+            try {
+              const message = decodeDeepgramStreamMessage(data);
+              if (message.type === "Results") {
+                const transcript = message.channel?.alternatives[0]?.transcript.trim() ?? "";
+                if (message.is_final) {
+                  if (transcript) committedParts.push(transcript);
+                  tentative = "";
+                  revision += 1;
+                } else if (transcript !== tentative) {
+                  tentative = transcript;
+                  revision += 1;
+                }
+              } else if (message.type === "Error") {
+                recordUpstreamError("unavailable");
+              }
+            } catch {
+              // Ignore non-transcript control frames such as Metadata / SpeechStarted.
+            }
+          });
+          socket.addEventListener("error", (event) => {
+            const text =
+              typeof event === "object" && event !== null && "message" in event
+                ? String((event as { message: unknown }).message)
+                : "";
+            const reason: CloudSpeechError["reason"] = /\b(?:401|402|403)\b/.test(text)
+              ? "rejected-key"
+              : /\b429\b/.test(text)
+                ? "rate-limit"
+                : "unavailable";
+            recordUpstreamError(reason, event);
+          });
+          socket.addEventListener("close", (event) => {
+            const wasOpen = isOpen;
+            isOpen = false;
+            if (!closingGracefully && (!wasOpen || event.code !== 1000)) {
+              const reason: CloudSpeechError["reason"] =
+                event.code === 1008 || event.code === 4001 || event.code === 4003
+                  ? "rejected-key"
+                  : "unavailable";
+              recordUpstreamError(reason);
+            }
+            Deferred.doneUnsafe(closed, Exit.void);
+          });
+
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              closingGracefully = true;
+              if (socket.readyState === 0 || socket.readyState === 1) {
+                try {
+                  socket.close(1000);
+                } catch {}
+              }
+            }),
+          );
+
+          yield* Deferred.await(opened).pipe(
+            Effect.timeoutOrElse({
+              duration: "15 seconds",
+              orElse: () => Effect.fail(new CloudSpeechError({ provider, reason: "unavailable" })),
+            }),
+          );
+
+          const liveText = (): SpeechStreamText | null => {
+            if (!wire.partialText) return null;
+            const committed = applySpeechAliases(
+              joinCloudTranscripts(committedParts),
+              options.speechCustomWords,
+            );
+            const liveTentative = applySpeechAliases(tentative, options.speechCustomWords);
+            if (!committed && !liveTentative) return null;
+            return { committed, tentative: liveTentative };
+          };
+
+          return {
+            feed: (bytes: Uint8Array) =>
+              Effect.gen(function* () {
+                if (bytes.byteLength > SPEECH_STREAM_MAX_CHUNK_BYTES) {
+                  return yield* new SpeechInvalidAudioError({
+                    byteLength: bytes.byteLength,
+                    message: "Speech stream audio limit exceeded.",
+                  });
+                }
+                if (failureState.error) return yield* failureState.error;
+                const linear16 =
+                  wire.audioEncoding === "pcm16"
+                    ? yield* Effect.try({
+                        try: () => {
+                          if (bytes.byteLength === 0 || bytes.byteLength % 2 !== 0) {
+                            throw new SpeechInvalidAudioError({
+                              byteLength: bytes.byteLength,
+                              message: "audio must be 16 kHz mono PCM16",
+                            });
+                          }
+                          return Uint8Array.from(bytes);
+                        },
+                        catch: () =>
+                          new SpeechInvalidAudioError({
+                            byteLength: bytes.byteLength,
+                            message: "audio must be 16 kHz mono PCM16",
+                          }),
+                      })
+                    : yield* Effect.try({
+                        try: () => encodeSpeechPcm16(decodeSpeechPcm(bytes, "float32")),
+                        catch: () =>
+                          new SpeechInvalidAudioError({
+                            byteLength: bytes.byteLength,
+                            message: "Invalid PCM audio.",
+                          }),
+                      });
+                if (!isOpen || socket.readyState !== 1) {
+                  return yield* (
+                    failureState.error ?? new CloudSpeechError({ provider, reason: "unavailable" })
+                  );
+                }
+                yield* Effect.try({
+                  try: () => socket.send(linear16),
+                  catch: (cause) =>
+                    new CloudSpeechError({ provider, reason: "unavailable", cause }),
+                });
+                return { revision, text: liveText() };
+              }),
+            finish: Effect.gen(function* () {
+              const initialError = currentFailure();
+              if (initialError) return yield* initialError;
+              closingGracefully = true;
+              if (isOpen && socket.readyState === 1) {
+                yield* Effect.try({
+                  try: () => socket.send(JSON.stringify({ type: "CloseStream" })),
+                  catch: (cause) =>
+                    new CloudSpeechError({ provider, reason: "unavailable", cause }),
+                });
+                yield* Deferred.await(closed).pipe(
+                  Effect.timeoutOption("15 seconds"),
+                  Effect.asVoid,
+                );
+              }
+              const finalError = currentFailure();
+              if (finalError) return yield* finalError;
+              const allParts = tentative ? [...committedParts, tentative] : committedParts;
+              return session.finalize(allParts);
+            }),
+          };
+        }
+
+        // Incremental utterance-chunked streaming for REST-only cloud providers (OpenAI, xAI,
+        // ElevenLabs, OpenRouter): transcribes completed clauses in the background while speaking.
+        const streamScope = yield* Effect.scope;
+        const chunkQueue = yield* Queue.unbounded<{
+          readonly index: number;
+          readonly samples: Float32Array;
+        }>();
+        const completedParts = new Map<number, string>();
+        let nextSlot = 0;
+        let committedSlotCount = 0;
+        let committedText = "";
+        let revision = 0;
+        const chunkFailure: { error: CloudSpeechError | ServerSettingsError | undefined } = {
+          error: undefined,
+        };
+        const currentChunkFailure = (): CloudSpeechError | ServerSettingsError | undefined =>
+          chunkFailure.error;
+        let pendingChunks: Float32Array[] = [];
+        let pendingSamples = 0;
+        let sawSpeech = false;
+        let trailingQuietFrames = 0;
+        let inFlight = 0;
+        let allSettled = Deferred.makeUnsafe<void>();
+
+        const advanceCommitted = () => {
+          let changed = false;
+          while (completedParts.has(committedSlotCount)) {
+            committedSlotCount += 1;
+            changed = true;
+          }
+          if (!changed) return;
+          const ordered: string[] = [];
+          for (let i = 0; i < committedSlotCount; i++) ordered.push(completedParts.get(i) ?? "");
+          committedText = applySpeechAliases(
+            joinCloudTranscripts(ordered),
+            options.speechCustomWords,
+          );
+          revision += 1;
+        };
+
+        const worker = Effect.forever(
+          Queue.take(chunkQueue).pipe(
+            Effect.flatMap((job) =>
+              session.transcribeChunk(job.samples, job.index).pipe(
+                Effect.timeoutOrElse({
+                  duration: "90 seconds",
+                  orElse: () =>
+                    Effect.fail(new CloudSpeechError({ provider, reason: "unavailable" })),
+                }),
+                Effect.match({
+                  onFailure: (error) => {
+                    if (!chunkFailure.error) chunkFailure.error = error;
+                  },
+                  onSuccess: (text) => {
+                    completedParts.set(job.index, text);
+                    advanceCommitted();
+                  },
+                }),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    inFlight -= 1;
+                    if (inFlight === 0) Deferred.doneUnsafe(allSettled, Exit.void);
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        for (let i = 0; i < CLOUD_CHUNK_CONCURRENCY; i++) {
+          yield* worker.pipe(Effect.forkIn(streamScope));
+        }
+
+        const flushPending = () => {
+          if (pendingSamples === 0) return;
+          const merged = new Float32Array(pendingSamples);
+          let offset = 0;
+          for (const chunk of pendingChunks) {
+            merged.set(chunk, offset);
+            offset += chunk.length;
+          }
+          pendingChunks = [];
+          pendingSamples = 0;
+          sawSpeech = false;
+          trailingQuietFrames = 0;
+          const index = nextSlot++;
+          if (inFlight === 0) allSettled = Deferred.makeUnsafe<void>();
+          inFlight += 1;
+          Queue.offerUnsafe(chunkQueue, { index, samples: merged });
+        };
+
+        return {
+          feed: (bytes: Uint8Array) =>
+            Effect.gen(function* () {
+              if (bytes.byteLength > SPEECH_STREAM_MAX_CHUNK_BYTES) {
+                return yield* new SpeechInvalidAudioError({
+                  byteLength: bytes.byteLength,
+                  message: "Speech stream audio limit exceeded.",
+                });
+              }
+              if (chunkFailure.error) return yield* chunkFailure.error;
+              const samples = yield* Effect.try({
+                try: () => decodeSpeechPcm(bytes, wire.audioEncoding),
+                catch: () =>
+                  new SpeechInvalidAudioError({
+                    byteLength: bytes.byteLength,
+                    message: "Invalid PCM audio.",
+                  }),
+              });
+              pendingChunks.push(samples);
+              pendingSamples += samples.length;
+              for (let start = 0; start < samples.length; start += ENERGY_FRAME_SAMPLES) {
+                const end = Math.min(samples.length, start + ENERGY_FRAME_SAMPLES);
+                let energy = 0;
+                for (let i = start; i < end; i++) {
+                  const sample = samples[i]!;
+                  energy += sample * sample;
+                }
+                const rms = Math.sqrt(energy / Math.max(1, end - start));
+                if (rms >= STREAM_SPEECH_RMS) {
+                  sawSpeech = true;
+                  trailingQuietFrames = 0;
+                } else if (rms < STREAM_PAUSE_RMS) {
+                  trailingQuietFrames += 1;
+                } else {
+                  trailingQuietFrames = 0;
+                }
+              }
+              if (
+                (pendingSamples >= STREAM_MIN_CHUNK_SAMPLES &&
+                  sawSpeech &&
+                  trailingQuietFrames >= STREAM_PAUSE_FRAMES) ||
+                pendingSamples >= STREAM_MAX_CHUNK_SAMPLES
+              ) {
+                flushPending();
+              }
+              return {
+                revision,
+                text:
+                  wire.partialText && committedText
+                    ? { committed: committedText, tentative: "" }
+                    : null,
+              };
+            }),
+          finish: Effect.gen(function* () {
+            const initialChunkError = currentChunkFailure();
+            if (initialChunkError) return yield* initialChunkError;
+            if (
+              pendingSamples > 0 &&
+              (sawSpeech || !options.speechSilenceFiltering || nextSlot === 0)
+            ) {
+              flushPending();
+            }
+            if (inFlight > 0) {
+              yield* Deferred.await(allSettled).pipe(
+                Effect.timeoutOrElse({
+                  duration: "2 minutes",
+                  orElse: () =>
+                    Effect.fail(new CloudSpeechError({ provider, reason: "unavailable" })),
+                }),
+              );
+            }
+            const finalChunkError = currentChunkFailure();
+            if (finalChunkError) return yield* finalChunkError;
+            const ordered: string[] = [];
+            for (let i = 0; i < nextSlot; i++) ordered.push(completedParts.get(i) ?? "");
+            return session.finalize(ordered);
+          }),
+        };
+      },
+    );
+
+    return CloudSpeech.of({
+      configured,
+      models,
+      setKey,
+      transcribe,
+      startStream,
+      synthesisModels,
+      stream,
+    });
   }),
 );

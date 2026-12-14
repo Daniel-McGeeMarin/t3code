@@ -7,6 +7,7 @@ import {
   type CloudSpeechProvider,
   type EnvironmentId,
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+  type SpeechStreamText,
   type VoiceTranscriptionDestination,
 } from "@t3tools/contracts";
 import {
@@ -16,13 +17,15 @@ import {
   requireCloudSpeechKey,
   transcribeCloudPcm,
   getEnvironmentSpeechStatus,
+  getEnvironmentSpeechStreamUrl,
+  openSpeechStream,
   prewarmEnvironmentSpeech,
   transcribeEnvironmentPcm,
   VoiceTranscriptionError,
 } from "@t3tools/client-runtime/voice-input";
 import { FetchHttpClient, type HttpClient } from "effect/http";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
-import { effectiveSpeechLanguage } from "@t3tools/shared/speech";
+import { effectiveSpeechLanguage, speechPcm16ToFloat32 } from "@t3tools/shared/speech";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { Atom, AsyncResult, AtomRegistry } from "effect/reactivity";
@@ -93,6 +96,19 @@ const native = requireOptionalNativeModule<{
   decodeRecording?: (uri: string) => Promise<Uint8Array>;
 }>("T3VoiceTranscription");
 export const hasEnvironmentVoiceCapture = typeof native?.decodeRecording === "function";
+
+export type MobileVoiceStreamBridge = {
+  readonly canLivePcmStream: () => boolean;
+  readonly bindPcmConsumer: (consumer: ((pcm16: Uint8Array) => void) | null) => void;
+  readonly onText: (preview: SpeechStreamText) => void;
+  readonly onError: (message: string) => void;
+};
+
+let mobileVoiceStreamBridge: MobileVoiceStreamBridge | null = null;
+
+export function registerMobileVoiceStreamBridge(bridge: MobileVoiceStreamBridge | null): void {
+  mobileVoiceStreamBridge = bridge;
+}
 
 const voiceConnections = (capability: "voiceTranscription" | "cloudVoiceTranscription") =>
   Atom.family((id: EnvironmentId) =>
@@ -167,12 +183,66 @@ function environmentTranscriber(
 ) {
   const provider = cloud?.provider;
   const model = cloud?.provider === "openrouter" ? cloud.model : undefined;
+  const prepareBatch = async (signal: AbortSignal): Promise<string> => {
+    if (provider) {
+      await runSpeech(requireCloudSpeechKey(prepared, provider), signal, canSend);
+      return "auto";
+    }
+    const status = await runSpeech(getEnvironmentSpeechStatus(prepared), signal, canSend);
+    if (!status.supported)
+      throw new VoiceTranscriptionError({ code: "unavailable", message: status.reason });
+    if (status.state === "missing-model")
+      throw new VoiceTranscriptionError({
+        code: "unavailable",
+        message: m(
+          msg(
+            "Install a transcription model for this environment in Settings → Voice, then try again.",
+          ),
+        ),
+      });
+    return status.languages
+      ? effectiveSpeechLanguage(
+          {
+            languages: status.languages,
+            supportsLanguageDetection: status.supportsLanguageDetection ?? false,
+          },
+          "auto",
+        )
+      : "auto";
+  };
   return createEnvironmentTranscriber({
     canSend,
-    prepare: async (signal) => {
+    prepare: prepareBatch,
+    bindPcmConsumer: (consumer) => mobileVoiceStreamBridge?.bindPcmConsumer(consumer),
+    openStream: async (signal) => {
+      const bridge = mobileVoiceStreamBridge;
+      if (!bridge?.canLivePcmStream()) return null;
       if (provider) {
         await runSpeech(requireCloudSpeechKey(prepared, provider), signal, canSend);
-        return "auto";
+        if (prepared.descriptor?.capabilities.cloudVoiceStreaming !== true) return null;
+        const url = await runSpeech(getEnvironmentSpeechStreamUrl(prepared), signal, canSend);
+        const usePcm16 = prepared.descriptor?.capabilities.voicePcm16 === true;
+        const stream = openSpeechStream({
+          url,
+          options: DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+          audioEncoding: usePcm16 ? "pcm16" : "float32",
+          partialText: true,
+          cloudProvider: provider,
+          cloudModel: model,
+          signal,
+          canSend,
+          onText: bridge.onText,
+          onError: (error) => bridge.onError(error.message),
+        });
+        return {
+          locale: "auto",
+          feedPcm16: (pcm16) =>
+            usePcm16
+              ? stream.feedPcm16(pcm16)
+              : stream.feed(new Float32Array(speechPcm16ToFloat32(pcm16).buffer)),
+          finish: () => stream.finish(),
+          cancel: () => stream.cancel(),
+        };
       }
       const status = await runSpeech(getEnvironmentSpeechStatus(prepared), signal, canSend);
       if (!status.supported)
@@ -186,7 +256,8 @@ function environmentTranscriber(
             ),
           ),
         });
-      return status.languages
+      if (!status.supportsStreaming && !status.supportsBufferedStreaming) return null;
+      const locale = status.languages
         ? effectiveSpeechLanguage(
             {
               languages: status.languages,
@@ -195,6 +266,27 @@ function environmentTranscriber(
             "auto",
           )
         : "auto";
+      const url = await runSpeech(getEnvironmentSpeechStreamUrl(prepared), signal, canSend);
+      const usePcm16 = status.supportsStreamPcm16 === true;
+      const stream = openSpeechStream({
+        url,
+        options: DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        audioEncoding: usePcm16 ? "pcm16" : "float32",
+        partialText: true,
+        signal,
+        canSend,
+        onText: bridge.onText,
+        onError: (error) => bridge.onError(error.message),
+      });
+      return {
+        locale,
+        feedPcm16: (pcm16) =>
+          usePcm16
+            ? stream.feedPcm16(pcm16)
+            : stream.feed(new Float32Array(speechPcm16ToFloat32(pcm16).buffer)),
+        finish: () => stream.finish(),
+        cancel: () => stream.cancel(),
+      };
     },
     decode: (uri) => {
       if (!native?.decodeRecording)

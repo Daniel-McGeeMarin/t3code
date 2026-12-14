@@ -8,6 +8,28 @@ import {
 
 type Subscription = { remove(): void };
 type RecordingDestination = "local" | "environment";
+type PcmChunkEvent = { readonly id?: string; readonly data: string };
+
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function decodeBase64Bytes(input: string): Uint8Array {
+  const clean = input.replace(/=+$/, "");
+  const output = new Uint8Array(Math.floor((clean.length * 3) / 4));
+  let outIndex = 0;
+  let buffer = 0;
+  let bits = 0;
+  for (let i = 0; i < clean.length; i++) {
+    const value = BASE64_ALPHABET.indexOf(clean[i]!);
+    if (value < 0) continue;
+    buffer = (buffer << 6) | value;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      output[outIndex++] = (buffer >> bits) & 0xff;
+    }
+  }
+  return outIndex === output.length ? output : output.subarray(0, outIndex);
+}
 
 export interface VoiceRecordingInput {
   readonly uid: string;
@@ -25,6 +47,7 @@ export interface NativeVoiceRecorder<TStatus, TRecorderState> {
     eventName: "recordingStatusUpdate",
     listener: (status: TStatus) => void,
   ): Subscription;
+  setStreamPcm?(enabled: boolean): void;
   getAvailableInputs(): ReadonlyArray<VoiceRecordingInput>;
   setInput(uid: string): void | Promise<void>;
   cancelInputSelection?(): void;
@@ -43,11 +66,13 @@ export function createLazyVoiceRecorder<TStatus, TRecorderState>(input: {
     destination: RecordingDestination,
   ) => NativeVoiceRecorder<TStatus, TRecorderState>;
   readonly onStatus: (status: TStatus) => void;
+  readonly onPcmChunk?: (pcm16: Uint8Array) => void;
   readonly selectInput?: (inputs: ReadonlyArray<VoiceRecordingInput>) => VoiceRecordingInput | null;
 }): LazyVoiceRecorder<TRecorderState> {
   let recorder: NativeVoiceRecorder<TStatus, TRecorderState> | null = null;
   let destination: RecordingDestination | null = null;
   let subscription: Subscription | null = null;
+  let pcmSubscription: Subscription | null = null;
   let retired: NativeVoiceRecorder<TStatus, TRecorderState> | null = null;
   let retiredUri: string | null = null;
   let pending: Promise<unknown> = Promise.resolve();
@@ -65,6 +90,8 @@ export function createLazyVoiceRecorder<TStatus, TRecorderState>(input: {
     recorder = null;
     subscription?.remove();
     subscription = null;
+    pcmSubscription?.remove();
+    pcmSubscription = null;
     retired = released;
     void pending.then(() => {
       if (retired === released) {
@@ -87,6 +114,21 @@ export function createLazyVoiceRecorder<TStatus, TRecorderState>(input: {
         recorder = input.create(next);
         destination = next;
         subscription = recorder.addListener("recordingStatusUpdate", input.onStatus);
+        if (input.onPcmChunk && typeof recorder.setStreamPcm === "function") {
+          const onPcmChunk = input.onPcmChunk;
+          const streamingRecorder = recorder as NativeVoiceRecorder<TStatus, TRecorderState> & {
+            addListener(
+              eventName: "pcmChunk",
+              listener: (event: PcmChunkEvent) => void,
+            ): Subscription;
+          };
+          pcmSubscription = streamingRecorder.addListener("pcmChunk", (event) => {
+            if (typeof event?.data === "string" && event.data.length > 0) {
+              const bytes = decodeBase64Bytes(event.data);
+              if (bytes.byteLength > 0) onPcmChunk(bytes);
+            }
+          });
+        }
       }
       const prepared = recorder;
       return track(

@@ -27,13 +27,14 @@ export function ScheduledTaskPromptField(props: {
   const voice = props.voiceInput;
   const presentation = resolveVoiceComposerPresentation(voice.state, m);
   const phase = voice.state.phase;
-  // The bars cover an empty prompt from the start of recording until the transcript lands. A
-  // prompt that already had text stays readable, and its level floats above it instead.
+  // The bars cover an empty prompt until the first live words arrive. Once text is visible
+  // (existing prompt or live-typed speech), it stays readable and its level floats above.
+  const dictationShowsDraftText = voice.draftHadText || voice.state.hasLiveText === true;
   const dictationCoversDraft =
-    !voice.draftHadText &&
+    !dictationShowsDraftText &&
     (phase === "recording" || phase === "transcribing" || phase === "post-processing");
   const dictationLevelFloats =
-    voice.draftHadText && (phase === "recording" || phase === "transcribing");
+    dictationShowsDraftText && (phase === "recording" || phase === "transcribing");
 
   return (
     <View className="gap-2 border-t border-border-subtle px-4 py-3">

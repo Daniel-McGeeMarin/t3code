@@ -301,4 +301,52 @@ describe("global voice input", () => {
       vi.useRealTimers();
     }
   });
+
+  it("types live updates into the draft without tripping stale-draft guards or premature send", async () => {
+    const { session, prepare } = createSession();
+    let finishTranscript!: (text: string) => void;
+    const transcribing = new Promise<void>((started) =>
+      prepare.mockResolvedValueOnce({
+        locale: "en-US",
+        streaming: {
+          finish: () =>
+            new Promise<string>((resolve) => {
+              finishTranscript = resolve;
+              started();
+            }),
+        },
+        transcribe: async () => "unused",
+      }),
+    );
+    let draft = "Hello";
+    const sent: string[] = [];
+
+    await session.start(
+      createVoiceInputTarget(
+        "first",
+        () => draft,
+        (next) => {
+          draft = next;
+        },
+        { start: 5, end: 5 },
+      ),
+    );
+    session.controller.updateLiveTranscript({ committed: "live", tentative: "words" });
+    expect(draft).toBe("Hello live words");
+    expect(session.getSnapshot().state.hasLiveText).toBe(true);
+    expect(sent).toEqual([]);
+
+    expect(session.queueSend("first", () => sent.push(draft))).toBe(true);
+    expect(sent).toEqual([]);
+    await transcribing;
+    const settled = new Promise<void>((resolve) =>
+      session.subscribe(() => {
+        if (session.getSnapshot().state.phase === "idle") resolve();
+      }),
+    );
+    finishTranscript("live words.");
+    await settled;
+    expect(draft).toBe("Hello live words.");
+    expect(sent).toEqual(["Hello live words."]);
+  });
 });

@@ -106,7 +106,8 @@ private fun isModelUnavailable(error: GenAiException): Boolean = when (error.err
 }
 
 internal suspend fun collectGoogleVoiceTranscript(
-  responses: Flow<SpeechRecognizerResponse>
+  responses: Flow<SpeechRecognizerResponse>,
+  onUpdate: (committed: String, tentative: String) -> Unit = { _, _ -> }
 ): String {
   val text = StringBuilder()
   var partial = ""
@@ -117,8 +118,12 @@ internal suspend fun collectGoogleVoiceTranscript(
       is SpeechRecognizerResponse.FinalTextResponse -> {
         text.append(response.text)
         partial = ""
+        onUpdate(text.toString(), partial)
       }
-      is SpeechRecognizerResponse.PartialTextResponse -> partial = response.text
+      is SpeechRecognizerResponse.PartialTextResponse -> {
+        partial = response.text
+        onUpdate(text.toString(), partial)
+      }
       is SpeechRecognizerResponse.ErrorResponse -> throw response.e
       is SpeechRecognizerResponse.CompletedResponse -> completed = true
       else -> Unit
@@ -169,11 +174,16 @@ internal class MlKitSpeechClient(context: Context, locale: Locale, mode: Int) : 
     }
   }
 
-  suspend fun transcribeLive(capture: LivePcmCapture, pipe: PcmPipe): String = pipe.use {
+  suspend fun transcribeLive(
+    capture: LivePcmCapture,
+    pipe: PcmPipe,
+    onUpdate: (committed: String, tentative: String) -> Unit = { _, _ -> }
+  ): String = pipe.use {
     val request = speechRecognizerRequest { audioSource = pipe.source }
     try {
       collectGoogleVoiceTranscript(
-        livePcmResponses(capture, pipe) { recognizer.startRecognition(request) }
+        livePcmResponses(capture, pipe) { recognizer.startRecognition(request) },
+        onUpdate
       )
     } finally {
       withContext(NonCancellable) { runCatching { recognizer.stopRecognition() } }

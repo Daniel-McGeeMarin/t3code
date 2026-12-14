@@ -78,7 +78,7 @@ export class VoiceInputSession {
   readonly controller: VoiceInputController;
   private readonly dependencies: VoiceInputSessionDependencies;
   private target: VoiceInputTarget | null = null;
-  private startText: string | null = null;
+  private expectedText: string | null = null;
   private pendingSend: {
     readonly ownerKey: string;
     readonly send: () => void;
@@ -105,14 +105,18 @@ export class VoiceInputSession {
       resolve: m,
       ...dependencies,
       onStateChange: (state) => this.handleStateChange(state),
-      // The target's selection is fixed at start, so a draft changed since refuses the transcript.
+      // The target's selection is fixed at start, so an external draft edit refuses the transcript.
       readDraft: () => {
         const draft = this.target?.readDraft() ?? null;
-        return draft?.text === this.startText ? draft : null;
+        return draft?.text === this.expectedText ? draft : null;
       },
-      commitDraft: (text, selection) => {
-        this.target?.commitDraft(text, selection);
-        if (this.pendingSend?.ownerKey === this.ownerKey) this.pendingSend.committed = true;
+      commitDraft: (text, selection, meta) => {
+        this.expectedText = text;
+        if (meta?.live) this.target?.commitDraft(text, selection, meta);
+        else this.target?.commitDraft(text, selection);
+        if (!meta?.live && this.pendingSend?.ownerKey === this.ownerKey) {
+          this.pendingSend.committed = true;
+        }
       },
     });
   }
@@ -190,8 +194,8 @@ export class VoiceInputSession {
     if (voiceInputBlocksSubmission(this.controller.currentState)) return Promise.resolve();
     this.pendingSend = null;
     this.target = target;
-    this.startText = target.readDraft()?.text ?? null;
-    this.publish({ ...this.snapshot, draftHadText: (this.startText?.trim().length ?? 0) > 0 });
+    this.expectedText = target.readDraft()?.text ?? null;
+    this.publish({ ...this.snapshot, draftHadText: (this.expectedText?.trim().length ?? 0) > 0 });
     return this.controller.start();
   }
 

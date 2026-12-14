@@ -2274,7 +2274,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         },
       };
     },
-    commitDraft: (text, selection) => {
+    commitDraft: (text, selection, meta) => {
       const snapshot = readComposerSnapshot();
       const applied = applyPromptReplacement(0, snapshot.value.length, text, {
         expectedText: snapshot.value,
@@ -2283,7 +2283,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       if (!applied) return;
       const cursor = collapseExpandedComposerCursor(text, selection.start, isLiteralPendingAnswer);
       setComposerCursor(cursor);
-      if (!hiddenThreadRef.current) {
+      if (!meta?.live && !hiddenThreadRef.current) {
         window.requestAnimationFrame(() => {
           if (!hiddenThreadRef.current) composerEditorRef.current?.focusAt(cursor);
         });
@@ -2367,17 +2367,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     // The chord is heard on the main window, so a pop-out's composer takes it only with focus.
     ...(backgroundThread || view !== window ? { targetRef: composerFormRef } : {}),
   });
-  // The level row stands in for an empty draft from the first sound until the transcript lands, so
-  // stopping never flashes the placeholder. A draft that already had text stays readable, and its
-  // level floats above the composer instead.
+  // The level row stands in for an empty draft until the first live words arrive. Once text is
+  // visible (existing draft or live-typed speech), the editor stays readable and the level floats.
+  const dictationShowsDraftText =
+    speechInput.draftHadText || speechInput.state.hasLiveText === true;
   const dictationCoversDraft =
-    !speechInput.draftHadText &&
+    !dictationShowsDraftText &&
     (speechInput.state.phase === "recording" ||
       speechInput.state.phase === "transcribing" ||
       speechInput.state.phase === "post-processing");
   const dictationOwnerKey = questionAttachmentTarget ?? composerDraftTargetKey;
   const dictationLevelFloats =
-    speechInput.draftHadText &&
+    dictationShowsDraftText &&
     (speechInput.state.phase === "recording" || speechInput.state.phase === "transcribing");
   // The stack holds this form and the cards a parent renders above it, so the meter clears them all.
   const [dictationPillHost, setDictationPillHost] = useState<HTMLElement | null>(null);

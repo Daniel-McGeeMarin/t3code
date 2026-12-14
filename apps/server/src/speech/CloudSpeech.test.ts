@@ -349,12 +349,18 @@ it.effect("sends directly to Deepgram Nova-3 using Token auth, raw WAV, and keyt
     expect(parsed.searchParams.get("language")).toBe("en");
     expect(parsed.searchParams.get("detect_language")).toBeNull();
     expect(parsed.searchParams.get("filler_words")).toBe("false");
-    expect(parsed.searchParams.getAll("keyterm")).toEqual(["Server", "T3 Code", ...words.slice(0, 98)]);
+    expect(parsed.searchParams.getAll("keyterm")).toEqual([
+      "Server",
+      "T3 Code",
+      ...words.slice(0, 98),
+    ]);
     expect(init?.redirect).toBe("error");
     const headers = new Headers(init?.headers);
     expect(headers.get("authorization")).toBe("Token dg-secret");
     expect(headers.get("content-type")).toBe("audio/wav");
-    const wavBytes = new Uint8Array(yield* Effect.promise(() => new Response(init?.body).arrayBuffer()));
+    const wavBytes = new Uint8Array(
+      yield* Effect.promise(() => new Response(init?.body).arrayBuffer()),
+    );
     const wav = new DataView(wavBytes.buffer, wavBytes.byteOffset, wavBytes.byteLength);
     expect(new TextDecoder().decode(wavBytes.subarray(0, 4))).toBe("RIFF");
     expect(wav.getUint32(24, true)).toBe(16_000);
@@ -491,4 +497,155 @@ it.effect("chunks >2 minute OpenRouter recordings and joins responses in order",
       expect(size).toBeLessThanOrEqual(44 + sampleRate * 2 * 60);
     }
   }),
+);
+
+it.effect("streams live interim and final Deepgram Nova-3 results over WebSocket", () =>
+  Effect.gen(function* () {
+    const captured: { url: string; headers: Readonly<Record<string, string>> }[] = [];
+    const sentFrames: Array<string | Uint8Array> = [];
+    const listeners = new Map<string, Array<(event: unknown) => void>>();
+    const emit = (type: string, event: unknown) => {
+      for (const listener of listeners.get(type) ?? []) listener(event);
+    };
+    const fakeSocket: CloudSpeech.CloudSpeechWebSocketHandle = {
+      readyState: 1,
+      send(data) {
+        sentFrames.push(data);
+        if (typeof data === "string" && data.includes("CloseStream")) {
+          emit("message", {
+            data: JSON.stringify({
+              type: "Results",
+              is_final: true,
+              channel: { alternatives: [{ transcript: "world" }] },
+            }),
+          });
+          emit("close", { code: 1000, reason: "" });
+        }
+      },
+      close() {
+        emit("close", { code: 1000, reason: "" });
+      },
+      addEventListener(type, listener) {
+        const list = listeners.get(type) ?? [];
+        list.push(listener as (event: unknown) => void);
+        listeners.set(type, list);
+        if (type === "open") {
+          queueMicrotask(() => (listener as () => void)());
+        }
+      },
+    };
+    const service = yield* CloudSpeech.CloudSpeech.pipe(
+      Effect.provide(
+        CloudSpeech.layer.pipe(
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+          Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+          Layer.provide(
+            Layer.succeed(CloudSpeech.CloudSpeechWebSocket, (url, headers) => {
+              captured.push({ url, headers });
+              return fakeSocket;
+            }),
+          ),
+        ),
+      ),
+    );
+    yield* service.setKey("deepgram", Redacted.make("dg-live-key"));
+
+    const stream = yield* service.startStream(
+      "deepgram",
+      {
+        ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        speechLanguage: "auto",
+        speechCustomWords: [{ term: "Graphide", aliases: ["graphics"] }],
+      },
+      { audioEncoding: "pcm16", partialText: true },
+    );
+
+    expect(captured).toHaveLength(1);
+    const parsedUrl = new URL(captured[0]!.url);
+    expect(parsedUrl.origin + parsedUrl.pathname).toBe("wss://api.deepgram.com/v1/listen");
+    expect(parsedUrl.searchParams.get("model")).toBe("nova-3");
+    expect(parsedUrl.searchParams.get("encoding")).toBe("linear16");
+    expect(parsedUrl.searchParams.get("sample_rate")).toBe("16000");
+    expect(parsedUrl.searchParams.get("interim_results")).toBe("true");
+    expect(parsedUrl.searchParams.get("language")).toBe("multi");
+    expect(parsedUrl.searchParams.getAll("keyterm")).toContain("Graphide");
+    expect(captured[0]!.headers.authorization).toBe("Token dg-live-key");
+
+    const pcm16 = new Uint8Array(new Int16Array([1000, -1000, 500, -500]).buffer);
+    const first = yield* stream.feed(pcm16);
+    expect(first.text).toBeNull();
+
+    emit("message", {
+      data: JSON.stringify({
+        type: "Results",
+        is_final: false,
+        channel: { alternatives: [{ transcript: "hello graphics" }] },
+      }),
+    });
+    const interim = yield* stream.feed(pcm16);
+    expect(interim.text).toEqual({ committed: "", tentative: "hello Graphide" });
+
+    emit("message", {
+      data: JSON.stringify({
+        type: "Results",
+        is_final: true,
+        channel: { alternatives: [{ transcript: "hello graphics" }] },
+      }),
+    });
+    const committed = yield* stream.feed(pcm16);
+    expect(committed.text).toEqual({ committed: "hello Graphide", tentative: "" });
+
+    const final = yield* stream.finish;
+    expect(final).toBe("hello Graphide world");
+    expect(sentFrames.at(-1)).toBe(JSON.stringify({ type: "CloseStream" }));
+  }).pipe(Effect.scoped),
+);
+
+it.effect("streams REST cloud providers incrementally on pauses so finish is fast", () =>
+  Effect.gen(function* () {
+    let callCount = 0;
+    const upstream = vi.fn<typeof fetch>(async () => {
+      callCount += 1;
+      return Response.json({ text: callCount === 1 ? "first clause." : "tail words." });
+    });
+    const service = yield* CloudSpeech.CloudSpeech.pipe(
+      Effect.provide(
+        CloudSpeech.layer.pipe(
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+          Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+        ),
+      ),
+    );
+    yield* service.setKey("openai", Redacted.make("sk-test-key"));
+
+    const stream = yield* service
+      .startStream(
+        "openai",
+        { ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, speechLanguage: "en" },
+        { audioEncoding: "float32", partialText: true },
+      )
+      .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+    // Feed 4 seconds of speech followed by 500ms of silence to trigger an early background chunk.
+    const speechSecond = new Float32Array(16_000).fill(0.25);
+    const silenceHalfSecond = new Float32Array(8_000).fill(0);
+    for (let i = 0; i < 4; i++) {
+      yield* stream.feed(new Uint8Array(speechSecond.buffer));
+    }
+    yield* stream.feed(new Uint8Array(silenceHalfSecond.buffer));
+    yield* Effect.yieldNow;
+    yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 25)));
+
+    // First clause should already be transcribed and surfaced before finish().
+    const tailSpeech = new Float32Array(8_000).fill(0.2);
+    const liveUpdate = yield* stream.feed(new Uint8Array(tailSpeech.buffer));
+    expect(upstream).toHaveBeenCalledTimes(1);
+    expect(liveUpdate.text).toEqual({ committed: "first clause.", tentative: "" });
+
+    const final = yield* stream.finish;
+    expect(upstream).toHaveBeenCalledTimes(2);
+    expect(final).toBe("first clause. tail words.");
+  }).pipe(Effect.scoped),
 );

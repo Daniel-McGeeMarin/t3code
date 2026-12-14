@@ -96,9 +96,34 @@ export function createBrowserVoiceInputPlatform(input: {
         options,
       );
       throwIfVoiceTranscriptionAborted(options.signal);
+      const locale = effectiveSpeechLanguage(cloudSpeechLanguages, recordingOptions.speechLanguage);
+      const batch = { locale, transcribe: transcribeRecording };
+      const supportsCloudStreaming =
+        input.prepared.descriptor?.capabilities.cloudVoiceStreaming === true;
+      if (!canStream() || !streamingEnabled || !supportsCloudStreaming) {
+        return batch;
+      }
+      const url = await runEnvironmentSpeech(
+        getEnvironmentSpeechStreamUrl(input.prepared),
+        options,
+      );
+      if (!canStream()) return batch;
       return {
-        locale: effectiveSpeechLanguage(cloudSpeechLanguages, recordingOptions.speechLanguage),
+        locale,
         transcribe: transcribeRecording,
+        streaming: openSpeechStream({
+          url,
+          canSend: input.hasAudioConsent,
+          options: recordingOptions,
+          audioEncoding:
+            input.prepared.descriptor?.capabilities.voicePcm16 === true ? "pcm16" : "float32",
+          partialText: input.getPartialText?.() ?? true,
+          cloudProvider: input.cloudProvider,
+          cloudModel: input.cloudModel,
+          signal: options.signal,
+          onText: input.onText,
+          onError: (error) => input.onError(error.message),
+        }),
       };
     }
     const status = await runEnvironmentSpeech(getEnvironmentSpeechStatus(input.prepared), options);

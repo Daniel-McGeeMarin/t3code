@@ -471,15 +471,16 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     props.interactionLocked === true || queuedEdit?.saving === true || voiceInput.blocksSubmission;
   const voicePresentation = resolveVoiceComposerPresentation(voiceInput.state, messages);
   const isRecordingDictation = voiceInput.state.phase === "recording";
-  // The bars stand in for an empty draft until the transcript lands, so stopping never flashes the
-  // placeholder. A draft that already had text stays readable, and its level floats above instead.
+  // The bars stand in for an empty draft until the first live words arrive. Once text is
+  // visible (existing draft or live-typed speech), the editor stays readable and the level floats.
+  const dictationShowsDraftText = voiceInput.draftHadText || voiceInput.state.hasLiveText === true;
   const dictationCoversDraft =
-    !voiceInput.draftHadText &&
+    !dictationShowsDraftText &&
     (isRecordingDictation ||
       voiceInput.state.phase === "transcribing" ||
       voiceInput.state.phase === "post-processing");
   const dictationLevelFloats =
-    voiceInput.draftHadText && (isRecordingDictation || voiceInput.state.phase === "transcribing");
+    dictationShowsDraftText && (isRecordingDictation || voiceInput.state.phase === "transcribing");
   // The spoken message is the content, so Send takes the slot an empty draft gives to Stop or Resume.
   const dictationOwnsSend = isRecordingDictation || voiceInput.sendPending;
   const isExpanded = isFocused || settingsSheetPresentation.keepsComposerExpanded;

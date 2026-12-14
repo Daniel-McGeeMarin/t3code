@@ -1,3 +1,4 @@
+import type { SpeechStreamText } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { requireOptionalNativeModule } from "expo";
 import { msg } from "gt-react-native";
@@ -49,6 +50,12 @@ export async function getLocalVoiceTranscriber(): Promise<VoiceTranscriber | nul
   // Availability is a device and OS check; which languages have a model only `prepare` knows.
   if (!native?.isAppleSpeechAvailable?.()) return null;
   return { prepare: (options) => prepareVoiceTranscription(native, locales, options) };
+}
+
+export function subscribeLocalVoicePreview(
+  _listener: (preview: SpeechStreamText) => void,
+): () => void {
+  return () => {};
 }
 
 async function prepareVoiceTranscription(

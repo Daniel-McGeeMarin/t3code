@@ -54,6 +54,36 @@ public class T3VoiceTranscriptionModule: Module {
       guard !pcm.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
       return pcm
     }
+
+    Class(LiveVoiceRecorder.self) {
+      Constructor {
+        LiveVoiceRecorder()
+      }
+      Property("uri") { (recorder: LiveVoiceRecorder) in
+        recorder.uri
+      }
+      AsyncFunction("prepareToRecordAsync") { (recorder: LiveVoiceRecorder) throws in
+        try recorder.prepare()
+      }
+      Function("record") { (recorder: LiveVoiceRecorder) throws in
+        try recorder.record()
+      }
+      AsyncFunction("stop") { (recorder: LiveVoiceRecorder) in
+        recorder.stop()
+      }
+      Function("getStatus") { (recorder: LiveVoiceRecorder) in
+        recorder.status()
+      }
+      Function("getAvailableInputs") { (recorder: LiveVoiceRecorder) in
+        recorder.inputs()
+      }
+      AsyncFunction("setInput") { (recorder: LiveVoiceRecorder, uid: String) throws in
+        try recorder.setInput(uid)
+      }
+      Function("setStreamPcm") { (recorder: LiveVoiceRecorder, enabled: Bool) in
+        recorder.setStreamPcm(enabled)
+      }
+    }
   }
 }
 

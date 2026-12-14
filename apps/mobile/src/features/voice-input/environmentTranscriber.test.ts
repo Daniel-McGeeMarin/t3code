@@ -48,3 +48,37 @@ it("uploads the decoded 16-bit samples only after the recording is finished", as
   expect(upload).not.toHaveBeenCalled();
   await expect(recording.transcribe("file:///draft.m4a", options)).resolves.toBe("hello");
 });
+
+it("streams live PCM16 when openStream succeeds without waiting for batch decode/upload", async () => {
+  const decode = vi.fn(async () => new Uint8Array([0, 1]));
+  const upload = vi.fn(async () => "batch");
+  const fed: Uint8Array[] = [];
+  let boundConsumer: ((pcm16: Uint8Array) => void) | null = null;
+  const finish = vi.fn(async () => "streamed hello");
+  const transcriber = createEnvironmentTranscriber({
+    canSend: () => true,
+    prepare: async () => "en",
+    openStream: async () => ({
+      locale: "en",
+      feedPcm16: (chunk) => fed.push(chunk),
+      finish,
+      cancel: vi.fn(),
+    }),
+    bindPcmConsumer: (consumer) => {
+      boundConsumer = consumer;
+    },
+    decode,
+    upload,
+  });
+  const options = { signal: new AbortController().signal };
+  const recording = await transcriber.prepare(options);
+  await recording.start?.("file:///draft.pcm", options);
+  expect(recording.streaming).toBeDefined();
+  expect(boundConsumer).not.toBeNull();
+  boundConsumer!(new Uint8Array([10, 20, 30, 40]));
+  expect(fed).toHaveLength(1);
+  await expect(recording.streaming!.finish(options)).resolves.toBe("streamed hello");
+  expect(boundConsumer).toBeNull();
+  expect(decode).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
+});

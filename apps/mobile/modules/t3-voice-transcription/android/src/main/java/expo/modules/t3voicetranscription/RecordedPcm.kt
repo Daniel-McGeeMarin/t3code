@@ -20,10 +20,18 @@ internal suspend fun <T> withRecordedPcm(
   uri: String,
   transcribe: suspend (File) -> T
 ): T {
+  val parsed = Uri.parse(uri)
+  val rawFile = parsed.path?.takeIf { parsed.scheme == "file" && it.endsWith(".pcm") }?.let(::File)
+  if (rawFile != null && rawFile.isFile) {
+    requireCompleteAudio(rawFile.length() > 0 && rawFile.length() % 2 == 0L) {
+      "The recording did not contain complete audio samples."
+    }
+    return transcribe(rawFile)
+  }
   val pcm = File.createTempFile("dictation-", ".pcm", context.cacheDir)
   try {
     try {
-      decodeRecording(context, Uri.parse(uri), pcm)
+      decodeRecording(context, parsed, pcm)
     } catch (_: TimeoutCancellationException) {
       throw VoiceTranscriptionException(
         "incomplete-audio",

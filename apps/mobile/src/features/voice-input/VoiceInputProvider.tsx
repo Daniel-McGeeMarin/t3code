@@ -1,6 +1,6 @@
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
-import { AudioModule, RecordingPresets, type RecordingStatus } from "expo-audio";
+import { RecordingPresets, type RecordingStatus } from "expo-audio";
 import { File } from "expo-file-system";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { useCallback, useSyncExternalStore } from "react";
@@ -15,8 +15,15 @@ import {
   preferredMicrophoneInput,
   rememberMicrophones,
 } from "../../lib/microphonePriority";
-import { getLocalVoiceTranscriber } from "../../native/voiceTranscription";
-import { createVoiceRecorder } from "../../native/voiceRecorder";
+import {
+  getLocalVoiceTranscriber,
+  subscribeLocalVoicePreview,
+} from "../../native/voiceTranscription";
+import {
+  createEnvironmentVoiceRecorder,
+  createVoiceRecorder,
+  supportsLivePcmStreaming,
+} from "../../native/voiceRecorder";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { getNativeShowcaseScene } from "../showcase/nativeShowcaseScene";
 import {
@@ -27,7 +34,11 @@ import { createLazyVoiceRecorder } from "./lazyVoiceRecorder";
 import { VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
 import { VoiceInputSession } from "./voiceInputSession";
 import { createVoiceRecordingPermission } from "./voiceRecordingPermission";
-import { hasAvailableEnvironmentVoiceAtom, voiceRouteAtom } from "./voiceDestination";
+import {
+  hasAvailableEnvironmentVoiceAtom,
+  registerMobileVoiceStreamBridge,
+  voiceRouteAtom,
+} from "./voiceDestination";
 import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
 import {
   acquireAudioSession,
@@ -95,6 +106,9 @@ export const voiceInputAtom = Atom.make((get) => {
   let keepAwakeSequence = 0;
   let audioToken: ReturnType<typeof acquireAudioSession> | null = null;
   let recordingMicrophoneOrder: ReadonlyArray<MicrophoneEntry> | null = null;
+  let activePcmConsumer: ((pcm16: Uint8Array) => void) | null = null;
+  let pendingPcmChunks: Uint8Array[] = [];
+  const MAX_PENDING_PCM_CHUNKS = 150;
   const permission = createVoiceRecordingPermission(() => {
     void session.controller.appMovedToBackground();
   });
@@ -103,7 +117,14 @@ export const voiceInputAtom = Atom.make((get) => {
     create: (destination) =>
       destination === "local"
         ? createVoiceRecorder(VOICE_RECORDING_OPTIONS)
-        : new AudioModule.AudioRecorder(VOICE_RECORDING_OPTIONS),
+        : createEnvironmentVoiceRecorder(VOICE_RECORDING_OPTIONS),
+    onPcmChunk: (pcm16) => {
+      if (activePcmConsumer) {
+        activePcmConsumer(pcm16);
+      } else if (pendingPcmChunks.length < MAX_PENDING_PCM_CHUNKS) {
+        pendingPcmChunks.push(pcm16);
+      }
+    },
     onStatus: (status: RecordingStatus) => {
       session.controller.handleRecorderStatus({
         isFinished: status.isFinished,
@@ -137,6 +158,7 @@ export const voiceInputAtom = Atom.make((get) => {
     },
     requestPermission: permission.requestPermission,
     configureRecording: async () => {
+      pendingPcmChunks = [];
       const token = acquireAudioSession("recording");
       audioToken = token;
       try {
@@ -173,8 +195,28 @@ export const voiceInputAtom = Atom.make((get) => {
     publishAudioLevels: (levels) => audioLevels.set(levels),
     keepAwake: () => keepScreenAwake(`voice-input:${++keepAwakeSequence}`),
   });
+  registerMobileVoiceStreamBridge({
+    canLivePcmStream: supportsLivePcmStreaming,
+    bindPcmConsumer: (consumer) => {
+      activePcmConsumer = consumer;
+      if (consumer && pendingPcmChunks.length > 0) {
+        const queued = pendingPcmChunks;
+        pendingPcmChunks = [];
+        for (const chunk of queued) consumer(chunk);
+      } else if (!consumer) {
+        pendingPcmChunks = [];
+      }
+    },
+    onText: (preview) => session.controller.updateLiveTranscript(preview),
+    onError: (message) => void session.controller.interruptRecording(message),
+  });
+  const unsubscribeLocalPreview = subscribeLocalVoicePreview((preview) => {
+    session.controller.updateLiveTranscript(preview);
+  });
   get.subscribe(voiceRouteAtom, () => session.controller.cancel());
   get.addFinalizer(() => {
+    unsubscribeLocalPreview();
+    registerMobileVoiceStreamBridge(null);
     permission.dispose();
     session.dispose();
     recorder.release();

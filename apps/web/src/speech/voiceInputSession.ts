@@ -54,6 +54,8 @@ export type VoiceRecordingContext = {
   readonly cleanupPrepared: PreparedConnection | null;
   /** False when the editor shows no live transcript, so the stream skips partial text. */
   readonly partialText: boolean;
+  /** True when live partial text should be typed directly into the draft as you speak. */
+  readonly liveTyping: boolean;
 };
 
 export type VoiceInputTarget = {
@@ -64,7 +66,11 @@ export type VoiceInputTarget = {
   readonly persistent: boolean;
   readonly open: (() => void) | null;
   readonly readDraft: () => DraftInput | null;
-  readonly commitDraft: (text: string, selection: DraftInput["selection"]) => void;
+  readonly commitDraft: (
+    text: string,
+    selection: DraftInput["selection"],
+    meta?: { readonly live?: boolean },
+  ) => void;
   readonly readContext: () => VoiceRecordingContext;
 };
 
@@ -203,7 +209,11 @@ export class VoiceInputSession {
           cloudProvider: key.cloudProvider,
           cloudModel: key.cloudModel,
           onText: (preview) => {
-            if (!this.disposed) this.publishActivity({ ...this.activity, preview });
+            if (this.disposed) return;
+            this.publishActivity({ ...this.activity, preview });
+            if (this.target?.readContext().liveTyping !== false) {
+              this.controller.updateLiveTranscript(preview);
+            }
           },
         })
       : createAppleSpeechVoiceInputPlatform(platformInput);
@@ -258,10 +268,10 @@ export class VoiceInputSession {
         const draft = target?.readDraft();
         return target && draft ? { ownerKey: target.ownerKey, ...draft } : null;
       },
-      commitDraft: (text, selection) => {
+      commitDraft: (text, selection, meta) => {
         const ownerKey = this.target?.ownerKey ?? null;
-        this.target?.commitDraft(text, selection);
-        if (ownerKey !== null && this.pendingSubmission?.ownerKey === ownerKey) {
+        this.target?.commitDraft(text, selection, meta);
+        if (!meta?.live && ownerKey !== null && this.pendingSubmission?.ownerKey === ownerKey) {
           this.pendingSubmission.text = text;
         }
       },

@@ -1,3 +1,4 @@
+import type { SpeechStreamText } from "@t3tools/contracts";
 import { requireOptionalNativeModule } from "expo";
 import type { RecorderState, RecordingStatus } from "expo-audio";
 import { msg, type Msg } from "gt-react-native";
@@ -20,6 +21,14 @@ type GoogleTranscriptionModule = {
   cancel(id: number): Promise<void>;
   readonly LiveVoiceRecorder?: new () => NativeVoiceRecorder<RecordingStatus, RecorderState>;
   startLive?(id: number, uri: string, locale: string, mode: number): Promise<string>;
+  addListener?(
+    eventName: "transcriptionUpdate",
+    listener: (event: {
+      readonly id: number;
+      readonly committed: string;
+      readonly tentative: string;
+    }) => void,
+  ): { remove(): void };
 };
 
 const native = requireOptionalNativeModule<GoogleTranscriptionModule>("T3VoiceTranscription");
@@ -41,11 +50,51 @@ const nativeErrorMessages: Readonly<Record<string, string | Msg>> = {
 };
 
 let nextOperationId = 0;
+let activeLiveOperationId: number | null = null;
+const previewListeners = new Set<(preview: SpeechStreamText) => void>();
+let nativePreviewSubscription: { remove(): void } | null = null;
 
-export function createLiveVoiceRecorder() {
-  return Number(Platform.Version) >= 31 && native?.LiveVoiceRecorder
-    ? new native.LiveVoiceRecorder()
-    : null;
+function ensureNativePreviewSubscription(): void {
+  if (nativePreviewSubscription || !native?.addListener) return;
+  nativePreviewSubscription = native.addListener("transcriptionUpdate", (event) => {
+    if (activeLiveOperationId === null || event.id !== activeLiveOperationId) return;
+    const preview: SpeechStreamText = {
+      committed: event.committed ?? "",
+      tentative: event.tentative ?? "",
+    };
+    for (const listener of previewListeners) listener(preview);
+  });
+}
+
+export function subscribeLocalVoicePreview(
+  listener: (preview: SpeechStreamText) => void,
+): () => void {
+  previewListeners.add(listener);
+  ensureNativePreviewSubscription();
+  return () => {
+    previewListeners.delete(listener);
+    if (previewListeners.size === 0 && nativePreviewSubscription) {
+      nativePreviewSubscription.remove();
+      nativePreviewSubscription = null;
+    }
+  };
+}
+
+export function createLiveVoiceRecorder(streamPcm = false) {
+  if (Number(Platform.Version) < 31 || !native?.LiveVoiceRecorder) return null;
+  const recorder = new native.LiveVoiceRecorder();
+  if (streamPcm) {
+    if (typeof recorder.setStreamPcm !== "function") {
+      recorder.release();
+      return null;
+    }
+    recorder.setStreamPcm(true);
+  }
+  return recorder;
+}
+
+export function supportsLivePcmStreaming(): boolean {
+  return Number(Platform.Version) >= 31 && typeof native?.LiveVoiceRecorder === "function";
 }
 
 export async function getLocalVoiceTranscriber(): Promise<VoiceTranscriber | null> {
@@ -62,9 +111,14 @@ export async function getLocalVoiceTranscriber(): Promise<VoiceTranscriber | nul
         ...(module.LiveVoiceRecorder && startLive
           ? {
               start: (uri: string, { signal }: { signal: AbortSignal }) =>
-                runOperation(module, signal, "transcription-failed", (id) =>
-                  startLive(id, uri, prepared.locale, prepared.mode),
-                ),
+                runOperation(module, signal, "transcription-failed", async (id) => {
+                  activeLiveOperationId = id;
+                  try {
+                    return await startLive(id, uri, prepared.locale, prepared.mode);
+                  } finally {
+                    if (activeLiveOperationId === id) activeLiveOperationId = null;
+                  }
+                }),
             }
           : {}),
         transcribe: (uri, { signal }) =>

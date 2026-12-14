@@ -3,6 +3,8 @@ import { msg } from "gt-i18n";
 import { translatableError } from "../errors/translatable.ts";
 import {
   SPEECH_STREAM_MAX_CHUNK_BYTES,
+  type CloudSpeechModelId,
+  type CloudSpeechProvider,
   type SpeechAudioEncoding,
   SpeechStreamEvent,
   type SpeechStreamText,
@@ -21,6 +23,10 @@ export function openSpeechStream(input: {
   readonly audioEncoding?: SpeechAudioEncoding;
   /** False asks the environment to acknowledge audio without transcript text. */
   readonly partialText?: boolean;
+  /** Routes the live stream through a cloud provider when supported by the server. */
+  readonly cloudProvider?: CloudSpeechProvider | undefined;
+  /** The exact OpenRouter model when `cloudProvider` is `"openrouter"`. */
+  readonly cloudModel?: CloudSpeechModelId | undefined;
   readonly signal: AbortSignal;
   readonly canSend: () => boolean;
   readonly onText: (text: SpeechStreamText) => void;
@@ -92,6 +98,8 @@ export function openSpeechStream(input: {
           options: input.options,
           ...(input.audioEncoding === "pcm16" ? { audioEncoding: "pcm16" } : {}),
           ...(input.partialText === false ? { partialText: false } : {}),
+          ...(input.cloudProvider ? { cloudProvider: input.cloudProvider } : {}),
+          ...(input.cloudModel ? { cloudModel: input.cloudModel } : {}),
         }),
       );
   });
@@ -142,6 +150,31 @@ export function openSpeechStream(input: {
   input.signal.addEventListener("abort", abort, { once: true });
   armTimeout();
   if (input.signal.aborted) abort();
+  const enqueueBytes = (bytes: Uint8Array) => {
+    if (closed || finishing || bytes.byteLength === 0) return;
+    let offset = 0;
+    while (offset < bytes.length) {
+      const tail = queue.at(-1);
+      const available = tail ? SPEECH_STREAM_MAX_CHUNK_BYTES - tail.byteLength : 0;
+      if (tail && available > 0) {
+        const appended = Math.min(available, bytes.length - offset);
+        const merged = new Uint8Array(tail.byteLength + appended);
+        merged.set(tail);
+        merged.set(bytes.subarray(offset, offset + appended), tail.byteLength);
+        queue[queue.length - 1] = merged;
+        offset += appended;
+        continue;
+      }
+      const chunk = bytes.slice(offset, offset + SPEECH_STREAM_MAX_CHUNK_BYTES);
+      queue.push(chunk);
+      offset += chunk.byteLength;
+    }
+    try {
+      pump();
+    } catch {
+      fail(translatableError(msg("Could not send microphone audio.")));
+    }
+  };
   return {
     feed: (pcm: Float32Array) => {
       if (closed || finishing) return;
@@ -149,28 +182,11 @@ export function openSpeechStream(input: {
         input.audioEncoding === "pcm16"
           ? encodeSpeechPcm16(pcm)
           : new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-      let offset = 0;
-      while (offset < bytes.length) {
-        const tail = queue.at(-1);
-        const available = tail ? SPEECH_STREAM_MAX_CHUNK_BYTES - tail.byteLength : 0;
-        if (tail && available > 0) {
-          const appended = Math.min(available, bytes.length - offset);
-          const merged = new Uint8Array(tail.byteLength + appended);
-          merged.set(tail);
-          merged.set(bytes.subarray(offset, offset + appended), tail.byteLength);
-          queue[queue.length - 1] = merged;
-          offset += appended;
-          continue;
-        }
-        const chunk = bytes.slice(offset, offset + SPEECH_STREAM_MAX_CHUNK_BYTES);
-        queue.push(chunk);
-        offset += chunk.byteLength;
-      }
-      try {
-        pump();
-      } catch {
-        fail(translatableError(msg("Could not send microphone audio.")));
-      }
+      enqueueBytes(bytes);
+    },
+    feedPcm16: (pcm16: Uint8Array) => {
+      if (closed || finishing) return;
+      enqueueBytes(pcm16);
     },
     finish: () => {
       finishing = true;

@@ -35,7 +35,8 @@ internal class LivePcmCapture(
   private val source: PcmCaptureSource,
   val file: File,
   private val output: PcmOutput,
-  private val clock: TimeSource = TimeSource.Monotonic
+  private val clock: TimeSource = TimeSource.Monotonic,
+  private val paced: Boolean = true
 ) {
   @Volatile private var worker: Job? = null
   private val completion = CompletableDeferred<Result<Unit>>()
@@ -98,13 +99,15 @@ internal class LivePcmCapture(
     val sender = launch {
       var deadline = 0L
       for (chunk in chunks) {
-        deadline = maxOf(
-          deadline + (chunk.size * 1000L + 31999) / 32000,
-          started.elapsedNow().inWholeMilliseconds
-        )
-        delay((deadline - started.elapsedNow().inWholeMilliseconds).coerceAtLeast(0))
+        if (paced) {
+          deadline = maxOf(
+            deadline + (chunk.size * 1000L + 31999) / 32000,
+            started.elapsedNow().inWholeMilliseconds
+          )
+          delay((deadline - started.elapsedNow().inWholeMilliseconds).coerceAtLeast(0))
+        }
         output.write(chunk, chunk.size)
-        deadline = started.elapsedNow().inWholeMilliseconds
+        if (paced) deadline = started.elapsedNow().inWholeMilliseconds
         sent += chunk.size
       }
     }
