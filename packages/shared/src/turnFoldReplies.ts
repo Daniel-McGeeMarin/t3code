@@ -30,7 +30,7 @@ type AssistantReply = Extract<TurnFoldReplyEntry, { readonly kind: "assistant" }
 
 const RICH_STRUCTURE_RE = /(?:^#{1,6}\s+\S|^```|^\|.+\|\s*$)/m;
 const LIST_ITEM_RE = /^\s*(?:[-*+]|\d+\.)\s+\S/gm;
-export const EXPLANATION_TIER_TAG_RE = /(?:^|\n)\s*\*{0,2}\[(?:1m|5m|15m)\]\*{0,2}/i;
+const EXPLANATION_TIER_TAG_RE = /(?:^|\n)\s*\*{0,2}\[(?:1m|5m|15m)\]\*{0,2}/i;
 const MECHANICAL_WAIT_RE =
   /^(?:(?:all\s+)?(?:tests?|checks?|ci|build|suite|job|run|shadow|task|review|delegate|subagent|worker|probe|astra)s?\b.{0,180}\b(?:pass(?:ed|ing)?|green|running|still\s+running|waiting|queued|pending|in\s+progress|launched|started|kicked\s+off|re-?running|checking|polling)|waiting\s+(?:on|for)\b|copy\s+that\b|acknowledged\b|ack\b|got\s+it\b|checking\s+(?:status|logs|ci|tests)\b|holding\s+for\b|standing\s+by\b)/i;
 

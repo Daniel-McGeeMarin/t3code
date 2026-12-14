@@ -44,9 +44,9 @@ describe("scratchEnvironmentId", () => {
 
   it("prefers the highest-weighted connected environment when load balancing is enabled", () => {
     const lb = { enabled: true, weights: { [remote]: 100, [local]: 0, [other]: 0 } };
-    expect(actions(local, "/local/scratch", "/remote/scratch", lb).scratchEnvironmentId(local)).toBe(
-      remote,
-    );
+    expect(
+      actions(local, "/local/scratch", "/remote/scratch", lb).scratchEnvironmentId(local),
+    ).toBe(remote);
     expect(actions(local, "/local/scratch", "/remote/scratch", lb).scratchEnvironmentId(null)).toBe(
       remote,
     );

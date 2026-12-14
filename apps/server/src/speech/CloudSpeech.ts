@@ -221,7 +221,7 @@ export type CloudSpeechWebSocketHandle = {
 export class CloudSpeechWebSocket extends Context.Service<
   CloudSpeechWebSocket,
   (url: string, headers: Readonly<Record<string, string>>) => CloudSpeechWebSocketHandle
->()("t3/speech/CloudSpeechWebSocket") {}
+>()("t3/speech/CloudSpeech/CloudSpeechWebSocket") {}
 
 const STREAM_MIN_CHUNK_SAMPLES = 4 * 16_000;
 const STREAM_MAX_CHUNK_SAMPLES = 20 * 16_000;
@@ -229,10 +229,7 @@ const STREAM_PAUSE_RMS = 0.012;
 const STREAM_SPEECH_RMS = 0.02;
 const STREAM_PAUSE_FRAMES = 18; // 360 ms at 20 ms/frame
 
-export function buildDeepgramStreamUrl(
-  language: string,
-  options: SpeechTranscriptionOptions,
-): string {
+function buildDeepgramStreamUrl(language: string, options: SpeechTranscriptionOptions): string {
   const url = new URL("wss://api.deepgram.com/v1/listen");
   url.searchParams.set("model", endpoints.deepgram.model);
   url.searchParams.set("encoding", "linear16");
@@ -1281,60 +1278,58 @@ export const layer = Layer.effect(
           };
 
           return {
-            feed: (bytes: Uint8Array) =>
-              Effect.gen(function* () {
-                if (bytes.byteLength > SPEECH_STREAM_MAX_CHUNK_BYTES) {
-                  return yield* new SpeechInvalidAudioError({
-                    byteLength: bytes.byteLength,
-                    message: "Speech stream audio limit exceeded.",
-                  });
-                }
-                if (failureState.error) return yield* failureState.error;
-                const linear16 =
-                  wire.audioEncoding === "pcm16"
-                    ? yield* Effect.try({
-                        try: () => {
-                          if (bytes.byteLength === 0 || bytes.byteLength % 2 !== 0) {
-                            throw new SpeechInvalidAudioError({
-                              byteLength: bytes.byteLength,
-                              message: "audio must be 16 kHz mono PCM16",
-                            });
-                          }
-                          return Uint8Array.from(bytes);
-                        },
-                        catch: () =>
-                          new SpeechInvalidAudioError({
+            feed: Effect.fn("CloudSpeech.feedWebSocket")(function* (bytes: Uint8Array) {
+              if (bytes.byteLength > SPEECH_STREAM_MAX_CHUNK_BYTES) {
+                return yield* new SpeechInvalidAudioError({
+                  byteLength: bytes.byteLength,
+                  message: "Speech stream audio limit exceeded.",
+                });
+              }
+              if (failureState.error) return yield* failureState.error;
+              const linear16 =
+                wire.audioEncoding === "pcm16"
+                  ? yield* Effect.try({
+                      try: () => {
+                        if (bytes.byteLength === 0 || bytes.byteLength % 2 !== 0) {
+                          throw new SpeechInvalidAudioError({
                             byteLength: bytes.byteLength,
                             message: "audio must be 16 kHz mono PCM16",
-                          }),
-                      })
-                    : yield* Effect.try({
-                        try: () => encodeSpeechPcm16(decodeSpeechPcm(bytes, "float32")),
-                        catch: () =>
-                          new SpeechInvalidAudioError({
-                            byteLength: bytes.byteLength,
-                            message: "Invalid PCM audio.",
-                          }),
-                      });
-                if (!isOpen || socket.readyState !== 1) {
-                  return yield* (
-                    failureState.error ?? new CloudSpeechError({ provider, reason: "unavailable" })
-                  );
-                }
-                yield* Effect.try({
-                  try: () => socket.send(linear16),
-                  catch: (cause) =>
-                    new CloudSpeechError({ provider, reason: "unavailable", cause }),
-                });
-                return { revision, text: liveText() };
-              }),
+                          });
+                        }
+                        return Uint8Array.from(bytes);
+                      },
+                      catch: () =>
+                        new SpeechInvalidAudioError({
+                          byteLength: bytes.byteLength,
+                          message: "audio must be 16 kHz mono PCM16",
+                        }),
+                    })
+                  : yield* Effect.try({
+                      try: () => encodeSpeechPcm16(decodeSpeechPcm(bytes, "float32")),
+                      catch: () =>
+                        new SpeechInvalidAudioError({
+                          byteLength: bytes.byteLength,
+                          message: "Invalid PCM audio.",
+                        }),
+                    });
+              if (!isOpen || socket.readyState !== 1) {
+                return yield* (
+                  failureState.error ?? new CloudSpeechError({ provider, reason: "unavailable" })
+                );
+              }
+              yield* Effect.try({
+                try: () => socket.send(linear16),
+                catch: (cause) => new CloudSpeechError({ provider, reason: "unavailable", cause }),
+              });
+              return { revision, text: liveText() };
+            }),
             finish: Effect.gen(function* () {
               const initialError = currentFailure();
               if (initialError) return yield* initialError;
               closingGracefully = true;
               if (isOpen && socket.readyState === 1) {
                 yield* Effect.try({
-                  try: () => socket.send(JSON.stringify({ type: "CloseStream" })),
+                  try: () => socket.send('{"type":"CloseStream"}'),
                   catch: (cause) =>
                     new CloudSpeechError({ provider, reason: "unavailable", cause }),
                 });
@@ -1443,58 +1438,57 @@ export const layer = Layer.effect(
         };
 
         return {
-          feed: (bytes: Uint8Array) =>
-            Effect.gen(function* () {
-              if (bytes.byteLength > SPEECH_STREAM_MAX_CHUNK_BYTES) {
-                return yield* new SpeechInvalidAudioError({
-                  byteLength: bytes.byteLength,
-                  message: "Speech stream audio limit exceeded.",
-                });
-              }
-              if (chunkFailure.error) return yield* chunkFailure.error;
-              const samples = yield* Effect.try({
-                try: () => decodeSpeechPcm(bytes, wire.audioEncoding),
-                catch: () =>
-                  new SpeechInvalidAudioError({
-                    byteLength: bytes.byteLength,
-                    message: "Invalid PCM audio.",
-                  }),
+          feed: Effect.fn("CloudSpeech.feedChunk")(function* (bytes: Uint8Array) {
+            if (bytes.byteLength > SPEECH_STREAM_MAX_CHUNK_BYTES) {
+              return yield* new SpeechInvalidAudioError({
+                byteLength: bytes.byteLength,
+                message: "Speech stream audio limit exceeded.",
               });
-              pendingChunks.push(samples);
-              pendingSamples += samples.length;
-              for (let start = 0; start < samples.length; start += ENERGY_FRAME_SAMPLES) {
-                const end = Math.min(samples.length, start + ENERGY_FRAME_SAMPLES);
-                let energy = 0;
-                for (let i = start; i < end; i++) {
-                  const sample = samples[i]!;
-                  energy += sample * sample;
-                }
-                const rms = Math.sqrt(energy / Math.max(1, end - start));
-                if (rms >= STREAM_SPEECH_RMS) {
-                  sawSpeech = true;
-                  trailingQuietFrames = 0;
-                } else if (rms < STREAM_PAUSE_RMS) {
-                  trailingQuietFrames += 1;
-                } else {
-                  trailingQuietFrames = 0;
-                }
+            }
+            if (chunkFailure.error) return yield* chunkFailure.error;
+            const samples = yield* Effect.try({
+              try: () => decodeSpeechPcm(bytes, wire.audioEncoding),
+              catch: () =>
+                new SpeechInvalidAudioError({
+                  byteLength: bytes.byteLength,
+                  message: "Invalid PCM audio.",
+                }),
+            });
+            pendingChunks.push(samples);
+            pendingSamples += samples.length;
+            for (let start = 0; start < samples.length; start += ENERGY_FRAME_SAMPLES) {
+              const end = Math.min(samples.length, start + ENERGY_FRAME_SAMPLES);
+              let energy = 0;
+              for (let i = start; i < end; i++) {
+                const sample = samples[i]!;
+                energy += sample * sample;
               }
-              if (
-                (pendingSamples >= STREAM_MIN_CHUNK_SAMPLES &&
-                  sawSpeech &&
-                  trailingQuietFrames >= STREAM_PAUSE_FRAMES) ||
-                pendingSamples >= STREAM_MAX_CHUNK_SAMPLES
-              ) {
-                flushPending();
+              const rms = Math.sqrt(energy / Math.max(1, end - start));
+              if (rms >= STREAM_SPEECH_RMS) {
+                sawSpeech = true;
+                trailingQuietFrames = 0;
+              } else if (rms < STREAM_PAUSE_RMS) {
+                trailingQuietFrames += 1;
+              } else {
+                trailingQuietFrames = 0;
               }
-              return {
-                revision,
-                text:
-                  wire.partialText && committedText
-                    ? { committed: committedText, tentative: "" }
-                    : null,
-              };
-            }),
+            }
+            if (
+              (pendingSamples >= STREAM_MIN_CHUNK_SAMPLES &&
+                sawSpeech &&
+                trailingQuietFrames >= STREAM_PAUSE_FRAMES) ||
+              pendingSamples >= STREAM_MAX_CHUNK_SAMPLES
+            ) {
+              flushPending();
+            }
+            return {
+              revision,
+              text:
+                wire.partialText && committedText
+                  ? { committed: committedText, tentative: "" }
+                  : null,
+            };
+          }),
           finish: Effect.gen(function* () {
             const initialChunkError = currentChunkFailure();
             if (initialChunkError) return yield* initialChunkError;

@@ -39,6 +39,7 @@ const info = Schema.Struct({
 // Display fields are optional. Invalid incident evidence must never turn
 // a guarded question into an ordinary response.
 const evidence = Schema.Struct({
+  priority: text,
   incident_key: Schema.optional(Schema.NonEmptyString),
   incident_generation: Schema.optional(Schema.Union([Schema.NonEmptyString, Schema.Int])),
   reviewed_rev: Schema.optional(Schema.Int),
@@ -95,6 +96,7 @@ export function question(q: WorkflowQuestion): Candidate {
     version: digest(q.askedAt, q.request),
     ...(evidenceRev !== undefined ? { evidenceRev } : {}),
     ...(key ? { incidentKey: key } : {}),
+    ...(binding.priority ? { priority: binding.priority } : {}),
     ...(key && generation !== undefined ? { generation: generationOf(key, generation) } : {}),
   };
 }
@@ -111,8 +113,13 @@ export const local = Effect.gen(function* () {
     SELECT t.thread_id AS threadId, t.title, a.reason, a.triggered_at AS triggeredAt, a.source
       FROM thread_alerts a JOIN orchestration_v2_projection_threads t ON t.thread_id=a.thread_id
       WHERE t.deleted_at IS NULL AND t.archived_at IS NULL ORDER BY a.triggered_at`;
-  const decisions = yield* sql<{ threadId: string; title: string; openedAt: string }>`
-    SELECT t.thread_id AS threadId, t.title, d.updated_at AS openedAt
+  const decisions = yield* sql<{
+    threadId: string;
+    title: string;
+    openedAt: string;
+    bonusRounds: number;
+  }>`
+    SELECT t.thread_id AS threadId, t.title, d.updated_at AS openedAt, d.bonus_rounds AS bonusRounds
       FROM review_decisions d JOIN orchestration_v2_projection_threads t ON d.thread_id=t.thread_id
       WHERE d.choice IS NULL AND t.deleted_at IS NULL AND t.archived_at IS NULL ORDER BY d.updated_at`;
   const waits = yield* sql<{
@@ -145,21 +152,35 @@ export const local = Effect.gen(function* () {
         : {}),
     });
   }
-  for (const d of decisions)
+  for (const d of decisions) {
+    const cap = 2 + d.bonusRounds;
     rows.push({
       id: "review:" + d.threadId,
-      title: d.title,
+      title: `${d.title} · Review cap (${cap}/${cap})`,
       links: [{ threadId: d.threadId }],
       kind: "review_budget",
-      target: { type: "review", openedAt: d.openedAt },
-      version: d.openedAt,
-      recommendation: "Finish with the two completed reviews.",
-      consequenceOfDelay: "The review decision stays open.",
+      target: { type: "review", openedAt: d.openedAt, bonusRounds: d.bonusRounds },
+      version: digest(d.openedAt, d.bonusRounds),
+      recommendation: `An agent tried to start ${cap === 2 ? "a 3rd" : "another"} review round. Wrap up and settle this thread, keep chatting without more reviews, snooze it for later, or allow 1 extra review.`,
+      consequenceOfDelay: "No additional review delegates can run until you choose.",
       options: [
-        { id: "finish", label: "Finish", recommended: true, requireReason: false },
-        { id: "park", label: "Park", recommended: false, requireReason: false },
+        { id: "finish", label: "Wrap up & settle", recommended: true, requireReason: false },
+        {
+          id: "continue",
+          label: "Keep going (no more reviews)",
+          recommended: false,
+          requireReason: false,
+        },
+        { id: "park", label: "Snooze / Park", recommended: false, requireReason: false },
+        {
+          id: "allow_one",
+          label: "Allow 1 extra review",
+          recommended: false,
+          requireReason: false,
+        },
       ],
     });
+  }
   for (const w of waits)
     rows.push({
       id: "await:" + w.threadId,

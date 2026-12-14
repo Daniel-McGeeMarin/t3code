@@ -67,7 +67,7 @@ function makeThread(
 
 const NOW = "2026-06-02T00:00:00.000Z";
 
-it("uses Focus's scoped shelves, normal thread rows and a collapsed waiting countdown", () => {
+it("uses Focus's scoped shelves, normal thread rows and a collapsed Working countdown", () => {
   const needed = makeThread({
     id: ThreadId.make("ask"),
     title: "Input",
@@ -135,7 +135,7 @@ it("uses Focus's scoped shelves, normal thread rows and a collapsed waiting coun
       focus: {
         servers,
         allThreads: [child, waiting, needed],
-        expanded: { needs: true, now: true, waiting: expand },
+        expanded: { blocked: true, now: true, review: true, working: expand },
       },
     });
     return buildThreadListV2ListItems({
@@ -145,11 +145,12 @@ it("uses Focus's scoped shelves, normal thread rows and a collapsed waiting coun
     });
   };
   expect(rows(false).map((i) => i.key)).toEqual([
-    "focus-needs",
+    "focus-blocked",
     "v2-thread:environment-1:child",
     "v2-thread:environment-1:ask",
     "focus-now",
-    "focus-waiting",
+    "focus-review",
+    "focus-working",
   ]);
   expect(rows(true).at(-1)).toMatchObject({
     type: "v2-thread",

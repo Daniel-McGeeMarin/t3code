@@ -3,7 +3,10 @@ import {
   EnvironmentAuthInvalidError,
   type EnvironmentId,
   FactoryCapsule,
-  FactoryLineage,
+  FactoryGraphResponse,
+  FactoryGraphReport,
+  type FactoryGraphAction,
+  FactoryGraphActionResult,
   type FactoryOpsAction,
   FactoryOpsActionResult,
   FactoryOpsStrip,
@@ -42,7 +45,7 @@ const decodeProblem = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.S
 export const requestFocus = Effect.fnUntraced(function* <A, I>(
   path: string,
   schema: Schema.Codec<A, I>,
-  action?: FactoryOpsAction,
+  action?: FactoryOpsAction | FactoryGraphAction,
 ) {
   const http = yield* HttpClient.HttpClient;
   const method = action ? "POST" : "GET";
@@ -162,11 +165,19 @@ export function createFocusEnvironmentAtoms<R, E>(
   const mountRows = Atom.make((get) => {
     for (const server of get(servers)) {
       if (!server.board) continue;
-      const { needsYou, activeSlots } = server.board;
-      if (!needsYou.length && !activeSlots.items.length) continue;
+      const { needsYou, activeSlots, reviews, incidents } = server.board;
+      const needed = new Set(
+        [...needsYou, ...activeSlots.items, ...(reviews ?? [])].map((item) => item.threadId),
+      );
+      for (const incident of incidents)
+        if (
+          incident.threadId &&
+          (!incident.environmentId || incident.environmentId === server.environmentId)
+        )
+          needed.add(incident.threadId);
+      if (!needed.size) continue;
       const shell = get(snapshot(server.environmentId));
       if (!shell) continue;
-      const needed = new Set([...needsYou, ...activeSlots.items].map((item) => item.threadId));
       for (const row of shell.threads) {
         needed.delete(row.id);
         if (needed.size === 0) break;
@@ -193,17 +204,98 @@ export function createFocusEnvironmentAtoms<R, E>(
         .slice(0, 8);
     }),
   );
+  const graphVersion = Atom.family((_id: EnvironmentId) => Atom.make(0));
+  const graphQuery = createEnvironmentQueryAtomFamily(runtime, {
+    label: "focus:graph",
+    staleTimeMs: 5_000,
+    refreshIntervalMs: 15_000,
+    refreshTrigger: ({ environmentId }) => graphVersion(environmentId),
+    execute: ({
+      environmentId,
+      includeParked,
+    }: {
+      environmentId: EnvironmentId;
+      includeParked: boolean;
+    }) =>
+      requestFocus(`graph?includeParked=${Number(includeParked)}`, FactoryGraphResponse).pipe(
+        Effect.filterOrFail(
+          (result) => result.environmentId === environmentId,
+          () =>
+            new FocusRequestError({ status: 409, message: "The graph belongs to another server." }),
+        ),
+      ),
+  });
   return {
     board,
+    graph: ({
+      environmentId,
+      input,
+    }: {
+      environmentId: EnvironmentId;
+      input?: { includeParked?: boolean } | null;
+    }) =>
+      graphQuery({
+        environmentId,
+        input: {
+          environmentId,
+          includeParked: input?.includeParked ?? true,
+        },
+      }),
+    graphReport: createEnvironmentQueryAtomFamily(runtime, {
+      label: "focus:graphReport",
+      staleTimeMs: 15_000,
+      refreshTrigger: ({ environmentId }) => graphVersion(environmentId),
+      execute: ({ environmentId, nodeId }: { environmentId: EnvironmentId; nodeId: string }) =>
+        requestFocus("graph/report?nodeId=" + encodeURIComponent(nodeId), FactoryGraphReport).pipe(
+          Effect.filterOrFail(
+            (result) => result.environmentId === environmentId && result.nodeId === nodeId,
+            () =>
+              new FocusRequestError({
+                status: 409,
+                message: "The report belongs to another task.",
+              }),
+          ),
+        ),
+    }),
+    graphAction: createEnvironmentCommand(runtime, {
+      label: "focus:graphAction",
+      execute: (input: FactoryGraphAction, registry, environmentId) => {
+        if (input.environmentId !== environmentId)
+          return Effect.fail(
+            new FocusRequestError({
+              status: 409,
+              message: "This request belongs to another server.",
+            }),
+          );
+        return requestFocus("graph/action", FactoryGraphActionResult, input).pipe(
+          Effect.filterOrFail(
+            (result) =>
+              result.environmentId === environmentId &&
+              (input.action === "triage"
+                ? !!result.runId
+                : "title" in input
+                  ? !!result.nodeId
+                  : result.nodeId === input.nodeId &&
+                    (input.action !== "start" || !!result.threadId)),
+            () =>
+              new FocusRequestError({
+                status: 409,
+                message: "Check-In returned a different node.",
+              }),
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              registry.update(graphVersion(environmentId), (n) => n + 1);
+              registry.refresh(board(environmentId));
+            }),
+          ),
+        );
+      },
+    }),
     servers,
     mountRows,
     inactive: Atom.make(null),
     decisions,
-    related: createEnvironmentQueryAtomFamily(runtime, {
-      label: "focus:related",
-      execute: (threadId: ThreadId) =>
-        requestFocus("lineage?threadId=" + encodeURIComponent(threadId), FactoryLineage),
-    }),
     goal: createEnvironmentQueryAtomFamily(runtime, {
       label: "focus:goal",
       staleTimeMs: 5_000,

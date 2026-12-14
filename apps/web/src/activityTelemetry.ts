@@ -1,17 +1,6 @@
-/**
- * Passive, zero-keylogging human attention observer for T3 Code.
- *
- * Emits per-thread dwell segments (`composing`, `reading`, `reviewing`, `waiting`)
- * to the local ActivityWatch collector spool (127.0.0.1:5600 / :5601), which
- * syncs asynchronously to XiaServer.
- *
- * Safety & privacy contract:
- * - Never mutates T3 Code state or intercepts/prevents any user event.
- * - Never reads key names, key codes, clipboard contents, or prompt text.
- * - Fire-and-forget: silently drops events if the local collector is offline.
- * - Runtime kill switch: `localStorage['t3code:activity-telemetry'] = 'off'`
- *   or `window.__t3ActivityTelemetry.disable()`.
- */
+// Passive dwell times go to the local ActivityWatch spool for XiaServer sync. Offline events drop.
+// Never intercept input or read key names, codes, clipboard contents or prompt text.
+// Disable with localStorage['t3code:activity-telemetry'] = 'off' or window.__t3ActivityTelemetry.disable().
 
 export type ActivityState = "composing" | "reading" | "reviewing" | "waiting" | "away";
 
@@ -89,7 +78,10 @@ export function isNonSubmitClearInputType(inputType: string | undefined): boolea
   return inputType.startsWith("delete") || inputType === "historyUndo";
 }
 
-export function parseRoutePath(path: string, rawTitle: string): Omit<RouteContext, "thread_status"> {
+export function parseRoutePath(
+  path: string,
+  rawTitle: string,
+): Omit<RouteContext, "thread_status"> {
   let environmentId = "local";
   let threadId = "";
   const mThreads = path.match(/\/threads\/([^/?#]+)\/([^/?#]+)/);
@@ -384,7 +376,8 @@ export function trackActivityTelemetry(): () => void {
   const onInput = (ev: Event): void => {
     if (!inSelector(ev.target, COMPOSER_SEL)) return;
     const len = composerLen();
-    const inputType = "inputType" in ev && typeof ev.inputType === "string" ? ev.inputType : undefined;
+    const inputType =
+      "inputType" in ev && typeof ev.inputType === "string" ? ev.inputType : undefined;
     if (state.cur === "composing" && state.lastKnownComposerLen > 0 && len === 0) {
       if (isNonSubmitClearInputType(inputType)) {
         state.lastKnownComposerLen = 0;

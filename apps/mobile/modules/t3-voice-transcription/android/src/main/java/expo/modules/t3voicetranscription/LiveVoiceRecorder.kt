@@ -38,6 +38,7 @@ internal class LiveVoiceRecorder(
   private var inputSelection: Job? = null
   private var inputCanceled = false
   private var inferenceStarted = false
+
   @Volatile private var streamPcm = false
   val uri: String? get() = capture?.file?.let { Uri.fromFile(it).toString() }
 

@@ -687,6 +687,8 @@ function TopStatusIcon(props: { icon: keyof typeof TOP_STATUS_ICONS; className: 
 type SidebarThreadRowProps = {
   countdown?: { text: string; title: string; late: boolean } | null;
   receded?: boolean | undefined;
+  focusLabel?: string | null;
+  focusWall?: boolean;
   thread: SidebarThreadSummary;
   // "folder" is a one-line row inside a boring sidebar project folder;
   // "folder-multiline" adds the card's top and bottom line items under it.
@@ -1020,7 +1022,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           icon: "connection" as const,
           className: "text-muted-foreground",
         }
-      : runStatus;
+      : props.focusLabel && (props.focusWall || !runStatus || runStatus.icon === "done")
+        ? {
+            label: props.focusLabel,
+            icon: props.focusWall ? ("input" as const) : ("waiting" as const),
+            className: props.focusWall ? "text-status-attention" : "text-sidebar-muted-foreground",
+          }
+        : runStatus;
   const isWokeStatus = topStatus?.icon === "woke";
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({

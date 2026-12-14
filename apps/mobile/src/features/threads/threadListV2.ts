@@ -19,10 +19,12 @@ import {
 import {
   focusLanes,
   focusCountdown,
+  focusRowLabel,
   selectFocus,
   visibleFocusRows,
   type FocusExpansion,
   type FocusLane,
+  type FocusRow,
   type FocusServer,
   type FocusView,
 } from "@t3tools/client-runtime/state/focus";
@@ -444,7 +446,8 @@ export interface ThreadListV2SettledShelfListItem {
 export interface FocusListItem {
   readonly type: "v2-focus";
   readonly key: string;
-  readonly kind: FocusLane | "empty" | "actions";
+  readonly kind: FocusLane | "empty" | "actions" | "watch" | "brief" | "extraBlocked";
+  readonly brief?: FocusRow;
   readonly view: FocusView;
   readonly expanded: FocusExpansion;
 }
@@ -643,12 +646,19 @@ export function buildThreadListV2ListItems(input: {
       expanded,
     });
     if (view.empty) return [row("empty")];
-    const result: ThreadListV2ListItem[] = [];
-    let start = 0;
+    const result: ThreadListV2ListItem[] = view.watch.length ? [row("watch")] : [];
+    let index = 0;
     for (const lane of focusLanes) {
-      const end = start + visibleFocusRows(view, lane, expanded).length;
-      result.push(row(lane), ...threadItems.slice(start, end));
-      start = end;
+      result.push(row(lane));
+      for (const entry of visibleFocusRows(view, lane, expanded)) {
+        const item = threadItems[index++];
+        if (!item) continue;
+        result.push(item);
+        if (lane === "review")
+          result.push({ ...row("brief"), key: "brief-" + item.key, brief: entry });
+      }
+      if (lane === "blocked" && expanded.blocked && view.extraBlocked.length)
+        result.push(row("extraBlocked"));
     }
     if (view.signIn.length || view.retry.length) result.push(row("actions"));
     return result;
@@ -876,6 +886,7 @@ export function buildThreadListV2Items(input: {
       servers,
       threads: partition.searchableThreads,
       allThreads: input.focus.allThreads ?? input.threads,
+      highPriorityThreadKeys: input.highPriorityThreadKeys,
       scopedProjectKeys,
       environmentId: input.environmentId,
       now,
@@ -886,18 +897,22 @@ export function buildThreadListV2Items(input: {
       focus: { view, expanded },
       items: focusLanes.flatMap((lane) => {
         const rows = visibleFocusRows(view, lane, expanded);
-        return rows.map(({ thread, receded, deadlineAt }, index): ThreadListV2Item => ({
-          thread,
-          variant: "card",
-          snoozed: snoozed.has(thread),
-          pinned: pinned.has(thread),
-          highPriority: isHighPriority(thread),
-          wokeAt: resolveThreadListV2WokeAt(thread, { now }),
-          isLast: index === rows.length - 1,
-          receded,
-          countdown:
-            lane === "now" ? null : (focusCountdown(deadlineAt, now, input.resolve)?.text ?? null),
-        }));
+        return rows.map((row, index): ThreadListV2Item => {
+          const { thread, receded, deadlineAt } = row;
+          return {
+            thread,
+            variant: "card",
+            snoozed: snoozed.has(thread),
+            pinned: pinned.has(thread),
+            highPriority: isHighPriority(thread),
+            wokeAt: resolveThreadListV2WokeAt(thread, { now }),
+            isLast: index === rows.length - 1,
+            receded,
+            countdown:
+              (lane === "now" ? null : focusCountdown(deadlineAt, now, input.resolve)?.text) ??
+              focusRowLabel(row, input.resolve),
+          };
+        });
       }),
       hiddenSettledCount: 0,
       listedSettledThreads: [],

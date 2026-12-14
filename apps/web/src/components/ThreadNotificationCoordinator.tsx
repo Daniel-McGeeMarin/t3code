@@ -1,4 +1,7 @@
-import { createFocusInterruptTracker } from "@t3tools/client-runtime/state/focus";
+import {
+  createFocusInterruptTracker,
+  createWatchTransitionTracker,
+} from "@t3tools/client-runtime/state/focus";
 import { focusEnvironment } from "../state/focus";
 import { msg } from "gt-react";
 import { m } from "../i18n/messages";
@@ -238,7 +241,7 @@ export function startThreadNotifications(
             ) : status === "limited" ? (
               <CircleAlertIcon aria-hidden className="size-4 text-warning-foreground" />
             ) : status === "failed" ? (
-              <CircleAlertIcon aria-hidden className="size-4 text-destructive-foreground" />
+              <CircleAlertIcon aria-hidden className="size-4 text-status-critical" />
             ) : (
               <MessageCircleQuestionIcon aria-hidden className="size-4 text-info-foreground" />
             ),
@@ -515,12 +518,89 @@ export function startThreadNotifications(
     syncEnvironments();
   };
   const enteredFocus = createFocusInterruptTracker();
+  const watchChanges = createWatchTransitionTracker();
+  const watchNotifications = new Map<string, Notification>();
   const soundEnabled = () => hasNotificationSound(getClientSettings().notificationMode);
   const unsubscribeFocus = registry.subscribe(
     focusEnvironment.servers,
     (servers) => {
-      if (enteredFocus(servers).length && soundEnabled())
+      const changes = watchChanges(servers);
+      if (
+        (enteredFocus(servers).length || changes.some((item) => item.tone === "red")) &&
+        soundEnabled()
+      )
         void playNotificationSound("input", soundEnabled);
+      for (const { incident, environmentId, thread, tone } of changes) {
+        const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
+        const critical = tone === "red";
+        const title = critical ? m(msg("Customer incident needs you")) : m(msg("Customer is safe"));
+        const open = () => {
+          if (thread) {
+            if (revealThreadPopout(thread)) return;
+            void router.navigate({ to: "/$environmentId/$threadId", params: thread });
+          } else {
+            void router.navigate({
+              to: "/graph",
+              search: { env: environmentId, node: incident.nodeId },
+            });
+          }
+        };
+        const id = incident.generation;
+        watchNotifications.get(id)?.close();
+        watchNotifications.delete(id);
+        // A safe transition is a single quiet status update, even when
+        // routine thread-completion notifications are turned off.
+        if (!critical || inAppNotificationsEnabled) {
+          const toastId: ToastId = toastManager.add({
+            title,
+            type: critical ? "error" : "success",
+            description: incident.title,
+            data: {
+              hideCopyButton: true,
+              leadingIcon: critical ? (
+                <CircleAlertIcon aria-hidden className="size-4 text-status-critical" />
+              ) : (
+                <CircleCheckIcon aria-hidden className="size-4 text-success-foreground" />
+              ),
+            },
+            ...(thread || incident.nodeId
+              ? {
+                  actionProps: {
+                    children: thread ? m(msg("Open thread")) : m(msg("Open in Graph")),
+                    onClick: () => {
+                      toastManager.close(toastId);
+                      open();
+                    },
+                  },
+                }
+              : {}),
+          });
+        }
+        if (
+          !critical ||
+          !hasDesktopNotifications(notificationMode) ||
+          (document.visibilityState === "visible" && document.hasFocus()) ||
+          typeof Notification === "undefined" ||
+          Notification.permission !== "granted"
+        )
+          continue;
+        try {
+          // Keep private incident details off lock screens.
+          const notification = new Notification(title, { silent: true });
+          watchNotifications.set(id, notification);
+          notification.addEventListener("close", () => {
+            if (watchNotifications.get(id) === notification) watchNotifications.delete(id);
+          });
+          notification.addEventListener("click", () => {
+            notification.close();
+            window.focus();
+            void window.desktopBridge?.revealWindow().catch(() => undefined);
+            open();
+          });
+        } catch {
+          // Browser permission can be withdrawn between the check and presentation.
+        }
+      }
     },
     { immediate: true },
   );
@@ -542,6 +622,8 @@ export function startThreadNotifications(
 
   return () => {
     unsubscribeFocus();
+    for (const notification of watchNotifications.values()) notification.close();
+    watchNotifications.clear();
     unsubscribeSettings();
     unsubscribeProjectScope();
     for (const unsubscribe of unsubscribeProjects) unsubscribe();

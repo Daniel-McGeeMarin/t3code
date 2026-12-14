@@ -7,7 +7,11 @@ import {
   type FocusLane,
   type FocusMode,
   type FocusShelf,
+  type FocusRow,
+  type CustomerWatchItem,
 } from "@t3tools/client-runtime/state/focus";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type { OpenThread } from "../home/HostPressurePill";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -53,12 +57,16 @@ export function useThreadFocus(
     );
   return {
     available,
+    environmentId:
+      environmentId ??
+      servers.find((s) => s.status === "live")?.environmentId ??
+      servers[0]?.environmentId,
     selected,
     selectedThreadKey: direct ? openThreadKey : ancestor,
     layout: active ? { servers, expanded, allThreads } : undefined,
     select: (value: FocusMode) =>
       void save({ transform: () => ({ threadListFocus: value === "focus" }) }),
-    toggle: (lane: FocusLane) =>
+    toggle: (lane: FocusLane | "extraBlocked") =>
       setExpanded((previous) => ({ ...previous, [lane]: !previous[lane] })),
   } as const;
 }
@@ -71,18 +79,24 @@ export function ThreadFocusSwitch({
   compact?: boolean;
 }) {
   const gt = useGT();
+  const navigation = useNavigation();
   if (!focus.available) return null;
   return (
     <View className={compact ? "px-2.5 pt-1 pb-1.5" : "px-4 pt-1.5 pb-2"}>
-      <SegmentedControl<FocusMode>
+      <SegmentedControl<FocusMode | "graph">
         role="tab"
         size="compact"
         options={[
           { value: "focus", label: gt`Focus` },
           { value: "all", label: gt`All` },
+          { value: "graph", label: gt`Graph` },
         ]}
         selected={focus.selected}
-        onSelect={focus.select}
+        onSelect={(v) => {
+          if (v !== "graph") focus.select(v);
+          else if (focus.environmentId)
+            navigation.navigate("TaskGraph", { environmentId: focus.environmentId });
+        }}
       />
     </View>
   );
@@ -113,9 +127,10 @@ export function ThreadFocusShelf({
   item,
   onToggle,
   pane,
-}: {
+  ...actions
+}: MobileActions & {
   item: FocusListItem;
-  onToggle: (lane: FocusLane) => void;
+  onToggle: (lane: FocusLane | "extraBlocked") => void;
   pane: "screen" | "sidebar";
 }) {
   const gt = useGT();
@@ -154,8 +169,30 @@ export function ThreadFocusShelf({
         ) : null}
       </View>
     );
+  if (kind === "watch") return <MobileWatch items={view.watch} actions={actions} />;
+  if (kind === "brief")
+    return item.brief ? <MobileBrief key={item.key} row={item.brief} actions={actions} /> : null;
+  if (kind === "extraBlocked")
+    return (
+      <Pressable
+        accessibilityRole="button"
+        className="px-4 py-2"
+        onPress={() => onToggle("extraBlocked")}
+      >
+        <Text className="text-foreground-muted text-xs">
+          {expanded.extraBlocked
+            ? gt`Show fewer requests`
+            : gt`Show ${{ count: view.extraBlocked.length }} more requests`}
+        </Text>
+      </Pressable>
+    );
   const shelf = view.shelves[kind];
-  const label = { needs: gt`Needs you`, now: gt`Now`, waiting: gt`Waiting` }[kind];
+  const label = {
+    blocked: gt`Blocked`,
+    now: gt`Now`,
+    review: gt`Ready for review`,
+    working: gt`Working`,
+  }[kind];
   return (
     <>
       <ThreadShelfButton
@@ -170,5 +207,150 @@ export function ThreadFocusShelf({
         <View className="mx-4 my-3 h-3 w-3/5 rounded bg-secondary" />
       ) : null}
     </>
+  );
+}
+
+interface MobileActions {
+  onOpen: OpenThread;
+  onSettle: (thread: EnvironmentThreadShell) => Promise<boolean>;
+  onSnooze: (thread: EnvironmentThreadShell, until: string) => void;
+  canOperate: (id: EnvironmentId) => boolean;
+}
+
+function MobileWatch({
+  items,
+  actions,
+}: {
+  items: readonly CustomerWatchItem[];
+  actions: MobileActions;
+}) {
+  const gt = useGT();
+  const navigation = useNavigation();
+  const [details, setDetails] = useState<string | null>(null);
+  return (
+    <View className="mx-3 mb-2 gap-0.5 border-b border-border pb-2">
+      <View className="flex-row items-center justify-between px-1 py-2">
+        <Text className="text-sm font-t3-medium text-foreground">{gt`Customer Watch`}</Text>
+        <Text className="text-xs text-foreground-muted">{items.length}</Text>
+      </View>
+      {items.map(({ incident, thread, tone, stale, environmentId }) => (
+        <Pressable
+          accessibilityRole="button"
+          key={incident.generation}
+          className="rounded-lg px-1 py-1.5 active:bg-secondary"
+          onPress={() =>
+            thread
+              ? actions.onOpen(thread)
+              : incident.nodeId
+                ? navigation.navigate("TaskGraph", { environmentId, nodeId: incident.nodeId })
+                : setDetails(details === incident.generation ? null : incident.generation)
+          }
+        >
+          <Text className="text-sm font-t3-medium text-foreground" numberOfLines={2}>
+            {incident.title}
+          </Text>
+          <Text
+            className={
+              tone === "green"
+                ? "text-xs text-adaptive-emerald-700-300"
+                : tone === "red"
+                  ? "text-xs text-danger-foreground"
+                  : "text-xs text-warning-foreground"
+            }
+          >
+            {tone === "red"
+              ? gt`Critical`
+              : tone === "green"
+                ? gt`Safe`
+                : incident.state === "HOTPATCHING"
+                  ? gt`Fixing`
+                  : gt`Diagnosing`}
+            {stale ? gt` · Last known` : null}
+          </Text>
+          {details === incident.generation ? (
+            <Text className="py-1 text-xs text-foreground-muted">
+              {incident.whatBroke || gt`No details yet.`}
+            </Text>
+          ) : null}
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+function MobileBrief({ row, actions }: { row: FocusRow; actions: MobileActions }) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  const { overview, thread } = row;
+  const safe = overview?.safeToClose ?? null;
+  const readOnly = row.receded || !actions.canOperate(thread.environmentId);
+  return (
+    <View className="mx-3 mb-2 rounded-xl bg-secondary/60 px-3">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        className="flex-row flex-wrap items-center justify-between gap-1 py-2.5"
+        onPress={() => setExpanded(!expanded)}
+      >
+        <Text className="text-sm font-t3-medium text-foreground">{gt`Overview`}</Text>
+        {safe === null ? null : (
+          <Text
+            className={
+              safe ? "text-xs text-adaptive-emerald-700-300" : "text-xs text-warning-foreground"
+            }
+          >
+            {safe ? gt`Safe to close` : gt`Check risk`}
+          </Text>
+        )}
+      </Pressable>
+      {expanded ? (
+        <View className="gap-2 pb-2">
+          {[
+            [gt`Goal`, overview?.goal ?? thread.title],
+            [gt`What changed`, overview?.whatChanged],
+            [gt`Verified`, overview?.verifiedStatus],
+            [gt`Sharpest risk`, overview?.sharpestRisk],
+          ].map(([label, body]) => (
+            <View key={label}>
+              <Text className="text-xs font-t3-medium text-foreground-muted">{label}</Text>
+              <Text className="text-sm text-foreground" selectable>
+                {body || gt`Not reported`}
+              </Text>
+            </View>
+          ))}
+          <View className="flex-row flex-wrap justify-between gap-1">
+            {!readOnly ? (
+              <Pressable
+                accessibilityRole="button"
+                className="grow items-center rounded-lg bg-card/60 p-2.5"
+                onPress={() => void actions.onSettle(thread)}
+              >
+                <Text className="text-sm font-t3-medium text-foreground">{gt`Approve & settle`}</Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              className="grow items-center p-2.5"
+              onPress={() =>
+                actions.onOpen({ environmentId: thread.environmentId, threadId: thread.id })
+              }
+            >
+              <Text className="text-sm text-foreground">{gt`Open chat`}</Text>
+            </Pressable>
+            {!readOnly ? (
+              <Pressable
+                accessibilityRole="button"
+                className="grow items-center p-2.5"
+                accessibilityLabel={gt`Snooze for one hour`}
+                onPress={() =>
+                  actions.onSnooze(thread, new Date(Date.now() + 3600000).toISOString())
+                }
+              >
+                <Text className="text-sm text-foreground">{gt`Snooze`}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+    </View>
   );
 }

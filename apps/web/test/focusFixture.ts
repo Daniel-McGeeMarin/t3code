@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import type { FactoryOpsStrip, FocusItem } from "@t3tools/contracts";
 import { ENVIRONMENT_ID as environmentId, threadWithHistory } from "./fakeEnvironment";
 
@@ -11,7 +12,11 @@ export const threads = [
   "Review search results",
   "Verify notifications",
   "Collect release notes",
-].map((title, index) => ({ ...threadWithHistory("focus-" + index, 1), title }));
+].map((title, index) => ({
+  ...threadWithHistory("focus-" + index, 1),
+  title,
+  updatedAt: DateTime.makeUnsafe(Date.parse(focusTime) - (index * 6 + 2) * 60000),
+}));
 export const threadId = threads[0]!.id;
 export const choice: FocusItem = {
   environmentId,
@@ -47,7 +52,9 @@ export const ask: FocusItem = {
   id: "window",
   incidentId: null,
   title: threads[1]!.title,
-  options: [],
+  options: [
+    { id: "window-next", label: "Use next window", recommended: true, requireReason: false },
+  ],
   recommendation: "Which window works for you?",
 };
 const fresh = { status: "fresh", asOf: "2026-12-14T10:23:00.000Z" } as const;
@@ -87,19 +94,7 @@ export const historicalDecision = {
   evidenceMessageId: null,
   createdAt: fresh.asOf,
 };
-const node = {
-  threadId,
-  title: threads[0]!.title,
-  relationship: "root",
-  depth: 0,
-  status: "active",
-  settled: false,
-  latestCharter: null,
-  activeArtifactCount: 0,
-  openBlockers: 0,
-  updatedAt: fresh.asOf,
-};
-export const relatedData = (path: string) => {
+export const decisionData = (path: string) => {
   if (path.endsWith("decisions"))
     return Response.json([
       historicalDecision,
@@ -131,25 +126,6 @@ export const relatedData = (path: string) => {
       artifacts: [],
       openLoops: [],
       humanSpineCount: 1,
-    });
-  if (path.endsWith("lineage"))
-    return Response.json({
-      roots: [
-        {
-          ...node,
-          children: [
-            {
-              ...node,
-              threadId: threads[1]!.id,
-              title: threads[1]!.title,
-              relationship: "spinoff",
-              depth: 1,
-              children: [],
-            },
-          ],
-        },
-      ],
-      totalThreads: 2,
     });
   return null;
 };

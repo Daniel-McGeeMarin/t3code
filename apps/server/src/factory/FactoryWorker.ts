@@ -147,7 +147,7 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
     forkParked(Effect.forever(report(drain()).pipe(Effect.andThen(Effect.sleep("10 seconds")))));
   return { start, settle, drain };
 });
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const identity = yield* ServerEnvironmentIdentity;
   return yield* makeWithDispatch(engine.dispatch, yield* identity.getEnvironmentId);

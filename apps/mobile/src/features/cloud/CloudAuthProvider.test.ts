@@ -121,13 +121,18 @@ describe("cloudAccountService", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       vi.mocked(getComposerCloudAccountId).mockRejectedValueOnce(
-        Object.assign(new Error("Composer draft persistence operation decode failed for composer-drafts/drafts.json."), {
-          _tag: "ComposerDraftPersistenceError",
-          operation: "decode",
-          directory: "composer-drafts",
-          fileName: "drafts.json",
-          cause: new Error("bad draft"),
-        }),
+        Object.assign(
+          new Error(
+            "Composer draft persistence operation decode failed for composer-drafts/drafts.json.",
+          ),
+          {
+            _tag: "ComposerDraftPersistenceError",
+            operation: "decode",
+            directory: "composer-drafts",
+            fileName: "drafts.json",
+            cause: new Error("bad draft"),
+          },
+        ),
       );
       const { clerk, emit } = fakeClerk();
       using _detach = { [Symbol.dispose]: cloudAccountService.attach(clerk) };

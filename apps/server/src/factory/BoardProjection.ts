@@ -16,8 +16,7 @@ export const digest = (...parts: readonly unknown[]) => sha256Hex(encodeParts(pa
 
 export type Target =
   | { type: "workflow"; runId: string; name: string }
-  | { type: "review"; openedAt: string }
-  | { type: "handoff"; handoffId: string }
+  | { type: "review"; openedAt: string; bonusRounds: number }
   | { type: "clear"; triggeredAt: string }
   | { type: "undo"; ledgerId: string; token: string; incidentKey: string; evidenceRev: number };
 
@@ -29,6 +28,9 @@ export interface Candidate {
   readonly deadlineAt?: string | null;
   readonly raisedAt?: string;
   readonly lane?: FocusSlot["lane"];
+  readonly activeSlot?: number;
+  readonly priority?: string;
+  readonly nodeId?: string;
   readonly kind?: FocusItem["kind"];
   readonly recommendation?: string;
   readonly consequenceOfDelay?: string;
@@ -46,7 +48,8 @@ export interface Feed {
   readonly rows: ReadonlyArray<Candidate>;
   readonly incidents?: ReadonlyArray<FocusIncident>;
   readonly generationBySource?: ReadonlyMap<string, string>;
-  readonly capacity?: { used: number; cap: number };
+  readonly intakeCount?: number;
+  readonly capacity?: { used: number; cap: number; incidentBorrowed?: number };
   readonly asOf?: string | null;
   readonly status?: FocusFreshness;
 }
@@ -55,29 +58,27 @@ export type Entry = Candidate & {
   source: FocusSource;
   ref: string;
   incident?: FocusIncident | undefined;
+  actionableIncident?: boolean;
 };
-export const sources = [
-  "pager",
-  "checkin",
-  "handoffs",
-  "outgoing",
-  "workflows",
-  "threads",
-] as const;
+const sources = ["pager", "checkin", "handoffs", "outgoing", "workflows", "threads"] as const;
+
+function isLiveIncident(item: FocusIncident) {
+  return item.closedAt === null && !["CLOSED", "CLEARED", "NOT_OURS"].includes(item.state);
+}
 
 export function entries(feeds: Feeds, environmentId: EnvironmentId): Entry[] {
-  const incidents = (feeds.pager.incidents ?? []).filter(
-    (item) => item.closedAt === null && !["CLOSED", "CLEARED", "NOT_OURS"].includes(item.state),
-  );
+  const incidents = (feeds.pager.incidents ?? []).filter(isLiveIncident);
   const byKey = new Map(incidents.map((i) => [i.id, i]));
   const byGeneration = new Map(incidents.map((i) => [i.generation, i]));
   const checkInGeneration = (key: string) => feeds.pager.generationBySource?.get(key) ?? key;
   // A workflow can publish a typed question on the same diagnosis thread
   // Check-In links to the pager. Only an unambiguous local link is evidence.
+  const incidentTasks = new Map<string, Candidate>();
   const diagnosis = new Map<string, FocusIncident | null>();
   for (const row of feeds.checkin.rows) {
     const incident = row.generation && byGeneration.get(checkInGeneration(row.generation));
     if (!incident) continue;
+    incidentTasks.set(incident.generation, row);
     for (const link of row.links ?? []) {
       if (link.environmentId && link.environmentId !== environmentId) continue;
       const current = diagnosis.get(link.threadId);
@@ -111,7 +112,32 @@ export function entries(feeds: Feeds, environmentId: EnvironmentId): Entry[] {
           owners.set(ref, machines);
         }
       }
-      return [{ ...row, source, ref, incident }];
+      const task = incident && incidentTasks.get(incident.generation);
+      const guarded = row.incidentKey !== undefined || row.requiresIncident === true;
+      const staleEvidence =
+        row.staleEvidence === true ||
+        (guarded &&
+          (!incident ||
+            (!row.incidentKey && feeds.checkin.status !== "fresh") ||
+            (row.incidentKey !== undefined && incident.id !== row.incidentKey) ||
+            (row.generation !== undefined && row.generation !== incident.generation) ||
+            (row.evidenceRev !== undefined && row.evidenceRev !== incident.evidenceRev) ||
+            (incident.state !== "OPEN" && incident.state !== "ESCALATED")));
+      if (
+        incident &&
+        guarded &&
+        !staleEvidence &&
+        row.target &&
+        row.options?.length &&
+        (incident.priority ?? task?.priority ?? row.priority)?.toLowerCase() === "p0" &&
+        feeds.pager.status === "fresh" &&
+        feeds[source].status === "fresh" &&
+        (incident.priority || !task || feeds.checkin.status === "fresh")
+      ) {
+        return [{ ...row, source, ref, incident, actionableIncident: true, kind: "incident" }];
+      }
+      if (source === "pager" || (guarded && !staleEvidence)) return [];
+      return [{ ...row, source, ref, incident, staleEvidence }];
     }),
   );
   return rows.filter(
@@ -132,6 +158,8 @@ export function projectBoard(
 ) {
   const needsYou: FocusItem[] = [];
   const items: FocusSlot[] = [];
+  const nodeByGeneration = new Map<string, string>();
+  const decisions = new Set<string>();
   const targets = new Map<string, Target>();
   const status = (source: FocusSource) => ({
     status: feeds[source].status ?? "fresh",
@@ -146,11 +174,12 @@ export function projectBoard(
     threads: status("threads"),
   };
   for (const row of rows) {
+    if (row.incident && row.nodeId) nodeByGeneration.set(row.incident.generation, row.nodeId);
+    if (row.actionableIncident && row.incident && row.target?.type === "workflow")
+      decisions.add(row.incident.generation);
+    if (!row.lane && !row.kind) continue;
     const threadId = links.get(row.ref);
-    if (!threadId) {
-      if (health[row.source].status === "fresh") health[row.source].status = "stale";
-      continue;
-    }
+    if (!threadId) continue;
     const base = {
       environmentId,
       threadId,
@@ -159,17 +188,15 @@ export function projectBoard(
       source: row.source,
       deadlineAt: row.deadlineAt ?? null,
     };
-    if (row.lane) items.push({ ...base, lane: row.lane });
+    if (row.lane)
+      items.push({
+        ...base,
+        lane: row.lane,
+        ...(row.activeSlot ? { activeSlot: row.activeSlot } : {}),
+      });
     if (!row.kind || (row.source === "checkin" && row.incident)) continue;
     const incident = row.incident;
-    const staleEvidence =
-      row.staleEvidence === true ||
-      ((row.incidentKey !== undefined || row.requiresIncident === true) &&
-        (!incident ||
-          (!row.incidentKey && health.checkin.status !== "fresh") ||
-          (row.incidentKey !== undefined && incident.id !== row.incidentKey) ||
-          (row.generation !== undefined && row.generation !== incident.generation) ||
-          (row.evidenceRev !== undefined && row.evidenceRev !== incident.evidenceRev)));
+    const staleEvidence = row.staleEvidence === true;
     const optionList = staleEvidence ? [] : (row.options ?? []);
     const revision = digest(
       base,
@@ -199,10 +226,26 @@ export function projectBoard(
     updatedAt,
     sources: health,
     needsYou,
-    incidents: feeds.pager.incidents ?? [],
+    incidents: (feeds.pager.incidents ?? []).filter(isLiveIncident).map((incident) => {
+      const threadId = links.get("incident:" + incident.generation);
+      const nodeId = nodeByGeneration.get(incident.generation);
+      const needsDecision =
+        decisions.has(incident.generation) ||
+        (!!threadId &&
+          needsYou.some(
+            (item) =>
+              item.threadId === threadId && item.kind === "needs_human" && !item.staleEvidence,
+          ));
+      return {
+        ...incident,
+        ...(threadId ? { environmentId, threadId } : {}),
+        ...(nodeId ? { nodeId } : {}),
+        needsDecision,
+      };
+    }),
+    intakeCount: (feeds.checkin.intakeCount ?? 0) + (feeds.handoffs.intakeCount ?? 0),
     activeSlots: {
-      used: feeds.checkin.capacity?.used ?? null,
-      cap: feeds.checkin.capacity?.cap ?? null,
+      ...(feeds.checkin.capacity ?? { used: null, cap: null }),
       items,
     },
   };

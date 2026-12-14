@@ -3,7 +3,15 @@ import * as Effect from "effect/Effect";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Layer from "effect/Layer";
+import { layerWithRegistry } from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import { layerFromAdapters } from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
+
+export const threadManagementLayer = layerWithRegistry(
+  { name: "factory-reviews" },
+  layerFromAdapters([]),
+  { runEffectWorker: false },
+);
 
 export const threadLaunchLayer = (launch: ThreadLaunchService["Service"]["launch"]) =>
   Layer.succeed(ThreadLaunchService, {

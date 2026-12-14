@@ -631,7 +631,9 @@ function salvageDraftEntry(raw: unknown): typeof ComposerDraftSchema.Type | null
     }
   }
   const context =
-    raw.context !== undefined ? Option.getOrUndefined(decodePersistedContextOption(raw.context)) : undefined;
+    raw.context !== undefined
+      ? Option.getOrUndefined(decodePersistedContextOption(raw.context))
+      : undefined;
   const importedShareIds = Array.isArray(raw.importedShareIds)
     ? raw.importedShareIds.filter((id): id is string => typeof id === "string")
     : undefined;

@@ -20,12 +20,13 @@ export const decode = <A, I>(source: string, schema: Schema.Codec<A, I>) => {
 };
 
 // The installed tools own URL discovery and credentials. Use their authenticated
-// clients for the two resources without structured CLI flags. Bodies stay off argv.
+// clients for resources without structured CLI flags. Bodies stay off argv.
 const request = `import json,runpy,shutil,sys,urllib.error,urllib.request
 try:
     if sys.argv[1]=="hub":
         hub=runpy.run_path(shutil.which("hub"))
-        print(json.dumps(hub["hub_api"]("POST","/api/v1/checkin/todos",json.load(sys.stdin),timeout=5)))
+        method,path=sys.argv[2:4]
+        print(json.dumps(hub["hub_api"](method,"/api/v1/checkin/todos"+path,None if method=="GET" else json.load(sys.stdin),timeout=5)))
     else:
         ops=runpy.run_path(shutil.which("gcb-ops"))
         url,token=ops["_resolve_incident_api"]()
@@ -34,7 +35,7 @@ try:
         req=urllib.request.Request(url+"/v1/"+sys.argv[2],data=sys.stdin.buffer.read() or None,headers=headers)
         with urllib.request.urlopen(req,timeout=5) as res: print(res.read().decode())
 except urllib.error.HTTPError as ex:
-    sys.exit(77 if ex.code in (401,403) else 1)`;
+    sys.exit({400:64,401:77,403:77,404:66,409:75}.get(ex.code,1))`;
 
 export const make = Effect.gen(function* () {
   const runner = yield* ProcessRunner.ProcessRunner;
@@ -54,13 +55,33 @@ export const make = Effect.gen(function* () {
     ) {
       const unauthorized =
         result.code === 77 || /\b(?:401|403|unauthorized|forbidden)\b/i.test(result.stderr);
+      if (args[3] === "hub") {
+        if (result.code === 64)
+          return yield* new FactoryError({
+            status: 400,
+            message: "Check-In rejected the requested change.",
+          });
+        if (result.code === 66)
+          return yield* new FactoryError({
+            status: 404,
+            message: "Check-In could not find this item or action.",
+          });
+        if (result.code === 75)
+          return yield* new FactoryError({
+            status: 409,
+            message: "Check-In reported a conflict. Refresh and check blockers and slot capacity.",
+          });
+      }
       return yield* unavailable(command, unauthorized ? 401 : 503);
     }
     return result.stdout;
   });
+  const todo = (method: "GET" | "POST" | "PATCH", path: string, body?: object) =>
+    run("python3", ["-I", "-c", request, "hub", method, path], body ? encodeJson(body) : "");
   return {
+    todo,
     hub: (...args: string[]) => run("hub", [...args, "--json"]),
-    createTodo: (body: object) => run("python3", ["-I", "-c", request, "hub"], encodeJson(body)),
+    createTodo: (body: object) => todo("POST", "", body),
     pager: (path: string, body?: object) =>
       run("python3", ["-I", "-c", request, "pager", path], body ? encodeJson(body) : ""),
   };

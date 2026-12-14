@@ -1,19 +1,32 @@
 import { it, expect } from "@effect/vitest";
 import {
   AuthOrchestrationReadScope,
+  CommandId,
+  ThreadId,
+  ProjectId,
+  ProviderInstanceId,
   AuthOrchestrationOperateScope,
   DecisionHits,
-  FactoryLineage,
+  FactoryGraphResponse,
   FactoryOpsStrip,
   FactoryRecall,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { time, deadline, thread, threadLaunchLayer, successfulProcess } from "./factory.testkit.ts";
+import {
+  time,
+  deadline,
+  thread,
+  threadManagementLayer,
+  threadLaunchLayer,
+  successfulProcess,
+} from "./factory.testkit.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { AgentAwarenessRelay } from "../relay/AgentAwarenessRelay.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { layerEnvironmentAuth } from "../peer/PeerLinks.testkit.ts";
@@ -25,7 +38,6 @@ import * as ReviewBudgetService from "./ReviewBudgetService.ts";
 import * as SplitTools from "./SplitTools.ts";
 import * as Queries from "./FactoryQueries.ts";
 
-const isLineage = Schema.is(FactoryLineage);
 const isRecall = Schema.is(FactoryRecall);
 const message = (id: string, text: string, role = "user", actor = "user") =>
   Effect.gen(function* () {
@@ -141,20 +153,6 @@ it.effect(
       expect((yield* ledger.read("two")).capsule.openLoops).toHaveLength(1);
       yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"settledOverride":"settled","settledAt":"2026-02-01"}' WHERE thread_id='one'`;
       const queries = yield* Queries.make;
-      const tree = yield* queries.lineage();
-      expect(isLineage(tree)).toBe(true);
-      expect(tree.totalThreads).toBe(5);
-      expect(tree.roots).toHaveLength(1);
-      expect(tree.roots[0]?.children.some((node) => node.settled)).toBe(true);
-      yield* thread("unrelated");
-      expect(yield* queries.lineage("two")).toEqual(tree);
-      expect(yield* queries.lineage("absent")).toEqual({ roots: [], totalThreads: 0 });
-      yield* thread("native-child");
-      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"lineage":{"parentThreadId":"two","rootThreadId":"two","relationshipToParent":"subagent"}}' WHERE thread_id='native-child'`;
-      const nativeFamily = yield* queries.lineage("native-child");
-      expect(nativeFamily.roots.map((root) => root.threadId)).toEqual(["root"]);
-      expect(nativeFamily.totalThreads).toBe(6);
-      expect(yield* queries.lineage("side")).toEqual(nativeFamily);
       const recall = yield* queries.recall("benchmark");
       expect(isRecall(recall)).toBe(true);
       expect(recall.groups).toHaveLength(1);
@@ -171,7 +169,20 @@ it.effect("review rounds are serialized and receipt replays cost nothing", () =>
     });
     expect(results.filter((r) => r === "reserved")).toHaveLength(2);
     expect(yield* reviews.reserve("root", "a")).toBe("replay");
-    yield* reviews.decide("root", "finish");
+    const { nowIso } = ThreadLedger;
+    const at = yield* nowIso;
+    const refused = ThreadLedger.invalid("Pending reply");
+    expect(yield* Effect.flip(reviews.decide("root", "finish", at, 0, Effect.fail(refused)))).toBe(
+      refused,
+    );
+    yield* reviews.decide("root", "allow_one", at, 0, Effect.void);
+    expect(yield* reviews.reserve("root", "c")).toBe("reserved");
+    expect(yield* reviews.reserve("root", "c")).toBe("replay");
+    expect(yield* reviews.reserve("root", "d")).toBe("exhausted");
+    expect(
+      yield* Effect.flip(reviews.decide("root", "allow_one", at, 0, Effect.void)),
+    ).toMatchObject({ status: 409 });
+    yield* reviews.decide("root", "continue", at, 1, Effect.void);
     expect(yield* reviews.reserve("root", "d")).toBe("exhausted");
     yield* reviews.release("root", "b");
     expect(yield* reviews.reserve("root", "d")).toBe("reserved");
@@ -179,6 +190,7 @@ it.effect("review rounds are serialized and receipt replays cost nothing", () =>
 );
 
 const layer = Layer.mergeAll(
+  threadManagementLayer,
   Layer.succeed(AgentAwarenessRelay, {
     publishThread: () => Effect.void,
     drain: Effect.void,
@@ -189,13 +201,51 @@ const layer = Layer.mergeAll(
   Sqlite.layerMemory,
   Layer.succeed(Workflows.Workflows, Workflows.disabled),
   threadLaunchLayer(() => Effect.die("No launch expected")),
-  Layer.succeed(ProcessRunner.ProcessRunner, { run: () => Effect.succeed(successfulProcess) }),
+  Layer.succeed(ProcessRunner.ProcessRunner, {
+    run: ({ args }) =>
+      Effect.succeed({
+        ...successfulProcess,
+        stdout:
+          args[1] === "list"
+            ? JSON.stringify({
+                ok: true,
+                todos: [
+                  { id: "a", title: "First", kind: "lever", status: "ready" },
+                  {
+                    id: "b",
+                    title: "Second",
+                    kind: "goal",
+                    priority: "p0",
+                    status: "ready",
+                    blocked_by: [{ id: "a", title: "First" }],
+                  },
+                ],
+              })
+            : "{}",
+      }),
+  }),
   layerEnvironmentAuth("factory-routes-"),
 );
 it.effect(
   "factory routes apply read and operate scopes, validate actions and return typed JSON",
   () =>
     Effect.gen(function* () {
+      const threads = yield* ThreadManagementService;
+      const create = (id: string) =>
+        threads.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create:" + id),
+          threadId: ThreadId.make(id),
+          projectId: ProjectId.make("project"),
+          title: id,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
       yield* thread("root");
       yield* message("one", "Search this.");
       const authService = yield* EnvironmentAuth.EnvironmentAuth;
@@ -226,7 +276,7 @@ it.effect(
       expect((yield* call("ops-strip", undefined, null)).status).toBe(401);
       for (const [path, schema] of [
         ["ops-strip", FactoryOpsStrip],
-        ["lineage", FactoryLineage],
+        ["graph", FactoryGraphResponse],
         ["recall?q=search", FactoryRecall],
         ["decisions?q=search", DecisionHits],
       ] as const) {
@@ -235,6 +285,27 @@ it.effect(
         expect(response.headers.get("cache-control")).toBe("private, no-store");
         expect(Schema.is(schema)(yield* Effect.promise(() => response.json()))).toBe(true);
       }
+      expect((yield* call("graph", undefined, null)).status).toBe(401);
+      expect((yield* call("graph/action", {})).status).toBe(403);
+      expect(
+        (yield* call(
+          "graph/action",
+          { action: "promote", environmentId: "other", nodeId: "a", slot: 5 },
+          "operate",
+        )).status,
+      ).toBe(400);
+      expect(
+        (yield* call(
+          "graph/action",
+          { action: "promote", environmentId: "other", nodeId: "a", slot: 1 },
+          "operate",
+        )).status,
+      ).toBe(409);
+      const graph = yield* call("graph");
+      expect(yield* Effect.promise(() => graph.json())).toMatchObject({
+        leverageRanking: ["a"],
+        edges: [{ from: "a", to: "b", kind: "blocks" }],
+      });
       const capsule = yield* call("thread/root/capsule");
       expect(yield* Effect.promise(() => capsule.json())).toMatchObject({
         latestCharter: "Search this.",
@@ -243,7 +314,8 @@ it.effect(
       expect((yield* call("ops-action", {})).status).toBe(403);
       expect((yield* call("ops-action", {}, "operate")).status).toBe(400);
       const reviews = yield* ReviewBudgetService.make;
-      for (const key of ["a", "b", "c"]) yield* reviews.reserve("root", key);
+      yield* create("finish");
+      for (const key of ["a", "b", "c"]) yield* reviews.reserve("finish", key);
       const strip = yield* call("ops-strip");
       const board = yield* Effect.promise(() => strip.json()).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(FactoryOpsStrip)),
@@ -265,5 +337,39 @@ it.effect(
       );
       expect((yield* call("ops-action", action, "operate")).status).toBe(200);
       expect((yield* call("ops-action", action, "operate")).status).toBe(409);
+      expect(
+        (yield* threads.getThreadProjection(ThreadId.make("finish"))).thread.settledOverride,
+      ).toBe("settled");
+      for (const choice of ["continue", "park", "allow_one"]) {
+        yield* create(choice);
+        for (const key of ["a", "b", "c"]) yield* reviews.reserve(choice, key);
+        const next = yield* call("ops-strip");
+        const prompt = (yield* Effect.promise(() => next.json()).pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(FactoryOpsStrip)),
+        )).needsYou[0]!;
+        expect(prompt.options.map((o) => o.id)).toEqual([
+          "finish",
+          "continue",
+          "park",
+          "allow_one",
+        ]);
+        const answer = {
+          ...action,
+          threadId: prompt.threadId,
+          id: prompt.id,
+          revision: prompt.revision,
+          optionId: choice,
+        };
+        expect((yield* call("ops-action", answer, "operate")).status).toBe(200);
+        expect((yield* call("ops-action", answer, "operate")).status).toBe(409);
+        expect(yield* reviews.reserve(choice, "d")).toBe(
+          choice === "allow_one" ? "reserved" : "exhausted",
+        );
+      }
+      const parked = (yield* threads.getThreadProjection(ThreadId.make("park"))).thread;
+      expect(DateTime.formatIso(parked.snoozedUntil!)).toBe("1970-01-02T00:00:00.000Z");
+      const continued = (yield* threads.getThreadProjection(ThreadId.make("continue"))).thread;
+      expect(continued.settledOverride).toBeNull();
+      expect(continued.snoozedUntil).toBeNull();
     }).pipe(Effect.provide(layer)),
 );

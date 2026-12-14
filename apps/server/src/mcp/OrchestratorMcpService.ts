@@ -2736,7 +2736,7 @@ const make = Effect.gen(function* () {
     if (result === "exhausted")
       return yield* failure(
         "invalid_request",
-        "Review budget exhausted (2/2). Stop requesting reviews and surface the remaining decisions.",
+        "Review budget exhausted. Stop requesting reviews and surface the remaining decisions.",
       );
     return result === "reserved" ? reviews.release(id, key).pipe(Effect.ignore) : Effect.void;
   });

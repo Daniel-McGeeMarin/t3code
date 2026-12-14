@@ -849,7 +849,7 @@ function hasTitleSetBeforeFirstMessage(
   if (thread.titleRenamed === true) return true;
   const title = thread.title.trim();
   return (
-    thread.forkedFrom === null &&
+    thread.lineage.relationshipToParent !== "fork" &&
     thread.lineage.sideChat !== true &&
     title.length > 0 &&
     title !== "New thread" &&
@@ -4473,7 +4473,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       id: command.threadId,
       projectId: command.projectId,
       title: command.title,
-      ...(command.titleRenamed === true ? { titleRenamed: true } : {}),
+      ...(command.titleRenamed === true
+        ? { titleRenamed: true }
+        : command.initialMessage?.scheduledTaskId !== undefined || command.workflowRun !== undefined
+          ? { needsRefinement: true }
+          : {}),
       providerInstanceId: command.modelSelection.instanceId,
       modelSelection: command.modelSelection,
       runtimeMode: command.runtimeMode,
@@ -8364,7 +8368,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A thread named before its first message (for example by an MCP launch that tracks an issue)
     // keeps that name instead of a title generated from a terse prompt such as "work on this".
     const seedsUntitledThread =
-      command.titleSeed !== undefined &&
+      (command.titleSeed !== undefined ||
+        (command.createdBy === "user" &&
+          projection.thread.lineage.relationshipToParent === "fork")) &&
       (yield* projectionStore.getMessageCount(command.threadId).pipe(mapDispatchError(command))) ===
         0 &&
       !hasTitleSetBeforeFirstMessage(projection.thread, command.titleSeed);

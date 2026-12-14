@@ -22,7 +22,7 @@ export const make = Effect.gen(function* () {
       AND json_extract(payload_json,'$.needsRefinement')=1
       AND json_extract(payload_json,'$.titleRenamed') IS NOT 1
       AND json_extract(payload_json,'$.titleRegeneration') IS NULL
-      AND EXISTS(SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id AND r.status='completed')`;
+      AND EXISTS(SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id AND r.ordinal=1 AND r.status='completed')`;
       for (const row of pending) {
         const threadId = ThreadId.make(row.thread_id);
         yield* engine.dispatch({
@@ -43,8 +43,11 @@ export const make = Effect.gen(function* () {
   const start = Effect.fn("ThreadTitleRefinementReactor.start")(function* () {
     yield* forkParked(
       Stream.runForEach(engine.streamDomainEvents, (event) =>
-        (event.type === "run.updated" && event.payload.status === "completed") ||
-        (event.type === "thread.metadata-updated" && event.payload.needsRefinement === true)
+        (event.type === "run.updated" &&
+          event.payload.ordinal === 1 &&
+          event.payload.status === "completed") ||
+        ((event.type === "thread.metadata-updated" || event.type === "thread.created") &&
+          event.payload.needsRefinement === true)
           ? refine(event.threadId)
           : Effect.void,
       ),

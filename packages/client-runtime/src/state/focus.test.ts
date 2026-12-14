@@ -1,10 +1,12 @@
 import {
   EnvironmentId,
   ProviderInstanceId,
+  RunId,
   ThreadId,
   type FactoryOpsStrip,
   type FocusItem,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
@@ -16,6 +18,10 @@ import {
   supportsFocus,
   focusCountdown,
   createFocusInterruptTracker,
+  createWatchTransitionTracker,
+  selectCustomerWatch,
+  defaultFocusExpansion,
+  visibleFocusRows,
   pendingDecisions,
   type FocusServer,
 } from "./focus.ts";
@@ -34,6 +40,9 @@ const shell = (id: string, environmentId = a) => ({
   environmentId,
   id: ThreadId.make(id),
   runtime: null,
+  pinnedAt: null,
+  latestRun: null,
+  latestUserAuthoredMessageAt: null,
   hasPendingApprovals: false,
   hasPendingUserInput: false,
   snoozedUntil: null,
@@ -47,10 +56,13 @@ function item(id: string, kind: FocusItem["kind"], environmentId = a): FocusItem
     threadId: ThreadId.make(id),
     title: id,
     revision: "1",
-    options: [],
+    options:
+      kind === "incident"
+        ? [{ id: "undo", label: "Undo", recommended: false, requireReason: true }]
+        : [],
     recommendation: "Review",
     consequenceOfDelay: "",
-    incidentId: null,
+    incidentId: kind === "incident" ? id : null,
     deadlineAt: null,
   };
 }
@@ -60,7 +72,20 @@ function board(environmentId = a, needsYou: readonly FocusItem[] = []): FactoryO
     environmentId,
     needsYou,
     updatedAt: now,
-    incidents: [],
+    incidents: needsYou
+      .filter((item) => item.incidentId)
+      .map((item) => ({
+        id: item.id,
+        title: item.title,
+        whatBroke: item.title,
+        generation: item.id,
+        priority: "p0",
+        evidenceRev: 1,
+        startedAt: now,
+        closedAt: null,
+        state: "OPEN",
+        mitigations: [],
+      })),
     activeSlots: { items: [], used: 0, cap: 2 },
     sources: {
       pager: fresh,
@@ -85,37 +110,189 @@ describe("Focus", () => {
     expect(supportsFocus([live()], b)).toBe(false);
     expect(supportsFocus([live()], a)).toBe(true);
   });
-  it("merges machines, preserving scoped identities, priority and one row per thread", () => {
+  it("keeps genuine requests, including overflow, and ignores passive alerts", () => {
+    const decision = { ...item("choice", "decision"), options: item("action", "incident").options };
     const requests = [
-      item("choice", "decision"),
+      decision,
       item("agent", "needs_human"),
       item("old", "deadline"),
-      item("shared", "incident"),
+      item("advice", "decision"),
+      item("passive", "handoff"),
     ];
     const threads = [
-      shell("choice"),
-      shell("shared", b),
+      ...requests.map((i) => shell(i.id)),
       { ...shell("input"), hasPendingUserInput: true },
-      shell("old"),
-      shell("agent"),
-      { ...shell("shared"), hasPendingApprovals: true },
+      { ...shell("approval"), hasPendingApprovals: true },
+      { ...shell("guest"), pendingGuestMessageCount: 1 },
     ];
-    const servers = [live(board(a, requests)), live(board(b, [item("shared", "needs_human", b)]))];
-    const view = selectFocus({ threads, servers, now });
-    expect(view.shelves.needs.rows.map((r) => r.thread.environmentId + ":" + r.thread.id)).toEqual([
-      "one:shared",
-      "one:old",
-      "two:shared",
-      "one:agent",
-      "one:input",
-      "one:choice",
-    ]);
-    expect(pendingDecisions(servers, b, ThreadId.make("shared"))[0]?.item.kind).toBe("needs_human");
+    const servers = [live(board(a, requests)), live(board(b, [item("agent", "needs_human", b)]))];
+    const view = selectFocus({ threads: [...threads, shell("agent", b)], servers, now });
     expect(
-      selectFocus({ servers, threads: [], allThreads: threads, scopedProjectKeys: new Set(), now })
-        .empty,
-    ).toBe(true);
-    expect(selectFocus({ servers, threads: [], now }).shelves.needs.status).toBe("partial");
+      view.shelves.blocked.rows.map((r) => r.thread.environmentId + ":" + r.thread.id),
+    ).toEqual(["one:agent", "two:agent"]);
+    expect(
+      visibleFocusRows(view, "blocked", { ...defaultFocusExpansion, extraBlocked: true }).map(
+        (r) => r.thread.id,
+      ),
+    ).toEqual(["agent", "agent", "approval", "choice", "input", "guest"]);
+    expect(view.shelves.working.rows).toEqual([]);
+    expect(pendingDecisions(servers, b, ThreadId.make("agent"))[0]?.item.kind).toBe("needs_human");
+    expect(selectFocus({ servers, threads: [], now }).shelves.blocked.status).toBe("partial");
+  });
+  it("surfaces new approvals after settlement while respecting a snoozed question", () => {
+    const view = selectFocus({
+      threads: [
+        { ...shell("approval"), settledAt: now, hasPendingApprovals: true },
+        { ...shell("settled"), settledAt: now, pinnedAt: now },
+        {
+          ...shell("later"),
+          hasPendingUserInput: true,
+          pendingUserInputAt: now,
+          snoozedAt: now,
+          snoozedUntil: "2026-12-15T00:00:00Z",
+        },
+      ],
+      servers: [live()],
+      now,
+    });
+    expect(view.shelves.blocked.rows.map((r) => r.thread.id)).toEqual(["approval"]);
+    expect(view.shelves.now.rows).toEqual([]);
+  });
+  it("separates every live customer generation from personal slots and ignores closed or unauthorized evidence", () => {
+    const notices = Array.from({ length: 7 }, (_, i) => item("issue" + i, "incident"));
+    const source = board(a, notices);
+    const incidents = source.incidents.map((v, i) => ({
+      ...v,
+      state: ["OPEN", "OWNED", "CONTAINED", "PROVED", "FIX_VERIFIED", "ESCALATED", "CLOSED"][i]!,
+      threadId: notices[i]!.threadId,
+    }));
+    const servers = [
+      live({ ...source, incidents }),
+      live({ ...board(b), incidents: incidents.map((i) => ({ ...i, evidenceRev: 0 })) }),
+    ];
+    const view = selectFocus({
+      servers,
+      threads: notices.map((n) => ({ ...shell(n.id), pinnedAt: now })),
+      now,
+    });
+    expect(view.watch.map((i) => i.tone)).toEqual([
+      "red",
+      "amber",
+      "amber",
+      "green",
+      "green",
+      "green",
+    ]);
+    expect(view.watch[0]?.thread?.environmentId).toBe(a);
+    expect(view.shelves.now.rows).toHaveLength(1);
+    expect(view.shelves.blocked.rows).toEqual([]);
+    expect(selectCustomerWatch([{ ...servers[0]!, status: "unauthorized" }])).toEqual([]);
+  });
+  it("reports safe and escalated transitions once across refreshes and replicas, never from stale snapshots", () => {
+    const changes = createWatchTransitionTracker();
+    const source = board(a, [item("incident", "incident")]);
+    const state = (value: string) =>
+      live({ ...source, incidents: source.incidents.map((i) => ({ ...i, state: value })) });
+    expect(changes([state("OWNED")])).toEqual([]);
+    expect(changes([{ ...state("CONTAINED"), status: "stale" }])).toEqual([]);
+    expect(changes([state("CONTAINED"), state("CONTAINED")]).map((i) => i.tone)).toEqual(["green"]);
+    expect(changes([state("FIX_VERIFIED")])).toEqual([]);
+    expect(changes([state("ESCALATED")]).map((i) => i.tone)).toEqual(["red"]);
+    expect(changes([state("ESCALATED")])).toEqual([]);
+    expect(createWatchTransitionTracker()([state("PROVED")])).toEqual([]);
+  });
+  it("joins a newer pager revision to the linked machine without replaying older transitions", () => {
+    const incident = board(a, [item("incident", "incident")]).incidents[0]!;
+    const chat = { environmentId: a, threadId: ThreadId.make("diagnosis") };
+    const first = live({ ...board(a), incidents: [{ ...incident, ...chat }] });
+    const fresh = live({
+      ...board(b),
+      incidents: [{ ...incident, state: "FIX_VERIFIED", evidenceRev: 2 }],
+    });
+    const changes = createWatchTransitionTracker();
+    expect(changes([first])).toEqual([]);
+    expect(changes([first, fresh])).toMatchObject([{ thread: chat, tone: "green" }]);
+    expect(selectCustomerWatch([fresh, first])).toMatchObject([{ thread: chat, tone: "green" }]);
+    expect(changes([first])).toEqual([]);
+    expect(changes([first, fresh])).toEqual([]);
+    expect(
+      selectCustomerWatch([{ ...first, status: "unauthorized" }, fresh])[0]?.thread,
+    ).toBeNull();
+    const ask = live({ ...board(b), incidents: [{ ...incident, needsDecision: true }] });
+    expect(selectCustomerWatch([ask, first])[0]?.tone).toBe("red");
+    expect(selectCustomerWatch([first, ask])[0]?.tone).toBe("red");
+  });
+  it("uses four priority slots and keeps quiet agents in collapsed Working", () => {
+    const slots = Array.from({ length: 4 }, (_, i) => ({
+      ...item("slot" + i, "decision"),
+      source: "checkin" as const,
+      lane: "now" as const,
+      activeSlot: i + 1,
+    }));
+    const threads = [
+      { ...shell("extra"), pinnedAt: now, runtime: sample.runtime },
+      ...slots.map((s) => shell(s.id)),
+      { ...shell("steering"), latestUserAuthoredMessageAt: now },
+    ];
+    const servers = [live({ ...board(), activeSlots: { items: slots, used: 4, cap: 4 } })];
+    const view = selectFocus({ servers, threads, now });
+    expect(view.shelves.now.rows.map((r) => r.thread.id)).toEqual(slots.map((s) => s.threadId));
+    expect(view.shelves.working.rows.map((r) => r.thread.id)).toEqual(["extra"]);
+    expect(visibleFocusRows(view, "working", defaultFocusExpansion)).toEqual([]);
+    expect(
+      selectFocus({ servers: [live()], threads, now }).shelves.now.rows.map((r) => r.thread.id),
+    ).toEqual(["extra", "steering"]);
+  });
+  it("only brings completed deep work, probes, agent completions and pending reviews back for review", () => {
+    const finished = (id: string, seconds: number) => ({
+      ...shell(id),
+      latestRun: {
+        runId: RunId.make(id),
+        status: "completed" as const,
+        requestedAt: now,
+        startedAt: DateTime.formatIso(DateTime.makeUnsafe(Date.parse(now) - seconds * 1000)),
+        completedAt: now,
+        assistantMessageId: null,
+      },
+    });
+    const probe = finished("probe", 45);
+    const pending = shell("pending");
+    const threads = [
+      finished("fast", 119),
+      finished("slow", 120),
+      probe,
+      pending,
+      { ...finished("child", 1), source: { ...sample.source, createdBy: "agent" as const } },
+      { ...finished("settled", 130), settledAt: now },
+      { ...finished("snooze", 130), snoozedUntil: "2026-12-15T00:00:00Z" },
+    ];
+    const brief = {
+      goal: "Release",
+      whatChanged: "Built",
+      verifiedStatus: "Green",
+      sharpestRisk: "Nothing recorded",
+      safeToClose: null,
+      threadId: probe.id,
+      runId: "probe",
+    };
+    const servers = [
+      live({
+        ...board(),
+        reviews: [brief, { ...brief, threadId: ThreadId.make("fast"), runId: "old" }],
+        taskLinks: [
+          { threadId: probe.id, nodeId: "1", mode: "probe", phase: null },
+          { threadId: pending.id, nodeId: "2", mode: "ship", phase: "ready_for_review" },
+        ],
+      }),
+    ];
+    const view = selectFocus({ servers, threads, now });
+    expect(view.shelves.review.rows.map((r) => r.thread.id)).toEqual([
+      "slow",
+      "probe",
+      "pending",
+      "child",
+    ]);
+    expect(view.shelves.review.rows[1]?.overview).toEqual(brief);
   });
   it("opens a direct child request in its real thread while respecting project and machine scope", () => {
     const child = shell("child");
@@ -127,13 +304,13 @@ describe("Focus", () => {
       now,
     };
     const scope = new Set([a + ":" + child.projectId]);
-    expect(selectFocus({ ...input, scopedProjectKeys: scope }).shelves.needs.rows[0]?.thread).toBe(
-      child,
-    );
+    expect(
+      selectFocus({ ...input, scopedProjectKeys: scope }).shelves.blocked.rows[0]?.thread,
+    ).toBe(child);
     expect(selectFocus({ ...input, environmentId: b }).empty).toBe(true);
     expect(selectFocus({ ...input, scopedProjectKeys: new Set(["one:other"]) }).empty).toBe(true);
     expect(
-      selectFocus({ ...input, allThreads: [{ ...child, archivedAt: now }] }).shelves.needs.status,
+      selectFocus({ ...input, allThreads: [{ ...child, archivedAt: now }] }).shelves.blocked.status,
     ).toBe("partial");
   });
   it("has no counts during loading, cached failure, 401 or partial data and never verifies a false empty", () => {
@@ -163,7 +340,7 @@ describe("Focus", () => {
     ]) {
       const view = selectFocus({ servers: [server], threads: [], now });
       expect(view.empty).toBe(false);
-      expect(view.shelves.needs.status).toEqual(server.status);
+      expect(view.shelves.blocked.status).toEqual(server.status);
     }
     const partial = live({
       ...ready,
@@ -171,11 +348,11 @@ describe("Focus", () => {
     });
     const view = selectFocus({ servers: [partial], threads: [], now });
     expect(view.empty).toBe(false);
-    expect(view.shelves.needs.status).toBe("partial");
+    expect(view.shelves.blocked.status).toBe("partial");
     expect(view.shelves.now.status).toBe("live");
     expect(selectFocus({ servers: [live()], threads: [], now }).empty).toBe(true);
   });
-  it("recedes only decisions whose incident evidence has expired", () => {
+  it("never surfaces stale or read-only decisions as human blockers", () => {
     const stale = {
       ...item("old", "decision"),
       source: "workflows" as const,
@@ -184,8 +361,9 @@ describe("Focus", () => {
     const current = { ...item("new", "decision"), source: "workflows" as const };
     const servers = [live(board(a, [stale, current]))];
     const { shelves } = selectFocus({ servers, threads: [shell("old"), shell("new")], now });
-    expect(shelves.needs.status).toBe("partial");
-    expect(shelves.needs.rows.map((r) => r.receded)).toEqual([true, false]);
+    expect(shelves.blocked.status).toBe("partial");
+    expect(shelves.blocked.rows).toEqual([]);
+    expect(shelves.working.rows).toEqual([]);
     expect(pendingDecisions(servers, a, stale.threadId)[0]?.fresh).toBe(false);
     expect(pendingDecisions(servers, a, current.threadId)[0]?.fresh).toBe(true);
   });
@@ -203,11 +381,8 @@ describe("Focus", () => {
     const servers = [live({ ...board(), activeSlots: { used: 3, cap: 2, items: slots } })];
     const { shelves } = selectFocus({ servers, threads, now });
     expect(shelves.now.over).toBe(1);
-    expect(shelves.waiting.rows[0]?.thread.id).toBe("waiting");
-    expect(
-      selectFocus({ servers, threads: threads.slice(0, 2), allThreads: threads, now }).shelves.now
-        .over,
-    ).toBe(0);
+    expect(shelves.working.rows[0]?.thread.id).toBe("waiting");
+    expect(selectFocus({ servers, threads: threads.slice(0, 2), now }).shelves.now.over).toBe(0);
     expect(focusCountdown("2026-12-14T13:23:00.000Z", now)).toMatchObject({
       text: "in 3h",
       title: expect.stringContaining("5:23 AM PT"),
@@ -222,8 +397,6 @@ describe("Focus", () => {
     expect(tracker([next])).toEqual([ask]);
     expect(tracker([{ ...next, status: "offline", board: null }])).toEqual([]);
     expect(tracker([live(board(a, [{ ...ask, revision: "2" }]))])).toEqual([]);
-    expect(tracker([live(board(a, [ask, item("new", "incident")]))]).map((v) => v.id)).toEqual([
-      "new",
-    ]);
+    expect(tracker([live(board(a, [ask, item("new", "incident")]))]).map((v) => v.id)).toEqual([]);
   });
 });

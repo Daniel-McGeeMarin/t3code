@@ -1,4 +1,4 @@
-import { FactoryOpsAction } from "@t3tools/contracts";
+import { FactoryGraphAction, FactoryOpsAction } from "@t3tools/contracts";
 import * as FactoryOperations from "./factory/Operations.ts";
 import * as FactoryQueries from "./factory/FactoryQueries.ts";
 import * as ThreadLedger from "./factory/ThreadLedger.ts";
@@ -1073,6 +1073,7 @@ export const layerStaticAndDevRoute = Layer.unwrap(
   ),
 );
 
+const decodeGraphAction = Schema.decodeUnknownEffect(FactoryGraphAction);
 const decodeFactoryAction = Schema.decodeUnknownEffect(FactoryOpsAction);
 const isFactoryError = Schema.is(ThreadLedger.FactoryError);
 const factoryRoute =
@@ -1089,22 +1090,29 @@ const factoryRoute =
         const url = Option.getOrUndefined(requestUrl(request));
         const response = yield* Effect.gen(function* () {
           switch (path) {
-            case "/api/factory/lineage":
-              return yield* (yield* FactoryQueries.make).lineage(
-                url?.searchParams.get("threadId") ?? undefined,
-              );
             case "/api/factory/decisions":
               return yield* (yield* FactoryQueries.make).decisions(
                 url?.searchParams.get("q") ?? "",
               );
             case "/api/factory/recall":
               return yield* (yield* FactoryQueries.make).recall(url?.searchParams.get("q") ?? "");
+            case "/api/factory/graph":
+              return yield* ops.graph(url?.searchParams.get("includeParked") !== "0");
+            case "/api/factory/graph/report":
+              return yield* ops.graphReport(url?.searchParams.get("nodeId") ?? "");
             case "/api/factory/ops-strip":
               return yield* ops.strip();
+            case "/api/factory/graph/action":
             case "/api/factory/ops-action": {
               const body = yield* request.json.pipe(
                 Effect.mapError(() => ThreadLedger.invalid("Expected a JSON body.")),
               );
+              if (path === "/api/factory/graph/action") {
+                const graphAction = yield* decodeGraphAction(body).pipe(
+                  Effect.mapError(() => ThreadLedger.invalid("Invalid graph action.")),
+                );
+                return yield* ops.graphAction(graphAction);
+              }
               const input = yield* decodeFactoryAction(body).pipe(
                 Effect.mapError(() => ThreadLedger.invalid("Invalid response.")),
               );
@@ -1148,9 +1156,11 @@ export const layerFactoryRoutes = Layer.unwrap(
   Effect.gen(function* () {
     const route = factoryRoute(yield* FactoryOperations.makeScoped);
     return Layer.mergeAll(
+      route("GET", "/api/factory/graph"),
+      route("GET", "/api/factory/graph/report"),
+      route("POST", "/api/factory/graph/action"),
       route("GET", "/api/factory/ops-strip"),
       route("POST", "/api/factory/ops-action"),
-      route("GET", "/api/factory/lineage"),
       route("GET", "/api/factory/recall"),
       route("GET", "/api/factory/decisions"),
       route("GET", "/api/factory/thread/:threadId/capsule"),

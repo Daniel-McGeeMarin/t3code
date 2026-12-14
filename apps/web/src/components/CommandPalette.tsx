@@ -60,6 +60,7 @@ import {
   type ScopedProjectRef,
 } from "@t3tools/contracts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { toggleTaskGraph } from "./graph/navigation";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   AppWindowIcon,
@@ -2040,7 +2041,18 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  if (hasFocus)
+  if (hasFocus) {
+    actionItems.push({
+      kind: "action",
+      value: "action:graph-toggle",
+      searchTerms: ["graph", "tasks", "check-in", "dependencies", "dag"],
+      title: gt`Toggle task graph`,
+      icon: <WorkflowIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "graph.toggle",
+      run: async () => {
+        await toggleTaskGraph(router, currentProjectEnvironmentId ?? undefined);
+      },
+    });
     actionItems.push({
       kind: "action",
       value: "action:sidebar-focus",
@@ -2050,8 +2062,10 @@ function OpenCommandPaletteDialog(props: {
       shortcutCommand: "sidebar.focus",
       run: async () => {
         toggleSidebarFocus();
+        if (router.state.location.pathname === "/graph") await toggleTaskGraph(router);
       },
     });
+  }
   actionItems.push({
     kind: "action",
     value: "action:usage",

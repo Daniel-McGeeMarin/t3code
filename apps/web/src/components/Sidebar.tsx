@@ -1,4 +1,9 @@
-import { focusCountdown, type FocusLane, type FocusRow } from "@t3tools/client-runtime/state/focus";
+import {
+  focusCountdown,
+  focusRowLabel,
+  type FocusLane,
+  type FocusRow,
+} from "@t3tools/client-runtime/state/focus";
 import { FocusShelves, FocusSwitch, useSidebarFocus } from "./sidebar/SidebarFocus";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
@@ -650,6 +655,18 @@ function useSidebarThreads(input: {
   return {
     ...partition,
     threads,
+    highPriorityThreadKeys: new Set(
+      threads
+        .filter((thread) =>
+          resolveThreadHighPriority(
+            scopeThreadRef(thread.environmentId, thread.id),
+            serverConfigs,
+            threadPriorityById,
+            pendingPriorityOverrides,
+          ),
+        )
+        .map(threadShellKey),
+    ),
     searchableThreads: [
       ...pinnedThreads,
       ...activeThreads,
@@ -1437,6 +1454,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     renderedSettledThreads,
     visibleSnoozedThreads,
     visibleWorkingThreads,
+    highPriorityThreadKeys,
     orderedThreadKeys: allOrderedThreadKeys,
     threadByKey: nativeThreadByKey,
     settledThreadKeys,
@@ -1487,6 +1505,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
   const focus = useSidebarFocus({
     threads: searchableThreads,
+    highPriorityThreadKeys,
     allThreads: listedThreads,
     scopedProjectKeys,
     now: snoozeNow,
@@ -2517,7 +2536,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         !row ||
         !peer ||
         row.rank !== peer.rank ||
-        (row.lane === "waiting" && row.deadlineAt !== peer.deadlineAt) ||
+        (row.lane === "working" && row.deadlineAt !== peer.deadlineAt) ||
         sectionByThreadKey.get(active) !== sectionByThreadKey.get(over) ||
         row.thread.group ||
         peer.thread.group
@@ -3889,8 +3908,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           }
                           thread={thread}
                           receded={focusRow?.row.receded}
+                          focusLabel={focusRow ? focusRowLabel(focusRow.row, messages) : null}
+                          focusWall={Boolean(focusRow?.row.wall)}
                           countdown={
-                            focusRow && (focusRow.lane === "waiting" || focusRow.lane === "needs")
+                            focusRow && (focusRow.lane === "working" || focusRow.lane === "blocked")
                               ? focusCountdown(focusRow.row.deadlineAt, focus.now, messages)
                               : null
                           }
@@ -3999,6 +4020,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       return (
                         <FocusShelves
                           focus={focus}
+                          onOpen={navigateToThread}
+                          canOperate={(id) => operableEnvironments.has(id)}
+                          onSettle={attemptSettleStable}
+                          onSnooze={(ref) =>
+                            attemptSnooze(ref, {
+                              snoozedUntil: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+                            })
+                          }
                           renderRow={(row, lane) =>
                             renderThreadRow(
                               row.thread,

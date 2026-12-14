@@ -31,7 +31,7 @@ export interface HumanTurn extends MessageRow {
   answer: MessageRow | null;
 }
 
-export function pairHumanSpine(messages: ReadonlyArray<MessageRow>) {
+function pairHumanSpine(messages: ReadonlyArray<MessageRow>) {
   const turns: HumanTurn[] = [];
   const latest = new Map<string | null, HumanTurn>();
   for (const message of messages) {
@@ -49,7 +49,7 @@ export function pairHumanSpine(messages: ReadonlyArray<MessageRow>) {
 
 const clip = (s: string, n: number) => Array.from(s).slice(0, n).join("");
 const compact = (s: string, n: number) => clip(s.replace(/\s+/g, " ").trim(), n);
-export function renderDecisionCapsule(
+function renderDecisionCapsule(
   capsule: FactoryCapsule,
   spine: ReadonlyArray<HumanTurn>,
   workspace: string,

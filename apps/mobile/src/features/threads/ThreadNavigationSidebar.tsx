@@ -695,7 +695,17 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           pane: "sidebar",
         });
       case "v2-focus":
-        return <ThreadFocusShelf item={item} onToggle={focus.toggle} pane="sidebar" />;
+        return (
+          <ThreadFocusShelf
+            item={item}
+            onToggle={focus.toggle}
+            pane="sidebar"
+            canOperate={(id) => rowPermissionsByEnvironmentId.get(id)?.canOperateThread ?? false}
+            onOpen={props.onOpenThread}
+            onSettle={settleThread}
+            onSnooze={snoozeThread}
+          />
+        );
       case "v2-working-shelf":
         return (
           <ThreadListV2WorkingShelfHeader

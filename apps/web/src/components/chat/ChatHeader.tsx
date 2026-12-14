@@ -16,7 +16,10 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { ChevronDownIcon } from "lucide-react";
+import { useRouter } from "@tanstack/react-router";
+import { Button } from "../ui/button";
+import { focusEnvironment } from "../../state/focus";
+import { ChevronDownIcon, WorkflowIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -51,7 +54,7 @@ import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
-import { RelatedThreads } from "./RelatedThreads";
+import { GoalDecisionsMenu } from "./GoalDecisions";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -107,7 +110,15 @@ export const ChatHeader = memo(function ChatHeader({
   const interfaceFont = useClientSettings((settings) => settings.fontFamilySans);
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
   const [collapseParentTitle, setCollapseParentTitle] = useState(false);
+  const router = useRouter();
   const activeThreadRef = scopeThreadRef(activeThreadEnvironmentId, activeThreadId);
+  const taskId = useAtomValue(
+    focusEnvironment.servers,
+    (servers) =>
+      servers
+        .find((s) => s.environmentId === activeThreadEnvironmentId)
+        ?.board?.taskLinks?.find((t) => t.threadId === activeThreadId)?.nodeId,
+  );
   const canOperateThread = useEnvironmentScope(
     activeThreadEnvironmentId,
     AuthOrchestrationOperateScope,
@@ -430,11 +441,31 @@ export const ChatHeader = memo(function ChatHeader({
               <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
             </SharedTooltipTrigger>
           )}
+          {renamingTitle === null && isServerThread && taskId ? (
+            <SharedTooltipTrigger
+              label={gt`Open in Graph`}
+              render={
+                <Button
+                  variant="ghost-muted"
+                  size="icon-xs"
+                  onClick={() =>
+                    void router.navigate({
+                      to: "/graph",
+                      search: { env: activeThreadEnvironmentId, node: taskId },
+                      state: { graphOrigin: router.state.location.state.__TSR_index },
+                    })
+                  }
+                  aria-label={gt`Open in Graph`}
+                />
+              }
+            >
+              <WorkflowIcon className="size-3.5" />
+            </SharedTooltipTrigger>
+          ) : null}
           {renamingTitle === null && isServerThread ? (
-            <RelatedThreads
+            <GoalDecisionsMenu
               key={activeThreadEnvironmentId + ":" + activeThreadId}
               thread={activeThreadRef}
-              onOpen={onOpenThread}
             />
           ) : null}
           {renamingTitle === null && activeThreadLinkOrigin ? (

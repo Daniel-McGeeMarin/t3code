@@ -13,6 +13,7 @@ import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import {
   ENVIRONMENT_ID,
+  PROJECT_ID,
   installFakeEnvironment,
   threadWithHistory,
   type FakeDriver,
@@ -22,9 +23,8 @@ import {
   ask,
   choice,
   data,
-  focusTime,
   historicalDecision,
-  relatedData,
+  decisionData,
   threadId,
   threads,
 } from "../../test/focusFixture";
@@ -32,7 +32,10 @@ import { openCommandPalette } from "../commandPaletteBus";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentSession } from "../state/session";
 import { focusEnvironment } from "../state/focus";
-import { THREAD_SIDEBAR_WIDTH_STORAGE_KEY } from "./threadSidebarWidth";
+import { startThreadNotifications } from "./ThreadNotificationCoordinator";
+import { readComposerDraftPrompt } from "../composerDraftStore";
+import { graphApi, graphTask } from "../../test/graphFixture";
+import { openFocus } from "../../test/openFocus";
 import "~/index.css";
 
 // The socket is the only fake layer.
@@ -102,42 +105,6 @@ it("keeps custom thread shortcuts working after the composer takes focus", async
 const environmentId = ENVIRONMENT_ID;
 const refresh = () => appAtomRegistry.refresh(focusEnvironment.board(environmentId));
 
-async function openFocus(
-  width: number,
-  opts: NonNullable<Parameters<typeof installFakeEnvironment>[1]>,
-  fixtures: Parameters<typeof installFakeEnvironment>[0] = threads,
-) {
-  await using stack = new AsyncDisposableStack();
-  vi.setSystemTime(new Date(focusTime));
-  stack.defer(() => {
-    vi.useRealTimers();
-  });
-  await page.viewport(1280, 970);
-  window.localStorage.setItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, String(width));
-  stack.defer(() => window.localStorage.removeItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY));
-  stack.use(installFakeEnvironment(fixtures, opts));
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${environmentId}/${threadId}`] }),
-  );
-  await router.load();
-  const container = document.createElement("div");
-  container.id = "root";
-  const screen = stack.use(
-    await render(<AppRoot router={router} />, { container, router: false, locale: false }),
-  );
-  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
-  const cleanup = stack.move();
-  return {
-    router,
-    container: screen.container,
-    [Symbol.asyncDispose]: () => cleanup.disposeAsync(),
-  };
-}
-
 it("distinguishes first load, offline, signed out, empty and unsupported on a 208px sidebar", async () => {
   let code = 503;
   const waiting = Promise.withResolvers<void>();
@@ -148,9 +115,9 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
       return Response.json(code === 200 ? board : { error: "Unavailable" }, { status: code });
     },
   });
-  const needs = page.getByRole("button", { name: /^Needs you/ });
+  const needs = page.getByRole("button", { name: /^Blocked/ });
   await expect.element(needs).toBeVisible();
-  expect(needs.element().textContent).toBe("Needs you");
+  expect(needs.element().textContent).toBe("Blocked");
   waiting.resolve();
   const retry = page.getByRole("button", { name: "Retry", exact: true });
   await expect.element(retry).toBeVisible();
@@ -164,6 +131,7 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
   await expect.element(page.getByRole("button", { name: "Hold rollout" })).toBeVisible();
   const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
   expect(sidebar.getBoundingClientRect().width).toBe(208);
+  expect(sidebar.textContent).toContain("Decision");
   // The sidebar's resize handle intentionally extends past its right edge.
   const bounds = sidebar.getBoundingClientRect();
   for (const row of sidebar.querySelectorAll<HTMLElement>(
@@ -197,40 +165,46 @@ it("uses the visible Focus order for keyboard navigation, linked threads and dec
           rule.command.startsWith("thread.jump.") ? { command: rule.command, key: rule.key } : rule,
         ),
       ),
-      focusApi: (request) => relatedData(new URL(request.url).pathname) ?? Response.json(data()),
+      focusApi: (request) => decisionData(new URL(request.url).pathname) ?? Response.json(data()),
     },
     threads.map((thread, index) => (index === 1 ? { ...thread, olderSettled: true } : thread)),
   );
   const { router } = screen;
   const toggle = page.getByText("Focus", { exact: true }).first();
   await expect.element(toggle).toBeVisible();
-  await expect.element(page.getByText("Needs you", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Blocked", { exact: true })).toBeVisible();
   const primary = page.getByRole("button", { name: "Hold rollout" });
   await expect.element(primary).toBeVisible();
-  await expect.element(page.getByText("5 · 1 over", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: /^Now/ }).first())
+    .toHaveTextContent("Now4");
   await userEvent.keyboard("{Alt>}a{/Alt}");
-  await expect.element(page.getByText("Needs you", { exact: true })).not.toBeInTheDocument();
+  await expect.element(page.getByText("Blocked", { exact: true })).not.toBeInTheDocument();
   await userEvent.keyboard("{Alt>}a{/Alt}");
-  await expect.element(page.getByText("Needs you", { exact: true })).toBeVisible();
-  // The second request belongs to a thread omitted from the cold shell.
+  await expect.element(page.getByText("Blocked", { exact: true })).toBeVisible();
+  // The first request belongs to a thread omitted from the cold shell.
   await expect.element(page.getByText(threads[1]!.title, { exact: true }).first()).toBeVisible();
   const onThread = (index: number) =>
     vi.waitFor(() =>
       expect(router.state.location.pathname).toBe(`/${environmentId}/${threads[index]!.id}`),
     );
-  await userEvent.keyboard("{Control>}2{/Control}");
-  await onThread(1);
-  await userEvent.keyboard("{Control>}{Shift>}{BracketLeft}{/Shift}{/Control}");
-  await onThread(0);
-  await userEvent.keyboard("{Control>}{Shift>}{BracketRight}{/Shift}{/Control}");
-  await onThread(1);
   await userEvent.keyboard("{Control>}1{/Control}");
+  await onThread(1);
+  await userEvent.keyboard("{Control>}{Shift>}{BracketRight}{/Shift}{/Control}");
+  await onThread(0);
+  await userEvent.keyboard("{Control>}{Shift>}{BracketLeft}{/Shift}{/Control}");
+  await onThread(1);
+  await userEvent.keyboard("{Control>}2{/Control}");
   await onThread(0);
   await expect.element(primary).toBeVisible();
-  await page.getByRole("button", { name: "Related threads", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Related threads", exact: true }))
+    .not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Goal & decisions", exact: true }).click();
   await expect.element(page.getByText("Release safely", { exact: true })).toBeVisible();
   await expect.element(page.getByText(historicalDecision.text, { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: threads[1]!.title, exact: true }).click();
+  await userEvent.keyboard("{Escape}");
+  await userEvent.keyboard("{Control>}1{/Control}");
   await onThread(1);
   openCommandPalette({ query: "previous release" });
   await expect.element(page.getByText("Decisions", { exact: true })).toBeVisible();
@@ -243,7 +217,7 @@ it("uses the visible Focus order for keyboard navigation, linked threads and dec
   await expect.element(page.getByText("Dec 14, 2:23 AM PT", { exact: true })).toBeVisible();
   await hit.click();
   await onThread(0);
-  const waiting = page.getByRole("button", { name: /Waiting/ }).first();
+  const waiting = page.getByRole("button", { name: /^Working/ }).first();
   await waiting.click();
   await expect.element(page.getByText("in 3h", { exact: true })).toBeVisible();
   await expect.element(page.getByText("Collect release notes", { exact: true })).toBeVisible();
@@ -261,7 +235,7 @@ it("opens the actual side chat for a child request missing from the initial shel
   const sidebar = page.elementLocator(
     screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!,
   );
-  await expect.element(sidebar.getByText("Needs you", { exact: true })).toBeVisible();
+  await expect.element(sidebar.getByText("Blocked", { exact: true })).toBeVisible();
   const row = sidebar.getByRole("button", { name: /Choose a release window/ });
   await expect.element(row).toBeVisible();
   // The native sidebar ignores pointer presses for 500ms after a row moves under the cursor.
@@ -339,4 +313,229 @@ it("guards read-only and stale decisions, requires a reason and sends only the s
   };
   refresh();
   await expect.element(page.getByText("Partial", { exact: true })).toBeVisible();
+});
+
+it("leaves the composer available for read-only notices and exposes only the four real review choices", async () => {
+  let board = {
+    ...data(),
+    needsYou: [
+      { ...choice, kind: "incident" as const, source: "pager" as const, options: [] },
+    ] as ReturnType<typeof data>["needsYou"],
+  };
+  await using screen = await openFocus(268, { focusApi: () => Response.json(board) });
+  await expect
+    .element(page.getByRole("button", { name: /^Now/ }).first())
+    .toHaveTextContent("Now4");
+  expect(screen.container.querySelector("[data-pending-decision]")).toBeNull();
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  const options = [
+    { id: "finish", label: "Wrap up & settle" },
+    { id: "continue", label: "Keep going (no more reviews)" },
+    { id: "park", label: "Snooze / Park" },
+    { id: "allow_one", label: "Allow 1 extra review" },
+  ].map((o, i) => ({ ...o, requireReason: false, recommended: i === 0 }));
+  board = {
+    ...board,
+    needsYou: [
+      ...board.needsYou,
+      { ...choice, kind: "review_budget", title: "Review cap (2/2)", options, incidentId: null },
+    ],
+  };
+  refresh();
+  for (const { label } of options)
+    await expect.element(page.getByRole("button", { name: label, exact: true })).toBeEnabled();
+  await expect.element(page.getByRole("button", { name: "Next request" })).not.toBeInTheDocument();
+});
+
+const button = (name: string) => page.getByRole("button", { name, exact: true });
+const openGraph = async () => {
+  appAtomRegistry.refresh(focusEnvironment.graph({ environmentId }));
+  await userEvent.keyboard("{Alt>}g{/Alt}");
+  await expect.element(button("Shared build cache")).toBeVisible();
+};
+
+it("opens a task-only graph with Alt+G, traces both directions, filters and returns to the thread", async () => {
+  const { focusApi } = graphApi();
+  await using screen = await openFocus(268, { focusApi });
+  await openGraph();
+  await expect.element(button("Archive migration")).toBeInTheDocument();
+  await expect.element(button("Changelog review")).toBeVisible();
+  expect(screen.container.querySelectorAll("[data-task-node]")).toHaveLength(14);
+  await userEvent.hover(button("Faster feedback"));
+  await vi.waitFor(() =>
+    expect(screen.container.querySelectorAll("[data-highlight=true]")).toHaveLength(4),
+  );
+  expect(
+    screen.container
+      .querySelector('[data-task-edge="cache-mobile"]')
+      ?.getAttribute("data-highlight"),
+  ).toBe("false");
+  await button("Core & goals").click();
+  await expect.element(button("Changelog review")).not.toBeInTheDocument();
+  await button("All").last().click();
+  await button("Include parked").click();
+  await expect.element(button("Archive migration")).not.toBeInTheDocument();
+  await userEvent.keyboard("{Alt>}g{/Alt}");
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threadId}`),
+  );
+});
+
+it("opens a linked chat's inspector, reads the original Markdown report and accepts proposals against the selected revision", async () => {
+  const { focusApi, state } = graphApi();
+  await using screen = await openFocus(268, { focusApi });
+  await button("Open in Graph").click();
+  const drawer = page.getByRole("complementary", { name: "Task inspector" });
+  await expect.element(drawer.getByText("Prove rollback on a fresh worker.")).toBeVisible();
+  await expect.element(drawer.getByText("release gates", { exact: true })).toBeVisible();
+  await drawer.getByRole("button", { name: "5m" }).click();
+  await expect.element(drawer.getByText("38 seconds", { exact: true })).toBeVisible();
+  await drawer.getByRole("button", { name: "Accept prereqs" }).click();
+  await expect.element(button("Check rollback capacity").first()).toBeInTheDocument();
+  expect(state.actions).toEqual([
+    { environmentId, nodeId: "rollout", action: "accept_prereqs", expectedRevision: 3 },
+  ]);
+  await drawer.getByRole("button", { name: "Mobile readiness" }).click();
+  await expect.element(drawer.getByRole("heading", { name: "Mobile readiness" })).toBeVisible();
+  await expect.element(drawer.getByText("Finish the prerequisites first.")).toBeVisible();
+  await expect.element(drawer.getByRole("button", { name: "Start agent" })).toBeDisabled();
+  await drawer.getByRole("button", { name: "Release controls" }).click();
+  await drawer.getByRole("button", { name: "Open agent chat" }).click();
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threadId}`),
+  );
+});
+
+it("keeps all four shelves, watch, and a cached review accessible at the narrowest sidebar width", async () => {
+  const { focusApi, state } = graphApi();
+  await using screen = await openFocus(208, { focusApi });
+  await expect.element(page.getByText("Ready for review", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: /^Working/ }).first())
+    .toHaveAttribute("aria-expanded", "false");
+  expect(screen.container.querySelectorAll("[data-watch]")).toHaveLength(3);
+  await page.getByRole("button", { name: /Overview.*Safe to close/ }).click();
+  await expect.element(page.getByText("All 12 replay cases passed.")).toBeVisible();
+  await expect.element(button("Approve & settle")).toBeEnabled();
+  await expect.element(button("Snooze for one hour")).toBeEnabled();
+  const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
+  expect(sidebar.getBoundingClientRect().width).toBe(208);
+  expect(sidebar.textContent).toContain("Decision");
+  expect(sidebar.textContent).toContain("Slot 1");
+  expect(sidebar.textContent).toContain("Slot 2");
+  for (const row of sidebar.querySelectorAll<HTMLElement>(
+    "[data-watch],[data-review-brief],[data-slot=toggle-group]",
+  )) {
+    expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth + 1);
+  }
+  using _notifications = {
+    [Symbol.dispose]: startThreadNotifications(appAtomRegistry, screen.router),
+  };
+  state.board = {
+    ...state.board,
+    incidents: state.board.incidents.map((i) =>
+      i.id === "queue" ? { ...i, state: "CONTAINED", evidenceRev: 2 } : i,
+    ),
+  };
+  appAtomRegistry.refresh(focusEnvironment.board(environmentId));
+  await expect.element(page.getByText("Customer is safe", { exact: true })).toBeVisible();
+  appAtomRegistry.refresh(focusEnvironment.board(environmentId));
+  await vi.waitFor(() =>
+    expect(screen.container.querySelectorAll('[data-watch="green"]')).toHaveLength(2),
+  );
+  await page.getByRole("button", { name: /Sync conflict.*Critical/ }).click();
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[3]!.id}`),
+  );
+});
+
+it("scrolls from completed history to Now, runs Plan Triage and creates a task with two upstream dependencies", async () => {
+  const { focusApi, state } = graphApi();
+  state.graph = {
+    ...state.graph,
+    activeSlots: { used: 4, cap: 4, incidentBorrowed: 2 },
+    completedNodes: [
+      ...state.graph.completedNodes,
+      ...Array.from({ length: 28 }, (_, i) =>
+        graphTask("done" + i, "Completed " + i, { status: "done", doneAt: "2026-12-12T20:00:00Z" }),
+      ),
+    ],
+  };
+  await using screen = await openFocus(268, { focusApi });
+  await openGraph();
+  await expect.element(button("Completed 27")).toBeInTheDocument();
+  await expect
+    .element(page.getByText("2 of 4 personal slots used · 2 reserved for incidents"))
+    .toBeVisible();
+  const viewport = screen.container.querySelector<HTMLElement>("[data-task-viewport]")!;
+  await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(800));
+  viewport.scrollTo({ top: 0, behavior: "instant" });
+  await button("Jump to Now").click();
+  await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(800));
+  await button("Intake (2)").click();
+  await button("Run Plan Triage").click();
+  await expect.element(page.getByText("Plan Triage started")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await button("New task").click();
+  await page.getByRole("textbox", { name: "Task title" }).fill("Cross-platform smoke tests");
+  for (const title of ["Shared build cache", "Release controls"]) {
+    await button("Depends on").click();
+    await page.getByRole("textbox", { name: "Find a task" }).fill(title);
+    await page.getByRole("button", { name: new RegExp("P0.*" + title) }).click();
+  }
+  await button("Create task").click();
+  await expect
+    .element(page.getByRole("heading", { name: "Cross-platform smoke tests" }))
+    .toBeVisible();
+  expect(state.actions).toMatchObject([
+    { action: "triage", environmentId },
+    {
+      action: "create",
+      title: "Cross-platform smoke tests",
+      dependsOn: ["cache", "rollout"],
+      blocks: [],
+    },
+  ]);
+});
+
+it("fills a context-only draft and opens exactly the returned thread", async () => {
+  const { focusApi, state } = graphApi();
+  await using screen = await openFocus(268, { focusApi });
+  await openGraph();
+  await button("Recovery drills").click();
+  await button("Start agent").click();
+  const ref = { environmentId, threadId: threads[2]!.id };
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${ref.threadId}`),
+  );
+  expect(state.actions).toEqual([
+    {
+      action: "start",
+      nodeId: "coverage",
+      environmentId,
+      projectId: PROJECT_ID,
+      starterPrompt: null,
+      expectedRevision: 3,
+    },
+  ]);
+  expect(readComposerDraftPrompt(ref)).toBe("Walk through a planned failover.");
+});
+
+it("keeps completed reports readable on a read-only connection, including at phone width", async () => {
+  const { focusApi } = graphApi();
+  await using screen = await openFocus(268, {
+    focusApi,
+    sessionScopes: () => [AuthOrchestrationReadScope],
+  });
+  appAtomRegistry.refresh(environmentSession.sessionStateAtom(environmentId));
+  await openGraph();
+  await page.viewport(387, 812);
+  await expect.element(button("New task")).not.toBeInTheDocument();
+  await button("Trace collection").click();
+  await expect.element(page.getByText("Submitted report")).toBeVisible();
+  await expect.element(button("Start agent")).not.toBeInTheDocument();
+  const drawer = screen.container.querySelector<HTMLElement>("[data-task-inspector]")!;
+  expect(drawer.scrollWidth).toBeLessThanOrEqual(drawer.clientWidth);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(button("Close inspector")).not.toBeInTheDocument();
 });

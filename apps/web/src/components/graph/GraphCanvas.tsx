@@ -1,0 +1,511 @@
+import {
+  bandLabel,
+  graphLayers,
+  graphLayout,
+  landmark,
+  leverageLabel,
+  phaseLabel,
+  taskBand,
+  taskChain,
+  taskIcon,
+  taskCardLabel,
+  taskPhase,
+  taskPreview,
+  type GraphFilter,
+  type GraphIndex,
+  type Task,
+  type TaskPhase,
+  type TaskRect,
+} from "@t3tools/client-runtime/state/task-graph";
+import { focusTime } from "@t3tools/client-runtime/state/focus";
+import type { FactoryGraphResponse } from "@t3tools/contracts";
+import { T, useGT, useMessages } from "gt-react";
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  CheckCircle2Icon,
+  CircleDotIcon,
+  FlameIcon,
+  FlaskConicalIcon,
+  FileTextIcon,
+  LayersIcon,
+  LoaderCircleIcon,
+  LockOpenIcon,
+  MessageSquareIcon,
+  ShieldCheckIcon,
+  TargetIcon,
+  ZapIcon,
+  type LucideIcon,
+} from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { observeResize } from "../../lib/observeResize";
+import { cn } from "../../lib/utils";
+import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+
+const symbols: Record<ReturnType<typeof taskIcon>, LucideIcon> = {
+  target: TargetIcon,
+  zap: ZapIcon,
+  "flask-conical": FlaskConicalIcon,
+  flame: FlameIcon,
+  "shield-check": ShieldCheckIcon,
+  "check-circle": CheckCircle2Icon,
+  "circle-dot": CircleDotIcon,
+};
+export function TaskIcon({
+  node,
+  singleton = false,
+  className,
+}: {
+  node: Task;
+  singleton?: boolean;
+  className?: string;
+}) {
+  const Icon = symbols[taskIcon(node, singleton)];
+  return <Icon strokeWidth={1.8} aria-hidden className={cn("size-4 shrink-0", className)} />;
+}
+const phaseTone: Record<TaskPhase, string> = {
+  completed: "text-success-foreground",
+  working: "text-info-foreground",
+  proving: "text-info-foreground",
+  starting: "text-info-foreground",
+  blocked: "text-status-attention",
+  review: "text-success-foreground",
+  failed: "text-status-critical",
+  ready: "text-muted-foreground",
+  starter: "text-foreground/80",
+  parked: "text-muted-foreground",
+  intake: "text-muted-foreground",
+};
+export function Phase({ node }: { node: Task }) {
+  const m = useMessages();
+  const phase = taskPhase(node);
+  return (
+    <span
+      className={cn(
+        "inline-flex min-w-0 items-center gap-1.5 text-2xs font-medium",
+        phaseTone[phase],
+      )}
+    >
+      {phase === "working" || phase === "starting" || phase === "proving" ? (
+        <LoaderCircleIcon aria-hidden className="size-3 shrink-0 motion-safe:animate-spin" />
+      ) : (
+        <span
+          aria-hidden
+          className={cn(
+            "size-1.5 shrink-0 rounded-full bg-current",
+            phase === "review" && "motion-safe:animate-pulse",
+          )}
+        />
+      )}
+      <span className="truncate">{phaseLabel(phase, m)}</span>
+    </span>
+  );
+}
+
+function TaskCard({
+  rect,
+  index,
+  selected,
+  highlighted,
+  muted,
+  onPick,
+  onHover,
+}: {
+  rect: TaskRect;
+  index: GraphIndex;
+  selected: boolean;
+  highlighted: boolean;
+  muted: boolean;
+  onPick: (id: string) => void;
+  onHover: (id: string | null) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { node, x, y, width, height } = rect;
+  const done = taskBand(node) === "completed";
+  const phase = taskPhase(node);
+  const singleton = !index.incoming.has(node.id) && !index.outgoing.has(node.id);
+  const kind = taskCardLabel(node, singleton, m);
+  const leverage = leverageLabel(node, index, m);
+  const compact = width < 244;
+  const preview = taskPreview(node);
+  const doneTime = done ? focusTime(node.doneAt ?? node.updatedAt, true) : null;
+  return (
+    <button
+      type="button"
+      data-task-node={node.id}
+      aria-pressed={selected}
+      aria-label={node.title}
+      aria-description={[doneTime ?? kind, phaseLabel(phase, m), leverage]
+        .filter(Boolean)
+        .join(" · ")}
+      style={{ left: x, top: y, width, height }}
+      onPointerEnter={(e) => {
+        if (e.pointerType !== "touch") onHover(node.id);
+      }}
+      onPointerLeave={() => onHover(null)}
+      onFocus={(e) => {
+        if (e.currentTarget.matches(":focus-visible")) onHover(node.id);
+      }}
+      onBlur={() => onHover(null)}
+      onClick={() => {
+        onHover(null);
+        onPick(node.id);
+      }}
+      className={cn(
+        "group absolute flex cursor-pointer flex-col gap-1 overflow-hidden rounded-xl border border-border/85 [--graph-card:var(--card)] dark:[--graph-card:var(--surface-raised)] [html[data-theme-id]_&]:[--graph-card:var(--app-theme-surface-raised)] bg-(--graph-card)/(--glass-opacity) px-3.5 py-3 text-left text-foreground shadow-xs backdrop-blur-lg transition-[background-color,border-color,box-shadow,opacity,transform] duration-150 outline-none hover:border-foreground/35 hover:shadow-md focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-safe:hover:-translate-y-0.5 motion-reduce:transition-none",
+        done && "border-success/28 inset-shadow-2xs inset-shadow-success/10",
+        muted && "opacity-85",
+        highlighted && (done ? "border-success/65" : "border-info-foreground/55"),
+        selected && "border-info-foreground/75 ring-2 ring-inset ring-info-foreground/20",
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <TaskIcon
+          node={node}
+          singleton={singleton}
+          className={cn(
+            "text-muted-foreground",
+            node.kind === "lever" && "text-info-foreground",
+            node.kind === "incident" && "text-status-attention",
+            done && "text-success-foreground",
+          )}
+        />
+        <span
+          className={cn(
+            "min-w-0 grow truncate text-2xs font-medium text-muted-foreground",
+            done && "text-success-foreground",
+          )}
+        >
+          {done ? doneTime : kind}
+        </span>
+        {done ? (
+          node.reportRef || node.reportSummary || node.threadId ? (
+            <SharedTooltipTrigger
+              label={gt`Report`}
+              disabled={!compact}
+              render={
+                <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-muted-foreground" />
+              }
+            >
+              <FileTextIcon aria-hidden className="size-3" />
+              <span className={compact ? "sr-only" : undefined}>
+                <T>Report</T>
+              </span>
+            </SharedTooltipTrigger>
+          ) : null
+        ) : (
+          <>
+            {node.activeSlot ? (
+              <span className="font-mono text-2xs text-muted-foreground tabular-nums">{gt`Slot ${{ slot: node.activeSlot }}`}</span>
+            ) : null}
+            {node.threadId ? (
+              <span
+                className={cn(
+                  "relative flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/5",
+                  phaseTone[phase],
+                )}
+              >
+                <MessageSquareIcon aria-hidden className="size-3.5" />
+                <span className="sr-only">
+                  <T>Agent chat</T>
+                </span>
+                {phase === "working" || phase === "review" || phase === "proving" ? (
+                  <span className="absolute -top-px -right-px size-1.5 rounded-full bg-current motion-safe:animate-pulse" />
+                ) : null}
+              </span>
+            ) : null}
+          </>
+        )}
+      </span>
+      <span dir="auto" className="block truncate text-base leading-5 font-semibold tracking-tight">
+        {landmark(node.title)}
+      </span>
+      {done ? (
+        <span className="mt-auto flex min-w-0 items-center justify-between gap-2">
+          <Phase node={node} />
+          {leverage ? (
+            <span className="truncate text-2xs text-muted-foreground">{leverage}</span>
+          ) : null}
+        </span>
+      ) : (
+        <>
+          {preview ? (
+            <span
+              dir="auto"
+              className="line-clamp-2 min-h-0 text-xs leading-snug wrap-anywhere text-muted-foreground"
+            >
+              {preview}
+            </span>
+          ) : null}
+          <span className="mt-auto flex min-h-5 min-w-0 items-center justify-between gap-1">
+            <Phase node={node} />
+            {leverage ? (
+              <SharedTooltipTrigger
+                label={leverage}
+                disabled={!compact}
+                render={
+                  <span className="inline-flex max-w-[54%] shrink-0 items-center gap-1 rounded-full bg-foreground/5 px-2 py-0.5 text-2xs font-medium text-foreground/80 tabular-nums" />
+                }
+              >
+                {compact ? (
+                  <>
+                    <LockOpenIcon className="size-3" aria-hidden />
+                    {node.unlocksCount}
+                  </>
+                ) : (
+                  <span className="truncate">{leverage}</span>
+                )}
+              </SharedTooltipTrigger>
+            ) : null}
+          </span>
+        </>
+      )}
+    </button>
+  );
+}
+
+export function GraphCanvas({
+  data,
+  index,
+  filter,
+  selected,
+  onPick,
+  onReset,
+}: {
+  data: FactoryGraphResponse;
+  index: GraphIndex;
+  filter: GraphFilter;
+  selected: string | null;
+  onPick: (id: string) => void;
+  onReset: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const viewport = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [hover, setHover] = useState<string | null>(null);
+  const [away, setAway] = useState<"up" | "down" | null>(null);
+  const layers = graphLayers(data, index, filter);
+  const layout = graphLayout(layers, index, Math.min(1224, size.width));
+  const target = hover ?? selected;
+  const chain = taskChain(index, target);
+  const selectedRect = selected ? layout.cards.get(selected) : undefined;
+  const selectedY = selectedRect ? selectedRect.y + selectedRect.height / 2 : null;
+  const nowTop = Math.max(0, layout.now - Math.min(size.height * 0.26, 240));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measure the scroll viewport, including the space given back by closing the inspector.
+  useLayoutEffect(() => {
+    const el = viewport.current;
+    if (!el) return;
+    const update = () => setSize({ width: el.clientWidth, height: el.clientHeight });
+    update();
+    return observeResize(el, update);
+  }, []);
+  const positioned = useRef<{ selected: string | null; width: number; top: number } | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Position only on entry, selection and reflow. A periodic refresh must never pull someone out of history.
+  useLayoutEffect(() => {
+    const el = viewport.current;
+    if (!el || !size.width || !size.height || !layout.cards.size) return;
+    const previous = positioned.current;
+    const top = selectedY === null ? nowTop : Math.max(0, selectedY - size.height / 2);
+    positioned.current = { selected, width: size.width, top };
+    if (
+      previous &&
+      previous.selected === selected &&
+      previous.width === size.width &&
+      previous.top === top
+    )
+      return;
+    if (
+      previous &&
+      !selected &&
+      (previous.selected !== null || Math.abs(el.scrollTop - previous.top) > 2)
+    )
+      return;
+    el.scrollTo({
+      top,
+      behavior: el.ownerDocument.defaultView?.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "instant"
+        : "smooth",
+    });
+  }, [size.width, size.height, selected, selectedY, layout.cards.size, nowTop]);
+  const hasNow = layout.bands.some(
+    (b) => b.band === "p0" || b.band === "p1" || b.band === "upcoming",
+  );
+  return (
+    <div className="relative isolate min-h-0 flex-1">
+      <svg
+        aria-hidden
+        className="pointer-events-none absolute inset-0 size-full text-foreground/10"
+      >
+        <defs>
+          <pattern id="task-grid" width="20" height="20" patternUnits="userSpaceOnUse">
+            <circle cx="1" cy="1" r=".7" fill="currentColor" />
+          </pattern>
+        </defs>
+        <rect width="100%" height="100%" fill="url(#task-grid)" />
+      </svg>
+      <div
+        ref={viewport}
+        data-task-viewport=""
+        aria-label={gt`Task dependencies`}
+        className="absolute inset-0 overflow-auto overscroll-contain [scrollbar-gutter:stable_both-edges]"
+        onScroll={(e) => {
+          const top = e.currentTarget.scrollTop;
+          setAway(
+            layout.now + 50 < top ? "up" : layout.now > top + size.height - 56 ? "down" : null,
+          );
+        }}
+      >
+        {size.width && layout.cards.size ? (
+          <div className="relative mx-auto" style={{ width: layout.width, height: layout.height }}>
+            {layout.bands.map(({ band, y, count }) => (
+              <div
+                key={band}
+                data-task-band={band}
+                style={{ top: y }}
+                className="absolute inset-x-5 flex h-12 items-center gap-2.5 sm:inset-x-8"
+              >
+                {band === "p0" || band === "p1" || band === "upcoming" ? (
+                  <span
+                    className={cn(
+                      "rounded-md border border-border/80 bg-card/60 px-1.5 py-px font-mono text-2xs font-medium text-muted-foreground",
+                      band === "p0" &&
+                        "border-info-foreground/25 bg-info-foreground/8 text-info-foreground",
+                    )}
+                  >
+                    {band === "upcoming" ? "P2+" : band.toUpperCase()}
+                  </span>
+                ) : band === "completed" ? (
+                  <CheckCircle2Icon aria-hidden className="size-4 text-success-foreground" />
+                ) : (
+                  <LayersIcon aria-hidden className="size-4 text-muted-foreground" />
+                )}
+                <h2
+                  className={cn(
+                    "text-sm font-medium tracking-tight",
+                    band === "completed" && "text-success-foreground",
+                  )}
+                >
+                  {bandLabel(band, m)}
+                </h2>
+                <span className="text-xs text-muted-foreground tabular-nums">{count}</span>
+                <span
+                  className={cn(
+                    "ml-1 h-px flex-1 bg-border/70",
+                    band === "completed" && "bg-success/20",
+                  )}
+                />
+              </div>
+            ))}
+            <svg
+              aria-hidden
+              className="pointer-events-none absolute inset-0 size-full overflow-visible"
+              viewBox={`0 0 ${layout.width} ${layout.height}`}
+            >
+              {layout.connectors.map(({ key, path, edge, start, end }) => {
+                const active = chain.edges.has(key);
+                const past = taskBand(index.tasks.get(edge.from)!) === "completed";
+                return (
+                  <g
+                    key={key}
+                    data-task-edge={edge.from + "-" + edge.to}
+                    data-highlight={active}
+                    className={cn(
+                      "transition-[color,opacity] duration-150",
+                      active
+                        ? "text-info-foreground opacity-100"
+                        : past
+                          ? "text-success-foreground opacity-35"
+                          : "text-foreground opacity-28",
+                      target && !active && "opacity-15",
+                    )}
+                  >
+                    <path
+                      d={path}
+                      stroke="currentColor"
+                      strokeWidth={active ? 2 : 1.35}
+                      strokeDasharray={edge.kind === "blocks" ? undefined : "4 4"}
+                      fill="none"
+                    />
+                    <circle cx={start.x} cy={start.y} r={active ? 3 : 2} fill="currentColor" />
+                    <path
+                      transform={`translate(${end.x} ${end.y}) scale(1 ${end.y >= start.y ? 1 : -1})`}
+                      d="M -3.5 -5 L 0 -1 L 3.5 -5"
+                      strokeWidth={active ? 2 : 1.35}
+                      fill="none"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      stroke="currentColor"
+                    />
+                  </g>
+                );
+              })}
+            </svg>
+            {[...layout.cards.values()].map((rect) => (
+              <TaskCard
+                key={rect.node.id}
+                rect={rect}
+                index={index}
+                selected={selected === rect.node.id}
+                highlighted={chain.nodes.has(rect.node.id)}
+                muted={chain.nodes.size > 0 && !chain.nodes.has(rect.node.id)}
+                onPick={onPick}
+                onHover={setHover}
+              />
+            ))}
+          </div>
+        ) : size.width ? (
+          <div
+            role="status"
+            className="relative flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-muted-foreground"
+          >
+            <LayersIcon aria-hidden className="size-6" />
+            {filter.coreOnly || !filter.includeParked ? (
+              <>
+                <T>No tasks match these filters.</T>
+                <Button variant="outline" size="sm" onClick={onReset}>
+                  <T>Show all tasks</T>
+                </Button>
+              </>
+            ) : data.intakeCount ? (
+              <T>Run Plan Triage to place incoming tasks.</T>
+            ) : (
+              <T>Create a task to start your graph.</T>
+            )}
+          </div>
+        ) : null}
+      </div>
+      {away && hasNow ? (
+        <div
+          className={cn(
+            "pointer-events-none absolute inset-x-0 flex justify-center",
+            away === "up" ? "top-4" : "bottom-4",
+          )}
+        >
+          <div className="pointer-events-auto">
+            <Button
+              variant="glass"
+              size="sm-pill"
+              onClick={() => {
+                const el = viewport.current;
+                el?.scrollTo({
+                  top: nowTop,
+                  behavior: el.ownerDocument.defaultView?.matchMedia(
+                    "(prefers-reduced-motion: reduce)",
+                  ).matches
+                    ? "instant"
+                    : "smooth",
+                });
+              }}
+            >
+              {away === "up" ? <ArrowUpIcon /> : <ArrowDownIcon />}
+              <T>Jump to Now</T>
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

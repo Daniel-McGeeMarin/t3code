@@ -1,4 +1,4 @@
-import type { FactoryOpsAction, FocusSource } from "@t3tools/contracts";
+import type { FactoryGraphAction, FactoryOpsAction, FocusSource } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -11,6 +11,7 @@ import * as Workflows from "../workflows/Workflows.ts";
 import { entries, type Feed, type Feeds, projectBoard } from "./BoardProjection.ts";
 import * as CheckIn from "./CheckInSource.ts";
 import * as Commands from "./Commands.ts";
+import * as Graph from "./Graph.ts";
 import * as Pager from "./PagerSource.ts";
 import * as SourceIO from "./SourceIO.ts";
 import { FactoryError, nowIso } from "./ThreadLedger.ts";
@@ -26,6 +27,7 @@ export const make = Effect.gen(function* () {
   const workflows = yield* Workflows.Workflows;
   const link = yield* ThreadLinks.make;
   const submit = yield* Commands.make;
+  const dependencyGraph = yield* Graph.make(io, environmentId);
   const lock = yield* Semaphore.make(1);
   const local = WorkflowSource.local.pipe(Effect.provideService(SqlClient.SqlClient, sql));
   const pager = Effect.fnUntraced(function* (now: string) {
@@ -39,7 +41,7 @@ export const make = Effect.gen(function* () {
 
   // One external snapshot per server, regardless of the number of connected devices.
   // An action always checks the current source, even during the normal read window.
-  const refresh = Effect.fn("Focus.refresh")(function* (mode: "sync" | "read" | "submit") {
+  const refresh = Effect.fn("Focus.refresh")(function* (mode: "read" | "submit") {
     const at = yield* nowIso;
     const previous = feeds;
     const readExternal =
@@ -84,13 +86,16 @@ export const make = Effect.gen(function* () {
     feeds = current;
     if (readExternal) externalReadAt = Date.parse(at);
     const rows = entries(current, environmentId);
-    // Only the activation-scoped worker may create a thread. A read-only HTTP
-    // request cannot run a command, even when a source just added an item.
-    const links = yield* link(environmentId, rows, mode === "sync");
+    const links = yield* link(environmentId, rows);
     return projectBoard(environmentId, current, rows, links, at);
   }, lock.withPermits(1));
 
-  const strip = () => refresh("read").pipe(Effect.map((view) => view.board));
+  const strip = Effect.fn("Focus.strip")(function* () {
+    const [{ board }, details] = yield* Effect.all([refresh("read"), dependencyGraph.focus()], {
+      concurrency: 2,
+    });
+    return { ...board, ...details };
+  });
   const action = Effect.fn("Focus.action")(function* (input: FactoryOpsAction, sessionId?: string) {
     if (environmentId !== input.environmentId) {
       return yield* new FactoryError({
@@ -107,8 +112,30 @@ export const make = Effect.gen(function* () {
       ),
     );
   });
-  const sync = () => refresh("sync").pipe(Effect.map((view) => view.board));
-  return { strip, action, sync };
+  const sync = Effect.fn("Focus.sync")(function* () {
+    const board = yield* strip();
+    yield* dependencyGraph.warm(board).pipe(Effect.ignore);
+    return board;
+  });
+  const graph = Effect.fn("Focus.graph")(function* (includeParked: boolean) {
+    const { board } = yield* refresh("read");
+    return yield* dependencyGraph.read(board, feeds?.handoffs.intakeCount ?? 0, includeParked);
+  });
+  const graphAction = Effect.fn("Focus.graphAction")(function* (input: FactoryGraphAction) {
+    if (environmentId !== input.environmentId)
+      return yield* new FactoryError({
+        status: 409,
+        message: "This request belongs to another server.",
+      });
+    return yield* dependencyGraph.action(input).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          externalReadAt = -Infinity;
+        }),
+      ),
+    );
+  });
+  return { strip, action, sync, graph, graphAction, graphReport: dependencyGraph.report };
 });
 
 export const makeScoped = Effect.gen(function* () {

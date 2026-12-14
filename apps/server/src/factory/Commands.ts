@@ -1,7 +1,9 @@
-import type { EnvironmentId, FactoryOpsAction } from "@t3tools/contracts";
+import { CommandId, type EnvironmentId, type FactoryOpsAction } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import type { Projection } from "./BoardProjection.ts";
@@ -16,6 +18,7 @@ const confirmed = decode("Confirmation", Schema.Struct({ ok: Schema.Literal(true
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const workflows = yield* Workflows.Workflows;
+  const threads = yield* ThreadManagementService;
   const reviews = yield* ReviewBudgetService.make;
   const runner = yield* ProcessRunner.ProcessRunner;
   return Effect.fn("FocusCommands.submit")(function* (
@@ -42,9 +45,32 @@ export const make = Effect.gen(function* () {
     const reason = input.reason?.trim();
     if (choice.requireReason && !reason) return yield* invalid("This choice needs a reason.");
     switch (target.type) {
-      case "review":
-        yield* reviews.decide(item.threadId, choice.id, target.openedAt);
+      case "review": {
+        const common = {
+          threadId: item.threadId,
+          commandId: CommandId.make(`factory:review:${item.revision}:${choice.id}`),
+        };
+        const apply = Effect.gen(function* () {
+          if (choice.id === "finish") yield* threads.settleThread({ ...common, byOwnAgent: false });
+          if (choice.id === "park")
+            yield* threads.dispatch({
+              ...common,
+              type: "thread.snooze",
+              snoozedUntil: DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 24 })),
+            });
+        }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new FactoryError({
+                cause,
+                status: 409,
+                message: "The thread could not be organized. Check pending requests and try again.",
+              }),
+          ),
+        );
+        yield* reviews.decide(item.threadId, choice.id, target.openedAt, target.bonusRounds, apply);
         break;
+      }
       case "workflow":
         yield* workflows.answer(
           target.runId,
@@ -52,12 +78,6 @@ export const make = Effect.gen(function* () {
           { choice: choice.id, ...(reason ? { reason } : {}) },
           sessionId ? { label: "T3 Code", sessionId } : undefined,
         );
-        break;
-      case "handoff":
-        if (target.handoffId.startsWith("-")) return yield* invalid("Invalid handoff.");
-        yield* io
-          .hub("handoffs", "ack", target.handoffId, "--note", "Acknowledged in T3")
-          .pipe(Effect.flatMap(confirmed));
         break;
       case "clear": {
         const removed = yield* sql`DELETE FROM thread_alerts WHERE thread_id=${item.threadId}

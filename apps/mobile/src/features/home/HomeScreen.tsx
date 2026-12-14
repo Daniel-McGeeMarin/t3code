@@ -721,6 +721,10 @@ export function HomeScreen(props: HomeScreenProps) {
       return (
         <ThreadFocusShelf
           item={item}
+          canOperate={(id) => rowPermissionsByEnvironmentId.get(id)?.canOperateThread ?? false}
+          onOpen={props.onOpenThread}
+          onSettle={handleSettleThread}
+          onSnooze={handleSnoozeThread}
           onToggle={focus.toggle}
           pane={sidebarSurface ? "sidebar" : "screen"}
         />

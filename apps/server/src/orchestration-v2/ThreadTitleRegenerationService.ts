@@ -20,6 +20,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -80,7 +81,24 @@ function failureMessage(cause: Cause.Cause<unknown>): string {
   return `${detail.slice(0, end)}…`;
 }
 
+function landmark(raw: string, siblings: readonly string[]) {
+  const words = raw.trim().split(/\s+/u).slice(0, 3);
+  const used = new Set(siblings.map((value) => value.trim().toLowerCase()));
+  // Even a model that repeats a sibling must leave distinguishable sidebar entries.
+  for (let n = 1; ; n++) {
+    const suffix = n === 1 ? "" : " " + n;
+    const parts = words.slice(0, suffix ? 2 : 3);
+    while (parts.length > 1 && Array.from(parts.join(" ") + suffix).length > 24) parts.pop();
+    const title =
+      Array.from(parts.join(" "))
+        .slice(0, 24 - suffix.length)
+        .join("") + suffix;
+    if (!used.has(title.toLowerCase())) return title;
+  }
+}
+
 const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -229,7 +247,14 @@ const make = Effect.gen(function* () {
       const worktreeExists =
         worktreePath !== null &&
         (yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false)));
+      const siblings = yield* sql<{ title: string }>`
+        SELECT title FROM orchestration_v2_projection_threads
+        WHERE project_id=${projection.thread.projectId} AND thread_id<>${input.threadId}
+          AND archived_at IS NULL AND deleted_at IS NULL
+        ORDER BY updated_at DESC,thread_id LIMIT 20`;
+      const existingSiblingTitles = siblings.map(({ title }) => title);
       const result = yield* textGeneration.generateThreadTitle({
+        existingSiblingTitles,
         cwd: worktreeExists ? worktreePath : project.value.workspaceRoot,
         message: context.message,
         projectTitle: project.value.title,
@@ -240,12 +265,15 @@ const make = Effect.gen(function* () {
         modelSelection: settings.textGenerationModelSelection,
         projectId: projection.thread.projectId,
       });
-      const generatedTitle = result.title.trim();
+      const generatedTitle =
+        settings.threadTitleInstructions.trim() || result.title.trim() === "New thread"
+          ? result.title.trim()
+          : landmark(result.title, existingSiblingTitles);
       const needsRefinement = result.needsRefinement === true;
       return generatedTitle === "New thread" ||
         (input.kind.type === "regenerate" && generatedTitle === projection.thread.title.trim())
         ? { status: "unchanged" as const, needsRefinement }
-        : { status: "renamed" as const, title: result.title, needsRefinement };
+        : { status: "renamed" as const, title: generatedTitle, needsRefinement };
     }).pipe(
       Effect.retry({
         times: input.kind.type === "initial" ? 2 : 0,

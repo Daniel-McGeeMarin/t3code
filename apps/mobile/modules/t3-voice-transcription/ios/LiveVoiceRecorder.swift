@@ -96,8 +96,7 @@ internal final class LiveVoiceRecorder: SharedObject {
     let inputFormat = inputNode.outputFormat(forBus: 0)
     let bufferSize: AVAudioFrameCount = max(1024, AVAudioFrameCount(inputFormat.sampleRate * 0.1))
     inputNode.removeTap(onBus: 0)
-    inputNode.installTap(onBus: 0, bufferSize: bufferSize, format: inputFormat) {
-      [weak self] buffer, _ in
+    inputNode.installTap(onBus: 0, bufferSize: bufferSize, format: inputFormat) { [weak self] buffer, _ in
       self?.handleInputBuffer(buffer, converter: converter, target: target)
     }
     engine.prepare()

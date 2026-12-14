@@ -383,10 +383,11 @@ describe("AgentAwarenessRelay", () => {
         } as const;
         const sync = (board: Parameters<typeof relay.syncFocus>[0]) =>
           relay.syncFocus(board).pipe(Effect.andThen(relay.drain));
-        yield* sync({ needsYou: [ask], sources });
-        yield* sync({ needsYou: [{ ...ask, revision: "b" }], sources });
+        yield* sync({ needsYou: [ask], sources, incidents: [] });
+        yield* sync({ needsYou: [{ ...ask, revision: "b" }], sources, incidents: [] });
         yield* sync({
           needsYou: [],
+          incidents: [],
           sources: { ...sources, threads: { ...fresh, status: "stale" } },
         });
         yield* relay.publishThread(THREAD_ID);
@@ -400,7 +401,7 @@ describe("AgentAwarenessRelay", () => {
         );
         yield* relay.publishThread(THREAD_ID);
         assert.equal(publications.at(-1)?.state?.updatedAt, NOW);
-        yield* sync({ needsYou: [], sources });
+        yield* sync({ needsYou: [], sources, incidents: [] });
         assert.equal(publications.at(-1)?.state?.phase, "running");
         const incident = {
           ...ask,
@@ -408,10 +409,26 @@ describe("AgentAwarenessRelay", () => {
           source: "pager",
           raisedAt: "2026-09-04T14:00:00.000Z",
         } as const;
-        yield* sync({ needsYou: [incident], sources });
-        yield* sync({ needsYou: [incident], sources });
+        const watch = {
+          id: "issue",
+          generation: "issue-1",
+          title: "private",
+          whatBroke: "private",
+          threadId: THREAD_ID,
+          state: "OPEN",
+          startedAt: incident.raisedAt,
+          closedAt: null,
+          evidenceRev: 1,
+          mitigations: [],
+        };
+        yield* sync({ needsYou: [incident], sources, incidents: [watch] });
+        assert.equal(publications.at(-1)?.state?.phase, "running");
+        for (const state of ["ESCALATED", "ESCALATED"])
+          yield* sync({ needsYou: [], sources, incidents: [{ ...watch, state }] });
         assert.equal(publications.length, 4);
         assert.equal(publications.at(-1)?.state?.updatedAt, incident.raisedAt);
+        yield* sync({ needsYou: [], sources, incidents: [{ ...watch, state: "FIX_VERIFIED" }] });
+        assert.equal(publications.at(-1)?.state?.phase, "running");
       }),
   );
   it.effect("publishes the parent as needing approval while its subagent waits", () =>

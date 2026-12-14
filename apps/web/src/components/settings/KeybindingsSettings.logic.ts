@@ -553,6 +553,7 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "thread.popout": msg("Thread: Pop Out into Window"),
   "thread.priority": msg("Thread: Toggle High Priority"),
   "sidebar.focus": msg("Sidebar: Toggle Focus"),
+  "graph.toggle": msg("Toggle task graph"),
   "thread.regenerateTitle": msg("Thread: Regenerate Title"),
   "thread.undo": msg("Thread: Undo"),
 };

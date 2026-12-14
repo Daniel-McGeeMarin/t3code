@@ -1,0 +1,317 @@
+import type {
+  FactoryGraphNode,
+  FactoryGraphResponse,
+  FactoryOpsStrip,
+  FocusIncident,
+  FactoryGraphAction,
+} from "@t3tools/contracts";
+import { ENVIRONMENT_ID as environmentId } from "./fakeEnvironment";
+import { data, choice, focusTime, threads } from "./focusFixture";
+
+export function graphTask(
+  id: string,
+  title: string,
+  props: Partial<FactoryGraphNode> = {},
+): FactoryGraphNode {
+  return {
+    id,
+    title,
+    kind: "task",
+    mode: "ship",
+    icon: null,
+    priority: "p0",
+    effectivePriority: "p0",
+    status: "ready",
+    triageState: "placed",
+    activeSlot: null,
+    unlocksIds: [],
+    unlocksCount: 0,
+    blockedBy: [],
+    parentId: null,
+    project: "render",
+    description: "",
+    acceptance: null,
+    starterPrompt: null,
+    contextPacket: null,
+    reportSummary: null,
+    reportRef: null,
+    proposedPrereqs: [],
+    execution: null,
+    threadId: null,
+    environmentId: null,
+    threadStatus: null,
+    doneAt: null,
+    deadlineAt: null,
+    updatedAt: focusTime,
+    revision: 3,
+    ...props,
+  };
+}
+function incident(id: string, state: string, title: string, thread: number): FocusIncident {
+  return {
+    id,
+    generation: id,
+    title,
+    state,
+    threadId: threads[thread]!.id,
+    environmentId,
+    whatBroke: title,
+    startedAt: focusTime,
+    closedAt: null,
+    mitigations: [],
+    evidenceRev: 1,
+  };
+}
+function reviewBoard(): FactoryOpsStrip {
+  const board = data();
+  return {
+    ...board,
+    needsYou: [{ ...choice, incidentId: null }],
+    incidents: [
+      incident("sync", "ESCALATED", "Sync conflict", 3),
+      incident("queue", "OWNED", "Queue delay", 4),
+      incident("upload", "FIX_VERIFIED", "Artifact uploads", 5),
+    ],
+    taskLinks: [{ nodeId: "rollout", mode: "ship", phase: "working", threadId: threads[0]!.id }],
+    activeSlots: {
+      cap: 4,
+      used: 2,
+      items: [
+        {
+          id: "window",
+          environmentId,
+          threadId: threads[1]!.id,
+          source: "checkin",
+          title: threads[1]!.title,
+          lane: "now",
+          activeSlot: 1,
+          deadlineAt: null,
+        },
+        {
+          id: "profile",
+          environmentId,
+          threadId: threads[2]!.id,
+          source: "checkin",
+          title: threads[2]!.title,
+          lane: "now",
+          activeSlot: 2,
+          deadlineAt: null,
+        },
+        board.activeSlots.items.at(-1)!,
+      ],
+    },
+    reviews: [
+      {
+        threadId: threads[6]!.id,
+        runId: threads[6]!.runs[0]!.id,
+        goal: "Send one alert per incident.",
+        whatChanged: "Grouped duplicate alerts across machines.",
+        verifiedStatus: "All 12 replay cases passed.",
+        sharpestRisk: "Offline devices may show an earlier status.",
+        safeToClose: true,
+      },
+    ],
+  };
+}
+
+const proposal = {
+  id: "preflight",
+  title: "Check rollback capacity",
+  kind: "task",
+  priority: "p0",
+  icon: null,
+  description: "Reserve a worker for rollback.",
+  starterPrompt: null,
+} as const;
+function taskData(): FactoryGraphResponse {
+  const board = reviewBoard();
+  const previous = {
+    status: "done",
+    reportRef: "release-checks",
+    reportSummary: "Validated the rollout sequence.",
+    doneAt: "2026-12-13T16:10:00Z",
+  } as const;
+  return {
+    environmentId,
+    updatedAt: focusTime,
+    sources: board.sources,
+    intakeCount: 2,
+    activeSlots: { used: 2, cap: 4 },
+    leverageRanking: ["cache", "rollout"],
+    completedNodes: [
+      graphTask("trace", "Trace collection", {
+        ...previous,
+        mode: "probe",
+        unlocksCount: 2,
+        unlocksIds: ["cache", "latency"],
+      }),
+      graphTask("baseline", "Baseline verified", {
+        ...previous,
+        kind: "goal",
+        doneAt: "2026-12-13T22:49:00Z",
+        unlocksCount: 1,
+        unlocksIds: ["rollout"],
+      }),
+      graphTask("storage", "Upload recovery", {
+        ...previous,
+        kind: "incident",
+        doneAt: "2026-12-14T05:36:00Z",
+      }),
+    ],
+    nodes: [
+      graphTask("cache", "Shared build cache", {
+        kind: "lever",
+        description: "Reuse build outputs across clean workspaces.",
+        acceptance: "Rebuild twice and compare the output digests.",
+        starterPrompt: "Measure cold and warm builds against the same revision.",
+        threadId: threads[2]!.id,
+        environmentId,
+        threadStatus: "running",
+        unlocksCount: 4,
+        unlocksIds: ["latency", "mobile", "inspect", "perf"],
+        activeSlot: 2,
+      }),
+      graphTask("rollout", "Release controls", {
+        kind: "lever",
+        description: "Verify the release gates before widening access.",
+        acceptance: "Prove rollback on a fresh worker.",
+        mode: "probe",
+        starterPrompt: "Check both regions and record rollback timings.",
+        contextPacket: "Start from the verified baseline. Do not change live traffic.",
+        reportRef: "gates",
+        reportSummary: "Validated both gates.",
+        proposedPrereqs: [proposal],
+        threadId: threads[0]!.id,
+        environmentId,
+        threadStatus: "completed",
+        unlocksCount: 2,
+        unlocksIds: ["launch", "mobile"],
+      }),
+      graphTask("notes", "Changelog review", {
+        description: "Check release notes against the changes that shipped.",
+        starterPrompt: "Summarize the latest changes in plain language.",
+      }),
+      graphTask("latency", "Faster feedback", {
+        kind: "goal",
+        description: "Reduce the time from a push to a full test result.",
+        blockedBy: ["cache"],
+        unlocksCount: 1,
+        unlocksIds: ["inspect"],
+      }),
+      graphTask("mobile", "Mobile readiness", {
+        kind: "goal",
+        description: "Run a clean install and smoke test on both platforms.",
+        blockedBy: ["cache", "rollout"],
+      }),
+      graphTask("launch", "Staged rollout", {
+        kind: "goal",
+        description: "Open the next cohort once the safety checks pass.",
+        blockedBy: ["rollout"],
+      }),
+      graphTask("inspect", "Queue analysis", {
+        priority: "p1",
+        effectivePriority: "p1",
+        mode: "probe",
+        description: "Find the longest wait on the critical path.",
+        starterPrompt: "Compare queue time with total run time.",
+        threadId: threads[1]!.id,
+        environmentId,
+        threadStatus: "proving",
+        activeSlot: 1,
+        unlocksIds: ["perf"],
+        unlocksCount: 1,
+      }),
+      graphTask("coverage", "Recovery drills", {
+        priority: "p1",
+        effectivePriority: "p1",
+        description: "Rehearse a failover with the on-call team.",
+        mode: "probe",
+        contextPacket: "Walk through a planned failover.",
+      }),
+      graphTask("perf", "Capacity forecast", {
+        priority: "p2",
+        effectivePriority: "p2",
+        mode: "probe",
+        description: "Model demand for the next two release cycles.",
+        blockedBy: ["inspect"],
+      }),
+      graphTask("docs", "Operator guide", {
+        priority: "p2",
+        effectivePriority: "p2",
+        description: "Document the steps for a safe cutover.",
+      }),
+      graphTask("archive", "Archive migration", {
+        priority: "p2",
+        effectivePriority: "p2",
+        description: "Move older artifacts into cold storage.",
+        triageState: "parked",
+      }),
+      graphTask("intake1", "Review retention policy", { triageState: "intake" }),
+      graphTask("intake2", "Investigate rendering cost", { triageState: "intake" }),
+    ],
+    edges: [
+      ["trace", "cache"],
+      ["baseline", "rollout"],
+      ["cache", "latency"],
+      ["cache", "mobile"],
+      ["rollout", "mobile"],
+      ["rollout", "launch"],
+      ["latency", "inspect"],
+      ["inspect", "perf"],
+    ].map(([from, to]) => ({ from: from!, to: to!, kind: "blocks" })),
+  };
+}
+
+export function graphApi() {
+  const state = { board: reviewBoard(), graph: taskData(), actions: [] as FactoryGraphAction[] };
+  return {
+    state,
+    focusApi: async (request: Request) => {
+      const url = new URL(request.url);
+      const path = url.pathname;
+      if (path.endsWith("/graph/action")) {
+        const action = (await request.json()) as FactoryGraphAction;
+        state.actions.push(action);
+        if (action.action === "triage")
+          return Response.json({ environmentId, nodeId: null, runId: "triage-1" });
+        if ("title" in action) {
+          const created = graphTask("new", action.title, { description: action.description ?? "" });
+          state.graph = { ...state.graph, nodes: [created, ...state.graph.nodes] };
+          return Response.json({ environmentId, nodeId: "new" });
+        }
+        if (action.action === "start")
+          return Response.json({
+            environmentId,
+            nodeId: action.nodeId,
+            threadId: threads[2]!.id,
+            ...(action.starterPrompt ? {} : { draft: "Walk through a planned failover." }),
+          });
+        if (action.action === "accept_prereqs")
+          state.graph = {
+            ...state.graph,
+            nodes: [
+              graphTask(proposal.id, proposal.title),
+              ...state.graph.nodes.map((n) =>
+                n.id === action.nodeId ? { ...n, proposedPrereqs: [] } : n,
+              ),
+            ],
+            edges: [...state.graph.edges, { kind: "blocks", from: proposal.id, to: action.nodeId }],
+          };
+        return Response.json({ environmentId, nodeId: action.nodeId });
+      }
+      if (path.endsWith("/graph/report"))
+        return Response.json({
+          environmentId,
+          nodeId: url.searchParams.get("nodeId"),
+          tier: "5m",
+          source: "checkin",
+          summary:
+            "Both regions passed the **release gates**. Rollback capacity still needs proof.",
+          body: "### Gate checks\n\n- Both health checks passed.\n- Rollback took **38 seconds** on the test worker.",
+          verifiedStatus: "2 of 2 regions passed",
+          safeToClose: false,
+        });
+      return Response.json(path.endsWith("/graph") ? state.graph : state.board);
+    },
+  };
+}

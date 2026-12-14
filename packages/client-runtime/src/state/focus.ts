@@ -1,19 +1,22 @@
 import type {
   EnvironmentId,
   FactoryOpsStrip,
+  FocusIncident,
   FocusItem,
+  FocusOverview,
   FocusSlot,
   FocusSource,
+  ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
 import { mFallback, msg, type M } from "gt-i18n";
 import { scopedProjectKey, scopedThreadKey } from "../environment/scoped.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
-import { effectiveSnoozed, isIndefiniteSnooze } from "./threadSettled.ts";
+import { effectiveSnoozed } from "./threadSettled.ts";
 import { resolveThreadListStatus } from "./threadStatus.ts";
 
-export type FocusLane = "needs" | "now" | "waiting";
-export const focusLanes = ["needs", "now", "waiting"] as const;
+export const focusLanes = ["blocked", "now", "review", "working"] as const;
+export type FocusLane = (typeof focusLanes)[number];
 export type FocusMode = "focus" | "all";
 export interface FocusServer {
   readonly environmentId: EnvironmentId;
@@ -30,11 +33,26 @@ export function supportsFocus(
     ? servers.length > 0
     : servers.some((s) => s.environmentId === environmentId);
 }
+
 export interface FocusRow {
   readonly rank: number;
   readonly thread: EnvironmentThreadShell;
   readonly deadlineAt: string | null;
   readonly receded: boolean;
+  readonly overview?: FocusOverview;
+  readonly wall?: FocusItem["kind"];
+  readonly slot?: number;
+  readonly externalWait?: boolean;
+}
+/** A completed turn can still be waiting for a decision. Show the live
+ * obligation before the last-turn badge on both clients. */
+export function focusRowLabel(row: FocusRow, resolve: M = mFallback) {
+  if (row.wall === "review_budget") return resolve(msg("Review limit"));
+  if (row.wall === "decision") return resolve(msg("Decision"));
+  if (row.wall === "needs_human") return resolve(msg("Input"));
+  if (row.externalWait) return resolve(msg("Waiting"));
+  if (row.slot) return resolve(msg`Slot ${{ slot: row.slot }}`);
+  return null;
 }
 export interface FocusShelf {
   readonly rows: readonly FocusRow[];
@@ -42,25 +60,45 @@ export interface FocusShelf {
   readonly asOf: string | null;
   readonly over: number;
 }
-export type FocusExpansion = Readonly<Record<FocusLane, boolean>>;
-export const defaultFocusExpansion: FocusExpansion = { needs: true, now: true, waiting: false };
+
+export type FocusExpansion = Readonly<Record<FocusLane, boolean>> & {
+  readonly extraBlocked?: boolean;
+};
+export const defaultFocusExpansion: FocusExpansion = {
+  blocked: true,
+  now: true,
+  review: true,
+  working: false,
+};
 export function visibleFocusRows(view: FocusView, lane: FocusLane, expanded: FocusExpansion) {
   const shelf = view.shelves[lane];
-  return expanded[lane] &&
-    shelf.status !== "loading" &&
-    shelf.status !== "offline" &&
-    shelf.status !== "unauthorized"
-    ? shelf.rows
-    : [];
+  if (
+    !expanded[lane] ||
+    shelf.status === "loading" ||
+    shelf.status === "offline" ||
+    shelf.status === "unauthorized"
+  )
+    return [];
+  return lane === "blocked" && expanded.extraBlocked
+    ? [...shelf.rows, ...view.extraBlocked]
+    : shelf.rows;
+}
+export interface CustomerWatchItem {
+  readonly incident: FocusIncident;
+  readonly environmentId: EnvironmentId;
+  readonly thread: ScopedThreadRef | null;
+  readonly tone: "amber" | "green" | "red";
+  readonly stale: boolean;
 }
 export interface FocusView {
+  readonly watch: readonly CustomerWatchItem[];
+  readonly extraBlocked: readonly FocusRow[];
   readonly shelves: Record<FocusLane, FocusShelf>;
   readonly empty: boolean;
   readonly signIn: readonly EnvironmentId[];
   readonly retry: readonly EnvironmentId[];
 }
-
-export function itemIsFresh(server: FocusServer, item: FocusItem | FocusSlot) {
+function itemIsFresh(server: FocusServer, item: FocusItem | FocusSlot) {
   const board = server.board;
   return (
     server.status === "live" &&
@@ -83,16 +121,115 @@ export function pendingDecisions(
   );
 }
 
-function attentionRank(item: FocusItem, now: number) {
-  if (item.kind === "incident") return 0;
-  if (item.kind === "deadline" || (item.deadlineAt && Date.parse(item.deadlineAt) <= now)) return 1;
-  if (item.kind === "needs_human" || item.kind === "indeterminate") return 2;
-  return 4;
+const severity = { red: 0, amber: 1, green: 2 };
+export function selectCustomerWatch(servers: readonly FocusServer[]) {
+  const live = new Map<string, CustomerWatchItem>();
+  const chats = new Map<string, ScopedThreadRef>();
+  for (const server of servers) {
+    const { board, environmentId } = server;
+    if (
+      !board ||
+      board.environmentId !== environmentId ||
+      server.status === "unauthorized" ||
+      board.sources.pager.status === "unauthorized"
+    )
+      continue;
+    const stale = server.status !== "live" || board.sources.pager.status !== "fresh";
+    const decisions = new Map<string, FocusItem>();
+    for (const item of board.needsYou) {
+      if (!item.incidentId || !item.options.length || !itemIsFresh(server, item)) continue;
+      if (item.source === "workflows" || !decisions.has(item.incidentId))
+        decisions.set(item.incidentId, item);
+    }
+    for (const incident of board.incidents) {
+      if (incident.closedAt || ["CLOSED", "CLEARED", "NOT_OURS"].includes(incident.state)) continue;
+      const decision = decisions.get(incident.id);
+      const id = decision?.threadId ?? incident.threadId;
+      const thread =
+        id && (decision || !incident.environmentId || incident.environmentId === environmentId)
+          ? { environmentId, threadId: id }
+          : null;
+      // The newest pager sample and the only machine with a linked diagnosis
+      // need not be the same. Never infer a machine from a bare remote id.
+      if (thread && !stale && (decision?.source === "workflows" || !chats.has(incident.generation)))
+        chats.set(incident.generation, thread);
+      const critical =
+        incident.state === "ESCALATED" ||
+        incident.needsDecision ||
+        decision?.source === "workflows";
+      const safe = ["CONTAINED", "PROVED", "FIX_VERIFIED"].includes(incident.state);
+      const tone = critical ? "red" : safe ? "green" : "amber";
+      const prior = live.get(incident.generation);
+      if (prior) {
+        if (stale && !prior.stale) continue;
+        if (stale === prior.stale) {
+          const rev = (incident.evidenceRev ?? -1) - (prior.incident.evidenceRev ?? -1);
+          if (rev < 0) continue;
+          if (
+            rev === 0 &&
+            (severity[prior.tone] < severity[tone] ||
+              (prior.tone === tone && prior.thread && !thread))
+          )
+            continue;
+        }
+      }
+      live.set(incident.generation, { environmentId, incident, thread, tone, stale });
+    }
+  }
+  return [...live.values()]
+    .map((item) =>
+      item.thread || !chats.has(item.incident.generation)
+        ? item
+        : { ...item, thread: chats.get(item.incident.generation)! },
+    )
+    .sort(
+      (a, b) =>
+        severity[a.tone] - severity[b.tone] ||
+        b.incident.startedAt.localeCompare(a.incident.startedAt),
+    );
 }
+
+/** A shared pager generation can appear on more than one connected machine. */
+export function createWatchTransitionTracker() {
+  const tones = new Map<string, { tone: CustomerWatchItem["tone"]; rev: number }>();
+  const initialized = new Set<EnvironmentId>();
+  return (servers: readonly FocusServer[]) => {
+    const changed: CustomerWatchItem[] = [];
+    const current = selectCustomerWatch(servers);
+    for (const item of current) {
+      if (item.stale) continue;
+      const key = item.incident.generation;
+      const last = tones.get(key);
+      const rev = item.incident.evidenceRev ?? -1;
+      if (last && rev < last.rev) continue;
+      const before = last?.tone;
+      if (
+        before !== item.tone &&
+        ((item.tone === "green" && before !== undefined) ||
+          (item.tone === "red" && (before !== undefined || initialized.has(item.environmentId))))
+      )
+        changed.push(item);
+      tones.set(key, { tone: item.tone, rev });
+    }
+    for (const server of servers)
+      if (server.status === "live" && server.board?.sources.pager.status === "fresh")
+        initialized.add(server.environmentId);
+    if (
+      servers.length &&
+      servers.every((s) => s.status === "live" && s.board?.sources.pager.status === "fresh")
+    ) {
+      const present = new Set(current.map((c) => c.incident.generation));
+      for (const key of tones.keys()) if (!present.has(key)) tones.delete(key);
+    }
+    return changed;
+  };
+}
+
 const dependsOn: Record<FocusLane, readonly FocusSource[]> = {
-  needs: ["pager", "checkin", "handoffs", "workflows", "threads", "outgoing"],
+  blocked: ["threads", "workflows", "pager"],
   now: ["checkin"],
-  waiting: ["checkin", "outgoing", "threads"],
+  review: ["threads", "checkin"],
+  working: ["checkin", "outgoing", "threads"],
 };
 function shelfStatus(
   servers: readonly FocusServer[],
@@ -115,118 +252,203 @@ function shelfStatus(
   return "live";
 }
 
-/** Use the native thread order to break ties. A thread belongs to its most
- * urgent shelf once, even if it has a slot, a deadline and several requests. */
 export function selectFocus(input: {
   readonly servers: readonly FocusServer[];
   readonly threads: readonly EnvironmentThreadShell[];
-  /** All permitted shells, including children folded into their parents in All. */
   readonly allThreads?: readonly EnvironmentThreadShell[];
   readonly scopedProjectKeys?: ReadonlySet<string> | null;
+  readonly highPriorityThreadKeys?: ReadonlySet<string> | undefined;
   readonly environmentId?: EnvironmentId | null;
   readonly now: string;
 }): FocusView {
-  const { threads } = input;
   const servers = input.environmentId
-    ? input.servers.filter((server) => server.environmentId === input.environmentId)
+    ? input.servers.filter((s) => s.environmentId === input.environmentId)
     : input.servers;
-  const now = Date.parse(input.now);
-  const keyOf = (thread: EnvironmentThreadShell) =>
-    scopedThreadKey({ environmentId: thread.environmentId, threadId: thread.id });
-  const known = new Map((input.allThreads ?? threads).map((thread) => [keyOf(thread), thread]));
-  const listed = new Map(threads.map((thread) => [keyOf(thread), thread]));
-  const missing = new Set<FocusLane>();
+  const watch = selectCustomerWatch(servers);
+  const keyOf = (t: EnvironmentThreadShell) =>
+    scopedThreadKey({ environmentId: t.environmentId, threadId: t.id });
+  const known = new Map((input.allThreads ?? input.threads).map((t) => [keyOf(t), t]));
+  const listed = new Map(input.threads.map((t) => [keyOf(t), t]));
   const byEnvironment = new Map(servers.map((s) => [s.environmentId, s]));
-  const byThread = new Map<string, { rank: number; deadlineAt: string | null; receded: boolean }>();
-  const activeCounts = new Map<EnvironmentId, number>();
-  const rows: Record<FocusLane, FocusRow[]> = {
-    needs: [],
-    now: [],
-    waiting: [],
+  const missing = new Set<FocusLane>();
+  const incidents = new Set<string>();
+  const slots = new Map<string, FocusSlot>();
+  const waits = new Map<string, FocusSlot>();
+  const walls = new Map<string, FocusItem>();
+  const reviews = new Map<string, FocusOverview>();
+  const tasks = new Map<string, NonNullable<FactoryOpsStrip["taskLinks"]>[number]>();
+  const occupied = new Set<number>();
+  const permitted = (t: EnvironmentThreadShell) =>
+    !t.archivedAt &&
+    !t.deletedAt &&
+    byEnvironment.has(t.environmentId) &&
+    (!input.scopedProjectKeys || input.scopedProjectKeys.has(scopedProjectKey(t)));
+  const admit = (key: string, lane: FocusLane) => {
+    const t = known.get(key);
+    if (!t || t.deletedAt || t.archivedAt) {
+      missing.add(lane);
+      return false;
+    }
+    if (!permitted(t)) return false;
+    listed.set(key, t);
+    return true;
   };
-  for (const server of servers) {
-    const board = server.board;
-    if (!board || board.environmentId !== server.environmentId) continue;
-    for (const item of [...board.needsYou, ...board.activeSlots.items]) {
-      const key = scopedThreadKey(item);
-      const linked = known.get(key);
-      if ("staleEvidence" in item && item.staleEvidence) missing.add("needs");
-      const overdue = item.deadlineAt !== null && Date.parse(item.deadlineAt) <= now;
-      const rank =
-        "lane" in item ? (overdue ? 1 : item.lane === "waiting" ? 5 : 6) : attentionRank(item, now);
+  for (const s of servers) {
+    const { board, environmentId } = s;
+    if (!board || board.environmentId !== environmentId) continue;
+    for (const i of board.incidents)
       if (
-        item.environmentId !== server.environmentId ||
-        !linked ||
-        linked.deletedAt ||
-        linked.archivedAt
+        i.threadId &&
+        !i.closedAt &&
+        !["CLOSED", "CLEARED", "NOT_OURS"].includes(i.state) &&
+        (!i.environmentId || i.environmentId === environmentId)
+      )
+        incidents.add(scopedThreadKey({ environmentId, threadId: i.threadId }));
+    for (const t of board.taskLinks ?? [])
+      tasks.set(scopedThreadKey({ environmentId, threadId: t.threadId }), t);
+    for (const r of board.reviews ?? []) {
+      const key = scopedThreadKey({ environmentId, threadId: r.threadId });
+      if (known.has(key) && admit(key, "review")) reviews.set(key, r);
+    }
+    for (const item of board.needsYou) {
+      if (item.environmentId !== environmentId) continue;
+      const key = scopedThreadKey(item);
+      if (item.staleEvidence) missing.add("blocked");
+      if (
+        item.incidentId &&
+        board.incidents.some(
+          (i) =>
+            i.id === item.incidentId &&
+            !i.closedAt &&
+            !["CLOSED", "CLEARED", "NOT_OURS"].includes(i.state),
+        )
       ) {
-        missing.add(rank < 5 ? "needs" : rank === 5 ? "waiting" : "now");
+        incidents.add(key);
         continue;
       }
-      // A direct request must open the child that raised it. Its parent can
-      // still carry other requests. Never widen the user's project scope.
-      if (rank < 5 && !listed.has(key)) listed.set(key, linked);
-      const prior = byThread.get(key);
+      if (!itemIsFresh(s, item)) continue;
       if (
-        !prior ||
-        prior.rank > rank ||
-        (rank === prior.rank &&
-          item.deadlineAt &&
-          (!prior.deadlineAt || item.deadlineAt < prior.deadlineAt))
-      ) {
-        byThread.set(key, {
-          rank,
-          deadlineAt: item.deadlineAt,
-          receded: !itemIsFresh(server, item),
-        });
+        !(item.kind === "needs_human" && item.source === "threads") &&
+        !((item.kind === "decision" || item.kind === "review_budget") && item.options.length > 0)
+      )
+        continue;
+      if (admit(key, "blocked") && !walls.has(key)) walls.set(key, item);
+    }
+    for (const slot of board.activeSlots.items) {
+      if (slot.environmentId !== environmentId || !itemIsFresh(s, slot)) continue;
+      const key = scopedThreadKey(slot);
+      if (slot.lane === "waiting") {
+        if (admit(key, "working")) waits.set(key, slot);
+        continue;
       }
+      if (slot.source !== "checkin" || incidents.has(key) || slots.has(key) || !admit(key, "now"))
+        continue;
+      if (slot.activeSlot !== undefined) {
+        if (slot.activeSlot < 1 || slot.activeSlot > 4 || occupied.has(slot.activeSlot)) continue;
+        occupied.add(slot.activeSlot);
+      }
+      slots.set(key, slot);
     }
   }
+  const now = Date.parse(input.now);
+  const rows: Record<FocusLane, FocusRow[]> = { blocked: [], now: [], review: [], working: [] };
   for (const [key, thread] of listed) {
-    if (
-      thread.archivedAt ||
-      thread.deletedAt ||
-      (input.environmentId && input.environmentId !== thread.environmentId) ||
-      (input.scopedProjectKeys && !input.scopedProjectKeys.has(scopedProjectKey(thread)))
-    )
-      continue;
-    const match = byThread.get(key);
+    if (!permitted(thread) || incidents.has(key)) continue;
+    const wall = walls.get(key);
+    const explicit = wall?.kind === "needs_human";
+    if (!explicit && effectiveSnoozed(thread, { now: input.now })) continue;
     const status = resolveThreadListStatus(thread);
-    const snoozed = effectiveSnoozed(thread, { now: input.now });
-    const nativeRank =
-      status === "approval" || status === "input" || status === "request"
-        ? 3
-        : thread.blockedOnThreadWait || snoozed
-          ? 5
-          : status === "working" || status === "preparing"
-            ? 6
-            : Infinity;
-    const rank = Math.min(match?.rank ?? Infinity, nativeRank);
-    if (!Number.isFinite(rank)) continue;
-    const lane = rank < 5 ? "needs" : rank === 5 ? "waiting" : "now";
-    const state = byEnvironment.get(thread.environmentId);
-    const deadlineAt =
-      match?.deadlineAt ??
-      (snoozed && thread.snoozedUntil && !isIndefiniteSnooze(thread.snoozedUntil)
-        ? thread.snoozedUntil
-        : null);
+    const human = !!wall || status === "approval" || status === "input" || status === "request";
+    if (!human && (thread.settledOverride === "settled" || thread.settledAt)) continue;
+    const state = byEnvironment.get(thread.environmentId)!;
+    const slot = slots.get(key);
+    const wait = waits.get(key);
+    const run = thread.latestRun;
+    const task = tasks.get(key);
+    const cached = reviews.get(key);
+    const overview = cached && (!cached.runId || cached.runId === run?.runId) ? cached : undefined;
+    const active =
+      status === "working" ||
+      status === "preparing" ||
+      !!thread.blockedOnThreadWait ||
+      (thread.runningSubagentCount ?? 0) > 0 ||
+      thread.pendingBackgroundTasks.length > 0;
+    const duration =
+      Date.parse(run?.completedAt ?? "") - Date.parse(run?.startedAt ?? run?.requestedAt ?? "");
+    const spawned =
+      thread.source.createdBy === "agent" ||
+      thread.delegatedFrom ||
+      thread.lineage.relationshipToParent === "subagent";
+    const complete =
+      run?.status === "completed" && (duration >= 120_000 || spawned || task?.mode === "probe");
+    const ready =
+      !active &&
+      (overview ||
+        complete ||
+        task?.phase === "ready_for_review" ||
+        thread.hasActionableProposedPlan);
+    const authored = Date.parse(thread.latestUserAuthoredMessageAt ?? "");
+    const steering = now >= authored && now - authored < 120_000 && !thread.blockedOnThreadWait;
+    const high = input.highPriorityThreadKeys?.has(key);
+    const commitment = !!slot || !!thread.pinnedAt || high || steering;
+    const lane = human
+      ? "blocked"
+      : ready
+        ? "review"
+        : commitment && !wait
+          ? "now"
+          : active || wait
+            ? "working"
+            : null;
+    if (!lane) continue;
+    const rank =
+      lane === "blocked"
+        ? explicit
+          ? 0
+          : status === "approval"
+            ? 1
+            : wall?.kind === "review_budget"
+              ? 3
+              : 2
+        : lane === "now"
+          ? slot
+            ? 4
+            : high || thread.pinnedAt
+              ? 5
+              : 6
+          : lane === "review"
+            ? 7
+            : 8;
     rows[lane].push({
       thread,
       rank,
-      deadlineAt,
-      receded: match?.receded ?? (!!state && state.status !== "live"),
+      receded: state.status !== "live",
+      deadlineAt: wall?.deadlineAt ?? wait?.deadlineAt ?? slot?.deadlineAt ?? null,
+      ...(wall ? { wall: wall.kind } : {}),
+      ...(lane === "now" && slot?.activeSlot ? { slot: slot.activeSlot } : {}),
+      ...(lane === "working" && wait ? { externalWait: true } : {}),
+      ...(overview ? { overview } : {}),
     });
-    if (lane === "now")
-      activeCounts.set(thread.environmentId, (activeCounts.get(thread.environmentId) ?? 0) + 1);
   }
-  rows.needs.sort((a, b) => a.rank - b.rank);
-  rows.waiting.sort((a, b) => (a.deadlineAt ?? "~").localeCompare(b.deadlineAt ?? "~"));
+  rows.blocked.sort((a, b) => a.rank - b.rank);
+  const extraBlocked = rows.blocked.splice(2);
+  rows.now.sort((a, b) => a.rank - b.rank);
+  for (const row of rows.now.splice(4)) {
+    const t = row.thread;
+    if (
+      t.runtime &&
+      ["preparing", "queued", "starting", "running", "waiting"].includes(t.runtime.status)
+    )
+      rows.working.push({ ...row, rank: 8 });
+  }
+  rows.working.sort((a, b) => (a.deadlineAt ?? "~").localeCompare(b.deadlineAt ?? "~"));
   const asOf = servers.flatMap((s) => (s.board ? [s.board.updatedAt] : [])).sort()[0] ?? null;
-  const over = servers.reduce((total, server) => {
-    const cap = server.board?.activeSlots.cap;
-    return (
-      total + (cap == null ? 0 : Math.max(0, (activeCounts.get(server.environmentId) ?? 0) - cap))
-    );
+  const over = servers.reduce((total, s) => {
+    const cap = s.board?.activeSlots.cap;
+    const count = rows.now.filter(
+      (r) => r.thread.environmentId === s.environmentId && slots.has(keyOf(r.thread)),
+    ).length;
+    return total + (cap == null ? 0 : Math.max(0, count - cap));
   }, 0);
   const shelf = (lane: FocusLane): FocusShelf => ({
     rows: rows[lane],
@@ -234,10 +456,19 @@ export function selectFocus(input: {
     asOf,
     over: lane === "now" ? over : 0,
   });
-  const shelves = { needs: shelf("needs"), now: shelf("now"), waiting: shelf("waiting") };
+  const shelves = {
+    blocked: shelf("blocked"),
+    now: shelf("now"),
+    review: shelf("review"),
+    working: shelf("working"),
+  };
   return {
+    watch,
+    extraBlocked,
     shelves,
-    empty: focusLanes.every((lane) => !rows[lane].length && shelves[lane].status === "live"),
+    empty:
+      !watch.length &&
+      focusLanes.every((lane) => !rows[lane].length && shelves[lane].status === "live"),
     signIn: servers.filter((s) => s.status === "unauthorized").map((s) => s.environmentId),
     retry: servers
       .filter(
@@ -288,26 +519,28 @@ export function focusCountdown(deadlineAt: string | null, now: string, resolve: 
   };
 }
 
-/** A refresh, remount, scope change or reconnect is not a new interrupt. */
+/** Existing requests are quiet on startup, reconnect and evidence-only changes. */
 export function createFocusInterruptTracker() {
-  const prior = new Map<string, Set<string>>();
+  const prior = new Map<EnvironmentId, Set<string>>();
   return (servers: readonly FocusServer[]) => {
     const entered: FocusItem[] = [];
     for (const server of servers) {
-      if (!server.board || server.status !== "live") continue;
-      for (const source of ["pager", "threads"] as const) {
-        if (server.board.sources[source].status !== "fresh") continue;
-        const key = server.environmentId + ":" + source;
-        const before = prior.get(key);
-        const next = new Set<string>();
-        for (const item of server.board.needsYou) {
-          if (item.source !== source || (item.kind !== "incident" && item.kind !== "needs_human"))
-            continue;
-          next.add(item.id);
-          if (before && !before.has(item.id)) entered.push(item);
-        }
-        prior.set(key, next);
+      const { environmentId, board } = server;
+      if (!board || server.status !== "live" || board.sources.threads.status !== "fresh") continue;
+      const before = prior.get(environmentId);
+      const next = new Set<string>();
+      for (const item of board.needsYou) {
+        if (
+          item.source !== "threads" ||
+          item.kind !== "needs_human" ||
+          !itemIsFresh(server, item) ||
+          board.incidents.some((i) => i.threadId === item.threadId)
+        )
+          continue;
+        next.add(item.id);
+        if (before && !before.has(item.id)) entered.push(item);
       }
+      prior.set(environmentId, next);
     }
     return entered;
   };

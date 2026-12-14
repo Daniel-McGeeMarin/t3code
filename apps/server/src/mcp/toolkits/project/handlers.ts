@@ -602,7 +602,10 @@ const launchesThread = McpToolAccess.startsThreads(
         projectId,
         title: firstLineTitle(input.title) ?? input.title,
         ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
-        ...(input.generateTitle === true ? {} : { titleRenamed: true }),
+        ...(input.generateTitle === true ||
+        (linkOrigin !== undefined && input.workflowRun !== undefined)
+          ? {}
+          : { titleRenamed: true }),
         modelSelection,
         runtimeMode: startedRuntimeMode,
         interactionMode,

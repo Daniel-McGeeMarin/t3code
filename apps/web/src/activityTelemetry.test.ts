@@ -42,10 +42,7 @@ describe("activityTelemetry", () => {
 
   it("parses direct, threads, and linked routes", () => {
     expect(
-      parseRoutePath(
-        "/local/2fdb4159-7b02-4cab-9cdd-0743a21635f3",
-        "monolith / fix bug",
-      ),
+      parseRoutePath("/local/2fdb4159-7b02-4cab-9cdd-0743a21635f3", "monolith / fix bug"),
     ).toEqual({
       thread_id: "2fdb4159-7b02-4cab-9cdd-0743a21635f3",
       environment_id: "local",

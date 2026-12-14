@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { EnvironmentId, ThreadId } from "./baseSchemas.ts";
+import { EnvironmentId, ProjectId, ThreadId } from "./baseSchemas.ts";
 
 export const LedgerKind = Schema.Literals([
   "charter",
@@ -39,30 +39,7 @@ export const FactoryCapsule = Schema.Struct({
   humanSpineCount: Schema.Int,
 });
 export type FactoryCapsule = typeof FactoryCapsule.Type;
-const LineageNode = Schema.Struct({
-  threadId: Schema.String,
-  title: Schema.String,
-  relationship: Schema.Literals(["root", "detour", "spinoff", "fork", "subagent"]),
-  depth: Schema.Int,
-  status: Schema.String,
-  settled: Schema.Boolean,
-  latestCharter: Schema.NullOr(Schema.String),
-  activeArtifactCount: Schema.Int,
-  openBlockers: Schema.Int,
-  updatedAt: Schema.String,
-});
-export type LineageTreeNode = typeof LineageNode.Type & {
-  readonly children: ReadonlyArray<LineageTreeNode>;
-};
-export const LineageTreeNode: Schema.Codec<LineageTreeNode> = Schema.Struct({
-  ...LineageNode.fields,
-  children: Schema.Array(Schema.suspend(() => LineageTreeNode)),
-});
-export const FactoryLineage = Schema.Struct({
-  roots: Schema.Array(LineageTreeNode),
-  totalThreads: Schema.Int,
-});
-export type FactoryLineage = typeof FactoryLineage.Type;
+const relationship = Schema.Literals(["root", "detour", "spinoff", "fork", "subagent"]);
 const RecallHit = Schema.Struct({
   threadId: Schema.String,
   threadTitle: Schema.String,
@@ -75,7 +52,7 @@ const RecallHit = Schema.Struct({
 });
 export const RecallMatchingNode = Schema.Struct({
   ...RecallHit.fields,
-  relationship: LineageNode.fields.relationship,
+  relationship,
   settled: Schema.Boolean,
 });
 export type RecallMatchingNode = typeof RecallMatchingNode.Type;
@@ -155,6 +132,11 @@ export const FocusItem = Schema.Struct({
 export type FocusItem = typeof FocusItem.Type;
 
 export const FocusIncident = Schema.Struct({
+  threadId: Schema.optionalKey(ThreadId),
+  environmentId: Schema.optionalKey(EnvironmentId),
+  nodeId: Schema.optionalKey(Schema.String),
+  needsDecision: Schema.optionalKey(Schema.Boolean),
+  priority: Schema.optionalKey(Schema.String),
   id: Schema.NonEmptyString,
   generation: Schema.NonEmptyString,
   evidenceRev: Schema.NullOr(Schema.Int),
@@ -188,22 +170,210 @@ export const FocusSlot = Schema.Struct({
   id: Schema.NonEmptyString,
   title: Schema.String,
   lane: Schema.Literals(["now", "waiting"]),
+  activeSlot: Schema.optionalKey(Schema.Int),
   deadlineAt: nullable,
 });
 export type FocusSlot = typeof FocusSlot.Type;
+const mode = Schema.Literals(["probe", "ship"]);
+const executionPhase = Schema.Literals([
+  "idle",
+  "starting",
+  "working",
+  "proving",
+  "ready_for_review",
+  "completed",
+]);
+export const FocusOverview = Schema.Struct({
+  threadId: ThreadId,
+  runId: nullable,
+  goal: Schema.String,
+  whatChanged: Schema.String,
+  verifiedStatus: Schema.String,
+  sharpestRisk: Schema.String,
+  safeToClose: Schema.NullOr(Schema.Boolean),
+});
+export type FocusOverview = typeof FocusOverview.Type;
+const slotUsage = {
+  used: Schema.NullOr(Schema.Int),
+  cap: Schema.NullOr(Schema.Int),
+  incidentBorrowed: Schema.optionalKey(Schema.Int),
+};
 export const FactoryOpsStrip = Schema.Struct({
+  reviews: Schema.optionalKey(Schema.Array(FocusOverview)),
+  taskLinks: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        threadId: ThreadId,
+        nodeId: Schema.String,
+        mode,
+        phase: Schema.NullOr(executionPhase),
+      }),
+    ),
+  ),
   environmentId: EnvironmentId,
   incidents: Schema.Array(FocusIncident),
+  intakeCount: Schema.optionalKey(Schema.Int),
   needsYou: Schema.Array(FocusItem),
   activeSlots: Schema.Struct({
-    used: Schema.NullOr(Schema.Int),
-    cap: Schema.NullOr(Schema.Int),
+    ...slotUsage,
     items: Schema.Array(FocusSlot),
   }),
   sources: Schema.Record(FocusSource, sourceStatus),
   updatedAt: Schema.String,
 });
 export type FactoryOpsStrip = typeof FactoryOpsStrip.Type;
+
+const mainSlot = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 }));
+const kind = Schema.Literals(["goal", "lever", "task", "incident"]);
+const taskFields = {
+  id: Schema.NonEmptyString,
+  title: Schema.String,
+  kind,
+  icon: nullable,
+  priority: Schema.String,
+  description: Schema.String,
+  starterPrompt: nullable,
+};
+export const FactoryGraphNode = Schema.Struct({
+  ...taskFields,
+  status: Schema.String,
+  triageState: Schema.Literals(["intake", "placed", "parked"]),
+  mode,
+  effectivePriority: Schema.String,
+  activeSlot: Schema.NullOr(mainSlot),
+  unlocksCount: Schema.Int,
+  unlocksIds: Schema.Array(Schema.String),
+  blockedBy: Schema.Array(Schema.String),
+  parentId: nullable,
+  project: nullable,
+  acceptance: nullable,
+  contextPacket: nullable,
+  reportSummary: nullable,
+  reportRef: nullable,
+  proposedPrereqs: Schema.Array(Schema.Struct(taskFields)),
+  execution: Schema.NullOr(
+    Schema.Struct({
+      attemptId: nullable,
+      environmentId: Schema.NullOr(EnvironmentId),
+      threadId: Schema.NullOr(ThreadId),
+      phase: executionPhase,
+    }),
+  ),
+  deadlineAt: nullable,
+  threadId: Schema.NullOr(ThreadId),
+  environmentId: Schema.NullOr(EnvironmentId),
+  threadStatus: nullable,
+  doneAt: nullable,
+  updatedAt: Schema.String,
+  revision: Schema.NullOr(Schema.Union([Schema.Int, Schema.String])),
+});
+export type FactoryGraphNode = typeof FactoryGraphNode.Type;
+export const FactoryGraphEdge = Schema.Struct({
+  from: Schema.NonEmptyString,
+  to: Schema.NonEmptyString,
+  kind: Schema.Literals(["blocks", "parent", "retires"]),
+});
+export type FactoryGraphEdge = typeof FactoryGraphEdge.Type;
+export const FactoryGraphResponse = Schema.Struct({
+  environmentId: EnvironmentId,
+  updatedAt: Schema.String,
+  nodes: Schema.Array(FactoryGraphNode),
+  completedNodes: Schema.Array(FactoryGraphNode),
+  edges: Schema.Array(FactoryGraphEdge),
+  leverageRanking: Schema.Array(Schema.String),
+  intakeCount: Schema.Int,
+  activeSlots: Schema.Struct(slotUsage),
+  sources: FactoryOpsStrip.fields.sources,
+});
+export type FactoryGraphResponse = typeof FactoryGraphResponse.Type;
+
+const tier = Schema.Literals(["1m", "5m", "15m"]);
+export const FactoryGraphReport = Schema.Struct({
+  environmentId: EnvironmentId,
+  nodeId: Schema.NonEmptyString,
+  source: Schema.Literals(["checkin", "ledger"]),
+  tier,
+  summary: Schema.String,
+  body: Schema.String,
+  verifiedStatus: nullable,
+  safeToClose: Schema.NullOr(Schema.Boolean),
+});
+export type FactoryGraphReport = typeof FactoryGraphReport.Type;
+const nodeId = Schema.NonEmptyString.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/));
+const requestId = Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(128)));
+const subject = {
+  environmentId: EnvironmentId,
+  nodeId,
+  expectedRevision: Schema.optionalKey(Schema.Int),
+};
+const newTask = {
+  title: Schema.NonEmptyString.check(Schema.isMaxLength(300)),
+  description: Schema.optionalKey(Schema.String),
+  kind: Schema.optionalKey(kind),
+  priority: Schema.optionalKey(Schema.Literals(["p0", "p1", "p2", "p3"])),
+  mode: Schema.optionalKey(mode),
+  icon: Schema.optionalKey(nullable),
+  starterPrompt: Schema.optionalKey(nullable),
+  project: Schema.optionalKey(nullable),
+  acceptance: Schema.optionalKey(nullable),
+  contextPacket: Schema.optionalKey(nullable),
+  requestId,
+};
+export const FactoryGraphAction = Schema.Union([
+  Schema.Struct({ environmentId: EnvironmentId, action: Schema.Literal("triage"), requestId }),
+  Schema.Struct({
+    environmentId: EnvironmentId,
+    action: Schema.Literal("create"),
+    ...newTask,
+    dependsOn: Schema.optionalKey(Schema.Array(nodeId)),
+    blocks: Schema.optionalKey(Schema.Array(nodeId)),
+  }),
+  Schema.Struct({
+    ...subject,
+    action: Schema.Literals(["add_followup", "attach_child"]),
+    ...newTask,
+  }),
+  Schema.Struct({
+    ...subject,
+    action: Schema.Literal("promote"),
+    slot: Schema.optionalKey(mainSlot),
+  }),
+  Schema.Struct({
+    ...subject,
+    action: Schema.Literals(["park", "unpark", "done", "accept_prereqs"]),
+  }),
+  Schema.Struct({
+    ...subject,
+    action: Schema.Literal("start"),
+    projectId: Schema.optionalKey(ProjectId),
+    starterPrompt: Schema.optionalKey(nullable),
+  }),
+  Schema.Struct({ ...subject, action: Schema.Literal("save_prompt"), starterPrompt: nullable }),
+  Schema.Struct({
+    ...subject,
+    action: Schema.Literals(["link", "unlink"]),
+    targetNodeId: nodeId,
+    edgeKind: FactoryGraphEdge.fields.kind,
+  }),
+  Schema.Struct({
+    ...subject,
+    action: Schema.Literal("submit_report"),
+    tier,
+    summary: Schema.NonEmptyString,
+    body: Schema.NonEmptyString,
+    verifiedStatus: Schema.NonEmptyString,
+    safeToClose: Schema.Boolean,
+  }),
+]);
+export type FactoryGraphAction = typeof FactoryGraphAction.Type;
+export const FactoryGraphActionResult = Schema.Struct({
+  environmentId: EnvironmentId,
+  nodeId: nullable,
+  threadId: Schema.optionalKey(ThreadId),
+  draft: Schema.optionalKey(Schema.String),
+  runId: Schema.optionalKey(Schema.String),
+});
+export type FactoryGraphActionResult = typeof FactoryGraphActionResult.Type;
 
 export const FactoryOpsAction = Schema.Struct({
   ...target,

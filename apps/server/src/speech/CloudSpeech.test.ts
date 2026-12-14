@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as TestClock from "effect/testing/TestClock";
 import { expect, vi } from "vite-plus/test";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
@@ -635,8 +636,7 @@ it.effect("streams REST cloud providers incrementally on pauses so finish is fas
       yield* stream.feed(new Uint8Array(speechSecond.buffer));
     }
     yield* stream.feed(new Uint8Array(silenceHalfSecond.buffer));
-    yield* Effect.yieldNow;
-    yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 25)));
+    yield* TestClock.adjust(0);
 
     // First clause should already be transcribed and surfaced before finish().
     const tailSpeech = new Float32Array(8_000).fill(0.2);

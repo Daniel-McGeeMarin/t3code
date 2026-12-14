@@ -4,11 +4,15 @@ import type { Candidate, Feed } from "./BoardProjection.ts";
 import { decode, isCurrent, type SourceIO } from "./SourceIO.ts";
 
 const text = Schema.optional(Schema.NullOr(Schema.String));
-const record = Schema.Struct({
+export const record = Schema.Struct({
   id: Schema.NonEmptyString,
   title: Schema.NonEmptyString,
   status: Schema.String,
   kind: text,
+  priority: text,
+  triage_state: text,
+  active_slot: Schema.optional(Schema.NullOr(Schema.Union([Schema.Int, Schema.String]))),
+  incident_capacity: text,
   source_key: text,
   source: text,
   handoff_id: text,
@@ -20,15 +24,33 @@ const record = Schema.Struct({
   t3_thread_id: text,
   t3_environment_id: text,
   detail: text,
-  t3_threads: Schema.optional(
-    Schema.Array(Schema.Struct({ thread_id: Schema.String, environment_id: text })),
+  mode: text,
+  execution: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        attempt_id: text,
+        environment_id: text,
+        thread_id: text,
+        phase: Schema.Literals([
+          "idle",
+          "starting",
+          "working",
+          "proving",
+          "ready_for_review",
+          "completed",
+        ]),
+      }),
+    ),
   ),
-  attention_reasons: Schema.optional(Schema.Array(Schema.String)),
+  t3_threads: Schema.optional(
+    Schema.NullOr(Schema.Array(Schema.Struct({ thread_id: Schema.String, environment_id: text }))),
+  ),
+  attention_reasons: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
   blocking_contract: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
         deadline: text,
-        continuation_ref: Schema.optional(Schema.Struct({ t3_thread_id: text })),
+        continuation_ref: Schema.optional(Schema.NullOr(Schema.Struct({ t3_thread_id: text }))),
       }),
     ),
   ),
@@ -42,16 +64,33 @@ const board = decode(
     now_slots: records,
     blocked_countdowns: records,
     needs_you: records,
-    slot_cap: Schema.Struct({ main_used: Schema.Int, main_cap: Schema.Int }),
+    intake_count: Schema.optional(Schema.Int),
+    slot_cap: Schema.Struct({
+      main_used: Schema.Int,
+      main_cap: Schema.Int,
+      incident_borrowed: Schema.optionalKey(Schema.Int),
+    }),
   }),
 );
 const incoming = decode("Handoffs", Schema.Struct({ ok: Schema.Literal(true), handoffs: records }));
 const outgoing = decode("Handoffs", Schema.Struct({ ok: Schema.Literal(true), todos: records }));
 
 function candidate(row: typeof record.Type, prefix: string) {
-  const primary = row.t3_thread_id || row.blocking_contract?.continuation_ref?.t3_thread_id;
+  const primary =
+    row.execution?.thread_id ||
+    row.t3_thread_id ||
+    row.blocking_contract?.continuation_ref?.t3_thread_id;
   const links = [
-    ...(primary ? [{ threadId: primary, environmentId: row.t3_environment_id }] : []),
+    ...(primary
+      ? [
+          {
+            threadId: primary,
+            environmentId: row.execution?.thread_id
+              ? row.execution.environment_id
+              : row.t3_environment_id,
+          },
+        ]
+      : []),
     ...(row.t3_threads ?? []).map((link) => ({
       threadId: link.thread_id,
       environmentId: link.environment_id,
@@ -59,6 +98,7 @@ function candidate(row: typeof record.Type, prefix: string) {
   ];
   return {
     id: prefix + ":" + row.id,
+    nodeId: row.id,
     links,
     title: row.title,
     ...(row.handoff_id || row.source === "handoff"
@@ -81,33 +121,60 @@ function candidate(row: typeof record.Type, prefix: string) {
 export const read = Effect.fn("CheckInSource.read")(function* (io: SourceIO, now: string) {
   const data = yield* io.hub("todos", "board", "--owner", "dan").pipe(Effect.flatMap(board));
   const rows = new Map<string, Candidate>();
-  for (const row of data.now_slots) {
-    rows.set(row.id, { ...candidate(row, "todo"), lane: "now" });
-  }
-  for (const row of data.blocked_countdowns) {
-    rows.set(row.id, { ...candidate(row, "todo"), lane: "waiting" });
-  }
-  for (const row of data.needs_you) {
+  const slots = new Map<number, string>();
+  const countdowns = new Set(data.blocked_countdowns.map((row) => row.id));
+  for (const row of [...data.now_slots, ...data.blocked_countdowns, ...data.needs_you]) {
+    if (row.triage_state === "parked" || row.status === "done" || row.status === "snoozed")
+      continue;
+    const entry = candidate(row, "todo");
+    if (row.kind === "incident") {
+      // Preserve diagnosis links even for overflow. Only the pager or a bound workflow
+      // can supply the actual decision and its current evidence.
+      if (entry.generation)
+        rows.set(row.id, {
+          ...entry,
+          ...(row.priority ? { priority: row.priority } : {}),
+        });
+      continue;
+    }
+    const slot = Number(row.active_slot);
+    const active =
+      Number.isInteger(slot) &&
+      slot >= 1 &&
+      slot <= 4 &&
+      (!slots.has(slot) || slots.get(slot) === row.id);
+    if (active) slots.set(slot, row.id);
     const reasons = row.attention_reasons ?? [];
-    const late = reasons.includes("deadline_breached");
-    const incident = reasons.includes("inactive_incident") || reasons.includes("incident_overflow");
-    if (!late && !incident && !reasons.includes("newly_unblocked")) continue;
+    const late =
+      reasons.includes("deadline_breached") ||
+      (entry.deadlineAt !== null && Date.parse(entry.deadlineAt) <= Date.parse(now));
+    const blocked = row.status === "blocked" || reasons.includes("blocked");
+    if (!active && !countdowns.has(row.id)) continue;
     rows.set(row.id, {
-      ...rows.get(row.id),
-      ...candidate(row, "todo"),
-      kind: late ? "deadline" : "decision",
-      recommendation: late
-        ? "Complete or reschedule this commitment."
-        : incident
-          ? "Assign a responder."
-          : "Resume the unblocked work.",
+      ...entry,
+      ...(active ? { lane: "now" as const, activeSlot: slot } : { lane: "waiting" as const }),
+      ...(active && (late || blocked)
+        ? {
+            kind: late ? ("deadline" as const) : ("decision" as const),
+            recommendation: late
+              ? "Complete or reschedule this commitment."
+              : "Resolve the blocker on this commitment.",
+          }
+        : {}),
     });
   }
   return {
     rows: [...rows.values()],
+    intakeCount: data.intake_count ?? 0,
     asOf: data.generated_at,
     status: isCurrent(now, data.generated_at) ? "fresh" : "stale",
-    capacity: { used: data.slot_cap.main_used, cap: data.slot_cap.main_cap },
+    capacity: {
+      used: data.slot_cap.main_used,
+      cap: data.slot_cap.main_cap,
+      ...(data.slot_cap.incident_borrowed !== undefined
+        ? { incidentBorrowed: data.slot_cap.incident_borrowed }
+        : {}),
+    },
   } satisfies Feed;
 });
 
@@ -116,16 +183,9 @@ export const handoffs = Effect.fn("CheckInSource.handoffs")(function* (io: Sourc
     .hub("handoffs", "list", "--from", "ben", "--status", "open")
     .pipe(Effect.flatMap(incoming));
   return {
-    rows: handoffs
-      .filter((h) => h.status === "queued")
-      .map((row): Candidate => ({
-        ...candidate(row, "handoff"),
-        kind: "handoff",
-        recommendation: row.detail || "Acknowledge this handoff.",
-        consequenceOfDelay: "The sender is waiting for confirmation.",
-        target: { type: "handoff", handoffId: row.id },
-        options: [{ id: "ack", label: "Acknowledge", recommended: true, requireReason: false }],
-      })),
+    rows: [],
+    intakeCount: handoffs.filter((h) => h.status === "queued" && h.triage_state !== "parked")
+      .length,
   } satisfies Feed;
 });
 

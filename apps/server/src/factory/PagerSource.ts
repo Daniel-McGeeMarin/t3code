@@ -38,6 +38,7 @@ const response = decode(
         evidence_rev: Schema.optional(Schema.Int),
         generation: Schema.optional(id),
         fault_class: Schema.NonEmptyString,
+        priority: optionalText,
         blast_scope: optionalText,
         opened_at: time,
         closed_at: Schema.NullOr(time),
@@ -96,12 +97,13 @@ export const read = Effect.fn("PagerSource.read")(function* (
     const whatBroke = alarm?.line || i.note || i.blast_scope || title;
     const closed = i.closed_at !== null || ["CLOSED", "CLEARED", "NOT_OURS"].includes(i.state);
     if (!closed && i.evidence_rev === undefined) fresh = false;
+    const open = !closed && (i.state === "OPEN" || i.state === "ESCALATED");
     const mitigations = i.ledger.map((m) => {
       const ledgerId = String(m.id);
       const pending = pendingUndos.has(ledgerId) && m.status !== "reverted";
       const summary = m.action_kind.replaceAll("_", " ") + " · " + m.target;
       const revertible =
-        !closed &&
+        open &&
         !pending &&
         i.evidence_rev !== undefined &&
         i.fencing_token === m.fencing_token &&
@@ -109,34 +111,25 @@ export const read = Effect.fn("PagerSource.read")(function* (
         m.action_kind === "host_drain" &&
         /^hst_[a-zA-Z0-9_-]+$/.test(m.target) &&
         /^\d+$/.test(ledgerId);
-      if (revertible || pending)
+      if (revertible && i.evidence_rev !== undefined)
         rows.push({
           id: "mitigation:" + ledgerId,
           incidentKey: key,
           generation,
-          kind: "decision",
+          kind: "incident",
+          raisedAt: iso(i.opened_at),
           title: summary,
-          recommendation: pending
-            ? "Verify the outcome of the previous undo."
-            : "Keep this change in place until recovery is verified.",
-          consequenceOfDelay: pending
-            ? "The outcome is still unknown."
-            : "This host remains out of rotation.",
-          ...(revertible && i.evidence_rev !== undefined
-            ? {
-                options: [
-                  { id: "undo", label: "Undo drain", recommended: false, requireReason: true },
-                ],
-                target: {
-                  type: "undo",
-                  ledgerId,
-                  token: i.fencing_token,
-                  incidentKey: key,
-                  evidenceRev: i.evidence_rev,
-                },
-                version: digest(m.status, m.target, i.fencing_token),
-              }
-            : {}),
+          recommendation: "Keep this change in place until recovery is verified.",
+          consequenceOfDelay: "This host remains out of rotation.",
+          options: [{ id: "undo", label: "Undo drain", recommended: false, requireReason: true }],
+          target: {
+            type: "undo",
+            ledgerId,
+            token: i.fencing_token,
+            incidentKey: key,
+            evidenceRev: i.evidence_rev,
+          },
+          version: digest(m.status, m.target, i.fencing_token),
         });
       return {
         id: ledgerId,
@@ -152,25 +145,12 @@ export const read = Effect.fn("PagerSource.read")(function* (
       title,
       whatBroke,
       state: i.state,
+      ...(i.priority ? { priority: i.priority } : {}),
       startedAt: iso(i.opened_at),
       closedAt: i.closed_at === null ? null : iso(i.closed_at),
       evidenceRev: i.evidence_rev ?? null,
       mitigations,
     });
-    if (!closed)
-      rows.push({
-        id: "incident:" + generation,
-        title,
-        incidentKey: key,
-        generation,
-        kind: "incident",
-        raisedAt: iso(i.opened_at),
-        recommendation: whatBroke,
-        consequenceOfDelay:
-          i.state === "FIX_VERIFIED"
-            ? "The fix is verified. Closure is still pending."
-            : "The incident remains open.",
-      });
   }
   return {
     rows,

@@ -3,6 +3,7 @@ import {
   EnvironmentId,
   RunId,
   FactoryOpsStrip,
+  FactoryGraphResponse,
   ThreadId,
   type FocusItem,
   type WorkflowQuestion,
@@ -29,9 +30,11 @@ import {
   successfulProcess,
   thread,
   threadLaunchLayer,
+  threadManagementLayer,
   time,
 } from "./factory.testkit.ts";
 
+const isGraph = Schema.is(FactoryGraphResponse);
 const isBoard = Schema.is(FactoryOpsStrip);
 const action = ({ threadId, id, revision }: FocusItem, optionId: string, reason?: string) => ({
   environmentId,
@@ -58,10 +61,32 @@ const setup = Effect.gen(function* () {
     undoExit: 0,
     pagerExit: 0,
     questions: [] as WorkflowQuestion[],
+    active: [] as object[],
+    needs: [] as object[],
     token: "owner",
     generation: undefined as number | undefined,
     diagnosisThreads: [] as string[],
-    state: "FIX_VERIFIED",
+    state: "OPEN",
+    priority: "p0",
+    incidentStatus: "active",
+    graphParent: null as string | null,
+    rich: false,
+    legacyTodos: undefined as object[] | undefined,
+    capacity: { main_used: 5, main_cap: 4 } as {
+      main_used: number;
+      main_cap: number;
+      incident_borrowed?: number;
+    },
+    startExit: 0,
+    patchExit: 0,
+    execution: null as Record<string, unknown> | null,
+    report: null as Record<string, unknown> | null,
+    starter: "Check the budget" as string | null,
+    incidents: [] as object[],
+    blocks: ["b"],
+    dependsOn: [] as string[],
+    supportDetach: true,
+    overflow: false,
     link: "root" as string | null,
     owner: String(environmentId),
     status: "applied",
@@ -69,12 +94,17 @@ const setup = Effect.gen(function* () {
   const ops = yield* Operations.make.pipe(
     Effect.provide(
       Layer.mergeAll(
+        threadManagementLayer,
         Layer.succeed(ServerEnvironmentIdentity, {
           getEnvironmentId: Effect.succeed(environmentId),
         }),
         Layer.succeed(Workflows.Workflows, {
           ...Workflows.disabled,
           questions: Effect.sync(() => options.questions),
+          start: (name, _input, config) => {
+            writes.push(name + " " + config.idempotencyKey);
+            return Effect.succeed({ runId: "triage-run" });
+          },
           answer: (run, name, value) => {
             answers.push({ run, name, value });
             return Effect.void;
@@ -95,7 +125,7 @@ const setup = Effect.gen(function* () {
           }),
         ),
         Layer.succeed(ProcessRunner.ProcessRunner, {
-          run: ({ command, args, env }) =>
+          run: ({ command, args, env, stdin }) =>
             Effect.gen(function* () {
               const now = yield* nowIso;
               const respond = (data: object, code = 0) => ({
@@ -104,17 +134,23 @@ const setup = Effect.gen(function* () {
                 code: ChildProcessSpawner.ExitCode(code),
               });
               if (command === "hub") {
+                if (args[0] === "todos" && args[1] === "list" && options.legacyTodos)
+                  return respond({ todos: options.legacyTodos });
                 if (args[0] === "todos")
                   return respond(
                     {
                       generated_at: now,
-                      slot_cap: { main_used: 5, main_cap: 4 },
+                      slot_cap: options.capacity,
                       now_slots: [
+                        ...options.active,
                         {
                           id: "task",
                           title: "Investigate",
                           kind: "incident",
-                          status: "active",
+                          active_slot: "incident",
+                          incident_capacity: options.overflow ? "overflow" : "reserved",
+                          priority: options.priority,
+                          status: options.incidentStatus,
                           source_key: "pager:" + generationOf("one", options.token),
                           t3_thread_id: options.link,
                           t3_threads: options.diagnosisThreads.map((thread_id) => ({
@@ -125,11 +161,147 @@ const setup = Effect.gen(function* () {
                         },
                       ],
                       blocked_countdowns: [],
-                      needs_you: [],
+                      needs_you: options.needs,
                     },
                     options.checkinExit,
                   );
-                return respond({ todos: [], handoffs: [] });
+                return respond({
+                  todos: [],
+                  handoffs: Array.from({ length: 22 }, (_, i) => ({
+                    id: "hand" + i,
+                    title: "Handoff",
+                    status: "queued",
+                  })),
+                });
+              }
+              if (args[3] === "hub") {
+                const [method, path] = args.slice(4);
+                const a = {
+                  id: "a",
+                  title: "First",
+                  kind: "lever",
+                  status: "ready",
+                  blocks: options.blocks,
+                  parent_todo_id: options.graphParent,
+                  t3_thread_id: "root",
+                  t3_environment_id: environmentId,
+                  ...(options.rich
+                    ? {
+                        mode: "probe",
+                        revision: 3,
+                        icon: "cache",
+                        description: "Keep build artifacts",
+                        acceptance: "Check cache hit",
+                        report_ref: options.report ? "ref" : null,
+                        proposed_prereqs: [
+                          { id: "p", title: "Measure", starter_prompt: "Compute size" },
+                        ],
+                      }
+                    : {}),
+                };
+                const b = {
+                  id: "b",
+                  title: "Second",
+                  kind: "goal",
+                  status: "ready",
+                  priority: "p0",
+                  triage_state: "intake",
+                  depends_on: options.dependsOn,
+                  ...(options.rich
+                    ? {
+                        revision: options.execution ? 4 : 3,
+                        mode: "ship",
+                        execution: options.execution,
+                        starter_prompt: options.starter,
+                        context_packet: "Queued work",
+                      }
+                    : {}),
+                };
+                if (path?.startsWith("/graph") && options.legacyTodos) return respond({}, 66);
+                if (path?.startsWith("/graph"))
+                  return respond({
+                    generated_at: now,
+                    nodes: [
+                      a,
+                      b,
+                      ...(path.endsWith("=1") ? [{ ...b, id: "c", triage_state: "parked" }] : []),
+                    ],
+                    edges: [{ from: "a", to: "b", kind: "blocks" }],
+                    ...(options.rich
+                      ? {
+                          completed: [
+                            {
+                              ...a,
+                              id: "past",
+                              status: "done",
+                              done_at: time,
+                              blocks: [],
+                              t3_thread_id: null,
+                            },
+                          ],
+                          completed_edges: [{ from: "past", to: "a", kind: "blocks" }],
+                        }
+                      : {}),
+                    intake_count: 1,
+                    leverage_ranking: [{ id: "a" }],
+                    active_slots: { used: 2, cap: 4 },
+                  });
+                if (method === "GET" && path === "/a/report")
+                  return options.report
+                    ? respond({ report: options.report, report_ref: "ref" })
+                    : respond({}, 66);
+                if (method === "GET") return respond({ todo: path === "/b" ? b : a });
+                writes.push(method + " " + path);
+                const payload = JSON.parse(stdin ?? "{}") as object;
+                if (path === "/b/start") {
+                  expect(payload).toMatchObject({
+                    expected_revision: 3,
+                    environment_id: environmentId,
+                    idempotency_key: expect.any(String),
+                  });
+                  if (options.startExit) return respond({}, options.startExit);
+                  options.execution = {
+                    attempt_id: "attempt",
+                    environment_id: environmentId,
+                    phase: "starting",
+                  };
+                  return respond({
+                    attempt_id: "attempt",
+                    todo: { ...b, status: "active", revision: 4, execution: options.execution },
+                  });
+                }
+                if (path === "/a/report") {
+                  options.report = { ...payload };
+                  return respond({ todo: { ...a, report_ref: "ref" } });
+                }
+                if (path === "" || path === "/a/add-followup")
+                  return respond({ todo: { ...payload, id: "created", status: "ready" } });
+                if (path === "/a/accept-prereqs")
+                  return respond({ todo: { ...a, proposed_prereqs: [] } });
+                if (path === "/a/activate")
+                  return respond({ todo: { ...a, status: "active", ...payload } });
+                if (path === "/a/done") return respond({ todo: { ...a, status: "done" } });
+                if (method === "PATCH") {
+                  if (path === "/b") {
+                    if (options.patchExit) return respond({}, options.patchExit);
+                    if ("execution" in payload && payload.execution)
+                      options.execution = { ...payload.execution };
+                    return respond({ todo: { ...b, ...payload } });
+                  }
+                  if ("parent_todo_id" in payload) {
+                    if (payload.parent_todo_id === null && !options.supportDetach)
+                      return respond({ todo: a });
+                    if (options.rich) expect(payload).toHaveProperty("expected_revision", 3);
+                    if (payload.parent_todo_id === null)
+                      expect(payload).toHaveProperty("blocks", options.blocks);
+                    options.graphParent =
+                      typeof payload.parent_todo_id === "string" ? payload.parent_todo_id : null;
+                  }
+                  if ("blocks" in payload && Array.isArray(payload.blocks))
+                    options.blocks = payload.blocks;
+                  return respond({ todo: { ...a, ...payload } });
+                }
+                return respond({}, 66);
               }
               if (command === "gcb-ops") {
                 expect(env).toMatchObject({
@@ -151,6 +323,7 @@ const setup = Effect.gen(function* () {
                   {
                     alarms: [{ incident_id: "a", who: "Test", line: "Late jobs" }],
                     incidents: [
+                      ...options.incidents,
                       {
                         id: 1,
                         state: options.state,
@@ -202,10 +375,11 @@ it.effect(
       expect(generationOf("one", "owner")).toBe(
         "5bbf9e3ee802d5db2808b90340d90e41c59bd054e9c16e3b3cfeee11049ccd0a",
       );
+      options.state = "FIX_VERIFIED";
       const board = yield* ops.sync();
       expect(isBoard(board)).toBe(true);
       expect(JSON.stringify(board)).not.toContain("owner");
-      expect(board.activeSlots).toMatchObject({ used: 5, cap: 4, items: [{ threadId: "root" }] });
+      expect(board.activeSlots).toMatchObject({ used: 5, cap: 4, items: [] });
       expect(board.incidents).toMatchObject([
         {
           state: "FIX_VERIFIED",
@@ -213,17 +387,48 @@ it.effect(
           title: "Test · Queue",
           whatBroke: "Late jobs",
           mitigations: [
-            { status: "applied", revertible: true },
+            { status: "applied", revertible: false },
             { status: "intent", revertible: false },
           ],
         },
       ]);
-      expect(board.needsYou.map((i) => i.threadId)).toEqual(["root", "root"]);
+      expect(board.needsYou).toEqual([]);
       options.state = "CLOSED";
       yield* TestClock.adjust("31 seconds");
       expect((yield* ops.strip()).needsYou).toEqual([]);
       expect(launched).toEqual([]);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("keeps passive notices, overflow and intake out of Focus without creating threads", () =>
+  Effect.gen(function* () {
+    const { ops, options, launched } = yield* setup;
+    options.link = null;
+    options.questions = [
+      {
+        runId: "backlog",
+        thread: null,
+        name: "later",
+        askedAt: time,
+        request: { title: "Later?", choices: ["yes"] },
+      },
+    ];
+    for (const [status, priority, overflow, incidentStatus] of [
+      ["intent", "p0", false, "active"],
+      ["applied", "p2", false, "active"],
+      ["applied", "p0", true, "active"],
+      ["applied", "p0", false, "ready"],
+    ] as const) {
+      Object.assign(options, { status, priority, overflow, incidentStatus });
+      yield* TestClock.adjust("31 seconds");
+      const board = yield* ops.sync();
+      expect(board.needsYou).toEqual([]);
+      expect(board.incidents).toHaveLength(1);
+      expect(board.intakeCount).toBe(22);
+      expect(board.sources.checkin.status).toBe("fresh");
+    }
+    expect(launched).toEqual([]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect("leaves a shared incident with its linked server when a local thread id collides", () =>
@@ -305,8 +510,8 @@ it.effect(
       });
       options.questions = [ask(3, 7)];
       const board = yield* ops.sync();
-      expect(board.activeSlots.items[0]?.threadId).toBe("current");
-      expect(board.needsYou.map((i) => i.threadId)).toEqual(["current", "current", "current"]);
+      expect(board.activeSlots.items).toEqual([]);
+      expect(board.needsYou.map((i) => i.threadId)).toEqual(["current", "current"]);
       const decision = board.needsYou.find((i) => i.source === "workflows")!;
       expect(decision.options[0]?.id).toBe("yes");
       expect(launched).toEqual([]);
@@ -322,23 +527,19 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect("links a real local thread once, without a provider turn or a side effect on GET", () =>
+it.effect("never launches ghost chats on concurrent sync, refresh or an unlinked escalation", () =>
   Effect.gen(function* () {
     const { ops, options, launched } = yield* setup;
     options.link = null;
-    const first = yield* ops.strip();
-    expect(first.needsYou).toEqual([]);
-    expect(first.sources.pager.status).toBe("stale");
-    expect(launched).toEqual([]);
-    for (const board of yield* Effect.all([ops.sync(), ops.sync()], { concurrency: 2 })) {
-      expect(
-        board.needsYou.every((i) => i.threadId === "new1" && i.environmentId === environmentId),
-      ).toBe(true);
-      expect(board.activeSlots.items[0]?.threadId).toBe("new1");
+    options.state = "ESCALATED";
+    for (const board of yield* Effect.all([ops.strip(), ops.sync(), ops.sync()], {
+      concurrency: 3,
+    })) {
+      expect(board.needsYou).toEqual([]);
+      expect(board.incidents[0]).toMatchObject({ state: "ESCALATED", nodeId: "task" });
+      expect(board.sources.pager.status).toBe("fresh");
     }
-    expect(launched).toHaveLength(1);
-    expect(launched[0]?.initialMessage).toBeUndefined();
-    expect(launched[0]?.title).toBe("Test · Queue");
+    expect(launched).toEqual([]);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
@@ -361,7 +562,7 @@ it.effect(
       options.checkinExit = 77;
       expect(yield* Effect.flip(ops.action(undo))).toMatchObject({ status: 409 });
       const last = yield* ops.strip();
-      expect(last.needsYou).toHaveLength(2);
+      expect(last.needsYou).toHaveLength(0);
       expect(last.sources.pager.status).toBe("stale");
       expect(last.sources.checkin.status).toBe("unauthorized");
       expect(last.sources.threads.status).toBe("fresh");
@@ -383,7 +584,7 @@ it.effect(
       yield* TestClock.adjust("181 seconds");
       const old = yield* ops.strip();
       expect(old.sources.pager.status).toBe("stale");
-      expect(old.needsYou).toHaveLength(2);
+      expect(old.needsYou).toHaveLength(0);
       expect(yield* Effect.flip(ops.action(undo))).toMatchObject({ status: 409 });
       options.sweep = undefined;
       options.detectorsOk = false;
@@ -496,4 +697,438 @@ it.effect(
       yield* ThreadAlerts.update(ThreadId.make("root"), "needs_human", "Again");
       expect(yield* Effect.flip(ops.action(action(ask, "clear")))).toMatchObject({ status: 409 });
     }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("keeps main slots separate from waiting, overdue backlog and a fresh unblock", () =>
+  Effect.gen(function* () {
+    const { ops, options, launched } = yield* setup;
+    options.status = "intent";
+    const task = {
+      id: "placed",
+      status: "active",
+      title: "Placed",
+      active_slot: 1,
+      t3_thread_id: "root",
+    };
+    options.active = [
+      task,
+      { ...task, id: "unlinked", active_slot: 2, t3_thread_id: null },
+      { ...task, id: "obsolete", active_slot: 3, t3_thread_id: "deleted" },
+    ];
+    options.needs = [
+      { ...task, attention_reasons: ["newly_unblocked"] },
+      { ...task, id: "late", active_slot: null, attention_reasons: ["deadline_breached"] },
+    ];
+    const board = yield* ops.sync();
+    expect(board.needsYou).toEqual([]);
+    expect(board.activeSlots.items).toMatchObject([{ threadId: "root", activeSlot: 1 }]);
+    expect(board.sources.checkin.status).toBe("fresh");
+    expect(launched).toEqual([]);
+    options.needs = [{ ...task, attention_reasons: ["deadline_breached"] }];
+    yield* TestClock.adjust("31 seconds");
+    expect((yield* ops.sync()).needsYou).toMatchObject([{ kind: "deadline", threadId: "root" }]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "projects canonical tasks only, filters parked nodes and confirms Check-In mutations",
+  () =>
+    Effect.gen(function* () {
+      const { ops, sql, writes } = yield* setup;
+      yield* thread("child");
+      yield* thread("/root/worker");
+      yield* thread("scratch");
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"worktreePath":"/home/dev/.t3/scratch/job"}' WHERE thread_id='scratch'`;
+      yield* sql`INSERT INTO factory_splits VALUES ('child','root','spinoff')`;
+      yield* sql`UPDATE orchestration_v2_projection_threads SET title='Live title' WHERE thread_id='root'`;
+      const graph = yield* ops.graph(false);
+      expect(isGraph(graph)).toBe(true);
+      expect(graph.intakeCount).toBe(23);
+      expect(graph.nodes.map((n) => n.id)).toEqual(["a", "b"]);
+      expect(graph.nodes[0]).toMatchObject({
+        threadId: "root",
+        threadStatus: "idle",
+        title: "First",
+        revision: null,
+        mode: "probe",
+        proposedPrereqs: [],
+      });
+      expect(graph.completedNodes).toEqual([]);
+      expect(graph.edges).toEqual([{ from: "a", to: "b", kind: "blocks" }]);
+      const all = yield* ops.graph(true);
+      expect(all.nodes.map((n) => n.id)).toEqual(["a", "b", "c"]);
+      expect(all.nodes.find((n) => n.triageState === "parked")?.id).toBe("c");
+      const target = { nodeId: "a", environmentId };
+      expect(
+        yield* Effect.flip(
+          ops.graphAction({ ...target, action: "unlink", edgeKind: "blocks", targetNodeId: "a" }),
+        ),
+      ).toMatchObject({ status: 400 });
+      expect(
+        yield* Effect.flip(ops.graphAction({ ...target, action: "done", nodeId: "thread:root" })),
+      ).toMatchObject({ status: 400 });
+      for (const cmd of [
+        { action: "promote", slot: 1 },
+        { action: "park" },
+        { action: "unpark" },
+        { action: "link", targetNodeId: "b", edgeKind: "parent" },
+        { action: "unlink", targetNodeId: "b", edgeKind: "parent" },
+        { action: "unlink", targetNodeId: "b", edgeKind: "blocks" },
+        { action: "link", targetNodeId: "b", edgeKind: "blocks" },
+        { action: "done" },
+      ] as const)
+        expect(yield* ops.graphAction({ ...target, ...cmd })).toEqual(target);
+      expect(writes).toEqual([
+        "POST /a/activate",
+        "PATCH /a",
+        "PATCH /a",
+        "PATCH /a",
+        "PATCH /a",
+        "PATCH /a",
+        "PATCH /a",
+        "POST /a/done",
+      ]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("rebuilds the DAG from legacy Check-In lists until the graph endpoint is available", () =>
+  Effect.gen(function* () {
+    const { ops, options, launched, writes } = yield* setup;
+    options.capacity = { main_used: 4, main_cap: 4, incident_borrowed: 2 };
+    options.legacyTodos = [
+      { id: "proved", title: "Proof", status: "done", updated_at: time, blocks: ["lever"] },
+      {
+        id: "lever",
+        title: "Cache",
+        status: "active",
+        kind: "lever",
+        active_slot: "2",
+        t3_threads: null,
+        proposed_prereqs: null,
+        attention_reasons: null,
+        depends_on: null,
+      },
+      {
+        id: "goal",
+        title: "Ship",
+        status: "ready",
+        kind: "goal",
+        priority: "p0",
+        blocked_by: [{ id: "lever" }],
+        triage_state: "intake",
+      },
+      { id: "alone", title: "Alone", status: "ready" },
+    ];
+    const graph = yield* ops.graph(false);
+    expect(isGraph(graph)).toBe(true);
+    expect(graph.completedNodes).toMatchObject([{ id: "proved", doneAt: time }]);
+    expect(graph.nodes).toMatchObject([
+      { id: "lever", activeSlot: 2, blockedBy: [], unlocksIds: ["goal"], proposedPrereqs: [] },
+      { id: "goal", blockedBy: ["lever"] },
+      { id: "alone", mode: "probe", threadId: null, blockedBy: [], unlocksCount: 0 },
+    ]);
+    expect(graph.leverageRanking).toEqual(["lever"]);
+    expect(graph.activeSlots).toEqual({ used: 4, cap: 4, incidentBorrowed: 2 });
+    expect(graph.intakeCount).toBe(23);
+    expect(graph.edges).toEqual([
+      { from: "lever", to: "goal", kind: "blocks" },
+      { from: "proved", to: "lever", kind: "blocks" },
+    ]);
+    expect(launched).toEqual([]);
+    expect(writes).toEqual([]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "changes the structural parent with the child's revision, preserving independent blocks",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options, writes } = yield* setup;
+      options.rich = true;
+      options.execution = {
+        attempt_id: "a",
+        phase: "working",
+        thread_id: "other",
+        environment_id: environmentId,
+      };
+      const target = {
+        environmentId,
+        nodeId: "a",
+        targetNodeId: "b",
+        edgeKind: "parent",
+        expectedRevision: 3,
+      } as const;
+      expect(
+        yield* Effect.flip(ops.graphAction({ ...target, action: "link", expectedRevision: 2 })),
+      ).toMatchObject({ status: 409 });
+      yield* ops.graphAction({ ...target, action: "link" });
+      expect(options.graphParent).toBe("b");
+      yield* ops.graphAction({ ...target, action: "unlink" });
+      expect(options.graphParent).toBeNull();
+      expect(options.blocks).toEqual(["b"]);
+      expect(writes).toEqual(["PATCH /a", "PATCH /a"]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "unlinks inverse dependencies and rejects a parent detach ignored by legacy Check-In",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options, writes } = yield* setup;
+      options.blocks = [];
+      options.dependsOn = ["a", "other"];
+      options.graphParent = "b";
+      options.supportDetach = false;
+      const input = { environmentId, nodeId: "a", action: "unlink", targetNodeId: "b" } as const;
+      expect(yield* ops.graphAction({ ...input, edgeKind: "blocks" })).toEqual({
+        environmentId,
+        nodeId: "a",
+      });
+      expect(yield* Effect.flip(ops.graphAction({ ...input, edgeKind: "parent" }))).toMatchObject({
+        status: 409,
+      });
+      expect(writes).toEqual(["PATCH /b", "PATCH /a"]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "reserves a start once, resumes a lost link write and never sends the starter twice",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options, launched, writes } = yield* setup;
+      options.rich = true;
+      const start = {
+        action: "start",
+        environmentId,
+        nodeId: "b",
+        expectedRevision: 3,
+        starterPrompt: "Run the check",
+      } as const;
+      options.startExit = 75;
+      expect(yield* Effect.flip(ops.graphAction(start))).toMatchObject({ status: 409 });
+      expect(launched).toHaveLength(0);
+      options.startExit = 0;
+      options.patchExit = 1;
+      expect(yield* Effect.flip(ops.graphAction(start))).toMatchObject({ status: 503 });
+      options.patchExit = 0;
+      const results = yield* Effect.all([ops.graphAction(start), ops.graphAction(start)], {
+        concurrency: 2,
+      });
+      expect(results.map((r) => r.threadId)).toEqual(["new1", "new1"]);
+      expect(writes).toEqual(["POST /b/start", "POST /b/start", "PATCH /b", "PATCH /b"]);
+      expect(launched).toHaveLength(1);
+      expect(launched[0]).toMatchObject({
+        projectId: "project",
+        initialMessage: { text: "Run the check\n\nQueued work" },
+      });
+      expect(options.execution).toMatchObject({
+        phase: "working",
+        thread_id: "new1",
+        environment_id: environmentId,
+      });
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("loads context as an unsent draft and never launches over an existing chat", () =>
+  Effect.gen(function* () {
+    const { ops, options, launched } = yield* setup;
+    options.rich = true;
+    options.starter = null;
+    expect(yield* ops.graphAction({ action: "start", environmentId, nodeId: "a" })).toMatchObject({
+      threadId: "root",
+    });
+    const result = yield* ops.graphAction({ action: "start", environmentId, nodeId: "b" });
+    expect(result).toMatchObject({ threadId: "new1", draft: "Queued work\n\n" });
+    expect(launched).toHaveLength(1);
+    expect(launched[0]?.initialMessage).toBeUndefined();
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "keeps completed edges out of readiness and routes task creation, prerequisites, triage and reports to their owners",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options, writes } = yield* setup;
+      options.rich = true;
+      const graph = yield* ops.graph(true);
+      expect(isGraph(graph)).toBe(true);
+      expect(graph.nodes[0]).toMatchObject({
+        blockedBy: [],
+        icon: "cache",
+        description: "Keep build artifacts",
+        acceptance: "Check cache hit",
+        proposedPrereqs: [{ title: "Measure", starterPrompt: "Compute size" }],
+      });
+      expect(graph.nodes[1]?.blockedBy).toEqual(["a"]);
+      expect(graph.completedNodes).toMatchObject([
+        { id: "past", doneAt: time, unlocksIds: ["a", "b"] },
+      ]);
+      expect(graph.edges).toContainEqual({ from: "past", to: "a", kind: "blocks" });
+      const subject = { environmentId, nodeId: "a", expectedRevision: 3 };
+      expect(
+        yield* ops.graphAction({
+          action: "create",
+          environmentId,
+          title: "Independent",
+          kind: "lever",
+          mode: "ship",
+          blocks: ["a"],
+        }),
+      ).toMatchObject({ nodeId: "created" });
+      for (const action of ["attach_child", "add_followup"] as const)
+        expect(
+          yield* ops.graphAction({
+            ...subject,
+            action,
+            title: "Investigate",
+            starterPrompt: "Check it",
+          }),
+        ).toMatchObject({ nodeId: "created" });
+      yield* ops.graphAction({
+        ...subject,
+        action: "save_prompt",
+        starterPrompt: "Inspect the queue.",
+      });
+      yield* ops.graphAction({ ...subject, action: "accept_prereqs" });
+      yield* ops.graphAction({
+        ...subject,
+        action: "submit_report",
+        tier: "5m",
+        summary: "Ready",
+        body: "## Evidence\n\nTests passed",
+        verifiedStatus: "Passed",
+        safeToClose: true,
+      });
+      expect(yield* ops.graphReport("a")).toMatchObject({
+        tier: "5m",
+        source: "checkin",
+        body: "## Evidence\n\nTests passed",
+        safeToClose: true,
+      });
+      expect(yield* ops.graphAction({ environmentId, action: "triage" })).toMatchObject({
+        runId: "triage-run",
+      });
+      expect(writes).toEqual([
+        "POST ",
+        "POST ",
+        "POST /a/add-followup",
+        "PATCH /a",
+        "POST /a/accept-prereqs",
+        "POST /a/report",
+        expect.stringMatching(/^plan-triage manual-/),
+      ]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "prepares a review from evidence, omits peer acknowledgements and serves an archived report without an agent",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options, sql, launched } = yield* setup;
+      options.rich = true;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
+      VALUES('run','root',1,'test','completed',${time},${time},'{}')`;
+      for (const [id, role, text] of [
+        ["1", "user", "Keep the cache warm"],
+        [
+          "2",
+          "assistant",
+          "[5m] Cache report\nWhat changed: Reused manifests.\nVerified: 12 checks passed.\nRisk: Missing cache key.",
+        ],
+        ["3", "assistant", 'assistant to=functions.exec\n{"cmd":"ignored"}'],
+        ["4", "assistant", "Copy that."],
+      ] as const)
+        yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json,search_text)
+      VALUES(${id},'root','run',${role},0,${time},${time},${JSON.stringify({ text, createdBy: role === "user" ? "user" : "agent" })},${text})`;
+      const first = yield* ops.strip();
+      expect(first.reviews).toMatchObject([
+        {
+          threadId: "root",
+          goal: "Keep the cache warm",
+          whatChanged: "Reused manifests.",
+          verifiedStatus: "12 checks passed.",
+          sharpestRisk: "Missing cache key.",
+          safeToClose: null,
+        },
+      ]);
+      expect((yield* ops.strip()).reviews[0]).toBe(first.reviews[0]);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at=${time} WHERE thread_id='root'`;
+      expect((yield* ops.strip()).reviews).toEqual([]);
+      const report = yield* ops.graphReport("a");
+      expect(report).toMatchObject({
+        tier: "5m",
+        source: "ledger",
+        body: expect.stringContaining("Reused manifests."),
+      });
+      expect(report.body).not.toMatch(/Copy that|functions|ignored/);
+      expect(launched).toEqual([]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "uses only this run's final answer for a review, retaining older evidence for an archived report",
+  () =>
+    Effect.gen(function* () {
+      const { ops, sql, options } = yield* setup;
+      options.rich = true;
+      for (const [ordinal, id] of ["earlier", "latest"].entries())
+        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
+      VALUES(${id},'root',${ordinal + 1},'test','completed',${time},${time},'{}')`;
+      for (const [id, phase, body] of [
+        [
+          "earlier",
+          "final_answer",
+          "What changed: shipped a different task.\\nVerified: Earlier run passed.",
+        ],
+        ["latest", "commentary", "Verified: stale progress."],
+        ["ack", "final_answer", "Copy that."],
+      ] as const) {
+        const run = id === "earlier" ? "earlier" : "latest";
+        yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json,search_text)
+        VALUES(${id},'root',${run},'assistant',0,${time},${time},${JSON.stringify({ text: body })},${body})`;
+        yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+        VALUES(${id},'root',${run},1,'assistant_message','completed',${time},${JSON.stringify({ messageId: id, phase })})`;
+      }
+      expect((yield* ops.strip()).reviews).toMatchObject([
+        {
+          runId: "latest",
+          verifiedStatus: "Verification not recorded.",
+          whatChanged: "No change summary recorded.",
+          safeToClose: null,
+        },
+      ]);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at=${time} WHERE thread_id='root'`;
+      expect((yield* ops.graphReport("a")).body).toContain("Earlier run passed.");
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("surfaces every active incident including overflow and filters closed incidents", () =>
+  Effect.gen(function* () {
+    const { ops, options } = yield* setup;
+    options.overflow = true;
+    options.incidents = [
+      "OPEN",
+      "OWNED",
+      "CONTAINED",
+      "PROVED",
+      "FIX_VERIFIED",
+      "ESCALATED",
+      "CLEARED",
+    ].map((state, i) => ({
+      id: 100 + i,
+      incident_key: "example" + i,
+      state,
+      fencing_token: "opaque",
+      evidence_rev: 1,
+      fault_class: "Queue",
+      opened_at: 0,
+      closed_at: null,
+      alarms: [],
+      ledger: [],
+    }));
+    const board = yield* ops.strip();
+    expect(board.incidents).toHaveLength(7);
+    expect(board.incidents.at(-1)).toMatchObject({ threadId: "root", needsDecision: false });
+    expect(board.activeSlots.items).toEqual([]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

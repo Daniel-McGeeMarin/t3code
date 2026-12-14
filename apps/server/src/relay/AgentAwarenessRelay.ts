@@ -64,7 +64,7 @@ export class AgentAwarenessRelay extends Context.Service<
   {
     readonly publishThread: (threadId: ThreadId) => Effect.Effect<void>;
     readonly syncFocus: (
-      board: Pick<FactoryOpsStrip, "needsYou" | "sources">,
+      board: Pick<FactoryOpsStrip, "needsYou" | "sources" | "incidents">,
     ) => Effect.Effect<void>;
     readonly drain: Effect.Effect<void>;
     readonly requestCatchUp: () => Effect.Effect<void>;
@@ -988,16 +988,29 @@ export const make = Effect.gen(function* () {
       for (const [id, prior] of focusByThread) {
         if (board.sources[prior.source].status !== "fresh") next.set(id, prior);
       }
-      for (const item of board.needsYou) {
-        if (
-          (item.kind !== "incident" && item.kind !== "needs_human") ||
-          (item.source !== "pager" && item.source !== "threads") ||
-          !item.raisedAt ||
-          board.sources[item.source].status !== "fresh"
-        )
-          continue;
-        if (!next.has(item.threadId) || item.kind === "incident")
-          next.set(item.threadId, { source: item.source, at: item.raisedAt });
+      // An optional mitigation undo is not a wait. Only an escalation or
+      // a live human decision should publish a customer thread as blocked.
+      if (board.sources.pager.status === "fresh") {
+        for (const incident of board.incidents) {
+          if (
+            incident.threadId &&
+            !incident.closedAt &&
+            (incident.state === "ESCALATED" || incident.needsDecision)
+          )
+            next.set(incident.threadId, { source: "pager", at: incident.startedAt });
+        }
+      }
+      if (board.sources.threads.status === "fresh") {
+        for (const item of board.needsYou) {
+          if (
+            item.kind === "needs_human" &&
+            item.source === "threads" &&
+            item.raisedAt &&
+            !item.staleEvidence &&
+            !next.has(item.threadId)
+          )
+            next.set(item.threadId, { source: "threads", at: item.raisedAt });
+        }
       }
       const changed = [...new Set([...focusByThread.keys(), ...next.keys()])].filter(
         (id) => focusByThread.get(id)?.at !== next.get(id)?.at,

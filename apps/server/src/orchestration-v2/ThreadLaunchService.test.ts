@@ -333,6 +333,7 @@ function makeHarness(options: HarnessOptions = {}) {
     Layer.provide(
       Layer.mergeAll(
         layerThreadManagement,
+        layerDatabase,
         layerProjectedProjects,
         layerExternalServices,
         NodeServices.layer,

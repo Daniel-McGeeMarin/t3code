@@ -1891,7 +1891,14 @@ describe("mobile composer drafts", () => {
           "env-1:drifted-model": {
             text: "keep my text",
             attachments: [
-              { id: "bad-image", type: "image", previewUri: "file:///x.png", name: "x.png", mimeType: "image/png", sizeBytes: 10 },
+              {
+                id: "bad-image",
+                type: "image",
+                previewUri: "file:///x.png",
+                name: "x.png",
+                mimeType: "image/png",
+                sizeBytes: 10,
+              },
             ],
             modelSelection: { instanceId: "", model: "" },
           },

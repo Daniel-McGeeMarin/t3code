@@ -25,21 +25,7 @@ export function ComposerDecisionCard({
   const servers = useAtomValue(focusEnvironment.servers);
   const [selected, setSelected] = useState<string | null>(null);
   const requests = pendingDecisions(servers, threadRef.environmentId, threadRef.threadId);
-  const choices = requests.filter(({ item }) => item.options.length);
-  // Attach the pager's description to the corresponding decision or undo. Do not
-  // make the user page through a separate read-only copy of the same incident.
-  const pages = [
-    ...choices,
-    ...requests.filter(
-      ({ item }) =>
-        !item.options.length &&
-        !(
-          item.kind === "incident" &&
-          item.incidentId &&
-          choices.some((c) => c.item.incidentId === item.incidentId)
-        ),
-    ),
-  ];
+  const pages = requests.filter(({ item }) => item.options.length > 0);
   const index = Math.max(
     0,
     pages.findIndex((r) => r.item.id === selected),
@@ -88,6 +74,7 @@ function DecisionRequest({
   const [reason, setReason] = useState("");
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "changed">("idle");
   const [error, setError] = useState<string | null>(null);
+  const review = item.kind === "review_budget";
   const disabled = !fresh || !canOperateThread || status !== "idle";
   const submit = async (option: Choice) => {
     if (disabled || inFlight.current || (option.requireReason && !reason.trim())) return;
@@ -185,7 +172,14 @@ function DecisionRequest({
             {item.deadlineAt ? (
               <p className="text-muted-foreground">{focusTime(item.deadlineAt, true)}</p>
             ) : null}
-            {item.recommendation ? (
+            {review ? (
+              <p className="text-foreground/90">
+                <T>
+                  The agent reached its review limit. Settle this chat, keep working without another
+                  review, or snooze for 24 hours. One extra review applies only to this chat.
+                </T>
+              </p>
+            ) : item.recommendation ? (
               <p className="whitespace-pre-line text-foreground/90">
                 {item.options.length && item.kind !== "needs_human" ? (
                   <span className="me-2 font-medium text-muted-foreground">
@@ -195,7 +189,7 @@ function DecisionRequest({
                 <bdi>{item.recommendation}</bdi>
               </p>
             ) : null}
-            {item.consequenceOfDelay ? (
+            {!review && item.consequenceOfDelay ? (
               <p className="text-foreground/90">
                 <span className="me-2 font-medium text-muted-foreground">
                   <T>If this waits</T>
@@ -205,9 +199,11 @@ function DecisionRequest({
             ) : null}
             {item.options.length > 0 && !confirm ? (
               <div className="pt-1">
-                <p className="mb-1 text-muted-foreground">
-                  <T>Choose a response</T>
-                </p>
+                {!review ? (
+                  <p className="mb-1 text-muted-foreground">
+                    <T>Choose a response</T>
+                  </p>
+                ) : null}
                 <div className="flex flex-wrap gap-1.5">
                   {item.options.map((option) => (
                     <Button

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildPrContentPrompt } from "./textGenerationPrompts.ts";
+import { buildPrContentPrompt, buildThreadTitlePrompt } from "./textGenerationPrompts.ts";
 import { normalizeCliError } from "./textGenerationUtils.ts";
 
 describe("normalizeCliError", () => {
@@ -41,4 +41,20 @@ describe("buildPrContentPrompt", () => {
     expect(prompt).toContain("Always leave the PR/MR description completely empty.");
     expect(prompt).not.toContain(requiredHeadings);
   });
+});
+
+it("differentiates sibling landmarks on both title passes while preserving custom style", () => {
+  const input = {
+    message: "The cache misses are fixed. Investigate lint.",
+    existingSiblingTitles: ["Acme cache", "guest v2 split"],
+  };
+  for (const previousTitle of [undefined, "Incident responder"]) {
+    const { prompt } = buildThreadTitlePrompt({ ...input, previousTitle });
+    expect(prompt).toContain("24 characters");
+    expect(prompt).toContain(JSON.stringify(input.existingSiblingTitles));
+    expect(prompt).toContain("distinct");
+  }
+  const { prompt } = buildThreadTitlePrompt({ ...input, instructions: "Use a sentence." });
+  expect(prompt).toContain("Use a sentence.");
+  expect(prompt).not.toContain("24 characters");
 });

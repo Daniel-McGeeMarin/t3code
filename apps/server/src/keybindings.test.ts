@@ -148,6 +148,41 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     }).pipe(Effect.provide(layerKeybindings())),
   );
 
+  it.effect("loads valid shortcuts around retired and newer commands without config issues", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+      const custom = [
+        { key: "alt+l", command: "sidebar.focus" },
+        { key: "alt+c", command: "thread.critical" },
+        { key: "alt+b", command: "thread.background" },
+        { key: "alt+d", command: "sidebar.backgroundAgents" },
+        { key: "alt+p", command: "future.command" },
+        { key: "alt+r", command: "script.run-tests.run" },
+      ];
+      yield* fs.writeFileString(keybindingsConfigPath, JSON.stringify(custom));
+      const keybindings = yield* Keybindings.Keybindings;
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
+      const state = yield* keybindings.getSnapshot;
+      assert.deepEqual(state.issues, []);
+      assert.deepEqual(
+        state.keybindings
+          .filter(
+            (rule) => rule.command === "sidebar.focus" || rule.command === "script.run-tests.run",
+          )
+          .map(({ command, shortcut }) => [command, shortcut.key]),
+        [
+          ["sidebar.focus", "l"],
+          ["script.run-tests.run", "r"],
+        ],
+      );
+      assert.deepEqual(
+        JSON.parse(yield* fs.readFileString(keybindingsConfigPath)).slice(-custom.length),
+        custom,
+      );
+    }).pipe(Effect.provide(layerKeybindings())),
+  );
+
   it.effect("ignores invalid entries in runtime and reports them as issues", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -157,7 +192,7 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
         JSON.stringify([
           { key: "mod+j", command: "terminal.toggle" },
           { key: "mod+shift+d+o", command: "terminal.new" },
-          { key: "mod+x", command: "invalid.command" },
+          { key: "mod+x", command: 45 },
           { key: "mod+", command: "sidebar.toggle" },
           { key: "mod+a+++", command: "sidebar.toggle" },
           { key: "mod+shift k", command: "commandPalette.toggle" },
@@ -474,7 +509,7 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
         key: "mod+shift+r",
         command: "script.run-tests.run",
       });
-      assert.equal(saved.issues.length, 2);
+      assert.equal(saved.issues.length, 1);
       assert.deepEqual(yield* persisted, [
         { key: "mod+r", command: "script.run-tests.run" },
         futureCommand,
@@ -495,7 +530,7 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
       assert.deepEqual(removed.issues, issues);
       assert.deepEqual(
         issues.map((issue) => issue.kind === "keybindings.invalid-entry" && issue.index),
-        [0, 1],
+        [1],
       );
     }).pipe(Effect.provide(layerKeybindings())),
   );

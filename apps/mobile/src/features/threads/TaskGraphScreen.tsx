@@ -1,0 +1,1353 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  StackActions,
+  useNavigation,
+  usePreventRemove,
+  type StaticScreenProps,
+} from "@react-navigation/native";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
+import { focusTime } from "@t3tools/client-runtime/state/focus";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import {
+  bandLabel,
+  connectorTileHeight,
+  visibleConnectorTiles,
+  graphIndex,
+  graphLayers,
+  graphLayout,
+  graphSubject,
+  initialGraphFilter,
+  landmark,
+  leverageLabel,
+  matchTaskProject,
+  phaseLabel,
+  slotUsageLabel,
+  taskBand,
+  taskChain,
+  taskIcon,
+  taskCardLabel,
+  taskKindLabel,
+  taskPhase,
+  taskPreview,
+  type GraphIndex,
+  type Task,
+  type GraphFilter,
+} from "@t3tools/client-runtime/state/task-graph";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type FactoryGraphAction,
+  type FactoryGraphActionResult,
+  type FactoryGraphResponse,
+  type ProjectId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
+import { useGT, useMessages } from "gt-react-native";
+import { useRef, useState, type ReactNode } from "react";
+import { Pressable, StyleSheet, ScrollView, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import Svg, { Circle, Path } from "react-native-svg";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { AppBar } from "../../components/ui/AppBar";
+import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { Button } from "../../components/ui/Button";
+import { ScreenContent } from "../../components/ui/ScreenContent";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { cn } from "../../lib/cn";
+import { useResolveClassNames } from "uniwind";
+import { RefreshControl } from "../../components/ui/RefreshControl";
+import { uuidv4 } from "../../lib/uuid";
+import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
+import { useProjects } from "../../state/entities";
+import { focusEnvironment } from "../../state/focus";
+import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentScope } from "../../state/session";
+import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  getComposerDraftSnapshot,
+  isComposerDraftEmpty,
+  setComposerDraftText,
+} from "../../state/use-composer-drafts";
+import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
+import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
+import { useOpenLinkedThread } from "./useOpenLinkedThread";
+
+const colorOf = (style: ReturnType<typeof useResolveClassNames>) =>
+  String((StyleSheet.flatten(style) as Record<string, unknown>).color ?? "transparent");
+
+type GraphTarget = {
+  readonly environmentId: EnvironmentId;
+  readonly nodeId?: string;
+};
+type Creation = { kind: "create" } | { kind: "attach_child" | "add_followup"; parent: Task };
+interface Actions {
+  readonly environmentId: EnvironmentId;
+  readonly disabled: boolean;
+  readonly readOnly: boolean;
+  readonly submit: (input: FactoryGraphAction) => Promise<FactoryGraphActionResult | null>;
+  readonly pick: (id: string | null) => void;
+  readonly create: (intent: Creation) => void;
+  readonly open: (ref: ScopedThreadRef, draft?: string) => void;
+}
+
+export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
+  const gt = useGT();
+  const navigation = useNavigation();
+  const servers = useAtomValue(focusEnvironment.servers);
+  const labels = useSavedEnvironmentLabels();
+  const { environmentId, nodeId } = route.params;
+  const server = servers.find((s) => s.environmentId === environmentId);
+  const query = useEnvironmentQuery(server ? focusEnvironment.graph({ environmentId }) : null);
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const command = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+  const inFlight = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ message: string; error: boolean } | null>(null);
+  const [selected, setSelected] = useState<string | null>(nodeId ?? null);
+  const [anchor, setAnchor] = useState<string | null>(nodeId ?? null);
+  const [creation, setCreation] = useState<Creation | null>(null);
+  const [filter, setFilter] = useState<GraphFilter>(initialGraphFilter);
+  const [intake, setIntake] = useState(false);
+  const openThread = useOpenLinkedThread();
+  const data = query.data;
+  const index = data ? graphIndex(data) : null;
+  const task = selected ? index?.tasks.get(selected) : null;
+  const readOnly =
+    !canOperate || server?.status !== "live" || data?.sources.checkin.status !== "fresh";
+  const back = () => {
+    if (creation) setCreation(null);
+    else if (selected) setSelected(null);
+    else if (intake) setIntake(false);
+    else if (navigation.canGoBack()) navigation.goBack();
+  };
+  usePreventRemove(!!(creation || selected || intake), back);
+  const actions: Actions = {
+    environmentId,
+    readOnly,
+    disabled: busy || readOnly,
+    pick: (id) => {
+      setSelected(id);
+      setFeedback(null);
+      if (id) {
+        setIntake(false);
+        setAnchor(id);
+      }
+    },
+    create: (intent) => {
+      setCreation(intent);
+      setFeedback(null);
+    },
+    open: (ref, draft) => {
+      const key = scopedThreadKey(ref);
+      if (draft && isComposerDraftEmpty(getComposerDraftSnapshot(key)))
+        setComposerDraftText(key, draft);
+      if (navigation.isFocused()) openThread(ref);
+    },
+    submit: async (input) => {
+      if (inFlight.current || readOnly || input.environmentId !== environmentId) return null;
+      inFlight.current = true;
+      setBusy(true);
+      setFeedback(null);
+      const answer = await command({ environmentId, input });
+      inFlight.current = false;
+      setBusy(false);
+      if (answer._tag === "Success") {
+        if (input.action === "triage")
+          setFeedback({ message: gt`Plan Triage started`, error: false });
+        return answer.value;
+      }
+      if (!isAtomCommandInterrupted(answer)) {
+        const error = squashAtomCommandFailure(answer);
+        setFeedback({
+          message: isFocusRequestError(error)
+            ? error.message
+            : gt`Couldn’t confirm the task update. Check the latest graph.`,
+          error: true,
+        });
+      }
+      return null;
+    },
+  };
+  const label = creation
+    ? creation.kind === "create"
+      ? gt`New task`
+      : creation.kind === "attach_child"
+        ? gt`Add blocking child`
+        : gt`Add follow-up`
+    : task
+      ? gt`Task details`
+      : intake
+        ? gt`Intake`
+        : gt`Graph`;
+  return (
+    <View className="flex-1 bg-screen">
+      <AppBar
+        title={label}
+        subtitle={labels.get(environmentId)}
+        guardBack={!!(selected || creation || intake)}
+        onBack={back}
+      />
+      <ScreenContent surface="canvas">
+        {!data || !index ? (
+          <View className="flex-1 items-center justify-center gap-3 px-6">
+            <Text className="text-center text-foreground-muted">
+              {query.error ??
+                (server ? gt`Loading tasks…` : gt`Connect to this server to open its graph.`)}
+            </Text>
+            {query.error ? <Button label={gt`Retry`} onPress={query.refresh} /> : null}
+          </View>
+        ) : (
+          <>
+            {feedback ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setFeedback(null)}
+                className="bg-secondary px-4 py-2"
+              >
+                <Text
+                  accessibilityLiveRegion="polite"
+                  className={
+                    feedback.error
+                      ? "text-sm text-danger-foreground"
+                      : "text-sm text-adaptive-emerald-700-300"
+                  }
+                >
+                  {feedback.message}
+                </Text>
+              </Pressable>
+            ) : null}
+            {creation ? (
+              <TaskEditor
+                creation={creation}
+                actions={actions}
+                index={index}
+                onCreated={(id) => {
+                  setFilter(initialGraphFilter);
+                  setCreation(null);
+                  actions.pick(id);
+                }}
+              />
+            ) : task ? (
+              <NativeInspector key={task.id} node={task} actions={actions} index={index} />
+            ) : intake ? (
+              <Body>
+                <Text className="text-sm text-foreground-muted">
+                  {data.intakeCount
+                    ? gt`Plan Triage sorts incoming tasks and handoffs into the graph.`
+                    : gt`Nothing waiting for triage.`}
+                </Text>
+                <Button
+                  label={gt`Run Plan Triage`}
+                  tone="primary"
+                  fullWidth
+                  disabled={!data.intakeCount || actions.disabled}
+                  onPress={() =>
+                    void actions.submit({ action: "triage", environmentId, requestId: uuidv4() })
+                  }
+                />
+                {data.nodes
+                  .filter((n) => n.triageState === "intake")
+                  .map((n) => (
+                    <TaskLink key={n.id} node={n} onPress={() => actions.pick(n.id)} />
+                  ))}
+              </Body>
+            ) : (
+              <NativeGraph
+                anchor={anchor}
+                data={data}
+                index={index}
+                actions={actions}
+                filter={filter}
+                onFilter={setFilter}
+                onIntake={() => setIntake(true)}
+                onRefresh={query.refresh}
+                refreshing={query.isPending}
+                machines={servers.map((s) => ({
+                  id: s.environmentId,
+                  label: labels.get(s.environmentId) ?? s.environmentId,
+                }))}
+                onMachine={(id) =>
+                  navigation.dispatch(StackActions.push("TaskGraph", { environmentId: id }))
+                }
+              />
+            )}
+          </>
+        )}
+      </ScreenContent>
+    </View>
+  );
+}
+
+function Body({ children }: { children: ReactNode }) {
+  const insets = useSafeAreaInsets();
+  return (
+    <ScrollView
+      contentInsetAdjustmentBehavior="automatic"
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+    >
+      <View className="gap-4 p-4">{children}</View>
+    </ScrollView>
+  );
+}
+
+const taskSymbols: Record<ReturnType<typeof taskIcon>, AppSymbolName> = {
+  target: "target",
+  zap: "bolt.circle",
+  "flask-conical": "flask",
+  flame: "flame",
+  "shield-check": "checkmark.shield",
+  "check-circle": "checkmark.circle",
+  "circle-dot": "circle.dashed.inset.filled",
+};
+
+function NativeGraph({
+  anchor,
+  data,
+  index,
+  actions,
+  filter,
+  onFilter,
+  onIntake,
+  onRefresh,
+  refreshing,
+  machines,
+  onMachine,
+}: {
+  anchor: string | null;
+  data: FactoryGraphResponse;
+  index: GraphIndex;
+  actions: Actions;
+  filter: GraphFilter;
+  onFilter: (f: GraphFilter) => void;
+  onIntake: () => void;
+  onRefresh: () => void;
+  refreshing: boolean;
+  machines: readonly { id: EnvironmentId; label: string }[];
+  onMachine: (id: EnvironmentId) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const insets = useSafeAreaInsets();
+  const primary = colorOf(useResolveClassNames("text-primary"));
+  const foreground = colorOf(useResolveClassNames("text-foreground"));
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [trace, setTrace] = useState<string | null>(null);
+  const [away, setAway] = useState(false);
+  const [topTile, setTopTile] = useState(0);
+  const ref = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const positioned = useRef(false);
+  const layout = graphLayout(graphLayers(data, index, filter), index, size.width);
+  const chain = taskChain(index, trace);
+  const tiles = visibleConnectorTiles(layout, size.height, topTile);
+  const hasNow = layout.bands.some(
+    (b) => b.band === "p0" || b.band === "p1" || b.band === "upcoming",
+  );
+  const jump = () =>
+    ref.current?.scrollTo({ y: Math.max(0, layout.now - size.height * 0.22), animated: true });
+  return (
+    <View className="flex-1">
+      <View className="gap-2 px-3 py-2">
+        {machines.length > 1 ? (
+          <ChoiceRow
+            label={gt`Server`}
+            choices={machines}
+            value={data.environmentId}
+            onSelect={onMachine}
+          />
+        ) : null}
+        <View className="flex-row flex-wrap items-center justify-between gap-2">
+          <Button
+            label={gt`Intake (${{ count: data.intakeCount }})`}
+            size="compact"
+            onPress={onIntake}
+          />
+          {actions.readOnly ? (
+            <Text className="text-sm text-foreground-muted">{gt`Read only`}</Text>
+          ) : (
+            <Button
+              label={gt`New task`}
+              icon="plus"
+              size="compact"
+              tone="primary"
+              onPress={() => actions.create({ kind: "create" })}
+            />
+          )}
+        </View>
+        <SegmentedControl
+          role="tab"
+          size="compact"
+          options={[
+            { value: "all", label: gt`All` },
+            { value: "core", label: gt`Core & goals` },
+          ]}
+          selected={filter.coreOnly ? "core" : "all"}
+          onSelect={(v) => onFilter({ ...filter, coreOnly: v === "core" })}
+        />
+        <View className="flex-row flex-wrap items-center justify-between">
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: filter.includeParked }}
+            onPress={() => onFilter({ ...filter, includeParked: !filter.includeParked })}
+            className="flex-row items-center gap-1 py-2"
+          >
+            <SymbolView
+              name={filter.includeParked ? "checkmark.circle.fill" : "circle"}
+              size={16}
+              tintColorClassName="accent-primary"
+            />
+            <Text className="text-sm text-foreground">{gt`Include parked`}</Text>
+          </Pressable>
+          {data.activeSlots.used !== null && data.activeSlots.cap !== null ? (
+            <Text className="text-xs text-foreground-muted">
+              {slotUsageLabel(data.activeSlots, m)}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        ref={ref}
+        className="flex-1"
+        contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+        onLayout={(e) =>
+          setSize({ width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height })
+        }
+        onContentSizeChange={() => {
+          if (!positioned.current && size.width && layout.cards.size) {
+            positioned.current = true;
+            const previous = anchor ? layout.cards.get(anchor) : undefined;
+            if (previous)
+              ref.current?.scrollTo({
+                y: Math.max(0, previous.y + (previous.height - size.height) / 2),
+                animated: false,
+              });
+            else jump();
+          }
+        }}
+        scrollEventThrottle={32}
+        onScroll={(e) => {
+          const y = e.nativeEvent.contentOffset.y;
+          setTopTile(Math.max(0, Math.floor(y / connectorTileHeight)));
+          setAway(layout.now + 64 < y || layout.now > y + size.height - 96);
+        }}
+      >
+        {!layout.cards.size ? (
+          <Text className="p-5 text-center text-sm text-foreground-muted">{gt`No tasks match these filters.`}</Text>
+        ) : null}
+        {size.width > 0 ? (
+          <View style={{ height: layout.height, width: layout.width }}>
+            {tiles.map(({ top, height, connectors }) => (
+              <Svg
+                key={top}
+                width={size.width}
+                height={height}
+                viewBox={`0 ${top} ${size.width} ${height}`}
+                style={{ position: "absolute", top }}
+                pointerEvents="none"
+              >
+                {connectors.map((c) => {
+                  const lit = chain.edges.has(c.key);
+                  return (
+                    <Path
+                      key={c.key}
+                      d={c.path}
+                      stroke={lit ? primary : foreground}
+                      strokeWidth={lit ? 2 : 1.3}
+                      opacity={lit ? 1 : 0.28}
+                      fill="none"
+                    />
+                  );
+                })}
+                {connectors.map((c) => (
+                  <Circle
+                    key={c.key}
+                    cx={c.end.x}
+                    cy={c.end.y}
+                    r={3}
+                    fill={chain.edges.has(c.key) ? primary : foreground}
+                    opacity={chain.edges.has(c.key) ? 1 : 0.4}
+                  />
+                ))}
+              </Svg>
+            ))}
+            {layout.bands.map(({ band, count, y }) => (
+              <View
+                key={band}
+                style={{ top: y }}
+                className="absolute inset-x-5 h-12 flex-row items-center gap-2"
+              >
+                <Text
+                  className={cn(
+                    "font-t3-medium text-sm text-foreground",
+                    band === "completed" && "text-adaptive-emerald-700-300",
+                  )}
+                >
+                  {band === "p0"
+                    ? "P0 · "
+                    : band === "p1"
+                      ? "P1 · "
+                      : band === "upcoming"
+                        ? "P2+ · "
+                        : ""}
+                  {bandLabel(band, m)}
+                </Text>
+                <Text className="text-xs text-foreground-muted">{count}</Text>
+              </View>
+            ))}
+            {[...layout.cards.values()].map(({ node, x, y, width, height }) => {
+              const done = taskBand(node) === "completed";
+              const phase = taskPhase(node);
+              const busy = phase === "working" || phase === "starting" || phase === "proving";
+              const singleton = !index.incoming.has(node.id) && !index.outgoing.has(node.id);
+              const leverage = leverageLabel(node, index, m);
+              return (
+                <Pressable
+                  key={node.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={node.title}
+                  accessibilityHint={gt`Hold to highlight dependencies.`}
+                  onPress={() => actions.pick(node.id)}
+                  onLongPress={() => setTrace(node.id)}
+                  onPressOut={() => setTrace(null)}
+                  style={{ top: y, left: x, width, height }}
+                  className={cn(
+                    "absolute justify-between overflow-hidden rounded-2xl border border-border bg-card p-3 active:bg-secondary",
+                    done && "border-adaptive-emerald-700-300/40",
+                    chain.nodes.has(node.id) && "border-primary",
+                    trace && !chain.nodes.has(node.id) && "opacity-75",
+                  )}
+                >
+                  <View className="flex-row items-center gap-2">
+                    <SymbolView
+                      name={taskSymbols[taskIcon(node, singleton)]}
+                      size={15}
+                      tintColorClassName="accent-foreground-muted"
+                    />
+                    <Text
+                      numberOfLines={1}
+                      className="min-w-0 flex-1 text-xs text-foreground-muted"
+                    >
+                      {done
+                        ? focusTime(node.doneAt ?? node.updatedAt, true)
+                        : taskCardLabel(node, singleton, m)}
+                    </Text>
+                    {done && (node.reportRef || node.reportSummary) ? (
+                      <Text className="text-xs text-adaptive-emerald-700-300">{gt`Report`}</Text>
+                    ) : null}
+                    {!done && node.activeSlot ? (
+                      <Text
+                        numberOfLines={1}
+                        className="max-w-[35%] text-xs text-foreground-muted"
+                      >{gt`Slot ${{ slot: node.activeSlot }}`}</Text>
+                    ) : null}
+                    {busy ? (
+                      <AppActivityIndicator size="small" colorClassName="accent-primary" />
+                    ) : null}
+                    {node.threadId ? (
+                      <SymbolView
+                        name="bubble.left"
+                        size={14}
+                        tintColorClassName={
+                          phase === "review" ? "accent-adaptive-emerald-700-300" : "accent-primary"
+                        }
+                      />
+                    ) : null}
+                  </View>
+                  <Text numberOfLines={1} className="text-base font-t3-bold text-foreground">
+                    {landmark(node.title)}
+                  </Text>
+                  {!done ? (
+                    <Text numberOfLines={2} className="text-xs text-foreground-muted">
+                      {taskPreview(node)}
+                    </Text>
+                  ) : null}
+                  <View className="flex-row items-center justify-between gap-1">
+                    <Text
+                      numberOfLines={1}
+                      className={cn(
+                        "shrink text-xs font-t3-medium text-foreground-muted",
+                        phase === "blocked" && "text-warning-foreground",
+                        phase === "working" && "text-primary-text",
+                        (phase === "review" || done) && "text-adaptive-emerald-700-300",
+                      )}
+                    >
+                      {phaseLabel(phase, m)}
+                    </Text>
+                    {leverage ? (
+                      <Text numberOfLines={1} className="max-w-[48%] text-xs text-foreground-muted">
+                        {width < 244 ? "↳ " + node.unlocksCount : leverage}
+                      </Text>
+                    ) : null}
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
+      </ScrollView>
+      {hasNow && away ? (
+        <View className="absolute inset-x-0 bottom-6 items-center" pointerEvents="box-none">
+          <View>
+            <Button onPress={jump} size="compact" label={gt`Jump to Now`} />
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function ChoiceRow<T extends string>({
+  label,
+  choices,
+  value,
+  onSelect,
+}: {
+  label: string;
+  choices: readonly { id: T; label: string }[];
+  value: T | null;
+  onSelect: (id: T) => void;
+}) {
+  return (
+    <View className="gap-1.5">
+      <Text className="text-xs font-t3-medium text-foreground-muted">{label}</Text>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View className="flex-row gap-1.5">
+          {choices.map((c) => (
+            <Pressable
+              key={c.id}
+              accessibilityRole="radio"
+              accessibilityState={{ checked: value === c.id }}
+              className={cn(
+                "min-h-10 justify-center rounded-xl bg-secondary px-3 active:opacity-70",
+                value === c.id && "bg-primary/15",
+              )}
+              onPress={() => onSelect(c.id)}
+            >
+              <Text
+                className={
+                  value === c.id
+                    ? "text-sm font-t3-medium text-primary-text"
+                    : "text-sm text-foreground"
+                }
+              >
+                {c.label}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      </ScrollView>
+    </View>
+  );
+}
+function Field({
+  label,
+  value,
+  onChange,
+  multiline,
+  readOnly,
+}: {
+  label: string;
+  value: string;
+  onChange: (s: string) => void;
+  multiline?: boolean;
+  readOnly?: boolean;
+}) {
+  return (
+    <View className="gap-1.5">
+      <Text className="text-xs font-t3-medium text-foreground-muted">{label}</Text>
+      <AppTextInput
+        accessibilityLabel={label}
+        value={value}
+        onChangeText={onChange}
+        editable={!readOnly}
+        multiline={!!multiline}
+        className={cn(
+          "min-h-11 rounded-xl border border-border bg-secondary/50 px-3 py-2 text-sm text-foreground",
+          multiline && "min-h-20",
+        )}
+        textAlignVertical={multiline ? "top" : "center"}
+      />
+    </View>
+  );
+}
+function TaskLink({ node, onPress }: { node: Task; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      className="flex-row items-center gap-2 rounded-xl bg-secondary px-3 py-3 active:opacity-70"
+    >
+      <SymbolView
+        name={taskSymbols[taskIcon(node)]}
+        size={16}
+        tintColorClassName="accent-foreground-muted"
+      />
+      <Text className="min-w-0 flex-1 text-sm text-foreground">{node.title}</Text>
+      <SymbolView name="chevron.right" size={13} tintColorClassName="accent-foreground-muted" />
+    </Pressable>
+  );
+}
+function TaskChoices({
+  title,
+  options,
+  selected,
+  onSelect,
+}: {
+  title: string;
+  options: readonly Task[];
+  selected: readonly string[];
+  onSelect: (id: string) => void;
+}) {
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState("");
+  return (
+    <View className="gap-1">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        className="flex-row items-center justify-between py-2"
+        onPress={() => setOpen(!open)}
+      >
+        <Text className="text-sm font-t3-medium text-foreground">{title}</Text>
+        <SymbolView
+          name={open ? "chevron.down" : "chevron.right"}
+          size={13}
+          tintColorClassName="accent-foreground-muted"
+        />
+      </Pressable>
+      {open ? <Field label={gt`Find a task`} value={filter} onChange={setFilter} /> : null}
+      {options
+        .filter(
+          (o) =>
+            selected.includes(o.id) ||
+            (open && o.title.toLowerCase().includes(filter.trim().toLowerCase())),
+        )
+        .map((node) => (
+          <Pressable
+            key={node.id}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: selected.includes(node.id) }}
+            className="flex-row items-center gap-2 rounded-lg px-1 py-2"
+            onPress={() => onSelect(node.id)}
+          >
+            <SymbolView
+              name={selected.includes(node.id) ? "checkmark.circle.fill" : "circle"}
+              size={17}
+              tintColorClassName="accent-primary"
+            />
+            <Text className="shrink text-sm text-foreground">{node.title}</Text>
+          </Pressable>
+        ))}
+    </View>
+  );
+}
+function TaskEditor({
+  creation,
+  index,
+  actions,
+  onCreated,
+}: {
+  creation: Creation;
+  index: GraphIndex;
+  actions: Actions;
+  onCreated: (id: string) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const [requestId] = useState(() => uuidv4());
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [acceptance, setAcceptance] = useState("");
+  const [starterPrompt, setStarter] = useState("");
+  const [priority, setPriority] = useState<"p0" | "p1" | "p2" | "p3">("p2");
+  const [mode, setMode] = useState<Task["mode"]>("probe");
+  const [kind, setKind] = useState<Task["kind"]>("task");
+  const [icon, setIcon] = useState("auto");
+  const [depends, setDepends] = useState<string[]>([]);
+  const [blocks, setBlocks] = useState<string[]>([]);
+  const toggle = (arr: string[], id: string) =>
+    arr.includes(id) ? arr.filter((v) => v !== id) : [...arr, id];
+  const options = [...index.tasks.values()].filter((n) => taskBand(n) !== "completed");
+  const save = async () => {
+    const base = {
+      title: title.trim(),
+      description: description.trim(),
+      acceptance: acceptance.trim() || null,
+      starterPrompt: starterPrompt.trim() || null,
+      kind,
+      mode,
+      priority,
+      icon: icon === "auto" ? null : icon,
+      requestId,
+    };
+    const result = await actions.submit(
+      creation.kind === "create"
+        ? {
+            ...base,
+            action: "create",
+            environmentId: actions.environmentId,
+            dependsOn: depends,
+            blocks,
+          }
+        : {
+            ...base,
+            ...graphSubject(actions.environmentId, creation.parent),
+            action: creation.kind,
+            project: creation.parent.project,
+          },
+    );
+    if (result?.nodeId) onCreated(result.nodeId);
+  };
+  return (
+    <Body>
+      {creation.kind !== "create" ? (
+        <Text className="text-sm text-foreground-muted">
+          {creation.kind === "attach_child"
+            ? gt`Must finish before ${{ title: creation.parent.title }}`
+            : gt`Starts after ${{ title: creation.parent.title }}`}
+        </Text>
+      ) : null}
+      <Field label={gt`Title`} value={title} onChange={setTitle} />
+      <Field label={gt`Description`} value={description} onChange={setDescription} multiline />
+      <ChoiceRow
+        label={gt`Kind`}
+        choices={(["task", "lever", "goal", "incident"] as const).map((id) => ({
+          id,
+          label: taskKindLabel(id, m),
+        }))}
+        value={kind}
+        onSelect={setKind}
+      />
+      <ChoiceRow
+        label={gt`Priority`}
+        choices={(["p0", "p1", "p2", "p3"] as const).map((id) => ({ id, label: id.toUpperCase() }))}
+        value={priority}
+        onSelect={setPriority}
+      />
+      <ChoiceRow
+        label={gt`Mode`}
+        choices={[
+          { id: "probe", label: gt`Probe` },
+          { id: "ship", label: gt`Ship` },
+        ]}
+        value={mode}
+        onSelect={setMode}
+      />
+      <ChoiceRow
+        label={gt`Icon`}
+        choices={[
+          { id: "auto", label: gt`Automatic` },
+          { id: "target", label: gt`Target` },
+          { id: "flask-conical", label: gt`Flask` },
+          { id: "zap", label: gt`Bolt` },
+          { id: "shield-check", label: gt`Shield` },
+          { id: "check-circle", label: gt`Check` },
+        ]}
+        value={icon}
+        onSelect={setIcon}
+      />
+      <Field
+        label={gt`Acceptance criteria`}
+        value={acceptance}
+        onChange={setAcceptance}
+        multiline
+      />
+      <Field label={gt`Starter prompt`} value={starterPrompt} onChange={setStarter} multiline />
+      {creation.kind === "create" ? (
+        <>
+          <TaskChoices
+            title={gt`Depends on`}
+            options={options.filter((n) => !blocks.includes(n.id))}
+            selected={depends}
+            onSelect={(id) => setDepends(toggle(depends, id))}
+          />
+          <TaskChoices
+            title={gt`Blocks`}
+            options={options.filter((n) => !depends.includes(n.id))}
+            selected={blocks}
+            onSelect={(id) => setBlocks(toggle(blocks, id))}
+          />
+        </>
+      ) : null}
+      <Button
+        tone="primary"
+        fullWidth
+        label={gt`Create task`}
+        disabled={actions.disabled || !title.trim()}
+        onPress={() => void save()}
+      />
+    </Body>
+  );
+}
+function Detail({ title, body }: { title: string; body: string }) {
+  return (
+    <View className="gap-1">
+      <Text className="text-xs font-t3-medium text-foreground-muted">{title}</Text>
+      <Text selectable className="text-sm text-foreground">
+        {body}
+      </Text>
+    </View>
+  );
+}
+function ReportViewer({ node, environmentId }: { node: Task; environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const query = useEnvironmentQuery(
+    focusEnvironment.graphReport({ environmentId, input: { environmentId, nodeId: node.id } }),
+  );
+  const report = query.data;
+  const [full, setFull] = useState(false);
+  const styles = useMarkdownPreviewStyles();
+  const markdown =
+    (report && (!full && report.tier !== "1m" ? report.summary : report.body)) ||
+    node.reportSummary;
+  return (
+    <View className="gap-2 rounded-2xl border border-border bg-secondary/40 p-3">
+      <Text className="text-sm font-t3-medium text-foreground">
+        {report?.source === "ledger" ? gt`Thread summary` : gt`Submitted report`}
+      </Text>
+      {report && report.tier !== "1m" ? (
+        <SegmentedControl
+          size="compact"
+          role="tab"
+          options={[
+            { value: "summary", label: "1m" },
+            { value: "full", label: report.tier },
+          ]}
+          selected={full ? "full" : "summary"}
+          onSelect={(v) => setFull(v === "full")}
+        />
+      ) : null}
+      {markdown ? (
+        <SelectableMarkdownText markdown={markdown} textStyle={styles.nativeTextStyle} />
+      ) : null}
+      {report?.verifiedStatus ? <Detail title={gt`Verified`} body={report.verifiedStatus} /> : null}
+      {report?.safeToClose != null ? (
+        <Text
+          className={
+            report.safeToClose
+              ? "text-sm text-adaptive-emerald-700-300"
+              : "text-sm text-warning-foreground"
+          }
+        >
+          {report.safeToClose ? gt`Safe to close` : gt`Follow-up needed`}
+        </Text>
+      ) : null}
+      {query.error ? (
+        <Button label={gt`Retry report`} onPress={query.refresh} tone="text" size="compact" />
+      ) : null}
+    </View>
+  );
+}
+function ReportEditor({
+  node,
+  actions,
+  onDone,
+}: {
+  node: Task;
+  actions: Actions;
+  onDone: () => void;
+}) {
+  const gt = useGT();
+  const [tier, setTier] = useState<"1m" | "5m" | "15m">("1m");
+  const [summary, setSummary] = useState("");
+  const [body, setBody] = useState("");
+  const [verified, setVerified] = useState("");
+  const [close, setClose] = useState("no");
+  const submit = async () => {
+    const result = await actions.submit({
+      ...graphSubject(actions.environmentId, node),
+      action: "submit_report",
+      tier,
+      summary,
+      body,
+      verifiedStatus: verified,
+      safeToClose: close === "yes",
+    });
+    if (result) onDone();
+  };
+  return (
+    <View className="gap-2">
+      <ChoiceRow
+        label={gt`Report length`}
+        choices={(["1m", "5m", "15m"] as const).map((id) => ({ id, label: id }))}
+        value={tier}
+        onSelect={setTier}
+      />
+      <Field label={gt`Summary`} value={summary} onChange={setSummary} />
+      <Field label={gt`Report body`} value={body} onChange={setBody} multiline />
+      <Field label={gt`Verification status`} value={verified} onChange={setVerified} />
+      <ChoiceRow
+        label={gt`Safe to close`}
+        choices={[
+          { id: "no", label: gt`Follow-up needed` },
+          { id: "yes", label: gt`Safe to close` },
+        ]}
+        value={close}
+        onSelect={setClose}
+      />
+      <View className="flex-row flex-wrap gap-2">
+        <Button label={gt`Cancel`} onPress={onDone} />
+        <Button
+          label={gt`Submit report`}
+          tone="primary"
+          onPress={() => void submit()}
+          disabled={!summary.trim() || !body.trim() || !verified.trim() || actions.disabled}
+        />
+      </View>
+    </View>
+  );
+}
+
+function NativeInspector({
+  node,
+  index,
+  actions,
+}: {
+  node: Task;
+  index: GraphIndex;
+  actions: Actions;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { environmentId, readOnly, disabled } = actions;
+  const subject = graphSubject(environmentId, node);
+  const [draft, setDraft] = useState<{ prompt: string; revision: Task["revision"] } | null>(null);
+  const [chosen, setChosen] = useState<ProjectId | null>(null);
+  const [reporting, setReporting] = useState(false);
+  const [editLinks, setEditLinks] = useState(false);
+  const [showContext, setShowContext] = useState(false);
+  const prompt = draft?.prompt ?? node.starterPrompt ?? "";
+  const changed = prompt !== (node.starterPrompt ?? "");
+  const obsolete = changed && draft?.revision !== node.revision;
+  const projects = useProjects().filter((p) => p.environmentId === environmentId && !p.archivedAt);
+  const projectId = chosen ?? matchTaskProject(node.project, projects);
+  const leverage = leverageLabel(node, index, m);
+  const phase = taskPhase(node);
+  const done = phase === "completed";
+  const parked = node.triageState === "parked";
+  const act = (action: "accept_prereqs" | "park" | "unpark" | "promote" | "done") =>
+    void actions.submit({ ...subject, action });
+  const start = async () => {
+    const result = await actions.submit({
+      ...subject,
+      action: "start",
+      starterPrompt: prompt.trim() || null,
+      ...(projectId ? { projectId } : {}),
+    });
+    if (result?.threadId) actions.open({ environmentId, threadId: result.threadId }, result.draft);
+  };
+  const links = [...(index.incoming.get(node.id) ?? []), ...(index.outgoing.get(node.id) ?? [])];
+  const alternatives = [...index.tasks.values()].filter(
+    (n) => n.id !== node.id && taskBand(n) !== "completed",
+  );
+  return (
+    <Body>
+      <View className="gap-1.5">
+        <View className="flex-row items-center gap-2">
+          <SymbolView
+            name={taskSymbols[taskIcon(node, !links.length)]}
+            size={16}
+            tintColorClassName="accent-foreground-muted"
+          />
+          <Text className="flex-1 text-xs font-t3-medium text-foreground-muted">
+            {[
+              taskKindLabel(node.kind, m),
+              node.effectivePriority.toUpperCase(),
+              node.mode === "ship" ? gt`Ship` : gt`Probe`,
+            ].join("  ·  ")}
+          </Text>
+        </View>
+        <Text className="font-t3-bold text-xl text-foreground">{node.title}</Text>
+        <Text className="text-sm text-foreground-muted">
+          {[
+            phaseLabel(phase, m),
+            leverage,
+            node.project,
+            node.doneAt ? focusTime(node.doneAt, true) : null,
+          ]
+            .filter(Boolean)
+            .join("  ·  ")}
+        </Text>
+      </View>
+      {node.description ? <Detail title={gt`Description`} body={node.description} /> : null}
+      {node.acceptance ? <Detail title={gt`Acceptance criteria`} body={node.acceptance} /> : null}
+      {node.reportRef || node.reportSummary || ((done || phase === "review") && node.threadId) ? (
+        <ReportViewer node={node} environmentId={environmentId} />
+      ) : null}
+      {node.proposedPrereqs.length ? (
+        <View className="gap-2 rounded-xl bg-warning/10 p-3">
+          <Text className="font-t3-medium text-sm text-warning-foreground">{gt`Proposed prerequisites`}</Text>
+          {node.proposedPrereqs.map((p) => (
+            <Text key={p.id} className="text-sm text-foreground">
+              {p.priority.toUpperCase()} · {p.title}
+            </Text>
+          ))}
+          {!done && !readOnly ? (
+            <Button
+              size="compact"
+              label={gt`Accept prereqs`}
+              onPress={() => act("accept_prereqs")}
+              disabled={disabled}
+            />
+          ) : null}
+        </View>
+      ) : null}
+      {done || readOnly ? (
+        prompt ? (
+          <Detail title={gt`Starter prompt`} body={prompt} />
+        ) : null
+      ) : (
+        <>
+          <Field
+            label={gt`Starter prompt`}
+            value={prompt}
+            onChange={(value) =>
+              setDraft({ prompt: value, revision: draft?.revision ?? node.revision })
+            }
+            multiline
+          />
+          {changed ? (
+            obsolete ? (
+              <Button label={gt`Task changed. Reload prompt`} onPress={() => setDraft(null)} />
+            ) : (
+              <Button
+                label={gt`Save prompt`}
+                size="compact"
+                disabled={disabled}
+                onPress={() =>
+                  void actions
+                    .submit({
+                      ...subject,
+                      action: "save_prompt",
+                      starterPrompt: prompt.trim() || null,
+                    })
+                    .then((r) => {
+                      if (r) setDraft(null);
+                    })
+                }
+              />
+            )
+          ) : null}
+        </>
+      )}
+      {node.contextPacket ? (
+        <View className="gap-1">
+          <Button
+            size="compact"
+            label={gt`Context packet`}
+            onPress={() => setShowContext(!showContext)}
+          />
+          {showContext ? (
+            <Text className="text-sm text-foreground" selectable>
+              {node.contextPacket}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+      {node.threadId ? (
+        <Button
+          label={gt`Open agent chat`}
+          icon="bubble.left"
+          fullWidth
+          onPress={() => {
+            if (node.threadId)
+              actions.open({
+                environmentId: node.environmentId ?? environmentId,
+                threadId: node.threadId,
+              });
+          }}
+        />
+      ) : !readOnly && !done && !parked ? (
+        <>
+          {projects.length > 1 ? (
+            <ChoiceRow
+              label={gt`Agent workspace`}
+              choices={projects.map((p) => ({ id: p.id, label: p.title }))}
+              value={projectId}
+              onSelect={setChosen}
+            />
+          ) : null}
+          <Text className="text-xs text-foreground-muted">
+            {node.blockedBy.length
+              ? gt`Finish the prerequisites first.`
+              : prompt.trim()
+                ? gt`Sends the prompt and context.`
+                : gt`Opens a draft for you to send.`}
+          </Text>
+          <Button
+            label={phase === "starting" ? gt`Resume start` : gt`Start agent`}
+            tone="primary"
+            fullWidth
+            onPress={() => void start()}
+            disabled={
+              disabled ||
+              obsolete ||
+              node.blockedBy.length > 0 ||
+              (!projectId && projects.length > 1)
+            }
+          />
+        </>
+      ) : null}
+      {links.map((edge) => {
+        const upstream = edge.to === node.id;
+        const other = index.tasks.get(upstream ? edge.from : edge.to);
+        const source = index.tasks.get(edge.from);
+        if (!other || !source) return null;
+        const label =
+          edge.kind === "blocks"
+            ? upstream
+              ? gt`Depends on`
+              : gt`Unlocks`
+            : edge.kind === "parent"
+              ? upstream
+                ? gt`Child`
+                : gt`Parent`
+              : upstream
+                ? gt`Retired by`
+                : gt`Retires`;
+        return (
+          <View key={other.id + edge.kind} className="gap-1">
+            <Text className="text-xs font-t3-medium text-foreground-muted">{label}</Text>
+            <TaskLink node={other} onPress={() => actions.pick(other.id)} />
+            {editLinks && !done && !readOnly && taskBand(other) !== "completed" ? (
+              <Button
+                size="compact"
+                tone="text"
+                label={gt`Unlink`}
+                disabled={disabled}
+                onPress={() =>
+                  void actions.submit({
+                    ...graphSubject(environmentId, source),
+                    action: "unlink",
+                    targetNodeId: edge.to,
+                    edgeKind: edge.kind,
+                  })
+                }
+              />
+            ) : null}
+          </View>
+        );
+      })}
+      {!readOnly && !done ? (
+        <>
+          <Button
+            label={editLinks ? gt`Finish editing` : gt`Edit links`}
+            size="compact"
+            tone="text"
+            onPress={() => setEditLinks(!editLinks)}
+          />
+          {editLinks ? (
+            <View className="gap-2">
+              {(["depends", "blocks", "parent", "retires"] as const).map((relation) => {
+                if (relation === "parent" && node.parentId) return null;
+                const kind = relation === "depends" ? "blocks" : relation;
+                const title =
+                  relation === "depends"
+                    ? gt`Depends on`
+                    : relation === "blocks"
+                      ? gt`Blocks`
+                      : relation === "parent"
+                        ? gt`Parent`
+                        : gt`Retires`;
+                return (
+                  <TaskChoices
+                    key={relation}
+                    title={title}
+                    selected={[]}
+                    options={alternatives.filter(
+                      (n) =>
+                        !links.some(
+                          (l) =>
+                            l.kind === kind &&
+                            (relation === "depends" ? l.from === n.id : l.to === n.id),
+                        ),
+                    )}
+                    onSelect={(id) => {
+                      const parent = index.tasks.get(id);
+                      if (!parent) return;
+                      const source = relation === "depends" ? parent : node;
+                      void actions.submit({
+                        ...graphSubject(environmentId, source),
+                        action: "link",
+                        edgeKind: kind,
+                        targetNodeId: relation === "depends" ? node.id : id,
+                      });
+                    }}
+                  />
+                );
+              })}
+            </View>
+          ) : null}
+        </>
+      ) : null}
+      {!readOnly ? (
+        <View className="flex-row flex-wrap gap-2 border-t border-border pt-3">
+          <Button
+            label={gt`Add follow-up`}
+            size="compact"
+            disabled={disabled}
+            onPress={() => actions.create({ kind: "add_followup", parent: node })}
+          />
+          {!done ? (
+            <Button
+              label={gt`Add blocking child`}
+              size="compact"
+              disabled={disabled}
+              onPress={() => actions.create({ kind: "attach_child", parent: node })}
+            />
+          ) : null}
+          {!reporting ? (
+            <Button
+              label={gt`Submit report`}
+              size="compact"
+              disabled={disabled}
+              onPress={() => setReporting(true)}
+            />
+          ) : null}
+        </View>
+      ) : null}
+      {reporting && !readOnly ? (
+        <ReportEditor node={node} actions={actions} onDone={() => setReporting(false)} />
+      ) : null}
+      {!done && !readOnly ? (
+        <View className="flex-row flex-wrap gap-2">
+          {node.activeSlot || parked ? null : (
+            <Button
+              size="compact"
+              disabled={disabled}
+              label={gt`Promote to Now`}
+              onPress={() => act("promote")}
+            />
+          )}
+          {node.kind !== "incident" ? (
+            <Button
+              label={parked ? gt`Unpark` : gt`Park / Snooze`}
+              size="compact"
+              disabled={disabled}
+              onPress={() => act(parked ? "unpark" : "park")}
+            />
+          ) : null}
+          <Button
+            label={gt`Mark done`}
+            size="compact"
+            tone="primary"
+            disabled={disabled}
+            onPress={() => act("done")}
+          />
+        </View>
+      ) : null}
+    </Body>
+  );
+}

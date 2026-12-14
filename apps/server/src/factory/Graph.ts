@@ -1,0 +1,185 @@
+import {
+  ThreadId,
+  type EnvironmentId,
+  type FactoryGraphAction,
+  type FactoryGraphReport,
+  type FactoryGraphResponse,
+  type FactoryOpsStrip,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as GraphActions from "./GraphActions.ts";
+import {
+  load,
+  project,
+  receipt,
+  taskLinks,
+  tasks,
+  type LocalThread,
+  type Todo,
+} from "./GraphSource.ts";
+import * as ReviewBriefs from "./ReviewBriefs.ts";
+import { decode, type SourceIO } from "./SourceIO.ts";
+import { encodeJson, FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
+
+const reportReceipt = decode(
+  "Check-In report",
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    report_ref: Schema.optional(Schema.String),
+    report: Schema.Struct({
+      tier: Schema.Literals(["1m", "5m", "15m"]),
+      summary: Schema.String,
+      body: Schema.String,
+      verified_status: Schema.optional(Schema.NullOr(Schema.String)),
+      safe_to_close: Schema.optional(Schema.NullOr(Schema.Boolean)),
+    }),
+  }),
+);
+
+export const make = Effect.fn("FactoryGraph.make")(function* (
+  io: SourceIO,
+  environmentId: EnvironmentId,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const briefs = yield* ReviewBriefs.make;
+  const apply = yield* GraphActions.make(io);
+  const lock = yield* Semaphore.make(1);
+  const [snapshot, clear] = yield* Effect.cachedInvalidateWithTTL(load(io), "15 seconds");
+  const reports = new Map<string, FactoryGraphReport>();
+  const localIds = (task: Todo) =>
+    taskLinks(task)
+      .filter((l) => !l.environment_id || l.environment_id === environmentId)
+      .map((l) => l.thread_id);
+  const storedReport = Effect.fn("FactoryGraph.storedReport")(function* (
+    nodeId: string,
+    ref?: string | null,
+  ) {
+    const prior = ref ? reports.get(ref) : null;
+    if (prior?.nodeId === nodeId) return prior;
+    const { report, report_ref } = yield* io
+      .todo("GET", "/" + nodeId + "/report")
+      .pipe(Effect.flatMap(reportReceipt));
+    const response: FactoryGraphReport = {
+      environmentId,
+      nodeId,
+      source: "checkin",
+      tier: report.tier,
+      summary: ReviewBriefs.cleanReport(report.summary),
+      body: ReviewBriefs.cleanReport(report.body),
+      verifiedStatus: report.verified_status ?? null,
+      safeToClose: report.safe_to_close ?? null,
+    };
+    if (report_ref) {
+      if (reports.size >= 100) reports.delete(reports.keys().next().value!);
+      reports.set(report_ref, response);
+    }
+    return response;
+  });
+  const report = Effect.fn("FactoryGraph.report")(function* (nodeId: string) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(nodeId)) return yield* invalid("Choose a task.");
+    return yield* storedReport(nodeId).pipe(
+      Effect.catchIf(
+        (error) => error.status !== 401,
+        () =>
+          Effect.gen(function* () {
+            const data = yield* snapshot.pipe(Effect.option);
+            const row =
+              data._tag === "Some" ? tasks(data.value).find((t) => t.id === nodeId) : undefined;
+            const task =
+              row ?? (yield* io.todo("GET", "/" + nodeId).pipe(Effect.flatMap(receipt))).todo;
+            if (task.id !== nodeId)
+              return yield* new FactoryError({ status: 404, message: "Task not found." });
+            const cached = task.report_ref ? reports.get(task.report_ref) : undefined;
+            if (cached?.nodeId === nodeId) return cached;
+            return yield* briefs.fallback(environmentId, task, localIds(task)[0]);
+          }),
+      ),
+    );
+  });
+
+  const read = Effect.fn("FactoryGraph.read")(function* (
+    board: FactoryOpsStrip,
+    handoffs: number,
+    includeParked: boolean,
+  ) {
+    const data = yield* snapshot;
+    const now = yield* nowIso;
+    const ids = [...new Set(tasks(data).flatMap(localIds))];
+    const rows = ids.length
+      ? yield* sql<LocalThread>`
+      SELECT t.thread_id id,p.title project,t.updated_at updatedAt,
+        CASE WHEN t.archived_at IS NOT NULL THEN 'archived'
+          WHEN json_extract(t.payload_json,'$.settledOverride')='settled' OR json_extract(t.payload_json,'$.settledAt') IS NOT NULL THEN 'settled'
+          WHEN json_extract(t.payload_json,'$.snoozedUntil')>${now} THEN 'snoozed'
+          ELSE coalesce((SELECT r.status FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1),'idle') END status
+      FROM orchestration_v2_projection_threads t LEFT JOIN projection_projects p ON t.project_id=p.project_id
+      WHERE t.deleted_at IS NULL AND t.thread_id IN (SELECT value FROM json_each(${encodeJson(ids)}))`
+      : [];
+    const view = project(
+      data,
+      environmentId,
+      now,
+      new Map(rows.map((t) => [t.id, t])),
+      includeParked,
+    );
+    const { used, cap, incidentBorrowed } = board.activeSlots;
+    const slots = data.active_slots ?? { used, cap };
+    const matched =
+      board.sources.checkin.status === "fresh" && slots.used === used && slots.cap === cap;
+    return {
+      ...view,
+      environmentId,
+      updatedAt: now,
+      intakeCount: view.intakeCount + handoffs,
+      activeSlots: {
+        ...slots,
+        ...(matched && incidentBorrowed !== undefined ? { incidentBorrowed } : {}),
+      },
+      sources: { ...board.sources, checkin: { status: "fresh", asOf: data.generated_at ?? now } },
+    } satisfies FactoryGraphResponse;
+  });
+  const focus = Effect.fn("FactoryGraph.focus")(function* () {
+    const data = yield* snapshot.pipe(Effect.option);
+    const linked = new Map<string, Todo>();
+    const taskLinks: NonNullable<FactoryOpsStrip["taskLinks"]>[number][] = [];
+    if (data._tag === "Some") {
+      for (const t of tasks(data.value)) {
+        for (const id of new Set(localIds(t))) {
+          if (linked.has(id)) continue;
+          linked.set(id, t);
+          taskLinks.push({
+            threadId: ThreadId.make(id),
+            nodeId: t.id,
+            mode: t.mode === "ship" ? "ship" : "probe",
+            phase:
+              t.status === "review_pending" ? "ready_for_review" : (t.execution?.phase ?? null),
+          });
+        }
+      }
+    }
+    const reviews = yield* briefs.summaries(linked, reports);
+    return { reviews, taskLinks };
+  });
+  // Warm immutable report bodies in the worker, never on the client read path.
+  const warm = Effect.fn("FactoryGraph.warm")(function* (board: FactoryOpsStrip) {
+    if (!board.reviews?.length) return;
+    const data = yield* snapshot;
+    const pending = new Set(board.reviews.map((r) => String(r.threadId)));
+    const missing = tasks(data).filter(
+      (t) =>
+        t.report_ref && !reports.has(t.report_ref) && localIds(t).some((id) => pending.has(id)),
+    );
+    yield* Effect.forEach(
+      missing.slice(0, 4),
+      (t) => storedReport(t.id, t.report_ref).pipe(Effect.ignore),
+      { concurrency: 2, discard: true },
+    );
+  });
+  const action = Effect.fn("FactoryGraph.action")(function* (input: FactoryGraphAction) {
+    return yield* apply(input).pipe(Effect.ensuring(clear));
+  }, lock.withPermits(1));
+  return { read, action, report, focus, warm };
+});
