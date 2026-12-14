@@ -41,11 +41,11 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { WebSocket as UndiciWebSocket } from "undici";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import { isEncodableFormat, MAX_SYNTHESIS_BYTES, streamingMp3Encoder } from "./synthesisAudio.ts";
+import { loadUndici } from "../outboundHttp.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import { applySpeechAliases, speechRecognitionWords } from "./customWords.ts";
@@ -1041,10 +1041,11 @@ export const layer = Layer.effect(
       });
     });
     const customSocket = yield* Effect.serviceOption(CloudSpeechWebSocket);
-    const openWebSocket = (url: string, headers: Readonly<Record<string, string>>) =>
-      Option.isSome(customSocket)
-        ? customSocket.value(url, headers)
-        : (new UndiciWebSocket(url, { headers }) as unknown as CloudSpeechWebSocketHandle);
+    const openWebSocket = (url: string, headers: Readonly<Record<string, string>>) => {
+      if (Option.isSome(customSocket)) return customSocket.value(url, headers);
+      const { WebSocket } = loadUndici();
+      return new WebSocket(url, { headers }) as unknown as CloudSpeechWebSocketHandle;
+    };
 
     const prepareTranscriptionSession = Effect.fn("CloudSpeech.prepareTranscriptionSession")(
       function* (
