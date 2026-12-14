@@ -48,7 +48,7 @@ function pairHumanSpine(messages: ReadonlyArray<MessageRow>) {
 }
 
 const clip = (s: string, n: number) => Array.from(s).slice(0, n).join("");
-const compact = (s: string, n: number) => clip(s.replace(/\s+/g, " ").trim(), n);
+export const compact = (s: string, n: number) => clip(s.replace(/[\p{Cc}\s]+/gu, " ").trim(), n);
 function renderDecisionCapsule(
   capsule: FactoryCapsule,
   spine: ReadonlyArray<HumanTurn>,
@@ -107,12 +107,15 @@ export const decodeFields = Schema.decodeUnknownSync(
 );
 export const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 const decodeEntry = Schema.decodeUnknownSync(LedgerEntry);
+export const humanMessage = (
+  sql: SqlClient.SqlClient,
+) => sql`m.role='user' AND json_extract(m.payload_json,'$.createdBy')='user'
+    AND json_extract(m.payload_json,'$.senderThreadId') IS NULL AND json_extract(m.payload_json,'$.linkedSender') IS NULL
+    AND json_extract(m.payload_json,'$.scheduledTaskId') IS NULL AND json_extract(m.payload_json,'$.notification') IS NULL`;
 const trim240 = (text: string) => clip(text, 240);
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const human = sql`m.role='user' AND json_extract(m.payload_json,'$.createdBy')='user'
-    AND json_extract(m.payload_json,'$.senderThreadId') IS NULL AND json_extract(m.payload_json,'$.linkedSender') IS NULL
-    AND json_extract(m.payload_json,'$.scheduledTaskId') IS NULL AND json_extract(m.payload_json,'$.notification') IS NULL`;
+  const human = humanMessage(sql);
   const workspace = Effect.fn("ThreadLedger.workspace")(function* (id: string) {
     const [row] = yield* sql<{ cwd: string | null; branch: string | null; title: string }>`
       SELECT t.title,coalesce(json_extract(t.payload_json,'$.worktreePath'),p.workspace_root) cwd,

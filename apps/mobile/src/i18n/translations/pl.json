@@ -15365,5 +15365,8 @@
   "0987e951f083bd59": "Nie udało się potwierdzić odpowiedzi.",
   "c73eb2c3ba885814": "Osiągnięto limit przeglądów. Uśpienie odkłada ten czat na 24 godziny. Jeden dodatkowy przegląd dotyczy tylko tego czatu.",
   "e173722252460347": "Zapisano odpowiedź",
-  "9ff3808a882a35c7": ["Powód wyboru „", ["choice"], "”"]
+  "9ff3808a882a35c7": ["Powód wyboru „", ["choice"], "”"],
+  "86f5e2991e736522": "Zakończ",
+  "c91d2d65854a0683": "Odłóż",
+  "7b1320f27522d9a0": "Skutki opóźnienia"
 }

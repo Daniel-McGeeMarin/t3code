@@ -560,8 +560,8 @@ function NativeGraph({
                       />
                     ) : null}
                   </View>
-                  <Text numberOfLines={1} className="text-base font-t3-bold text-foreground">
-                    {landmark(node.title)}
+                  <Text numberOfLines={2} className="text-base font-t3-bold text-foreground">
+                    {landmark(node)}
                   </Text>
                   {!done ? (
                     <Text numberOfLines={2} className="text-xs text-foreground-muted">
@@ -1069,7 +1069,10 @@ function NativeInspector({
             ].join("  ·  ")}
           </Text>
         </View>
-        <Text className="font-t3-bold text-xl text-foreground">{node.title}</Text>
+        <Text className="font-t3-bold text-xl text-foreground">{landmark(node)}</Text>
+        {landmark(node) !== node.title ? (
+          <Text className="text-sm text-foreground-muted">{node.title}</Text>
+        ) : null}
         <Text className="text-sm text-foreground-muted">
           {[
             phaseLabel(phase, m),

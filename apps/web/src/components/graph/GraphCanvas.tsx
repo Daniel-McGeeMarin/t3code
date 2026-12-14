@@ -219,8 +219,11 @@ function TaskCard({
           </>
         )}
       </span>
-      <span dir="auto" className="block truncate text-base leading-5 font-semibold tracking-tight">
-        {landmark(node.title)}
+      <span
+        dir="auto"
+        className="line-clamp-2 shrink-0 text-base leading-5 font-semibold tracking-tight wrap-anywhere"
+      >
+        {landmark(node)}
       </span>
       {done ? (
         <span className="mt-auto flex min-w-0 items-center justify-between gap-2">

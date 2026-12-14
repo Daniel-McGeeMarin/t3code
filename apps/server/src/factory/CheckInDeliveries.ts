@@ -2,6 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { list, taskLinks } from "./GraphSource.ts";
 import { digest } from "./BoardProjection.ts";
 import { decode, type SourceIO } from "./SourceIO.ts";
 import { decodeFields, invalid } from "./ThreadLedger.ts";
@@ -59,6 +60,44 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
       return yield* invalid("Check-In receipt identity mismatch.");
     return todo.id;
   });
+  const enroll = Effect.fn("CheckInDeliveries.enroll")(function* (
+    threadId: string,
+    title: string,
+    description: string,
+  ) {
+    const key = "t3-thread:" + threadId;
+    // The graph only includes recent completions. Older links still own their threads.
+    const { todos } = yield* io.todo("GET", "?owner=all&status=all").pipe(Effect.flatMap(list));
+    const prior = todos.find((t) => t.source_key === key);
+    if (todos.some((t) => t !== prior && taskLinks(t).some((link) => link.thread_id === threadId)))
+      return;
+    if (
+      prior &&
+      (prior.t3_thread_id !== threadId ||
+        prior.t3_threads?.some((link) => link.thread_id === threadId && link.role === "primary"))
+    )
+      return;
+    const id =
+      prior?.id ??
+      (yield* create(threadId, key, {
+        title,
+        description,
+        triage_state: "intake",
+        t3_status: "ready",
+        kind: "task",
+        priority: "p2",
+        mode: "probe",
+      }));
+    // Creation stores the legacy link. Only the thread endpoint persists its role.
+    yield* io
+      .todo("POST", "/" + encodeURIComponent(id) + "/threads", {
+        thread_id: threadId,
+        environment_id: environmentId,
+        role: "primary",
+        status: "ready",
+      })
+      .pipe(Effect.flatMap(receipt));
+  });
   const exportOpen = Effect.fn("CheckInDeliveries.exportOpen")(function* (row: {
     thread_id: string;
     entry_id: string;
@@ -112,5 +151,5 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
     if (todo.id !== id || todo.owner !== "dan" || todo.status !== "done")
       return yield* invalid("Check-In did not confirm completion.");
   });
-  return { exportOpen, register, finish };
+  return { enroll, exportOpen, register, finish };
 });

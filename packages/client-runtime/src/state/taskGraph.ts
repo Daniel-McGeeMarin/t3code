@@ -161,22 +161,15 @@ export function bandLabel(band: TaskBand, m: M = mFallback) {
   }
 }
 
-export function landmark(title: string) {
-  const clean = title.trim().replace(/\s+/g, " ");
-  const lead = clean.split(/\s+[–—|-]\s+|:\s+/u, 1)[0] || clean;
-  return (
-    lead
-      .split(" ", 3)
-      .join(" ")
-      .replace(/[,.:;]$/u, "") || clean
-  );
+export function landmark(node: Pick<Task, "title" | "landmark">) {
+  return node.landmark?.trim() || node.title;
 }
 export function taskPreview(node: Task) {
   return (
     (taskBand(node) === "completed" ? node.reportSummary : null) ||
     node.description ||
     node.acceptance ||
-    (node.title !== landmark(node.title) ? node.title : null) ||
+    (node.title !== landmark(node) ? node.title : null) ||
     node.starterPrompt ||
     node.contextPacket ||
     node.project
@@ -424,7 +417,7 @@ export function graphLayout(layers: readonly TaskLayer[], graph: GraphIndex, wid
     if (!completed && now === null) now = y;
     bands.push({ band, y, count });
     y += 54;
-    const height = completed ? 104 : 140;
+    const height = completed ? 116 : 156;
     for (const tasks of layer.rows) {
       const lines = Math.ceil(tasks.length / columns);
       const perLine = Math.ceil(tasks.length / lines);

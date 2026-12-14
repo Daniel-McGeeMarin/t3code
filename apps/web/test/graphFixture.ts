@@ -172,6 +172,7 @@ function taskData(): FactoryGraphResponse {
         activeSlot: 2,
       }),
       graphTask("rollout", "Release controls", {
+        landmark: "Release gates",
         kind: "lever",
         description: "Verify the release gates before widening access.",
         acceptance: "Prove rollback on a fresh worker.",

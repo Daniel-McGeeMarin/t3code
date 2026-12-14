@@ -411,11 +411,13 @@ function Relationships({
               >
                 <Button
                   variant="secondary"
-                  size="xs"
+                  size="xs-multiline"
                   aria-label={other.title}
                   onClick={() => onPick(other.id)}
                 >
-                  <span className="max-w-48 truncate">{landmark(other.title)}</span>
+                  <span className="line-clamp-2 max-w-48 whitespace-normal wrap-anywhere">
+                    {landmark(other)}
+                  </span>
                 </Button>
                 {editing && editable && taskBand(other) !== "completed" ? (
                   <Button
@@ -605,8 +607,13 @@ export function TaskInspector({
             dir="auto"
             className="text-lg leading-snug font-semibold tracking-tight wrap-anywhere"
           >
-            {node.title}
+            {landmark(node)}
           </h2>
+          {landmark(node) !== node.title ? (
+            <p className="wrap-anywhere text-muted-foreground" dir="auto">
+              {node.title}
+            </p>
+          ) : null}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <Phase node={node} />
             {leverage ? <span>{leverage}</span> : null}
@@ -618,11 +625,13 @@ export function TaskInspector({
             ) : null}
           </div>
         </div>
-        <Section label={gt`Description`}>
-          <p dir="auto" className="leading-relaxed whitespace-pre-wrap wrap-anywhere">
-            {node.description || node.title}
-          </p>
-        </Section>
+        {node.description ? (
+          <Section label={gt`Description`}>
+            <p dir="auto" className="leading-relaxed whitespace-pre-wrap wrap-anywhere">
+              {node.description}
+            </p>
+          </Section>
+        ) : null}
         {node.acceptance ? (
           <Section label={gt`Acceptance criteria`}>
             <p dir="auto" className="leading-relaxed whitespace-pre-wrap wrap-anywhere">

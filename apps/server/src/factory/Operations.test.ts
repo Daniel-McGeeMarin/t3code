@@ -70,6 +70,7 @@ const setup = Effect.gen(function* () {
     priority: "p0",
     incidentStatus: "active",
     graphParent: null as string | null,
+    peers: [] as object[],
     rich: false,
     legacyTodos: undefined as object[] | undefined,
     capacity: { main_used: 5, main_cap: 4 } as {
@@ -179,6 +180,7 @@ const setup = Effect.gen(function* () {
                 const a = {
                   id: "a",
                   title: "First",
+                  landmark: "Build cache",
                   kind: "lever",
                   status: "ready",
                   blocks: options.blocks,
@@ -202,6 +204,7 @@ const setup = Effect.gen(function* () {
                 const b = {
                   id: "b",
                   title: "Second",
+                  parent_todo_id: options.peers.length ? "parent" : null,
                   kind: "goal",
                   status: "ready",
                   priority: "p0",
@@ -224,6 +227,7 @@ const setup = Effect.gen(function* () {
                     nodes: [
                       a,
                       b,
+                      ...options.peers,
                       ...(path.endsWith("=1") ? [{ ...b, id: "c", triage_state: "parked" }] : []),
                     ],
                     edges: [{ from: "a", to: "b", kind: "blocks" }],
@@ -929,6 +933,55 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("adds only linked parents, siblings and direct children to the starter", () =>
+  Effect.gen(function* () {
+    const { ops, options, launched } = yield* setup;
+    options.rich = true;
+    options.peers = [
+      { id: "parent", title: "Plan", status: "active", t3_thread_id: "planning" },
+      {
+        id: "peer",
+        title: "Layout",
+        status: "ready",
+        parent_todo_id: "parent",
+        t3_thread_id: "layout",
+        t3_environment_id: "remote",
+      },
+      {
+        id: "child",
+        title: "Test",
+        status: "blocked",
+        parent_todo_id: "b",
+        t3_threads: [{ thread_id: "validation" }],
+      },
+      { id: "other", title: "Unlinked", status: "ready", parent_todo_id: "parent" },
+    ];
+    yield* ops.graphAction({ action: "start", environmentId, nodeId: "b" });
+    const text = launched[0]?.initialMessage?.text;
+    expect(text).toContain("Check the budget\n\nQueued work\n\nTask Graph Coordination");
+    expect(text).toContain("t3_thread_read");
+    expect(text).toContain("t3_thread_send");
+    expect(
+      text
+        ?.split("\n")
+        .slice(-3)
+        .map((line) => JSON.parse(line)),
+    ).toEqual([
+      { relation: "parent", title: "Plan", status: "active", t3_thread_id: "planning" },
+      {
+        relation: "sibling",
+        title: "Layout",
+        status: "ready",
+        t3_thread_id: "layout",
+        environment_id: "remote",
+      },
+      { relation: "child", title: "Test", status: "blocked", t3_thread_id: "validation" },
+    ]);
+    expect(text).not.toContain("Unlinked");
+    expect(text).not.toContain("First");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("loads context as an unsent draft and never launches over an existing chat", () =>
   Effect.gen(function* () {
     const { ops, options, launched } = yield* setup;
@@ -957,6 +1010,7 @@ it.effect(
         icon: "cache",
         description: "Keep build artifacts",
         acceptance: "Check cache hit",
+        landmark: "Build cache",
         proposedPrereqs: [{ title: "Measure", starterPrompt: "Compute size" }],
       });
       expect(graph.nodes[1]?.blockedBy).toEqual(["a"]);

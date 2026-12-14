@@ -250,7 +250,11 @@ describe("Task graph", () => {
     ] as const)
       expect(taskPhase(task("t", input))).toBe(phase);
     expect(taskBand(task("t", { priority: "p2", effectivePriority: "p0" }))).toBe("p0");
-    expect(landmark("  Repair shared cache — verify on mobile  ")).toBe("Repair shared cache");
+    const title = "#42: Repair shared cache — verify on mobile";
+    expect(landmark({ title })).toBe(title);
+    expect(landmark({ title, landmark: "  " })).toBe(title);
+    expect(landmark({ title, landmark: "  Cache repair  " })).toBe("Cache repair");
+    expect(taskPreview(task(title, { landmark: "Cache repair" }))).toBe(title);
     expect(taskPreview(task("New task", { acceptance: "Prove it." }))).toBe("Prove it.");
     expect(graphSubject(environmentId, task("new"))).toEqual({
       environmentId,

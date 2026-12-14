@@ -121,6 +121,45 @@ export function pendingDecisions(
   );
 }
 
+export function threadActions(
+  servers: readonly FocusServer[],
+  thread: ScopedThreadRef,
+  selected: string | null,
+) {
+  const { environmentId, threadId } = thread;
+  const task = servers
+    .find((s) => s.environmentId === environmentId)
+    ?.board?.taskLinks?.find((t) => t.threadId === threadId);
+  const requests = pendingDecisions(servers, environmentId, threadId);
+  const pages = requests.filter(({ item }) => item.options.length > 0);
+  const index = Math.max(
+    0,
+    pages.findIndex(({ item }) => item.id === selected),
+  );
+  const current = pages[index];
+  const incidentId = current?.item.incidentId;
+  const incident = incidentId
+    ? requests.find(({ item }) => item.kind === "incident" && item.incidentId === incidentId)?.item
+    : undefined;
+  return { task, pages, index, current, incident };
+}
+
+export function decisionSummary(item: FocusItem, resolve: M = mFallback) {
+  if (item.kind === "review_budget") {
+    return {
+      title: resolve(msg("Review limit")),
+      actions: item.options
+        .filter((o) => o.id === "finish" || o.id === "park")
+        .map((option) => ({
+          option,
+          label: option.id === "finish" ? resolve(msg("Wrap up")) : resolve(msg("Park")),
+        })),
+    };
+  }
+  const primary = item.options.find((o) => o.recommended);
+  return { title: item.title, actions: primary ? [{ option: primary, label: primary.label }] : [] };
+}
+
 const severity = { red: 0, amber: 1, green: 2 };
 export function selectCustomerWatch(servers: readonly FocusServer[]) {
   const live = new Map<string, CustomerWatchItem>();

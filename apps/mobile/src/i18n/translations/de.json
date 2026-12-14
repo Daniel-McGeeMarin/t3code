@@ -14310,5 +14310,8 @@
   "0987e951f083bd59": "Deine Antwort konnte nicht bestätigt werden.",
   "c73eb2c3ba885814": "Prüflimit erreicht. Zurückstellen pausiert diesen Chat für 24 Stunden. Eine zusätzliche Prüfung gilt nur hier.",
   "e173722252460347": "Antwort gespeichert",
-  "9ff3808a882a35c7": ["Grund für die Wahl von „", ["choice"], "“"]
+  "9ff3808a882a35c7": ["Grund für die Wahl von „", ["choice"], "“"],
+  "86f5e2991e736522": "Abschließen",
+  "c91d2d65854a0683": "Parken",
+  "7b1320f27522d9a0": "Bei Verzögerung"
 }

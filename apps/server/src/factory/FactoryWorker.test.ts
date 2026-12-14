@@ -1,4 +1,6 @@
 import { expect, it } from "@effect/vitest";
+import { RunId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -9,12 +11,15 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as FactoryWorker from "./FactoryWorker.ts";
 import * as ThreadLedger from "./ThreadLedger.ts";
 import * as WorkflowSource from "./WorkflowSource.ts";
-import { deadline, environmentId, successfulProcess, thread } from "./factory.testkit.ts";
+import { deadline, environmentId, successfulProcess, thread, time } from "./factory.testkit.ts";
 
 function harness(loseFirstReceipt = false) {
   const todos = new Map<string, string>();
   const requests: object[] = [];
   const commands: string[] = [];
+  const existing: object[] = [];
+  const tags: object[] = [];
+  let lookups = 0;
   const finished: string[] = [];
   const worker = FactoryWorker.makeWithDispatch((cmd) => {
     commands.push(cmd.commandId);
@@ -32,7 +37,24 @@ function harness(loseFirstReceipt = false) {
             stdout: JSON.stringify({ ok: true, todo: { id, status: "done", owner: "dan" } }),
           });
         }
+        if (args[4] === "GET") {
+          lookups++;
+          return Effect.succeed({
+            ...successfulProcess,
+            stdout: JSON.stringify({ ok: true, todos: existing }),
+          });
+        }
         const data = JSON.parse(stdin!) as { source_key: string };
+        if (args[5]?.endsWith("/threads")) {
+          tags.push(data);
+          return Effect.succeed({
+            ...successfulProcess,
+            stdout: JSON.stringify({
+              ok: true,
+              todo: { id: "todo-0", owner: "dan", status: "ready" },
+            }),
+          });
+        }
         requests.push(data);
         const id = todos.get(data.source_key) ?? "todo-" + todos.size;
         todos.set(data.source_key, id);
@@ -48,8 +70,138 @@ function harness(loseFirstReceipt = false) {
       },
     }),
   );
-  return { worker, requests, commands, finished, todos };
+  return {
+    worker,
+    requests,
+    commands,
+    finished,
+    todos,
+    tags,
+    existing,
+    get lookups() {
+      return lookups;
+    },
+  };
 }
+
+const manual = (id: string, duration = 120_000, extra = {}) =>
+  Effect.gen(function* () {
+    const { threadId } = yield* thread(id);
+    const sql = yield* SqlClient.SqlClient;
+    const payload = JSON.stringify({ createdBy: "user", creationSource: "web", ...extra });
+    yield* sql`UPDATE orchestration_v2_projection_threads SET title='  Plan   work ',payload_json=${payload} WHERE thread_id=${id}`;
+    const add = (
+      suffix: string,
+      fields = {},
+    ) => sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+      VALUES(${id + suffix},${id},${id},'user',0,${time},${time},${JSON.stringify({ text: "Test\nthis", createdBy: "user", ...fields })})`;
+    yield* add("first");
+    return {
+      add,
+      run: {
+        threadId,
+        id: RunId.make(id),
+        startedAt: DateTime.makeUnsafe(0),
+        completedAt: DateTime.makeUnsafe(duration),
+      },
+    };
+  });
+
+it.effect("admits real work once, ignoring a short Q&A and synthetic messages", () =>
+  Effect.gen(function* () {
+    const test = harness();
+    const worker = yield* test.worker;
+    const { run, add } = yield* manual("chat");
+    yield* add("bot", { createdBy: "agent" });
+    yield* add("scheduled", { scheduledTaskId: "timer" });
+    yield* worker.enroll(run);
+    expect(test.lookups).toBe(0);
+    yield* add("second");
+    yield* Effect.all([worker.enroll(run), worker.enroll(run)], { concurrency: 2 });
+    yield* worker.enroll(run);
+    expect(test.lookups).toBe(1);
+    expect(test.requests).toMatchObject([
+      {
+        owner: "dan",
+        source_key: "t3-thread:chat",
+        title: "Plan work",
+        description: "Test this\nLatest turn completed.",
+        t3_thread_id: "chat",
+        t3_environment_id: environmentId,
+        priority: "p2",
+        triage_state: "intake",
+        mode: "probe",
+        kind: "task",
+      },
+    ]);
+    expect(test.tags).toEqual([
+      { thread_id: "chat", environment_id: environmentId, role: "primary", status: "ready" },
+    ]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "admits a single turn for an edit, subagent or duration over two minutes and excludes non-manual chats",
+  () =>
+    Effect.gen(function* () {
+      const test = harness();
+      const worker = yield* test.worker;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+      VALUES('change','edit','edit',1,'file_change','completed',${time},'{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_subagents(subagent_id,thread_id,run_id,parent_node_id,provider,origin,status,updated_at,payload_json)
+      VALUES('agent','parent','parent','root','codex','native','completed',${time},'{}')`;
+      yield* worker.enroll((yield* manual("edit")).run);
+      yield* worker.enroll((yield* manual("parent")).run);
+      yield* worker.enroll((yield* manual("long", 120_001, { creationSource: "mobile" })).run);
+      for (const [id, extra] of [
+        ["workflow:job", {}],
+        ["nested", { lineage: { parentThreadId: "parent" } }],
+        ["remote", { delegatedFrom: { threadId: "parent" } }],
+        ["agent", { createdBy: "agent" }],
+        ["archived", {}],
+        ["deleted", {}],
+      ] as const) {
+        const { run } = yield* manual(id, 150_000, extra);
+        if (id === "archived")
+          yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at=${time} WHERE thread_id=${id}`;
+        if (id === "deleted")
+          yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at=${time} WHERE thread_id=${id}`;
+        yield* worker.enroll(run);
+      }
+      expect(test.lookups).toBe(3);
+      expect([...test.todos.keys()]).toEqual([
+        "t3-thread:edit",
+        "t3-thread:parent",
+        "t3-thread:long",
+      ]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "recovers a lost receipt by source key and recognizes existing links across restarts",
+  () =>
+    Effect.gen(function* () {
+      const test = harness(true);
+      const { run } = yield* manual("lost", 150_000);
+      yield* (yield* test.worker).enroll(run);
+      expect(test.requests).toHaveLength(1);
+      const todo = { id: "todo-0", title: "First", status: "done" };
+      test.existing.push(
+        { ...todo, source_key: "t3-thread:lost", t3_thread_id: "lost" },
+        { ...todo, id: "other", t3_threads: [{ thread_id: "linked" }] },
+        { ...todo, id: "legacy", t3_thread_id: "older" },
+      );
+      const worker = yield* test.worker;
+      yield* worker.enroll(run);
+      yield* worker.enroll((yield* manual("linked", 150_000)).run);
+      yield* worker.enroll((yield* manual("older", 150_000)).run);
+      expect(test.requests).toHaveLength(1);
+      expect(test.tags).toEqual([
+        { thread_id: "lost", environment_id: environmentId, role: "primary", status: "ready" },
+      ]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
 
 const wait = {
   producerThreadId: "producer",

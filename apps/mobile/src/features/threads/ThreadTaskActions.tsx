@@ -1,12 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
-import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
-import { pendingDecisions } from "@t3tools/client-runtime/state/focus";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { threadActions, focusTime } from "@t3tools/client-runtime/state/focus";
+import { useThreadDecision } from "./useThreadDecision";
 import type { FocusItem, ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
-import { useRef, useState } from "react";
-import { ScrollView, View } from "react-native";
+import { useState, type ReactNode } from "react";
+import { Pressable, ScrollView, View } from "react-native";
+import Animated, { FadeIn } from "react-native-reanimated";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { focusEnvironment } from "../../state/focus";
@@ -22,143 +23,212 @@ export function ThreadTaskActions({
   const gt = useGT();
   const navigation = useNavigation();
   const servers = useAtomValue(focusEnvironment.servers);
-  const { environmentId, threadId } = thread;
-  const task = servers
-    .find((s) => s.environmentId === environmentId)
-    ?.board?.taskLinks?.find((t) => t.threadId === threadId);
-  const decisions = pendingDecisions(servers, environmentId, threadId).filter(
-    (d) => d.item.options.length,
-  );
   const [selected, setSelected] = useState<string | null>(null);
-  const index = Math.max(
-    0,
-    decisions.findIndex((d) => d.item.id === selected),
-  );
-  const current = decisions[index];
+  const { task, current, pages, index, incident } = threadActions(servers, thread, selected);
   if (!task && !current) return null;
+  const graph = task ? (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={gt`Open in Graph`}
+      className="h-9 flex-row items-center gap-1.5 px-2 active:opacity-60"
+      hitSlop={4}
+      onPress={() =>
+        navigation.navigate("TaskGraph", {
+          environmentId: thread.environmentId,
+          nodeId: task.nodeId,
+        })
+      }
+    >
+      <SymbolView name="arrow.triangle.branch" size={16} tintColorClassName="accent-primary" />
+      {!current ? (
+        <Text className="text-xs font-t3-medium text-primary-text">{gt`Open in Graph`}</Text>
+      ) : null}
+    </Pressable>
+  ) : null;
   return (
-    <View className="gap-1 rounded-2xl bg-secondary/70 px-3 py-1">
-      <View className="flex-row flex-wrap items-center justify-between gap-1">
-        {task ? (
-          <Button
-            tone="text"
-            size="compact"
-            label={gt`Open in Graph`}
-            icon="arrow.triangle.branch"
-            onPress={() => navigation.navigate("TaskGraph", { environmentId, nodeId: task.nodeId })}
-          />
-        ) : null}
-        {decisions.length > 1 ? (
-          <Button
-            tone="text"
-            size="compact"
-            label={gt`Next request (${{ page: index + 1 }}/${{ total: decisions.length }})`}
-            onPress={() => setSelected(decisions[(index + 1) % decisions.length]!.item.id)}
-          />
-        ) : null}
-      </View>
+    <View className="rounded-2xl bg-secondary/70 px-1">
       {current ? (
         <Decision
-          key={current.item.id + current.item.revision}
+          key={current.item.id + ":" + current.item.revision}
           item={current.item}
+          incident={incident}
           enabled={canOperate && current.fresh}
+          graph={graph}
+          next={
+            pages.length > 1 ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Next request (${{ page: index + 1 }}/${{ total: pages.length }})`}
+                className="h-9 flex-row items-center px-1 active:opacity-60"
+                onPress={() => setSelected(pages[(index + 1) % pages.length]!.item.id)}
+              >
+                <Text className="text-xs text-foreground-muted">
+                  {index + 1}/{pages.length}
+                </Text>
+                <SymbolView
+                  name="chevron.right"
+                  size={12}
+                  tintColorClassName="accent-foreground-muted"
+                />
+              </Pressable>
+            ) : null
+          }
         />
-      ) : null}
+      ) : (
+        graph
+      )}
     </View>
   );
 }
 
-type DecisionOption = FocusItem["options"][number];
-function Decision({ item, enabled }: { item: FocusItem; enabled: boolean }) {
+function Decision({
+  item,
+  incident,
+  enabled,
+  graph,
+  next,
+}: {
+  item: FocusItem;
+  incident: FocusItem | undefined;
+  enabled: boolean;
+  graph: ReactNode;
+  next: ReactNode;
+}) {
   const gt = useGT();
   const answer = useAtomCommand(focusEnvironment.answer, { reportFailure: false });
-  const [choice, setChoice] = useState<DecisionOption | null>(null);
-  const [reason, setReason] = useState("");
-  const [state, setState] = useState<"ready" | "saving" | "saved">("ready");
-  const [error, setError] = useState<string | null>(null);
-  const inFlight = useRef(false);
-  const disabled = !enabled || state !== "ready";
-  const send = async (option: DecisionOption) => {
-    if (disabled || inFlight.current || (option.requireReason && !reason.trim())) return;
-    const { environmentId, threadId, id, revision } = item;
-    setError(null);
-    setState("saving");
-    inFlight.current = true;
-    const result = await answer({
-      environmentId,
-      input: {
-        environmentId,
-        threadId,
-        id,
-        revision,
-        optionId: option.id,
-        ...(option.requireReason ? { reason: reason.trim() } : {}),
-      },
-    });
-    inFlight.current = false;
-    if (result._tag === "Success") {
-      setState("saved");
-      return;
-    }
-    const failure = squashAtomCommandFailure(result);
-    setState("ready");
-    setError(isFocusRequestError(failure) ? failure.message : gt`Couldn’t confirm your response.`);
-  };
+  const {
+    title,
+    expanded,
+    toggle,
+    quickActions,
+    choice,
+    reason,
+    setReason,
+    state,
+    disabled,
+    error,
+    choose,
+    confirm,
+    cancel,
+  } = useThreadDecision(item, enabled, (input) =>
+    answer({ environmentId: item.environmentId, input }),
+  );
   return (
-    <ScrollView className="max-h-56" nestedScrollEnabled keyboardShouldPersistTaps="handled">
-      <View className="gap-2 pb-2">
-        <Text className="text-sm font-t3-medium text-foreground">{item.title}</Text>
-        <Text className="text-xs text-foreground-muted">
-          {item.kind === "review_budget"
-            ? gt`Review limit reached. Snoozing parks this chat for 24 hours. One extra review applies only here.`
-            : item.recommendation}
-        </Text>
-        {state === "saved" ? (
-          <Text className="text-xs text-foreground">{gt`Response saved`}</Text>
-        ) : choice ? (
-          <>
-            <AppTextInput
-              className="rounded-lg border border-border p-2 text-sm text-foreground"
-              multiline
-              placeholder={gt`Reason for choosing ${{ choice: choice.label }}`}
-              value={reason}
-              onChangeText={setReason}
-            />
-            <View className="flex-row flex-wrap gap-2">
-              <Button
-                label={gt`Cancel`}
-                tone="text"
-                size="compact"
-                onPress={() => {
-                  setChoice(null);
-                  setReason("");
-                }}
-              />
-              <Button
-                label={gt`Confirm`}
-                tone="primary"
-                size="compact"
-                disabled={disabled || !reason.trim()}
-                onPress={() => void send(choice)}
-              />
-            </View>
-          </>
-        ) : (
-          <View className="flex-row flex-wrap gap-1">
-            {item.options.map((option) => (
-              <Button
-                key={option.id}
-                label={option.label}
-                tone={option.recommended ? "primary" : "secondary"}
-                size="compact"
-                disabled={disabled}
-                onPress={() => (option.requireReason ? setChoice(option) : void send(option))}
-              />
-            ))}
-          </View>
-        )}
-        {error ? <Text className="text-xs text-danger-foreground">{error}</Text> : null}
+    <>
+      <View className="min-h-9 flex-row items-center gap-1">
+        {graph}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={item.title}
+          accessibilityState={{ expanded }}
+          className="min-h-9 min-w-0 flex-1 flex-row items-center gap-1 px-1 active:opacity-60"
+          onPress={toggle}
+        >
+          <Text
+            numberOfLines={expanded ? 2 : 1}
+            className="min-w-0 flex-1 text-xs font-t3-medium text-foreground"
+          >
+            {expanded ? item.title : title}
+          </Text>
+          <SymbolView
+            name={expanded ? "chevron.down" : "chevron.up"}
+            size={14}
+            tintColorClassName="accent-foreground-muted"
+          />
+        </Pressable>
+        {quickActions.map(({ option, label }) => (
+          <Pressable
+            key={option.id}
+            accessibilityRole="button"
+            accessibilityLabel={option.label}
+            disabled={disabled}
+            accessibilityState={{ disabled }}
+            hitSlop={4}
+            className={
+              option.recommended
+                ? "h-7 max-w-[40%] justify-center rounded-full bg-primary px-2.5 active:opacity-60 disabled:opacity-50"
+                : "h-7 max-w-[40%] justify-center rounded-full bg-card px-2.5 active:opacity-60 disabled:opacity-50"
+            }
+            onPress={() => void choose(option)}
+          >
+            <Text
+              numberOfLines={1}
+              className={
+                option.recommended
+                  ? "text-xs font-t3-medium text-primary-foreground"
+                  : "text-xs font-t3-medium text-foreground"
+              }
+            >
+              {label}
+            </Text>
+          </Pressable>
+        ))}
+        {next}
       </View>
-    </ScrollView>
+      {expanded ? (
+        <Animated.View entering={FadeIn.duration(140)}>
+          <ScrollView className="max-h-56" nestedScrollEnabled keyboardShouldPersistTaps="handled">
+            <View className="gap-2 px-2 pb-2">
+              {incident && incident !== item ? (
+                <Text className="text-xs text-foreground-muted">{incident.recommendation}</Text>
+              ) : null}
+              {item.deadlineAt ? (
+                <Text className="text-xs text-foreground-muted">
+                  {focusTime(item.deadlineAt, true)}
+                </Text>
+              ) : null}
+              <Text className="text-xs text-foreground-muted">
+                {item.kind === "review_budget"
+                  ? gt`Review limit reached. Snoozing parks this chat for 24 hours. One extra review applies only here.`
+                  : item.recommendation}
+              </Text>
+              {item.consequenceOfDelay ? (
+                <View className="gap-0.5">
+                  <Text className="text-xs font-t3-medium text-foreground">{gt`If this waits`}</Text>
+                  <Text className="text-xs text-foreground-muted">{item.consequenceOfDelay}</Text>
+                </View>
+              ) : null}
+              {state === "saved" ? (
+                <Text className="text-xs text-foreground">{gt`Response saved`}</Text>
+              ) : choice ? (
+                <>
+                  <AppTextInput
+                    className="rounded-lg border border-border p-2 text-sm text-foreground"
+                    multiline
+                    placeholder={gt`Reason for choosing ${{ choice: choice.label }}`}
+                    value={reason}
+                    onChangeText={setReason}
+                  />
+                  <View className="flex-row flex-wrap gap-2">
+                    <Button label={gt`Cancel`} tone="text" size="compact" onPress={cancel} />
+                    <Button
+                      label={gt`Confirm`}
+                      tone="primary"
+                      size="compact"
+                      disabled={disabled || !reason.trim()}
+                      onPress={() => void confirm()}
+                    />
+                  </View>
+                </>
+              ) : (
+                <View className="flex-row flex-wrap gap-1">
+                  {item.options.map((option) => (
+                    <Button
+                      key={option.id}
+                      label={option.label}
+                      tone={option.recommended ? "primary" : "secondary"}
+                      size="compact"
+                      disabled={disabled}
+                      onPress={() => void choose(option)}
+                    />
+                  ))}
+                </View>
+              )}
+              {error ? <Text className="text-xs text-danger-foreground">{error}</Text> : null}
+            </View>
+          </ScrollView>
+        </Animated.View>
+      ) : null}
+    </>
   );
 }

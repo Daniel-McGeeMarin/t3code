@@ -245,6 +245,10 @@ it("opens the actual side chat for a child request missing from the initial shel
   await vi.waitFor(() =>
     expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[1]!.id}`),
   );
+  await page
+    .getByRole("group", { name: ask.title })
+    .getByRole("button", { name: ask.title })
+    .click();
   await expect
     .element(page.getByText("Which window works for you?", { exact: true }))
     .toBeVisible();
@@ -267,6 +271,12 @@ it("guards read-only and stale decisions, requires a reason and sends only the s
   });
   const primary = page.getByRole("button", { name: "Hold rollout" });
   await expect.element(primary).toBeEnabled();
+  const toggle = page
+    .getByRole("group", { name: choice.title })
+    .getByRole("button", { name: choice.title });
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect.element(page.getByText(choice.consequenceOfDelay)).toBeVisible();
   readOnly = true;
   appAtomRegistry.refresh(environmentSession.sessionStateAtom(environmentId));
   await expect
@@ -342,8 +352,18 @@ it("leaves the composer available for read-only notices and exposes only the fou
     ],
   };
   refresh();
+  const toggle = page.getByRole("button", { name: "Review cap (2/2)", exact: true });
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(button("Wrap up & settle")).toHaveTextContent("Wrap up");
+  await expect.element(button("Snooze / Park")).toBeVisible();
+  await expect.element(button("Allow 1 extra review")).not.toBeInTheDocument();
+  await toggle.click();
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
   for (const { label } of options)
     await expect.element(page.getByRole("button", { name: label, exact: true })).toBeEnabled();
+  await toggle.click();
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(button("Allow 1 extra review")).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Next request" })).not.toBeInTheDocument();
 });
 
@@ -386,6 +406,8 @@ it("opens a linked chat's inspector, reads the original Markdown report and acce
   await using screen = await openFocus(268, { focusApi });
   await button("Open in Graph").click();
   const drawer = page.getByRole("complementary", { name: "Task inspector" });
+  await expect.element(drawer.getByRole("heading", { name: "Release gates" })).toBeVisible();
+  await expect.element(drawer.getByText("Release controls", { exact: true })).toBeVisible();
   await expect.element(drawer.getByText("Prove rollback on a fresh worker.")).toBeVisible();
   await expect.element(drawer.getByText("release gates", { exact: true })).toBeVisible();
   await drawer.getByRole("button", { name: "5m" }).click();

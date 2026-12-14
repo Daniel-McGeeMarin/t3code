@@ -17,7 +17,7 @@ import * as Workflows from "../workflows/Workflows.ts";
 import { digest } from "./BoardProjection.ts";
 import { receipt, taskLinks, todo, type Todo } from "./GraphSource.ts";
 import { decode, type SourceIO } from "./SourceIO.ts";
-import { FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
+import { compact, FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
 
 const decodeModel = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
 const reservation = decode(
@@ -38,7 +38,50 @@ const revision = (expectedRevision?: number) =>
 const currentRevision = (t: Todo) =>
   revision(typeof t.revision === "number" ? t.revision : undefined);
 
-export const make = Effect.fn("GraphActions.make")(function* (io: SourceIO) {
+function coordination(task: Todo, graph: readonly Todo[]) {
+  const parent = task.parent_todo_id ?? graph.find((node) => node.id === task.id)?.parent_todo_id;
+  const peers = [];
+  for (const node of graph) {
+    if (node.id === task.id) continue;
+    const relation =
+      node.id === parent
+        ? "parent"
+        : node.parent_todo_id === task.id
+          ? "child"
+          : parent && node.parent_todo_id === parent
+            ? "sibling"
+            : null;
+    if (!relation) continue;
+    const links = taskLinks(node);
+    const link = links[0];
+    if (!link) continue;
+    peers.push(
+      JSON.stringify({
+        relation,
+        title: compact(node.title, 160),
+        status: node.status,
+        t3_thread_id: link.thread_id,
+        environment_id:
+          link.environment_id ||
+          links.find((other) => other.thread_id === link.thread_id && other.environment_id)
+            ?.environment_id ||
+          undefined,
+      }),
+    );
+  }
+  return peers.length
+    ? [
+        "Task Graph Coordination",
+        "These are related tasks. Use t3_thread_read to check progress and t3_thread_send to coordinate where needed. Avoid duplicating work.",
+        ...peers,
+      ].join("\n")
+    : "";
+}
+
+export const make = Effect.fn("GraphActions.make")(function* (
+  io: SourceIO,
+  snapshot: Effect.Effect<readonly Todo[]>,
+) {
   const sql = yield* SqlClient.SqlClient;
   const launch = yield* ThreadLaunchService.ThreadLaunchService;
   const workflows = yield* Workflows.Workflows;
@@ -119,7 +162,12 @@ export const make = Effect.fn("GraphActions.make")(function* (io: SourceIO) {
       input.starterPrompt === undefined ? task.starter_prompt : input.starterPrompt
     )?.trim();
     const context = task.context_packet?.trim() || task.description?.trim() || task.notes?.trim();
-    const content = [prompt, context || (!prompt ? task.title : ""), task.acceptance?.trim()]
+    const content = [
+      prompt,
+      context || (!prompt ? task.title : ""),
+      task.acceptance?.trim(),
+      coordination(task, yield* snapshot),
+    ]
       .filter(Boolean)
       .join("\n\n");
     const ref = "start:" + digest(environmentId, nodeId, attempt);

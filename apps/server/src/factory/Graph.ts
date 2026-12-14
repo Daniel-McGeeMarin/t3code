@@ -45,9 +45,15 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const briefs = yield* ReviewBriefs.make;
-  const apply = yield* GraphActions.make(io);
   const lock = yield* Semaphore.make(1);
   const [snapshot, clear] = yield* Effect.cachedInvalidateWithTTL(load(io), "15 seconds");
+  const apply = yield* GraphActions.make(
+    io,
+    snapshot.pipe(
+      Effect.map(tasks),
+      Effect.orElseSucceed(() => []),
+    ),
+  );
   const reports = new Map<string, FactoryGraphReport>();
   const localIds = (task: Todo) =>
     taskLinks(task)

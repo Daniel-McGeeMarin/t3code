@@ -15,6 +15,7 @@ const ids = Schema.optional(Schema.NullOr(Schema.Array(Schema.String)));
 const task = {
   id: Schema.NonEmptyString,
   title: Schema.String,
+  landmark: text,
   description: text,
   kind: text,
   icon: text,
@@ -69,7 +70,7 @@ const readGraph = decode(
     active_slots: Schema.optional(FactoryGraphResponse.fields.activeSlots),
   }),
 );
-const list = decode(
+export const list = decode(
   "Check-In list",
   Schema.Struct({ ok: Schema.Literal(true), todos: Schema.Array(todo) }),
 );
@@ -130,6 +131,7 @@ function taskFields(t: Pick<Todo, keyof typeof task>) {
   return {
     id: t.id,
     title: t.title,
+    landmark: t.landmark ?? null,
     kind,
     icon: t.icon ?? null,
     priority: t.priority ?? "p2",

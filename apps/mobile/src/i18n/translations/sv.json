@@ -14130,5 +14130,8 @@
   "0987e951f083bd59": "Det gick inte att bekräfta ditt svar.",
   "c73eb2c3ba885814": "Granskningsgränsen är nådd. En paus parkerar chatten i 24 timmar. En extra granskning gäller bara här.",
   "e173722252460347": "Svaret sparat",
-  "9ff3808a882a35c7": ["Anledning till valet av ", ["choice"]]
+  "9ff3808a882a35c7": ["Anledning till valet av ", ["choice"]],
+  "86f5e2991e736522": "Avsluta",
+  "c91d2d65854a0683": "Pausa",
+  "7b1320f27522d9a0": "Om det här får vänta"
 }

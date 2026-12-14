@@ -228,6 +228,7 @@ const kind = Schema.Literals(["goal", "lever", "task", "incident"]);
 const taskFields = {
   id: Schema.NonEmptyString,
   title: Schema.String,
+  landmark: Schema.optionalKey(nullable),
   kind,
   icon: nullable,
   priority: Schema.String,

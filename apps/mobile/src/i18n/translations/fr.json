@@ -14317,5 +14317,8 @@
   "0987e951f083bd59": "Impossible de confirmer votre réponse.",
   "c73eb2c3ba885814": "Limite de revues atteinte. La mise en pause dure 24 heures. La revue supplémentaire ne vaut que pour ce chat.",
   "e173722252460347": "Réponse enregistrée",
-  "9ff3808a882a35c7": ["Raison du choix de « ", ["choice"], " »"]
+  "9ff3808a882a35c7": ["Raison du choix de « ", ["choice"], " »"],
+  "86f5e2991e736522": "Terminer",
+  "c91d2d65854a0683": "Reporter",
+  "7b1320f27522d9a0": "En cas de report"
 }

@@ -2,6 +2,7 @@ import { CommandId, type EnvironmentId, MessageId, ThreadId } from "@t3tools/con
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 import { forkParked } from "../serverActivation.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -9,6 +10,7 @@ import * as ThreadLedger from "./ThreadLedger.ts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import * as CheckInDeliveries from "./CheckInDeliveries.ts";
 import * as SourceIO from "./SourceIO.ts";
+import * as ManualIntake from "./ManualIntake.ts";
 
 export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
   dispatch: Orchestrator.OrchestratorV2Shape["dispatch"],
@@ -18,6 +20,7 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
   const ledger = yield* ThreadLedger.make;
   const runner = yield* ProcessRunner.ProcessRunner;
   const deliveries = yield* CheckInDeliveries.make(environmentId, yield* SourceIO.make);
+  const enroll = yield* ManualIntake.make(deliveries);
   const settle = Effect.fn("FactoryWorker.settle")(function* (threadId: string, at: string) {
     const { location } = yield* ledger.read(threadId);
     const dirty = location.cwd
@@ -145,11 +148,22 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
   });
   const start = () =>
     forkParked(Effect.forever(report(drain()).pipe(Effect.andThen(Effect.sleep("10 seconds")))));
-  return { start, settle, drain };
+  return { start, settle, drain, enroll };
 });
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const identity = yield* ServerEnvironmentIdentity;
-  return yield* makeWithDispatch(engine.dispatch, yield* identity.getEnvironmentId);
+  const worker = yield* makeWithDispatch(engine.dispatch, yield* identity.getEnvironmentId);
+  yield* forkParked(
+    engine.streamDomainEvents.pipe(
+      Stream.filter((event) => event.type === "run.updated"),
+      Stream.filter(({ payload }) => payload.status === "completed"),
+      // Discard streaming output before waiting on external I/O.
+      Stream.buffer({ capacity: 64 }),
+      Stream.runForEach(({ payload }) => worker.enroll(payload)),
+      Effect.catchCause(() => Effect.logWarning("Manual thread intake stopped")),
+    ),
+  );
+  return worker;
 });
 export const layer = Layer.effectDiscard(make.pipe(Effect.flatMap((worker) => worker.start())));
