@@ -100,7 +100,12 @@ const needsYou = Schema.Struct({
   recommendation: Schema.String,
   consequenceOfDelay: Schema.String,
   options: Schema.Array(
-    Schema.Struct({ id: Schema.String, label: Schema.String, recommended: Schema.Boolean }),
+    Schema.Struct({
+      id: Schema.String,
+      label: Schema.String,
+      recommended: Schema.Boolean,
+      requireReason: Schema.optionalKey(Schema.Boolean),
+    }),
   ),
   evidence: Schema.Array(
     Schema.Struct({ label: Schema.String, url: nullable, threadId: nullable }),
@@ -208,8 +213,12 @@ export const FactoryOpsAction = Schema.Union([
     payload: Schema.Struct({ handoffId: Schema.String }),
   }),
   Schema.Struct({
-    action: Schema.Literals(["review_budget_decide", "workflow_answer"]),
+    action: Schema.Literal("review_budget_decide"),
     payload: choice,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("workflow_answer"),
+    payload: Schema.Struct({ ...choice.fields, reason: Schema.optionalKey(Schema.String) }),
   }),
 ]);
 export type FactoryOpsAction = typeof FactoryOpsAction.Type;

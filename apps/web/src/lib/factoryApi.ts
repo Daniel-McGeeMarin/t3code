@@ -66,6 +66,7 @@ export interface NeedsYouOption {
   readonly id: string;
   readonly label: string;
   readonly recommended: boolean;
+  readonly requireReason?: boolean;
 }
 
 export interface NeedsYouEvidence {
@@ -134,7 +135,11 @@ export type OpsAction =
     }
   | {
       readonly action: "workflow_answer";
-      readonly payload: { readonly id: string; readonly optionId: string };
+      readonly payload: {
+        readonly id: string;
+        readonly optionId: string;
+        readonly reason?: string;
+      };
     };
 
 export interface OpsActionResult {
@@ -331,6 +336,7 @@ const readNeedsYou = (row: Json): NeedsYouItem | null =>
                 id: option.id,
                 label: text(option.label, option.id),
                 recommended: option.recommended === true,
+                ...(option.requireReason === true ? { requireReason: true } : {}),
               },
         ),
         evidence: rows(row.evidence, (evidence) =>

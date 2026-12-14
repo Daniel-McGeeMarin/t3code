@@ -82,8 +82,10 @@ with urllib.request.urlopen(req,timeout=4) as res: print(res.read().decode())`,
   return { hub, contract, pager, run };
 });
 
-const options = (raw: unknown) =>
-  Array.isArray(raw)
+const options = (request: Row) => {
+  const raw = request.choices ?? request.options;
+  const details = rows(request.choiceDetails);
+  return Array.isArray(raw)
     ? raw
         .map((v) => {
           const item = object(v);
@@ -91,11 +93,15 @@ const options = (raw: unknown) =>
           return {
             id,
             label: str(item.label ?? item.title ?? id),
+            requireReason:
+              item.requireReason === true ||
+              details.some((detail) => detail.value === id && detail.requireReason === true),
             recommended: item.recommended === true,
           };
         })
         .filter((x) => x.id)
     : [];
+};
 // Only Check-In allocates capacity. Running turns and child agents do not consume slots.
 export function projectBoard(
   board: Row,
@@ -207,9 +213,9 @@ export const make = Effect.gen(function* () {
         title: str(i.fault_class ?? i.trigger ?? id),
         whatBroke: str(i.line ?? i.note ?? i.blast_scope),
         status:
-          i.closed_at || ["resolved", "closed"].includes(state)
+          i.closed_at || ["resolved", "closed", "not_ours", "fix_verified"].includes(state)
             ? "resolved"
-            : ["contained", "fix_open", "verified"].includes(state)
+            : ["contained", "proved", "fix_open", "verified"].includes(state)
               ? "contained"
               : "uncontained",
         startedAt: timestamp(i.opened_at ?? i.first),
@@ -288,7 +294,7 @@ export const make = Effect.gen(function* () {
           title: str(data.title ?? q.name),
           recommendation: str(data.recommendation),
           consequenceOfDelay: str(data.consequenceOfDelay),
-          options: options(data.options ?? data.choices),
+          options: options(data),
           threadId: q.thread?.threadId ?? null,
           deadlineAt: str(data.deadline) || null,
           evidence: [],
@@ -403,13 +409,14 @@ export const make = Effect.gen(function* () {
         const q = (yield* workflows.questions).find(
           (q) => encodeJson([q.runId, q.name]) === input.payload.id,
         );
-        const request = object(q?.request);
-        if (
-          !q ||
-          !options(request.options ?? request.choices).some((o) => o.id === input.payload.optionId)
-        )
-          return yield* invalid("Question or choice is no longer available.");
-        yield* workflows.answer(q.runId, q.name, { choice: input.payload.optionId });
+        const selected = options(object(q?.request)).find((o) => o.id === input.payload.optionId);
+        if (!q || !selected) return yield* invalid("Question or choice is no longer available.");
+        const reason = input.payload.reason?.trim();
+        if (selected.requireReason && !reason) return yield* invalid("This choice needs a reason.");
+        yield* workflows.answer(q.runId, q.name, {
+          choice: selected.id,
+          ...(reason ? { reason } : {}),
+        });
         break;
       }
       case "handoff_ack":

@@ -179,6 +179,27 @@ describe("OpsCommandDrawer", () => {
     await buttonNamed("Undo it");
   });
 
+  it("collects a required reason without interpreting the text as decision shortcuts", async () => {
+    const onAction = ok();
+    await using _screen = await render(drawer("needsYou", onAction));
+    await click(await find('[data-needs-you="need-1"] [data-option="ship"]'));
+    const input = await find('input[name="reason"]');
+    await act(() => input.focus());
+    await userEvent.keyboard("  {Enter}");
+    expect(onAction).not.toHaveBeenCalled();
+    await userEvent.keyboard("job 1 checked{Enter}");
+    await vi.waitFor(() =>
+      expect(onAction.mock.calls).toEqual([
+        [
+          {
+            action: "workflow_answer",
+            payload: { id: "need-1", optionId: "ship", reason: "job 1 checked" },
+          },
+        ],
+      ]),
+    );
+  });
+
   it("answers decisions from the keyboard: J/K to move, a digit to pick, Enter to send", async () => {
     const onAction = ok();
     await using _screen = await render(drawer("needsYou", onAction));

@@ -16,6 +16,7 @@ import { cn } from "../../lib/utils";
 import { RelativeTime } from "../RelativeTime";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
+import { Input } from "../ui/input";
 import { Kbd } from "../ui/kbd";
 import { ScrollArea } from "../ui/scroll-area";
 import { Sheet, SheetDescription, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
@@ -334,10 +335,11 @@ function NeedsYouCard(props: {
   readonly nowMs: number;
   readonly actions: OpsActions;
   readonly onArm: (optionId: string) => void;
-  readonly onCommit: (optionId: string) => void;
+  readonly onCommit: (optionId: string, reason?: string) => void;
 }) {
   const { item, actions } = props;
   const key = `needs-you:${item.id}`;
+  const needsReason = item.options.find((o) => o.id === props.armedOptionId)?.requireReason;
   return (
     <article
       data-needs-you={item.id}
@@ -417,7 +419,7 @@ function NeedsYouCard(props: {
               size="compact"
               data-option={option.id}
               data-armed={armed ? "true" : undefined}
-              disabled={actions.pendingKey === key}
+              disabled={actions.pendingKey === key || (armed && needsReason)}
               onClick={() => (armed ? props.onCommit(option.id) : props.onArm(option.id))}
             >
               {index < 9 ? <span className="font-mono opacity-70">{index + 1}</span> : null}
@@ -430,13 +432,32 @@ function NeedsYouCard(props: {
             </Button>
           );
         })}
-        {props.armedOptionId !== null ? (
+        {props.armedOptionId !== null && !needsReason ? (
           <span className="flex items-center gap-1 text-2xs text-muted-foreground">
             <Kbd>Enter</Kbd>
             <T>to confirm</T>
           </span>
         ) : null}
       </div>
+      {needsReason && props.armedOptionId !== null ? (
+        <form
+          key={props.armedOptionId}
+          className="flex items-end gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const reason = String(new FormData(event.currentTarget).get("reason") ?? "").trim();
+            if (reason && props.armedOptionId) props.onCommit(props.armedOptionId, reason);
+          }}
+        >
+          <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs">
+            <T>Reason for this decision</T>
+            <Input size="compact" name="reason" required pattern=".*\S.*" autoFocus />
+          </label>
+          <Button type="submit" size="compact" disabled={actions.pendingKey === key}>
+            <T>Confirm</T>
+          </Button>
+        </form>
+      ) : null}
       <ActionFailure actions={actions} actionKey={key} />
     </article>
   );
@@ -450,22 +471,23 @@ function NeedsYouTab(props: {
   const gt = useGT();
   const [keys, setKeys] = useState<NeedsYouKeyState>({ index: 0, armedOptionId: null });
   const index = Math.min(keys.index, Math.max(props.items.length - 1, 0));
-  const commit = (item: NeedsYouItem, optionId: string) => {
+  const commit = (item: NeedsYouItem, optionId: string, reason?: string) => {
     const option = item.options.find((candidate) => candidate.id === optionId);
-    if (option === undefined) return;
+    if (option === undefined || (option.requireReason && !reason?.trim())) return;
     setKeys({ index, armedOptionId: null });
-    void props.actions.run(`needs-you:${item.id}`, needsYouAction(item, option));
+    void props.actions.run(`needs-you:${item.id}`, needsYouAction(item, option, reason));
   };
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.target instanceof HTMLInputElement)
+      return;
     // Enter on a focused button is that button's own click.
     if (event.key === "Enter" && event.target instanceof HTMLButtonElement) return;
     const next = reduceNeedsYouKey({ ...keys, index }, event.key, props.items);
     if (!next.handled) return;
     event.preventDefault();
     event.stopPropagation();
-    setKeys(next.state);
     if (next.commit) commit(next.commit.item, next.commit.option.id);
+    else setKeys(next.state);
   };
   return (
     <div
@@ -504,7 +526,7 @@ function NeedsYouTab(props: {
               nowMs={props.nowMs}
               actions={props.actions}
               onArm={(optionId) => setKeys({ index: itemIndex, armedOptionId: optionId })}
-              onCommit={(optionId) => commit(item, optionId)}
+              onCommit={(optionId, reason) => commit(item, optionId, reason)}
             />
           ))}
         </>

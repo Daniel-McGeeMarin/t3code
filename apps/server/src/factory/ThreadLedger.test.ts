@@ -430,3 +430,65 @@ it("shows every incident, overdue work and unlinked commitments using Check-In c
   expect(board.activeSlots.items.map((i) => i.threadId)).toEqual(["a", null, null, null, null]);
   expect(board.needsYou.map((i) => i.id)).toEqual(["checkin:d", "checkin:late"]);
 });
+
+it.effect(
+  "shows pager proof stages and carries required reasons through live workflow questions",
+  () =>
+    Effect.gen(function* () {
+      const answers: unknown[] = [];
+      const ops = yield* Operations.make.pipe(
+        Effect.provideService(Workflows.Workflows, {
+          ...Workflows.disabled,
+          questions: Effect.succeed([
+            {
+              runId: "run",
+              name: "triage",
+              thread: null,
+              askedAt: time,
+              request: {
+                title: "Triage",
+                choices: ["hold", "ship"],
+                choiceDetails: [{ value: "hold", requireReason: true }],
+              },
+            },
+          ]),
+          answer: (_, __, value) => {
+            answers.push(value);
+            return Effect.void;
+          },
+        }),
+        Effect.provideService(ProcessRunner.ProcessRunner, {
+          run: ({ command, args }) =>
+            Effect.succeed({
+              ...successfulProcess,
+              stdout:
+                command === "gcb-ops"
+                  ? '{"incidents":[{"state":"PROVED"},{"state":"FIX_VERIFIED"},{"state":"OWNED"},{"state":"NOT_OURS"}]}'
+                  : args.join(" ") === "todos board --owner dan --json"
+                    ? '{"ok":true,"slot_cap":{"main_used":2}}'
+                    : "{}",
+            }),
+        }),
+      );
+      const view = yield* ops.strip();
+      expect(view.incidents.map((i) => i.status)).toEqual([
+        "contained",
+        "resolved",
+        "uncontained",
+        "resolved",
+      ]);
+      expect(view.activeSlots.used).toBe(2);
+      expect(view.degradedSources).not.toContain("checkin");
+      const question = view.needsYou[0]!;
+      expect(question.options.map((o) => o.requireReason)).toEqual([true, false]);
+      const payload = { id: question.id, optionId: "hold" };
+      yield* Effect.flip(
+        ops.action({ action: "workflow_answer", payload: { ...payload, reason: "   " } }),
+      );
+      yield* ops.action({
+        action: "workflow_answer",
+        payload: { ...payload, reason: " Waiting for recovery " },
+      });
+      expect(answers).toEqual([{ choice: "hold", reason: "Waiting for recovery" }]);
+    }).pipe(Effect.provide(layer)),
+);

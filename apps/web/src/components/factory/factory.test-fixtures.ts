@@ -68,7 +68,7 @@ export const INCIDENT_SNAPSHOT: OpsStripSnapshot = {
       recommendation: "Ship it behind the existing flag.",
       consequenceOfDelay: "The hot patch expires in 72 hours.",
       options: [
-        { id: "ship", label: "Ship", recommended: true },
+        { id: "ship", label: "Ship", recommended: true, requireReason: true },
         { id: "hold", label: "Hold", recommended: false },
       ],
       evidence: [{ label: "Queue depth chart", url: "https://example.test/chart", threadId: null }],

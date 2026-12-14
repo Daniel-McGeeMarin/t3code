@@ -151,10 +151,16 @@ export function groupIncidentsWithLedger(snapshot: OpsStripSnapshot): {
   };
 }
 
-export function needsYouAction(item: NeedsYouItem, option: NeedsYouOption): OpsAction {
+export function needsYouAction(
+  item: NeedsYouItem,
+  option: NeedsYouOption,
+  reason?: string,
+): OpsAction {
+  const payload = { id: item.id, optionId: option.id };
+  if (item.kind === "review_budget") return { action: "review_budget_decide", payload };
   return {
-    action: item.kind === "review_budget" ? "review_budget_decide" : "workflow_answer",
-    payload: { id: item.id, optionId: option.id },
+    action: "workflow_answer",
+    payload: reason?.trim() ? { ...payload, reason: reason.trim() } : payload,
   };
 }
 
