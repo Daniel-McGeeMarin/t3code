@@ -258,6 +258,8 @@ import * as WorkflowForge from "./workflows/WorkflowForge.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
+import * as FactoryWorker from "./factory/FactoryWorker.ts";
+import * as ThreadTitleRefinementReactor from "./orchestration-v2/ThreadTitleRefinementReactor.ts";
 import * as ThreadSettlementService from "./orchestration-v2/ThreadSettlementService.ts";
 import * as IdleCompactionService from "./orchestration-v2/IdleCompactionService.ts";
 import * as BackgroundCompactionService from "./orchestration-v2/BackgroundCompactionService.ts";
@@ -778,6 +780,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,
+  ThreadTitleRefinementReactor.layer,
+  FactoryWorker.layer,
   layerIdleCompactionWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   DatabaseStorage.layer.pipe(
@@ -959,6 +963,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(ServerHttp.layerApiBodyLimit),
     ),
     ServerHttp.layerOtlpTracesProxyRoute,
+    ServerHttp.layerFactoryRoutes,
     ServerHttp.layerDesktopReadinessProofRoute,
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,

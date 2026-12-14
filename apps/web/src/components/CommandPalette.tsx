@@ -1,6 +1,8 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
+import { DecisionRecall } from "./factory/FactoryHost";
+import { openLineageTree, openOpsDrawer, useFactoryOps } from "./factory/factoryStore";
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
 import { threadPullRequestLinkMode } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
@@ -74,12 +76,14 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  HistoryIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
   PaletteIcon,
   RotateCcwIcon,
   SettingsIcon,
+  ShieldCheckIcon,
   MonitorIcon,
   PinIcon,
   PinOffIcon,
@@ -87,6 +91,7 @@ import {
   SquarePenIcon,
   TextSearchIcon,
   UserPlusIcon,
+  WaypointsIcon,
   WorkflowIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
@@ -356,8 +361,10 @@ export function CommandPalette({ children }: { children: ReactNode }) {
   useCommandPaletteMount();
   const state = useCommandPaletteStore();
   const setOpen = (open: boolean) => dispatchCommandPalette({ _tag: "SetOpen", open });
-  const openChildSearch = (mode: "files" | "content", context: CommandPaletteReturnContext) =>
-    dispatchCommandPalette({ _tag: "OpenChildSearch", mode, context });
+  const openChildSearch = (
+    mode: "files" | "content" | "recall",
+    context: CommandPaletteReturnContext,
+  ) => dispatchCommandPalette({ _tag: "OpenChildSearch", mode, context });
   const composerHandleRef = useRef<ChatComposerHandle | null>(null);
 
   return (
@@ -389,6 +396,7 @@ export function CommandPalette({ children }: { children: ReactNode }) {
           setOpen={setOpen}
           openChildSearch={openChildSearch}
           initialContext={state.restoredSearch}
+          recallQuery={state.parentSearch?.query ?? ""}
         />
       </CommandDialog>
     </ComposerHandleContext>
@@ -406,10 +414,11 @@ function CommandPaletteDialog(props: {
   readonly openIntent: CommandPaletteOpenIntent | null;
   readonly setOpen: (open: boolean) => void;
   readonly openChildSearch: (
-    mode: "files" | "content",
+    mode: "files" | "content" | "recall",
     context: CommandPaletteReturnContext,
   ) => void;
   readonly initialContext: CommandPaletteReturnContext | undefined;
+  readonly recallQuery: string;
 }) {
   const gt = useGT();
   const composerHandleRef = useComposerHandleContext();
@@ -421,9 +430,14 @@ function CommandPaletteDialog(props: {
           ? gt`File picker`
           : props.mode === "content"
             ? gt`Search project contents`
-            : gt`Command palette`
+            : props.mode === "recall"
+              ? gt`Decision recall`
+              : gt`Command palette`
       }
-      className={cn("overflow-hidden", props.mode === "content" && "h-105")}
+      className={cn(
+        "overflow-hidden",
+        (props.mode === "content" || props.mode === "recall") && "h-105",
+      )}
       data-command-palette="true"
       data-palette-mode={props.mode}
       data-testid="command-palette"
@@ -446,6 +460,12 @@ function CommandPaletteDialog(props: {
         <ProjectFilePicker setOpen={props.setOpen} />
       ) : props.mode === "content" ? (
         <ProjectContentSearchDialog onOpenChange={props.setOpen} />
+      ) : props.mode === "recall" ? (
+        <DecisionRecall
+          key={props.session}
+          initialQuery={props.recallQuery}
+          setOpen={props.setOpen}
+        />
       ) : (
         <OpenCommandPaletteDialog
           key={props.session}
@@ -463,7 +483,7 @@ function OpenCommandPaletteDialog(props: {
   readonly openIntent: CommandPaletteOpenIntent | null;
   readonly setOpen: (open: boolean) => void;
   readonly openChildSearch: (
-    mode: "files" | "content",
+    mode: "files" | "content" | "recall",
     context: CommandPaletteReturnContext,
   ) => void;
   readonly initialContext: CommandPaletteReturnContext | undefined;
@@ -541,6 +561,7 @@ function OpenCommandPaletteDialog(props: {
   });
   const { scratchEnvironmentId, scratchWorkspaceRootFor, startScratchThread } = useScratchProject();
   const startTriage = useStartTriage();
+  const factoryAvailable = useFactoryOps((state) => state.availability === "available");
   const lookupRepository = useAtomQueryRunner(sourceControlEnvironment.repository, {
     reportFailure: false,
   });
@@ -1880,6 +1901,43 @@ function OpenCommandPaletteDialog(props: {
       openChildSearch("content", { query, linkedThreadSearch });
     },
   });
+
+  if (factoryAvailable) {
+    actionItems.push(
+      {
+        kind: "action",
+        value: "action:recall-decision",
+        searchTerms: ["recall", "decision", "decided", "lineage", "history", "why"],
+        title: gt`Recall a decision`,
+        icon: <HistoryIcon className={ITEM_ICON_CLASS} />,
+        keepOpen: true,
+        shortcutCommand: "commandPalette.toggle",
+        run: async () => {
+          openChildSearch("recall", { query, linkedThreadSearch });
+        },
+      },
+      {
+        kind: "action",
+        value: "action:open-chat-lineage",
+        searchTerms: ["lineage", "tree", "detour", "spinoff", "fork", "family", "map"],
+        title: gt`Open chat lineage`,
+        icon: <WaypointsIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          openLineageTree();
+        },
+      },
+      {
+        kind: "action",
+        value: "action:open-operations",
+        searchTerms: ["ops", "operations", "incidents", "ledger", "handoffs", "slots", "health"],
+        title: gt`Open operations`,
+        icon: <ShieldCheckIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          openOpsDrawer();
+        },
+      },
+    );
+  }
 
   if (newProjectEnvironmentOptions.length > 0) {
     actionItems.push({

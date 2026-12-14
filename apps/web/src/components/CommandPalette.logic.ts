@@ -82,7 +82,7 @@ export function browseInputEndPaddingClass(input: {
   return "*:data-[slot=autocomplete-input]:pe-24!";
 }
 
-export type SearchOverlayMode = "command" | "files" | "content";
+export type SearchOverlayMode = "command" | "files" | "content" | "recall";
 
 export interface WorkspaceFolderPickerTarget {
   readonly thread: ScopedThreadRef;
@@ -116,7 +116,12 @@ export interface CommandPaletteUiState {
 
 export type CommandPaletteUiAction =
   | { readonly _tag: "SetOpen"; readonly open: boolean }
-  | { readonly _tag: "ToggleMode"; readonly mode: SearchOverlayMode }
+  | {
+      readonly _tag: "ToggleMode";
+      readonly mode: SearchOverlayMode;
+      /** With the palette open on its commands, the same key moves on to decision recall. */
+      readonly recall?: CommandPaletteReturnContext;
+    }
   | {
       readonly _tag: "OpenSearch";
       readonly query: string;
@@ -128,7 +133,7 @@ export type CommandPaletteUiAction =
   | { readonly _tag: "OpenChangeTheme" }
   | {
       readonly _tag: "OpenChildSearch";
-      readonly mode: "files" | "content";
+      readonly mode: "files" | "content" | "recall";
       readonly context: CommandPaletteReturnContext;
     }
   | { readonly _tag: "BackToCommand" };
@@ -155,6 +160,20 @@ export function reduceCommandPaletteUiState(
           }
         : { open: false, mode: state.mode, openIntent: null, session };
     case "ToggleMode":
+      if (action.mode === "command" && action.recall && state.open) {
+        if (state.mode === "command") {
+          return {
+            open: true,
+            mode: "recall",
+            openIntent: null,
+            session,
+            parentSearch: action.recall,
+          };
+        }
+        if (state.mode === "recall") {
+          return { open: false, mode: state.mode, openIntent: null, session };
+        }
+      }
       return state.open && state.mode === action.mode
         ? { open: false, mode: state.mode, openIntent: null, session }
         : { open: true, mode: action.mode, openIntent: null, session: session + 1 };

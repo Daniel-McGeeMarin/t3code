@@ -804,6 +804,25 @@ export type ProviderAdapterV2SubagentOutcome = {
 };
 
 export interface ProviderAdapterV2SessionRuntime {
+  readonly processId?: () => number | undefined;
+  readonly probeProcess?: (threadId: ThreadId) => Effect.Effect<"busy" | "quiet" | "unknown">;
+  readonly retryPending?: (turn: OrchestrationV2ProviderTurn) => boolean;
+  readonly probeTurn?: (
+    turn: OrchestrationV2ProviderTurn,
+  ) => Effect.Effect<
+    "completed" | "dead" | "active" | "post_settle_hold" | "unknown" | "human_wait" | "progress"
+  >;
+  readonly observeOutput?: (threadId: ThreadId, callback: () => void) => () => void;
+  readonly probeChildren?: (
+    threadId: ThreadId,
+    runId: RunId,
+    since: number,
+  ) => Effect.Effect<"progress" | "human_wait" | "quiet" | "unknown">;
+  readonly sessionClosed?: () => boolean;
+  readonly releaseRun?: (
+    providerThreadId: ProviderThreadId,
+    ordinal: number,
+  ) => Effect.Effect<void>;
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind;
   readonly providerSessionId: ProviderSessionId;

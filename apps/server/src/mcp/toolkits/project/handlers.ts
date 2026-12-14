@@ -20,6 +20,8 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as ThreadLedger from "../../../factory/ThreadLedger.ts";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
@@ -585,6 +587,15 @@ const launchesThread = McpToolAccess.startsThreads(
           )?.supportedRuntimeModes,
         });
       }
+      const db = yield* Effect.serviceOption(SqlClient.SqlClient);
+      const bindings =
+        caller && Option.isSome(db)
+          ? yield* ThreadLedger.make.pipe(
+              Effect.provideService(SqlClient.SqlClient, db.value),
+              Effect.flatMap((ledger) => ledger.activeBindings(caller.id)),
+              Effect.mapError(() => unavailable()),
+            )
+          : "";
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
@@ -605,7 +616,7 @@ const launchesThread = McpToolAccess.startsThreads(
               initialMessage: {
                 messageId,
                 ...(caller === undefined ? {} : { senderThreadId: caller.id }),
-                text: input.message ?? "",
+                text: bindings + (input.message ?? ""),
                 attachments,
                 ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
               },

@@ -409,10 +409,13 @@ function avoidRule(projectTitle: string | undefined, others: string): string {
     : `- Avoid project names already visible in the UI, ${others}.`;
 }
 
+const DEFAULT_LANDMARK_TITLE_INSTRUCTIONS =
+  "Return a 1-3 word concrete sidebar landmark (8-22 characters). Lead with the concrete system, customer, file, or feature noun (for example: packing, yaml configs, dstack, wepost ci). Prefer lowercase except proper names or acronyms. Never start with filler verbs (Plan, Fix, Review, Audit, Investigate, Update) and never write abstract corporate phrases.";
+
 function lengthRule(hasInstructions: boolean): string {
   return hasInstructions
     ? "- Follow the user's title instructions at the end of this prompt. Where they conflict with these rules, including on length and format, they win."
-    : "- 3-8 words, fewer than 40 characters.";
+    : "- " + DEFAULT_LANDMARK_TITLE_INSTRUCTIONS;
 }
 
 // Keep shared editorial rules in these two prompts in sync.

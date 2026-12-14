@@ -11,6 +11,38 @@ const errorText = (projection: OrchestrationV2ThreadProjection) =>
 describe("Regressions: Run Execution", () => {
   const story = Story.make({ name: "run-execution-regressions" });
 
+  it.effect(
+    "keeps a silent provider alive for a pending T3 secret card outside the provider stream",
+    () => {
+      const thread = Thread.ref("secret-wait");
+      return story(
+        Story.runningTurn(thread, "start"),
+        Story.when(Thread.requestSecret(thread)),
+        Story.advance("32 minutes"),
+        Story.runs(thread, ["running"]),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["completed"]),
+      );
+    },
+  );
+
+  it.effect("settles a completely silent provider even when the liveness interrupt fails", () => {
+    const thread = Thread.ref("silent-provider");
+    return story(
+      Story.runningTurn(thread, "start"),
+      Story.advance("14 minutes"),
+      Story.runs(thread, ["running"]),
+      Story.advance("1 minute"),
+      Story.call(Provider.interruptTurn, { threadId: thread }),
+      Story.fail(Provider.interruptTurn, Provider.interruptError("process disappeared")),
+      Story.runs(thread, ["failed"]),
+      Story.projection(thread, (p) => {
+        assert.equal(p.providerTurns[0]?.status, "failed");
+        assert.isNotNull(p.providerTurns[0]?.completedAt);
+      }),
+    );
+  });
+
   it.effect("[#25715] Stop wins over a provider start that is still in flight", () => {
     const t1 = Thread.ref("stop-during-start");
     return story(
@@ -101,6 +133,8 @@ describe("Regressions: Run Execution", () => {
               message.includes("provider event stream closed unexpectedly"),
             ),
           );
+          assert.equal(p.providerTurns[0]?.status, "failed");
+          assert.isNotNull(p.providerTurns[0]?.completedAt);
           assert.notEqual(p.turnItems.find((item) => item.id === "cmd:tests")?.status, "running");
         }),
       );

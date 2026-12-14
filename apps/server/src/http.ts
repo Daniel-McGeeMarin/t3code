@@ -1,3 +1,7 @@
+import { FactoryOpsAction } from "@t3tools/contracts";
+import * as FactoryOperations from "./factory/Operations.ts";
+import * as FactoryQueries from "./factory/FactoryQueries.ts";
+import * as ThreadLedger from "./factory/ThreadLedger.ts";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as Mime from "effect/http/Mime";
 import {
@@ -1066,4 +1070,75 @@ export const layerStaticAndDevRoute = Layer.unwrap(
   loadImmutableBuildAssets.pipe(
     Effect.map((assets) => HttpRouter.add("GET", "*", handleStaticAndDevRequest(assets))),
   ),
+);
+
+const decodeFactoryAction = Schema.decodeUnknownEffect(FactoryOpsAction);
+const isFactoryError = Schema.is(ThreadLedger.FactoryError);
+const factoryRoute = (method: "GET" | "POST", path: `/api/factory/${string}`) =>
+  HttpRouter.add(
+    method,
+    path,
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(
+        method === "GET" ? AuthOrchestrationReadScope : AuthOrchestrationOperateScope,
+      );
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const url = Option.getOrUndefined(requestUrl(request));
+      const response = yield* Effect.gen(function* () {
+        switch (path) {
+          case "/api/factory/lineage":
+            return yield* (yield* FactoryQueries.make).lineage();
+          case "/api/factory/recall":
+            return yield* (yield* FactoryQueries.make).recall(url?.searchParams.get("q") ?? "");
+          case "/api/factory/ops-strip":
+            return yield* (yield* FactoryOperations.make).strip();
+          case "/api/factory/ops-action": {
+            const body = yield* request.json.pipe(
+              Effect.mapError(() => ThreadLedger.invalid("Expected a JSON body.")),
+            );
+            const input = yield* decodeFactoryAction(body).pipe(
+              Effect.mapError(() => ThreadLedger.invalid("Invalid operations action.")),
+            );
+            return yield* (yield* FactoryOperations.make).action(input);
+          }
+          default: {
+            const { threadId } = yield* HttpRouter.params;
+            if (!threadId) return yield* ThreadLedger.invalid("Missing thread id.");
+            return (yield* (yield* ThreadLedger.make).read(threadId)).capsule;
+          }
+        }
+      }).pipe(
+        Effect.map((data) =>
+          HttpServerResponse.jsonUnsafe(data, {
+            headers: { "cache-control": "private, no-store" },
+          }),
+        ),
+        Effect.catch((error) =>
+          Effect.succeed(
+            isFactoryError(error)
+              ? HttpServerResponse.jsonUnsafe({ error: error.message }, { status: error.status })
+              : HttpServerResponse.jsonUnsafe(
+                  { error: "Factory request failed." },
+                  { status: 500 },
+                ),
+          ),
+        ),
+      );
+      return response;
+    }).pipe(
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+        EnvironmentInternalError: HttpServerRespondable.toResponse,
+        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      }),
+      HttpMiddleware.decompression({ maxDecompressedSize: 64 * 1024 }),
+    ),
+  );
+
+export const layerFactoryRoutes = Layer.mergeAll(
+  factoryRoute("GET", "/api/factory/ops-strip"),
+  factoryRoute("POST", "/api/factory/ops-action"),
+  factoryRoute("GET", "/api/factory/lineage"),
+  factoryRoute("GET", "/api/factory/recall"),
+  factoryRoute("GET", "/api/factory/thread/:threadId/capsule"),
 );

@@ -1,3 +1,5 @@
+import * as Clock from "effect/Clock";
+import { RunLivenessSupervisor } from "./RunLivenessSupervisor.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -92,6 +94,19 @@ type ProviderTerminalEvent = Extract<
   ProviderAdapter.ProviderAdapterV2Event,
   { readonly type: "turn.terminal" }
 >;
+
+export function terminalTurnAfterFailure(
+  turn: OrchestrationV2ProviderTurn | null,
+  completedAt: DateTime.Utc,
+  interrupted: boolean,
+  closed: boolean,
+): OrchestrationV2ProviderTurn | null {
+  if (!turn) return null;
+  if (isTerminalProviderTurnStatus(turn.status)) return turn;
+  // A storage failure on a still-live session needs another stop attempt on next start.
+  if (!interrupted && !closed) return null;
+  return { ...turn, status: interrupted ? "interrupted" : "failed", completedAt };
+}
 
 function isTerminalProviderTurnStatus(status: OrchestrationV2ProviderTurn["status"]): boolean {
   return (
@@ -1935,6 +1950,7 @@ export const layer: Layer.Layer<
           }
           yield* scheduleIdleFlush;
         });
+        const liveness = new RunLivenessSupervisor(yield* Clock.currentTimeMillis);
         const ingestEvent = Effect.fnUntraced(function* ({
           event,
           accepted,
@@ -1943,6 +1959,7 @@ export const layer: Layer.Layer<
           accepted: boolean;
         }) {
           if (!accepted) return;
+          liveness.observe(event, yield* Clock.currentTimeMillis);
           if (
             event.type === "provider_turn.updated" &&
             event.providerTurn.runAttemptId === input.attempt.id &&
@@ -2047,9 +2064,47 @@ export const layer: Layer.Layer<
           yield* trackChildLifecycle(event, deliveredEvent !== null);
           yield* scheduleIdleFlush;
         });
+        const clock = yield* Clock.Clock;
+        const unsubscribeOutput = input.session.observeOutput?.(input.run.threadId, () =>
+          liveness.progress(clock.currentTimeMillisUnsafe(), true),
+        );
+        const monitor = liveness
+          .watch(input.session, input.run.threadId, input.run.id, () =>
+            Ref.getUnsafe(rootTerminalSeen) ? undefined : Ref.getUnsafe(latestRootProviderTurn),
+          )
+          .pipe(
+            Effect.flatMap(({ turn, result }) =>
+              Effect.gen(function* () {
+                yield* (
+                  input.session.releaseRun?.(input.providerThread.id, input.run.ordinal) ??
+                  Effect.void
+                );
+                if (result !== "completed" || !turn)
+                  return yield* new ProviderAdapter.ProviderAdapterEventStreamError({
+                    driver: input.providerThread.driver,
+                    providerSessionId: input.providerSessionId,
+                    cause:
+                      result === "dead"
+                        ? "Provider stopped without a terminal event."
+                        : "Provider stopped making progress after repeated liveness checks.",
+                  });
+                return {
+                  type: "turn.terminal",
+                  driver: input.providerThread.driver,
+                  providerThreadId: input.providerThread.id,
+                  providerTurnId: turn.id,
+                  runOrdinal: input.run.ordinal,
+                  status: "completed",
+                  failure: null,
+                  threadDisposition: "reusable",
+                } satisfies ProviderTerminalEvent;
+              }),
+            ),
+          );
         const providerEventFiber = yield* eventSink
           .consumeProviderEvents(
             eventSubscription.events.pipe(
+              Stream.merge(Stream.fromEffect(monitor), { haltStrategy: "left" }),
               Stream.merge(Stream.fromQueue(idleFlushTicks), { haltStrategy: "left" }),
             ),
             (event) =>
@@ -2080,6 +2135,7 @@ export const layer: Layer.Layer<
             { threadId: input.run.threadId, delegated: isDelegatedAppThread(input.appThread) },
           )
           .pipe(
+            Effect.ensuring(Effect.sync(() => unsubscribeOutput?.())),
             Effect.ensuring(closeIdleFlush),
             Effect.mapError((cause) => new RunExecutionIngestError({ runId: input.run.id, cause })),
             Effect.flatMap(() =>
@@ -2155,19 +2211,26 @@ export const layer: Layer.Layer<
                     runId: input.run.id,
                     cause,
                   });
-                  // An adapter fails its stream when its runtime is gone. A failed write, or a session T3
-                  // released or saw end, leaves work that can still report or that the releaser settles.
-                  const runtimeLost =
+                  // A T3 release ends this subscription, but the releaser owns any surviving children.
+                  const streamFailure =
                     isRunExecutionIngestError(squashed) &&
-                    isProviderEventStreamError(squashed.cause) &&
-                    squashed.cause.raisedByT3 !== true;
+                    isProviderEventStreamError(squashed.cause)
+                      ? squashed.cause
+                      : undefined;
+                  const runtimeLost =
+                    streamFailure !== undefined && streamFailure.raisedByT3 !== true;
+                  const lostRoot = () =>
+                    streamFailure !== undefined ||
+                    routing.rootTurnEnded ||
+                    input.session.sessionClosed?.() === true ||
+                    ["stopped", "error"].includes(input.session.providerSession.status);
                   if (yield* Ref.get(rootRunFinalized)) {
                     if (runtimeLost) yield* endWorkLostAfterRootRun(completedAt);
                     return;
                   }
                   const providerThread = yield* Ref.get(latestProviderThread);
                   // Stop background work too; the failed consumer cannot persist terminal events.
-                  const abandonedProviderTurn =
+                  const interrupted =
                     routing.rootProviderTurnId !== null && !routing.rootTurnEnded
                       ? yield* input.session
                           .interruptTurn({
@@ -2176,6 +2239,7 @@ export const layer: Layer.Layer<
                             requestRuntimeRestart: true,
                           })
                           .pipe(
+                            Effect.timeout("5 seconds"),
                             Effect.as(true),
                             // An adapter whose session scope is closing exits interrupted. That is
                             // its fiber, not this one: Effect never hands a fiber its own interrupt.
@@ -2185,22 +2249,14 @@ export const layer: Layer.Layer<
                                 { runId: input.run.id, cause: interruptCause },
                               ).pipe(Effect.as(false)),
                             ),
-                            // A failed interrupt leaves the stored turn running so the next start
-                            // retries it. The snapshot is cached before it is published, so it may
-                            // not be stored: replay a terminal one as-is.
-                            Effect.map((interrupted) =>
-                              !interrupted || rootProviderTurn === null
-                                ? null
-                                : isTerminalProviderTurnStatus(rootProviderTurn.status)
-                                  ? rootProviderTurn
-                                  : {
-                                      ...rootProviderTurn,
-                                      status: "interrupted" as const,
-                                      completedAt,
-                                    },
-                            ),
                           )
-                      : null;
+                      : false;
+                  const abandonedProviderTurn = terminalTurnAfterFailure(
+                    rootProviderTurn,
+                    completedAt,
+                    interrupted,
+                    lostRoot(),
+                  );
                   const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
                   const openSubagents = yield* Ref.get(openRunOwnedSubagents);
                   const droppedPrompt =

@@ -1001,6 +1001,7 @@ export interface ClaudeAgentSdkQuerySession {
     ClaudeAgentSdkQueryRunnerError
   >;
   readonly interrupt: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
+  readonly processId?: () => number | undefined;
   readonly close: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   /** Completes once the CLI process has exited, after its last transcript write. */
   readonly exited?: Effect.Effect<void>;
@@ -2476,6 +2477,13 @@ export const layerQueryRunner: Layer.Layer<
             }),
           ),
         ),
+        processId: () =>
+          !processExited &&
+          spawnedProcess &&
+          "pid" in spawnedProcess &&
+          typeof spawnedProcess.pid === "number"
+            ? spawnedProcess.pid
+            : undefined,
         // A job started since the last poll is recorded before the CLI is told to exit.
         close: Effect.suspend(() =>
           processExited || descendants === undefined ? Effect.void : descendants.refresh,
@@ -17082,6 +17090,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const phase = reportedStartupPhase ?? (nextTurnLaunches() ? "launch" : undefined);
             return phase === undefined ? session : { ...session, startupPhase: phase };
           },
+          processId: () => Ref.getUnsafe(queryContext)?.query.processId?.(),
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
           events: Stream.fromEffectRepeat(Queue.take(events)),
           backgroundTasksEndWithProcess: true,

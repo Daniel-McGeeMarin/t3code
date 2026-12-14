@@ -28,6 +28,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import * as Refinement from "./ThreadTitleRefinementReactor.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { placeholderThreadTitle } from "./placeholderThreadTitle.ts";
@@ -303,6 +304,58 @@ function forkSeededSource(prefix: string, sideChat = false, rollbackPriorRun = t
 }
 
 describe("ThreadTitleRegenerationService", () => {
+  it.effect(
+    "recovers pending landmark titles from SQLite on startup and respects manual renames",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        for (const key of ["auto", "manual"]) {
+          const threadId = yield* createThread({ command: key + ":create", thread: key });
+          const runId = RunId.make(key + ":run");
+          yield* recordRun({
+            threadId,
+            runId,
+            ordinal: 1,
+            user: "Help with the project",
+            assistant: "Implemented database sharding.",
+          });
+          const requestId = yield* armRegeneration({ command: key + ":initial", threadId });
+          yield* service.execute({
+            threadId,
+            requestId,
+            kind: { type: "initial", messageId: MessageId.make(runId + ":user") },
+          });
+          assert.isTrue((yield* threads.getThreadProjection(threadId)).thread.needsRefinement);
+          if (key === "manual")
+            yield* threads.dispatch({
+              type: "thread.metadata.update",
+              commandId: CommandId.make("rename"),
+              threadId,
+              title: "My title",
+            });
+          const reactor = yield* Refinement.make;
+          yield* reactor.refine(undefined);
+          const { thread } = yield* threads.getThreadProjection(threadId);
+          assert.isFalse(thread.needsRefinement);
+          if (key === "manual") {
+            assert.equal(thread.title, "My title");
+            assert.isNull(thread.titleRegeneration);
+          } else
+            assert.equal(
+              thread.titleRegeneration?.requestId,
+              Refinement.titleRefinementCommandId(threadId),
+            );
+        }
+      }).pipe(
+        Effect.provide(
+          makeHarness({
+            generateTitle: () => Effect.succeed({ title: "Project help", needsRefinement: true }),
+          }).layer,
+        ),
+      ),
+  );
+
   it.effect("keeps a title set before the first message unless it is a placeholder", () =>
     Effect.gen(function* () {
       const seed = "work on this and pr to dev";

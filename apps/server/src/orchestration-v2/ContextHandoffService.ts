@@ -1,3 +1,6 @@
+import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as ThreadLedger from "../factory/ThreadLedger.ts";
 import {
   type OrchestrationV2AppThread,
   OrchestrationV2ContextHandoff,
@@ -373,6 +376,18 @@ function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>):
 const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffService.layer")(
   function* () {
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const db = yield* Effect.serviceOption(SqlClient.SqlClient);
+    const ledger = Option.isSome(db)
+      ? yield* ThreadLedger.make.pipe(Effect.provideService(SqlClient.SqlClient, db.value))
+      : undefined;
+    const capsule = (id: ThreadId, runs: { from: number; to: number }) =>
+      ledger
+        ?.render(id, `runs ${runs.from}–${runs.to}`)
+        .pipe(
+          Effect.catch((cause) =>
+            Effect.logDebug("No ledger available for handoff", { cause }).pipe(Effect.as("")),
+          ),
+        ) ?? Effect.succeed("");
     const historyBudget = handoffByteCap(
       yield* handoffTokenCapConfig.pipe(Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP)),
     );
@@ -470,11 +485,14 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
                 }),
             ),
           );
-        const coverage = handoffCoverage({
-          threadId: input.sourceThreadId,
-          coveredRunOrdinals: input.coveredRunOrdinals,
-          items: input.deltaItems,
-        });
+        const pinned = yield* capsule(input.sourceThreadId, input.coveredRunOrdinals);
+        const coverage =
+          pinned +
+          handoffCoverage({
+            threadId: input.sourceThreadId,
+            coveredRunOrdinals: input.coveredRunOrdinals,
+            items: input.deltaItems,
+          });
         const selected = selectHistory({
           messages: input.deltaItems.flatMap((item) => {
             const message = historicalMessage(limitCommandOutput(item));
@@ -494,7 +512,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           strategy: "fork_delta_summary",
           status: "ready",
           summaryMessageId: null,
-          summaryText: makeForkDeltaSummary(input),
+          summaryText: pinned + makeForkDeltaSummary(input),
           history: {
             messages: selected.messages,
             coverage,
@@ -547,10 +565,12 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           ),
         );
       const runStatuses = new Map(input.runs?.map((run) => [run.id, run.status]));
-      const coverage = handoffCoverage({
-        ...input,
-        threadId: input.sourceThreadId ?? input.threadId,
-      });
+      const coverage =
+        (yield* capsule(input.sourceThreadId ?? input.threadId, input.coveredRunOrdinals)) +
+        handoffCoverage({
+          ...input,
+          threadId: input.sourceThreadId ?? input.threadId,
+        });
       const selected = selectHistory({
         messages: input.items.flatMap((item) => {
           if ("skipped" in item) return [];
@@ -623,10 +643,12 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         strategy: "manual_context",
         status: "ready",
         summaryMessageId: null,
-        summaryText: makeSideChatContext({
-          parentThreadId: input.parentThreadId,
-          digest: input.parentItems,
-        }),
+        summaryText:
+          (yield* capsule(input.parentThreadId, input.coveredRunOrdinals)) +
+          makeSideChatContext({
+            parentThreadId: input.parentThreadId,
+            digest: input.parentItems,
+          }),
         createdByProviderInstanceId: null,
         createdAt: input.createdAt,
         updatedAt: input.createdAt,

@@ -2517,6 +2517,31 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect("bounds a lost non-command marker after the prompt settles", () =>
+    Effect.gen(function* () {
+      const session = yield* openSessionWithRunningCommand({}, undefined, undefined, {
+        initialToolCalls: [
+          {
+            sessionUpdate: "tool_call",
+            toolCallId: "stale-timer",
+            kind: "other",
+            title: "Run schedule",
+            status: "in_progress",
+            rawInput: {},
+          },
+        ],
+      });
+      yield* session.startTurn(1, false);
+      yield* session.throughPromptSettled;
+      const terminal = yield* Effect.forkChild(session.throughTerminal);
+      yield* TestClock.adjust("14 minutes");
+      assert.isUndefined(terminal.pollUnsafe());
+      yield* TestClock.adjust("2 minutes");
+      const events = yield* Fiber.join(terminal);
+      assert.equal(events.at(-1)?.type, "turn.terminal");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   // Command 2 finishes during reply 1; agy dequeues command 2 after reply 1's usage_update and
   // needs >3 s before streaming reply 2. Wait for reply 2 (bounded by the 2-minute quiet limit),
   // but still finalize at 3 s when both commands were batched into reply 1.

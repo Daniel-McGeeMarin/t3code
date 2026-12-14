@@ -643,6 +643,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   opens: Schema.optional(LenientThreadOpens),
+  needsRefinement: Schema.optional(Schema.Boolean),
   titleRegeneration: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
@@ -3976,6 +3977,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("thread.title.regeneration.complete"),
+    needsRefinement: Schema.optional(Schema.Boolean),
     commandId: CommandId,
     threadId: ThreadId,
     requestId: CommandId,

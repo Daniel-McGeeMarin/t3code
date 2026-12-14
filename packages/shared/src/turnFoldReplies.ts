@@ -30,17 +30,65 @@ type AssistantReply = Extract<TurnFoldReplyEntry, { readonly kind: "assistant" }
 
 const RICH_STRUCTURE_RE = /(?:^#{1,6}\s+\S|^```|^\|.+\|\s*$)/m;
 const LIST_ITEM_RE = /^\s*(?:[-*+]|\d+\.)\s+\S/gm;
+export const EXPLANATION_TIER_TAG_RE = /(?:^|\n)\s*\*{0,2}\[(?:1m|5m|15m)\]\*{0,2}/i;
+const MECHANICAL_WAIT_RE =
+  /^(?:(?:all\s+)?(?:tests?|checks?|ci|build|suite|job|run|shadow|task|review|delegate|subagent|worker|probe|astra)s?\b.{0,180}\b(?:pass(?:ed|ing)?|green|running|still\s+running|waiting|queued|pending|in\s+progress|launched|started|kicked\s+off|re-?running|checking|polling)|waiting\s+(?:on|for)\b|copy\s+that\b|acknowledged\b|ack\b|got\s+it\b|checking\s+(?:status|logs|ci|tests)\b|holding\s+for\b|standing\s+by\b)/i;
 
 const QUESTION_TOOL_RE = /(?:^|[._:/-])(?:askuserquestion|ask_question)$/i;
 const INTERACTIVE_PAUSE_TOOL_RE = /(?:^|[._:/-])(?:askuserquestion|ask_question|request_secret)$/i;
 // Tools an agent calls to wait or tidy up after it has already answered.
 const HOUSEKEEPING_TOOL_RE =
-  /(?:^|[._:/-])(?:watch_pull_request|unwatch_pull_request|link_pull_requests?|link_issue|t3_background_wait|taskstop|manage_task|t3_preview_close|preview_close|device_close|t3_thread_organize)$/i;
+  /(?:^|[._:/-])(?:watch_pull_request|unwatch_pull_request|link_pull_requests?|link_issue|t3_background_wait|taskstop|manage_task|t3_preview_close|preview_close|device_close|t3_thread_organize|schedule)$/i;
 const MAX_HOUSEKEEPING_TOOLS = 4;
 const MIN_ANSWER_LENGTH = 180;
-// Trimmed replies longer than this fail isThinReply (<=260) and isShortInterimNarration (<320)
-// and exceed the max 1.5x thin-reply ratio (260 * 1.5 = 390).
-export const TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS = 400;
+const MIN_SUBSTANTIVE_WORDS = 120;
+// Prefix length kept by server history paging so substantive structure/tier tags and word counts
+// survive SQL text bounding without loading multi-megabyte bodies into fold classification.
+export const TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS = 2048;
+
+function countWords(text: string): number {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return 0;
+  return trimmed.split(/\s+/).length;
+}
+
+/** Short mechanical wait/review-bounce narration that should collapse cleanly (Exp 011). */
+export function isMechanicalWaitReply(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return false;
+  if (EXPLANATION_TIER_TAG_RE.test(trimmed)) return false;
+  if (RICH_STRUCTURE_RE.test(trimmed)) return false;
+  const words = countWords(trimmed);
+  if (words >= 80 || trimmed.length > 420) return false;
+  return MECHANICAL_WAIT_RE.test(trimmed) || isShortInterimNarration(trimmed);
+}
+
+/**
+ * Substantive human-facing reply that must NEVER be swallowed inside a "Worked for Xm >" fold
+ * when a later background command or timer wakeup runs tools in the same runId (Exp 012).
+ */
+export function isSubstantiveAssistantReply(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return false;
+  if (EXPLANATION_TIER_TAG_RE.test(trimmed)) return true;
+  if (RICH_STRUCTURE_RE.test(trimmed) && trimmed.length >= 120) return true;
+  const listItems = trimmed.match(LIST_ITEM_RE)?.length ?? 0;
+  if (listItems >= 2 && trimmed.length >= 220) return true;
+  if (isMechanicalWaitReply(trimmed)) return false;
+  return countWords(trimmed) >= MIN_SUBSTANTIVE_WORDS;
+}
+
+export type AssistantTurnFoldClass = "substantive" | "mechanical_wait" | "ordinary";
+
+export function classifyAssistantReplyForFold(
+  text: string,
+  phase?: AssistantMessagePhase,
+): AssistantTurnFoldClass {
+  if (phase === "commentary") return "mechanical_wait";
+  if (isSubstantiveAssistantReply(text)) return "substantive";
+  if (isMechanicalWaitReply(text)) return "mechanical_wait";
+  return "ordinary";
+}
 
 function isShortInterimNarration(text: string): boolean {
   return (
@@ -160,6 +208,13 @@ export function selectRetainedTurnFoldAssistantIds(
       retained.add(entry.id);
       continue;
     }
+    if (
+      entry.kind === "assistant" &&
+      entry.phase !== "commentary" &&
+      isSubstantiveAssistantReply(entry.text)
+    ) {
+      retained.add(entry.id);
+    }
     if (entry.kind === "question-answer") {
       const reply = replyBefore(
         entries,
@@ -203,7 +258,7 @@ export function selectRetainedTurnFoldAssistantIds(
   });
   if (reply === null || reply.phase !== undefined) return retained;
   const text = reply.text.trim();
-  if (text.length >= terminalText.length * 1.5 && !isShortInterimNarration(text)) {
+  if (text.length >= terminalText.length * 1.5 && !isMechanicalWaitReply(text)) {
     retained.add(reply.id);
   }
   return retained;

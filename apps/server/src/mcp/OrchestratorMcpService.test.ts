@@ -2772,6 +2772,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         );
         const layerTest = layerOrchestratorService.pipe(
           Layer.provideMerge(layerThreads),
+          Layer.provide(layerDatabase),
           Layer.provide(
             Layer.mergeAll(
               NodeServices.layer,
@@ -2930,6 +2931,50 @@ describe("OrchestratorMcpService provider resolution", () => {
             assert.equal(projection.thread.title, titleCase.expected);
           }
 
+          if (parentEnabled) {
+            yield* service.ledgerNote(scope, {
+              kind: "constraint",
+              text: "Create a thread.",
+              evidenceMessageId: "parent:message",
+            });
+            const side = yield* service.split(scope, {
+              title: "Research",
+              task: "Find examples.",
+              clientRequestId: "side",
+            });
+            assert.isFalse(side.parked);
+            const delivery = yield* service.split(scope, {
+              title: "Report",
+              task: "Run benchmarks.",
+              name: "benchmark",
+              deadline: "2099-01-01T00:00:00.000Z",
+              clientRequestId: "delivery",
+            });
+            assert.isTrue(delivery.parked);
+            const prompt =
+              (yield* orchestrator.getThreadProjection(ThreadId.make(delivery.threadId)))
+                .messages[0]?.text ?? "";
+            assert.include(prompt, "Binding human constraints\n- Create a thread.");
+            assert.include(prompt, "Detour from MCP parent · Depth 1");
+            assert.include(prompt, "t3_artifact_publish");
+            const review = (clientRequestId: string, caller = scope) =>
+              service.delegateTask(caller, {
+                mode: "async",
+                role: "review",
+                task: "Assess this report.",
+                clientRequestId,
+              });
+            const firstReview = yield* review("review-1");
+            assert.equal((yield* review("review-1")).taskId, firstReview.taskId);
+            // The same caller-chosen key in another session is a fresh launch.
+            const secondReview = yield* review("review-1", {
+              ...scope,
+              requestNamespace: scope.requestNamespace + "-another",
+            });
+            assert.notEqual(secondReview.taskId, firstReview.taskId);
+            const denied = yield* review("review-3").pipe(Effect.flip);
+            assert.include(denied.message, "Review budget exhausted");
+          }
           yield* settings.updateSettings({
             projectSettingsOverrides: {
               [projectId]: {

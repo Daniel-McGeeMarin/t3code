@@ -50,8 +50,8 @@ export class ThreadTitleRegenerationService extends Context.Service<
 >()("t3/orchestration-v2/ThreadTitleRegenerationService") {}
 
 type Outcome =
-  | { readonly status: "renamed"; readonly title: string }
-  | { readonly status: "unchanged" }
+  | { readonly status: "renamed"; readonly title: string; readonly needsRefinement?: boolean }
+  | { readonly status: "unchanged"; readonly needsRefinement?: boolean }
   | { readonly status: "failed"; readonly message: string };
 
 const MAX_FAILURE_MESSAGE_LENGTH = 300;
@@ -99,6 +99,11 @@ const make = Effect.gen(function* () {
         commandId: CommandId.make(`${input.requestId}:title-complete`),
         threadId: input.threadId,
         requestId: input.requestId,
+        ...(input.kind.type === "initial" &&
+        input.outcome.status !== "failed" &&
+        input.outcome.needsRefinement
+          ? { needsRefinement: true }
+          : {}),
         ...(input.outcome.status === "renamed" ? { title: input.outcome.title } : {}),
         ...(input.kind.type === "regenerate"
           ? {
@@ -236,10 +241,11 @@ const make = Effect.gen(function* () {
         projectId: projection.thread.projectId,
       });
       const generatedTitle = result.title.trim();
+      const needsRefinement = result.needsRefinement === true;
       return generatedTitle === "New thread" ||
         (input.kind.type === "regenerate" && generatedTitle === projection.thread.title.trim())
-        ? { status: "unchanged" as const }
-        : { status: "renamed" as const, title: result.title };
+        ? { status: "unchanged" as const, needsRefinement }
+        : { status: "renamed" as const, title: result.title, needsRefinement };
     }).pipe(
       Effect.retry({
         times: input.kind.type === "initial" ? 2 : 0,

@@ -1811,7 +1811,7 @@ export interface CodexAppServerClientFactoryShape {
     readonly settings: CodexSettings;
     readonly environment: NodeJS.ProcessEnv;
   }) => Effect.Effect<
-    CodexClient.CodexAppServerClient["Service"],
+    CodexClient.CodexAppServerClient["Service"] & { readonly processId?: number },
     ProviderAdapter.ProviderAdapterOpenSessionError,
     Scope.Scope
   >;
@@ -2292,6 +2292,7 @@ export const layerAppServerClientFactory: Layer.Layer<
         const context = yield* Layer.build(CodexClient.layerChildProcess(handle, clientOptions));
         return yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
           Effect.provide(context),
+          Effect.map((client) => Object.assign(client, { processId: Number(handle.pid) })),
         );
       }),
     });
@@ -9416,6 +9417,30 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             return withStartupPhase(session);
           },
           events: Stream.fromEffectRepeat(Queue.take(events)),
+          processId: () => client.processId,
+          probeTurn: Effect.fn("Codex.probeTurn")(
+            function* (turn) {
+              const threadId =
+                turn.nativeThreadRef?.nativeId ??
+                [...(yield* Ref.get(activeTurns)).values()].find(
+                  (t) => t.providerTurnId === turn.id,
+                )?.providerThread.nativeThreadRef?.nativeId;
+              if (!threadId || !turn.nativeTurnRef) return "unknown" as const;
+              const { thread } = yield* client.request("thread/read", {
+                threadId,
+                includeTurns: true,
+              });
+              const native = thread.turns.find((t) => t.id === turn.nativeTurnRef?.nativeId);
+              return native === undefined
+                ? ("unknown" as const)
+                : native.status === "completed"
+                  ? ("completed" as const)
+                  : native.status === "inProgress"
+                    ? ("active" as const)
+                    : ("dead" as const);
+            },
+            (effect) => effect.pipe(Effect.orElseSucceed(() => "unknown" as const)),
+          ),
           canReuseContextUsage: canReuseCodexContextUsage,
           normalizeThreadLoadModelSelection: normalizeCodexThreadLoadModelSelection,
           // Exec sessions, background terminals and subagents all live in the app-server process.

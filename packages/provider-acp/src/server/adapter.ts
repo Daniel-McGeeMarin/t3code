@@ -1,3 +1,4 @@
+import { processActivity } from "@t3tools/provider-core/server/processActivity";
 import {
   type ChatAttachment,
   type MessageId,
@@ -800,9 +801,7 @@ export interface AcpAdapterV2Flavor {
    */
   readonly toolOutlivesPrompt?: (toolCall: AcpToolCallState) => boolean;
   /**
-   * Finalize a settled turn held only by running commands once the session has been silent for
-   * `timeout`, so a command that never reports back cannot leave the thread in Working forever.
-   * Other holds (questions, schedules, subagents) keep the turn open as before.
+   * Bound silence after a settled prompt. Human input and progressing background work pause expiry.
    */
   readonly postSettleCommandHold?: {
     readonly timeout: Duration.Input;
@@ -11375,29 +11374,46 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const hold = flavor.postSettleCommandHold;
             if (hold === undefined) return;
             if (!context.promptSettled || context.finalized) return;
-            const timeoutMillis = Duration.toMillis(hold.timeout);
-            const isRunningCommand = (tool: AcpToolCallState) =>
-              toolStatus(tool.status) === "running" && hold.isCommand(tool);
+            const commandTimeout = Duration.toMillis(hold.timeout);
+            const hasCommand = () =>
+              context.tools
+                .values()
+                .some((tool) => toolStatus(tool.status) === "running" && hold.isCommand(tool));
             let quietSince = yield* Clock.currentTimeMillis;
-            // Armed even without a command yet: a pending reply can still start one.
             yield* Effect.gen(function* () {
-              while (!context.finalized) {
+              while (!context.finalized && !context.interrupted && context.promptSettled) {
                 quietSince = Math.max(quietSince, context.lastProgressAt);
                 const now = yield* Clock.currentTimeMillis;
-                const remaining = quietSince + timeoutMillis - now;
+                const remaining =
+                  quietSince +
+                  (hasCommand() ? commandTimeout : Math.min(commandTimeout, 900_000)) -
+                  now;
                 if (remaining > 0) {
-                  yield* Effect.sleep(Duration.millis(remaining));
+                  const slice = Math.min(remaining, ACP_PROMPT_INACTIVITY_SLICE_MILLIS);
+                  yield* Effect.sleep(Duration.millis(slice));
+                  const woke = yield* Clock.currentTimeMillis;
+                  if (woke - now > slice + ACP_HOST_SLEEP_TOLERANCE_MILLIS) quietSince = woke;
                   continue;
                 }
-                if (
-                  context.tools.values().some(isRunningCommand) &&
-                  !hasDeferredBackgroundWork(context, isRunningCommand)
-                ) {
-                  yield* finalizeTurn(context, context.promptSettledStatus ?? "completed");
-                  return;
-                }
-                // Something else still holds the turn; count silence again once it clears.
-                quietSince = now;
+                const busy = yield* inspectSettledWork(context);
+                yield* runtimeCallbackPermit.withPermit(
+                  Effect.gen(function* () {
+                    if (
+                      context.finalized ||
+                      context.interrupted ||
+                      !context.promptSettled ||
+                      (yield* Ref.get(activeTurn)) !== context
+                    )
+                      return;
+                    if (context.lastProgressAt > quietSince) return;
+                    if (busy || (yield* waitingForHuman)) {
+                      quietSince = yield* Clock.currentTimeMillis;
+                      return;
+                    }
+                    yield* finalizeTurn(context, context.promptSettledStatus ?? "completed");
+                  }),
+                );
+                if ((yield* Ref.get(activeTurn)) !== context) return;
               }
             }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
           },
@@ -11418,6 +11434,42 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             );
           },
         );
+
+        const waitingForHuman = Effect.gen(function* () {
+          return openAgentRequests.size > 0 || (yield* Ref.get(pendingRuntimeRequests)).size > 0;
+        });
+        const inspectSettledWork = Effect.fn("AcpAdapterV2.inspectSettledWork")(function* (
+          context: ActiveAcpTurn,
+        ) {
+          if (yield* waitingForHuman) return true;
+          const [os, activity] = yield* Effect.all(
+            [
+              processActivity(fileSystem, runtime.processId, context.input.threadId),
+              readPromptBackgroundActivity(context.nativeThreadId),
+              runtimeCallbackPermit
+                .withPermit(reconcileOutlivingSubagents(context, { rearmOnClear: true }))
+                .pipe(Effect.timeoutOption("4 seconds")),
+            ],
+            { concurrency: "unbounded" },
+          );
+          const previous = context.lastBackgroundProgressTokens;
+          context.lastBackgroundProgressTokens = activity?.progressTokens;
+          // An open-tool marker can survive a dead native worker. Only advancing
+          // transcripts or live descendants extend an already-settled prompt.
+          return (
+            os === "busy" ||
+            (os === "unknown" &&
+              runtime.processId !== undefined &&
+              context.tools
+                .values()
+                .some(
+                  (tool) =>
+                    toolStatus(tool.status) === "running" &&
+                    flavor.postSettleCommandHold?.isCommand(tool),
+                )) ||
+            activity?.progressTokens.some((token) => !previous?.includes(token)) === true
+          );
+        });
 
         const promptInactivityPaused = Effect.fn("AcpAdapterV2.promptInactivityPaused")(function* (
           context: ActiveAcpTurn,
@@ -13029,6 +13081,27 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           get providerSession() {
             return providerSession;
           },
+          processId: () => runtime.processId,
+          probeTurn: Effect.fn("Acp.probeTurn")(function* (turn) {
+            const context = yield* Ref.get(activeTurn);
+            if (!context || context.providerTurnId !== turn.id) return "unknown" as const;
+            if (yield* waitingForHuman) return "human_wait" as const;
+            if (context.finalized)
+              return context.finalizedStatus === "completed"
+                ? ("completed" as const)
+                : ("dead" as const);
+            if (context.promptSettled) {
+              if (yield* inspectSettledWork(context)) {
+                context.lastProgressAt = yield* Clock.currentTimeMillis;
+                return "progress" as const;
+              }
+              return "post_settle_hold" as const;
+            }
+            yield* runtimeCallbackPermit.withPermit(
+              reconcileOutlivingSubagents(context, { rearmOnClear: true }),
+            );
+            return "active" as const;
+          }),
           canResumeAfterRestart: canLoadSession || canResumeSession,
           events: Stream.fromEffectRepeat(Queue.take(events)),
           ...(flavor.getModelContextWindow === undefined

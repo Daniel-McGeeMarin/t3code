@@ -274,6 +274,7 @@ describe("orchestrator MCP toolkit", () => {
         }),
       ]);
       const layerTest = layerOrchestratorToolkit.pipe(
+        Layer.provide(SqlitePersistence.layerMemory),
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provideMerge(layerOrchestration),
         Layer.provide(
@@ -375,6 +376,16 @@ describe("orchestrator MCP toolkit", () => {
               Effect.provideService(McpSchema.McpServerClient, client),
             );
 
+        const note = yield* invoke("t3_ledger_note", {
+          kind: "decision",
+          text: "Review the reported outcome.",
+        });
+        expect(note.structuredContent).toMatchObject({ entryId: "L2" });
+        const artifact = yield* invoke("t3_artifact_publish", {
+          name: "summary",
+          ref: "thread:parent#L2",
+        });
+        expect(artifact.structuredContent).toMatchObject({ entryId: "L3" });
         const delegationStartSequence = yield* orchestrator.getThreadEventSequence(parentThreadId);
         const delegatedCall = yield* invoke("delegate_task", {
           task: delegatedPrompt,

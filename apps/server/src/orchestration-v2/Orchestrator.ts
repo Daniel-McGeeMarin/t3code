@@ -4863,6 +4863,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }),
       ),
     );
+    if (
+      command.type === "thread.metadata.update" &&
+      command.commandId === `server:title-refinement:${command.threadId}` &&
+      (thread.titleRenamed || !thread.needsRefinement || thread.titleRegeneration)
+    )
+      return;
     if (thread.deletedAt !== null) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -5719,6 +5725,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return {
             ...thread,
             ...(command.title === undefined ? {} : { title: command.title, titleRenamed: true }),
+            ...(command.regenerateTitle || command.title !== undefined
+              ? { needsRefinement: false }
+              : {}),
             ...(command.limitRecovery === undefined ? {} : { limitRecovery }),
             ...(command.limitRecovery !== undefined &&
             limitRecovery?.snooze === true &&
@@ -6110,6 +6119,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return thread.titleRegeneration?.requestId === command.requestId
             ? {
                 ...thread,
+                needsRefinement: command.needsRefinement === true,
                 ...(command.title === undefined
                   ? {}
                   : { title: command.title, titleRenamed: false }),

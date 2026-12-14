@@ -32,6 +32,35 @@ describe("reduceCommandPaletteUiState", () => {
       session: 3,
     });
   });
+
+  it("moves from commands to decision recall on a second press, then closes", () => {
+    const toggle = { _tag: "ToggleMode", mode: "command" } as const;
+    const recall = { query: "depdisk", linkedThreadSearch: null };
+    let state: CommandPaletteUiState = {
+      open: false,
+      mode: "command",
+      openIntent: null,
+      session: 0,
+    };
+    state = reduceCommandPaletteUiState(state, { ...toggle, recall });
+    expect(state).toMatchObject({ open: true, mode: "command", session: 1 });
+    state = reduceCommandPaletteUiState(state, { ...toggle, recall });
+    expect(state).toMatchObject({ open: true, mode: "recall", parentSearch: recall, session: 1 });
+    // Escape steps back to the commands with the typed search restored.
+    expect(reduceCommandPaletteUiState(state, { _tag: "BackToCommand" })).toMatchObject({
+      mode: "command",
+      restoredSearch: recall,
+    });
+    expect(reduceCommandPaletteUiState(state, { ...toggle, recall })).toMatchObject({
+      open: false,
+    });
+    // Without a recall backend the second press closes, as it always has.
+    const commands = reduceCommandPaletteUiState(
+      { open: false, mode: "command", openIntent: null, session: 0 },
+      toggle,
+    );
+    expect(reduceCommandPaletteUiState(commands, toggle)).toMatchObject({ open: false });
+  });
 });
 
 describe("resolveAddProjectEntry", () => {

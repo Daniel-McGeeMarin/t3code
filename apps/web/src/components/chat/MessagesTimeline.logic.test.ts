@@ -1448,6 +1448,44 @@ describe("v2 run and attempt history", () => {
       ]);
       expect(rowIds(entries, "zen")).toEqual(["user-1", "assistant-summary", "assistant-final"]);
     });
+
+    it("keeps a substantive mid-turn reply open while wait chatter folds away", () => {
+      const explanation = [
+        "**[5m]** The flake is a race between snapshot restore and the dependency cache warm-up.",
+        "",
+        "## What changed",
+        "",
+        "- Restore now waits for the cache manifest before it reports ready.",
+        "- The warm-up no longer holds the snapshot lock while it downloads.",
+      ].join("\n");
+      const entries = [
+        message("user-1", "user", "Fix the flake", 0),
+        tool("work-edit", 1),
+        message("assistant-explanation", "assistant", explanation, 2),
+        tool("work-wait-1", 3),
+        message(
+          "assistant-wait",
+          "assistant",
+          "CI is still running, waiting on the last shard.",
+          4,
+        ),
+        tool("work-wait-2", 5),
+        message("assistant-astra", "assistant", "Astra review is still running.", 6),
+        tool("work-merge", 7),
+        message("assistant-final", "assistant", "Merged.", 8),
+      ];
+      expect(rowIds(entries)).toEqual([
+        "user-1",
+        "turn-fold:turn-1",
+        "assistant-explanation",
+        "assistant-final",
+      ]);
+      expect(rowIds(entries, "zen")).toEqual([
+        "user-1",
+        "assistant-explanation",
+        "assistant-final",
+      ]);
+    });
   });
 
   it("hides tool calls or everything but the final answer", () => {

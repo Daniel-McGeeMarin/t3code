@@ -48,6 +48,8 @@ describe("Spec: Provider Sessions", () => {
     return story(
       Story.runningTurn(t1, "first"),
       Story.runningTurn(t2, "sibling"),
+      // Keep the unrelated sibling waiting on a human across the silence deadline.
+      Story.emit(Provider.userInputRequest(t2, { id: "sibling-question" })),
       Story.emit(
         Provider.turnItem(t1, {
           id: "retry-1",

@@ -1,3 +1,13 @@
+import type {
+  LedgerNoteInput,
+  ArtifactPublishInput,
+  ArtifactAwaitInput,
+  FactorySplitResult,
+} from "@t3tools/contracts";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as SplitTools from "../factory/SplitTools.ts";
+import * as ReviewBudgetService from "../factory/ReviewBudgetService.ts";
+import { FactoryError } from "../factory/ThreadLedger.ts";
 import {
   CommandId,
   ProviderDriverKind,
@@ -210,6 +220,22 @@ type TerminalTaskStatus = Extract<
 >;
 
 export interface OrchestratorMcpServiceShape {
+  readonly ledgerNote: (
+    scope: McpInvocationScope,
+    input: LedgerNoteInput,
+  ) => Effect.Effect<{ entryId: string }, OrchestratorMcpFailure>;
+  readonly artifactPublish: (
+    scope: McpInvocationScope,
+    input: ArtifactPublishInput,
+  ) => Effect.Effect<{ entryId: string }, OrchestratorMcpFailure>;
+  readonly artifactAwait: (
+    scope: McpInvocationScope,
+    input: ArtifactAwaitInput,
+  ) => Effect.Effect<{ parked: boolean; artifactId: string | null }, OrchestratorMcpFailure>;
+  readonly split: (
+    scope: McpInvocationScope,
+    input: SplitTools.SplitRequest | SplitTools.DetourRequest,
+  ) => Effect.Effect<typeof FactorySplitResult.Type, OrchestratorMcpFailure>;
   readonly capabilities: (
     scope: McpInvocationScope,
     input?: OrchestratorMcpCapabilitiesInput,
@@ -2684,7 +2710,83 @@ const make = Effect.gen(function* () {
     return task;
   });
 
-  return OrchestratorMcpService.of({
+  const db = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const factory = Option.isSome(db)
+    ? yield* SplitTools.make.pipe(Effect.provideService(SqlClient.SqlClient, db.value))
+    : undefined;
+  const reviews = Option.isSome(db)
+    ? yield* ReviewBudgetService.make.pipe(Effect.provideService(SqlClient.SqlClient, db.value))
+    : undefined;
+  const isFactoryError = Schema.is(FactoryError);
+  const isMcpError = Schema.is(OrchestratorMcpFailure);
+  const factoryFailure = (cause: unknown) =>
+    isMcpError(cause)
+      ? cause
+      : isFactoryError(cause)
+        ? failure("invalid_request", cause.message)
+        : failure("orchestration_error", "Unable to access the thread ledger.");
+  const bindings = (id: ThreadId) =>
+    factory?.ledger.activeBindings(id).pipe(Effect.mapError(factoryFailure)) ?? Effect.succeed("");
+  const reserveReview = Effect.fn("OrchestratorMcpService.reserveReview")(function* (
+    id: ThreadId,
+    key: string,
+  ) {
+    if (!reviews) return yield* failure("orchestration_error", "Review storage unavailable.");
+    const result = yield* reviews.reserve(id, key).pipe(Effect.mapError(factoryFailure));
+    if (result === "exhausted")
+      return yield* failure(
+        "invalid_request",
+        "Review budget exhausted (2/2). Stop requesting reviews and surface the remaining decisions.",
+      );
+    return result === "reserved" ? reviews.release(id, key).pipe(Effect.ignore) : Effect.void;
+  });
+  const service: OrchestratorMcpServiceShape = OrchestratorMcpService.of({
+    ledgerNote: Effect.fn("OrchestratorMcpService.ledgerNote")(function* (caller, input) {
+      const { scope } = yield* loadThreadCaller(caller, "t3_ledger_note");
+      if (!factory) return yield* factoryFailure(null);
+      return {
+        entryId: yield* factory.ledger
+          .note(scope.thread.threadId, input)
+          .pipe(Effect.mapError(factoryFailure)),
+      };
+    }),
+    artifactPublish: Effect.fn("OrchestratorMcpService.artifactPublish")(function* (caller, input) {
+      const { scope } = yield* loadThreadCaller(caller, "t3_artifact_publish");
+      if (!factory) return yield* factoryFailure(null);
+      return {
+        entryId: yield* factory.ledger
+          .publish(scope.thread.threadId, input)
+          .pipe(Effect.mapError(factoryFailure)),
+      };
+    }),
+    artifactAwait: Effect.fn("OrchestratorMcpService.artifactAwait")(function* (caller, input) {
+      const { scope } = yield* loadThreadCaller(caller, "t3_await");
+      if (!factory) return yield* factoryFailure(null);
+      return yield* factory.ledger
+        .register(scope.thread.threadId, input)
+        .pipe(Effect.mapError(factoryFailure));
+    }),
+    split: Effect.fn("OrchestratorMcpService.split")(function* (caller, input) {
+      const { scope } = yield* loadThreadCaller(
+        caller,
+        "name" in input ? "t3_detour" : "t3_spinoff",
+      );
+      if (!factory) return yield* factoryFailure(null);
+      return yield* factory
+        .split(scope.thread.threadId, input, (prompt) =>
+          Effect.gen(function* () {
+            const { threads } = yield* service.createThreads(scope, {
+              threads: [{ title: input.title, prompt }],
+              clientRequestId: input.clientRequestId,
+            });
+            const child = threads[0];
+            if (!child || child.status === "rolled_back")
+              return yield* failure("orchestration_error", "Child thread was rolled back.");
+            return { threadId: child.threadId, link: child.link };
+          }),
+        )
+        .pipe(Effect.mapError(factoryFailure));
+    }),
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
       const projectId = yield* resolveProjectTarget(parent, input.projectId);
@@ -3202,11 +3304,26 @@ const make = Effect.gen(function* () {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
         // The task's child runs as an ordinary thread there; this thread keeps the task.
-        const { taskId } = yield* remoteDelegation.delegate(scope, {
-          ...input,
-          ...(title === undefined ? {} : { title }),
-          target: { ...input.target, environmentId },
+        const key = yield* requestKey(input.clientRequestId);
+        const constraints = yield* bindings(scope.thread.threadId);
+        const reviewKey = stableCommandId({
+          scope,
+          requestKey: key,
+          operation: `remote-delegate:${environmentId}`,
         });
+        const rollback =
+          input.role === "review"
+            ? yield* reserveReview(scope.thread.threadId, reviewKey)
+            : Effect.void;
+        const { taskId } = yield* remoteDelegation
+          .delegate(scope, {
+            ...input,
+            ...(title === undefined ? {} : { title }),
+            task: constraints + input.task,
+            clientRequestId: key,
+            target: { ...input.target, environmentId },
+          })
+          .pipe(Effect.onError(() => rollback));
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);
@@ -3337,6 +3454,11 @@ const make = Effect.gen(function* () {
           // ThreadManagementService.dispatch is the chokepoint for this command
           // type's own enablement check, using the same command id and its
           // receipt-replay exemption, so no separate assert runs here.
+          const constraints = yield* bindings(scope.thread.threadId);
+          const rollback =
+            input.role === "review" && !isRetryOfAcceptedDelegation
+              ? yield* reserveReview(scope.thread.threadId, commandId)
+              : Effect.void;
           const result = yield* threadManagement
             .dispatch({
               type: "delegated_task.request",
@@ -3346,7 +3468,7 @@ const make = Effect.gen(function* () {
               parentThreadId: scope.thread.threadId,
               parentRunId: parentRun.id,
               parentNodeId,
-              task: taskPrompt(input),
+              task: taskPrompt({ ...input, task: constraints + input.task }),
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
               runtimeMode,
@@ -3358,6 +3480,7 @@ const make = Effect.gen(function* () {
               completionWake: input.mode === "wait" ? "settled_only" : "always",
             })
             .pipe(
+              Effect.onError(() => rollback),
               Effect.mapError((error) =>
                 error._tag === "ThreadManagementProviderInstanceDisabledError"
                   ? threadManagementFailure(error)
@@ -3704,7 +3827,7 @@ const make = Effect.gen(function* () {
                         requestKey: key,
                         index,
                       }),
-                      text: request.prompt,
+                      text: (yield* bindings(scope.thread.threadId)) + request.prompt,
                       attachments: [],
                     };
               const created = yield* threadManagement
@@ -4349,6 +4472,7 @@ const make = Effect.gen(function* () {
         );
     }),
   });
+  return service;
 });
 
 export const layer: Layer.Layer<

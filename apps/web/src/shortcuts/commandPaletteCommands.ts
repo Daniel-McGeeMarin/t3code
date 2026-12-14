@@ -7,6 +7,7 @@ import {
   useCommandPaletteStore,
 } from "../commandPaletteStore";
 import { overlayModeForCommand } from "../components/CommandPalette.logic";
+import { useFactoryOps } from "../components/factory/factoryStore";
 import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../components/CommandPaletteThemeItems";
 import { toggleThemeEditorForTheme } from "../components/settings/themeEditorStore";
 import { toastManager } from "../components/ui/toast";
@@ -30,6 +31,15 @@ function isCommandPaletteShortcutEvent(event: KeyboardEvent): boolean {
   return isCommandPaletteMounted() && !isImeComposing(event);
 }
 
+/** What the palette's search field holds, for the recall mode the same key moves on to. */
+function decisionRecallContext() {
+  if (useFactoryOps.getState().availability === "unavailable") return null;
+  const input = document.querySelector<HTMLInputElement>(
+    '[data-command-palette] input:not(:disabled):not([aria-hidden="true"])',
+  );
+  return { query: input?.value ?? "", linkedThreadSearch: null };
+}
+
 const toggleOverlay =
   (command: Parameters<typeof overlayModeForCommand>[0]): CommandHandler =>
   (event) => {
@@ -37,7 +47,8 @@ const toggleOverlay =
     if (mode === null) return false;
     consume(event);
     if (event.repeat) return;
-    dispatchCommandPalette({ _tag: "ToggleMode", mode });
+    const recall = mode === "command" ? decisionRecallContext() : null;
+    dispatchCommandPalette({ _tag: "ToggleMode", mode, ...(recall ? { recall } : {}) });
   };
 
 /**

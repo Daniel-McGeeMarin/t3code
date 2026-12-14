@@ -1,4 +1,12 @@
 import {
+  LedgerNoteInput,
+  ArtifactPublishInput,
+  ArtifactAwaitInput,
+  DetourInput,
+  SpinoffInput,
+  FactorySplitResult,
+} from "@t3tools/contracts";
+import {
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
   OrchestrationV2StopWorkflowInput,
@@ -93,7 +101,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Start one child agent with only `task`. No parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
+    "Start a child with `task` and binding human constraints. No parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
   parameters: OrchestratorMcpDelegateTaskInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
@@ -397,7 +405,53 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
 
+const factoryTool = {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies,
+};
+const entryId = Schema.Struct({ entryId: Schema.String });
+const LedgerNote = Tool.make("t3_ledger_note", {
+  ...factoryTool,
+  description:
+    "Append a short ledger note. For charter updates and binding constraints cite a newer human evidenceMessageId and quote the human verbatim. Use supersedes for an overridden entry.",
+  parameters: LedgerNoteInput,
+  success: entryId,
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+const Publish = Tool.make("t3_artifact_publish", {
+  ...factoryTool,
+  description:
+    "Publish a named immutable artifact reference. Matching fields satisfy waiting threads.",
+  parameters: ArtifactPublishInput,
+  success: entryId,
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+const Await = Tool.make("t3_await", {
+  ...factoryTool,
+  description:
+    "Register an artifact wait with a future ISO deadline. Predicate keys must match published fields. End the turn when parked.",
+  parameters: ArtifactAwaitInput,
+  success: Schema.Struct({ parked: Schema.Boolean, artifactId: Schema.NullOr(Schema.String) }),
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+const Detour = Tool.make("t3_detour", {
+  ...factoryTool,
+  description:
+    "Launch one blocking delivery and wait for its named artifact. End the turn when parked. Reconsider further detours at depth three.",
+  parameters: DetourInput,
+  success: FactorySplitResult,
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+const Spinoff = Tool.make("t3_spinoff", {
+  ...factoryTool,
+  description: "Launch an independent linked errand without waiting for its result.",
+  parameters: SpinoffInput,
+  success: FactorySplitResult,
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const OrchestratorToolkit = Toolkit.make(
+  LedgerNote,
+  Publish,
+  Await,
+  Detour,
+  Spinoff,
   OrchestratorCapabilitiesTool,
   DelegateTaskTool,
   TaskStatusTool,

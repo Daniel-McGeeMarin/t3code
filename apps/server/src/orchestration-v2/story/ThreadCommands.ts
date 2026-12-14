@@ -4,6 +4,7 @@ import {
   type MessageId,
   type ModelSelection,
   type OrchestrationV2Command,
+  type OrchestrationV2ServerCommand,
   type OrchestrationV2Notification,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
@@ -16,6 +17,7 @@ import {
   type RuntimeMode,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
@@ -31,7 +33,7 @@ export interface CommandContext {
   readonly nextMessageId: (prefix: string) => MessageId;
 }
 
-type Built = Effect.Effect<OrchestrationV2Command, StepFailed>;
+type Built = Effect.Effect<OrchestrationV2ServerCommand, StepFailed>;
 
 interface CommandBuilderBase {
   readonly _tag: "CommandBuilder";
@@ -133,9 +135,29 @@ const dispatchMessage = (
 
 const quote = (text: string) => JSON.stringify(clip(text, 28));
 
-/** Builders for `OrchestrationV2Command`s that fill ids and defaults from the story. */
+/** Builders for server commands that fill ids and defaults from the story. */
 export const Thread = {
   ref: (id: string): ThreadId => ThreadId.make(id.startsWith("thread:") ? id : `thread:${id}`),
+
+  requestSecret: (threadId: ThreadId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "request a secret",
+    threadId,
+    build: Effect.fn("Story.requestSecret")(function* (ctx, tid) {
+      const run = (yield* projectionOf(ctx.orchestrator, tid)).runs.at(-1)!;
+      return {
+        type: "secret_request.record" as const,
+        commandId: ctx.nextCommandId("secret"),
+        threadId: tid,
+        runId: run.id,
+        nodeId: run.rootNodeId!,
+        turnItemId: TurnItemId.make(`card:${run.id}`),
+        label: "Sign in",
+        reason: "Waiting for user input",
+        secretStatus: "pending" as const,
+      };
+    }),
+  }),
 
   create: (
     threadId: ThreadId,

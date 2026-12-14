@@ -1,3 +1,4 @@
+import { processActivity } from "@t3tools/provider-core/server/processActivity";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -94,6 +95,7 @@ import {
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { isHumanWait } from "./RunLivenessSupervisor.ts";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
@@ -2736,6 +2738,14 @@ export const layerWithOptions = (
         },
       );
 
+      const retryTimers = new WeakMap<
+        ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        Map<ProviderTurnId, Fiber.Fiber<void>>
+      >();
+      const outputObservers = new WeakMap<
+        ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        Map<ThreadId, Set<() => void>>
+      >();
       const decorateRuntime = (
         runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
         eventSubscribers: Ref.Ref<
@@ -2744,6 +2754,8 @@ export const layerWithOptions = (
       ): ProviderAdapter.ProviderAdapterV2SessionRuntime => {
         const providerSessionId = runtime.providerSessionId;
         const subscribeEvents = makeEventSubscription(eventSubscribers);
+        const outputs = new Map<ThreadId, Set<() => void>>();
+        outputObservers.set(runtime, outputs);
         const turnMetrics = (operation: string, model?: string) =>
           withMetrics({
             counter: providerTurnsTotal,
@@ -2835,6 +2847,53 @@ export const layerWithOptions = (
             return runtime.providerSession;
           },
           subscribeEvents,
+          probeProcess: (threadId) => processActivity(fileSystem, runtime.processId?.(), threadId),
+          retryPending: (turn) => retryTimers.get(runtime)?.has(turn.id) === true,
+          sessionClosed: () =>
+            Ref.getUnsafe(sessions).get(sessionKey(providerSessionId))?.runtime !== runtime,
+          releaseRun: (id, ordinal) =>
+            observeActivity(providerSessionId, markIdle(providerSessionId, id, ordinal)),
+          observeOutput: (threadId, callback) => {
+            const observers = outputs.get(threadId) ?? new Set();
+            observers.add(callback);
+            outputs.set(threadId, observers);
+            return () => {
+              observers.delete(callback);
+              if (!observers.size) outputs.delete(threadId);
+            };
+          },
+          probeChildren: Effect.fn("ProviderSessionManager.probeChildren")(
+            function* (threadId, runId, since) {
+              // MCP requests are stored by the orchestrator outside the provider event stream.
+              const { runtimeRequests, subagents, turnItems } =
+                yield* projectionStore.getThreadRecords(
+                  threadId,
+                  ["runtimeRequests", "subagents", "turnItems"],
+                  {
+                    runtimeRequestStatuses: ["pending"],
+                    turnItemRunIds: [runId],
+                    turnItemStatuses: ["waiting"],
+                    turnItemTypes: [
+                      "secret_request",
+                      "link_request",
+                      "feedback_request",
+                      "handoff_request",
+                    ],
+                    omitSettledSubagents: true,
+                  },
+                );
+              if (turnItems.length || runtimeRequests.some(isHumanWait))
+                return "human_wait" as const;
+              for (const child of subagents) {
+                if (!child.childThreadId || !isOrchestrationV2WorkActive(child.status)) continue;
+                const thread = yield* projectionStore.findThread(child.childThreadId);
+                if (thread && DateTime.toEpochMillis(thread.updatedAt) > since)
+                  return "progress" as const;
+              }
+              return "quiet" as const;
+            },
+            (effect) => effect.pipe(Effect.orElseSucceed(() => "unknown" as const)),
+          ),
           events: Stream.unwrap(
             subscribeEvents.pipe(Effect.map((subscription) => subscription.events)),
           ),
@@ -3041,6 +3100,7 @@ export const layerWithOptions = (
         const runningRetries = new Map<ProviderTurnId, ProviderRetryItem>();
         const stalledRetries = new Map<ProviderTurnId, ProviderRetryItem>();
         const stallTimers = new Map<ProviderTurnId, Fiber.Fiber<void>>();
+        retryTimers.set(entry.runtime, stallTimers);
         // Claude and Pi keep the retry row running while a recovered reply streams, so any
         // event on the retry's thread counts as the provider being alive.
         const activeSinceCheck = new Set<ProviderTurnId>();
@@ -3225,6 +3285,11 @@ export const layerWithOptions = (
             if (shutdownSignal.received) return Effect.void;
             // Live output bypasses persistence and subscribers so floods cannot delay domain events.
             if (nativeEvent.type === "command_output.delta") {
+              if (nativeEvent.chunk)
+                for (const callback of outputObservers
+                  .get(entry.runtime)
+                  ?.get(nativeEvent.threadId) ?? [])
+                  callback();
               return commandOutput.append(nativeEvent);
             }
             // A query process can exit under a live session, after the run's last event.

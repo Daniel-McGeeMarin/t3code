@@ -96,6 +96,27 @@ const handoff: OrchestrationV2ContextHandoff = {
 };
 
 describe("handoff budget", () => {
+  it.effect("delivers only the latest pinned charter through coverage compaction", () =>
+    Effect.gen(function* () {
+      const handoffs = ["old", "current"].map((title) => ({
+        ...handoff,
+        history: {
+          ...handoff.history!,
+          coverage: "Pinned Decision Capsule\nCharter · " + title + "\n\n" + "x".repeat(6000),
+        },
+      }));
+      const result = yield* deliverContextHandoffs({
+        handoffs,
+        providerThread,
+        budget: 8000,
+        alreadyDeliveredItemIds: new Set(),
+        persist: () => Effect.void,
+      });
+      assert.include(result.context, "Charter · current");
+      assert.notInclude(result.context, "Charter · old");
+      assert.include(result.context, "detailed coverage references omitted");
+    }),
+  );
   it("keeps old preview handoffs readable and delivery history off the wire", () => {
     const projected = projectContextHandoffForWire({
       ...handoff,
