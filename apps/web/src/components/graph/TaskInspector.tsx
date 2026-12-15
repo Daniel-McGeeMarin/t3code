@@ -1,6 +1,5 @@
 import { focusTime, rosterHasOpenSlot, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
-  graphResumeInput,
   graphSubject,
   landmark,
   leverageLabel,
@@ -54,6 +53,7 @@ import { randomUUID } from "../../lib/utils";
 import { FactoryProgress, Phase, TaskIcon, OwnerPill } from "./GraphCanvas";
 import {
   Choice,
+  openTaskChat,
   ParentChatChoices,
   TaskPicker,
   type Creation,
@@ -236,18 +236,13 @@ function SubmitReport({
   );
 }
 
-function AgentControls({
-  external,
-  node,
-  commands,
-  onOpen,
-}: {
-  external: boolean;
-  node: Task;
-  commands: GraphCommands;
-  onOpen: (ref: ScopedThreadRef, draft?: string) => void;
-}) {
-  const gt = useGT();
+/** Starting an agent on a task: its prompt draft, its workspace and the command itself. */
+function useAgentStart(
+  node: Task,
+  commands: GraphCommands,
+  onOpen: (ref: ScopedThreadRef, draft?: string) => void,
+  external: boolean,
+) {
   const { environmentId, readOnly, busy } = commands;
   const projects = useProjects().filter((p) => p.environmentId === environmentId && !p.archivedAt);
   const [chosen, setChosen] = useState<ProjectId | null>(null);
@@ -258,9 +253,6 @@ function AgentControls({
   const obsolete = !!edit && edit.revision !== node.revision && prompt !== original;
   const projectId = matchTaskProject(node.project, projects, chosen);
   const done = taskBand(node) === "completed";
-  const canStart = !done && node.triageState !== "parked" && !node.threadId;
-  const resume = !external && !readOnly && graphResumeInput(environmentId, node);
-  const disabled = readOnly || busy || obsolete;
   const start = async () => {
     const result = await commands.submit({
       ...graphSubject(environmentId, node),
@@ -279,6 +271,39 @@ function AgentControls({
     });
     if (saved) setEdit(null);
   };
+  return {
+    projects,
+    projectId,
+    setChosen,
+    edit,
+    setEdit,
+    original,
+    prompt,
+    obsolete,
+    done,
+    canStart: !done && node.triageState !== "parked" && !node.threadId,
+    disabled: readOnly || busy || obsolete,
+    start,
+    save,
+  };
+}
+
+/** The starter prompt, context and workspace of a task. Its primary action sits in the footer. */
+function AgentControls({
+  external,
+  node,
+  commands,
+  agent,
+}: {
+  external: boolean;
+  node: Task;
+  commands: GraphCommands;
+  agent: ReturnType<typeof useAgentStart>;
+}) {
+  const gt = useGT();
+  const { environmentId, readOnly, busy } = commands;
+  const { projects, projectId, setChosen, edit, setEdit, original, prompt, obsolete } = agent;
+  const { done, canStart, disabled, start, save } = agent;
   const workspace =
     projects.length > 1 ? (
       <Choice
@@ -315,7 +340,8 @@ function AgentControls({
         </div>
       </section>
     );
-  if (!canStart && !node.threadId && !original && !node.contextPacket) return null;
+  const starting = canStart && !readOnly;
+  if (!canStart && !original && !node.contextPacket) return null;
   return (
     <section className="space-y-2">
       {original || canStart ? (
@@ -367,44 +393,16 @@ function AgentControls({
           </div>
         </details>
       ) : null}
-      {node.threadId ? (
-        <Button
-          size="sm"
-          variant="outline"
-          className="w-full"
-          disabled={!!resume && busy}
-          onClick={async () => {
-            if (resume && !(await commands.submit(resume))) return;
-            if (node.threadId)
-              onOpen({
-                environmentId: node.environmentId ?? environmentId,
-                threadId: node.threadId,
-              });
-          }}
-        >
-          <MessageSquareIcon />
-          <T>Open agent chat</T>
-        </Button>
-      ) : canStart && !readOnly ? (
+      {starting ? (
         <>
           {workspace}
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              disabled={disabled || node.blockedBy.length > 0}
-              onClick={() => void start()}
-            >
-              <PlayIcon />
-              {taskPhase(node) === "starting" ? gt`Resume start` : gt`Start agent`}
-            </Button>
-            <p className="min-w-28 flex-1 text-2xs text-muted-foreground">
-              {node.blockedBy.length
-                ? gt`Finish the prerequisites first.`
-                : prompt.trim()
-                  ? gt`Sends the prompt and context.`
-                  : gt`Opens a draft for you to send.`}
-            </p>
-          </div>
+          <p className="text-2xs text-muted-foreground">
+            {node.blockedBy.length
+              ? gt`Finish the prerequisites first.`
+              : prompt.trim()
+                ? gt`Sends the prompt and context.`
+                : gt`Opens a draft for you to send.`}
+          </p>
         </>
       ) : null}
     </section>
@@ -614,6 +612,11 @@ export function TaskInspector({
   const subtasks = nesting.subtasks.get(node.id) ?? [];
   // An unstarted subtask of a task with a chat can go to that chat instead of a new agent.
   const parent = readOnly ? null : parentChat(node, index);
+  const agent = useAgentStart(node, commands, onOpen, !!owner);
+  // The chat is how a task is reached, whether it is live, benched or long finished.
+  const chat = !owner && !!node.threadId;
+  const startable = !owner && !commands.readOnly && agent.canStart;
+  const manage = !readOnly && !done;
   const act = (
     action: "accept_prereqs" | "promote" | "cram" | "uncram" | "park" | "unpark" | "done",
   ) => void commands.submit({ ...graphSubject(environmentId, node), action });
@@ -715,7 +718,7 @@ export function TaskInspector({
           </div>
         </div>
         {owner ? (
-          <AgentControls external node={node} commands={commands} onOpen={onOpen} />
+          <AgentControls external node={node} commands={commands} agent={agent} />
         ) : !readOnly && !done ? (
           <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2">
             <span className="text-xs font-medium text-muted-foreground">{gt`Priority`}</span>
@@ -823,7 +826,7 @@ export function TaskInspector({
           </section>
         ) : null}
         {!owner ? (
-          <AgentControls external={false} node={node} commands={commands} onOpen={onOpen} />
+          <AgentControls external={false} node={node} commands={commands} agent={agent} />
         ) : null}
         {subtasks.length ? (
           <section className="min-w-0 space-y-2" data-inspector-subtasks="">
@@ -929,73 +932,109 @@ export function TaskInspector({
           <SubmitReport node={node} commands={commands} onClose={() => setReporting(false)} />
         ) : null}
       </div>
-      {!readOnly && !done ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-1 border-t border-border/75 px-3 py-3">
-          {!parked && node.kind !== "errand" && node.kind !== "incident" ? (
-            <>
+      {chat || startable || manage ? (
+        <div
+          data-inspector-actions=""
+          className="flex shrink-0 flex-col gap-2 border-t border-border/75 px-3 py-3"
+        >
+          {/* One primary action: the chat when there is one, starting it when there is not. */}
+          <div className="flex items-center gap-2">
+            {chat ? (
               <Button
-                size="sm"
-                variant="outline"
-                disabled={busy || queued}
-                onClick={() => act("promote")}
-              >
-                <ArrowUpIcon />
-                {queued ? gt`Queued next` : gt`Queue next`}
-              </Button>
-              {domain !== "factory" ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => act(crammed ? "uncram" : "cram")}
-                >
-                  {crammed ? <ZapOffIcon /> : <ZapIcon />}
-                  {crammed ? gt`Uncram` : gt`Cram into Now`}
-                </Button>
-              ) : inLineup ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  data-lineup-action="remove"
-                  onClick={() => lineup.remove(rosterKey)}
-                >
-                  <XIcon />
-                  <T>Remove from lineup</T>
-                </Button>
-              ) : offLineup ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  data-lineup-action="add"
-                  disabled={!lineupOpen}
-                  onClick={() => lineup.add(rosterKey)}
-                >
-                  <PlusIcon />
-                  {lineupOpen
-                    ? gt`Add to lineup`
-                    : gt`Lineup full (${{ filled: lineup.roster.filled }}/${{ size: lineup.roster.size }})`}
-                </Button>
-              ) : null}
-            </>
-          ) : null}
-          {/* Kept whole, so a narrow inspector wraps the pair onto its own row. */}
-          <div className="ms-auto flex items-center gap-1">
-            {node.kind !== "incident" ? (
-              <Button
-                size="sm"
-                variant="ghost-muted"
+                className="min-w-0 flex-1"
+                data-inspector-primary="chat"
                 disabled={busy}
-                onClick={() => act(parked ? "unpark" : "park")}
+                onClick={() => void openTaskChat(node, commands, onOpen)}
               >
-                {parked ? <ArrowDownToLineIcon /> : <Clock3Icon />}
-                {parked ? gt`Unpark` : gt`Park / Snooze`}
+                <MessageSquareIcon />
+                <T>Open agent chat</T>
+              </Button>
+            ) : startable ? (
+              <Button
+                className="min-w-0 flex-1"
+                data-inspector-primary="start"
+                disabled={agent.disabled || node.blockedBy.length > 0}
+                onClick={() => void agent.start()}
+              >
+                <PlayIcon />
+                {taskPhase(node) === "starting" ? gt`Resume start` : gt`Start agent`}
               </Button>
             ) : null}
-            <Button size="sm" disabled={busy} onClick={() => act("done")}>
-              <CheckIcon />
-              <T>Mark done</T>
-            </Button>
+            {manage ? (
+              <Button
+                variant={chat || startable ? "outline" : "default"}
+                className={chat || startable ? "shrink-0" : "min-w-0 flex-1"}
+                disabled={busy}
+                onClick={() => act("done")}
+              >
+                <CheckIcon />
+                <T>Mark done</T>
+              </Button>
+            ) : null}
           </div>
+          {manage ? (
+            <div className="flex flex-wrap items-center gap-1">
+              {!parked && node.kind !== "errand" && node.kind !== "incident" ? (
+                <>
+                  {domain !== "factory" ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => act(crammed ? "uncram" : "cram")}
+                    >
+                      {crammed ? <ZapOffIcon /> : <ZapIcon />}
+                      {crammed ? gt`Uncram` : gt`Cram into Now`}
+                    </Button>
+                  ) : inLineup ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      data-lineup-action="remove"
+                      onClick={() => lineup.remove(rosterKey)}
+                    >
+                      <XIcon />
+                      <T>Remove from lineup</T>
+                    </Button>
+                  ) : offLineup ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      data-lineup-action="add"
+                      disabled={!lineupOpen}
+                      onClick={() => lineup.add(rosterKey)}
+                    >
+                      <PlusIcon />
+                      {lineupOpen
+                        ? gt`Add to lineup`
+                        : gt`Lineup full (${{ filled: lineup.roster.filled }}/${{ size: lineup.roster.size }})`}
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy || queued}
+                    onClick={() => act("promote")}
+                  >
+                    <ArrowUpIcon />
+                    {queued ? gt`Queued next` : gt`Queue next`}
+                  </Button>
+                </>
+              ) : null}
+              {node.kind !== "incident" ? (
+                <Button
+                  size="sm"
+                  variant="ghost-muted"
+                  className="ms-auto"
+                  disabled={busy}
+                  onClick={() => act(parked ? "unpark" : "park")}
+                >
+                  {parked ? <ArrowDownToLineIcon /> : <Clock3Icon />}
+                  {parked ? gt`Unpark` : gt`Park / Snooze`}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </aside>

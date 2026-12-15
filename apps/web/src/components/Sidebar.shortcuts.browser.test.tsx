@@ -815,9 +815,20 @@ it("opens a task-only graph with Alt+G, traces both directions, filters and retu
       .querySelector('[data-task-edge="cache-mobile"]')
       ?.getAttribute("data-highlight"),
   ).toBe("false");
-  await button("Core & goals").click();
-  await expect.element(button("Changelog review")).not.toBeInTheDocument();
-  await button("All").last().click();
+  // One toolbar row: no server picker, no title bar of its own and no Core & goals filter.
+  const toolbars = screen.container.querySelectorAll("[data-graph-toolbar]");
+  expect(toolbars).toHaveLength(1);
+  expect(toolbars[0]!.querySelector('[data-graph-domain="factory"]')).not.toBeNull();
+  await expect
+    .element(page.getByRole("combobox", { name: "Graph environment" }))
+    .not.toBeInTheDocument();
+  await expect.element(button("Core & goals")).not.toBeInTheDocument();
+  await expect.element(button("Manager")).toBeVisible();
+  const skins = page.getByRole("group", { name: "Graph skin" });
+  await expect
+    .element(skins.getByRole("button", { name: "Fable" }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect.element(skins.getByRole("button", { name: "Astra" })).toBeVisible();
   await button("Include parked").click();
   await expect.element(button("Archive migration")).not.toBeInTheDocument();
   await userEvent.keyboard("{Alt>}g{/Alt}");
@@ -916,6 +927,32 @@ it("opens a linked chat's inspector, reads the original Markdown report and acce
   );
 });
 
+it("opens a task's chat in one click from its card, without opening the inspector", async () => {
+  const { focusApi, state } = graphApi();
+  const chatThreadId = threads[1]!.id;
+  state.graph = {
+    ...state.graph,
+    nodes: state.graph.nodes.map((node) =>
+      node.id === "coverage"
+        ? { ...node, threadId: chatThreadId, environmentId, threadStatus: "running" }
+        : node,
+    ),
+  };
+  await using screen = await openFocus(268, { focusApi });
+  await openGraph();
+  const card = () => screen.container.querySelector<HTMLElement>('[data-task-card="coverage"]')!;
+  await vi.waitFor(() => expect(card().querySelector("[data-task-chat]")).not.toBeNull());
+  expect(card().dataset.cardState).toBe("live");
+  expect(card().querySelector("[data-task-chat]")!.textContent).toBe("Chat");
+  // A task without a chat has nothing to open.
+  expect(screen.container.querySelector('[data-task-card="notes"] [data-task-chat]')).toBeNull();
+  await button("Open chat: Recovery drills").click();
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${chatThreadId}`),
+  );
+  expect(state.actions).toEqual([]);
+});
+
 it("resumes the existing chat when opening a parked task in the Graph", async () => {
   const { focusApi, state } = graphApi();
   const resumeThreadId = threads[2]!.id;
@@ -930,6 +967,10 @@ it("resumes the existing chat when opening a parked task in the Graph", async ()
   await using screen = await openFocus(268, { focusApi });
   await openGraph();
   await button("Archive migration").click();
+  // The chat is the primary action of the pinned footer, not a button in the scrolling body.
+  expect(
+    screen.container.querySelector('[data-inspector-actions] [data-inspector-primary="chat"]'),
+  ).not.toBeNull();
   await button("Open agent chat").click();
   await vi.waitFor(() =>
     expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${resumeThreadId}`),
@@ -1354,7 +1395,11 @@ it("keeps a direct external blocker visible and limits the inspector to a bump a
   await expect.element(button("Unrelated work")).not.toBeInTheDocument();
   expect(getComputedStyle(cardOf("Signing access")).borderStyle).toBe("dashed");
   expect(cardOf("Signing access").textContent).toContain("Teammate");
-  expect(cardOf("Shared build cache").textContent).toContain("Auto-ship");
+  // The card keeps its mode for assistive tech and leaves the pill out.
+  expect(cardOf("Shared build cache").textContent).not.toContain("Auto-ship");
+  expect(button("Shared build cache").element().getAttribute("aria-description")).toContain(
+    "Auto-ship",
+  );
   await button("All owners").click();
   await expect.element(button("Unrelated work")).toBeVisible();
   await button("All owners").click();
@@ -1583,7 +1628,7 @@ it("nests subtasks in their parent card, offers the parent chat or a linked agen
   expect(q('[data-task-card="latency"]')!.getBoundingClientRect().top).toBeGreaterThan(
     q('[data-task-card="cache"]')!.getBoundingClientRect().bottom,
   );
-  // A cluster keeps one tone on its filter chip, its card rail and its card pill.
+  // A cluster keeps one tone on its filter chip and its card header.
   const chips = q('[role="group"][aria-label="Factory cluster"]')!;
   const chipTone = (name: string) =>
     [...chips.querySelectorAll("button")]
@@ -1592,9 +1637,11 @@ it("nests subtasks in their parent card, offers the parent chat or a linked agen
       ?.getAttribute("data-cluster-tone");
   expect(chipTone("Core")).toBe("emerald");
   expect(chipTone("Research")).toBe("violet");
-  expect(q('[data-task-card="cache"] [data-cluster-rail]')!.dataset.clusterRail).toBe("emerald");
-  expect(q('[data-task-card="notes"] [data-cluster-rail]')!.dataset.clusterRail).toBe("violet");
-  expect(q('[data-task-card="docs"] [data-cluster-rail]')!.dataset.clusterRail).toBe(
+  expect(q('[data-task-card="cache"] [data-cluster-header]')!.dataset.clusterHeader).toBe(
+    "emerald",
+  );
+  expect(q('[data-task-card="notes"] [data-cluster-header]')!.dataset.clusterHeader).toBe("violet");
+  expect(q('[data-task-card="docs"] [data-cluster-header]')!.dataset.clusterHeader).toBe(
     chipTone("render"),
   );
   // Hovering separates what blocks a card from what it unlocks.

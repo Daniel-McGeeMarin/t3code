@@ -33,6 +33,7 @@ import {
   CheckIcon,
   InboxIcon,
   LoaderCircleIcon,
+  MessagesSquareIcon,
   PlusIcon,
   WorkflowIcon,
   XIcon,
@@ -42,10 +43,12 @@ import { readComposerDraftPrompt, useComposerDraftStore } from "../../composerDr
 import { isElectron } from "../../env";
 import { cn, randomUUID } from "../../lib/utils";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
-import { useConnectedEnvironmentIds, useEnvironments } from "../../state/environments";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { useConnectedEnvironmentIds } from "../../state/environments";
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
+import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -55,13 +58,14 @@ import { toastManager } from "../ui/toast";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { ClusterDot, GraphCanvas, type CardLineup } from "./GraphCanvas";
 import { LineupTray } from "./LineupTray";
+import { AstraGraphView } from "./astra/AstraGraphView";
+import { GraphSearch, TaskDialog, type Creation, type GraphCommands } from "./GraphControls";
 import {
-  Choice,
-  GraphSearch,
-  TaskDialog,
-  type Creation,
-  type GraphCommands,
-} from "./GraphControls";
+  readStoredGraphSkin,
+  writeStoredGraphSkin,
+  type GraphSkinId,
+  type GraphSkinProps,
+} from "./graphSkin";
 import { toggleTaskGraph } from "./navigation";
 import { TaskInspector } from "./TaskInspector";
 
@@ -92,9 +96,22 @@ function Intake({
   };
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger render={<Button size="sm" variant="ghost-muted" />}>
+      <PopoverTrigger
+        render={
+          <Button
+            size="sm"
+            variant={data.intakeCount ? "ghost" : "ghost-muted"}
+            data-graph-intake={data.intakeCount ? "pending" : "clear"}
+          />
+        }
+      >
         <InboxIcon />
-        {gt`Intake (${{ count: data.intakeCount }})`}
+        <span className="@max-3xl/bar:sr-only">{gt`Intake (${{ count: data.intakeCount }})`}</span>
+        {data.intakeCount ? (
+          <span aria-hidden className="hidden text-xs tabular-nums @max-3xl/bar:inline">
+            {data.intakeCount}
+          </span>
+        ) : null}
       </PopoverTrigger>
       <PopoverPopup align="end" width="md" aria-label={gt`Intake`}>
         <div className="space-y-3">
@@ -177,15 +194,56 @@ function useGraphCommands(environmentId: EnvironmentId, readOnly: boolean): Grap
   return { environmentId, busy, readOnly, submit };
 }
 
+/** The one toolbar row of the Graph. It is also the window's drag area in the desktop app. */
+function GraphBar({ children }: { children: React.ReactNode }) {
+  return (
+    <WorkspacePageHeader
+      electron={isElectron}
+      data-graph-toolbar=""
+      className="@container/bar gap-2 border-b border-border/70"
+    >
+      <h1 className="sr-only">
+        <T>Graph</T>
+      </h1>
+      {children}
+    </WorkspacePageHeader>
+  );
+}
+
+// Proper names, the same in every language.
+const skinNames: Record<GraphSkinId, string> = { fable: "Fable", astra: "Astra" };
+
+function SkinSwitch({
+  skin,
+  onSelectSkin,
+}: {
+  skin: GraphSkinId;
+  onSelectSkin: (skin: GraphSkinId) => void;
+}) {
+  const gt = useGT();
+  return (
+    <ToggleGroup
+      size="sm"
+      value={[skin]}
+      aria-label={gt`Graph skin`}
+      className="@max-md/bar:hidden"
+      onValueChange={(v) => {
+        if ((v[0] === "fable" || v[0] === "astra") && v[0] !== skin) onSelectSkin(v[0]);
+      }}
+    >
+      {(["fable", "astra"] as const).map((id) => (
+        <Toggle key={id} value={id} data-graph-skin={id}>
+          {skinNames[id]}
+        </Toggle>
+      ))}
+    </ToggleGroup>
+  );
+}
+
 export function GraphPage() {
   const search = useSearch({ from: "/_chat/graph" });
   const preferred = useAtomValue(defaultGraphEnvironmentAtom);
   const servers = useAtomValue(focusEnvironment.servers);
-  const { environments } = useEnvironments();
-  const options = servers.map((s) => ({
-    value: s.environmentId,
-    label: environments.find((e) => e.environmentId === s.environmentId)?.label ?? s.environmentId,
-  }));
   const environmentId = search.env
     ? (servers.find((s) => s.environmentId === search.env)?.environmentId ?? null)
     : preferred;
@@ -202,7 +260,6 @@ export function GraphPage() {
         <GraphSession
           key={environmentId}
           environmentId={environmentId}
-          options={options}
           selected={search.node ?? null}
         />
       </div>
@@ -212,11 +269,9 @@ export function GraphPage() {
 
 function GraphSession({
   environmentId,
-  options,
   selected,
 }: {
   environmentId: EnvironmentId | null;
-  options: readonly { value: EnvironmentId; label: string }[];
   selected: string | null;
 }) {
   const gt = useGT();
@@ -236,39 +291,21 @@ function GraphSession({
   const operate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const connected = useConnectedEnvironmentIds();
   const leave = () => void toggleTaskGraph(router);
-  const machines =
-    options.length > 1 || (!environmentId && options.length) ? (
-      <div className="max-w-48 min-w-0">
-        <Choice
-          label={gt`Graph environment`}
-          value={environmentId}
-          placeholder={gt`Choose a server`}
-          options={options}
-          onChange={(env) => select(env)}
-        />
-      </div>
-    ) : null;
-  const heading = (
-    <div className="flex min-w-0 flex-1 items-center gap-2.5">
-      <WorkflowIcon aria-hidden className="size-4 shrink-0 text-muted-foreground max-sm:hidden" />
-      <h1 className="truncate text-sm font-medium">
-        <T>Graph</T>
-      </h1>
-    </div>
-  );
-  const close = (
-    <Button variant="ghost-muted" size="icon-sm" aria-label={gt`Close graph`} onClick={leave}>
-      <XIcon />
-    </Button>
-  );
   if (!environmentId || !data)
     return (
       <>
-        <WorkspacePageHeader electron={isElectron} className="border-b border-border/70">
-          {heading}
-          {machines}
-          {close}
-        </WorkspacePageHeader>
+        <GraphBar>
+          <span className="flex-1" />
+          <Button
+            variant="ghost-muted"
+            size="icon-sm"
+            className="[-webkit-app-region:no-drag]"
+            aria-label={gt`Close graph`}
+            onClick={leave}
+          >
+            <XIcon />
+          </Button>
+        </GraphBar>
         <div
           className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-sm text-muted-foreground"
           role="status"
@@ -299,9 +336,7 @@ function GraphSession({
       }
       selected={selected}
       onPick={(node) => select(environmentId, node)}
-      heading={heading}
-      machines={machines}
-      close={close}
+      onClose={leave}
     />
   );
 }
@@ -311,17 +346,13 @@ function LoadedGraph({
   selected,
   readOnly,
   onPick,
-  heading,
-  machines,
-  close,
+  onClose,
 }: {
   data: FactoryGraphResponse;
   selected: string | null;
   readOnly: boolean;
   onPick: (node?: string) => void;
-  heading: React.ReactNode;
-  machines: React.ReactNode;
-  close: React.ReactNode;
+  onClose: () => void;
 }) {
   const gt = useGT();
   const router = useRouter();
@@ -331,6 +362,11 @@ function LoadedGraph({
   const lineup = useFactoryLineup();
   const [filter, setFilter] = useState<GraphFilter>(initialGraphFilter);
   const [creation, setCreation] = useState<Creation | null>(null);
+  const [skin, setSkin] = useState<GraphSkinId>(readStoredGraphSkin);
+  const selectSkin = (next: GraphSkinId) => {
+    setSkin(next);
+    writeStoredGraphSkin(next);
+  };
   // An empty lineup slot is waiting for a card. Cards that can take it say "Lock in".
   const [picking, setPicking] = useState(false);
   const index = graphIndex(data);
@@ -358,6 +394,41 @@ function LoadedGraph({
     if (router.state.location.pathname !== "/graph") return;
     void router.navigate({ to: "/$environmentId/$threadId", params: ref });
   };
+  // The Factory Manager is one long-lived chat. Reuse the latest open one, or start a fresh chat.
+  const openManager = () => {
+    if (router.state.location.pathname !== "/graph") return;
+    const manager = appAtomRegistry
+      .get(environmentThreadShells.threadShellsAtom)
+      .filter((t) => !t.archivedAt && t.title.toLowerCase().includes("factory manager"))
+      .toSorted(
+        (a, b) =>
+          Number(b.environmentId === environmentId) - Number(a.environmentId === environmentId) ||
+          b.updatedAt.localeCompare(a.updatedAt),
+      )[0];
+    if (manager)
+      void router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: manager.environmentId, threadId: manager.id },
+      });
+    else void router.navigate({ to: "/" });
+  };
+  if (skin === "astra") {
+    const props: GraphSkinProps = {
+      data,
+      index,
+      selected,
+      readOnly,
+      commands,
+      lineup,
+      onPick: (id) => (id ? pick(id) : onPick()),
+      onOpenChat: openChat,
+      onOpenManager: openManager,
+      onClose,
+      skin,
+      onSelectSkin: selectSkin,
+    };
+    return <AstraGraphView {...props} />;
+  }
   const changeFilter = (next: GraphFilter) => {
     setFilter(next);
     if (node && !visibleTask(node, index, next)) onPick();
@@ -405,11 +476,84 @@ function LoadedGraph({
     "rounded-full px-2.5 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-pressed:bg-foreground/8 aria-pressed:font-medium aria-pressed:text-foreground motion-reduce:transition-none";
   return (
     <>
-      <WorkspacePageHeader electron={isElectron} className="gap-1.5 border-b border-border/70">
-        {heading}
-        <div className="flex min-w-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
-          {machines}
+      <GraphBar>
+        <div className="flex min-w-0 shrink items-center gap-1.5 overflow-x-auto [-webkit-app-region:no-drag] [scrollbar-width:none]">
+          <ToggleGroup
+            className="mr-0.5 shrink-0"
+            size="sm"
+            value={[filter.domainScope]}
+            aria-label={gt`Graph view`}
+            onValueChange={(v) => {
+              const domainScope = domains.find((d) => d === v[0]);
+              if (domainScope && domainScope !== filter.domainScope)
+                changeFilter({ ...filter, domainScope, cluster: null });
+            }}
+          >
+            {domains.map((domain) => (
+              <Toggle key={domain} value={domain} data-graph-domain={domain}>
+                {taskDomainLabel(domain, m)}
+                <span
+                  aria-hidden
+                  className="text-2xs font-normal text-muted-foreground tabular-nums"
+                >
+                  {counts[domain]}
+                </span>
+                <span className="sr-only">{gt`${{ count: counts[domain] }} open`}</span>
+              </Toggle>
+            ))}
+          </ToggleGroup>
+          <GraphSearch
+            value={filter.query ?? ""}
+            onChange={(query) => changeFilter({ ...filter, query })}
+          />
+          <Toggle
+            variant="pill"
+            size="xs"
+            className="shrink-0"
+            pressed={filter.allOwners}
+            onPressedChange={(allOwners) => changeFilter({ ...filter, allOwners })}
+          >
+            {filter.allOwners ? <CheckIcon /> : null}
+            <T>All owners</T>
+          </Toggle>
+          <Toggle
+            variant="pill"
+            size="xs"
+            className="shrink-0"
+            pressed={filter.includeParked}
+            onPressedChange={(includeParked) => changeFilter({ ...filter, includeParked })}
+          >
+            {filter.includeParked ? <CheckIcon /> : null}
+            <T>Include parked</T>
+          </Toggle>
+        </div>
+        {/* The gap between the two groups stays draggable in the desktop app. */}
+        <span className="min-w-2 flex-1" />
+        <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+          {commands.busy ? (
+            <LoaderCircleIcon
+              aria-label={gt`Saving…`}
+              className="size-3.5 shrink-0 text-muted-foreground motion-safe:animate-spin"
+            />
+          ) : null}
+          {readOnly ? (
+            <span className="rounded-full bg-foreground/6 px-2 py-0.5 text-2xs font-medium whitespace-nowrap text-muted-foreground @max-xl/bar:hidden">
+              <T>Read only</T>
+            </span>
+          ) : null}
           <Intake data={data} commands={commands} onPick={pick} />
+          <Button
+            size="sm"
+            variant="outline"
+            data-graph-manager=""
+            title={gt`Open the Factory Manager chat`}
+            onClick={openManager}
+          >
+            <MessagesSquareIcon />
+            <span className="@max-3xl/bar:sr-only">
+              <T>Manager</T>
+            </span>
+          </Button>
           {!commands.readOnly ? (
             <Button
               size="sm"
@@ -417,92 +561,25 @@ function LoadedGraph({
               onClick={() => setCreation({ kind: "create", domain: filter.domainScope })}
             >
               <PlusIcon />
-              <T>New task</T>
+              {/* The first label to give way, so the filters stay whole beside a narrow sidebar. */}
+              <span className="@max-5xl/bar:sr-only">
+                <T>New task</T>
+              </span>
             </Button>
           ) : null}
-          {close}
+          <SkinSwitch skin={skin} onSelectSkin={selectSkin} />
+          <Button
+            variant="ghost-muted"
+            size="icon-sm"
+            aria-label={gt`Close graph`}
+            onClick={onClose}
+          >
+            <XIcon />
+          </Button>
         </div>
-      </WorkspacePageHeader>
+      </GraphBar>
       <div className="@container/graph relative flex min-h-0 flex-1">
         <div className={cn("flex min-w-0 flex-1 flex-col", node && "invisible @3xl/graph:visible")}>
-          <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-2 sm:px-5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <ToggleGroup
-                className="mr-1"
-                size="sm"
-                value={[filter.domainScope]}
-                aria-label={gt`Graph view`}
-                onValueChange={(v) => {
-                  const domainScope = domains.find((d) => d === v[0]);
-                  if (domainScope && domainScope !== filter.domainScope)
-                    changeFilter({ ...filter, domainScope, cluster: null });
-                }}
-              >
-                {domains.map((domain) => (
-                  <Toggle key={domain} value={domain} data-graph-domain={domain}>
-                    {taskDomainLabel(domain, m)}
-                    <span
-                      aria-hidden
-                      className="text-2xs font-normal text-muted-foreground tabular-nums"
-                    >
-                      {counts[domain]}
-                    </span>
-                    <span className="sr-only">{gt`${{ count: counts[domain] }} open`}</span>
-                  </Toggle>
-                ))}
-              </ToggleGroup>
-              <GraphSearch
-                value={filter.query ?? ""}
-                onChange={(query) => changeFilter({ ...filter, query })}
-              />
-              <ToggleGroup
-                value={[filter.coreOnly ? "core" : "all"]}
-                aria-label={gt`Task filter`}
-                onValueChange={(v) => {
-                  if (v[0]) changeFilter({ ...filter, coreOnly: v[0] === "core" });
-                }}
-              >
-                <Toggle value="all">
-                  <T>All</T>
-                </Toggle>
-                <Toggle value="core">
-                  <T>Core & goals</T>
-                </Toggle>
-              </ToggleGroup>
-              <Toggle
-                variant="pill"
-                size="xs"
-                pressed={filter.allOwners}
-                onPressedChange={(allOwners) => changeFilter({ ...filter, allOwners })}
-              >
-                {filter.allOwners ? <CheckIcon /> : null}
-                <T>All owners</T>
-              </Toggle>
-              <Toggle
-                variant="pill"
-                size="xs"
-                pressed={filter.includeParked}
-                onPressedChange={(includeParked) => changeFilter({ ...filter, includeParked })}
-              >
-                {filter.includeParked ? <CheckIcon /> : null}
-                <T>Include parked</T>
-              </Toggle>
-            </div>
-            {/* The status gives up width before it wraps, so a long one never resizes the canvas. */}
-            <div className="flex min-w-0 flex-1 basis-32 items-center justify-end gap-2 text-xs text-muted-foreground tabular-nums">
-              {commands.busy ? (
-                <LoaderCircleIcon
-                  aria-label={gt`Saving…`}
-                  className="size-3 shrink-0 motion-safe:animate-spin"
-                />
-              ) : null}
-              {readOnly ? (
-                <span className="truncate">
-                  <T>Read only</T>
-                </span>
-              ) : null}
-            </div>
-          </div>
           {clusters.length ? (
             <div
               role="group"

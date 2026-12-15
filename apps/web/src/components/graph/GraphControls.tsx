@@ -1,4 +1,5 @@
 import {
+  graphResumeInput,
   graphSubject,
   landmark,
   taskBand,
@@ -52,6 +53,21 @@ export interface GraphCommands {
 export type Creation =
   | { kind: "create"; domain: TaskDomain }
   | { kind: "add_followup" | "attach_child"; node: Task; domain: TaskDomain };
+
+/**
+ * Opens the chat a task already has, from a card or from the inspector.
+ * A parked or settled chat resumes first, so it opens ready to continue.
+ */
+export async function openTaskChat(
+  node: Task,
+  commands: GraphCommands,
+  onOpen: (ref: ScopedThreadRef, draft?: string) => void,
+) {
+  if (!node.threadId) return;
+  const resume = commands.readOnly ? null : graphResumeInput(commands.environmentId, node);
+  if (resume && !(await commands.submit(resume))) return;
+  onOpen({ environmentId: node.environmentId ?? commands.environmentId, threadId: node.threadId });
+}
 
 /**
  * The two ways to begin a subtask whose parent already has a chat: hand it to that chat,
@@ -164,7 +180,7 @@ export function GraphSearch({
   }, []);
   const label = gt`Search tasks…`;
   return (
-    <div className="w-48 max-w-full">
+    <div className="w-44 min-w-28 shrink">
       <InputGroup>
         <InputGroupAddon>
           <SearchIcon aria-hidden className="size-3.5" />

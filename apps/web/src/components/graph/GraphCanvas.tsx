@@ -48,10 +48,8 @@ import {
   Clock3Icon,
   FlameIcon,
   CircleIcon,
-  FileTextIcon,
   LayersIcon,
   LockIcon,
-  LockOpenIcon,
   MessageSquareIcon,
   MinusIcon,
   PlusIcon,
@@ -66,8 +64,7 @@ import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { ParentChatChoices, type GraphCommands } from "./GraphControls";
+import { openTaskChat, ParentChatChoices, type GraphCommands } from "./GraphControls";
 
 const symbols: Record<ReturnType<typeof taskIcon>, LucideIcon> = {
   target: TargetIcon,
@@ -128,6 +125,7 @@ export function Phase({
   blockers = node.blockedBy.length,
   short = false,
   markOnly = false,
+  className,
 }: {
   node: Task;
   /** Open upstream tasks, without the subtasks nested in the card itself. */
@@ -135,6 +133,7 @@ export function Phase({
   short?: boolean;
   /** Keeps the label for screen readers only, where a title already sits beside the mark. */
   markOnly?: boolean;
+  className?: string;
 }) {
   const m = useMessages();
   const phase = taskPhase(node, blockers > 0);
@@ -147,6 +146,7 @@ export function Phase({
         "inline-flex min-w-0 items-center gap-1.5 text-2xs font-medium",
         phaseTone[phase],
         unstarted && "text-muted-foreground",
+        className,
       )}
     >
       <StatusMark node={node} phase={phase} />
@@ -191,42 +191,42 @@ export function OwnerPill({ owner }: { owner: string }) {
 }
 
 // Written out in full so the stylesheet keeps every tone.
-const toneClass: Record<ClusterTone, { solid: string; pill: string }> = {
+const toneClass: Record<ClusterTone, { solid: string; wash: string }> = {
   emerald: {
     solid: "bg-cluster-emerald",
-    pill: "border-cluster-emerald/30 bg-cluster-emerald/10 text-cluster-emerald",
+    wash: "bg-cluster-emerald/12 text-cluster-emerald",
   },
   violet: {
     solid: "bg-cluster-violet",
-    pill: "border-cluster-violet/30 bg-cluster-violet/10 text-cluster-violet",
+    wash: "bg-cluster-violet/12 text-cluster-violet",
   },
   rose: {
     solid: "bg-cluster-rose",
-    pill: "border-cluster-rose/30 bg-cluster-rose/10 text-cluster-rose",
+    wash: "bg-cluster-rose/12 text-cluster-rose",
   },
   amber: {
     solid: "bg-cluster-amber",
-    pill: "border-cluster-amber/30 bg-cluster-amber/10 text-cluster-amber",
+    wash: "bg-cluster-amber/12 text-cluster-amber",
   },
   sky: {
     solid: "bg-cluster-sky",
-    pill: "border-cluster-sky/30 bg-cluster-sky/10 text-cluster-sky",
+    wash: "bg-cluster-sky/12 text-cluster-sky",
   },
   teal: {
     solid: "bg-cluster-teal",
-    pill: "border-cluster-teal/30 bg-cluster-teal/10 text-cluster-teal",
+    wash: "bg-cluster-teal/12 text-cluster-teal",
   },
   indigo: {
     solid: "bg-cluster-indigo",
-    pill: "border-cluster-indigo/30 bg-cluster-indigo/10 text-cluster-indigo",
+    wash: "bg-cluster-indigo/12 text-cluster-indigo",
   },
   orange: {
     solid: "bg-cluster-orange",
-    pill: "border-cluster-orange/30 bg-cluster-orange/10 text-cluster-orange",
+    wash: "bg-cluster-orange/12 text-cluster-orange",
   },
 };
 
-/** The color of a Factory cluster, the same on its filter chip and on every card in it. */
+/** The color of a Factory cluster, the same on its filter chip and on the header of every card in it. */
 export function ClusterDot({ name, className }: { name: string; className?: string }) {
   const tone = clusterTone(name);
   return tone ? (
@@ -236,24 +236,6 @@ export function ClusterDot({ name, className }: { name: string; className?: stri
       className={cn("size-1.5 shrink-0 rounded-full", toneClass[tone].solid, className)}
     />
   ) : null;
-}
-
-/** The Factory `project` cluster of a card, quieter than its status and leverage. */
-function ClusterPill({ name, className }: { name: string; className?: string }) {
-  const tone = clusterTone(name);
-  return (
-    <bdi
-      data-task-cluster=""
-      data-cluster-tone={tone ?? undefined}
-      className={cn(
-        "min-w-0 truncate rounded-full border border-border/70 px-1.5 py-px text-2xs text-muted-foreground",
-        tone && toneClass[tone].pill,
-        className,
-      )}
-    >
-      {name}
-    </bdi>
-  );
 }
 
 function SubtaskRow({
@@ -358,6 +340,38 @@ export interface CardLineup {
   readonly toggle?: () => void;
 }
 
+/** What the card as a whole says about its task, before any label is read. */
+type CardState = "live" | "review" | "failed" | "blocked" | "parked" | "done" | "idle";
+const cardStateOf = (phase: TaskPhase): CardState =>
+  phase === "completed"
+    ? "done"
+    : live(phase)
+      ? "live"
+      : phase === "review" || phase === "failed" || phase === "blocked" || phase === "parked"
+        ? phase
+        : "idle";
+// The header says what a card is. The frame and the action strip say where it stands.
+const stateFrame: Record<CardState, string> = {
+  live: "border-info-foreground/55",
+  review: "border-success/60",
+  failed: "border-status-critical/55",
+  blocked: "border-border/60 bg-(--graph-card)/45 shadow-none",
+  parked: "border-border/60 bg-(--graph-card)/45 shadow-none",
+  done: "border-border/60 shadow-none",
+  idle: "",
+};
+const stateStrip: Record<CardState, string> = {
+  live: "border-info-foreground/25 bg-info-foreground/10",
+  review: "border-success/30 bg-success/12",
+  failed: "border-status-critical/25 bg-status-critical/10",
+  blocked: "border-border/50 bg-foreground/[0.03]",
+  parked: "border-border/50 bg-foreground/[0.03]",
+  done: "border-border/50",
+  idle: "border-border/60",
+};
+const stripButton =
+  "pointer-events-auto inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 text-xs font-medium whitespace-nowrap outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45 motion-reduce:transition-none";
+
 function TaskCard({
   rect,
   index,
@@ -388,17 +402,16 @@ function TaskCard({
   const done = taskBand(node) === "completed";
   const blockers = openBlockers(node, index, nesting).length;
   const phase = taskPhase(node, blockers > 0);
-  const locked = phase === "blocked" && blockers > 0;
-  const active = live(phase);
+  const state = cardStateOf(phase);
+  const locked = state === "blocked" || state === "parked";
   const singleton = !index.incoming.has(node.id) && !index.outgoing.has(node.id);
   const owner = teammate(node, index);
   const kind = taskCardLabel(node, singleton, m);
   const leverage = leverageLabel(node, index, m);
-  const compact = width < 244 || (node.mode === "ship" && width < 285);
-  const preview = taskPreview(node);
+  const compact = width < 244;
   const doneTime = done ? focusTime(node.doneAt ?? node.updatedAt, true) : null;
   const factory = done ? null : linkedFactoryProgress(node, index);
-  const cluster = taskDomain(node) === "factory" ? node.project?.trim() : null;
+  const cluster = taskDomain(node) === "factory" ? node.project?.trim() || null : null;
   const tone = clusterTone(cluster);
   const lever = node.kind === "lever";
   const goal = node.kind === "goal";
@@ -406,6 +419,15 @@ function TaskCard({
   const inLineup = lineup?.state === "in";
   const finished = subtasks.filter((s) => taskBand(s) === "completed").length;
   const status = taskStatusLabel(node, { phase, blockers }, m);
+  const subtaskCount = subtasks.length
+    ? gt`${{ done: finished }} of ${{ total: subtasks.length }} subtasks done`
+    : null;
+  // One quiet line under the title: what the task opens up, then what it is about.
+  const preview = done || subtaskCount ? null : taskPreview(node);
+  const detail = subtaskCount ?? (preview && preview !== cluster ? preview : null);
+  // A teammate's chat is theirs. The inspector offers a separate one about the task.
+  const chat = !owner && !!node.threadId;
+  const iconOnly = compact && chat;
   const pick = () => {
     onHover(null);
     onPick(node.id);
@@ -414,6 +436,7 @@ function TaskCard({
     <div
       data-task-card={node.id}
       data-task-kind={node.kind}
+      data-card-state={state}
       data-spotlight={spotlight ?? undefined}
       style={{ left: x, top: y, width, height }}
       onPointerEnter={(e) => {
@@ -421,13 +444,11 @@ function TaskCard({
       }}
       onPointerLeave={() => onHover(null)}
       className={cn(
-        "group absolute overflow-hidden rounded-xl border border-border/85 [--graph-card:var(--card)] dark:[--graph-card:var(--surface-raised)] [html[data-theme-id]_&]:[--graph-card:var(--app-theme-surface-raised)] bg-(--graph-card)/(--glass-opacity) text-foreground shadow-xs backdrop-blur-lg transition-[background-color,border-color,box-shadow,opacity,transform] duration-150 hover:border-foreground/35 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-reduce:transition-none",
-        // Levers and goals carry more weight than routine tasks.
-        lever && !done && "border-foreground/30 shadow-sm",
-        goal && !done && "border-foreground/20",
-        active && "border-info-foreground/40 bg-info-foreground/[0.06]",
-        done && "border-success/28 inset-shadow-2xs inset-shadow-success/10",
-        locked && "border-border/60 bg-(--graph-card)/45 shadow-none",
+        "group absolute overflow-hidden rounded-xl border border-border/85 [--graph-card:var(--card)] dark:[--graph-card:var(--surface-raised)] [html[data-theme-id]_&]:[--graph-card:var(--app-theme-surface-raised)] bg-(--graph-card)/(--glass-opacity) text-foreground shadow-xs backdrop-blur-lg transition-[background-color,border-color,box-shadow,opacity,transform] duration-150 hover:border-foreground/40 hover:shadow-md motion-safe:hover:-translate-y-0.5 motion-reduce:transition-none",
+        // Three silhouettes: a lever is the heaviest frame, a goal the roundest, a task the plain one.
+        lever && !done && "border-foreground/45 shadow-sm",
+        goal && "rounded-3xl",
+        stateFrame[state],
         owner && "border-dashed border-warning/70 bg-warning/10 hover:border-warning",
         spotlight === "dim" && "opacity-45",
         spotlight === "upstream" &&
@@ -438,13 +459,6 @@ function TaskCard({
         picked && "border-info-foreground/75 ring-2 ring-inset ring-info-foreground/20",
       )}
     >
-      {tone ? (
-        <span
-          aria-hidden
-          data-cluster-rail={tone}
-          className={cn("absolute inset-y-0 left-0 w-[3px]", toneClass[tone].solid)}
-        />
-      ) : null}
       {/* The whole card is one button underneath, so the subtask rows are never buttons inside a button. */}
       <button
         type="button"
@@ -455,14 +469,13 @@ function TaskCard({
           owner,
           doneTime ?? kind,
           done ? null : node.effectivePriority.toUpperCase(),
+          node.mode === "ship" ? gt`Auto-ship` : null,
           cluster,
           inLineup ? gt`In lineup` : null,
           status,
           factory ? linkedFactoryLabel(factory, m) : null,
           leverage,
-          subtasks.length
-            ? gt`${{ done: finished }} of ${{ total: subtasks.length }} subtasks done`
-            : null,
+          subtaskCount,
         ]
           .filter(Boolean)
           .join(" · ")}
@@ -473,203 +486,99 @@ function TaskCard({
         onClick={pick}
         className="absolute -inset-px cursor-pointer rounded-[inherit] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       />
-      <div className="pointer-events-none relative flex h-full flex-col py-3 pr-3.5 pl-4 text-left">
-        <div className="flex min-h-0 flex-1 flex-col gap-1">
-          <span className="flex min-w-0 items-center gap-1.5">
-            {lever && !done ? (
-              <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-info-foreground/15 text-info-foreground">
-                <ZapIcon aria-hidden strokeWidth={2.4} className="size-3.5 fill-current" />
-              </span>
-            ) : goal && !done ? (
-              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-foreground/8 text-foreground">
-                <TargetIcon aria-hidden strokeWidth={2} className="size-3.5" />
-              </span>
-            ) : (
-              <TaskIcon
-                node={node}
-                singleton={singleton}
-                className={cn(
-                  "text-muted-foreground",
-                  node.kind === "incident" && "text-status-attention",
-                  done && "text-success-foreground",
-                )}
-              />
-            )}
+      <div className="pointer-events-none relative flex h-full flex-col text-left">
+        {/* Identity: the cluster tints the header, and a lever or goal names itself first. */}
+        <div
+          data-cluster-header={tone ?? undefined}
+          className={cn(
+            "flex shrink-0 items-center gap-1.5 text-xs font-semibold",
+            done ? "h-6" : "h-7",
+            goal ? "px-4" : "px-3.5",
+            tone ? toneClass[tone].wash : "bg-foreground/[0.05] text-muted-foreground",
+            (locked || done) && "opacity-75",
+          )}
+        >
+          {lever ? (
+            <span className="flex size-[18px] shrink-0 items-center justify-center rounded-sm bg-foreground text-background">
+              <ZapIcon aria-hidden strokeWidth={2.4} className="size-3 fill-current" />
+            </span>
+          ) : goal ? (
+            <TargetIcon aria-hidden strokeWidth={2.2} className="size-4 shrink-0 text-foreground" />
+          ) : node.kind === "incident" ? (
+            <FlameIcon aria-hidden className="size-3.5 shrink-0 text-status-attention" />
+          ) : null}
+          {lever || goal || node.kind === "incident" || node.kind === "errand" || !cluster ? (
+            <span className={cn("shrink-0", (lever || goal) && "text-foreground")}>{kind}</span>
+          ) : null}
+          {cluster ? (
+            <bdi data-task-cluster="" className="min-w-0 truncate">
+              {cluster}
+            </bdi>
+          ) : null}
+          <span className="grow" />
+          {owner ? <OwnerPill owner={owner} /> : null}
+          {done ? (
+            <span className="shrink-0 font-normal tabular-nums">{doneTime}</span>
+          ) : (
             <span
+              data-task-priority=""
               className={cn(
-                "min-w-0 truncate text-2xs font-medium text-muted-foreground",
-                (lever || goal) && !done && "font-semibold text-foreground/85",
-                done && "text-success-foreground",
+                "shrink-0 font-mono text-2xs font-normal tabular-nums opacity-80",
+                node.effectivePriority.toLowerCase() === "p0" &&
+                  "font-semibold text-foreground opacity-100",
               )}
             >
-              {done ? doneTime : kind}
+              {node.effectivePriority.toUpperCase()}
             </span>
-            {done ? null : (
-              <span
-                data-task-priority=""
-                className={cn(
-                  "shrink-0 font-mono text-2xs text-muted-foreground tabular-nums",
-                  node.effectivePriority.toLowerCase() === "p0" && "font-medium text-foreground/85",
-                )}
-              >
-                {node.effectivePriority.toUpperCase()}
-              </span>
-            )}
-            <span className="grow" />
-            {owner ? <OwnerPill owner={owner} /> : null}
-            {node.mode === "ship" ? (
-              <span className="max-w-[44%] shrink-0 truncate rounded-full bg-info-foreground/10 px-2 py-0.5 text-2xs font-medium text-info-foreground">{gt`Auto-ship`}</span>
-            ) : null}
-            {done ? (
-              node.reportRef || node.reportSummary || node.threadId ? (
-                <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
-                  <FileTextIcon aria-hidden className="size-3" />
-                  <span className={compact ? "sr-only" : undefined}>
-                    <T>Report</T>
-                  </span>
-                </span>
-              ) : null
-            ) : (
-              <>
-                {lineup && inLineup ? (
-                  lineup.toggle ? (
-                    <button
-                      type="button"
-                      data-in-lineup=""
-                      data-lineup-toggle="remove"
-                      aria-pressed
-                      aria-label={gt`${{ title: node.title }} is in the lineup. Remove it.`}
-                      onClick={lineup.toggle}
-                      className="group/lineup pointer-events-auto inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-success/40 bg-success/10 px-1.5 py-px text-2xs font-medium whitespace-nowrap text-success-foreground outline-none hover:border-foreground/30 hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    >
-                      {gt`In lineup`}
-                      <XIcon
-                        aria-hidden
-                        className="size-3 opacity-55 group-hover/lineup:opacity-100"
-                      />
-                    </button>
-                  ) : (
-                    <span
-                      data-in-lineup=""
-                      className="shrink-0 rounded-full border border-success/40 bg-success/10 px-1.5 py-px text-2xs font-medium whitespace-nowrap text-success-foreground"
-                    >{gt`In lineup`}</span>
-                  )
-                ) : lineup?.toggle ? (
-                  <button
-                    type="button"
-                    data-lineup-toggle="add"
-                    disabled={!lineup.open}
-                    aria-label={
-                      lineup.open ? gt`Add ${{ title: node.title }} to the lineup` : lineup.full
-                    }
-                    onClick={lineup.toggle}
-                    className={cn(
-                      "pointer-events-auto inline-flex h-5 min-w-5 shrink-0 cursor-pointer items-center justify-center gap-0.5 rounded-full border border-border px-1 text-2xs font-medium whitespace-nowrap text-muted-foreground outline-none hover:border-foreground/40 hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40",
-                      lineup.picking &&
-                        lineup.open &&
-                        "border-info-foreground/50 bg-info-foreground/12 px-1.5 text-info-foreground",
-                    )}
-                  >
-                    <PlusIcon aria-hidden className="size-3" />
-                    {lineup.picking && lineup.open ? gt`Lock in` : null}
-                  </button>
-                ) : null}
-                {/* Only a task with a chat gets the chat mark. An unstarted one shows a dashed circle below. */}
-                {!owner && node.threadId ? (
-                  <span
-                    data-task-chat=""
-                    className={cn(
-                      "relative flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/5",
-                      phaseTone[phase],
-                    )}
-                  >
-                    <MessageSquareIcon aria-hidden className="size-3.5" />
-                    <span className="sr-only">
-                      <T>Agent chat</T>
-                    </span>
-                    {active || phase === "review" ? (
-                      <span
-                        className={cn(
-                          "absolute -top-px -right-px size-1.5 rounded-full bg-current",
-                          active && "motion-safe:animate-pulse",
-                        )}
-                      />
-                    ) : null}
-                  </span>
-                ) : null}
-              </>
-            )}
-          </span>
+          )}
+        </div>
+        <div
+          className={cn(
+            "flex min-h-0 flex-1 flex-col gap-1",
+            done ? "pt-1.5" : "pt-2.5",
+            goal ? "px-4" : "px-3.5",
+          )}
+        >
           <span
             dir="auto"
             className={cn(
-              "line-clamp-2 shrink-0 text-base leading-5 font-semibold tracking-tight wrap-anywhere",
-              locked && "text-foreground/75",
+              "line-clamp-2 shrink-0 font-semibold tracking-tight wrap-anywhere",
+              done ? "text-sm leading-5 text-foreground/80" : "text-lg leading-5.5",
+              locked && "text-foreground/65",
             )}
           >
             {landmark(node)}
           </span>
-          {done ? (
-            <span className="mt-auto flex min-w-0 items-center justify-between gap-2">
-              <Phase node={node} />
-              {leverage ? (
-                <span className="truncate text-2xs text-muted-foreground">{leverage}</span>
-              ) : cluster ? (
-                <ClusterPill name={cluster} />
-              ) : null}
-            </span>
-          ) : (
-            <>
-              {preview ? (
+          {!done && (factory || leverage || detail) ? (
+            <span dir="auto" className="shrink-0 truncate text-xs text-muted-foreground">
+              {factory ? (
                 <span
-                  dir="auto"
-                  className="line-clamp-2 min-h-0 text-xs leading-snug wrap-anywhere text-muted-foreground"
+                  data-factory-progress={factory.done === factory.total ? "ready" : "waiting"}
+                  className={cn(
+                    "font-medium tabular-nums",
+                    factory.done === factory.total
+                      ? "text-success-foreground"
+                      : "text-foreground/80",
+                  )}
                 >
-                  {preview}
+                  {linkedFactoryLabel(factory, m)}
+                </span>
+              ) : leverage ? (
+                <span data-task-leverage="" className="font-medium text-foreground/80 tabular-nums">
+                  {leverage}
                 </span>
               ) : null}
-              <span className="mt-auto flex min-h-5 min-w-0 items-center justify-between gap-1">
-                <Phase node={node} blockers={blockers} />
-                {factory ? (
-                  <FactoryProgress progress={factory} className="ml-auto" />
-                ) : cluster && !(compact && leverage) ? (
-                  <ClusterPill name={cluster} className="ml-auto max-w-[40%]" />
-                ) : null}
-                {leverage ? (
-                  <SharedTooltipTrigger
-                    label={leverage}
-                    disabled={!compact}
-                    render={
-                      <span
-                        data-task-leverage=""
-                        onClick={pick}
-                        className={cn(
-                          "pointer-events-auto inline-flex max-w-[54%] shrink-0 cursor-pointer items-center gap-1 rounded-full bg-foreground/5 px-2 py-0.5 text-2xs font-medium text-foreground/80 tabular-nums",
-                          lever && "bg-info-foreground/12 font-semibold text-info-foreground",
-                        )}
-                      />
-                    }
-                  >
-                    {compact ? (
-                      <>
-                        <LockOpenIcon className="size-3" aria-hidden />
-                        {node.unlocksCount}
-                      </>
-                    ) : (
-                      <span className="truncate">{leverage}</span>
-                    )}
-                  </SharedTooltipTrigger>
-                ) : null}
-              </span>
-            </>
-          )}
+              {(factory || leverage) && detail ? " · " : null}
+              {detail}
+            </span>
+          ) : null}
         </div>
         {subtasks.length ? (
           <ul
             data-task-subtasks={node.id}
             aria-label={gt`Subtasks of ${{ title: node.title }}`}
             style={{ height: subtaskInset + subtasks.length * subtaskRowHeight() }}
-            className="-mx-1.5 mt-2 shrink-0 border-t border-border/60 pt-0.5"
+            className="mx-2 shrink-0 border-t border-border/60 pt-0.5"
           >
             {subtasks.map((subtask) => (
               <li key={subtask.id}>
@@ -686,6 +595,92 @@ function TaskCard({
             ))}
           </ul>
         ) : null}
+        {/* State on the left, the two one-click actions on the right. */}
+        <div
+          data-card-actions=""
+          className={cn(
+            "flex shrink-0 items-center gap-1.5 border-t pr-1.5",
+            done ? "h-8" : "h-9",
+            goal ? "pl-4 pr-2.5" : "pl-3.5",
+            stateStrip[state],
+          )}
+        >
+          <Phase node={node} blockers={blockers} className="flex-1 text-xs" />
+          {done || !lineup ? null : inLineup ? (
+            lineup.toggle ? (
+              <button
+                type="button"
+                data-in-lineup=""
+                data-lineup-toggle="remove"
+                aria-pressed
+                aria-label={gt`${{ title: node.title }} is in the lineup. Remove it.`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  lineup.toggle?.();
+                }}
+                className={cn(
+                  stripButton,
+                  "group/lineup gap-0.5 border-success/40 bg-success/10 pr-1 text-success-foreground hover:border-foreground/30 hover:bg-foreground/8 hover:text-foreground",
+                )}
+              >
+                {iconOnly ? <CheckIcon aria-hidden className="size-3.5" /> : gt`In lineup`}
+                <XIcon aria-hidden className="size-3 opacity-55 group-hover/lineup:opacity-100" />
+              </button>
+            ) : (
+              <span
+                data-in-lineup=""
+                className="shrink-0 rounded-md border border-success/40 bg-success/10 px-2 py-0.5 text-xs font-medium whitespace-nowrap text-success-foreground"
+              >{gt`In lineup`}</span>
+            )
+          ) : lineup.toggle ? (
+            <button
+              type="button"
+              data-lineup-toggle="add"
+              disabled={!lineup.open}
+              aria-label={
+                lineup.open ? gt`Add ${{ title: node.title }} to the lineup` : lineup.full
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                lineup.toggle?.();
+              }}
+              className={cn(
+                stripButton,
+                "gap-0.5 border-transparent pl-1.5 text-muted-foreground hover:border-foreground/30 hover:bg-foreground/8 hover:text-foreground",
+                lineup.picking &&
+                  lineup.open &&
+                  "border-info-foreground/50 bg-info-foreground/12 text-info-foreground",
+              )}
+            >
+              <PlusIcon aria-hidden className="size-3.5" />
+              {lineup.picking && lineup.open ? gt`Lock in` : iconOnly ? null : gt`Lineup`}
+            </button>
+          ) : null}
+          {chat ? (
+            <button
+              type="button"
+              data-task-chat=""
+              disabled={commands.busy}
+              aria-label={gt`Open chat: ${{ title: node.title }}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onHover(null);
+                void openTaskChat(node, commands, onOpen);
+              }}
+              className={cn(
+                stripButton,
+                "border-border bg-(--graph-card) text-foreground hover:border-foreground/45 hover:bg-foreground/8",
+                state === "live" &&
+                  "border-info-foreground/45 text-info-foreground hover:border-info-foreground/70",
+                state === "review" &&
+                  "border-success/50 text-success-foreground hover:border-success/80",
+              )}
+            >
+              <MessageSquareIcon aria-hidden className="size-3.5" />
+              {gt`Chat`}
+            </button>
+          ) : null}
+        </div>
       </div>
       {factory && factory.total > 0 ? (
         <span aria-hidden className="absolute inset-x-0 bottom-0 h-0.5 bg-foreground/8">
