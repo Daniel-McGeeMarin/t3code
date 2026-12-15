@@ -9,7 +9,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { inferredStage } from "./ThreadStages.ts";
+import { taggedErrand } from "./ThreadStages.ts";
 import { type Todo } from "./GraphSource.ts";
 import { FactoryError, encodeJson } from "./ThreadLedger.ts";
 
@@ -200,14 +200,13 @@ export const make = Effect.gen(function* () {
         (SELECT max(l.seq) FROM thread_ledger l WHERE l.thread_id=t.thread_id) ledger,
         (SELECT count(*) FROM ledger_transitions l WHERE l.thread_id=t.thread_id) transitions
       FROM orchestration_v2_projection_threads t
-      LEFT JOIN thread_checkin_links l ON l.thread_id=t.thread_id
       LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=(
         SELECT last.run_id FROM orchestration_v2_projection_runs last WHERE last.thread_id=t.thread_id ORDER BY last.ordinal DESC LIMIT 1)
       WHERE NOT EXISTS (SELECT 1 FROM thread_stages s WHERE s.thread_id=t.thread_id)
         AND t.archived_at IS NULL AND t.deleted_at IS NULL AND json_extract(t.payload_json,'$.settledOverride') IS NOT 'settled'
         AND json_extract(t.payload_json,'$.settledAt') IS NULL AND
         (r.status='completed' OR r.run_id IS NULL) AND
-        ((r.status='completed' AND t.interaction_mode<>'plan' AND ${inferredStage(sql)} IS NULL
+        ((r.status='completed' AND t.interaction_mode<>'plan' AND NOT ${taggedErrand(sql)}
           AND t.thread_id NOT GLOB 'workflow:*' AND json_extract(t.payload_json,'$.workflowRun') IS NULL)
           OR t.thread_id IN (SELECT value FROM json_each(${encodeJson(requested)})))
       ORDER BY r.completed_at DESC`;

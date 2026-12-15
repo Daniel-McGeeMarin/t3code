@@ -1215,16 +1215,13 @@ function NativeInspector({
   const phase = taskPhase(node);
   const done = phase === "completed";
   const parked = node.triageState === "parked";
-  const act = (action: "accept_prereqs" | "park" | "unpark" | "promote" | "cram" | "done") =>
-    void actions.submit({ ...subject, action });
+  const act = (
+    action: "accept_prereqs" | "park" | "unpark" | "promote" | "cram" | "uncram" | "done",
+  ) => void actions.submit({ ...subject, action });
+  const crammed = Boolean(node.crammedAt);
+  const queued = Boolean(node.queueTopAt);
   // Shown to every viewer, since a read-only one has no buttons to read the state from.
-  const slotStatus = done
-    ? null
-    : node.cram
-      ? gt`Crammed into Now`
-      : node.queueTopAt && !node.activeSlot
-        ? gt`Queued next`
-        : null;
+  const slotStatus = done ? null : crammed ? gt`Crammed in Now` : queued ? gt`Queued next` : null;
   const start = async () => {
     const result = await actions.submit({
       ...subject,
@@ -1301,18 +1298,18 @@ function NativeInspector({
     !done && !readOnly ? (
       <>
         {/* A row of their own, so four labels never share one phone-width row. */}
-        {node.activeSlot ||
-        node.cram ||
-        parked ||
-        node.kind === "errand" ||
-        node.kind === "incident" ? null : (
+        {parked || node.kind === "errand" || node.kind === "incident" ? null : (
           <View className="flex-row gap-2">
             <BarButton
-              disabled={disabled || !!node.queueTopAt}
-              label={gt`Queue next`}
+              disabled={disabled || queued}
+              label={queued ? gt`Queued next` : gt`Queue next`}
               onPress={() => act("promote")}
             />
-            <BarButton disabled={disabled} label={gt`Cram into Now`} onPress={() => act("cram")} />
+            <BarButton
+              disabled={disabled}
+              label={crammed ? gt`Uncram` : gt`Cram into Now`}
+              onPress={() => act(crammed ? "uncram" : "cram")}
+            />
           </View>
         )}
         <View className="flex-row gap-2">

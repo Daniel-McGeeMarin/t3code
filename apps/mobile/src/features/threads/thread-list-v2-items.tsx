@@ -111,8 +111,9 @@ import {
   type ThreadListV2Status,
 } from "./threadListV2";
 import { QueuedMessageIcon } from "./queued-message-icon";
-import type { TaskPriorityTag } from "@t3tools/client-runtime/state/focus";
+import type { FocusBadgeKind, TaskPriorityTag } from "@t3tools/client-runtime/state/focus";
 import { TaskPriorityPill } from "./TaskPriorityPill";
+import { FocusBadgePill } from "./FocusBadgePill";
 import { shouldFadeThreadRow } from "./thread-row-emphasis";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
 import {
@@ -1115,6 +1116,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly focusWaiting?: boolean | undefined;
   /** The linked task's priority, shown on Focus rows. */
   readonly taskPriority?: TaskPriorityTag | undefined;
+  /** What a thread in Now asks of you: a review or a plan. */
+  readonly focusBadgeKind?: FocusBadgeKind | undefined;
   readonly snoozePresetMinute: string | undefined;
   readonly resolvedSnoozePresets: ReadonlyArray<SnoozePreset> | undefined;
   readonly project: EnvironmentProject | null;
@@ -1959,7 +1962,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
   const hasTopTrailing = Boolean(
-    props.hasQueuedMessages || pinnedRow || highPriorityRow || hostPressure || props.taskPriority,
+    props.hasQueuedMessages ||
+    pinnedRow ||
+    highPriorityRow ||
+    hostPressure ||
+    props.taskPriority ||
+    props.focusBadgeKind,
   );
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
@@ -2028,6 +2036,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 weight="semibold"
               />
             ) : null}
+            <FocusBadgePill kind={props.focusBadgeKind} />
             <TaskPriorityPill tag={props.taskPriority} />
             {hostPressure ? (
               <ThreadHostPressureIcon

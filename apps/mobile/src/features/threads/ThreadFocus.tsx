@@ -1,18 +1,26 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
+import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
   defaultFocusExpansion,
+  focusBadgeLabel,
   focusRowLabel,
   focusTime,
   focusCountdown,
   selectCustomerWatch,
   supportsFocus,
+  taskPriorityTag,
   type FocusLane,
   type FocusMode,
   type FocusShelf,
-  type FocusRow,
+  type FocusTaskRow,
+  type FocusThreadRow,
   type CustomerWatchItem,
 } from "@t3tools/client-runtime/state/focus";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { OpenThread } from "../home/HostPressurePill";
 import type { EnvironmentId } from "@t3tools/contracts";
@@ -22,7 +30,7 @@ import { steadyFocusThreadShellsAtom } from "../../state/threads";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
 import { useGT, useMessages } from "gt-react-native";
 import { workflowOneLine } from "@t3tools/client-runtime/workflows";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
@@ -32,11 +40,17 @@ import { useNowMinuteMs } from "../../lib/clock";
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  getComposerDraftSnapshot,
+  isComposerDraftEmpty,
+  setComposerDraftText,
+} from "../../state/use-composer-drafts";
 import { useIncidentActions } from "./useIncidentActions";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { openSettings } from "../settings/settings-navigation";
 import { TaskMarkdown } from "./TaskMarkdown";
+import { TaskPriorityPill } from "./TaskPriorityPill";
 import { ThreadShelfButton } from "./thread-list-v2-items";
 import type { FocusListItem } from "./threadListV2";
 
@@ -211,6 +225,10 @@ export function ThreadFocusShelf({
   if (kind === "watch") return <MobileWatch items={view.watch} actions={actions} />;
   if (kind === "brief")
     return item.brief ? <MobileBrief key={item.key} row={item.brief} actions={actions} /> : null;
+  if (kind === "task")
+    return item.task ? (
+      <MobileTask key={item.key} row={item.task} pane={pane} actions={actions} />
+    ) : null;
   if (kind === "waitingOn")
     return item.brief ? (
       <Text
@@ -242,8 +260,7 @@ export function ThreadFocusShelf({
   const label = {
     blocked: gt`Blocked`,
     now: gt`Now`,
-    review: gt`Ready for review`,
-    waiting: gt`Waiting for slot`,
+    waiting: gt`Up next`,
     working: gt`Working`,
   }[kind];
   return (
@@ -372,7 +389,101 @@ function MobileWatch({
 const briefAction =
   "min-h-[44px] min-w-[44px] items-center justify-center rounded-full px-3 py-1 active:opacity-70";
 
-function MobileBrief({ row, actions }: { row: FocusRow; actions: MobileActions }) {
+/** A ready task with no chat yet. The title opens it in the graph. Start creates its chat. */
+function MobileTask({
+  row,
+  pane,
+  actions,
+}: {
+  row: FocusTaskRow;
+  pane: "screen" | "sidebar";
+  actions: MobileActions;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const navigation = useNavigation();
+  const command = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+  const pending = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const { environmentId, nodeId } = row;
+  const name = row.landmark ?? row.title;
+  const disabled = row.receded || !actions.canOperate(environmentId) || busy;
+  const start = async () => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setFailure(null);
+    const result = await command({
+      environmentId,
+      input: {
+        environmentId,
+        action: "start",
+        nodeId,
+        ...(typeof row.revision === "number" ? { expectedRevision: row.revision } : {}),
+      },
+    });
+    pending.current = false;
+    setBusy(false);
+    if (result._tag === "Success") {
+      const { threadId, draft } = result.value;
+      if (!threadId) return;
+      // As in the graph: never replace a prompt the user has begun.
+      const key = scopedThreadKey({ environmentId, threadId });
+      if (draft && isComposerDraftEmpty(getComposerDraftSnapshot(key)))
+        setComposerDraftText(key, draft);
+      actions.onOpen({ environmentId, threadId });
+    } else if (!isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      setFailure(
+        isFocusRequestError(error)
+          ? error.message
+          : gt`Couldn’t confirm the task update. Check the latest graph.`,
+      );
+    }
+  };
+  return (
+    <View className={cn(pane === "sidebar" ? "ps-3 pe-1.5" : "ps-5 pe-3.5")}>
+      <View className={cn("flex-row items-center gap-1", row.receded && "opacity-60")}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityHint={gt`Task details`}
+          className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 active:opacity-60"
+          onPress={() =>
+            navigation.navigate("TaskGraph", { environmentId, nodeId, explicit: true })
+          }
+        >
+          <SymbolView name="circle.dashed" size={14} tintColorClassName="accent-foreground-muted" />
+          <Text numberOfLines={1} className="min-w-0 shrink text-sm font-t3-medium text-foreground">
+            {name}
+          </Text>
+          {row.priority ? <TaskPriorityPill tag={taskPriorityTag(row.priority, false)} /> : null}
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityHint={name}
+          accessibilityState={{ disabled, busy }}
+          disabled={disabled}
+          className="min-h-[44px] min-w-[44px] items-center justify-center px-1.5 active:opacity-70"
+          onPress={() => void start()}
+        >
+          <View className={cn("rounded-full bg-secondary px-3.5 py-1.5", disabled && "opacity-50")}>
+            <Text className="text-sm font-t3-medium text-foreground">
+              {focusBadgeLabel("start", m)}
+            </Text>
+          </View>
+        </Pressable>
+      </View>
+      {failure ? (
+        <Text accessibilityLiveRegion="polite" className="pb-2 text-xs text-danger-foreground">
+          {failure}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function MobileBrief({ row, actions }: { row: FocusThreadRow; actions: MobileActions }) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
   const { overview, thread } = row;

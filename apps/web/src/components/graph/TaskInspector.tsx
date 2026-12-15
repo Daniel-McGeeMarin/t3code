@@ -31,6 +31,7 @@ import {
   PlusIcon,
   XIcon,
   ZapIcon,
+  ZapOffIcon,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useProjects } from "../../state/entities";
@@ -587,16 +588,13 @@ export function TaskInspector({
   const done = taskBand(node) === "completed";
   const parked = node.triageState === "parked";
   const leverage = leverageLabel(node, index, m);
-  const act = (action: "accept_prereqs" | "promote" | "cram" | "park" | "unpark" | "done") =>
-    void commands.submit({ ...graphSubject(environmentId, node), action });
+  const act = (
+    action: "accept_prereqs" | "promote" | "cram" | "uncram" | "park" | "unpark" | "done",
+  ) => void commands.submit({ ...graphSubject(environmentId, node), action });
+  const crammed = Boolean(node.crammedAt);
+  const queued = Boolean(node.queueTopAt);
   // Shown to every viewer, since a read-only one has no buttons to read the state from.
-  const slotStatus = done
-    ? null
-    : node.cram
-      ? gt`Crammed into Now`
-      : node.queueTopAt && !node.activeSlot
-        ? gt`Queued next`
-        : null;
+  const slotStatus = done ? null : crammed ? gt`Crammed in Now` : queued ? gt`Queued next` : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Move keyboard focus into each newly opened inspector without moving the graph viewport.
   useLayoutEffect(() => {
     closeButton.current?.focus({ preventScroll: true });
@@ -786,24 +784,25 @@ export function TaskInspector({
       </div>
       {!readOnly && !done ? (
         <div className="flex shrink-0 flex-wrap items-center gap-1 border-t border-border/75 px-3 py-3">
-          {!parked &&
-          !node.activeSlot &&
-          !node.cram &&
-          node.kind !== "errand" &&
-          node.kind !== "incident" ? (
+          {!parked && node.kind !== "errand" && node.kind !== "incident" ? (
             <>
               <Button
                 size="sm"
                 variant="outline"
-                disabled={busy || !!node.queueTopAt}
+                disabled={busy || queued}
                 onClick={() => act("promote")}
               >
                 <ArrowUpIcon />
-                <T>Queue next</T>
+                {queued ? gt`Queued next` : gt`Queue next`}
               </Button>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => act("cram")}>
-                <ZapIcon />
-                <T>Cram into Now</T>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => act(crammed ? "uncram" : "cram")}
+              >
+                {crammed ? <ZapOffIcon /> : <ZapIcon />}
+                {crammed ? gt`Uncram` : gt`Cram into Now`}
               </Button>
             </>
           ) : null}

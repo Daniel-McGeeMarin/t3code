@@ -160,8 +160,9 @@ import { ActivityShimmerOverlay } from "../chat/TimelineRowParts";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
-import type { TaskPriorityTag } from "@t3tools/client-runtime/state/focus";
+import type { FocusBadgeKind, TaskPriorityTag } from "@t3tools/client-runtime/state/focus";
 import { TaskPriorityPill } from "../graph/TaskPriorityPill";
+import { FocusBadgePill } from "./FocusBadgePill";
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
 // status and auth on every provider; leaving those out keeps each
@@ -693,6 +694,8 @@ type SidebarThreadRowProps = {
   focusWall?: boolean;
   /** The linked task's priority, shown on Focus rows. */
   taskPriority?: TaskPriorityTag | undefined;
+  /** What a thread in Now asks of you: a review or a plan. */
+  focusBadgeKind?: FocusBadgeKind | undefined;
   /** The thread waits on something outside it, so a finished turn is not Done. */
   focusWaiting?: boolean;
   thread: SidebarThreadSummary;
@@ -2218,6 +2221,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   label for the wider row controls. */}
               {pinIndicator}
               {priorityIndicator}
+              <FocusBadgePill kind={props.focusBadgeKind} />
               <TaskPriorityPill tag={props.taskPriority} />
               {hostPressureIcon}
               {renderLine("top", topTokens.slice(leadingTopTokens))}

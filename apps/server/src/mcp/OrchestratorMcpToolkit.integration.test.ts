@@ -386,6 +386,8 @@ describe("orchestrator MCP toolkit", () => {
           });
         for (const invalid of [
           { stage: "waiting", waitingOn: " " },
+          { stage: "waiting", waitingOn: "CI", waitingOnKind: "ci" },
+          { stage: "waiting", waitingOn: "CI", waitingOnRef: "run-1" },
           { stage: "review", verdict: "Done" },
           { stage: "review", verdict: "Ready", whatChanged: "Copy that.", risk: "None" },
           {
@@ -401,12 +403,16 @@ describe("orchestrator MCP toolkit", () => {
         const stage = yield* invoke("t3_thread_stage", {
           stage: "waiting",
           waitingOn: " CI results ",
+          waitingOnKind: "delegate",
+          waitingOnRef: " task-7 ",
           checkAfter: "2028-02-29T08:30:00-08:00",
         });
         expect(stage.structuredContent).toMatchObject({
           threadId: parentThreadId,
           stage: "waiting",
           waitingOn: "CI results",
+          waitingOnKind: "delegate",
+          waitingOnRef: "task-7",
           checkAfter: "2028-02-29T08:30:00-08:00",
           runId: expect.any(String),
         });
@@ -426,6 +432,8 @@ describe("orchestrator MCP toolkit", () => {
         });
         expect(resumed.structuredContent).toMatchObject({ stage: "working" });
         expect(resumed.structuredContent).not.toHaveProperty("checkAfter");
+        expect(resumed.structuredContent).not.toHaveProperty("waitingOnKind");
+        expect(resumed.structuredContent).not.toHaveProperty("waitingOnRef");
         const note = yield* invoke("t3_ledger_note", {
           kind: "decision",
           text: "Review the reported outcome.",

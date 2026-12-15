@@ -9,6 +9,8 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ThreadLedger from "./ThreadLedger.ts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import * as CheckInDeliveries from "./CheckInDeliveries.ts";
+import { digest } from "./BoardProjection.ts";
+import * as GraphSource from "./GraphSource.ts";
 import * as SourceIO from "./SourceIO.ts";
 import * as ManualIntake from "./ManualIntake.ts";
 
@@ -19,7 +21,9 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
   const sql = yield* SqlClient.SqlClient;
   const ledger = yield* ThreadLedger.make;
   const runner = yield* ProcessRunner.ProcessRunner;
-  const deliveries = yield* CheckInDeliveries.make(environmentId, yield* SourceIO.make);
+  const io = yield* SourceIO.make;
+  const deliveries = yield* CheckInDeliveries.make(environmentId, io);
+  const [graphSnapshot] = yield* Effect.cachedInvalidateWithTTL(GraphSource.load(io), "15 seconds");
   const enroll = yield* ManualIntake.make(deliveries);
   const settle = Effect.fn("FactoryWorker.settle")(function* (
     threadId: string,
@@ -153,6 +157,105 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
           yield* sql`UPDATE factory_awaits SET done_at=${now} WHERE ${condition} AND artifact_id=${w.artifact_id} AND done_at IS NULL`;
         }),
       );
+    const stageWaits = yield* sql<{
+      thread_id: string;
+      waiting_on: string;
+      waiting_on_kind: "delegate" | "thread" | "todo";
+      waiting_on_ref: string;
+      check_after: string | null;
+      updated_at: string;
+    }>`
+      SELECT s.thread_id, s.waiting_on, s.waiting_on_kind, s.waiting_on_ref, s.check_after, s.updated_at
+      FROM thread_stages s
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = s.thread_id
+      WHERE s.stage = 'waiting'
+        AND s.waiting_on_kind IN ('delegate', 'thread', 'todo')
+        AND length(trim(coalesce(s.waiting_on_ref, ''))) > 0
+        AND t.deleted_at IS NULL
+        AND t.archived_at IS NULL
+        AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+        AND json_extract(t.payload_json, '$.settledAt') IS NULL
+      ORDER BY s.updated_at LIMIT 50`;
+    if (stageWaits.length > 0) {
+      const doneTodos = stageWaits.some((w) => w.waiting_on_kind === "todo")
+        ? yield* graphSnapshot.pipe(
+            Effect.map(
+              (data) =>
+                new Set(
+                  GraphSource.tasks(data)
+                    .filter((t) => t.status === "done")
+                    .map((t) => t.id),
+                ),
+            ),
+            Effect.orElseSucceed(() => new Set<string>()),
+          )
+        : new Set<string>();
+      for (const w of stageWaits) {
+        const ref = w.waiting_on_ref.trim().replace(/^thread:/, "");
+        let resolved = false;
+        if (w.waiting_on_kind === "todo") {
+          resolved = doneTodos.has(ref);
+        } else {
+          const [target] = yield* sql<{
+            settled: number;
+            latestStatus: string | null;
+          }>`SELECT
+            (t.archived_at IS NOT NULL
+              OR json_extract(t.payload_json,'$.settledOverride')='settled'
+              OR json_extract(t.payload_json,'$.settledAt') IS NOT NULL) settled,
+            (SELECT r.status FROM orchestration_v2_projection_runs r
+              WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1) latestStatus
+            FROM orchestration_v2_projection_threads t
+            WHERE t.thread_id=${ref} AND t.deleted_at IS NULL`;
+          if (target) {
+            resolved = Boolean(target.settled) || target.latestStatus === "completed";
+          } else if (w.waiting_on_kind === "delegate") {
+            const [delegatedRun] = yield* sql<{ status: string }>`
+              SELECT r.status FROM orchestration_v2_projection_runs r
+              WHERE json_valid(r.payload_json)
+                AND json_extract(r.payload_json,'$.delegatedTaskId')=${ref}
+              ORDER BY r.ordinal DESC LIMIT 1`;
+            resolved = delegatedRun?.status === "completed";
+          }
+        }
+        if (!resolved) continue;
+        const claimed = yield* sql`
+          UPDATE thread_stages
+          SET stage='working', waiting_on=NULL, waiting_on_kind=NULL, waiting_on_ref=NULL, check_after=NULL, updated_at=${now}
+          WHERE thread_id=${w.thread_id} AND stage='waiting' AND updated_at=${w.updated_at}
+          RETURNING thread_id`;
+        if (!claimed.length) continue;
+        const dispatchKey =
+          "factory:wait-wake:" +
+          digest(w.thread_id, w.waiting_on_kind, w.waiting_on_ref, w.updated_at);
+        const text =
+          w.waiting_on_kind === "todo"
+            ? `Your waited-on todo ${w.waiting_on_ref} is done. Resume work.`
+            : `Your waited-on ${w.waiting_on_kind} ${w.waiting_on_ref} has completed. Resume work.`;
+        yield* report(
+          dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(dispatchKey),
+            messageId: MessageId.make(dispatchKey),
+            threadId: ThreadId.make(w.thread_id),
+            createdBy: "agent",
+            creationSource: "server",
+            text,
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+          }).pipe(
+            Effect.onError(() =>
+              sql`UPDATE thread_stages
+                SET stage='waiting', waiting_on=${w.waiting_on}, waiting_on_kind=${w.waiting_on_kind},
+                  waiting_on_ref=${w.waiting_on_ref}, check_after=${w.check_after}, updated_at=${w.updated_at}
+                WHERE thread_id=${w.thread_id} AND stage='working' AND updated_at=${now}`.pipe(
+                Effect.ignore,
+              ),
+            ),
+          ),
+        );
+      }
+    }
   });
   const start = () =>
     forkParked(Effect.forever(report(drain()).pipe(Effect.andThen(Effect.sleep("10 seconds")))));

@@ -687,7 +687,7 @@ const openGraph = async () => {
   await expect.element(button("Shared build cache")).toBeVisible();
 };
 
-it("keeps two pinned plans and two reviews visible and exposes the other eight on demand", async () => {
+it("keeps four unified Now items visible and exposes the other eight in Up next on demand", async () => {
   const { focusApi, state } = graphApi();
   const reviews = [
     "Verify notifications",
@@ -713,11 +713,16 @@ it("keeps two pinned plans and two reviews visible and exposes the other eight o
   };
   await using screen = await openFocus(302, { focusApi }, [...threads.slice(0, 3), ...reviews]);
   refresh();
-  const waiting = page.getByRole("button", { name: /Waiting for slot.*\(8\)/ });
+  const waiting = page.getByRole("button", { name: /Up next.*\(8\)/ });
   await expect.element(waiting).toHaveAttribute("aria-expanded", "false");
   const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
-  await vi.waitFor(() => expect(sidebar.querySelectorAll("[data-review-brief]")).toHaveLength(2));
-  for (let i = 1; i <= 4; i++) expect(sidebar.textContent).toContain("Slot " + i);
+  await vi.waitFor(() =>
+    expect(
+      sidebar.querySelectorAll('[data-focus-badge="review"],[data-focus-badge="plan"]'),
+    ).toHaveLength(4),
+  );
+  const initialBriefs = sidebar.querySelectorAll("[data-review-brief]").length;
+  expect(initialBriefs).toBeGreaterThanOrEqual(2);
   using _clock = afterSidebarShift();
   await waiting.click();
   await expect.element(waiting).toHaveAttribute("aria-expanded", "true");
@@ -725,7 +730,9 @@ it("keeps two pinned plans and two reviews visible and exposes the other eight o
   (waiting.element() as HTMLButtonElement).focus();
   await userEvent.keyboard("{Enter}");
   await expect.element(waiting).toHaveAttribute("aria-expanded", "false");
-  await vi.waitFor(() => expect(sidebar.querySelectorAll("[data-review-brief]")).toHaveLength(2));
+  await vi.waitFor(() =>
+    expect(sidebar.querySelectorAll("[data-review-brief]")).toHaveLength(initialBriefs),
+  );
 });
 
 it("focuses graph search with slash, centers direct matches and restores the graph on clear", async () => {
@@ -876,10 +883,10 @@ it("renders diagrams and keeps untrusted markup inert in a context packet", asyn
   );
 });
 
-it("keeps all four shelves, watch, and a cached review accessible at the narrowest sidebar width", async () => {
+it("keeps all shelves, watch, and a cached review accessible at the narrowest sidebar width", async () => {
   const { focusApi, state } = graphApi();
   await using screen = await openFocus(208, { focusApi });
-  await expect.element(page.getByText("Ready for review", { exact: true })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /^Now/ }).first()).toBeVisible();
   await expect
     .element(page.getByRole("button", { name: /^Working/ }).first())
     .toHaveAttribute("aria-expanded", "false");
@@ -900,8 +907,8 @@ it("keeps all four shelves, watch, and a cached review accessible at the narrowe
   const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
   expect(sidebar.getBoundingClientRect().width).toBe(208);
   expect(sidebar.textContent).toContain("Decision");
-  expect(sidebar.textContent).toContain("Slot 1");
-  expect(sidebar.textContent).toContain("Slot 2");
+  expect(sidebar.querySelector('[data-focus-badge="review"]')).not.toBeNull();
+  expect(sidebar.querySelector('[data-focus-badge="plan"]')).not.toBeNull();
   for (const row of sidebar.querySelectorAll<HTMLElement>(
     "[data-watch],[data-review-brief],[data-slot=toggle-group]",
   )) {
@@ -971,7 +978,7 @@ it("keeps quiet incidents in history and opens a cleared notification at the mat
   state.board = { ...state.board, incidents: [], customerWatchHistory: [closed] };
   await using screen = await openFocus(294, { focusApi });
   await expect.element(button("Customer Watch")).toBeVisible();
-  await expect.element(page.getByText("Ready for review", { exact: true })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /^Now/ }).first()).toBeVisible();
   refresh();
   await vi.waitFor(() => expect(screen.container.querySelector("[data-watch]")).toBeNull());
   await button("Customer Watch").click();
@@ -1207,21 +1214,25 @@ it("keeps a direct external blocker visible and limits the inspector to a bump a
   });
 });
 
-it("queues a task and can still cram it when all Check-In slots are occupied", async () => {
+it("queues a task and can still cram and uncram it when all Check-In slots are occupied", async () => {
   const { focusApi, state } = graphApi();
   state.graph = { ...state.graph, activeSlots: { used: 4, cap: 4 } };
   await using _screen = await openFocus(268, {
     focusApi: async (request) => {
       const response = await focusApi(request);
       if (new URL(request.url).pathname.endsWith("/graph/action")) {
-        const crammed = state.actions.at(-1)?.action === "cram";
+        const last = state.actions.at(-1)?.action;
         state.graph = {
           ...state.graph,
-          nodes: state.graph.nodes.map((node) =>
-            node.id === "coverage"
-              ? { ...node, ...(crammed ? { cram: true } : { queueTopAt: focusTime }) }
-              : node,
-          ),
+          nodes: state.graph.nodes.map((node) => {
+            if (node.id !== "coverage") return node;
+            if (last === "cram") return { ...node, crammedAt: focusTime };
+            if (last === "uncram") {
+              const { crammedAt: _removed, ...rest } = node;
+              return rest;
+            }
+            return { ...node, queueTopAt: focusTime };
+          }),
         };
       }
       return response;
@@ -1231,19 +1242,82 @@ it("queues a task and can still cram it when all Check-In slots are occupied", a
   await button("Recovery drills").click();
   await expect.element(button("Cram into Now")).toBeEnabled();
   await button("Queue next").click();
-  await expect.element(page.getByText("Queued next", { exact: true })).toBeVisible();
-  await expect.element(button("Queue next")).toBeDisabled();
+  await expect.element(page.getByText("Queued next", { exact: true }).first()).toBeVisible();
+  await expect.element(button("Queued next")).toBeDisabled();
   await button("Cram into Now").click();
-  await expect.element(page.getByText("Crammed into Now", { exact: true })).toBeVisible();
-  await expect.element(button("Queue next")).not.toBeInTheDocument();
-  await expect.element(button("Cram into Now")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Crammed in Now", { exact: true })).toBeVisible();
+  await expect.element(button("Uncram")).toBeEnabled();
+  await button("Uncram").click();
+  await expect.element(button("Cram into Now")).toBeEnabled();
   expect(state.actions).toEqual(
-    ["promote", "cram"].map((action) => ({
+    ["promote", "cram", "uncram"].map((action) => ({
       environmentId,
       nodeId: "coverage",
       action,
       expectedRevision: 3,
     })),
+  );
+});
+
+it("renders unified Now with Review, Plan, and threadless Start tasks and starts a task in one click", async () => {
+  const { focusApi, state } = graphApi();
+  state.board = {
+    ...state.board,
+    incidents: [],
+    taskLinks: [
+      ...(state.board.taskLinks ?? []),
+      {
+        threadId: threads[0]!.id,
+        nodeId: "notes",
+        priority: "p0",
+        mode: "probe",
+        phase: "ready_for_review",
+      },
+      {
+        threadId: threads[1]!.id,
+        nodeId: "rollout",
+        priority: "p1",
+        mode: "probe",
+        phase: "idle",
+        planReady: true,
+      },
+    ],
+    readyTasks: [
+      {
+        environmentId,
+        nodeId: "coverage",
+        title: "Expand recovery drill coverage",
+        landmark: "Recovery drills",
+        priority: "p1",
+        unlocksCount: 2,
+        mode: "ship",
+        starterReady: true,
+        project: null,
+        deadlineAt: null,
+        updatedAt: focusTime,
+        revision: 3,
+      },
+    ],
+  };
+  await using screen = await openFocus(296, { focusApi });
+  refresh();
+  const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
+  await vi.waitFor(() => {
+    expect(sidebar.querySelector('[data-focus-badge="review"]')).not.toBeNull();
+    expect(sidebar.querySelector('[data-focus-badge="plan"]')).not.toBeNull();
+    expect(sidebar.querySelector('[data-focus-task="coverage"]')).not.toBeNull();
+  });
+  const startButton = page.getByRole("button", { name: "Start Recovery drills" });
+  await expect.element(startButton).toBeEnabled();
+  using _clock = afterSidebarShift();
+  await startButton.click();
+  await vi.waitFor(() =>
+    expect(state.actions).toContainEqual({
+      environmentId,
+      nodeId: "coverage",
+      expectedRevision: 3,
+      action: "start",
+    }),
   );
 });
 

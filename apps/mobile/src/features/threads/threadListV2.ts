@@ -19,15 +19,19 @@ import {
 import {
   focusLanes,
   focusCountdown,
+  focusRowKey,
   focusRowLabel,
   focusWaitingReason,
+  isFocusThreadRow,
   selectFocus,
   taskPriorityTag,
   visibleFocusRows,
+  type FocusBadgeKind,
   type FocusExpansion,
   type FocusLane,
-  type FocusRow,
   type FocusServer,
+  type FocusTaskRow,
+  type FocusThreadRow,
   type FocusView,
   type TaskPriorityTag,
 } from "@t3tools/client-runtime/state/focus";
@@ -372,6 +376,8 @@ export interface ThreadListV2Item {
   readonly focusWaiting?: boolean;
   /** The linked task's priority, shown on Focus rows. */
   readonly taskPriority?: TaskPriorityTag | undefined;
+  /** What a thread in Now asks of you: a review or a plan. */
+  readonly focusBadgeKind?: FocusBadgeKind | undefined;
   readonly countdown?: string | null;
   readonly outline?: ThreadGroupRow | undefined;
   readonly thread: EnvironmentThreadShell;
@@ -453,9 +459,19 @@ export interface ThreadListV2SettledShelfListItem {
 export interface FocusListItem {
   readonly type: "v2-focus";
   readonly key: string;
-  readonly kind: FocusLane | "empty" | "actions" | "watch" | "brief" | "waitingOn" | "extraBlocked";
+  readonly kind:
+    | FocusLane
+    | "empty"
+    | "actions"
+    | "watch"
+    | "brief"
+    | "waitingOn"
+    | "extraBlocked"
+    | "task";
   /** The row a brief or a waiting reason describes. */
-  readonly brief?: FocusRow;
+  readonly brief?: FocusThreadRow;
+  /** A ready task with no chat yet, listed among the threads of its shelf. */
+  readonly task?: FocusTaskRow;
   readonly view: FocusView;
   readonly expanded: FocusExpansion;
 }
@@ -506,6 +522,7 @@ export function threadListV2ListItemsAreEqual(
         previous.item.receded === item.item.receded &&
         (previous.item.focusWaiting === true) === (item.item.focusWaiting === true) &&
         previous.item.taskPriority === item.item.taskPriority &&
+        previous.item.focusBadgeKind === item.item.focusBadgeKind &&
         groupRowsEqual(previous.item.outline, item.item.outline) &&
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
@@ -662,10 +679,15 @@ export function buildThreadListV2ListItems(input: {
       if (lane === "waiting" && !view.shelves.waiting.rows.length) continue;
       result.push(row(lane));
       for (const entry of visibleFocusRows(view, lane, expanded)) {
+        // Thread items were built from the thread rows alone, so a task never takes one.
+        if (entry.kind === "task") {
+          result.push({ ...row("task"), key: "focus-" + focusRowKey(entry), task: entry });
+          continue;
+        }
         const item = threadItems[index++];
         if (!item) continue;
         result.push(item);
-        if (lane === "review" || lane === "waiting")
+        if ((lane === "now" || lane === "waiting") && entry.badgeKind === "review")
           result.push({ ...row("brief"), key: "brief-" + item.key, brief: entry });
         // A reason is too long for a row's time slot, so it gets a quiet line under the row.
         else if (focusWaitingReason(entry, lane))
@@ -910,7 +932,8 @@ export function buildThreadListV2Items(input: {
     return {
       focus: { view, expanded },
       items: focusLanes.flatMap((lane) => {
-        const rows = visibleFocusRows(view, lane, expanded);
+        // Tasks waiting to start are list items of their own, see buildThreadListV2ListItems.
+        const rows = visibleFocusRows(view, lane, expanded).filter(isFocusThreadRow);
         return rows.map((row, index): ThreadListV2Item => {
           const { thread, receded, deadlineAt } = row;
           const focusWaiting = Boolean(focusWaitingReason(row, lane));
@@ -925,6 +948,7 @@ export function buildThreadListV2Items(input: {
             receded,
             focusWaiting,
             taskPriority: taskPriorityTag(row.priority, row.errand),
+            focusBadgeKind: row.badgeKind,
             countdown:
               (row.slot ? null : focusCountdown(deadlineAt, now, input.resolve)?.text) ??
               (focusWaiting ? null : focusRowLabel(row, input.resolve)),

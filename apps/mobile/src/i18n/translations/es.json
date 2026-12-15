@@ -14249,7 +14249,6 @@
   "e1ea8f42ce6fc621": "Poner primero",
   "5e7e005686c478aa": "Añadir a Ahora",
   "d7db6e5b4e30a783": "Primero en la cola",
-  "431449c3fa370e51": "Añadido a Ahora",
   "e9a7fc0776bccfe1": "Reactivar",
   "e5d4661d3502fecd": "Aplazar",
   "a881f20ee1d07f09": "Marcar como hecha",
@@ -14307,7 +14306,6 @@
   "ca8c4658341b4daa": ["¿Marcar ", ["landmark"], " como completada en Check-In?"],
   "5ecf4ad2b003c0c6": "Mantener abierta",
   "cc21a0738c669cc1": "Buscar tareas…",
-  "b2b12519d38db6ae": "En espera de un espacio",
   "e7ffaf5bfaa0be17": ["En espera · ", ["reason"]],
   "db227874428af124": "Enviar e iniciar",
   "8de1ab5b9810f1e1": "Enviar y publicar",
@@ -14316,5 +14314,10 @@
   "f9aa6dc62e2285c3": "Empezar a trabajar",
   "f1e1dc74eb233c16": "Plan",
   "72b4e0dcb665ec04": "Veredicto",
-  "59cf03893b8a2e8b": "Decisión necesaria"
+  "59cf03893b8a2e8b": "Decisión necesaria",
+  "80eea8bf570080ab": "Revisión",
+  "b72e8f72cbb9e9b3": "Iniciar",
+  "afd6863d31ad6150": "Añadido a Ahora",
+  "7b3a384bf7f585c4": "Quitar de Ahora",
+  "453a001b3505691b": "A continuación"
 }

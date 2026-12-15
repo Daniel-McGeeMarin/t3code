@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -6,6 +6,7 @@ import { list, primaryTaskThread, taskLinks, threadLandmark } from "./GraphSourc
 import { digest } from "./BoardProjection.ts";
 import { decode, type SourceIO } from "./SourceIO.ts";
 import { decodeFields, invalid } from "./ThreadLedger.ts";
+import * as ThreadStages from "./ThreadStages.ts";
 
 const receipt = decode(
   "Check-In",
@@ -38,6 +39,7 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
   io: SourceIO,
 ) {
   const sql = yield* SqlClient.SqlClient;
+  const stages = yield* ThreadStages.make;
   // Commit the identity before crossing the network. A lost reply replays the same
   // Check-In insertion, even if the artifact arrives in the intervening restart.
   const create = Effect.fn("CheckInDeliveries.create")(function* (
@@ -101,7 +103,13 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
         status: "ready",
       })
       .pipe(Effect.flatMap(receipt));
-    yield* sql`INSERT OR IGNORE INTO thread_checkin_links(thread_id,phase) VALUES(${threadId},'idle')`;
+    const [threadRow] = yield* sql<{
+      interaction_mode: string;
+    }>`SELECT interaction_mode FROM orchestration_v2_projection_threads WHERE thread_id=${threadId}`;
+    yield* stages.initialize(
+      ThreadId.make(threadId),
+      kind === "errand" || threadRow?.interaction_mode !== "plan" ? "working" : "plan",
+    );
   });
   const syncNames = Effect.fn("CheckInDeliveries.syncNames")(function* () {
     const rows = yield* sql<{

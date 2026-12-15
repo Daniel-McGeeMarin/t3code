@@ -13,6 +13,8 @@ export const record = Schema.Struct({
   priority: text,
   triage_state: text,
   active_slot: Schema.optional(Schema.NullOr(Schema.Union([Schema.Int, Schema.String]))),
+  queue_top_at: text,
+  crammed_at: text,
   incident_capacity: text,
   source_key: text,
   source: text,

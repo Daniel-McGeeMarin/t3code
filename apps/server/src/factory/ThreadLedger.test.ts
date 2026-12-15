@@ -508,7 +508,7 @@ it.effect(
           createdBy: "user",
           creationSource: "web",
         });
-        yield* sql`INSERT INTO thread_checkin_links(thread_id,phase) VALUES(${threadId},'idle')`;
+        yield* stages.initialize(threadId, "plan");
         const send = Effect.fnUntraced(function* (id: string) {
           const sent = yield* engine.dispatch({
             type: "message.dispatch",
@@ -539,8 +539,16 @@ it.effect(
         expect(plan).toContain('t3_thread_stage(stage:"working")');
         expect(plan).toContain("stay in plan");
         yield* stages.set(threadId, { stage: "working" });
-        expect(yield* send("Proceed")).toContain('t3_thread_stage(stage:"review"');
-        yield* stages.set(threadId, { stage: "waiting", waitingOn: "CI" });
+        const working = yield* send("Proceed");
+        expect(working).toContain('t3_thread_stage(stage:"review"');
+        expect(working).toContain("Auto-ship");
+        expect(working).toContain("waitingOnKind");
+        yield* stages.set(threadId, {
+          stage: "waiting",
+          waitingOn: "CI",
+          waitingOnKind: "ci",
+          waitingOnRef: "run-42",
+        });
         expect(yield* send("Status")).toContain("Stay quiet");
         yield* stages.set(threadId, {
           stage: "review",
@@ -564,6 +572,7 @@ it.effect(
         yield* stages.set(threadId, { stage: "shipping" }, approval.id);
         expect(yield* questions).toEqual([{ question_text: "What changed?" }]);
         const shipping = yield* send("Ship");
+        expect(shipping).toContain("Prod Release Train");
         expect(shipping).toContain("hub todos add-followup");
         expect(shipping).toContain("hub todos report");
         expect(shipping).toContain("hub todos done");

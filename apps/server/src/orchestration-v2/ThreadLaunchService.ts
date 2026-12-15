@@ -43,6 +43,8 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as ThreadStages from "../factory/ThreadStages.ts";
 import * as Stream from "effect/Stream";
 import {
   buildTemporaryWorktreeBranchName,
@@ -339,6 +341,10 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const stages = Option.isSome(sqlOption)
+    ? yield* ThreadStages.make.pipe(Effect.provideService(SqlClient.SqlClient, sqlOption.value))
+    : null;
   // A project-folder launch that names no branch records the folder's checkout, as the composer does.
   const launchBranch = (strategy: ThreadLaunchWorkspaceStrategy, workspaceRoot: string) =>
     strategy.type === "root" && strategy.branch === undefined
@@ -1663,7 +1669,30 @@ const make = Effect.gen(function* () {
                 ? {}
                 : { initialMessage: { ...initialMessage, workspaceStrategy } }),
             });
+      const shouldStampStage =
+        stages !== null &&
+        input.reuseExistingThread !== true &&
+        input.workflowRun === undefined &&
+        input.delegatedFrom === undefined &&
+        input.importedNativeThread === undefined;
+      if (shouldStampStage) {
+        yield* stages
+          .initialize(
+            candidateThreadId,
+            input.initialMessage?.asErrand
+              ? "working"
+              : input.interactionMode === "plan"
+                ? "plan"
+                : "working",
+          )
+          .pipe(Effect.ignore);
+      }
       const claimed = yield* claimDispatch.pipe(
+        Effect.onError(() =>
+          shouldStampStage
+            ? stages.discardUnlaunched(candidateThreadId).pipe(Effect.ignore)
+            : Effect.void,
+        ),
         Effect.mapError(
           mapError(
             input,

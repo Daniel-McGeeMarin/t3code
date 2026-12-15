@@ -160,6 +160,7 @@ import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadStages from "./factory/ThreadStages.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
@@ -2023,6 +2024,7 @@ export const layerWsRpc = (
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
       const sql = yield* SqlClient.SqlClient;
+      const stages = yield* ThreadStages.make;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
@@ -2728,7 +2730,25 @@ export const layerWsRpc = (
                 )
                 .pipe(
                   Effect.tap((result) =>
-                    result.replayed ? Effect.void : recordClientCommandAnalytics(command),
+                    result.replayed
+                      ? Effect.void
+                      : Effect.all(
+                          [
+                            recordClientCommandAnalytics(command),
+                            command.type === "thread.create" &&
+                            command.workflowRun === undefined &&
+                            command.delegatedFrom === undefined &&
+                            command.importedNativeThread === undefined
+                              ? stages
+                                  .initialize(
+                                    command.threadId,
+                                    command.interactionMode === "plan" ? "plan" : "working",
+                                  )
+                                  .pipe(Effect.ignore)
+                              : Effect.void,
+                          ],
+                          { discard: true },
+                        ),
                   ),
                   Effect.map((result) => ({ sequence: result.sequence })),
                   Effect.mapError((cause) => {

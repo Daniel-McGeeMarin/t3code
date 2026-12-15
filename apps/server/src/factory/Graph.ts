@@ -5,6 +5,7 @@ import {
   type FactoryGraphReport,
   type FactoryGraphResponse,
   type FactoryOpsStrip,
+  type FocusTask,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -110,37 +111,6 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     );
   });
 
-  const focusOverrides = Effect.fn("FactoryGraph.focusOverrides")(function* (
-    items: readonly Todo[],
-  ) {
-    const overrides = new Map<string, { queueTopAt?: string; cram?: true }>();
-    const rows = yield* sql<{
-      node_id: string;
-      thread_id: string | null;
-      mode: "queue_top" | "cram";
-      updated_at: string;
-    }>`
-      SELECT node_id,thread_id,mode,updated_at FROM focus_overrides`;
-    if (!rows.length) return overrides;
-    const indexed = new Map(items.map((t) => [t.id, t]));
-    for (const row of rows) {
-      const task = indexed.get(row.node_id);
-      if (!task || task.status === "done" || task.triage_state === "parked") {
-        yield* sql`DELETE FROM focus_overrides WHERE node_id=${row.node_id} AND updated_at=${row.updated_at}`;
-        continue;
-      }
-      const threadId = primaryTaskThread(task, environmentId);
-      if (threadId !== row.thread_id)
-        yield* sql`UPDATE focus_overrides SET thread_id=${threadId}
-          WHERE node_id=${row.node_id} AND updated_at=${row.updated_at}`;
-      overrides.set(
-        row.node_id,
-        row.mode === "cram" ? { cram: true } : { queueTopAt: row.updated_at },
-      );
-    }
-    return overrides;
-  });
-
   const read = Effect.fn("FactoryGraph.read")(function* (
     board: FactoryOpsStrip,
     handoffs: number,
@@ -149,7 +119,6 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     const data = yield* snapshot;
     const now = yield* nowIso;
     const items = tasks(data);
-    const overrides = yield* focusOverrides(items);
     const ids = [...new Set(items.flatMap(localIds))];
     const rows = ids.length
       ? yield* sql<LocalThread>`
@@ -175,7 +144,6 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       board.sources.checkin.status === "fresh" && slots.used === used && slots.cap === cap;
     return {
       ...view,
-      nodes: view.nodes.map((node) => ({ ...node, ...overrides.get(node.id) })),
       primaryOwner: yield* io.primaryOwner,
       environmentId,
       updatedAt: now,
@@ -187,21 +155,47 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       sources: { ...board.sources, checkin: { status: "fresh", asOf: data.generated_at ?? now } },
     } satisfies FactoryGraphResponse;
   });
-  let previousSnapshot: Effect.Success<typeof snapshot> | undefined;
+  const priorityOrder = (value?: string | null) => {
+    const normalized = value?.toLowerCase();
+    return normalized === "p0"
+      ? 0
+      : normalized === "p1"
+        ? 1
+        : normalized === "p2"
+          ? 2
+          : normalized === "p3"
+            ? 3
+            : 4;
+  };
   const readLinks = Effect.fn("FactoryGraph.readLinks")(function* () {
     const data = yield* snapshot.pipe(Effect.option);
+    const now = yield* nowIso;
     const primaryOwner = yield* io.primaryOwner.pipe(Effect.orElseSucceed(() => null));
     const fixes = new Map<string, string>();
     const linked = new Map<string, Todo>();
     const links = new Map<string, NonNullable<FactoryOpsStrip["taskLinks"]>[number]>();
+    const readyTasks: FocusTask[] = [];
     if (data._tag === "Some") {
       const items = tasks(data.value);
-      const overrides = yield* focusOverrides(items);
+      const openIds = new Set(items.filter((t) => t.status !== "done").map((t) => t.id));
+      const blocked = new Set<string>();
+      const markBlocked = (from: string, to: string) => {
+        if (from !== to && openIds.has(from)) blocked.add(to);
+      };
+      for (const edge of data.value.edges)
+        if (edge.kind === "blocks") markBlocked(edge.from, edge.to);
+      for (const t of items) {
+        for (const target of t.blocks ?? []) markBlocked(t.id, target);
+        for (const ref of [...(t.depends_on ?? []), ...(t.blocked_by ?? [])])
+          markBlocked(typeof ref === "string" ? ref : ref.id, t.id);
+      }
       for (const t of items) {
         if (t.owner && t.owner !== primaryOwner) continue;
         if (t.source_key?.startsWith("incident-wave2:"))
           fixes.set(t.source_key.slice("incident-wave2:".length), t.id);
+        const allLinks = taskLinks(t);
         const primary = primaryTaskThread(t, environmentId);
+        const active = t.status !== "done" && t.triage_state !== "parked";
         for (const id of new Set(localIds(t))) {
           const settlement = id === primary && settlementTask(t, primaryOwner);
           // An older related chat must never mask an open primary task.
@@ -214,14 +208,15 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
             priority: t.effective_priority ?? t.priority ?? "p2",
             unlocksCount: t.unlocks_count ?? t.unlocks_ids?.length ?? 0,
             coreLever: t.kind === "lever",
-            ...(id === primary ? overrides.get(t.id) : {}),
+            ...(id === primary && active && t.queue_top_at ? { queueTopAt: t.queue_top_at } : {}),
+            ...(id === primary && active && t.crammed_at ? { crammedAt: t.crammed_at } : {}),
             ...(id === primary &&
             t.kind !== "incident" &&
             t.triage_state !== "parked" &&
             t.triage_state !== "intake" &&
             (t.status === "ready" || t.status === "active") &&
             (!t.execution || t.execution.phase === "idle") &&
-            !t.blocked_by?.length
+            !blocked.has(t.id)
               ? { planReady: true }
               : {}),
             ...(t.kind === "errand" ? { errand: true } : {}),
@@ -234,36 +229,67 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
                   : (t.execution?.phase ?? null),
           });
         }
+        if (
+          allLinks.length === 0 &&
+          active &&
+          t.status !== "snoozed" &&
+          t.status !== "blocked" &&
+          t.kind !== "incident" &&
+          t.kind !== "errand" &&
+          !blocked.has(t.id) &&
+          (Boolean(t.crammed_at || t.queue_top_at) ||
+            (t.triage_state !== "intake" &&
+              t.kind !== "goal" &&
+              (t.status === "open" || t.status === "ready" || t.status === "active")))
+        ) {
+          readyTasks.push({
+            environmentId,
+            nodeId: t.id,
+            title: t.title,
+            ...(t.landmark?.trim() ? { landmark: t.landmark.trim() } : {}),
+            priority: t.effective_priority ?? t.priority ?? "p2",
+            unlocksCount: t.unlocks_count ?? t.unlocks_ids?.length ?? 0,
+            ...(t.kind === "lever" ? { coreLever: true } : {}),
+            ...(t.crammed_at ? { crammedAt: t.crammed_at } : {}),
+            ...(t.queue_top_at ? { queueTopAt: t.queue_top_at } : {}),
+            mode: t.mode === "ship" ? "ship" : "probe",
+            starterReady: Boolean(t.starter_prompt?.trim() || t.context_packet?.trim()),
+            project: t.project ?? null,
+            deadlineAt: t.deadline || t.due_at || null,
+            updatedAt: t.updated_at ?? data.value.generated_at ?? now,
+            revision: t.revision ?? null,
+          });
+        }
       }
     }
-    if (data._tag === "Some" && primaryOwner && data.value !== previousSnapshot) {
-      const keys = encodeJson(
-        [...links.values()]
-          .filter((t) => t.phase !== "completed")
-          .map((t) => [t.threadId, t.phase ?? "idle"]),
-      );
-      yield* sql.withTransaction(
-        Effect.gen(function* () {
-          yield* sql`DELETE FROM thread_checkin_links WHERE thread_id NOT IN (SELECT json_extract(value,'$[0]') FROM json_each(${keys}))`;
-          yield* sql`INSERT INTO thread_checkin_links(thread_id,phase) SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]')
-          FROM json_each(${keys}) WHERE true ON CONFLICT(thread_id) DO UPDATE SET phase=excluded.phase WHERE phase<>excluded.phase`;
-        }),
-      );
-      previousSnapshot = data.value;
-    }
-    return { linked, taskLinks: [...links.values()], fixes };
+    readyTasks.sort(
+      (a, b) =>
+        Number(Boolean(b.crammedAt)) - Number(Boolean(a.crammedAt)) ||
+        (b.crammedAt ?? "").localeCompare(a.crammedAt ?? "") ||
+        Number(Boolean(b.queueTopAt)) - Number(Boolean(a.queueTopAt)) ||
+        (b.queueTopAt ?? "").localeCompare(a.queueTopAt ?? "") ||
+        priorityOrder(a.priority) - priorityOrder(b.priority) ||
+        b.unlocksCount - a.unlocksCount ||
+        Number(Boolean(b.coreLever)) - Number(Boolean(a.coreLever)) ||
+        b.updatedAt.localeCompare(a.updatedAt),
+    );
+    const surfacedTasks = readyTasks.filter(
+      (t, i) => Boolean(t.crammedAt || t.queueTopAt) || i < 16,
+    );
+    return { linked, taskLinks: [...links.values()], readyTasks: surfacedTasks, fixes };
   });
   let lastLinks: Effect.Success<ReturnType<typeof readLinks>> | undefined;
   const focus = Effect.fn("FactoryGraph.focus")(function* (mode: "read" | "local") {
     if (mode === "read") lastLinks = yield* readLinks();
-    const { linked, taskLinks, fixes } = lastLinks ?? {
+    const { linked, taskLinks, readyTasks, fixes } = lastLinks ?? {
       linked: new Map<string, Todo>(),
       taskLinks: [],
+      readyTasks: [],
       fixes: new Map<string, string>(),
     };
     const stages = yield* stageStore.list();
     const reviews = yield* briefs.summaries(linked, reports, stages);
-    return { reviews, stages, taskLinks, fixes };
+    return { reviews, stages, taskLinks, readyTasks, fixes };
   });
   // Warm immutable report bodies in the worker, never on the client read path.
   const warm = Effect.fn("FactoryGraph.warm")(function* (board: FactoryOpsStrip) {

@@ -4,7 +4,7 @@ import {
   focusWaitingReason,
   taskPriorityTag,
   type FocusLane,
-  type FocusRow,
+  type FocusThreadRow,
 } from "@t3tools/client-runtime/state/focus";
 import { FocusShelves, FocusSwitch, useSidebarFocus } from "./sidebar/SidebarFocus";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -291,6 +291,7 @@ import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
 import {
   composerDraftHasUserContent,
   DraftId,
+  readComposerDraftPrompt,
   useComposerDraftStore,
   usePromotingDraftThreadKeys,
 } from "../composerDraftStore";
@@ -3880,7 +3881,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       section: SidebarSection,
                       // The tree row of the project folder this row sits in.
                       folderRow?: string,
-                      focusRow?: { row: FocusRow; lane: FocusLane },
+                      focusRow?: { row: FocusThreadRow; lane: FocusLane },
                     ) => {
                       const threadKey = scopedThreadKey(
                         scopeThreadRef(thread.environmentId, thread.id),
@@ -3924,6 +3925,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               ? taskPriorityTag(focusRow.row.priority, focusRow.row.errand)
                               : undefined
                           }
+                          focusBadgeKind={focusRow?.row.badgeKind}
                           countdown={
                             focusRow && (focusRow.lane === "working" || focusRow.lane === "blocked")
                               ? focusCountdown(focusRow.row.deadlineAt, focus.now, messages)
@@ -4035,6 +4037,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         <FocusShelves
                           focus={focus}
                           onOpen={navigateToThread}
+                          onStartTask={(ref, draft) => {
+                            // As in the graph: never replace a prompt the user has begun.
+                            if (draft && !readComposerDraftPrompt(ref))
+                              useComposerDraftStore.getState().setPrompt(ref, draft);
+                            void navigateToThread(ref);
+                          }}
                           canOperate={(id) => operableEnvironments.has(id)}
                           onSettle={attemptSettleStable}
                           onSnooze={(ref) =>

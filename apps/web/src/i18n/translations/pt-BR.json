@@ -23606,10 +23606,7 @@
   "0e53cfda4f0a6ccb": "Aceitar pré-requisitos",
   "5e94b23039315634": "Adicionar tarefa de acompanhamento",
   "a10979fa24b8e082": "Adicionar subtarefa bloqueante",
-  "97f03e8b9761ff8b": "Colocar no início",
-  "e6b8b867c74d7cd5": "Incluir em Agora",
   "d7db6e5b4e30a783": "No início da fila",
-  "431449c3fa370e51": "Incluído em Agora",
   "d196bbded33998b4": "Marcar como concluída",
   "cb18cebb050f521a": "Mostrar menos solicitações",
   "af3c0fab21079601": ["Mostrar mais solicitações (", ["count"], ")"],
@@ -23679,7 +23676,6 @@
   "a881f20ee1d07f09": "Marcar como concluída",
   "cc21a0738c669cc1": "Buscar tarefas…",
   "7396d44bd1e6a2d7": "Limpar pesquisa",
-  "b2b12519d38db6ae": "Aguardando uma vaga",
   "e7ffaf5bfaa0be17": ["Aguardando · ", ["reason"]],
   "db227874428af124": "Enviar e iniciar",
   "8de1ab5b9810f1e1": "Enviar e publicar",
@@ -23688,5 +23684,12 @@
   "f9aa6dc62e2285c3": "Iniciar trabalho",
   "f1e1dc74eb233c16": "Plano",
   "72b4e0dcb665ec04": "Veredito",
-  "59cf03893b8a2e8b": "Decisão necessária"
+  "59cf03893b8a2e8b": "Decisão necessária",
+  "80eea8bf570080ab": "Revisão",
+  "b72e8f72cbb9e9b3": "Iniciar",
+  "afd6863d31ad6150": "Incluído em Agora",
+  "e1ea8f42ce6fc621": "Colocar no início",
+  "7b3a384bf7f585c4": "Remover de Agora",
+  "5e7e005686c478aa": "Incluir em Agora",
+  "453a001b3505691b": "A seguir"
 }

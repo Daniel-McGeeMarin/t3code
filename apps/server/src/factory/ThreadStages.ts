@@ -5,6 +5,7 @@ import {
   type FocusStage,
   type ThreadStage,
   type ThreadStageInput,
+  type WaitingOnKind,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -14,13 +15,13 @@ import { FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
 const rules = {
   plan: 'Align briefly with the human on scope, tradeoffs and verification. Wait for approval before implementing. Once they choose Send to work or clearly authorize execution in chat (for example, "1 + 2" or "go"), call t3_thread_stage(stage:"working") and execute end-to-end. For clarifying questions or open choices, stay in plan.',
   working:
-    'Execute the agreed work autonomously end-to-end, including remote tests and internal review. For an external trigger, deploy, CI or teammate call t3_thread_stage(stage:"waiting", waitingOn:"specific reason"). For scheduled waits include checkAfter as an ISO 8601 timestamp with a time zone. Only when genuinely ready for human review call t3_thread_stage(stage:"review", verdict, whatChanged, verified, risk, decisionNeeded). Include a verdict, a concrete change summary and a risk or decision.',
+    'Execute the agreed work autonomously end-to-end, including remote tests and internal review. For an external trigger, deploy, CI, delegate, thread or todo wait call t3_thread_stage(stage:"waiting", waitingOn:"specific reason", waitingOnKind?, waitingOnRef?, checkAfter?). On Auto-ship tasks: execute end-to-end, pass remote tests and independent review, land on main and verify Dev, split any post-merge Prod rollout follow-ups with hub todos add-followup, post the report with hub todos report, mark done with hub todos done, and auto-settle with t3_thread_organize(action:"settle") without bothering the human. Only escalate mid-flight to plan or review if scope expands into an architectural refactor, ambiguity, or an unresolvable gate failure. On Manual / Review first tasks: call t3_thread_stage(stage:"review", verdict, whatChanged, verified, risk, decisionNeeded) only when genuinely ready for a human decision.',
   waiting:
-    'Stay quiet until the external condition resolves. For scheduled waits you can set checkAfter to an ISO 8601 timestamp with a time zone. Do not interrupt the human. When it resolves call t3_thread_stage(stage:"working") and resume the work.',
+    'Stay quiet until the external condition resolves. Bind waitingOnKind ("todo"|"delegate"|"pr"|"ci"|"thread") and waitingOnRef when waiting on a tracked ref for automatic wake, and optionally set checkAfter as an ISO 8601 timestamp with a time zone. Do not interrupt the human. When it resolves call t3_thread_stage(stage:"working") and resume the work.',
   review:
     'Wait for the human to choose Ship & settle, Send to work, Replan or Park. Answer clarifying questions briefly and stay in review. Do not edit code in response to a question. Clear chat approval of the proposed closeout (e.g. "go with your recommendations", "ship it" or "do 1 + 2") is enough. Immediately call t3_thread_stage(stage:"shipping") and carry it through to settlement without waiting for a click. If the human requests more work first, call t3_thread_stage(stage:"working") and execute it.',
   shipping:
-    'Complete the authorized actions and verify the outcome. Split post-merge customer or flag rollouts into a fresh Check-In follow-up using hub todos add-followup. For a linked task, post the final Check-In report with hub todos report and mark it done with hub todos done once all work is finished. On success, settle this thread automatically with t3_thread_organize(action:"settle") without asking again.',
+    'Thread shipping ends at merged on main, CI green, Dev verified, follow-ups split, and settled. Never invent per-thread Prod promotion questions (the single Prod Release Train owns Prod). Split post-merge customer, Prod, or flag rollouts into a fresh Check-In follow-up using hub todos add-followup. For a linked task, post the final Check-In report with hub todos report and mark it done with hub todos done once all work is finished. On success, settle this thread automatically with t3_thread_organize(action:"settle") without asking again.',
 } satisfies Record<ThreadStage, string>;
 
 export const changed = () =>
@@ -30,6 +31,8 @@ interface Row {
   thread_id: string;
   stage: ThreadStage;
   waiting_on: string | null;
+  waiting_on_kind: WaitingOnKind | null;
+  waiting_on_ref: string | null;
   check_after: string | null;
   verdict: string | null;
   what_changed: string | null;
@@ -47,6 +50,8 @@ function record(row: Row): FocusStage {
     runId: row.run_id,
     updatedAt: row.updated_at,
     ...(row.waiting_on ? { waitingOn: row.waiting_on } : {}),
+    ...(row.waiting_on_kind ? { waitingOnKind: row.waiting_on_kind } : {}),
+    ...(row.waiting_on_ref ? { waitingOnRef: row.waiting_on_ref } : {}),
     ...(row.check_after ? { checkAfter: row.check_after } : {}),
     ...(row.verdict ? { verdict: row.verdict } : {}),
     ...(row.what_changed ? { whatChanged: row.what_changed } : {}),
@@ -58,14 +63,6 @@ function record(row: Row): FocusStage {
 
 export const taggedErrand = (sql: SqlClient.SqlClient) =>
   sql`EXISTS(SELECT 1 FROM json_each(t.payload_json,'$.tags') WHERE value='errand')`;
-
-// Idle records enrollment. Derive the stage from the live interaction mode so
-// changing modes immediately updates the instructions and the decision bar.
-export const inferredStage = (sql: SqlClient.SqlClient) => sql`CASE
-  WHEN l.phase='ready_for_review' THEN 'review'
-  WHEN l.phase='idle' AND t.interaction_mode='plan' THEN 'plan'
-  WHEN l.phase IS NOT NULL OR ${taggedErrand(sql)} THEN 'working'
-END`;
 
 const isTimestamp = Schema.is(IsoDateTimeWithOffset);
 
@@ -98,17 +95,17 @@ export const make = Effect.gen(function* () {
     const [row] = yield* sql<{
       stage: ThreadStage | null;
       errand: number;
-    }>`SELECT coalesce(s.stage,${inferredStage(sql)}) stage, ${taggedErrand(sql)} errand
+    }>`SELECT s.stage, ${taggedErrand(sql)} errand
       FROM orchestration_v2_projection_threads t
       LEFT JOIN thread_stages s ON s.thread_id=t.thread_id
-      LEFT JOIN thread_checkin_links l ON l.thread_id=t.thread_id
       WHERE t.thread_id=${threadId}`;
-    if (!row?.stage) return "";
+    const stage = row?.stage ?? (row?.errand ? "working" : null);
+    if (!stage) return "";
     const instruction =
-      row.stage === "working" && row.errand
+      stage === "working" && row?.errand
         ? 'Carry out this errand now and verify the result. If no decision remains, finish any linked task with hub todos done and settle this thread with t3_thread_organize(action:"settle").'
-        : rules[row.stage];
-    return `<t3_thread_stage stage="${row.stage}">\n${instruction}\n</t3_thread_stage>`;
+        : rules[stage];
+    return `<t3_thread_stage stage="${stage}">\n${instruction}\n</t3_thread_stage>`;
   });
   const write = Effect.fn("ThreadStages.write")(function* (
     threadId: string,
@@ -118,12 +115,16 @@ export const make = Effect.gen(function* () {
   ) {
     const { stage } = input;
     const review = stage === "review";
-    const waitingOn = stage === "waiting" ? input.waitingOn?.trim() : undefined;
+    const waiting = stage === "waiting";
+    const waitingOn = waiting ? input.waitingOn?.trim() : undefined;
+    const waitingOnKind = waiting ? (input.waitingOnKind ?? null) : null;
+    const waitingOnRef = waiting ? input.waitingOnRef?.trim() || null : null;
     if (input.checkAfter !== undefined && !isTimestamp(input.checkAfter))
       return yield* invalid("checkAfter requires an ISO 8601 timestamp with a time zone.");
-    const checkAfter = stage === "waiting" ? (input.checkAfter ?? null) : null;
-    if (stage === "waiting" && !waitingOn)
-      return yield* invalid("Waiting requires a short waitingOn reason.");
+    const checkAfter = waiting ? (input.checkAfter ?? null) : null;
+    if (waiting && !waitingOn) return yield* invalid("Waiting requires a short waitingOn reason.");
+    if (waiting && Boolean(waitingOnKind) !== Boolean(waitingOnRef))
+      return yield* invalid("waitingOnKind and waitingOnRef must be provided together.");
     if (
       review &&
       (!input.verdict?.trim() ||
@@ -135,9 +136,9 @@ export const make = Effect.gen(function* () {
       );
     const field = (value?: string) => (review && value?.trim()) || null;
     const [saved] = yield* sql<Row>`INSERT INTO thread_stages
-      (thread_id,stage,waiting_on,check_after,verdict,what_changed,verified,risk,decision_needed,run_id,updated_at)
-      VALUES(${threadId},${stage},${waitingOn ?? null},${checkAfter},${field(input.verdict)},${field(input.whatChanged)},${field(input.verified)},${field(input.risk)},${field(input.decisionNeeded)},${runId},${at ?? (yield* nowIso)})
-      ON CONFLICT(thread_id) DO UPDATE SET stage=excluded.stage,waiting_on=excluded.waiting_on,check_after=excluded.check_after,
+      (thread_id,stage,waiting_on,waiting_on_kind,waiting_on_ref,check_after,verdict,what_changed,verified,risk,decision_needed,run_id,updated_at)
+      VALUES(${threadId},${stage},${waitingOn ?? null},${waitingOnKind},${waitingOnRef},${checkAfter},${field(input.verdict)},${field(input.whatChanged)},${field(input.verified)},${field(input.risk)},${field(input.decisionNeeded)},${runId},${at ?? (yield* nowIso)})
+      ON CONFLICT(thread_id) DO UPDATE SET stage=excluded.stage,waiting_on=excluded.waiting_on,waiting_on_kind=excluded.waiting_on_kind,waiting_on_ref=excluded.waiting_on_ref,check_after=excluded.check_after,
       verdict=excluded.verdict,what_changed=excluded.what_changed,verified=excluded.verified,risk=excluded.risk,
       decision_needed=excluded.decision_needed,run_id=excluded.run_id,updated_at=excluded.updated_at RETURNING *`;
     return record(saved!);

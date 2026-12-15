@@ -1,8 +1,8 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   CircleAlertIcon,
+  CircleDashedIcon,
   ChevronDownIcon,
   Clock3Icon,
   ShieldCheckIcon,
@@ -10,29 +10,40 @@ import {
   CheckIcon,
 } from "lucide-react";
 import { TaskMarkdown } from "../graph/TaskMarkdown";
+import { TaskPriorityPill } from "../graph/TaskPriorityPill";
 import { toggleTaskGraph } from "../graph/navigation";
 import { useSidebar } from "../ui/sidebar";
 import { Link, useLocation, useRouter } from "@tanstack/react-router";
+import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
+  focusBadgeLabel,
   focusLanes,
+  focusRowKey,
   focusRowLabel,
   focusWaitingReason,
   focusTime,
   focusCountdown,
+  isFocusThreadRow,
   selectFocus,
   supportsFocus,
+  taskPriorityTag,
   visibleFocusRows,
   defaultFocusExpansion,
   type CustomerWatchItem,
   type FocusLane,
-  type FocusRow,
   type FocusShelf,
+  type FocusTaskRow,
+  type FocusThreadRow,
 } from "@t3tools/client-runtime/state/focus";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { workflowOneLine } from "@t3tools/client-runtime/workflows";
 import { useWatchActions } from "../../hooks/useWatchActions";
 import { T, useGT, useMessages } from "gt-react";
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { useFocusPreference, toggleSidebarFocus } from "../../hooks/useFocusPreference";
@@ -40,8 +51,10 @@ import { cn } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import { focusEnvironment } from "../../state/focus";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
+import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 
 export function useSidebarFocus(input: {
@@ -80,9 +93,12 @@ export function useSidebarFocus(input: {
     });
   }, [available, graph, isMobile, router, setOpenMobile]);
   const view = active ? selectFocus({ ...input, servers }) : null;
+  // Thread rows only: a task waiting to start has no thread to select or reorder.
   const rows = view
     ? focusLanes.flatMap((lane) =>
-        visibleFocusRows(view, lane, expanded).map((row) => ({ ...row, lane })),
+        visibleFocusRows(view, lane, expanded)
+          .filter(isFocusThreadRow)
+          .map((row) => ({ ...row, lane })),
       )
     : [];
   return {
@@ -170,7 +186,7 @@ export function FocusShelves({
   ...actions
 }: FocusActions & {
   focus: SidebarFocus;
-  renderRow: (row: FocusRow, lane: FocusLane) => ReactNode;
+  renderRow: (row: FocusThreadRow, lane: FocusLane) => ReactNode;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -185,10 +201,9 @@ export function FocusShelves({
   const labels = {
     blocked: gt`Blocked`,
     now: gt`Now`,
-    review: gt`Ready for review`,
-    waiting: gt`Waiting for slot`,
+    waiting: gt`Up next`,
     working: gt`Working`,
-  };
+  } satisfies Record<FocusLane, string>;
   return (
     <>
       {view.watch.length ? (
@@ -235,28 +250,27 @@ export function FocusShelves({
                 <span className="h-2 w-3/5 rounded bg-sidebar-foreground/10" />
               </li>
             ) : (
-              visibleFocusRows(view, lane, expanded).map((row) => (
-                <Fragment
-                  key={scopedThreadKey({
-                    environmentId: row.thread.environmentId,
-                    threadId: row.thread.id,
-                  })}
-                >
-                  {renderRow(row, lane)}
-                  {lane === "review" || lane === "waiting" ? (
-                    <ReviewBrief row={row} actions={actions} />
-                  ) : focusWaitingReason(row, lane) ? (
-                    <li
-                      data-thread-selection-safe
-                      data-waiting-on=""
-                      className="mx-1 -mt-0.5 mb-1 line-clamp-2 px-2.5 text-2xs/4 text-sidebar-muted-foreground wrap-anywhere"
-                      dir="auto"
-                    >
-                      {focusRowLabel(row, m)}
-                    </li>
-                  ) : null}
-                </Fragment>
-              ))
+              visibleFocusRows(view, lane, expanded).map((row) =>
+                row.kind === "task" ? (
+                  <FocusTask key={focusRowKey(row)} row={row} lane={lane} actions={actions} />
+                ) : (
+                  <Fragment key={focusRowKey(row)}>
+                    {renderRow(row, lane)}
+                    {(lane === "now" || lane === "waiting") && row.badgeKind === "review" ? (
+                      <ReviewBrief row={row} actions={actions} />
+                    ) : focusWaitingReason(row, lane) ? (
+                      <li
+                        data-thread-selection-safe
+                        data-waiting-on=""
+                        className="mx-1 -mt-0.5 mb-1 line-clamp-2 px-2.5 text-2xs/4 text-sidebar-muted-foreground wrap-anywhere"
+                        dir="auto"
+                      >
+                        {focusRowLabel(row, m)}
+                      </li>
+                    ) : null}
+                  </Fragment>
+                ),
+              )
             )}
             {lane === "blocked" && expanded.blocked && view.extraBlocked.length ? (
               <li data-thread-selection-safe>
@@ -305,9 +319,113 @@ export function FocusShelves({
 
 interface FocusActions {
   onOpen: (ref: ScopedThreadRef) => void;
+  /** Opens the chat a task just started, with the server's draft when it sent none. */
+  onStartTask: (ref: ScopedThreadRef, draft?: string) => void;
   canOperate: (environmentId: EnvironmentId) => boolean;
   onSettle: (ref: ScopedThreadRef) => void;
   onSnooze: (ref: ScopedThreadRef) => void;
+}
+
+/** A ready task with no chat yet. The title opens it in the graph. Start creates its chat. */
+function FocusTask({
+  row,
+  lane,
+  actions,
+}: {
+  row: FocusTaskRow;
+  lane: FocusLane;
+  actions: FocusActions;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const id = useId();
+  const router = useRouter();
+  const { isMobile, setOpenMobile } = useSidebar();
+  const command = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  const { environmentId, nodeId } = row;
+  const rowKey = focusRowKey(row);
+  const start = async () => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    const result = await command({
+      environmentId,
+      input: {
+        environmentId,
+        action: "start",
+        nodeId,
+        ...(typeof row.revision === "number" ? { expectedRevision: row.revision } : {}),
+      },
+    });
+    pending.current = false;
+    setBusy(false);
+    if (result._tag === "Success") {
+      if (result.value.threadId)
+        actions.onStartTask({ environmentId, threadId: result.value.threadId }, result.value.draft);
+    } else if (!isAtomCommandInterrupted(result)) {
+      const failure = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Couldn’t confirm the task update`,
+        description: isFocusRequestError(failure)
+          ? failure.message
+          : gt`Check the latest graph before trying again.`,
+      });
+    }
+  };
+  return (
+    <li
+      data-thread-selection-safe
+      data-focus-task={nodeId}
+      data-focus-badge="start"
+      className="list-none py-0.5"
+    >
+      <div
+        className={cn(
+          "flex min-h-9 items-center gap-1 rounded-md pe-1 text-sidebar-foreground hover:bg-sidebar-row-hover",
+          row.receded && "opacity-60 hover:opacity-100 focus-within:opacity-100",
+        )}
+      >
+        <button
+          type="button"
+          data-sidebar-row={rowKey}
+          data-sidebar-parent={"shelf:focus-" + lane}
+          className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md py-1.5 ps-(--sidebar-row-content-inset) pe-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          onClick={() => {
+            if (isMobile) setOpenMobile(false);
+            void router.navigate({
+              to: "/graph",
+              search: { env: environmentId, node: nodeId },
+              state: { graphOrigin: router.state.location.state.__TSR_index },
+            });
+          }}
+        >
+          <CircleDashedIcon
+            aria-hidden
+            className="size-3.5 shrink-0 text-sidebar-muted-foreground"
+          />
+          <span id={id + "-title"} className="min-w-0 truncate text-sm font-medium" dir="auto">
+            {row.landmark ?? row.title}
+          </span>
+          {row.priority ? <TaskPriorityPill tag={taskPriorityTag(row.priority, false)} /> : null}
+        </button>
+        <button
+          type="button"
+          id={id + "-start"}
+          data-sidebar-action-for={rowKey}
+          aria-labelledby={`${id}-start ${id}-title`}
+          aria-busy={busy || undefined}
+          disabled={row.receded || !actions.canOperate(environmentId) || busy}
+          className="inline-flex h-6 shrink-0 items-center rounded-md border border-sidebar-border bg-sidebar-foreground/4 px-2 text-xs font-medium text-sidebar-foreground outline-none hover:bg-sidebar-foreground/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45"
+          onClick={() => void start()}
+        >
+          {focusBadgeLabel("start", m)}
+        </button>
+      </div>
+    </li>
+  );
 }
 
 function CustomerWatch({
@@ -411,7 +529,7 @@ function WatchRow({
   );
 }
 
-function ReviewBrief({ row, actions }: { row: FocusRow; actions: FocusActions }) {
+function ReviewBrief({ row, actions }: { row: FocusThreadRow; actions: FocusActions }) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
   const { thread, overview } = row;

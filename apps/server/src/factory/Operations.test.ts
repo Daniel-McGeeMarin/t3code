@@ -326,6 +326,21 @@ const setup = Effect.gen(function* () {
                     options.taskPriority = payload.priority;
                   if ("notes" in payload && typeof payload.notes === "string")
                     options.notes = payload.notes;
+                  if ("queue_top_at" in payload)
+                    options.taskOverride = {
+                      ...options.taskOverride,
+                      queue_top_at: payload.queue_top_at,
+                    };
+                  if ("crammed_at" in payload)
+                    options.taskOverride = {
+                      ...options.taskOverride,
+                      crammed_at: payload.crammed_at,
+                    };
+                  if ("triage_state" in payload)
+                    options.taskOverride = {
+                      ...options.taskOverride,
+                      triage_state: payload.triage_state,
+                    };
                   if (path === "/b") {
                     if (options.patchExit) return respond({}, options.patchExit);
                     if ("execution" in payload && payload.execution)
@@ -765,7 +780,7 @@ it.effect(
         },
       ];
       const stages = yield* ThreadStages.make;
-      expect(yield* stages.instructions(threadId)).toBe("");
+      yield* stages.initialize(threadId, "working");
       expect((yield* ops.strip()).planActions).toEqual([]);
       expect(yield* stages.instructions(threadId)).toContain('stage="working"');
       yield* manager.dispatch({
@@ -897,7 +912,7 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect("keeps completed plans and errands out of legacy reviews without a stage row", () =>
+it.effect("keeps explicit plans and errands out of legacy reviews", () =>
   Effect.gen(function* () {
     const { ops, sql, options } = yield* setup;
     options.peers = [
@@ -906,6 +921,8 @@ it.effect("keeps completed plans and errands out of legacy reviews without a sta
     yield* thread("quick");
     yield* sql`UPDATE orchestration_v2_projection_threads SET interaction_mode='plan' WHERE thread_id='root'`;
     yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"tags":["errand"]}' WHERE thread_id='quick'`;
+    const stages = yield* ThreadStages.make;
+    yield* stages.initialize(ThreadId.make("root"), "plan");
     for (const id of ["root", "quick"]) {
       yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
         VALUES(${id},${id},1,'test','completed',${time},'2026-01-01T00:03:00.000Z','{}')`;
@@ -913,9 +930,13 @@ it.effect("keeps completed plans and errands out of legacy reviews without a sta
         VALUES(${id},${id},${id},'assistant',0,${time},${time},'{"text":"What changed: Checked the release settings."}')`;
     }
     const board = yield* ops.strip();
-    expect(board).toMatchObject({ stages: [], planning: ["root"], reviews: [], reviewActions: [] });
+    expect(board).toMatchObject({
+      stages: [{ threadId: "root", stage: "plan" }],
+      planning: ["root"],
+      reviews: [],
+      reviewActions: [],
+    });
     expect(board.planActions.map((a) => a.threadId)).toEqual(["root"]);
-    const stages = yield* ThreadStages.make;
     expect(yield* stages.instructions("root")).toContain('stage="plan"');
     expect(yield* stages.instructions("quick")).toContain('stage="working"');
   }).pipe(Effect.provide(Sqlite.layerMemory)),
@@ -1085,10 +1106,13 @@ it.effect.each(["finish", "continue", "park", "work"] as const)(
 );
 
 it.effect(
-  "queues or crams on slot capacity without displacing another task, and retires overrides",
+  "writes queue_top_at and crammed_at directly to Check-In, drops focus_overrides, and surfaces threadless readyTasks",
   () =>
     Effect.gen(function* () {
       const { ops, options, writes, sql } = yield* setup;
+      expect(
+        yield* sql`SELECT name FROM sqlite_master WHERE type='table' AND name IN ('focus_overrides','thread_checkin_links')`,
+      ).toEqual([]);
       options.taskOverride = {
         revision: 9,
         owner: "alice",
@@ -1096,47 +1120,84 @@ it.effect(
         effective_priority: "p0",
         unlocks_count: 8,
       };
+      options.peers = [
+        {
+          id: "threadless-ready",
+          title: "Unstarted high-leverage task",
+          landmark: "Ready task",
+          owner: "alice",
+          kind: "task",
+          priority: "p1",
+          effective_priority: "p0",
+          status: "ready",
+          triage_state: "placed",
+          mode: "ship",
+          starter_prompt: "Run end-to-end",
+          unlocks_count: 4,
+          revision: 2,
+          crammed_at: "2026-12-14T10:05:00.000Z",
+        },
+        {
+          id: "threadless-blocked",
+          title: "Blocked threadless task",
+          owner: "alice",
+          kind: "task",
+          priority: "p0",
+          status: "ready",
+          triage_state: "placed",
+          depends_on: ["a"],
+        },
+      ];
       const input = { action: "promote", nodeId: "a", environmentId, expectedRevision: 9 } as const;
       const cram = { ...input, action: "cram" } as const;
-      const rows = sql`SELECT mode FROM focus_overrides`;
-      options.activationError = "todo_blocked";
-      for (const request of [input, cram])
-        expect(yield* Effect.flip(ops.graphAction(request))).toMatchObject({ status: 409 });
-      expect(yield* rows).toEqual([]);
-      options.activationError = "active_slot_cap_reached";
+      const uncram = { ...input, action: "uncram" } as const;
+      const clearQueue = { ...input, action: "clear_queue" } as const;
       yield* ops.graphAction(input);
-      const queued = { queueTopAt: yield* nowIso };
-      expect((yield* ops.strip()).taskLinks).toContainEqual(
+      const queuedAt = yield* nowIso;
+      expect(options.patches.at(-1)).toEqual({ expected_revision: 9, queue_top_at: queuedAt });
+      const stripAfterQueue = yield* ops.strip();
+      expect(stripAfterQueue.taskLinks).toContainEqual(
         expect.objectContaining({
           nodeId: "a",
           priority: "p0",
           unlocksCount: 8,
           coreLever: true,
-          ...queued,
+          queueTopAt: queuedAt,
         }),
       );
-      expect((yield* ops.graph(false)).nodes[0]).toMatchObject(queued);
+      expect(stripAfterQueue.readyTasks).toEqual([
+        expect.objectContaining({
+          nodeId: "threadless-ready",
+          landmark: "Ready task",
+          priority: "p0",
+          unlocksCount: 4,
+          mode: "ship",
+          starterReady: true,
+          crammedAt: "2026-12-14T10:05:00.000Z",
+        }),
+      ]);
+      expect((yield* ops.graph(false)).nodes[0]).toMatchObject({ queueTopAt: queuedAt });
       yield* ops.graphAction(cram);
-      expect(yield* rows).toEqual([{ mode: "cram" }]);
-      const link = (yield* ops.strip()).taskLinks?.find((t) => t.nodeId === "a");
-      expect(link).toMatchObject({ cram: true });
-      expect(link).not.toHaveProperty("queueTopAt");
-      expect((yield* ops.graph(false)).nodes[0]).toMatchObject({ cram: true });
-      expect(options.activations).toEqual(
-        Array.from({ length: 4 }, () => ({ expected_revision: 9 })),
-      );
-      expect(writes).toEqual(Array(4).fill("POST /a/activate"));
-      options.activationError = "";
-      yield* ops.graphAction(input);
-      expect(yield* rows).toEqual([]);
-      yield* ops.graphAction(cram);
-      expect(yield* rows).toEqual([{ mode: "cram" }]);
-      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"settledOverride":"settled","settledAt":"2099-01-01"}' WHERE thread_id='root'`;
-      expect(yield* rows).toEqual([]);
-      options.activationError = "active_slot_cap_reached";
-      yield* ops.graphAction(input);
-      yield* ops.graphAction({ ...input, action: "done" });
-      expect(yield* rows).toEqual([]);
+      const crammedAt = yield* nowIso;
+      expect(options.patches.at(-1)).toEqual({ expected_revision: 9, crammed_at: crammedAt });
+      expect((yield* ops.strip()).taskLinks?.find((t) => t.nodeId === "a")).toMatchObject({
+        crammedAt,
+        queueTopAt: queuedAt,
+      });
+      expect((yield* ops.graph(false)).nodes[0]).toMatchObject({ crammedAt, queueTopAt: queuedAt });
+      expect(options.activations).toEqual([]);
+      expect(writes).toEqual(["PATCH /a", "PATCH /a"]);
+      yield* ops.graphAction(uncram);
+      expect(options.patches.at(-1)).toEqual({ expected_revision: 9, crammed_at: null });
+      yield* ops.graphAction(clearQueue);
+      expect(options.patches.at(-1)).toEqual({ expected_revision: 9, queue_top_at: null });
+      yield* ops.graphAction({ ...input, action: "park" });
+      expect(options.patches.at(-1)).toEqual({
+        expected_revision: 9,
+        triage_state: "parked",
+        crammed_at: null,
+        queue_top_at: null,
+      });
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
@@ -1384,7 +1445,7 @@ it.effect(
       ] as const)
         expect(yield* ops.graphAction({ ...target, ...cmd })).toEqual(target);
       expect(writes).toEqual([
-        "POST /a/activate",
+        "PATCH /a",
         "PATCH /a",
         "PATCH /a",
         "PATCH /a",

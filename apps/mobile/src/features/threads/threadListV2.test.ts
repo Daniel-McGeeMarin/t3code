@@ -170,7 +170,6 @@ it("uses Focus's scoped shelves, normal thread rows and a collapsed Working coun
     "v2-thread:environment-1:child",
     "v2-thread:environment-1:ask",
     "focus-now",
-    "focus-review",
     "focus-working",
   ]);
   expect(rows(false)[1]).toMatchObject({ item: { thread: child, taskPriority: "p1" } });
@@ -185,13 +184,13 @@ it("uses Focus's scoped shelves, normal thread rows and a collapsed Working coun
   expect(collapsed.map((i) => i.key).slice(-2)).toEqual(["focus-waiting", "focus-working"]);
   expect(collapsed.filter((i) => i.key.startsWith("brief-"))).toHaveLength(4);
   expect(
-    collapsed.filter((i) => i.type === "v2-thread" && i.timeLabel?.startsWith("Slot ")),
+    collapsed.filter((i) => i.type === "v2-thread" && i.item.focusBadgeKind === "review"),
   ).toHaveLength(4);
   const expanded = rows(false, reviews, true);
   expect(expanded.filter((i) => i.key.startsWith("brief-"))).toHaveLength(12);
   expect(
-    expanded.filter((i) => i.type === "v2-thread" && i.timeLabel?.startsWith("Slot ")),
-  ).toHaveLength(4);
+    expanded.filter((i) => i.type === "v2-thread" && i.item.focusBadgeKind === "review"),
+  ).toHaveLength(12);
   expect(rows(true).at(-1)).toMatchObject({
     type: "v2-focus",
     kind: "waitingOn",

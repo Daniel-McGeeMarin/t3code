@@ -287,11 +287,13 @@ export const make = Effect.fn("GraphActions.make")(function* (
       threadId = ThreadId.make(prior.threadId);
     } else {
       const id = ThreadId.make("task-" + digest(ref));
-      yield* stages.initialize(id, prompt ? "working" : "plan");
+      const initialStage = task.mode === "ship" || prompt ? "working" : "plan";
+      yield* stages.initialize(id, initialStage);
       const launched = yield* launch
         .launch({
           commandId: CommandId.make(ref),
           ...launchOptions,
+          interactionMode: initialStage === "plan" ? "plan" : "default",
           threadId: id,
           title: task.landmark?.trim() || task.title,
           ...(prompt ? { initialMessage: { text: content, attachments: [] } } : {}),
@@ -525,7 +527,6 @@ export const make = Effect.fn("GraphActions.make")(function* (
       }
       case "promote":
       case "cram": {
-        const slot = input.action === "promote" ? input.slot : undefined;
         if (
           current.status === "done" ||
           current.triage_state === "parked" ||
@@ -533,36 +534,39 @@ export const make = Effect.fn("GraphActions.make")(function* (
           current.kind === "errand"
         )
           return yield* conflict();
-        const activated = yield* post("activate", slot ? { active_slot: slot } : {}).pipe(
-          Effect.catchIf(
-            (error) => error.status === 409 && error.code === "active_slot_cap_reached",
-            () => Effect.succeed(null),
-          ),
+        const at = yield* nowIso;
+        result = yield* patch(
+          nodeId,
+          input.action === "cram"
+            ? { ...expected, crammed_at: at }
+            : { ...expected, queue_top_at: at },
         );
-        if (
-          activated &&
-          (activated.id !== nodeId ||
-            activated.status !== "active" ||
-            (slot && activated.active_slot !== slot))
-        )
+        if (input.action === "cram" ? !result.crammed_at : !result.queue_top_at)
           return yield* conflict();
-        if (activated && input.action === "promote") {
-          yield* sql`DELETE FROM focus_overrides WHERE node_id=${nodeId}`;
-        } else {
-          const threadId = primaryTaskThread(activated ?? current, environmentId);
-          const mode = input.action === "cram" ? "cram" : "queue_top";
-          yield* sql`INSERT INTO focus_overrides(node_id,thread_id,mode,updated_at)
-            VALUES(${nodeId},${threadId},${mode},${yield* nowIso})
-            ON CONFLICT(node_id) DO UPDATE SET thread_id=excluded.thread_id,mode=excluded.mode,updated_at=excluded.updated_at`;
-        }
-        return { environmentId, nodeId };
+        break;
+      }
+      case "uncram":
+      case "clear_queue": {
+        if (current.status === "done") return yield* conflict();
+        result = yield* patch(
+          nodeId,
+          input.action === "uncram"
+            ? { ...expected, crammed_at: null }
+            : { ...expected, queue_top_at: null },
+        );
+        if (input.action === "uncram" ? result.crammed_at : result.queue_top_at)
+          return yield* conflict();
+        break;
       }
       case "park":
       case "unpark": {
         const state = action === "park" ? "parked" : "placed";
-        result = yield* patch(nodeId, { ...expected, triage_state: state });
+        result = yield* patch(nodeId, {
+          ...expected,
+          triage_state: state,
+          ...(state === "parked" ? { crammed_at: null, queue_top_at: null } : {}),
+        });
         if (result.triage_state !== state) return yield* conflict();
-        if (state === "parked") yield* sql`DELETE FROM focus_overrides WHERE node_id=${nodeId}`;
         break;
       }
       case "done":
@@ -582,7 +586,6 @@ export const make = Effect.fn("GraphActions.make")(function* (
         }
         result = yield* post("done", input.settlement ? { notify_requester: false } : {});
         if (result.status !== "done") return yield* conflict();
-        yield* sql`DELETE FROM focus_overrides WHERE node_id=${nodeId}`;
         break;
       case "save_prompt": {
         const prompt = input.starterPrompt?.trim() || null;

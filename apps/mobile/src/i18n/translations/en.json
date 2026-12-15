@@ -14022,7 +14022,6 @@
   "e1ea8f42ce6fc621": "Queue next",
   "5e7e005686c478aa": "Cram into Now",
   "d7db6e5b4e30a783": "Queued next",
-  "431449c3fa370e51": "Crammed into Now",
   "e9a7fc0776bccfe1": "Unpark",
   "e5d4661d3502fecd": "Park / Snooze",
   "a881f20ee1d07f09": "Mark done",
@@ -14080,7 +14079,6 @@
   "ca8c4658341b4daa": ["Mark ", ["landmark"], " done in Check-In?"],
   "5ecf4ad2b003c0c6": "Keep open",
   "cc21a0738c669cc1": "Search tasks…",
-  "b2b12519d38db6ae": "Waiting for slot",
   "e7ffaf5bfaa0be17": ["Waiting · ", ["reason"]],
   "db227874428af124": "Send & start work",
   "8de1ab5b9810f1e1": "Send & ship",
@@ -14089,5 +14087,10 @@
   "f9aa6dc62e2285c3": "Send to work",
   "f1e1dc74eb233c16": "Plan",
   "72b4e0dcb665ec04": "Verdict",
-  "59cf03893b8a2e8b": "Decision needed"
+  "59cf03893b8a2e8b": "Decision needed",
+  "80eea8bf570080ab": "Review",
+  "b72e8f72cbb9e9b3": "Start",
+  "afd6863d31ad6150": "Crammed in Now",
+  "7b3a384bf7f585c4": "Uncram",
+  "453a001b3505691b": "Up next"
 }

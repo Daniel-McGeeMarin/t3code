@@ -237,11 +237,15 @@ const executionPhase = Schema.Literals([
 ]);
 export const ThreadStage = Schema.Literals(["plan", "working", "waiting", "review", "shipping"]);
 export type ThreadStage = typeof ThreadStage.Type;
+export const WaitingOnKind = Schema.Literals(["todo", "delegate", "pr", "ci", "thread"]);
+export type WaitingOnKind = typeof WaitingOnKind.Type;
 const stageText = Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2000)));
 export const ThreadStageInput = Schema.Struct({
   stage: ThreadStage,
   checkAfter: Schema.optionalKey(IsoDateTimeWithOffset),
   waitingOn: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(240))),
+  waitingOnKind: Schema.optionalKey(WaitingOnKind),
+  waitingOnRef: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(240))),
   verdict: stageText,
   whatChanged: stageText,
   verified: stageText,
@@ -291,10 +295,27 @@ const slotUsage = {
   cap: Schema.NullOr(Schema.Int),
   incidentBorrowed: Schema.optionalKey(Schema.Int),
 };
-const focusOverrides = {
+const focusPlacement = {
   queueTopAt: Schema.optionalKey(Schema.String),
-  cram: Schema.optionalKey(Schema.Boolean),
+  crammedAt: Schema.optionalKey(Schema.String),
 };
+export const FocusTask = Schema.Struct({
+  environmentId: EnvironmentId,
+  nodeId: Schema.NonEmptyString,
+  title: Schema.String,
+  landmark: Schema.optionalKey(Schema.String),
+  priority: Schema.String,
+  unlocksCount: Schema.Int,
+  coreLever: Schema.optionalKey(Schema.Boolean),
+  ...focusPlacement,
+  mode,
+  starterReady: Schema.Boolean,
+  project: nullable,
+  deadlineAt: nullable,
+  updatedAt: Schema.String,
+  revision: Schema.NullOr(Schema.Union([Schema.Int, Schema.String])),
+});
+export type FocusTask = typeof FocusTask.Type;
 export const FactoryOpsStrip = Schema.Struct({
   stages: Schema.optionalKey(Schema.Array(FocusStage)),
   planActions: Schema.optionalKey(Schema.Array(FocusItem)),
@@ -302,6 +323,7 @@ export const FactoryOpsStrip = Schema.Struct({
   planning: Schema.optionalKey(Schema.Array(ThreadId)),
   shipping: Schema.optionalKey(Schema.Array(ThreadId)),
   reviewActions: Schema.optionalKey(Schema.Array(FocusItem)),
+  readyTasks: Schema.optionalKey(Schema.Array(FocusTask)),
   taskLinks: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -311,7 +333,7 @@ export const FactoryOpsStrip = Schema.Struct({
         priority: Schema.optionalKey(Schema.String),
         unlocksCount: Schema.optional(Schema.Int),
         coreLever: Schema.optional(Schema.Boolean),
-        ...focusOverrides,
+        ...focusPlacement,
         planReady: Schema.optionalKey(Schema.Boolean),
         settlement: Schema.optionalKey(
           Schema.Struct({ landmark: Schema.String, revision: Schema.Int }),
@@ -355,7 +377,7 @@ export const FactoryGraphNode = Schema.Struct({
   mode,
   effectivePriority: Schema.String,
   activeSlot: Schema.NullOr(mainSlot),
-  ...focusOverrides,
+  ...focusPlacement,
   unlocksCount: Schema.Int,
   unlocksIds: Schema.Array(Schema.String),
   blockedBy: Schema.Array(Schema.String),
@@ -464,7 +486,7 @@ export const FactoryGraphAction = Schema.Union([
   }),
   Schema.Struct({
     ...subject,
-    action: Schema.Literals(["park", "unpark", "accept_prereqs", "cram"]),
+    action: Schema.Literals(["park", "unpark", "accept_prereqs", "cram", "uncram", "clear_queue"]),
   }),
   Schema.Struct({
     ...subject,

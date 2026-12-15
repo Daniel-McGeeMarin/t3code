@@ -14290,7 +14290,6 @@
   "e1ea8f42ce6fc621": "Placer en tête",
   "5e7e005686c478aa": "Ajouter à Maintenant",
   "d7db6e5b4e30a783": "En tête de file",
-  "431449c3fa370e51": "Ajouté à Maintenant",
   "e9a7fc0776bccfe1": "Réactiver",
   "e5d4661d3502fecd": "Mettre en pause",
   "a881f20ee1d07f09": "Marquer comme terminée",
@@ -14348,7 +14347,6 @@
   "ca8c4658341b4daa": ["Marquer ", ["landmark"], " comme terminée dans Check-In ?"],
   "5ecf4ad2b003c0c6": "Laisser ouverte",
   "cc21a0738c669cc1": "Rechercher des tâches…",
-  "b2b12519d38db6ae": "En attente de place",
   "e7ffaf5bfaa0be17": ["En attente · ", ["reason"]],
   "db227874428af124": "Envoyer et démarrer",
   "8de1ab5b9810f1e1": "Envoyer et livrer",
@@ -14357,5 +14355,10 @@
   "f9aa6dc62e2285c3": "Lancer le travail",
   "f1e1dc74eb233c16": "Plan",
   "72b4e0dcb665ec04": "Verdict",
-  "59cf03893b8a2e8b": "Décision requise"
+  "59cf03893b8a2e8b": "Décision requise",
+  "80eea8bf570080ab": "Revue",
+  "b72e8f72cbb9e9b3": "Démarrer",
+  "afd6863d31ad6150": "Ajouté à Maintenant",
+  "7b3a384bf7f585c4": "Retirer de Maintenant",
+  "453a001b3505691b": "À suivre"
 }

@@ -263,6 +263,12 @@ export function project(
       mode: t.mode === "ship" ? "ship" : "probe",
       activeSlot:
         t.kind !== "errand" && Number.isInteger(slot) && slot >= 1 && slot <= 4 ? slot : null,
+      ...(!complete && t.triage_state !== "parked" && t.queue_top_at
+        ? { queueTopAt: t.queue_top_at }
+        : {}),
+      ...(!complete && t.triage_state !== "parked" && t.crammed_at
+        ? { crammedAt: t.crammed_at }
+        : {}),
       unlocksIds,
       unlocksCount: complete ? unlocksIds.length : (t.unlocks_count ?? unlocksIds.length),
       blockedBy: complete

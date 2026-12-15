@@ -15,7 +15,12 @@ import { previewThreads } from "../threadRowPreviewThreads.ts";
 import { readFocusServer, FocusRequestError } from "./factory.ts";
 import {
   selectFocus,
+  focusBadgeLabel,
+  focusLanes,
+  focusRowKey,
   focusRowLabel,
+  isFocusTaskRow,
+  isFocusThreadRow,
   taskPriorityTag,
   supportsFocus,
   focusCountdown,
@@ -28,8 +33,11 @@ import {
   visibleFocusRows,
   pendingDecisions,
   threadActions,
+  type FocusRow,
   type FocusServer,
 } from "./focus.ts";
+
+const rowId = (row: FocusRow) => (row.kind === "task" ? row.nodeId : row.thread.id);
 
 const now = "2026-12-14T10:23:00.000Z";
 const a = EnvironmentId.make("one"),
@@ -152,11 +160,13 @@ describe("Focus", () => {
     const servers = [live(board(a, requests)), live(board(b, [item("agent", "needs_human", b)]))];
     const view = selectFocus({ threads: [...threads, shell("agent", b)], servers, now });
     expect(
-      view.shelves.blocked.rows.map((r) => r.thread.environmentId + ":" + r.thread.id),
+      view.shelves.blocked.rows.map((r) =>
+        r.kind === "thread" ? r.thread.environmentId + ":" + r.thread.id : r.nodeId,
+      ),
     ).toEqual(["one:agent", "two:agent"]);
     expect(
       visibleFocusRows(view, "blocked", { ...defaultFocusExpansion, extraBlocked: true }).map(
-        (r) => r.thread.id,
+        rowId,
       ),
     ).toEqual(["agent", "agent", "approval", "choice", "input", "guest"]);
     expect(view.shelves.working.rows).toEqual([]);
@@ -224,10 +234,12 @@ describe("Focus", () => {
       ],
       now,
     });
-    expect(shelves.now.rows.map((r) => r.thread.id)).toEqual([staged.id]);
-    expect(shelves.review.rows.map((r) => r.thread.id)).toEqual([linked.id]);
+    expect(shelves.now.rows.map((r) => [rowId(r), r.badgeKind])).toEqual([
+      [staged.id, "plan"],
+      [linked.id, "review"],
+    ]);
     expect(shelves.working.rows).toEqual([]);
-    expect(shelves.blocked.rows.map((r) => r.thread.id)).toEqual([blocked.id]);
+    expect(shelves.blocked.rows.map(rowId)).toEqual([blocked.id]);
   });
   it("surfaces new approvals after settlement while respecting a snoozed question", () => {
     const view = selectFocus({
@@ -245,7 +257,7 @@ describe("Focus", () => {
       servers: [live()],
       now,
     });
-    expect(view.shelves.blocked.rows.map((r) => r.thread.id)).toEqual(["approval"]);
+    expect(view.shelves.blocked.rows.map(rowId)).toEqual(["approval"]);
     expect(view.shelves.now.rows).toEqual([]);
   });
   it("separates every live customer generation from personal slots and ignores closed or unauthorized evidence", () => {
@@ -363,7 +375,7 @@ describe("Focus", () => {
       checkAfter: i ? "2026-12-14T11:00:00Z" : "2026-12-14T08:00:00-08:00",
     }));
     const { shelves } = selectFocus({ servers: [live({ ...board(), stages })], threads, now });
-    expect(shelves.working.rows.map((r) => r.thread.id)).toEqual(["first", "later"]);
+    expect(shelves.working.rows.map(rowId)).toEqual(["first", "later"]);
     expect(shelves.working.rows[0]?.deadlineAt).toBe(stages[1]?.checkAfter);
   });
   it("keeps active errands in Working and requires evidence for review after completion", () => {
@@ -392,7 +404,7 @@ describe("Focus", () => {
     const threads = [tagged, triaged];
     const view = selectFocus({ servers, threads, now });
     expect(view.shelves.now.rows).toEqual([]);
-    expect(view.shelves.working.rows.map((r) => r.thread.id)).toEqual(["manual", "triaged"]);
+    expect(view.shelves.working.rows.map(rowId)).toEqual(["manual", "triaged"]);
     expect(view.shelves.working.rows[1]).toMatchObject({ priority: "p3", errand: true });
     const completed = threads.map((t) => ({
       ...t,
@@ -407,69 +419,84 @@ describe("Focus", () => {
       },
     }));
     expect(
-      selectFocus({ servers, threads: completed, now }).shelves.review.rows.map((r) => r.thread.id),
+      selectFocus({ servers, threads: completed, now }).shelves.now.rows.map((r) => focusRowKey(r)),
     ).toEqual([]);
   });
-  it("shares four slots across plans and reviews and promotes the next review on release", () => {
-    const pins = [2, 4].map((activeSlot) => ({
-      ...item("pin" + activeSlot, "decision"),
-      source: "checkin" as const,
-      lane: "now" as const,
-      activeSlot,
-    }));
-    const reviews = Array.from({ length: 10 }, (_, i) => shell("review" + i));
-    const threads = [
-      { ...shell("chat"), pinnedAt: now },
-      shell("start"),
-      ...pins.map((p) => shell(p.id)),
-      ...reviews,
-      shell("approval"),
-    ];
+  it("merges Review, Plan, and threadless Start tasks into one unified Now shelf and drains overflow", () => {
+    const reviews = Array.from({ length: 6 }, (_, i) => shell("review" + i));
+    const threads = [shell("plan-top"), ...reviews, shell("approval")];
     const data: FactoryOpsStrip = {
       ...board(a, [item("approval", "needs_human")]),
-      activeSlots: { items: pins, used: 2, cap: 4 },
       taskLinks: [
         {
-          threadId: ThreadId.make("start"),
+          threadId: ThreadId.make("plan-top"),
           nodeId: "lever",
-          mode: "ship",
+          mode: "probe",
           phase: "idle",
           planReady: true,
           priority: "p0",
+          unlocksCount: 2,
         },
         ...reviews.map((r, i) => ({
           threadId: r.id,
           nodeId: r.id,
           mode: "ship" as const,
           phase: "ready_for_review" as const,
-          priority: i === 9 || i === 7 ? "P0" : i === 8 ? "p1" : "p2",
+          priority: i === 5 ? "p0" : i === 4 ? "p1" : "p2",
+          unlocksCount: i === 5 ? 5 : 0,
         })),
+      ],
+      readyTasks: [
+        {
+          environmentId: a,
+          nodeId: "task-unstarted",
+          title: "Unstarted high-priority task",
+          landmark: "Ship cache",
+          priority: "p0",
+          unlocksCount: 3,
+          mode: "ship",
+          starterReady: true,
+          project: null,
+          deadlineAt: null,
+          updatedAt: now,
+          revision: 1,
+        },
       ],
     };
     const view = selectFocus({ servers: [live(data)], threads, now });
-    expect(view.shelves.blocked.rows.map((r) => r.thread.id)).toEqual(["approval"]);
-    expect(view.shelves.now.rows.map((r) => r.slot)).toEqual([2, 4]);
-    expect(view.shelves.review.rows.map((r) => [r.slot, r.thread.id])).toEqual([
-      [1, "review7"],
-      [3, "review9"],
+    expect(focusLanes).toEqual(["blocked", "now", "waiting", "working"]);
+    expect(view.shelves.blocked.rows.map(rowId)).toEqual(["approval"]);
+    expect(view.shelves.now.rows.map((r) => [r.slot, rowId(r), r.badgeKind])).toEqual([
+      [1, "review5", "review"],
+      [2, "task-unstarted", "start"],
+      [3, "plan-top", "plan"],
+      [4, "review4", "review"],
     ]);
+    expect(isFocusTaskRow(view.shelves.now.rows[1]!)).toBe(true);
+    expect(isFocusThreadRow(view.shelves.now.rows[0]!)).toBe(true);
+    expect(focusBadgeLabel("review")).toBe("Review");
+    expect(focusBadgeLabel("plan")).toBe("Plan");
+    expect(focusBadgeLabel("start")).toBe("Start");
     expect(visibleFocusRows(view, "waiting", defaultFocusExpansion)).toEqual([]);
     const waiting = visibleFocusRows(view, "waiting", { ...defaultFocusExpansion, waiting: true });
-    expect(waiting).toHaveLength(8);
+    expect(waiting).toHaveLength(4);
     expect(waiting.every((row) => row.slot === undefined)).toBe(true);
-    expect(waiting[0]?.thread.id).toBe("review8");
     const next = selectFocus({
-      servers: [live({ ...data, shipping: [reviews[7]!.id] })],
+      servers: [live({ ...data, shipping: [reviews[5]!.id] })],
       threads: threads.map((t) =>
-        t.id === "review9" ? { ...t, snoozedUntil: "2026-12-15T00:00:00Z" } : t,
+        t.id === "review4" ? { ...t, snoozedUntil: "2026-12-15T00:00:00Z" } : t,
       ),
       now,
     });
-    expect(next.shelves.working.rows.map((r) => r.thread.id)).toEqual(["review7"]);
-    expect(next.shelves.now.rows.map((r) => r.thread.id)).toEqual(["start", "pin2", "pin4"]);
-    expect(next.shelves.review.rows.map((r) => [r.thread.id, r.slot])).toEqual([["review8", 3]]);
+    expect(next.shelves.working.rows.map(rowId)).toEqual(["review5"]);
+    expect(next.shelves.now.rows.map(rowId)).toEqual([
+      "task-unstarted",
+      "plan-top",
+      "review0",
+      "review1",
+    ]);
   });
-  it("ranks both lanes by queue order, priority, unlocks and lever before recency", () => {
+  it("ranks unified Now by crammedAt, queueTopAt, priority, unlocks, lever, then recency", () => {
     const tasks = [
       { id: "ordinary", priority: "p2", unlocksCount: 90 },
       { id: "recent", priority: "p0", unlocksCount: 0 },
@@ -496,70 +523,105 @@ describe("Focus", () => {
       updatedAt: DateTime.formatIso(DateTime.makeUnsafe(Date.parse(now) - i * 60000)),
     }));
     const { shelves } = selectFocus({ servers: [live(data)], threads, now });
-    expect(shelves.now.rows.map((row) => [row.slot, row.thread.id])).toEqual([
-      [1, "plan"],
-      [3, "lever"],
-      [4, "recent"],
+    expect(shelves.now.rows.map((row) => [row.slot, rowId(row), row.badgeKind])).toEqual([
+      [1, "plan", "plan"],
+      [2, "review", "review"],
+      [3, "lever", "plan"],
+      [4, "recent", "plan"],
     ]);
-    expect(shelves.review.rows.map((row) => [row.slot, row.thread.id])).toEqual([[2, "review"]]);
     const boosted = data.taskLinks!.map((link, i) =>
       i < 2 ? { ...link, queueTopAt: i === 0 ? now : "2026-12-14T09:00:00Z" } : link,
     );
     const next = selectFocus({ servers: [live({ ...data, taskLinks: boosted })], threads, now });
-    expect(next.shelves.now.rows.map((row) => row.thread.id)).toEqual([
-      "ordinary",
-      "recent",
-      "plan",
-    ]);
-    expect(next.shelves.review.rows[0]?.slot).toBe(4);
+    expect(next.shelves.now.rows.map(rowId)).toEqual(["ordinary", "recent", "plan", "review"]);
   });
 
-  it("drains crammed plans and reviews before filling the next vacancy", () => {
-    const pins = [1, 2, 3, 4].map((activeSlot) => ({
-      ...item("pin" + activeSlot, "decision"),
-      source: "checkin" as const,
-      lane: "now" as const,
-      activeSlot,
-    }));
-    const taskLinks: FactoryOpsStrip["taskLinks"] = ["extra", "review", "next", "later"].map(
-      (id) => ({
+  it("enforces exact 6->5->4->3 cram drain math and lets explicit cram override background children", () => {
+    const crammedIds = ["c1", "c2", "c3", "c4", "c5", "c6"];
+    const taskLinks: FactoryOpsStrip["taskLinks"] = [
+      ...crammedIds.map((id, i) => ({
         threadId: ThreadId.make(id),
         nodeId: id,
-        mode: "ship",
-        priority: id === "later" ? "p0" : "p3",
-        phase: id === "review" ? "ready_for_review" : "idle",
+        mode: "ship" as const,
+        priority: "p2",
+        phase: i === 0 ? ("ready_for_review" as const) : ("idle" as const),
         planReady: true,
-        ...(id === "next" ? { queueTopAt: now } : { cram: id !== "later" }),
-      }),
-    );
-    const data = { ...board(), activeSlots: { items: pins, used: 4, cap: 4 }, taskLinks };
-    const inspect = (...done: string[]) => {
-      const threads = [...pins, ...taskLinks].map(({ threadId }) => ({
-        ...shell(threadId),
-        settledAt: done.includes(threadId) ? now : null,
-      }));
-      const { shelves } = selectFocus({ servers: [live(data)], threads, now });
-      const rows = [...shelves.now.rows, ...shelves.review.rows].toSorted(
-        (a, b) => a.slot! - b.slot!,
-      );
-      expect(shelves.now.over).toBe(Math.max(0, rows.length - 4));
-      return rows.map((row) => row.thread.id);
+        crammedAt: `2026-12-14T10:0${6 - i}:00.000Z`,
+      })),
+      {
+        threadId: ThreadId.make("queued"),
+        nodeId: "queued",
+        mode: "ship" as const,
+        priority: "p0",
+        phase: "idle" as const,
+        planReady: true,
+        queueTopAt: now,
+      },
+    ];
+    const data: FactoryOpsStrip = {
+      ...board(),
+      stages: [
+        {
+          threadId: ThreadId.make("c1"),
+          stage: "review",
+          runId: null,
+          updatedAt: now,
+          verdict: "Ready",
+          whatChanged: "Optimized pipeline",
+          risk: "None",
+        },
+      ],
+      taskLinks,
     };
-    expect(inspect("review")).toEqual(["pin1", "pin2", "pin3", "pin4", "extra"]);
-    expect(inspect("review", "pin4")).toEqual(["pin1", "pin2", "pin3", "extra"]);
-    expect(inspect("review", "extra")).toEqual(["pin1", "pin2", "pin3", "pin4"]);
-    expect(inspect()).toHaveLength(6);
-    expect(inspect("pin4")).toHaveLength(5);
-    expect(inspect("pin4", "pin3")).not.toContain("next");
-    expect(inspect("pin4", "pin3", "pin2")).toEqual(["pin1", "review", "extra", "next"]);
+    const run = (done: string[], withOverflow = true) => {
+      const threads = taskLinks
+        .filter((t) => withOverflow || t.nodeId !== "queued")
+        .map(({ threadId }) => ({
+          ...shell(threadId),
+          // c1 has an old background child still running; explicit cram must still win.
+          ...(threadId === "c1" ? { runningSubagentCount: 1 } : {}),
+          settledAt: done.includes(threadId) ? now : null,
+        }));
+      return selectFocus({ servers: [live(data)], threads, now });
+    };
+    const six = run([]);
+    expect(six.shelves.now.rows.map(rowId)).toEqual(["c1", "c2", "c3", "c4", "c5", "c6"]);
+    expect(six.shelves.now.rows[0]?.badgeKind).toBe("review");
+    expect(six.shelves.now.over).toBe(2);
+    expect(six.shelves.waiting.rows.map(rowId)).toEqual(["queued"]);
+    const five = run(["c6"]);
+    expect(five.shelves.now.rows.map(rowId)).toEqual(["c1", "c2", "c3", "c4", "c5"]);
+    expect(five.shelves.now.over).toBe(1);
+    expect(five.shelves.waiting.rows.map(rowId)).toEqual(["queued"]);
+    const four = run(["c6", "c5"]);
+    expect(four.shelves.now.rows.map(rowId)).toEqual(["c1", "c2", "c3", "c4"]);
+    expect(four.shelves.now.over).toBe(0);
+    expect(four.shelves.waiting.rows.map(rowId)).toEqual(["queued"]);
+    const threeFilled = run(["c6", "c5", "c4"]);
+    expect(threeFilled.shelves.now.rows.map(rowId)).toEqual(["c1", "c2", "c3", "queued"]);
+    expect(threeFilled.shelves.now.over).toBe(0);
+    expect(threeFilled.shelves.waiting.rows).toEqual([]);
+    const threeOnly = run(["c6", "c5", "c4"], false);
+    expect(threeOnly.shelves.now.rows.map(rowId)).toEqual(["c1", "c2", "c3"]);
+    expect(threeOnly.shelves.now.over).toBe(0);
   });
-  it("keeps a pinned review in its numbered slot through Replan, including exhausted review budgets", () => {
+  it("keeps a review in unified Now through Replan, including exhausted review budgets", () => {
     const request = {
       ...item("review", "review_budget"),
       options: item("choice", "incident").options,
     };
-    const pin = { ...request, lane: "now" as const, source: "checkin" as const, activeSlot: 3 };
-    const data = { ...board(), activeSlots: { items: [pin], used: 1, cap: 4 } };
+    const data = {
+      ...board(),
+      taskLinks: [
+        {
+          threadId: request.threadId,
+          nodeId: "rev",
+          mode: "probe" as const,
+          phase: "ready_for_review" as const,
+          priority: "p0",
+        },
+      ],
+    };
     const threads = [
       shell("review"),
       ...Array.from({ length: 6 }, (_, i) => ({
@@ -569,14 +631,22 @@ describe("Focus", () => {
     ];
     const before = selectFocus({ servers: [live({ ...data, needsYou: [request] })], threads, now });
     expect(before.shelves.blocked.rows).toEqual([]);
-    expect(before.shelves.review.rows[2]).toMatchObject({ slot: 3, thread: { id: "review" } });
+    expect(before.shelves.now.rows[0]).toMatchObject({
+      slot: 1,
+      badgeKind: "review",
+      thread: { id: "review" },
+    });
     const after = selectFocus({
       servers: [live({ ...data, planning: [request.threadId] })],
       threads: threads.map((thread) => ({ ...thread, hasActionableProposedPlan: true })),
       now,
     });
-    expect(after.shelves.now.rows).toMatchObject([{ slot: 3, thread: { id: "review" } }]);
-    expect(after.shelves.review.rows.map((r) => r.slot)).toEqual([1, 2, 4]);
+    expect(after.shelves.now.rows[0]).toMatchObject({
+      slot: 1,
+      badgeKind: "plan",
+      thread: { id: "review" },
+    });
+    expect(after.shelves.now.rows.map(rowId)).toHaveLength(4);
     expect(after.shelves.waiting.rows).toHaveLength(3);
   });
   it("frees pinned slots on long turns and keeps explicit work off the attention shelves after completion", () => {
@@ -643,13 +713,8 @@ describe("Focus", () => {
       shell("review"),
     ];
     const { shelves } = selectFocus({ servers, threads, now });
-    expect(shelves.now.rows.map((r) => r.thread.id)).toEqual(["plan"]);
-    expect(shelves.working.rows.map((r) => r.thread.id)).toEqual([
-      "active",
-      "working",
-      "waiting",
-      "shipping",
-    ]);
+    expect(shelves.now.rows.map(rowId)).toEqual(["plan", "review"]);
+    expect(shelves.working.rows.map(rowId)).toEqual(["active", "working", "waiting", "shipping"]);
     expect(focusRowLabel(shelves.working.rows[1]!)).toBe("Working");
     expect(focusRowLabel(shelves.working.rows[2]!)).toBe("Waiting · CI checks");
     const longPlan = {
@@ -664,9 +729,11 @@ describe("Focus", () => {
       },
     };
     expect(
-      selectFocus({ servers, threads: [longPlan], now }).shelves.working.rows[0]?.thread.id,
-    ).toBe("plan");
-    expect(shelves.review.rows.map((r) => r.overview)).toEqual([overview]);
+      selectFocus({ servers, threads: [longPlan], now }).shelves.working.rows.map(rowId),
+    ).toEqual(["plan"]);
+    expect(
+      shelves.now.rows.flatMap((r) => (r.kind === "thread" && r.overview ? [r.overview] : [])),
+    ).toEqual([overview]);
     const later = selectFocus({
       servers,
       threads: [
@@ -676,8 +743,8 @@ describe("Focus", () => {
       now,
     });
     expect(later.shelves.now.rows).toEqual([]);
-    expect(later.shelves.blocked.rows[0]?.thread.id).toBe("working");
-    expect(later.shelves.working.rows[0]?.thread.id).toBe("plan");
+    expect(later.shelves.blocked.rows.map(rowId)).toEqual(["working"]);
+    expect(later.shelves.working.rows.map(rowId)).toEqual(["plan"]);
   });
   it("uses four priority slots and keeps quiet agents in collapsed Working", () => {
     const slots = Array.from({ length: 4 }, (_, i) => ({
@@ -693,14 +760,14 @@ describe("Focus", () => {
     ];
     const servers = [live({ ...board(), activeSlots: { items: slots, used: 4, cap: 4 } })];
     const view = selectFocus({ servers, threads, now });
-    expect(view.shelves.now.rows.map((r) => r.thread.id)).toEqual(slots.map((s) => s.threadId));
-    expect(view.shelves.working.rows.map((r) => r.thread.id)).toEqual(["extra"]);
+    expect(view.shelves.now.rows).toHaveLength(4);
+    expect(view.shelves.working.rows.map(rowId)).toEqual(["extra"]);
     expect(visibleFocusRows(view, "working", defaultFocusExpansion)).toEqual([]);
-    expect(
-      selectFocus({ servers: [live()], threads, now }).shelves.now.rows.map((r) => r.thread.id),
-    ).toEqual(["steering"]);
+    expect(selectFocus({ servers: [live()], threads, now }).shelves.now.rows.map(rowId)).toEqual([
+      "steering",
+    ]);
   });
-  it("puts a fresh plan in Now ahead of an old brief and queues it when four slots are taken", () => {
+  it("puts a fresh plan in Now ahead of an old brief and queues overflow into Up next when four slots are taken", () => {
     const task = shell("plan");
     const plan = {
       ...board(),
@@ -715,8 +782,7 @@ describe("Focus", () => {
       ],
     };
     const view = selectFocus({ servers: [live(plan)], threads: [task], now });
-    expect(view.shelves.now.rows[0]?.thread.id).toBe(task.id);
-    expect(view.shelves.review.rows).toEqual([]);
+    expect(view.shelves.now.rows[0]).toMatchObject({ badgeKind: "plan", thread: { id: task.id } });
     const slots = Array.from({ length: 4 }, (_, i) => ({
       ...item("slot" + i, "decision"),
       source: "checkin" as const,
@@ -724,12 +790,27 @@ describe("Focus", () => {
       activeSlot: i + 1,
     }));
     const full = selectFocus({
-      servers: [live({ ...plan, activeSlots: { items: slots, used: 4, cap: 4 } })],
+      servers: [
+        live({
+          ...plan,
+          activeSlots: { items: slots, used: 4, cap: 4 },
+          taskLinks: [
+            ...plan.taskLinks,
+            ...slots.map((s) => ({
+              threadId: s.threadId,
+              nodeId: s.id,
+              mode: "ship" as const,
+              priority: "p0",
+              phase: "idle" as const,
+            })),
+          ],
+        }),
+      ],
       threads: [task, ...slots.map((s) => shell(s.id))],
       now,
     });
     expect(full.shelves.now.rows).toHaveLength(4);
-    expect(full.shelves.working.rows[0]?.thread.id).toBe(task.id);
+    expect(full.shelves.waiting.rows[0]).toMatchObject({ thread: { id: task.id } });
   });
   it("requires a current, substantive overview or an explicit review signal regardless of duration and author", () => {
     const finished = (id: string, seconds: number) => ({
@@ -784,8 +865,10 @@ describe("Focus", () => {
       }),
     ];
     const view = selectFocus({ servers, threads, now });
-    expect(view.shelves.review.rows.map((r) => r.thread.id)).toEqual(["probe", "pending"]);
-    expect(view.shelves.review.rows[0]?.overview).toEqual(brief);
+    expect(view.shelves.now.rows.map(rowId)).toEqual(["probe", "pending"]);
+    expect(
+      view.shelves.now.rows[0]?.kind === "thread" ? view.shelves.now.rows[0].overview : undefined,
+    ).toEqual(brief);
   });
   it("opens a direct child request in its real thread while respecting project and machine scope", () => {
     const child = shell("child");
@@ -797,9 +880,8 @@ describe("Focus", () => {
       now,
     };
     const scope = new Set([a + ":" + child.projectId]);
-    expect(
-      selectFocus({ ...input, scopedProjectKeys: scope }).shelves.blocked.rows[0]?.thread,
-    ).toBe(child);
+    const scopedRow = selectFocus({ ...input, scopedProjectKeys: scope }).shelves.blocked.rows[0];
+    expect(scopedRow && isFocusThreadRow(scopedRow) ? scopedRow.thread : null).toBe(child);
     expect(selectFocus({ ...input, environmentId: b }).empty).toBe(true);
     expect(selectFocus({ ...input, scopedProjectKeys: new Set(["one:other"]) }).empty).toBe(true);
     expect(
@@ -874,7 +956,7 @@ describe("Focus", () => {
     const servers = [live({ ...board(), activeSlots: { used: 3, cap: 2, items: slots } })];
     const { shelves } = selectFocus({ servers, threads, now });
     expect(shelves.now.over).toBe(0);
-    expect(shelves.working.rows[0]?.thread.id).toBe("waiting");
+    expect(shelves.working.rows.map(rowId)).toEqual(["waiting"]);
     expect(selectFocus({ servers, threads: threads.slice(0, 2), now }).shelves.now.over).toBe(0);
     expect(focusCountdown("2026-12-14T13:23:00.000Z", now)).toMatchObject({
       text: "in 3h",
