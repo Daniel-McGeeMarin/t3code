@@ -1903,7 +1903,10 @@ body {
   overscroll-behavior: auto;
 }
 
-.electron-windows {
+/* Windows and Linux Electron both use titleBarStyle: "hidden", whose inner edge
+   resize hit zone overlaps right-edge scrollbars unless inset. */
+.electron-windows,
+.electron-linux {
   --desktop-window-right-resize-inset: 6px;
 }
 

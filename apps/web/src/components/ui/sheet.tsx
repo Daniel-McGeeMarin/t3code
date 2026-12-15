@@ -48,7 +48,7 @@ function SheetViewport({
         side === "bottom" && "grid grid-rows-[1fr_auto] pt-12",
         side === "top" && "grid grid-rows-[auto_1fr] pb-12",
         side === "left" && "flex justify-start",
-        side === "right" && "flex justify-end",
+        side === "right" && "flex justify-end pr-[var(--desktop-window-right-resize-inset)]",
         variant === "inset" && "sm:p-4",
         className,
       )}
