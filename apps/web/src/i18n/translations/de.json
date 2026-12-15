@@ -20,7 +20,6 @@
   "9c86770228178a6c": "Du hast nur Lesezugriff",
   "73f124328026163e": "Aktuelle Daten werden abgerufen",
   "ca18927b3e95d65c": "Wird gesendet…",
-  "5fcef41dfe3936c3": "Antwort gesendet",
   "6db6491ad27026c9": "Ziel",
   "a3799f9730d6a44e": "Entscheidungen",
   "da048c35113aca82": "Abgelehnt",
@@ -23733,5 +23732,10 @@
   "17173610c670a742": "Kundenmonitor aktualisieren und erneut versuchen.",
   "1b1166f3a53c9234": [["customer"], " · Hotfix aktiv (läuft ", ["duration"], " ab)"],
   "f6978333e4deae1d": [["customer"], " · Hotfix aktiv"],
-  "2c6242031515778d": " · Letzter Stand"
+  "2c6242031515778d": " · Letzter Stand",
+  "ca8c4658341b4daa": [["landmark"], " in Check-In als erledigt markieren?"],
+  "a881f20ee1d07f09": "Als erledigt markieren",
+  "cc21a0738c669cc1": "Aufgaben suchen…",
+  "7396d44bd1e6a2d7": "Suche löschen",
+  "b2b12519d38db6ae": "Warten auf einen Platz"
 }

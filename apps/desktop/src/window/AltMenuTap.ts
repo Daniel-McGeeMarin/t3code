@@ -8,7 +8,7 @@ interface AltMenuKeyInput {
   readonly isAutoRepeat: boolean;
 }
 
-// A hidden title bar also hides the menu bar Alt would reveal off macOS, so a lone Alt tap
+// On Windows the hidden title bar hides the menu bar Alt would reveal, so a lone Alt tap
 // opens the application menu instead. Any other key held with Alt, before or during, is a chord.
 export function makeAltMenuTap(open: () => void) {
   const held = new Set<string>();

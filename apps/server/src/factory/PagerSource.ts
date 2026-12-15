@@ -103,6 +103,9 @@ const freshness = decode(
 );
 const iso = (v: number | string) =>
   typeof v === "number" ? DateTime.formatIso(DateTime.makeUnsafe(v * 1000)) : v;
+const mitigationPrefix = "mitigation:";
+export const isPagerAction = (id: string) => id.startsWith(mitigationPrefix);
+
 export const generationOf = (key: string, generation: string | number) =>
   digest(key, String(generation));
 
@@ -182,11 +185,11 @@ export const read = Effect.fn("PagerSource.read")(function* (
         .map((v) => label(v, 240))
         .find(Boolean) || "Impact not yet reported.";
     const closed = i.closed_at !== null || ["CLOSED", "CLEARED", "NOT_OURS"].includes(i.state);
-    if (!closed && i.evidence_rev === undefined) fresh = false;
     const open = !closed && (i.state === "OPEN" || i.state === "ESCALATED");
     if (
       open &&
       i.state === "ESCALATED" &&
+      active.size > 0 &&
       i.evidence_rev !== undefined &&
       i.ledger.every((m) => m.status === "failed" || m.status === "reverted")
     ) {
@@ -218,7 +221,7 @@ export const read = Effect.fn("PagerSource.read")(function* (
         /^\d+$/.test(ledgerId);
       if (revertible && i.evidence_rev !== undefined)
         rows.push({
-          id: "mitigation:" + ledgerId,
+          id: mitigationPrefix + ledgerId,
           incidentKey: key,
           generation,
           kind: "incident",
@@ -273,8 +276,21 @@ export const read = Effect.fn("PagerSource.read")(function* (
             .map(iso)
             .sort()
             .at(-1)!;
+    // An escalation can outlive its last alarm. Preserve a running mitigation
+    // until expiry, then date history from the evidence, never the poll time.
+    const cleared = !closed && i.state === "ESCALATED" && !active.size && !live.length;
+    const closedAt = cleared
+      ? (i.alarms
+          .flatMap((a) => (a.cleared_at == null ? [] : [iso(a.cleared_at)]))
+          .sort()
+          .at(-1) ?? updatedAt)
+      : i.closed_at === null
+        ? null
+        : iso(i.closed_at);
+    if (!closed && !cleared && i.evidence_rev === undefined) fresh = false;
     incidents.push({
       id: key,
+      activeAlarms: active.size,
       generation,
       title,
       ...(i.thread_id && i.environment_id
@@ -298,10 +314,10 @@ export const read = Effect.fn("PagerSource.read")(function* (
             },
           }
         : {}),
-      state: i.state,
+      state: cleared ? "CLEARED" : i.state,
       ...(i.priority ? { priority: i.priority } : {}),
       startedAt: iso(i.opened_at),
-      closedAt: i.closed_at === null ? null : iso(i.closed_at),
+      closedAt,
       evidenceRev: i.evidence_rev ?? null,
       mitigations,
     });

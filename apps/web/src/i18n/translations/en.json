@@ -20,7 +20,6 @@
   "9c86770228178a6c": "You have read-only access",
   "73f124328026163e": "Waiting for current data",
   "ca18927b3e95d65c": "Submitting…",
-  "5fcef41dfe3936c3": "Response submitted",
   "6db6491ad27026c9": "Goal",
   "a3799f9730d6a44e": "Decisions",
   "da048c35113aca82": "Rejected",
@@ -23363,5 +23362,10 @@
   "17173610c670a742": "Refresh Customer Watch and try again.",
   "1b1166f3a53c9234": [["customer"], " · Hotpatch active (expires ", ["duration"], ")"],
   "f6978333e4deae1d": [["customer"], " · Hotpatch active"],
-  "2c6242031515778d": " · Last known"
+  "2c6242031515778d": " · Last known",
+  "ca8c4658341b4daa": ["Mark ", ["landmark"], " done in Check-In?"],
+  "a881f20ee1d07f09": "Mark done",
+  "cc21a0738c669cc1": "Search tasks…",
+  "7396d44bd1e6a2d7": "Clear search",
+  "b2b12519d38db6ae": "Waiting for slot"
 }

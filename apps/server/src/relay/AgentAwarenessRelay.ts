@@ -1,5 +1,6 @@
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
 import {
+  incidentVerdict,
   isListedThreadLineage,
   type EnvironmentId,
   type FactoryOpsStrip,
@@ -992,11 +993,7 @@ export const make = Effect.gen(function* () {
       // a live human decision should publish a customer thread as blocked.
       if (board.sources.pager.status === "fresh") {
         for (const incident of board.incidents) {
-          if (
-            incident.threadId &&
-            !incident.closedAt &&
-            (incident.state === "ESCALATED" || incident.needsDecision)
-          )
+          if (incident.threadId && incidentVerdict(incident) === "needs_human")
             next.set(incident.threadId, { source: "pager", at: incident.startedAt });
         }
       }

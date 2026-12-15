@@ -111,6 +111,33 @@ export function taskLinks(t: Todo) {
   return [...links, ...(t.t3_threads ?? [])].filter((link) => !!link.thread_id);
 }
 
+// Only the current execution (or its legacy primary link) owns completion.
+// A thread in the related list may belong to a different machine or a past cycle.
+export function primaryTaskThread(t: Todo, environmentId: EnvironmentId) {
+  const link = t.execution?.thread_id
+    ? t.execution
+    : t.t3_thread_id
+      ? { thread_id: t.t3_thread_id, environment_id: t.t3_environment_id }
+      : t.t3_threads?.find((l) => l.role === "primary");
+  if (!link?.thread_id) return null;
+  const machine =
+    link.environment_id ??
+    taskLinks(t).find((l) => l.thread_id === link.thread_id && l.environment_id)?.environment_id;
+  return machine && machine !== environmentId ? null : link.thread_id;
+}
+
+export function settlementTask(t: Todo, owner: string | null) {
+  if (
+    !owner ||
+    t.owner !== owner ||
+    t.status === "done" ||
+    typeof t.revision !== "number" ||
+    !["task", "lever", "goal", "commitment", "errand"].includes(t.kind ?? "")
+  )
+    return null;
+  return { landmark: t.landmark?.trim() || t.title, revision: t.revision };
+}
+
 export function tasks(source: Source) {
   const records = new Map<string, Todo>();
   for (const t of [...source.nodes, ...(source.completed ?? source.completed_nodes ?? [])])

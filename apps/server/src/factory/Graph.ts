@@ -15,6 +15,8 @@ import {
   load,
   project,
   receipt,
+  primaryTaskThread,
+  settlementTask,
   taskLinks,
   tasks,
   type LocalThread,
@@ -148,23 +150,37 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       sources: { ...board.sources, checkin: { status: "fresh", asOf: data.generated_at ?? now } },
     } satisfies FactoryGraphResponse;
   });
-  const focus = Effect.fn("FactoryGraph.focus")(function* () {
+  const readLinks = Effect.fn("FactoryGraph.readLinks")(function* () {
     const data = yield* snapshot.pipe(Effect.option);
     const primaryOwner = yield* io.primaryOwner.pipe(Effect.orElseSucceed(() => null));
     const fixes = new Map<string, string>();
     const linked = new Map<string, Todo>();
-    const taskLinks: NonNullable<FactoryOpsStrip["taskLinks"]>[number][] = [];
+    const links = new Map<string, NonNullable<FactoryOpsStrip["taskLinks"]>[number]>();
     if (data._tag === "Some") {
       for (const t of tasks(data.value)) {
         if (t.owner && t.owner !== primaryOwner) continue;
         if (t.source_key?.startsWith("incident-wave2:"))
           fixes.set(t.source_key.slice("incident-wave2:".length), t.id);
+        const primary = primaryTaskThread(t, environmentId);
         for (const id of new Set(localIds(t))) {
-          if (linked.has(id)) continue;
+          const settlement = id === primary && settlementTask(t, primaryOwner);
+          // An older related chat must never mask an open primary task.
+          if (linked.has(id) && (!settlement || links.get(id)?.settlement)) continue;
           linked.set(id, t);
-          taskLinks.push({
+          links.set(id, {
+            ...(settlement ? { settlement } : {}),
             threadId: ThreadId.make(id),
             nodeId: t.id,
+            priority: t.effective_priority ?? t.priority ?? "p2",
+            ...(id === primary &&
+            t.kind !== "incident" &&
+            t.triage_state !== "parked" &&
+            t.triage_state !== "intake" &&
+            (t.status === "ready" || t.status === "active") &&
+            (!t.execution || t.execution.phase === "idle") &&
+            !t.blocked_by?.length
+              ? { planReady: true }
+              : {}),
             ...(t.kind === "errand" ? { errand: true } : {}),
             mode: t.mode === "ship" ? "ship" : "probe",
             phase:
@@ -177,6 +193,16 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         }
       }
     }
+    return { linked, taskLinks: [...links.values()], fixes };
+  });
+  let lastLinks: Effect.Success<ReturnType<typeof readLinks>> | undefined;
+  const focus = Effect.fn("FactoryGraph.focus")(function* (mode: "read" | "local") {
+    if (mode === "read") lastLinks = yield* readLinks();
+    const { linked, taskLinks, fixes } = lastLinks ?? {
+      linked: new Map<string, Todo>(),
+      taskLinks: [],
+      fixes: new Map<string, string>(),
+    };
     const reviews = yield* briefs.summaries(linked, reports);
     return { reviews, taskLinks, fixes };
   });

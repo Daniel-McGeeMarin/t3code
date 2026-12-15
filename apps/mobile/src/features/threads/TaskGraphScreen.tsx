@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   StackActions,
   useNavigation,
+  useIsFocused,
   usePreventRemove,
   type StaticScreenProps,
 } from "@react-navigation/native";
@@ -50,7 +51,7 @@ import {
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState, type ReactNode } from "react";
-import { Pressable, StyleSheet, ScrollView, View } from "react-native";
+import { Pressable, StyleSheet, ScrollView, View, type TextInputInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Path } from "react-native-svg";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -58,6 +59,8 @@ import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
+import { SearchField } from "../../components/ui/SearchField";
+import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { cn } from "../../lib/cn";
@@ -374,6 +377,13 @@ function NativeGraph({
   const [topTile, setTopTile] = useState(0);
   const ref = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const positioned = useRef(false);
+  const search = useRef<TextInputInstance>(null);
+  const focused = useIsFocused();
+  useHardwareKeyboardCommand(focused ? ["graphSearch", "focusSearch"] : [], () =>
+    search.current?.focus(),
+  );
+  const query = filter.query ?? "";
+  const label = gt`Search tasks…`;
   const layout = graphLayout(graphLayers(data, index, filter), index, size.width, {
     compact: true,
   });
@@ -422,6 +432,22 @@ function NativeGraph({
             />
           )}
         </View>
+        <View className="flex-row">
+          <SearchField
+            inputRef={search}
+            autoFocus={false}
+            accessibilityLabel={label}
+            clearAccessibilityLabel={gt`Clear search`}
+            placeholder={label}
+            value={query}
+            onChangeText={(text) => {
+              setTrace(null);
+              onFilter({ ...filter, query: text });
+              if (text.trim()) ref.current?.scrollTo({ y: 0, animated: false });
+              else positioned.current = false;
+            }}
+          />
+        </View>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -460,7 +486,14 @@ function NativeGraph({
         contentInsetAdjustmentBehavior="automatic"
         ref={ref}
         className="flex-1"
-        contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        contentContainerStyle={{
+          paddingBottom: insets.bottom + 16,
+          paddingTop: query.trim()
+            ? Math.max(0, (size.height - layout.height - insets.bottom - 16) / 2)
+            : 0,
+        }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         onLayout={(e) =>
           setSize({ width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height })
@@ -474,7 +507,7 @@ function NativeGraph({
                 y: Math.max(0, previous.y + (previous.height - size.height) / 2),
                 animated: false,
               });
-            else jump();
+            else if (!query.trim()) jump();
           }
         }}
         scrollEventThrottle={32}
@@ -1177,7 +1210,7 @@ function NativeInspector({
   const changed = prompt !== (node.starterPrompt ?? "");
   const obsolete = changed && draft?.revision !== node.revision;
   const projects = useProjects().filter((p) => p.environmentId === environmentId && !p.archivedAt);
-  const projectId = chosen ?? matchTaskProject(node.project, projects);
+  const projectId = matchTaskProject(node.project, projects, chosen);
   const leverage = leverageLabel(node, index, m);
   const phase = taskPhase(node);
   const done = phase === "completed";
@@ -1221,7 +1254,7 @@ function NativeInspector({
         <BarButton
           tone="primary"
           label={gt`Chat about this`}
-          disabled={disabled || (!projectId && projects.length > 1)}
+          disabled={disabled}
           onPress={() => void start()}
         />
       </View>
@@ -1252,9 +1285,7 @@ function NativeInspector({
           tone="primary"
           fullWidth
           onPress={() => void start()}
-          disabled={
-            disabled || obsolete || node.blockedBy.length > 0 || (!projectId && projects.length > 1)
-          }
+          disabled={disabled || obsolete || node.blockedBy.length > 0}
         />
       </>
     ) : null;

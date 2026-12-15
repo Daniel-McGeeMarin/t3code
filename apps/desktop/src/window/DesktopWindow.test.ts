@@ -12,8 +12,11 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Electron from "electron";
 import { vi } from "vite-plus/test";
 
+const menuPopup = vi.hoisted(() => vi.fn());
+
 vi.mock("electron", async (importOriginal) => ({
   ...(await importOriginal<typeof import("electron")>()),
+  Menu: { getApplicationMenu: () => ({ popup: menuPopup }) },
   session: {
     fromPartition: vi.fn(() => ({
       getUserAgent: vi.fn(() => "Mozilla/5.0 Electron/41.5.0 t3code/1.2.3"),
@@ -522,6 +525,78 @@ describe("DesktopWindow", () => {
             }),
           ),
         );
+      }),
+  );
+
+  it.effect.each(["linux", "win32", "darwin"] as const)(
+    "keeps Alt shortcuts in the renderer and opens the menu only on the platform gesture (%s)",
+    (platform) =>
+      Effect.gen(function* () {
+        const fake = makeFakeBrowserWindow();
+        const layer = layerTest({
+          window: fake.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+          platform,
+        });
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.createMain;
+        }).pipe(Effect.provide(layer));
+
+        const beforeInput = fake.webContentsListeners.get("before-input-event");
+        assert.isDefined(beforeInput);
+        const event = { preventDefault: vi.fn() };
+        const key = (
+          type: string,
+          name: string,
+          code: string,
+          modifiers: Partial<Electron.Input>,
+        ) =>
+          beforeInput(event, {
+            type,
+            key: name,
+            code,
+            isAutoRepeat: false,
+            meta: false,
+            control: false,
+            alt: false,
+            shift: false,
+            ...modifiers,
+          });
+        const altDown = () => key("keyDown", "Alt", "AltLeft", { alt: true });
+        const altUp = () => key("keyUp", "Alt", "AltLeft", {});
+        menuPopup.mockClear();
+        for (const [name, code] of [
+          ["g", "KeyG"],
+          ["a", "KeyA"],
+          ["ArrowUp", "ArrowUp"],
+          ["ArrowDown", "ArrowDown"],
+        ] as const) {
+          altDown();
+          key("keyDown", name, code, { alt: true });
+          key("keyUp", name, code, { alt: true });
+          altUp();
+        }
+        altDown();
+        fake.windowListeners.get("blur")?.();
+        altUp();
+        key("keyDown", "F10", "F10", { shift: true });
+        key("keyUp", "F10", "F10", { shift: true });
+        assert.equal(menuPopup.mock.calls.length, 0);
+
+        // A window manager can consume the other key, leaving just the Alt tap.
+        altDown();
+        altUp();
+        assert.equal(menuPopup.mock.calls.length, platform === "win32" ? 1 : 0);
+        assert.equal(event.preventDefault.mock.calls.length, 0);
+        assert.isFalse(fake.setIgnoreMenuShortcuts.mock.calls.some(([ignore]) => ignore));
+
+        menuPopup.mockClear();
+        key("keyDown", "F10", "F10", { control: true, shift: true });
+        key("keyDown", "F10", "F10", { control: true, shift: true, isAutoRepeat: true });
+        key("keyUp", "F10", "F10", { control: true, shift: true });
+        assert.equal(menuPopup.mock.calls.length, platform === "linux" ? 1 : 0);
       }),
   );
 

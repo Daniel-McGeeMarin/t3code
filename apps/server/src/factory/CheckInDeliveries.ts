@@ -2,7 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { list, taskLinks } from "./GraphSource.ts";
+import { list, primaryTaskThread, taskLinks } from "./GraphSource.ts";
 import { digest } from "./BoardProjection.ts";
 import { decode, type SourceIO } from "./SourceIO.ts";
 import { decodeFields, invalid } from "./ThreadLedger.ts";
@@ -161,16 +161,7 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
       .pipe(Effect.flatMap(list));
     for (const task of todos) {
       if (task.owner !== primaryOwner || task.status === "done") continue;
-      const link = task.execution?.thread_id
-        ? task.execution
-        : task.t3_thread_id
-          ? { thread_id: task.t3_thread_id, environment_id: task.t3_environment_id }
-          : task.t3_threads?.find((l) => l.role === "primary");
-      if (
-        link?.thread_id !== threadId ||
-        (link.environment_id && link.environment_id !== environmentId)
-      )
-        continue;
+      if (primaryTaskThread(task, environmentId) !== threadId) continue;
       if (typeof task.revision !== "number") return yield* invalid("Missing task revision.");
       const { todo } = yield* io
         .todo("POST", "/" + encodeURIComponent(task.id) + "/done", {

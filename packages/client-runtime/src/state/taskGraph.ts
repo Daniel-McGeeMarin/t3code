@@ -13,6 +13,7 @@ export type TaskBand = (typeof taskBands)[number];
 export type Task = FactoryGraphNode;
 export const taskPriorities = ["p0", "p1", "p2", "p3"] as const;
 export type GraphFilter = {
+  readonly query?: string;
   readonly allOwners: boolean;
   readonly coreOnly: boolean;
   readonly includeParked: boolean;
@@ -194,17 +195,21 @@ export interface TaskProject {
   readonly title: string;
   readonly workspaceRoot: string;
 }
-export function matchTaskProject(project: string | null, projects: readonly TaskProject[]) {
-  if (projects.length === 1) return projects[0]!.id;
-  if (!project?.trim()) return null;
+export function matchTaskProject(
+  project: string | null,
+  projects: readonly TaskProject[],
+  chosen?: ProjectId | null,
+) {
+  if (chosen && projects.some((p) => p.id === chosen)) return chosen;
+  if (!project?.trim()) return projects[0]?.id ?? null;
   const name = project.trim().toLowerCase();
-  const matching = projects.filter(
+  const matching = projects.find(
     (p) =>
       p.title.toLowerCase() === name ||
-      p.workspaceRoot === project ||
+      p.workspaceRoot === project.trim() ||
       p.workspaceRoot.toLowerCase().endsWith("/" + name),
   );
-  return matching.length === 1 ? matching[0]!.id : null;
+  return (matching ?? projects[0])?.id ?? null;
 }
 
 export function teammate(node: Task, index: GraphIndex) {
@@ -299,6 +304,14 @@ export function visibleTask(node: Task, index: GraphIndex, filter: GraphFilter) 
   // Incoming personal work waits in Intake. A teammate's blocker can already affect a placed task.
   const external = !!teammate(node, index);
   if (!matchesFilters(node, filter, external)) return false;
+  const query = filter.query?.trim().toLowerCase();
+  if (
+    query &&
+    ![node.landmark, node.title, node.description, node.project, node.owner, node.id].some(
+      (value) => value?.toLowerCase().includes(query),
+    )
+  )
+    return false;
   if (filter.allOwners || !external) return true;
   const own = (id: string) => {
     const neighbor = index.tasks.get(id);

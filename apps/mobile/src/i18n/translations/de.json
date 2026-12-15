@@ -14299,7 +14299,6 @@
   "8ad2585e61ed7198": "Im Graphen öffnen",
   "04a7be320ef8054a": ["Nächste Anfrage (", ["page"], "/", ["total"], ")"],
   "0987e951f083bd59": "Deine Antwort konnte nicht bestätigt werden.",
-  "e173722252460347": "Antwort gespeichert",
   "9ff3808a882a35c7": ["Grund für die Wahl von „", ["choice"], "“"],
   "c91d2d65854a0683": "Parken",
   "7b1320f27522d9a0": "Bei Verzögerung",
@@ -14334,5 +14333,9 @@
   "64be234981016a96": "Keine aktiven Vorfälle",
   "c83b40e206076ede": "Kürzlich · 24 Stunden",
   "f8f2d2d4d234a4e7": "Keine kürzlichen Vorfälle",
-  "297f415036fbc412": "Verlauf"
+  "297f415036fbc412": "Verlauf",
+  "ca8c4658341b4daa": [["landmark"], " in Check-In als erledigt markieren?"],
+  "5ecf4ad2b003c0c6": "Offen lassen",
+  "cc21a0738c669cc1": "Aufgaben suchen…",
+  "b2b12519d38db6ae": "Warten auf einen Platz"
 }

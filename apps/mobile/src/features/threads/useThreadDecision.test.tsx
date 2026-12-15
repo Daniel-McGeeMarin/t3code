@@ -58,6 +58,7 @@ it.each(["finish", "continue", "park"])(
       await Promise.all([panel.choose(option), panel.choose(option)]);
     });
     expect(answers).toEqual([{ ...thread, id: "review", revision: "rev", optionId: id }]);
+    expect(panel.state).toBe("saved");
     expect(panel.quickActions).toEqual([]);
   },
 );

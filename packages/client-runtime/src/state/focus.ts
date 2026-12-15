@@ -16,7 +16,8 @@ import type { EnvironmentThreadShell } from "./models.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import { resolveThreadListStatus } from "./threadStatus.ts";
 
-export const focusLanes = ["blocked", "now", "review", "working"] as const;
+const MAX_ATTENTION_SLOTS = 4;
+export const focusLanes = ["blocked", "now", "review", "waiting", "working"] as const;
 export type FocusLane = (typeof focusLanes)[number];
 export type FocusMode = "focus" | "all";
 export interface FocusServer {
@@ -93,7 +94,6 @@ export interface FocusRow {
 /** A completed turn can still be waiting for a decision. Show the live
  * obligation before the last-turn badge on both clients. */
 export function focusRowLabel(row: FocusRow, resolve: M = mFallback) {
-  if (row.wall === "review_budget") return resolve(msg("Ready for review"));
   if (row.wall === "decision") return resolve(msg("Decision"));
   if (row.wall === "needs_human") return resolve(msg("Input"));
   if (row.externalWait) return resolve(msg("Waiting"));
@@ -114,6 +114,7 @@ export const defaultFocusExpansion: FocusExpansion = {
   blocked: true,
   now: true,
   review: true,
+  waiting: false,
   working: false,
 };
 export function visibleFocusRows(view: FocusView, lane: FocusLane, expanded: FocusExpansion) {
@@ -168,15 +169,49 @@ export function pendingDecisions(
     .map((item) => ({ item, fresh: !!server && itemIsFresh(server, item) }));
 }
 
+/** Use the server's owned primary link, never infer ownership from a matching thread ID. */
+export function settlementTask(
+  servers: readonly FocusServer[],
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+) {
+  const server = servers.find((s) => s.environmentId === environmentId);
+  if (
+    server?.status !== "live" ||
+    server.board?.environmentId !== environmentId ||
+    server.board.sources.checkin.status !== "fresh"
+  )
+    return null;
+  const link = server.board.taskLinks?.find((t) => t.threadId === threadId);
+  if (!link?.settlement) return null;
+  const errand = link.errand === true;
+  return {
+    landmark: link.settlement.landmark,
+    errand,
+    input: {
+      environmentId,
+      action: "done" as const,
+      nodeId: link.nodeId,
+      expectedRevision: link.settlement.revision,
+      settlement: { threadId, errand },
+    },
+  };
+}
+
 export function threadActions(
   servers: readonly FocusServer[],
   thread: ScopedThreadRef,
   selected: string | null,
 ) {
   const { environmentId, threadId } = thread;
-  const task = servers
-    .find((s) => s.environmentId === environmentId)
-    ?.board?.taskLinks?.find((t) => t.threadId === threadId);
+  const server = servers.find((s) => s.environmentId === environmentId);
+  const board = server?.board;
+  const task = board?.taskLinks?.find((t) => t.threadId === threadId);
+  const linked = (i: FocusIncident) => i.threadId === threadId && i.environmentId === environmentId;
+  const watch =
+    server?.status === "live" && board?.sources.pager.status === "fresh"
+      ? (board.incidents.find(linked) ?? board.customerWatchHistory?.find(linked))
+      : undefined;
   const requests = pendingDecisions(servers, environmentId, threadId);
   const pages = requests.filter(({ item }) => item.options.length > 0);
   const index = Math.max(
@@ -188,7 +223,7 @@ export function threadActions(
   const incident = incidentId
     ? requests.find(({ item }) => item.kind === "incident" && item.incidentId === incidentId)?.item
     : undefined;
-  return { task, pages, index, current, incident };
+  return { task, pages, index, current, incident, watch };
 }
 
 export function decisionSummary(item: FocusItem, resolve: M = mFallback) {
@@ -259,7 +294,10 @@ export function selectCustomerWatchHistory(servers: readonly FocusServer[]) {
         decisions.set(item.incidentId, item);
     }
     for (const incident of [...board.incidents, ...(board.customerWatchHistory ?? [])]) {
-      const outcome = incident.verdict ?? incidentVerdict(incident);
+      const outcome =
+        incident.activeAlarms === undefined && incident.verdict
+          ? incident.verdict
+          : incidentVerdict(incident);
       const closed = outcome === "resolved" || outcome === "false_alarm";
       const decision = closed ? undefined : decisions.get(incident.id);
       const id = decision?.threadId ?? incident.threadId;
@@ -272,7 +310,9 @@ export function selectCustomerWatchHistory(servers: readonly FocusServer[]) {
       if (thread && !stale && (decision?.source === "workflows" || !chats.has(incident.generation)))
         chats.set(incident.generation, thread);
       const verdict =
-        !closed && (incident.needsDecision || decision?.source === "workflows")
+        incident.activeAlarms === undefined &&
+        !closed &&
+        (incident.needsDecision || decision?.source === "workflows")
           ? "needs_human"
           : outcome;
       const tone = verdict === "needs_human" ? "red" : verdict === "diagnosing" ? "amber" : "green";
@@ -381,6 +421,7 @@ const dependsOn: Record<FocusLane, readonly FocusSource[]> = {
   blocked: ["threads", "workflows", "pager"],
   now: ["checkin"],
   review: ["threads", "checkin"],
+  waiting: ["threads", "checkin"],
   working: ["checkin", "outgoing", "threads"],
 };
 function shelfStatus(
@@ -430,7 +471,8 @@ export function selectFocus(input: {
   const reviews = new Map<string, FocusOverview>();
   const planning = new Set<string>();
   const tasks = new Map<string, NonNullable<FactoryOpsStrip["taskLinks"]>[number]>();
-  const occupied = new Set<number>();
+  const shipping = new Set<string>();
+  const reviewRequests = new Set<string>();
   const permitted = (t: EnvironmentThreadShell) =>
     !t.archivedAt &&
     !t.deletedAt &&
@@ -463,6 +505,10 @@ export function selectFocus(input: {
       const key = scopedThreadKey({ environmentId, threadId });
       if (admit(key, "now")) planning.add(key);
     }
+    for (const threadId of board.shipping ?? []) {
+      const key = scopedThreadKey({ environmentId, threadId });
+      if (admit(key, "working")) shipping.add(key);
+    }
     for (const r of board.reviews ?? []) {
       const key = scopedThreadKey({ environmentId, threadId: r.threadId });
       if (known.has(key) && admit(key, "review")) reviews.set(key, r);
@@ -484,9 +530,13 @@ export function selectFocus(input: {
         continue;
       }
       if (!itemIsFresh(s, item)) continue;
+      if (item.kind === "review_budget" && item.options.length) {
+        if (admit(key, "review")) reviewRequests.add(key);
+        continue;
+      }
       if (
         !(item.kind === "needs_human" && item.source === "threads") &&
-        !((item.kind === "decision" || item.kind === "review_budget") && item.options.length > 0)
+        !(item.kind === "decision" && item.options.length > 0)
       )
         continue;
       if (admit(key, "blocked") && !walls.has(key)) walls.set(key, item);
@@ -500,15 +550,24 @@ export function selectFocus(input: {
       }
       if (slot.source !== "checkin" || incidents.has(key) || slots.has(key) || !admit(key, "now"))
         continue;
-      if (slot.activeSlot !== undefined) {
-        if (slot.activeSlot < 1 || slot.activeSlot > 4 || occupied.has(slot.activeSlot)) continue;
-        occupied.add(slot.activeSlot);
-      }
+      if (
+        slot.activeSlot !== undefined &&
+        (slot.activeSlot < 1 || slot.activeSlot > MAX_ATTENTION_SLOTS)
+      )
+        continue;
       slots.set(key, slot);
     }
   }
   const now = Date.parse(input.now);
-  const rows: Record<FocusLane, FocusRow[]> = { blocked: [], now: [], review: [], working: [] };
+  const rows: Record<FocusLane, FocusRow[]> = {
+    blocked: [],
+    now: [],
+    review: [],
+    waiting: [],
+    working: [],
+  };
+  const attention: { row: FocusRow; lane: "now" | "review"; priority: number; started: boolean }[] =
+    [];
   for (const [key, thread] of listed) {
     if (!permitted(thread) || incidents.has(key)) continue;
     const wall = walls.get(key);
@@ -525,6 +584,8 @@ export function selectFocus(input: {
     const errand = task ? task.errand : thread.source.tags?.includes("errand");
     const cached = reviews.get(key);
     const plan = planning.has(key);
+    const requested = reviewRequests.has(key);
+    const closing = shipping.has(key) && !requested;
     const overview =
       !plan && cached && (!cached.runId || cached.runId === run?.runId) ? cached : undefined;
     const active =
@@ -544,22 +605,27 @@ export function selectFocus(input: {
       (duration >= 120_000 || spawned || errand || task?.mode === "probe");
     const ready =
       !plan &&
-      !active &&
-      (overview ||
-        complete ||
-        task?.phase === "ready_for_review" ||
-        thread.hasActionableProposedPlan);
+      !closing &&
+      (requested ||
+        (!active &&
+          (overview ||
+            complete ||
+            task?.phase === "ready_for_review" ||
+            thread.hasActionableProposedPlan)));
     const authored = Date.parse(thread.latestUserAuthoredMessageAt ?? "");
     const steering = now >= authored && now - authored < 120_000 && !thread.blockedOnThreadWait;
     const high = input.highPriorityThreadKeys?.has(key);
-    const commitment = !errand && (plan || !!slot || !!thread.pinnedAt || high || steering);
+    const commitment =
+      plan ||
+      (!errand &&
+        (!!slot || !!thread.pinnedAt || high || steering || (!active && task?.planReady)));
     const lane = human
       ? "blocked"
       : ready
         ? "review"
-        : commitment && (plan || !wait)
+        : !closing && commitment && (plan || !wait)
           ? "now"
-          : active || wait || plan
+          : active || wait || closing
             ? "working"
             : null;
     if (!lane) continue;
@@ -569,46 +635,60 @@ export function selectFocus(input: {
           ? 0
           : status === "approval"
             ? 1
-            : wall?.kind === "review_budget"
-              ? 3
-              : 2
-        : lane === "now"
-          ? slot
+            : 2
+        : lane === "working"
+          ? 8
+          : lane === "review" || plan
             ? 4
-            : plan || high || thread.pinnedAt
+            : slot || high || thread.pinnedAt
               ? 5
-              : 6
-          : lane === "review"
-            ? 7
-            : 8;
-    rows[lane].push({
+              : 6;
+    const row: FocusRow = {
       thread,
       rank,
       receded: state.status !== "live",
       deadlineAt: wall?.deadlineAt ?? wait?.deadlineAt ?? slot?.deadlineAt ?? null,
       ...(wall ? { wall: wall.kind } : {}),
-      ...(lane === "now" && slot?.activeSlot ? { slot: slot.activeSlot } : {}),
       ...(lane === "working" && wait ? { externalWait: true } : {}),
       ...(overview ? { overview } : {}),
-    });
+    };
+    if (lane === "blocked" || lane === "working") rows[lane].push(row);
+    else {
+      const priority = ["p0", "p1", "p2", "p3"].indexOf(task?.priority?.toLowerCase() ?? "");
+      attention.push({
+        row,
+        lane,
+        priority: priority < 0 ? Infinity : priority,
+        started: active || plan,
+      });
+    }
   }
   rows.blocked.sort((a, b) => a.rank - b.rank);
   const extraBlocked = rows.blocked.splice(2);
-  rows.now.sort((a, b) => a.rank - b.rank);
-  for (const row of rows.now.splice(4)) {
-    const t = row.thread;
-    if (
-      planning.has(keyOf(t)) ||
-      (t.runtime &&
-        ["preparing", "queued", "starting", "running", "waiting"].includes(t.runtime.status))
-    )
-      rows.working.push({ ...row, rank: 8 });
+  // Reserve pins only after removing blocked, parked and settled threads.
+  // A review returning to Plan keeps its place among already started tasks.
+  attention.sort((a, b) => a.priority - b.priority || a.row.rank - b.row.rank);
+  const occupied = new Map<number, (typeof attention)[number]>();
+  const queue = [];
+  for (const item of attention) {
+    const pin = slots.get(keyOf(item.row.thread))?.activeSlot;
+    if (pin && !occupied.has(pin)) occupied.set(pin, item);
+    else queue.push(item);
+  }
+  let next = 0;
+  for (let slot = 1; slot <= MAX_ATTENTION_SLOTS; slot++) {
+    const item = occupied.get(slot) ?? queue[next++];
+    if (item) rows[item.lane].push({ ...item.row, slot });
+  }
+  for (const { lane, row, started } of queue.slice(next)) {
+    if (lane === "review") rows.waiting.push(row);
+    else if (started) rows.working.push({ ...row, rank: 8 });
   }
   rows.working.sort((a, b) => (a.deadlineAt ?? "~").localeCompare(b.deadlineAt ?? "~"));
   const asOf = servers.flatMap((s) => (s.board ? [s.board.updatedAt] : [])).sort()[0] ?? null;
   const over = servers.reduce((total, s) => {
     const cap = s.board?.activeSlots.cap;
-    const count = rows.now.filter(
+    const count = [...rows.now, ...rows.review].filter(
       (r) => r.thread.environmentId === s.environmentId && slots.has(keyOf(r.thread)),
     ).length;
     return total + (cap == null ? 0 : Math.max(0, count - cap));
@@ -623,6 +703,7 @@ export function selectFocus(input: {
     blocked: shelf("blocked"),
     now: shelf("now"),
     review: shelf("review"),
+    waiting: shelf("waiting"),
     working: shelf("working"),
   };
   return {

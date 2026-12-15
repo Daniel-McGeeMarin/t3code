@@ -1,3 +1,4 @@
+import { defaultFocusExpansion } from "@t3tools/client-runtime/state/focus";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
 import {
   areAllVisibleThreadsSelected,
@@ -126,16 +127,16 @@ it("uses Focus's scoped shelves, normal thread rows and a collapsed Working coun
       },
     },
   ] as const;
-  const rows = (expand: boolean) => {
+  const rows = (expand: boolean, reviews: EnvironmentThreadShell[] = [], showWaiting = false) => {
     const layout = buildThreadListV2Items({
-      threads: [waiting, needed],
+      threads: [waiting, needed, ...reviews],
       environmentId: null,
       now: NOW,
       searchQuery: "",
       focus: {
         servers,
-        allThreads: [child, waiting, needed],
-        expanded: { blocked: true, now: true, review: true, working: expand },
+        allThreads: [child, waiting, needed, ...reviews],
+        expanded: { ...defaultFocusExpansion, waiting: showWaiting, working: expand },
       },
     });
     return buildThreadListV2ListItems({
@@ -152,6 +153,24 @@ it("uses Focus's scoped shelves, normal thread rows and a collapsed Working coun
     "focus-review",
     "focus-working",
   ]);
+  const reviews = Array.from({ length: 12 }, (_, i) =>
+    makeThread({
+      id: ThreadId.make("task-" + i),
+      title: "Task " + i,
+      hasActionableProposedPlan: true,
+    }),
+  );
+  const collapsed = rows(false, reviews);
+  expect(collapsed.map((i) => i.key).slice(-2)).toEqual(["focus-waiting", "focus-working"]);
+  expect(collapsed.filter((i) => i.key.startsWith("brief-"))).toHaveLength(4);
+  expect(
+    collapsed.filter((i) => i.type === "v2-thread" && i.timeLabel?.startsWith("Slot ")),
+  ).toHaveLength(4);
+  const expanded = rows(false, reviews, true);
+  expect(expanded.filter((i) => i.key.startsWith("brief-"))).toHaveLength(12);
+  expect(
+    expanded.filter((i) => i.type === "v2-thread" && i.timeLabel?.startsWith("Slot ")),
+  ).toHaveLength(4);
   expect(rows(true).at(-1)).toMatchObject({
     type: "v2-thread",
     item: { thread: waiting },

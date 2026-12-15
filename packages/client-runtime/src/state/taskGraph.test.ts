@@ -122,6 +122,35 @@ describe("Task graph", () => {
     expect(taskCardLabel(task("d"), true)).toBe("Standalone");
     expect(taskCardLabel(task("d", { mode: "probe" }), true)).toBe("Standalone");
   });
+  it("searches visible task fields without including adjacent nodes or losing owner filters", () => {
+    const data = {
+      ...graph(),
+      primaryOwner: "local",
+      completedNodes: [],
+      nodes: [
+        task("t-42", {
+          landmark: "Green lane",
+          title: "Speed up builds",
+          project: "Demo",
+          description: "Nightly batch",
+          owner: "local",
+        }),
+        task("blocker", { owner: "remote" }),
+        task("unrelated", { owner: "remote" }),
+      ],
+      edges: [edge("blocker", "t-42")],
+    };
+    const index = graphIndex(data);
+    const results = (query: string) =>
+      graphLayers(data, index, { ...initialGraphFilter, query }).flatMap((layer) =>
+        layer.rows.flat().map((n) => n.id),
+      );
+    for (const query of [" GREEN ", "builds", "demo", "nightly", "local", "T-42"])
+      expect(results(query)).toEqual(["t-42"]);
+    expect(results("remote")).toEqual(["blocker"]);
+    expect(results("unknown")).toEqual([]);
+    expect(results("")).toEqual(["blocker", "t-42"]);
+  });
   it("shows only direct teammate dependencies of visible personal tasks until All owners is enabled", () => {
     const other = (id: string) => task(id, { owner: "teammate" });
     const data = {
@@ -342,7 +371,7 @@ describe("Task graph", () => {
       nodeId: "old",
     });
   });
-  it("only chooses a unique project when dispatching to a machine with several workspaces", () => {
+  it("prefers the first matching workspace and falls back to the first available workspace", () => {
     const repos = ["alpha", "beta"].map((name) => ({
       id: ProjectId.make(name),
       title: name,
@@ -350,10 +379,14 @@ describe("Task graph", () => {
     }));
     expect(matchTaskProject("BETA", repos)).toBe("beta");
     expect(matchTaskProject("/repo/alpha", repos)).toBe("alpha");
-    expect(
-      matchTaskProject("beta", [...repos, { ...repos[1]!, id: ProjectId.make("copy") }]),
-    ).toBeNull();
-    expect(matchTaskProject(null, repos)).toBeNull();
+    expect(matchTaskProject("beta", [...repos, { ...repos[1]!, id: ProjectId.make("copy") }])).toBe(
+      "beta",
+    );
+    expect(matchTaskProject(null, repos)).toBe("alpha");
+    expect(matchTaskProject("beta", repos, repos[0]!.id)).toBe("alpha");
+    expect(matchTaskProject("beta", repos, ProjectId.make("archived"))).toBe("beta");
+    expect(matchTaskProject("missing", repos)).toBe("alpha");
+    expect(matchTaskProject(null, [])).toBeNull();
     expect(matchTaskProject(null, repos.slice(1))).toBe("beta");
   });
 });

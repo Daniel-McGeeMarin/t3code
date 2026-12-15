@@ -75,6 +75,12 @@ vi.mock("@tanstack/react-router", () => ({
     navigate: async () => {},
   }),
 }));
+vi.mock("../state/focus", async () => ({
+  focusEnvironment: {
+    graphAction: "graphAction",
+    servers: (await import("effect/reactivity")).Atom.make([]),
+  },
+}));
 vi.mock("../state/session", () => ({
   environmentSession: { sessionStateAtom: "session" },
   readEnvironmentScope: (environmentId: string, scope: string) =>

@@ -14119,7 +14119,6 @@
   "8ad2585e61ed7198": "Öppna i grafen",
   "04a7be320ef8054a": ["Nästa förfrågan (", ["page"], "/", ["total"], ")"],
   "0987e951f083bd59": "Det gick inte att bekräfta ditt svar.",
-  "e173722252460347": "Svaret sparat",
   "9ff3808a882a35c7": ["Anledning till valet av ", ["choice"]],
   "c91d2d65854a0683": "Pausa",
   "7b1320f27522d9a0": "Om det här får vänta",
@@ -14154,5 +14153,9 @@
   "64be234981016a96": "Inga aktiva incidenter",
   "c83b40e206076ede": "Senaste 24 timmarna",
   "f8f2d2d4d234a4e7": "Inga nyligen inträffade incidenter",
-  "297f415036fbc412": "Historik"
+  "297f415036fbc412": "Historik",
+  "ca8c4658341b4daa": ["Markera ", ["landmark"], " som klar i Check-In?"],
+  "5ecf4ad2b003c0c6": "Lämna öppen",
+  "cc21a0738c669cc1": "Sök uppgifter…",
+  "b2b12519d38db6ae": "Väntar på plats"
 }

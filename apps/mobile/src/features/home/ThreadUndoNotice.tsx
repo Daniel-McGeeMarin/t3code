@@ -4,6 +4,7 @@ import { useKeyboardState } from "react-native-keyboard-controller";
 import { Platform, View } from "react-native";
 import { part, plural, useGT } from "gt-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Button } from "../../components/ui/Button";
 import { Toast } from "../../components/ui/Toast";
 import {
   useDeviceType,
@@ -19,6 +20,7 @@ import {
 import { FabTopContext } from "./FabScrollContext";
 import { HostPressurePill, type OpenThread } from "./HostPressurePill";
 import {
+  answerCheckInPrompt,
   dismissThreadUndoNotice,
   readThreadUndoNotice,
   useThreadUndoNotice,
@@ -100,6 +102,7 @@ export function ThreadUndoNotice(props: {
     const height = measuredHeight ?? pillHeight.current;
     props.onClearanceChange(height === null ? 0 : bottom + height + 8);
   };
+  const prompt = notice?.prompts?.[0];
   const noticeCount = notice?.count ?? 1;
   const undoMessage =
     notice === null
@@ -163,7 +166,10 @@ export function ThreadUndoNotice(props: {
         />
       ) : (
         <Toast
-          message={undoMessage}
+          message={
+            prompt ? gt`Mark ${{ landmark: prompt.landmark }} done in Check-In?` : undoMessage
+          }
+          expanded={!!prompt}
           action={{
             label: gt`Undo`,
             onPress: () => {
@@ -175,7 +181,23 @@ export function ThreadUndoNotice(props: {
             // A newer action can replace the notice while the swipe is animating out.
             if (readThreadUndoNotice() === notice) dismissThreadUndoNotice();
           }}
-        />
+        >
+          {prompt ? (
+            <View className="flex-row flex-wrap justify-end gap-1">
+              <Button
+                size="compact"
+                label={gt`Keep open`}
+                onPress={() => answerCheckInPrompt(prompt, false)}
+              />
+              <Button
+                size="compact"
+                tone="primary"
+                label={gt`Mark done`}
+                onPress={() => answerCheckInPrompt(prompt, true)}
+              />
+            </View>
+          ) : null}
+        </Toast>
       )}
     </View>
   );

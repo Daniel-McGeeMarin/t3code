@@ -15354,7 +15354,6 @@
   "8ad2585e61ed7198": "Otwórz na grafie",
   "04a7be320ef8054a": ["Następna prośba (", ["page"], "/", ["total"], ")"],
   "0987e951f083bd59": "Nie udało się potwierdzić odpowiedzi.",
-  "e173722252460347": "Zapisano odpowiedź",
   "9ff3808a882a35c7": ["Powód wyboru „", ["choice"], "”"],
   "c91d2d65854a0683": "Odłóż",
   "7b1320f27522d9a0": "Skutki opóźnienia",
@@ -15389,5 +15388,9 @@
   "64be234981016a96": "Brak aktywnych incydentów",
   "c83b40e206076ede": "Ostatnie 24 godziny",
   "f8f2d2d4d234a4e7": "Brak ostatnich incydentów",
-  "297f415036fbc412": "Historia"
+  "297f415036fbc412": "Historia",
+  "ca8c4658341b4daa": ["Oznaczyć ", ["landmark"], " jako ukończone w Check-In?"],
+  "5ecf4ad2b003c0c6": "Pozostaw otwarte",
+  "cc21a0738c669cc1": "Szukaj zadań…",
+  "b2b12519d38db6ae": "Czeka na miejsce"
 }

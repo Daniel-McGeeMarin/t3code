@@ -8,17 +8,22 @@ import {
   type FactoryGraphAction,
   type FactoryGraphActionResult,
 } from "@t3tools/contracts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
+import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import { digest } from "./BoardProjection.ts";
 import {
   load,
   project as projectGraph,
   receipt,
+  primaryTaskThread,
+  settlementTask,
   taskLinks,
   todo,
   type Todo,
@@ -85,12 +90,68 @@ function coordination(task: Todo, graph: readonly Todo[]) {
     : "";
 }
 
+// Resolve launch policy at click time. A previous chat's per-thread choices are never defaults.
+export const makeLaunchDefaults = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const folders = yield* ManagedProjectFolders;
+  const settings = yield* ServerSettingsService;
+  return Effect.fn("GraphActions.launchDefaults")(function* (task?: {
+    workspace: string;
+    projectId: ProjectId | undefined;
+  }) {
+    const scratch = folders.ensureScratchProject.pipe(
+      Effect.mapError(
+        (cause) => new FactoryError({ status: 503, cause, message: "Could not open a workspace." }),
+      ),
+    );
+    const selected = task ? (task.projectId ?? null) : (yield* scratch).projectId;
+    const workspace = task?.workspace ?? "";
+    const [project] = yield* sql<{ id: string; model: string | null }>`
+      SELECT p.project_id id, p.default_model_selection_json model
+      FROM projection_projects p
+      WHERE p.deleted_at IS NULL AND p.archived_at IS NULL
+        AND (${selected} IS NULL OR p.project_id=${selected})
+      ORDER BY (${workspace} <> '' AND (lower(p.title)=lower(${workspace}) OR p.workspace_root=${workspace} OR
+        lower(substr(p.workspace_root,-length(${workspace})-1))=lower('/'||${workspace}))) DESC,
+        p.created_at,p.project_id LIMIT 1`;
+    if (task?.projectId && !project)
+      return yield* invalid("The selected workspace is no longer available.");
+    const projectId = project
+      ? ProjectId.make(project.id)
+      : (selected ?? (yield* scratch).projectId);
+    const current = yield* settings.getSettings.pipe(
+      Effect.mapError(
+        (cause) =>
+          new FactoryError({ status: 503, cause, message: "Could not read launch settings." }),
+      ),
+    );
+    const defaults = resolveProjectSettings(current, projectId, {
+      defaultModelSelection: Option.getOrNull(decodeModel(project?.model)),
+    }).settings;
+    return {
+      projectId,
+      titleRenamed: true,
+      modelSelection: defaults.defaultModelSelection ??
+        defaults.fallbackModelSelection ?? {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: DEFAULT_MODEL,
+        },
+      runtimeMode: defaults.defaultRuntimeMode,
+      interactionMode: "default",
+      workspaceStrategy: { type: "root" },
+      createdBy: "user",
+      creationSource: "server",
+    } as const;
+  });
+});
+
 export const make = Effect.fn("GraphActions.make")(function* (
   io: SourceIO,
   snapshot: Effect.Effect<readonly Todo[]>,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const launch = yield* ThreadLaunchService.ThreadLaunchService;
+  const defaults = yield* makeLaunchDefaults;
   const workflows = yield* Workflows.Workflows;
   const get = Effect.fn("GraphActions.get")(function* (id: string) {
     const r = yield* io.todo("GET", "/" + id).pipe(Effect.flatMap(receipt));
@@ -136,33 +197,10 @@ export const make = Effect.fn("GraphActions.make")(function* (
         });
       return { nodeId, environmentId, threadId: ThreadId.make(linked.thread_id) };
     }
-    const workspace = current.project?.trim() ?? "";
-    const projects = yield* sql<{ id: string; model: string | null; matched: number }>`
-      SELECT p.project_id id, coalesce(p.default_model_selection_json,
-        (SELECT json_extract(t.payload_json,'$.modelSelection') FROM orchestration_v2_projection_threads t
-         WHERE t.project_id=p.project_id AND t.deleted_at IS NULL ORDER BY t.updated_at DESC LIMIT 1)) model,
-         (lower(p.title)=lower(${workspace}) OR p.workspace_root=${workspace} OR
-           lower(substr(p.workspace_root,-length(${workspace})-1))=lower('/'||${workspace})) matched
-      FROM projection_projects p
-      WHERE p.deleted_at IS NULL AND p.archived_at IS NULL
-        AND (${input.projectId ?? null} IS NULL OR p.project_id=${input.projectId ?? null})
-      ORDER BY matched DESC,p.created_at,p.project_id LIMIT 2`;
-    const project = projects[0];
-    if (!project || (projects.length > 1 && (!project.matched || projects[1]?.matched)))
-      return yield* invalid("Choose a workspace for this agent.");
-    const launchOptions = {
-      projectId: ProjectId.make(project.id),
-      titleRenamed: true,
-      modelSelection: Option.getOrElse(decodeModel(project.model), () => ({
-        instanceId: ProviderInstanceId.make("codex"),
-        model: DEFAULT_MODEL,
-      })),
-      runtimeMode: "approval-required",
-      interactionMode: "default",
-      workspaceStrategy: { type: "root" },
-      createdBy: "user",
-      creationSource: "server",
-    } as const;
+    const launchOptions = yield* defaults({
+      workspace: current.project?.trim() || "",
+      projectId: input.projectId,
+    });
     if (input.action === "discuss") {
       const blocked = yield* downstream(current, environmentId);
       const text = [
@@ -452,7 +490,21 @@ export const make = Effect.fn("GraphActions.make")(function* (
         break;
       }
       case "done":
-        result = yield* post("done");
+        if (input.settlement) {
+          const { threadId, errand } = input.settlement;
+          const task = settlementTask(current, primaryOwner);
+          if (
+            !task ||
+            task.revision !== input.expectedRevision ||
+            primaryTaskThread(current, environmentId) !== threadId ||
+            errand !== (current.kind === "errand")
+          )
+            return yield* conflict();
+          const [settled] = yield* sql`SELECT 1 FROM orchestration_v2_projection_threads
+            WHERE thread_id=${threadId} AND deleted_at IS NULL AND json_extract(payload_json,'$.settledOverride')='settled'`;
+          if (!settled) return yield* conflict();
+        }
+        result = yield* post("done", input.settlement ? { notify_requester: false } : {});
         if (result.status !== "done") return yield* conflict();
         break;
       case "save_prompt": {

@@ -6,7 +6,13 @@ export interface ThreadUndoClaim {
   readonly finish: () => void;
 }
 
+export interface CheckInPrompt {
+  readonly landmark: string;
+  readonly markDone: () => Promise<void>;
+}
+
 type UndoNotice = {
+  readonly prompts?: readonly CheckInPrompt[];
   readonly action: "Settled" | "Snoozed" | "Unpinned";
   readonly count?: number;
   readonly sequence?: number;
@@ -39,6 +45,16 @@ ThreadUndo.subscribe(() => {
   if (notice !== null && !notice.claim.isCurrent()) dismissThreadUndoNotice();
 });
 
+export function answerCheckInPrompt(prompt: CheckInPrompt, complete: boolean) {
+  if (!notice || notice.prompts?.[0] !== prompt || !notice.claim.isCurrent()) return;
+  const prompts = notice.prompts.slice(1);
+  notice = { ...notice, prompts };
+  clearTimeout(expiry);
+  expiry = setTimeout(dismissThreadUndoNotice, prompts.length ? 12_000 : 5_000);
+  notify();
+  if (complete) void prompt.markDone();
+}
+
 export function showThreadUndoNotice(options: UndoNotice) {
   const sequence = options.sequence ?? ThreadUndo.nextSequence();
   if (!options.claim.isCurrent() || sequence < latestPublishedSequence) {
@@ -57,7 +73,7 @@ export function showThreadUndoNotice(options: UndoNotice) {
     },
   };
   notify();
-  expiry = setTimeout(dismissThreadUndoNotice, 5_000);
+  expiry = setTimeout(dismissThreadUndoNotice, options.prompts?.length ? 12_000 : 5_000);
 }
 
 export function useThreadUndoNotice() {

@@ -229,6 +229,7 @@ export function ThreadFocusShelf({
     blocked: gt`Blocked`,
     now: gt`Now`,
     review: gt`Ready for review`,
+    waiting: gt`Waiting for slot`,
     working: gt`Working`,
   }[kind];
   return (
@@ -236,7 +237,9 @@ export function ThreadFocusShelf({
       <ThreadShelfButton
         pane={pane}
         label={label}
-        count={status(shelf)}
+        count={
+          kind === "waiting" && shelf.status === "live" ? `(${shelf.rows.length})` : status(shelf)
+        }
         warning={shelf.status === "live" && shelf.over > 0}
         expanded={expanded[kind]}
         onToggle={() => onToggle(kind)}

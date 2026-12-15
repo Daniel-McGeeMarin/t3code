@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { threadActions, focusTime } from "@t3tools/client-runtime/state/focus";
+import { TaskMarkdown } from "./TaskMarkdown";
 import { useThreadDecision } from "./useThreadDecision";
 import type { FocusItem, ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
@@ -25,8 +26,9 @@ export function ThreadTaskActions({
   const navigation = useNavigation();
   const servers = useAtomValue(focusEnvironment.servers);
   const [selected, setSelected] = useState<string | null>(null);
-  const { task, current, pages, index, incident } = threadActions(servers, thread, selected);
-  if (!task && !current) return null;
+  const { task, current, pages, index, incident, watch } = threadActions(servers, thread, selected);
+  const [showBrief, setShowBrief] = useState(true);
+  if (!task && !current && !watch?.brief) return null;
   const graph = task ? (
     <Pressable
       accessibilityRole="button"
@@ -47,6 +49,28 @@ export function ThreadTaskActions({
   ) : null;
   return (
     <View className="items-start rounded-3xl bg-secondary/70 px-1">
+      {watch?.brief ? (
+        <View className="self-stretch px-2">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: showBrief }}
+            onPress={() => setShowBrief(!showBrief)}
+            className="min-h-[44px] flex-row items-center gap-2"
+          >
+            <SymbolView
+              name={showBrief ? "chevron.down" : "chevron.right"}
+              size={13}
+              tintColorClassName="accent-foreground-muted"
+            />
+            <Text className="text-sm font-t3-medium text-foreground">{gt`Customer Watch`}</Text>
+          </Pressable>
+          {showBrief ? (
+            <ScrollView className="max-h-40" nestedScrollEnabled>
+              <TaskMarkdown text={watch.brief} />
+            </ScrollView>
+          ) : null}
+        </View>
+      ) : null}
       {current ? (
         <Decision
           key={current.item.id + ":" + current.item.revision}
@@ -115,6 +139,7 @@ function Decision({
   } = useThreadDecision(item, enabled, (input) =>
     answer({ environmentId: item.environmentId, input }),
   );
+  if (state === "saved") return graph;
   return (
     <>
       <View className="min-h-[44px] flex-row items-center gap-1 self-stretch">
@@ -190,9 +215,7 @@ function Decision({
               ) : null}
             </View>
           </ScrollView>
-          {state === "saved" ? (
-            <Text className="text-sm text-foreground">{gt`Response saved`}</Text>
-          ) : choice ? (
+          {choice ? (
             <>
               <AppTextInput
                 className="min-h-[44px] max-h-24 rounded-xl border border-border px-3 py-2 text-sm text-foreground"

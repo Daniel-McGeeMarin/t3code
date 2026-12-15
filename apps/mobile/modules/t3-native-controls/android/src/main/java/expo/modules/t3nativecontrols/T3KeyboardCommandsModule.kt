@@ -35,10 +35,13 @@ class T3KeyboardCommandsView(
   }
 
   private fun commandFor(event: KeyEvent): String? {
-    if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0 || !event.isCtrlPressed) {
+    if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) {
       return null
     }
     return when {
+      event.hasNoModifiers() && event.unicodeChar == '/'.code ->
+        "graphSearch".takeUnless { findFocus()?.onCheckIsTextEditor() == true }
+      !event.isCtrlPressed -> null
       event.keyCode == KeyEvent.KEYCODE_C && event.isShiftPressed && !event.isAltPressed ->
         "copyThreadReference"
       event.keyCode == KeyEvent.KEYCODE_H && event.isShiftPressed && !event.isAltPressed ->

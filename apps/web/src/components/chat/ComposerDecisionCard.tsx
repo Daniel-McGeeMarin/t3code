@@ -10,6 +10,7 @@ import { focusEnvironment } from "../../state/focus";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
+import { TaskMarkdown } from "../graph/TaskMarkdown";
 import { ComposerBanner } from "./ComposerBanner";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { ThreadGraphButton } from "./ThreadGraphButton";
@@ -26,21 +27,42 @@ export function ComposerDecisionCard({
 }) {
   const servers = useAtomValue(focusEnvironment.servers);
   const [selected, setSelected] = useState<string | null>(null);
-  const { task, pages, index, current, incident } = threadActions(servers, threadRef, selected);
-  if (!current) return null;
+  const { task, pages, index, current, incident, watch } = threadActions(
+    servers,
+    threadRef,
+    selected,
+  );
+  const gt = useGT();
+  if (!current && !watch?.brief) return null;
   return (
-    <DecisionRequest
-      key={current.item.id + ":" + current.item.revision}
-      request={current}
-      nodeId={task?.nodeId}
-      canOperateThread={canOperateThread}
-      incident={incident}
-      index={index}
-      count={pages.length}
-      onMove={(delta) =>
-        setSelected(pages[(index + delta + pages.length) % pages.length]?.item.id ?? null)
-      }
-    />
+    <>
+      {watch?.brief ? (
+        <ComposerBanner.Attachment>
+          <ComposerBanner.Root variant="info">
+            <details key={watch.generation} open className="px-3 py-1.5">
+              <summary className="cursor-pointer text-xs font-medium">{gt`Customer Watch`}</summary>
+              <ComposerBanner.Scroll className="max-h-[min(15rem,30dvh)]">
+                <TaskMarkdown text={watch.brief} environmentId={threadRef.environmentId} compact />
+              </ComposerBanner.Scroll>
+            </details>
+          </ComposerBanner.Root>
+        </ComposerBanner.Attachment>
+      ) : null}
+      {current ? (
+        <DecisionRequest
+          key={current.item.id + ":" + current.item.revision}
+          request={current}
+          nodeId={task?.nodeId}
+          canOperateThread={canOperateThread}
+          incident={incident}
+          index={index}
+          count={pages.length}
+          onMove={(delta) =>
+            setSelected(pages[(index + delta + pages.length) % pages.length]?.item.id ?? null)
+          }
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -113,6 +135,7 @@ function DecisionRequest({
       setError(null);
     } else void submit(option);
   };
+  if (status === "saved") return null;
   return (
     <ComposerBanner.Attachment>
       <ComposerBanner.Root
@@ -308,8 +331,6 @@ function DecisionRequest({
                     <T>Waiting for current data</T>
                   ) : status === "saving" ? (
                     <T>Submitting…</T>
-                  ) : status === "saved" ? (
-                    <T>Response submitted</T>
                   ) : null}
                 </div>
                 {error ? (

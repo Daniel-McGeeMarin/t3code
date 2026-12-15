@@ -312,7 +312,8 @@ export function GraphCanvas({
   const [zoom, setZoom] = useState(defaultGraphZoom);
   const layout = graphLayout(layers, index, size.width, { zoom });
   const now = layout.now * layout.scale;
-  const target = hover ?? selected;
+  const query = filter.query?.trim() ?? "";
+  const target = hover && layout.cards.has(hover) ? hover : selected;
   const chain = taskChain(index, target);
   const selectedRect = selected ? layout.cards.get(selected) : undefined;
   const selectedY = selectedRect ? (selectedRect.y + selectedRect.height / 2) * layout.scale : null;
@@ -343,6 +344,7 @@ export function GraphCanvas({
   };
   const positioned = useRef<{
     selected: string | null;
+    query: string;
     width: number;
     top: number;
     zoom: number;
@@ -352,8 +354,13 @@ export function GraphCanvas({
     const el = viewport.current;
     if (!el || !size.width || !size.height || !layout.cards.size) return;
     const previous = positioned.current;
-    const top = selectedY === null ? nowTop : Math.max(0, selectedY - size.height / 2);
-    positioned.current = { selected, width: size.width, top, zoom };
+    const top =
+      selectedY === null ? (query ? 0 : nowTop) : Math.max(0, selectedY - size.height / 2);
+    positioned.current = { selected, query, width: size.width, top, zoom };
+    if (query !== (previous?.query ?? "")) {
+      el.scrollTo({ top, behavior: "instant" });
+      return;
+    }
     const anchor = zoomAnchor.current;
     zoomAnchor.current = null;
     const card = anchor && layout.cards.get(anchor.id);
@@ -381,7 +388,17 @@ export function GraphCanvas({
         ? "instant"
         : "smooth",
     });
-  }, [size.width, size.height, selected, selectedY, layout.cards, layout.scale, nowTop, zoom]);
+  }, [
+    size.width,
+    size.height,
+    selected,
+    query,
+    selectedY,
+    layout.cards,
+    layout.scale,
+    nowTop,
+    zoom,
+  ]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A reflow can move Now offscreen even when the viewport's scroll offset stays the same.
   useLayoutEffect(() => {
     const el = viewport.current;
@@ -413,6 +430,11 @@ export function GraphCanvas({
       <div
         ref={viewport}
         data-task-viewport=""
+        style={
+          query && layout.cards.size
+            ? { paddingBlock: Math.max(0, (size.height - layout.height * layout.scale) / 2) }
+            : undefined
+        }
         aria-label={gt`Task dependencies`}
         className="absolute inset-0 overflow-auto overscroll-contain [scrollbar-gutter:stable_both-edges]"
       >
@@ -523,7 +545,7 @@ export function GraphCanvas({
             className="relative flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-muted-foreground"
           >
             <LayersIcon aria-hidden className="size-6" />
-            {filter.coreOnly || !filter.includeParked ? (
+            {query || filter.coreOnly || !filter.includeParked ? (
               <>
                 <T>No tasks match these filters.</T>
                 <Button variant="outline" size="sm" onClick={onReset}>

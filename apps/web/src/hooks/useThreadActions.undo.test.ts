@@ -15,6 +15,7 @@ const commands = vi.hoisted(() => ({
   unarchive: vi.fn(),
   delete: vi.fn(),
   settle: vi.fn(),
+  graphAction: vi.fn(),
   unsettle: vi.fn(),
   snooze: vi.fn(),
   unsnooze: vi.fn(),
@@ -36,6 +37,13 @@ const router = vi.hoisted(() => {
   };
 });
 vi.mock("../state/use-atom-query-runner", () => ({ useAtomQueryRunner: () => vi.fn() }));
+const focus = vi.hoisted(() => ({ servers: [] as object[] }));
+vi.mock("../state/focus", async () => ({
+  focusEnvironment: {
+    graphAction: "graphAction",
+    servers: (await import("effect/reactivity")).Atom.make(() => focus.servers),
+  },
+}));
 vi.mock("../state/session", async (original) => ({
   ...(await original<typeof import("../state/session")>()),
   readEnvironmentScope: () => true,
@@ -88,6 +96,8 @@ vi.mock("../state/entities", async (original) => ({
 vi.mock("../state/use-atom-command", () => ({
   useAtomCommand: (command: unknown) => {
     switch (command) {
+      case "graphAction":
+        return commands.graphAction;
       case threadEnvironment.pin:
         return commands.pin;
       case threadEnvironment.unpin:
@@ -140,6 +150,7 @@ beforeEach(() => {
   threadShell.unsettledAt = null;
   threadShell.snoozedUntil = null;
   shellLoaded.current = true;
+  focus.servers = [];
 });
 afterEach(() => {
   vi.runAllTimers();
@@ -259,6 +270,58 @@ describe("delete navigation", () => {
 });
 
 describe("settle and snooze Undo", () => {
+  it.each(["errand", "done", "keep", "failed"])(
+    "offers Check-In completion only after settlement (%s)",
+    async (choice) => {
+      const { environmentId, threadId } = target;
+      const errand = choice === "errand";
+      focus.servers = [
+        {
+          environmentId,
+          status: "live",
+          board: {
+            environmentId,
+            sources: { checkin: { status: "fresh" } },
+            taskLinks: [
+              {
+                threadId,
+                nodeId: "a",
+                errand,
+                settlement: { landmark: "Build cache", revision: 4 },
+              },
+            ],
+          },
+        },
+      ];
+      const add = vi.spyOn(toastManager, "add").mockReturnValue("notice");
+      const close = vi.spyOn(toastManager, "close").mockImplementation(() => {});
+      if (choice === "failed") commands.settle.mockResolvedValueOnce({ _tag: "Failure" });
+      await useThreadActions().settleThread(target);
+      if (choice === "keep" || choice === "done") {
+        expect(commands.graphAction).not.toHaveBeenCalled();
+        expect(add).toHaveBeenCalledOnce();
+        const notice = add.mock.calls[0]![0];
+        expect(notice.title).toBe("Mark Build cache done in Check-In?");
+        expect(notice.actionProps?.children).toBe("Mark done");
+        expect(notice.data?.secondaryActionProps?.children).toBe("Keep open");
+        const button = choice === "keep" ? notice.data?.secondaryActionProps : notice.actionProps;
+        button?.onClick?.({} as React.MouseEvent<HTMLButtonElement>);
+        expect(close).toHaveBeenCalledWith("notice");
+      } else expect(add).not.toHaveBeenCalled();
+      if (errand || choice === "done")
+        expect(commands.graphAction).toHaveBeenCalledExactlyOnceWith({
+          environmentId,
+          input: {
+            action: "done",
+            environmentId,
+            nodeId: "a",
+            expectedRevision: 4,
+            settlement: { threadId, errand },
+          },
+        });
+      else expect(commands.graphAction).not.toHaveBeenCalled();
+    },
+  );
   it("re-pins and re-snoozes a thread that settling had cleared", async () => {
     const snoozedUntil = "2030-01-01T09:00:00.000Z";
     threadShell.pinnedAt = "2026-01-01T00:00:00.000Z";

@@ -2,7 +2,9 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
-import { showThreadUndoNotice } from "./thread-undo-notice";
+import { settlementTask } from "@t3tools/client-runtime/state/focus";
+import { focusEnvironment } from "../../state/focus";
+import { showThreadUndoNotice, type CheckInPrompt } from "./thread-undo-notice";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -406,6 +408,23 @@ export function useThreadListActions(): {
       (result) => result,
     );
   };
+  const graphAction = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+  const syncSettlement = (thread: EnvironmentThreadShell): CheckInPrompt[] => {
+    const { environmentId, id } = thread;
+    if (!hasThreadOperationPermission(thread)) return [];
+    const task = settlementTask(appAtomRegistry.get(focusEnvironment.servers), environmentId, id);
+    if (!task) return [];
+    const markDone = async () => {
+      const result = await graphAction({ environmentId, input: task.input });
+      if (result._tag === "Failure")
+        Dialog.alert(m(msg("Couldn’t confirm the task update. Check the latest graph.")));
+    };
+    if (task.errand) {
+      void markDone();
+      return [];
+    }
+    return [{ landmark: task.landmark, markDone }];
+  };
   const offerUndo = (
     thread: EnvironmentThreadShell,
     action: "Settled" | "Snoozed" | "Unpinned",
@@ -415,6 +434,7 @@ export function useThreadListActions(): {
   ) =>
     showThreadUndoNotice({
       action,
+      prompts: action === "Settled" && claim.isCurrent() ? syncSettlement(thread) : [],
       sequence,
       claim,
       undo: async () => {
@@ -457,6 +477,8 @@ export function useThreadListActions(): {
     showThreadUndoNotice({
       action,
       count: currentEntries.length,
+      prompts:
+        action === "Settled" ? currentEntries.flatMap(({ thread }) => syncSettlement(thread)) : [],
       sequence,
       claim,
       undo: async () => {

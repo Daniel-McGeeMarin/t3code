@@ -12,7 +12,7 @@ import type {
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { CheckIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { randomUUID } from "../../lib/utils";
 import { Button } from "../ui/button";
 import {
@@ -23,7 +23,10 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
+import { isEditableFocused } from "../../lib/editableFocus";
 import { Input } from "../ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
+import { Kbd } from "../ui/kbd";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
@@ -35,6 +38,80 @@ export interface GraphCommands {
   readonly submit: (input: FactoryGraphAction) => Promise<FactoryGraphActionResult | null>;
 }
 export type Creation = { kind: "create" } | { kind: "add_followup" | "attach_child"; node: Task };
+
+export function GraphSearch({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (query: string) => void;
+}) {
+  const gt = useGT();
+  const input = useRef<HTMLInputElement>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Listen while the Graph route owns the workspace, including before the first card receives focus.
+  useEffect(() => {
+    const field = input.current;
+    if (!field) return;
+    const doc = field.ownerDocument;
+    const graph = field.closest("[data-workspace-area]");
+    const focus = (event: KeyboardEvent) => {
+      if (
+        event.key !== "/" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        isEditableFocused(event.target) ||
+        (doc.activeElement !== doc.body && !graph?.contains(doc.activeElement)) ||
+        !field.checkVisibility({ visibilityProperty: true })
+      )
+        return;
+      event.preventDefault();
+      field.focus();
+    };
+    doc.addEventListener("keydown", focus);
+    return () => doc.removeEventListener("keydown", focus);
+  }, []);
+  const label = gt`Search tasks…`;
+  return (
+    <div className="w-48 max-w-full">
+      <InputGroup>
+        <InputGroupAddon>
+          <SearchIcon aria-hidden className="size-3.5" />
+        </InputGroupAddon>
+        <InputGroupInput
+          ref={input}
+          type="search"
+          size="compact"
+          placeholder={label}
+          aria-label={label}
+          aria-keyshortcuts="/"
+          value={value}
+          onChange={(event) => onChange(event.currentTarget.value)}
+        />
+        <InputGroupAddon align="inline-end">
+          {value ? (
+            <Button
+              variant="ghost-muted"
+              size="icon-xs"
+              aria-label={gt`Clear search`}
+              onClick={() => {
+                onChange("");
+                input.current?.focus();
+              }}
+            >
+              <XIcon />
+            </Button>
+          ) : (
+            <Kbd aria-hidden>/</Kbd>
+          )}
+        </InputGroupAddon>
+      </InputGroup>
+    </div>
+  );
+}
 
 export function Choice<TValue extends string>({
   label,

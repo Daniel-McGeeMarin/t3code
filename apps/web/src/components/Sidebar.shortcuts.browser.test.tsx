@@ -105,6 +105,12 @@ it("keeps custom thread shortcuts working after the composer takes focus", async
 const environmentId = ENVIRONMENT_ID;
 const refresh = () => appAtomRegistry.refresh(focusEnvironment.board(environmentId));
 
+// The native sidebar ignores pointer presses for 500ms after a row moves under the cursor.
+function afterSidebarShift() {
+  const now = performance.now.bind(performance);
+  return vi.spyOn(performance, "now").mockImplementation(() => now() + 501);
+}
+
 it("distinguishes first load, offline, signed out, empty and unsupported on a 208px sidebar", async () => {
   let code = 503;
   const waiting = Promise.withResolvers<void>();
@@ -238,9 +244,7 @@ it("opens the actual side chat for a child request missing from the initial shel
   await expect.element(sidebar.getByText("Blocked", { exact: true })).toBeVisible();
   const row = sidebar.getByRole("button", { name: /Choose a release window/ });
   await expect.element(row).toBeVisible();
-  // The native sidebar ignores pointer presses for 500ms after a row moves under the cursor.
-  const now = performance.now.bind(performance);
-  using _clock = vi.spyOn(performance, "now").mockImplementation(() => now() + 501);
+  using _clock = afterSidebarShift();
   await userEvent.click(row);
   await vi.waitFor(() =>
     expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[1]!.id}`),
@@ -393,6 +397,8 @@ it.each(reviewOptions)(
       .toEqual([
         { environmentId, threadId, id: choice.id, revision: choice.revision, optionId: id },
       ]);
+    // The refresh still returns the old revision. A successful response retires it immediately.
+    await expect.poll(() => screen.container.querySelector("[data-pending-decision]")).toBeNull();
   },
 );
 
@@ -403,6 +409,90 @@ const openGraph = async () => {
   await userEvent.keyboard("{Alt>}g{/Alt}");
   await expect.element(button("Shared build cache")).toBeVisible();
 };
+
+it("keeps two pinned plans and two reviews visible and exposes the other eight on demand", async () => {
+  const { focusApi, state } = graphApi();
+  const reviews = [
+    "Verify notifications",
+    "Collect release notes",
+    "Reduce queue time",
+    "Check rollback",
+    "Review keyboard navigation",
+    "Test the installer",
+    "Verify reconnects",
+    "Audit translations",
+    "Inspect startup traces",
+    "Tune caching",
+  ].map((title, i) => ({ ...threadWithHistory("review-" + i, 1), title }));
+  state.board = {
+    ...state.board,
+    incidents: [],
+    activeSlots: { ...state.board.activeSlots, items: state.board.activeSlots.items.slice(0, 2) },
+    reviews: reviews.map((t) => ({
+      ...state.board.reviews![0]!,
+      threadId: t.id,
+      runId: t.runs[0]!.id,
+    })),
+  };
+  await using screen = await openFocus(302, { focusApi }, [...threads.slice(0, 3), ...reviews]);
+  refresh();
+  const waiting = page.getByRole("button", { name: /Waiting for slot.*\(8\)/ });
+  await expect.element(waiting).toHaveAttribute("aria-expanded", "false");
+  const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
+  await vi.waitFor(() => expect(sidebar.querySelectorAll("[data-review-brief]")).toHaveLength(2));
+  for (let i = 1; i <= 4; i++) expect(sidebar.textContent).toContain("Slot " + i);
+  using _clock = afterSidebarShift();
+  await waiting.click();
+  await expect.element(waiting).toHaveAttribute("aria-expanded", "true");
+  await vi.waitFor(() => expect(sidebar.querySelectorAll("[data-review-brief]")).toHaveLength(10));
+  (waiting.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(waiting).toHaveAttribute("aria-expanded", "false");
+  await vi.waitFor(() => expect(sidebar.querySelectorAll("[data-review-brief]")).toHaveLength(2));
+});
+
+it("focuses graph search with slash, centers direct matches and restores the graph on clear", async () => {
+  const { focusApi, state } = graphApi();
+  state.graph = {
+    ...state.graph,
+    nodes: state.graph.nodes.map((n) =>
+      n.id === "rollout" ? { ...n, project: "Deployments" } : n,
+    ),
+  };
+  await using screen = await openFocus(268, { focusApi });
+  await openGraph();
+  const input = page.getByRole("searchbox", { name: "Search tasks…" });
+  await userEvent.keyboard("/");
+  await expect.element(input).toHaveFocus();
+  const count = () => screen.container.querySelectorAll("[data-task-node]").length;
+  await userEvent.keyboard("release gates");
+  await vi.waitFor(() => expect(count()).toBe(1));
+  const viewport = screen.container.querySelector<HTMLElement>("[data-task-viewport]")!;
+  const result = button("Release controls");
+  await expect.element(result).toBeVisible();
+  await vi.waitFor(() => {
+    const rect = result.element().getBoundingClientRect();
+    expect(
+      Math.abs(
+        rect.y + rect.height / 2 - viewport.getBoundingClientRect().y - viewport.clientHeight / 2,
+      ),
+    ).toBeLessThan(40);
+  });
+  await userEvent.keyboard("/");
+  await expect.element(input).toHaveValue("release gates/");
+  expect(viewport.textContent).toContain("No tasks match these filters.");
+  expect(count()).toBe(0);
+  await input.fill("shared build");
+  await expect.element(button("Shared build cache")).toBeVisible();
+  await input.fill("deployments");
+  await expect.element(result).toBeVisible();
+  expect(count()).toBe(1);
+  await result.click();
+  await expect.element(page.getByRole("complementary", { name: "Task inspector" })).toBeVisible();
+  await button("Clear search").click();
+  await expect.element(input).toHaveValue("");
+  await vi.waitFor(() => expect(count()).toBe(14));
+});
 
 it("opens a task-only graph with Alt+G, traces both directions, filters and returns to the thread", async () => {
   const { focusApi } = graphApi();
@@ -516,7 +606,8 @@ it("keeps all four shelves, watch, and a cached review accessible at the narrowe
   await expect
     .element(page.getByRole("button", { name: /^Working/ }).first())
     .toHaveAttribute("aria-expanded", "false");
-  expect(screen.container.querySelectorAll("[data-watch]")).toHaveLength(3);
+  refresh();
+  await vi.waitFor(() => expect(screen.container.querySelectorAll("[data-watch]")).toHaveLength(3));
   const overview = page.getByRole("button", { name: /Overview.*Safe to close/ });
   await expect.element(overview).toHaveAttribute("aria-expanded", "false");
   (overview.element() as HTMLButtonElement).focus();
@@ -545,7 +636,11 @@ it("keeps all four shelves, watch, and a cached review accessible at the narrowe
   state.board = {
     ...state.board,
     incidents: state.board.incidents.map((i) =>
-      i.id === "queue" ? { ...i, state: "CONTAINED", evidenceRev: 2 } : i,
+      i.id === "queue"
+        ? { ...i, state: "CONTAINED", evidenceRev: 2 }
+        : i.id === "sync"
+          ? { ...i, brief: "### Sync conflict\n\n**Action needed** Confirm rollback." }
+          : i,
     ),
   };
   appAtomRegistry.refresh(focusEnvironment.board(environmentId));
@@ -554,10 +649,15 @@ it("keeps all four shelves, watch, and a cached review accessible at the narrowe
   await vi.waitFor(() =>
     expect(screen.container.querySelectorAll('[data-watch="green"]')).toHaveLength(1),
   );
+  using _clock = afterSidebarShift();
   await page.getByRole("button", { name: /Sync conflict.*Needs you/ }).click();
   await vi.waitFor(() =>
     expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[3]!.id}`),
   );
+  const action = page.getByText("Action needed", { exact: true });
+  await expect.element(action).toBeVisible();
+  expect(action.element().closest("details")?.textContent).toContain("Confirm rollback.");
+  expect(state.actions).toEqual([]);
 });
 
 it("starts a missing escalation chat only on a deliberate click", async () => {

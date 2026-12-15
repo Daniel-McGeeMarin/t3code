@@ -14245,7 +14245,6 @@
   "8ad2585e61ed7198": "Abrir no grafo",
   "04a7be320ef8054a": ["Próxima solicitação (", ["page"], "/", ["total"], ")"],
   "0987e951f083bd59": "Não foi possível confirmar sua resposta.",
-  "e173722252460347": "Resposta salva",
   "9ff3808a882a35c7": ["Motivo da escolha de ", ["choice"]],
   "c91d2d65854a0683": "Adiar",
   "7b1320f27522d9a0": "Se ficar para depois",
@@ -14280,5 +14279,9 @@
   "64be234981016a96": "Nenhum incidente ativo",
   "c83b40e206076ede": "Recentes · 24 horas",
   "f8f2d2d4d234a4e7": "Nenhum incidente recente",
-  "297f415036fbc412": "Histórico"
+  "297f415036fbc412": "Histórico",
+  "ca8c4658341b4daa": ["Marcar ", ["landmark"], " como concluída no Check-In?"],
+  "5ecf4ad2b003c0c6": "Manter aberta",
+  "cc21a0738c669cc1": "Buscar tarefas…",
+  "b2b12519d38db6ae": "Aguardando uma vaga"
 }

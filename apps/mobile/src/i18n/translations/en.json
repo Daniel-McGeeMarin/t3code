@@ -14038,7 +14038,6 @@
   "8ad2585e61ed7198": "Open in Graph",
   "04a7be320ef8054a": ["Next request (", ["page"], "/", ["total"], ")"],
   "0987e951f083bd59": "Couldn’t confirm your response.",
-  "e173722252460347": "Response saved",
   "9ff3808a882a35c7": ["Reason for choosing ", ["choice"]],
   "c91d2d65854a0683": "Park",
   "7b1320f27522d9a0": "If this waits",
@@ -14073,5 +14072,9 @@
   "64be234981016a96": "No active incidents",
   "c83b40e206076ede": "Recent · 24 hours",
   "f8f2d2d4d234a4e7": "No recent incidents",
-  "297f415036fbc412": "History"
+  "297f415036fbc412": "History",
+  "ca8c4658341b4daa": ["Mark ", ["landmark"], " done in Check-In?"],
+  "5ecf4ad2b003c0c6": "Keep open",
+  "cc21a0738c669cc1": "Search tasks…",
+  "b2b12519d38db6ae": "Waiting for slot"
 }

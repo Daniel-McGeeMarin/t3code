@@ -141,6 +141,8 @@ const verdict = Schema.Literals([
 export const FocusIncident = Schema.Struct({
   customerName: Schema.optionalKey(Schema.String),
   verdict: Schema.optionalKey(verdict),
+  activeAlarms: Schema.optionalKey(Schema.Int),
+  brief: Schema.optionalKey(Schema.String),
   impact: Schema.optionalKey(Schema.String),
   updatedAt: Schema.optionalKey(Schema.String),
   hotpatch: Schema.optionalKey(
@@ -186,12 +188,20 @@ export const FocusIncident = Schema.Struct({
 export type FocusIncident = typeof FocusIncident.Type;
 
 export function incidentVerdict(
-  incident: Pick<FocusIncident, "state" | "closedAt" | "needsDecision" | "hotpatch">,
+  incident: Pick<
+    FocusIncident,
+    "state" | "closedAt" | "needsDecision" | "hotpatch" | "activeAlarms"
+  >,
 ): typeof verdict.Type {
   if (incident.state === "NOT_OURS") return "false_alarm";
   if (incident.closedAt || incident.state === "CLOSED" || incident.state === "CLEARED")
     return "resolved";
-  if (incident.state === "ESCALATED" || incident.needsDecision) return "needs_human";
+  if (incident.state === "ESCALATED") {
+    if (incident.activeAlarms === undefined || incident.activeAlarms > 0) return "needs_human";
+    return incident.hotpatch?.active ? "mitigated" : "resolved";
+  }
+  // Older servers did not distinguish pager alarms from linked workflow decisions.
+  if (incident.activeAlarms === undefined && incident.needsDecision) return "needs_human";
   if (
     incident.hotpatch?.active ||
     ["CONTAINED", "PROVED", "FIX_OPEN", "FIX_VERIFIED"].includes(incident.state)
@@ -236,6 +246,7 @@ const slotUsage = {
 export const FactoryOpsStrip = Schema.Struct({
   reviews: Schema.optionalKey(Schema.Array(FocusOverview)),
   planning: Schema.optionalKey(Schema.Array(ThreadId)),
+  shipping: Schema.optionalKey(Schema.Array(ThreadId)),
   reviewActions: Schema.optionalKey(Schema.Array(FocusItem)),
   taskLinks: Schema.optionalKey(
     Schema.Array(
@@ -243,6 +254,11 @@ export const FactoryOpsStrip = Schema.Struct({
         threadId: ThreadId,
         nodeId: Schema.String,
         errand: Schema.optionalKey(Schema.Boolean),
+        priority: Schema.optionalKey(Schema.String),
+        planReady: Schema.optionalKey(Schema.Boolean),
+        settlement: Schema.optionalKey(
+          Schema.Struct({ landmark: Schema.String, revision: Schema.Int }),
+        ),
         mode,
         phase: Schema.NullOr(executionPhase),
       }),
@@ -389,7 +405,12 @@ export const FactoryGraphAction = Schema.Union([
   }),
   Schema.Struct({
     ...subject,
-    action: Schema.Literals(["park", "unpark", "done", "accept_prereqs"]),
+    action: Schema.Literals(["park", "unpark", "accept_prereqs"]),
+  }),
+  Schema.Struct({
+    ...subject,
+    action: Schema.Literal("done"),
+    settlement: Schema.optionalKey(Schema.Struct({ threadId: ThreadId, errand: Schema.Boolean })),
   }),
   Schema.Struct({
     ...subject,

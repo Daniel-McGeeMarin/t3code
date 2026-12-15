@@ -32,6 +32,8 @@ import { environmentServerConfigsAtom } from "../state/server";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { orchestrationEnvironment } from "../state/orchestration";
 import { projectEnvironment } from "../state/projects";
+import { settlementTask } from "@t3tools/client-runtime/state/focus";
+import { focusEnvironment } from "../state/focus";
 import { threadEnvironment } from "../state/threads";
 import { vcsEnvironment } from "../state/vcs";
 import { useNewThreadHandler } from "./useHandleNewThread";
@@ -980,6 +982,52 @@ export function useThreadActions() {
     return result;
   };
 
+  const graphAction = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+  const syncSettlement = (target: ScopedThreadRef) => {
+    const { environmentId, threadId } = target;
+    if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+    const task = settlementTask(
+      appAtomRegistry.get(focusEnvironment.servers),
+      environmentId,
+      threadId,
+    );
+    if (!task) return;
+    const markDone = async () => {
+      const result = await graphAction({ environmentId, input: task.input });
+      if (result._tag === "Failure") {
+        toastManager.add({
+          type: "error",
+          title: m(msg("Couldn’t confirm the task update")),
+          description: m(msg("Check the latest graph before trying again.")),
+        });
+      }
+    };
+    if (task.errand) {
+      void markDone();
+      return;
+    }
+    const id = toastManager.add(
+      stackedThreadToast({
+        type: "info",
+        title: m(msg`Mark ${{ landmark: task.landmark }} done in Check-In?`),
+        timeout: 12_000,
+        data: {
+          secondaryActionProps: {
+            children: m(msg("Keep open")),
+            onClick: () => toastManager.close(id),
+          },
+        },
+        actionProps: {
+          children: m(msg("Mark done")),
+          onClick: () => {
+            toastManager.close(id);
+            void markDone();
+          },
+        },
+      }),
+    );
+  };
+
   const settleThread = async (target: ScopedThreadRef) => {
     if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
       return AsyncResult.failure(
@@ -1028,6 +1076,7 @@ export function useThreadActions() {
     if (wokeAt !== null) {
       markThreadVisited(scopedThreadKey(target), wokeAt);
     }
+    if (action.isCurrent()) syncSettlement(target);
     showThreadUndoNotice({
       action: "Settled",
       claim: action,

@@ -1,6 +1,9 @@
 import { expect, it } from "@effect/vitest";
 import {
+  CommandId,
   EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
   RunId,
   FactoryOpsStrip,
   FactoryGraphResponse,
@@ -8,7 +11,9 @@ import {
   type FocusItem,
   type WorkflowQuestion,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -17,10 +22,12 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as Workflows from "../workflows/Workflows.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as Operations from "./Operations.ts";
 import { generationOf } from "./PagerSource.ts";
 import * as ThreadAlerts from "./ThreadAlerts.ts";
@@ -45,6 +52,7 @@ const action = ({ threadId, id, revision }: FocusItem, optionId: string, reason?
   ...(reason === undefined ? {} : { reason }),
 });
 
+const globalModel = { instanceId: ProviderInstanceId.make("codex"), model: "global-model" };
 const setup = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
@@ -53,8 +61,11 @@ const setup = Effect.gen(function* () {
   const launched: ThreadLaunchService.ThreadLaunchInput[] = [];
   const answers: unknown[] = [];
   const writes: string[] = [];
+  const external: string[] = [];
   const options = {
     teammate: false,
+    taskOverride: {} as object,
+    project: null as string | null,
     taskPriority: "p3",
     notes: "Retain prior context.",
     patches: [] as object[],
@@ -64,6 +75,7 @@ const setup = Effect.gen(function* () {
     checkinExit: 0,
     undoExit: 0,
     pagerExit: 0,
+    beforePager: Effect.void,
     questions: [] as WorkflowQuestion[],
     active: [] as object[],
     needs: [] as object[],
@@ -96,10 +108,12 @@ const setup = Effect.gen(function* () {
     owner: String(environmentId),
     status: "applied",
   };
+  const management = yield* Layer.build(threadManagementLayer);
   const ops = yield* Operations.make.pipe(
     Effect.provide(
       Layer.mergeAll(
-        threadManagementLayer,
+        Layer.succeedContext(management),
+        ServerSettingsService.layerTest({ defaultModelSelection: globalModel }),
         Layer.succeed(ServerEnvironmentIdentity, {
           getEnvironmentId: Effect.succeed(environmentId),
         }),
@@ -132,6 +146,7 @@ const setup = Effect.gen(function* () {
         Layer.succeed(ProcessRunner.ProcessRunner, {
           run: ({ command, args, env, stdin }) =>
             Effect.gen(function* () {
+              external.push(args.at(-1) ?? command);
               const now = yield* nowIso;
               const respond = (data: object, code = 0) => ({
                 ...successfulProcess,
@@ -195,6 +210,7 @@ const setup = Effect.gen(function* () {
                   parent_todo_id: options.graphParent,
                   t3_thread_id: "root",
                   t3_environment_id: environmentId,
+                  ...options.taskOverride,
                   ...(options.rich
                     ? {
                         mode: "probe",
@@ -212,6 +228,7 @@ const setup = Effect.gen(function* () {
                 const b = {
                   id: "b",
                   title: "Second",
+                  project: options.project,
                   parent_todo_id: options.peers.length ? "parent" : null,
                   kind: "goal",
                   status: "ready",
@@ -340,7 +357,8 @@ const setup = Effect.gen(function* () {
                 options.patches.push(JSON.parse(String(stdin)));
                 return respond({});
               }
-              if (args.at(-1) === "incidents")
+              if (args.at(-1) === "incidents") {
+                yield* options.beforePager;
                 return respond(
                   {
                     alarms: [{ incident_id: "a", who: "Test", line: "Late jobs" }],
@@ -379,6 +397,7 @@ const setup = Effect.gen(function* () {
                   },
                   options.pagerExit,
                 );
+              }
               writes.push(args.at(-1)!);
               return respond({});
             }),
@@ -386,7 +405,8 @@ const setup = Effect.gen(function* () {
       ),
     ),
   );
-  return { ops, options, launched, answers, writes, sql };
+  const manager = yield* ThreadManagementService.pipe(Effect.provide(management));
+  return { ops, options, launched, answers, writes, external, sql, manager };
 });
 
 it.effect(
@@ -644,15 +664,118 @@ it.effect("scopes uncertainty to its live run independently of a human request",
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("answers local questions and alerts without refetching external feeds", () =>
+  Effect.gen(function* () {
+    const { ops, options, external, answers } = yield* setup;
+    options.questions = [
+      {
+        runId: "local",
+        name: "plan",
+        askedAt: time,
+        thread: { threadId: "root", environmentId },
+        request: { title: "Choose a plan", choices: ["undo"] },
+      },
+    ];
+    yield* ThreadAlerts.update(ThreadId.make("root"), "needs_human", "Check plan");
+    const { needsYou } = yield* ops.strip();
+    const clear = action(
+      needsYou.find((i) => i.kind === "needs_human")!,
+      "clear",
+    );
+    const answer = action(
+      needsYou.find((i) => i.source === "workflows")!,
+      "undo",
+    );
+    external.length = 0;
+    yield* ops.action(clear);
+    expect(yield* Effect.flip(ops.action(clear))).toMatchObject({ status: 409 });
+    expect((yield* ops.strip()).needsYou.some((i) => i.id === clear.id)).toBe(false);
+    expect(external).toEqual([]);
+    // Even after both HTTP caches expire, submission only needs the current question.
+    yield* TestClock.adjust("31 seconds");
+    yield* ops.action(answer);
+    expect(answers).toHaveLength(1);
+    options.questions = [];
+    expect(yield* Effect.flip(ops.action(answer))).toMatchObject({ status: 409 });
+    expect(external).toEqual([]);
+    yield* ops.strip();
+    expect(external).toContain("incidents");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("clears a local alert while the background Pager read is still pending", () =>
+  Effect.gen(function* () {
+    const { ops, options } = yield* setup;
+    yield* ThreadAlerts.update(ThreadId.make("root"), "needs_human", "A local question");
+    const request = (yield* ops.strip()).needsYou.find((i) => i.kind === "needs_human")!;
+    const started = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    options.beforePager = Deferred.succeed(started, undefined).pipe(
+      Effect.andThen(Deferred.await(release)),
+    );
+    yield* TestClock.adjust("31 seconds");
+    const reading = yield* Effect.forkChild(ops.strip());
+    yield* Deferred.await(started);
+    yield* ops.action(action(request, "clear"));
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(reading);
+    expect((yield* ops.strip()).needsYou.some((i) => i.id === request.id)).toBe(false);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect.each(["ready", "review"] as const)(
+  "uses local evidence for %s decisions even with expired Check-In data",
+  (kind) =>
+    Effect.gen(function* () {
+      const { ops, options, external, sql, manager } = yield* setup;
+      yield* manager.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:review"),
+        threadId: ThreadId.make("reviewable"),
+        projectId: ProjectId.make("project"),
+        title: "Review",
+        modelSelection: globalModel,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      if (kind === "review") {
+        yield* sql`INSERT INTO review_decisions(thread_id,choice,updated_at,token) VALUES('reviewable',NULL,${time},'pending')`;
+      } else {
+        options.taskOverride = { t3_thread_id: "reviewable", status: "review_pending" };
+      }
+      const board = yield* ops.strip();
+      const request = [...board.needsYou, ...board.reviewActions].find(
+        (i) => i.id === kind + ":reviewable",
+      )!;
+      expect(request.kind).toBe("review_budget");
+      external.length = 0;
+      yield* TestClock.adjust("31 seconds");
+      yield* ops.action(action(request, "continue"));
+      expect(yield* sql`SELECT choice FROM review_decisions WHERE thread_id='reviewable'`).toEqual([
+        { choice: "continue" },
+      ]);
+      expect(yield* Effect.flip(ops.action(action(request, "continue")))).toMatchObject({
+        status: 409,
+      });
+      expect(external).toEqual([]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("authorizes the typed undo once and records success only after execution", () =>
   Effect.gen(function* () {
-    const { ops, options, writes, sql } = yield* setup;
+    const { ops, options, writes, sql, external } = yield* setup;
     const undo = action(
       (yield* ops.strip()).needsYou.find((i) => i.id === "mitigation:4")!,
       "undo",
       "Recovered",
     );
+    external.length = 0;
     yield* ops.action(undo);
+    expect(external).toEqual(expect.arrayContaining(["incidents", "health/freshness"]));
     options.status = "reverted";
     yield* Effect.flip(ops.action(undo));
     expect(writes).toEqual(["revert 4", "ledger/4/revert"]);
@@ -921,6 +1044,120 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("offers Check-In completion only for an open owned primary link on this server", () =>
+  Effect.gen(function* () {
+    const { ops, options } = yield* setup;
+    const task = { title: "Example", status: "ready", kind: "task", owner: "alice", revision: 4 };
+    options.peers = [
+      { ...task, id: "old", t3_threads: [{ thread_id: "current", role: "related" }] },
+      {
+        ...task,
+        id: "owned",
+        landmark: "Launch",
+        t3_threads: [{ thread_id: "current", role: "primary", environment_id: environmentId }],
+      },
+      { ...task, id: "related", t3_threads: [{ thread_id: "related", role: "related" }] },
+      { ...task, id: "unowned", owner: null, t3_thread_id: "unowned" },
+      { ...task, id: "theirs", owner: "other", t3_thread_id: "theirs" },
+      { ...task, id: "closed", status: "done", t3_thread_id: "closed" },
+      {
+        ...task,
+        id: "moved",
+        t3_thread_id: "previous",
+        execution: { thread_id: "remote", environment_id: "other", phase: "working" },
+      },
+      {
+        ...task,
+        id: "remote",
+        t3_thread_id: "remote",
+        t3_threads: [{ thread_id: "remote", role: "primary", environment_id: "other" }],
+      },
+      { ...task, id: "incident", kind: "incident", t3_thread_id: "incident" },
+      { ...task, id: "errand", kind: "errand", t3_thread_id: "quick" },
+    ];
+    const board = yield* ops.strip();
+    expect(isBoard(board)).toBe(true);
+    expect(board.taskLinks?.filter((t) => t.settlement)).toMatchObject([
+      { threadId: "current", nodeId: "owned", settlement: { landmark: "Launch", revision: 4 } },
+      {
+        threadId: "quick",
+        nodeId: "errand",
+        errand: true,
+        settlement: { landmark: "Example", revision: 4 },
+      },
+    ]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect.each(["errand", "lever", "task", "goal", "commitment"] as const)(
+  "revalidates settlement, primary link, revision and kind before completing a linked %s",
+  (kind) =>
+    Effect.gen(function* () {
+      const { ops, options, sql, writes } = yield* setup;
+      options.rich = true;
+      options.taskOverride = { owner: "alice", kind };
+      const input = {
+        action: "done",
+        environmentId,
+        nodeId: "a",
+        expectedRevision: 3,
+        settlement: { threadId: ThreadId.make("root"), errand: kind === "errand" },
+      } as const;
+      expect(yield* Effect.flip(ops.graphAction(input))).toMatchObject({ status: 409 });
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"settledOverride":"settled","settledAt":"2099-01-01"}' WHERE thread_id='root'`;
+      for (const change of [
+        { expectedRevision: 2 },
+        { settlement: { ...input.settlement, errand: !input.settlement.errand } },
+      ]) {
+        expect(yield* Effect.flip(ops.graphAction({ ...input, ...change }))).toMatchObject({
+          status: 409,
+        });
+      }
+      for (const change of [
+        { owner: "other" },
+        { status: "done" },
+        { t3_thread_id: "new" },
+        { t3_environment_id: "another" },
+      ]) {
+        options.taskOverride = { owner: "alice", kind, ...change };
+        expect(yield* Effect.flip(ops.graphAction(input))).toBeDefined();
+      }
+      expect(writes).toEqual([]);
+      options.taskOverride = { owner: "alice", kind };
+      yield* ops.graphAction(input);
+      expect(writes).toEqual(["POST /a/done"]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect.each([
+  { workspace: "missing", override: undefined, expected: "project" },
+  { workspace: "other", override: undefined, expected: "second" },
+  { workspace: "other", override: "project", expected: "project" },
+] as const)(
+  "launches in $expected for $workspace with override $override using its defaults",
+  ({ workspace, override, expected }) =>
+    Effect.gen(function* () {
+      const { ops, options, launched, sql } = yield* setup;
+      options.rich = true;
+      options.project = workspace;
+      const model = { instanceId: "codex", model: "project-model" };
+      yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at,default_model_selection_json,archived_at)
+        VALUES('second','Other','/extra','[]',${time},${time},${JSON.stringify(model)},NULL),
+              ('archived','Missing','/old','[]',${time},${time},NULL,${time})`;
+      yield* ops.graphAction({
+        action: "start",
+        environmentId,
+        nodeId: "b",
+        ...(override ? { projectId: ProjectId.make(override) } : {}),
+      });
+      expect(launched[0]).toMatchObject({
+        projectId: expected,
+        modelSelection: expected === "second" ? model : globalModel,
+        runtimeMode: "full-access",
+      });
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect(
   "reserves a start once, resumes a lost link write and never sends the starter twice",
   () =>
@@ -949,6 +1186,8 @@ it.effect(
       expect(launched).toHaveLength(1);
       expect(launched[0]).toMatchObject({
         projectId: "project",
+        modelSelection: globalModel,
+        runtimeMode: "full-access",
         initialMessage: { text: "Run the check\n\nQueued work" },
       });
       expect(options.execution).toMatchObject({
@@ -1296,6 +1535,90 @@ it.effect(
 );
 
 it.effect(
+  "dates cleared escalations from the last alarm and keeps only live mitigations in Watch",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options, writes, launched } = yield* setup;
+      const escalation = {
+        id: 2,
+        incident_key: "drain",
+        state: "ESCALATED",
+        evidence_rev: 5,
+        fencing_token: "private",
+        fault_class: "queue_delay",
+        opened_at: -90000,
+        closed_at: null,
+        alarms: [
+          { alarm_id: "first", cleared_at: -89999 },
+          { alarm_id: "last", cleared_at: -120 },
+        ],
+        ledger: [],
+      };
+      options.incidents = [
+        escalation,
+        { ...escalation, id: 3, incident_key: "empty", opened_at: 0, alarms: [] },
+        {
+          ...escalation,
+          id: 4,
+          incident_key: "protected",
+          ledger: [
+            {
+              id: 9,
+              action_kind: "move_traffic",
+              target: "pool",
+              status: "verified",
+              expires_at: 60,
+              fencing_token: "private",
+            },
+          ],
+        },
+        {
+          ...escalation,
+          id: 5,
+          incident_key: "old",
+          alarms: [{ alarm_id: "old", cleared_at: -89999 }],
+        },
+      ];
+      const board = yield* ops.strip();
+      expect(board.incidents.map((i) => i.id)).toEqual(["protected", "one"]);
+      expect(board.incidents[0]).toMatchObject({
+        verdict: "mitigated",
+        activeAlarms: 0,
+        hotpatch: { active: true },
+      });
+      expect(board.customerWatchHistory).toMatchObject([
+        { id: "drain", activeAlarms: 0, closedAt: "1969-12-31T23:58:00.000Z", verdict: "resolved" },
+        { id: "empty", activeAlarms: 0, verdict: "resolved" },
+      ]);
+      const action = {
+        environmentId,
+        generation: generationOf("drain", "private"),
+        evidenceRev: 5,
+      };
+      expect(
+        yield* Effect.flip(ops.graphAction({ ...action, action: "dismiss_incident" })),
+      ).toMatchObject({ status: 409 });
+      expect(writes).toEqual([]);
+      yield* ops.graphAction({
+        ...action,
+        action: "incident_chat",
+        generation: generationOf("protected", "private"),
+      });
+      expect(launched[0]?.initialMessage?.text).toContain(
+        "**Active hotpatch** move traffic · pool · expires Dec 31, 1969, 4:01 PM PT",
+      );
+      expect(launched[0]?.initialMessage?.text).toContain("**Action needed** None right now");
+      yield* TestClock.adjust("65 seconds");
+      const updated = yield* ops.strip();
+      expect(updated.incidents.map((i) => i.id)).toEqual(["one"]);
+      expect(updated.customerWatchHistory?.find((i) => i.id === "protected")).toMatchObject({
+        verdict: "resolved",
+        hotpatch: { active: false },
+      });
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
   "launches a single requested incident chat and fences false-alarm acknowledgement to current escalations",
   () =>
     Effect.gen(function* () {
@@ -1310,7 +1633,16 @@ it.effect(
           fault_class: "queue_delay",
           opened_at: 0,
           closed_at: null,
-          alarms: [],
+          observations: [
+            {
+              payload: {
+                who: "Example",
+                case: { workflow: "checks.yml" },
+                impact: "Two builds delayed.",
+              },
+            },
+          ],
+          alarms: [{ alarm_id: "active" }, { alarm_id: "prior", cleared_at: 0 }],
           ledger: [],
         },
       ];
@@ -1321,8 +1653,27 @@ it.effect(
       });
       expect(one.threadId).toBe(two.threadId);
       expect(launched).toHaveLength(1);
-      expect(launched[0]?.interactionMode).toBe("plan");
-      expect((yield* ops.strip()).incidents[0]?.threadId).toBe(one.threadId);
+      expect(launched[0]).toMatchObject({
+        interactionMode: "plan",
+        modelSelection: globalModel,
+        runtimeMode: "full-access",
+      });
+      const brief = launched[0]?.initialMessage?.text;
+      expect(brief).toContain("### Example · checks.yml");
+      expect(brief).toContain("**Verdict** Needs you · Active alarms 1");
+      expect(brief).toContain("**Active hotpatch** None");
+      expect(brief).toContain("**Customer impact** Two builds delayed.");
+      expect(brief).toContain("**Action needed** Confirm whether");
+      expect(brief).toContain("read-only");
+      expect(brief).not.toContain("private");
+      const board = yield* ops.strip();
+      expect(board.incidents[0]).toMatchObject({
+        threadId: one.threadId,
+        verdict: "needs_human",
+        activeAlarms: 1,
+        brief: expect.stringContaining("**Action needed**"),
+      });
+      expect(board.taskLinks?.[0]).toMatchObject({ priority: "p3", planReady: true });
       const dismiss = { ...chat, action: "dismiss_incident" } as const;
       expect(yield* Effect.flip(ops.graphAction({ ...dismiss, evidenceRev: 2 }))).toMatchObject({
         status: 409,
@@ -1365,7 +1716,7 @@ it.effect("surfaces every active incident including overflow and filters closed 
       fault_class: "Queue",
       opened_at: 0,
       closed_at: null,
-      alarms: [],
+      alarms: [{ alarm_id: i }],
       ledger: [],
     }));
     const board = yield* ops.strip();
@@ -1414,7 +1765,11 @@ it.effect(
       });
       const chat = yield* ops.graphAction({ ...task, action: "discuss", requestId: "talk" });
       expect(chat.threadId).toBe("new1");
-      expect(launched[0]?.initialMessage).toMatchObject({ asErrand: true });
+      expect(launched[0]).toMatchObject({
+        modelSelection: globalModel,
+        runtimeMode: "full-access",
+        initialMessage: { asErrand: true },
+      });
       const text = launched[0]?.initialMessage?.text;
       for (const field of ["First", "ready", "Keep build artifacts", "Release gates", "Second"])
         expect(text).toContain(field);

@@ -51,7 +51,13 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { GraphCanvas } from "./GraphCanvas";
-import { Choice, TaskDialog, type Creation, type GraphCommands } from "./GraphControls";
+import {
+  Choice,
+  GraphSearch,
+  TaskDialog,
+  type Creation,
+  type GraphCommands,
+} from "./GraphControls";
 import { toggleTaskGraph } from "./navigation";
 import { TaskInspector } from "./TaskInspector";
 
@@ -371,6 +377,10 @@ function LoadedGraph({
         <div className={cn("flex min-w-0 flex-1 flex-col", node && "invisible @3xl/graph:visible")}>
           <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-2 sm:px-5">
             <div className="flex flex-wrap items-center gap-1.5">
+              <GraphSearch
+                value={filter.query ?? ""}
+                onChange={(query) => changeFilter({ ...filter, query })}
+              />
               <ToggleGroup
                 value={[filter.coreOnly ? "core" : "all"]}
                 aria-label={gt`Task filter`}

@@ -25,6 +25,8 @@ const state = vi.hoisted(() => ({
   titleOutcome: null as ThreadTitleRegenerationOutcome | null,
   archivedRefreshes: [] as string[],
   onArchivedRefresh: undefined as (() => void) | undefined,
+  focus: [] as object[],
+  graphAction: vi.fn(),
   scopes: new Map<string, Set<string>>(),
   shells: [] as EnvironmentThreadShell[],
   requests: [] as {
@@ -85,6 +87,9 @@ vi.mock("../../state/session", () => ({
 vi.mock("../../state/presentation", () => ({
   connectedEnvironmentIdsAtom: "connected-environments",
 }));
+vi.mock("../../state/focus", () => ({
+  focusEnvironment: { graphAction: state.graphAction, servers: "focus-servers" },
+}));
 vi.mock("../../state/server", () => ({
   environmentServerConfigsAtom: "server-configs",
   serverEnvironment: {
@@ -139,9 +144,11 @@ vi.mock("../../state/atom-registry", async () => {
   return {
     appAtomRegistry: {
       get: (atom: unknown) =>
-        typeof atom === "string"
-          ? stub.get(atom)
-          : registry.get(atom as Parameters<typeof registry.get>[0]),
+        atom === "focus-servers"
+          ? state.focus
+          : typeof atom === "string"
+            ? stub.get(atom)
+            : registry.get(atom as Parameters<typeof registry.get>[0]),
       set: (atom: unknown, value: unknown) =>
         typeof atom === "string"
           ? stub.set(atom, value as boolean)
@@ -224,7 +231,11 @@ vi.mock("../../state/threads", () => ({
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import { composerDraftsAtom } from "../../state/use-composer-drafts";
-import { dismissThreadUndoNotice, readThreadUndoNotice } from "./thread-undo-notice";
+import {
+  answerCheckInPrompt,
+  dismissThreadUndoNotice,
+  readThreadUndoNotice,
+} from "./thread-undo-notice";
 import { useThreadListActions } from "./useThreadListActions";
 
 const primaryEnvironmentId = EnvironmentId.make("primary");
@@ -254,6 +265,8 @@ const mutationCases = [
 
 beforeEach(() => {
   state.connectedEnvironmentIds = [primaryEnvironmentId, otherEnvironmentId];
+  state.focus = [];
+  state.graphAction.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.failedAction = null;
   state.failedMessage = "Server rejected action";
   state.titleOutcome = null;
@@ -396,6 +409,49 @@ describe("thread action undo", () => {
     expect(state.requests.map(({ action }) => action)).toEqual(["archive"]);
     expect(state.archivedRefreshes).toEqual([primaryEnvironmentId]);
   });
+
+  it.each(["errand", "keep", "done", "failed"])(
+    "syncs a settled task only when appropriate (%s)",
+    async (choice) => {
+      const { environmentId, id: threadId } = makeThread();
+      const errand = choice === "errand";
+      state.focus = [
+        {
+          environmentId,
+          status: "live",
+          board: {
+            environmentId,
+            sources: { checkin: { status: "fresh" } },
+            taskLinks: [
+              { threadId, nodeId: "task", errand, settlement: { landmark: "Launch", revision: 7 } },
+            ],
+          },
+        },
+      ];
+      if (choice === "failed") state.failedAction = "settle";
+      await useThreadListActions().settleThread(makeThread());
+      const prompt = readThreadUndoNotice()?.prompts?.[0];
+      if (choice === "done" || choice === "keep") {
+        expect(prompt?.landmark).toBe("Launch");
+        expect(state.graphAction).not.toHaveBeenCalled();
+        answerCheckInPrompt(prompt!, choice === "done");
+        answerCheckInPrompt(prompt!, true);
+        expect(readThreadUndoNotice()?.prompts).toEqual([]);
+      } else expect(prompt).toBeUndefined();
+      if (choice === "done" || errand)
+        expect(state.graphAction).toHaveBeenCalledExactlyOnceWith({
+          environmentId,
+          input: {
+            action: "done",
+            environmentId,
+            nodeId: "task",
+            expectedRevision: 7,
+            settlement: { threadId, errand },
+          },
+        });
+      else expect(state.graphAction).not.toHaveBeenCalled();
+    },
+  );
 
   it("restores pin placement and snooze after settling, only once", async () => {
     const thread = makeThread({

@@ -182,6 +182,7 @@ export function FocusShelves({
     blocked: gt`Blocked`,
     now: gt`Now`,
     review: gt`Ready for review`,
+    waiting: gt`Waiting for slot`,
     working: gt`Working`,
   };
   return (
@@ -191,6 +192,7 @@ export function FocusShelves({
       ) : null}
       {focusLanes.map((lane) => {
         const shelf = view.shelves[lane];
+        if (lane === "waiting" && !shelf.rows.length) return null;
         const pending = shelf.status === "loading";
         return (
           <Fragment key={lane}>
@@ -208,7 +210,11 @@ export function FocusShelves({
                         shelf.over > 0 && shelf.status === "live" && "text-status-attention",
                       )}
                     >
-                      <ShelfStatus shelf={shelf} />
+                      {lane === "waiting" && shelf.status === "live" ? (
+                        `(${shelf.rows.length})`
+                      ) : (
+                        <ShelfStatus shelf={shelf} />
+                      )}
                     </span>
                   )
                 }
@@ -233,7 +239,9 @@ export function FocusShelves({
                   })}
                 >
                   {renderRow(row, lane)}
-                  {lane === "review" ? <ReviewBrief row={row} actions={actions} /> : null}
+                  {lane === "review" || lane === "waiting" ? (
+                    <ReviewBrief row={row} actions={actions} />
+                  ) : null}
                 </Fragment>
               ))
             )}

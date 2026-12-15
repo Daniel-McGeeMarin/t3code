@@ -20,7 +20,6 @@
   "9c86770228178a6c": "Vous avez un accès en lecture seule",
   "73f124328026163e": "En attente de données à jour",
   "ca18927b3e95d65c": "Envoi en cours…",
-  "5fcef41dfe3936c3": "Réponse envoyée",
   "6db6491ad27026c9": "Objectif",
   "a3799f9730d6a44e": "Décisions",
   "da048c35113aca82": "Refusé",
@@ -23770,5 +23769,10 @@
   "17173610c670a742": "Actualisez le suivi client et réessayez.",
   "1b1166f3a53c9234": [["customer"], " · Correctif actif (expire ", ["duration"], ")"],
   "f6978333e4deae1d": [["customer"], " · Correctif actif"],
-  "2c6242031515778d": " · Dernier état connu"
+  "2c6242031515778d": " · Dernier état connu",
+  "ca8c4658341b4daa": ["Marquer ", ["landmark"], " comme terminée dans Check-In ?"],
+  "a881f20ee1d07f09": "Marquer comme terminée",
+  "cc21a0738c669cc1": "Rechercher des tâches…",
+  "7396d44bd1e6a2d7": "Effacer la recherche",
+  "b2b12519d38db6ae": "En attente de place"
 }

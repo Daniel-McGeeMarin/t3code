@@ -649,12 +649,13 @@ export function buildThreadListV2ListItems(input: {
     const result: ThreadListV2ListItem[] = view.watch.length ? [row("watch")] : [];
     let index = 0;
     for (const lane of focusLanes) {
+      if (lane === "waiting" && !view.shelves.waiting.rows.length) continue;
       result.push(row(lane));
       for (const entry of visibleFocusRows(view, lane, expanded)) {
         const item = threadItems[index++];
         if (!item) continue;
         result.push(item);
-        if (lane === "review")
+        if (lane === "review" || lane === "waiting")
           result.push({ ...row("brief"), key: "brief-" + item.key, brief: entry });
       }
       if (lane === "blocked" && expanded.blocked && view.extraBlocked.length)
@@ -909,7 +910,7 @@ export function buildThreadListV2Items(input: {
             isLast: index === rows.length - 1,
             receded,
             countdown:
-              (lane === "now" ? null : focusCountdown(deadlineAt, now, input.resolve)?.text) ??
+              (row.slot ? null : focusCountdown(deadlineAt, now, input.resolve)?.text) ??
               focusRowLabel(row, input.resolve),
           };
         });

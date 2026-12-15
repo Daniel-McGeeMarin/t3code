@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import type { PendingUserInput } from "../../session-logic";
 import type { ChatComposerHandle } from "./ChatComposer";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
@@ -27,21 +27,37 @@ const prompt: PendingUserInput = {
   ],
 };
 
-function panel(onToggleOption: (questionId: string, optionValue: string) => boolean) {
+function panel(
+  onToggleOption: (questionId: string, optionValue: string) => boolean,
+  onAdvance = vi.fn(),
+  multiSelect = true,
+) {
   return (
     <ComposerPendingUserInputPanel
-      pendingUserInputs={[prompt]}
+      pendingUserInputs={[{ ...prompt, questions: [{ ...prompt.questions[0]!, multiSelect }] }]}
       cwd={undefined}
       threadRef={threadRef}
       respondingRequestIds={[]}
       answers={{}}
       questionIndex={0}
       onToggleOption={onToggleOption}
-      onAdvance={vi.fn()}
+      onAdvance={onAdvance}
       onDismiss={vi.fn()}
     />
   );
 }
+
+it("advances in the same event only after a single choice is accepted", async () => {
+  const advance = vi.fn();
+  const select = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  await using screen = await render(panel(select, advance, false));
+  using _timers = fakeTimers();
+  const button = screen.getByRole("button", { name: /Incremental/ }).element() as HTMLButtonElement;
+  await act(() => button.click());
+  expect(advance).not.toHaveBeenCalled();
+  await act(() => button.click());
+  expect(advance).toHaveBeenCalledTimes(1);
+});
 
 it.each<{ focus: string; control: ReactNode; toggles: boolean }>([
   { focus: "a page button", control: <button type="button" aria-label="Focused" />, toggles: true },

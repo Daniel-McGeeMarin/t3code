@@ -204,6 +204,24 @@ describe("Focus", () => {
     expect(view.shelves.blocked.rows).toEqual([]);
     expect(selectCustomerWatch([{ ...servers[0]!, status: "unauthorized" }])).toEqual([]);
   });
+  it("keeps cleared alarms and non-escalated workflow requests out of the red strip", () => {
+    const notice = { ...item("issue", "incident"), source: "workflows" as const };
+    const source = board(a, [notice]);
+    const incident = {
+      ...source.incidents[0]!,
+      needsDecision: true,
+      verdict: "needs_human" as const,
+      activeAlarms: 0,
+      state: "ESCALATED",
+    };
+    const cleared = [live({ ...source, incidents: [incident] })];
+    expect(selectCustomerWatch(cleared)).toEqual([]);
+    expect(selectCustomerWatchHistory(cleared)[0]?.verdict).toBe("resolved");
+    const open = [
+      live({ ...source, incidents: [{ ...incident, activeAlarms: 1, state: "OPEN" }] }),
+    ];
+    expect(selectCustomerWatch(open)[0]?.tone).toBe("amber");
+  });
   it("reports safe and escalated transitions once across refreshes and replicas, never from stale snapshots", () => {
     const changes = createWatchTransitionTracker();
     const source = board(a, [item("incident", "incident")]);
@@ -293,6 +311,91 @@ describe("Focus", () => {
     expect(
       selectFocus({ servers, threads: completed, now }).shelves.review.rows.map((r) => r.thread.id),
     ).toEqual(["manual", "triaged"]);
+  });
+  it("shares four slots across plans and reviews and promotes the next review on release", () => {
+    const pins = [2, 4].map((activeSlot) => ({
+      ...item("pin" + activeSlot, "decision"),
+      source: "checkin" as const,
+      lane: "now" as const,
+      activeSlot,
+    }));
+    const reviews = Array.from({ length: 10 }, (_, i) => shell("review" + i));
+    const threads = [
+      { ...shell("chat"), pinnedAt: now },
+      shell("start"),
+      ...pins.map((p) => shell(p.id)),
+      ...reviews,
+      shell("approval"),
+    ];
+    const data: FactoryOpsStrip = {
+      ...board(a, [item("approval", "needs_human")]),
+      activeSlots: { items: pins, used: 2, cap: 4 },
+      taskLinks: [
+        {
+          threadId: ThreadId.make("start"),
+          nodeId: "lever",
+          mode: "ship",
+          phase: "idle",
+          planReady: true,
+          priority: "p0",
+        },
+        ...reviews.map((r, i) => ({
+          threadId: r.id,
+          nodeId: r.id,
+          mode: "ship" as const,
+          phase: "ready_for_review" as const,
+          priority: i === 9 || i === 7 ? "P0" : i === 8 ? "p1" : "p2",
+        })),
+      ],
+    };
+    const view = selectFocus({ servers: [live(data)], threads, now });
+    expect(view.shelves.blocked.rows.map((r) => r.thread.id)).toEqual(["approval"]);
+    expect(view.shelves.now.rows.map((r) => r.slot)).toEqual([2, 4]);
+    expect(view.shelves.review.rows.map((r) => [r.slot, r.thread.id])).toEqual([
+      [1, "review7"],
+      [3, "review9"],
+    ]);
+    expect(visibleFocusRows(view, "waiting", defaultFocusExpansion)).toEqual([]);
+    const waiting = visibleFocusRows(view, "waiting", { ...defaultFocusExpansion, waiting: true });
+    expect(waiting).toHaveLength(8);
+    expect(waiting.every((row) => row.slot === undefined)).toBe(true);
+    expect(waiting[0]?.thread.id).toBe("review8");
+    const next = selectFocus({
+      servers: [live({ ...data, shipping: [reviews[7]!.id] })],
+      threads: threads.map((t) =>
+        t.id === "review9" ? { ...t, snoozedUntil: "2026-12-15T00:00:00Z" } : t,
+      ),
+      now,
+    });
+    expect(next.shelves.working.rows.map((r) => r.thread.id)).toEqual(["review7"]);
+    expect(next.shelves.now.rows.map((r) => r.thread.id)).toEqual(["start", "pin2", "pin4"]);
+    expect(next.shelves.review.rows.map((r) => [r.thread.id, r.slot])).toEqual([["review8", 3]]);
+  });
+  it("keeps a pinned review in its numbered slot through Another round, including exhausted review budgets", () => {
+    const request = {
+      ...item("review", "review_budget"),
+      options: item("choice", "incident").options,
+    };
+    const pin = { ...request, lane: "now" as const, source: "checkin" as const, activeSlot: 3 };
+    const data = { ...board(), activeSlots: { items: [pin], used: 1, cap: 4 } };
+    const threads = [
+      shell("review"),
+      ...Array.from({ length: 6 }, (_, i) => ({
+        ...shell("other" + i),
+        hasActionableProposedPlan: true,
+      })),
+    ];
+    const before = selectFocus({ servers: [live({ ...data, needsYou: [request] })], threads, now });
+    expect(before.shelves.blocked.rows).toEqual([]);
+    expect(before.shelves.review.rows[2]).toMatchObject({ slot: 3, thread: { id: "review" } });
+    const after = selectFocus({
+      servers: [live({ ...data, planning: [request.threadId] })],
+      threads,
+      now,
+    });
+    expect(after.shelves.now.rows).toMatchObject([{ slot: 3, thread: { id: "review" } }]);
+    expect(after.shelves.review.rows.map((r) => r.slot)).toEqual([1, 2, 4]);
+    expect(after.shelves.waiting.rows).toHaveLength(3);
   });
   it("uses four priority slots and keeps quiet agents in collapsed Working", () => {
     const slots = Array.from({ length: 4 }, (_, i) => ({

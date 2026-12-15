@@ -25,6 +25,9 @@ public final class T3KeyboardCommandsView: ExpoView {
   public override var inputView: UIView? { shortcutInputView }
 
   public override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+    if action == #selector(graphSearch), window?.t3FirstResponder is UITextInput {
+      return false
+    }
     if action == #selector(openCommandPalette) || action == #selector(paletteNext) || action == #selector(palettePrevious) || action == #selector(paletteDismiss),
        let input = window?.t3FirstResponder as? UITextInput,
        input.markedTextRange != nil {
@@ -37,6 +40,7 @@ public final class T3KeyboardCommandsView: ExpoView {
     let isPad = UIDevice.current.userInterfaceIdiom == .pad
     var commands = [
       enabledCommand("newTask", input: "n", modifiers: .command, action: #selector(newTask), title: "New Task"),
+      enabledCommand("graphSearch", input: "/", modifiers: [], action: #selector(graphSearch), title: "Search Tasks"),
       enabledCommand("focusSearch", input: "f", modifiers: .command, action: #selector(focusSearch), title: "Find"),
       isPad
         ? enabledCommand("commandPalette", input: "k", modifiers: .command, action: #selector(openCommandPalette), title: "Command Palette")
@@ -150,6 +154,7 @@ public final class T3KeyboardCommandsView: ExpoView {
     guard let input = sender.input else { return }
     emit("thread.jump.\(input)")
   }
+  @objc private func graphSearch() { emit("graphSearch") }
   @objc private func focusSearch() { emit("focusSearch") }
   @objc private func goBack() { emit("back") }
   @objc private func openFiles() { emit("files") }

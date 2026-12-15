@@ -941,20 +941,17 @@ export const make = Effect.gen(function* () {
     };
     // A committed load replaces the page. A link that `will-navigate` cancels does not.
     window.webContents.on("did-navigate", closeThreadPopouts);
+    const openApplicationMenu = () => {
+      if (window.isDestroyed()) return;
+      Electron.Menu.getApplicationMenu()?.popup({
+        window,
+        x: 0,
+        y: environment.platform === "win32" ? WINDOWS_TITLEBAR_HEIGHT : WORKSPACE_TOPBAR_HEIGHT,
+      });
+    };
+    // Linux window managers can consume the rest of an Alt chord, leaving a lone tap.
     const altMenuTap =
-      environment.platform === "darwin"
-        ? undefined
-        : makeAltMenuTap(() => {
-            if (window.isDestroyed()) return;
-            Electron.Menu.getApplicationMenu()?.popup({
-              window,
-              x: 0,
-              y:
-                environment.platform === "win32"
-                  ? WINDOWS_TITLEBAR_HEIGHT
-                  : WORKSPACE_TOPBAR_HEIGHT,
-            });
-          });
+      environment.platform === "win32" ? makeAltMenuTap(openApplicationMenu) : undefined;
     if (altMenuTap) {
       window.on("blur", altMenuTap.reset);
       // A focused Browser page receives the keys instead of the app page.
@@ -975,6 +972,20 @@ export const make = Effect.gen(function* () {
       quitShortcutHandler(event, input);
       if (window.isDestroyed()) return;
       altMenuTap?.onKey(input);
+      // Keep the menu reachable even when a custom frontend fails to load.
+      if (
+        environment.platform === "linux" &&
+        input.type === "keyDown" &&
+        input.key === "F10" &&
+        input.control &&
+        input.shift &&
+        !input.alt &&
+        !input.meta
+      ) {
+        event.preventDefault();
+        if (!input.isAutoRepeat) openApplicationMenu();
+        return;
+      }
       // Cmd/Ctrl+W reaches the renderer; DevTools uses the native menu shortcut.
       window.webContents.setIgnoreMenuShortcuts(
         (environment.platform === "darwin" ? input.meta : input.control) &&

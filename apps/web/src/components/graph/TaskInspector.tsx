@@ -240,7 +240,7 @@ function AgentControls({
   const original = node.starterPrompt ?? "";
   const prompt = edit?.prompt ?? original;
   const obsolete = !!edit && edit.revision !== node.revision && prompt !== original;
-  const projectId = chosen ?? matchTaskProject(node.project, projects);
+  const projectId = matchTaskProject(node.project, projects, chosen);
   const done = taskBand(node) === "completed";
   const canStart = !done && node.triageState !== "parked" && !node.threadId;
   const disabled = readOnly || busy || obsolete;
@@ -291,11 +291,7 @@ function AgentControls({
               {gt`Bump priority`}
             </Button>
           ) : null}
-          <Button
-            size="sm"
-            disabled={busy || (!projectId && projects.length > 1)}
-            onClick={() => void start()}
-          >
+          <Button size="sm" disabled={busy} onClick={() => void start()}>
             <MessageSquareIcon />
             {gt`Chat about this`}
           </Button>
@@ -376,9 +372,7 @@ function AgentControls({
           <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
-              disabled={
-                disabled || node.blockedBy.length > 0 || (!projectId && projects.length > 1)
-              }
+              disabled={disabled || node.blockedBy.length > 0}
               onClick={() => void start()}
             >
               <PlayIcon />
