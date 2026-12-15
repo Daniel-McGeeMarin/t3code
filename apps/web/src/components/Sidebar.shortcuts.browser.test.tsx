@@ -334,7 +334,8 @@ it("guards read-only and stale decisions, requires a reason and sends only the s
 
 const reviewOptions = [
   { id: "finish", label: "Ship & settle" },
-  { id: "continue", label: "Another round" },
+  { id: "work", label: "Send to work" },
+  { id: "continue", label: "Replan" },
   { id: "park", label: "Park" },
 ].map((o, i) => ({ ...o, requireReason: false, recommended: i === 0 }));
 it.each(reviewOptions)(
@@ -407,7 +408,8 @@ it.each(reviewOptions)(
     await expect.element(button("Ship & settle")).toHaveTextContent("Ship & settle");
     await expect.element(button("Park")).toBeVisible();
     await expect.element(button("Ready to release")).toBeVisible();
-    await expect.element(button("Another round")).toBeVisible();
+    await expect.element(button("Send to work")).toBeVisible();
+    await expect.element(button("Replan")).toBeVisible();
     (button("Ready to release").element() as HTMLButtonElement).focus();
     await userEvent.keyboard("{Enter}");
     await expect.element(page.getByText("Ship now?", { exact: true })).toBeVisible();
@@ -421,7 +423,8 @@ it.each(reviewOptions)(
       await expect.element(page.getByRole("button", { name: label, exact: true })).toBeEnabled();
     await toggle.click();
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-    await expect.element(button("Another round")).toBeVisible();
+    await expect.element(button("Send to work")).toBeVisible();
+    await expect.element(button("Replan")).toBeVisible();
     await expect
       .element(page.getByRole("button", { name: "Next request" }))
       .not.toBeInTheDocument();
@@ -438,18 +441,21 @@ it.each(reviewOptions)(
 );
 
 it.each([
-  { id: "work", label: "Send & start work", input: "click" },
-  { id: "continue", label: "Send & replan", input: "click" },
-  { id: "finish", label: "Send & ship", input: "click" },
-  { id: "work", label: "Send & start work", input: "Control" },
-  { id: "finish", label: "Send & ship", input: "Meta" },
-  { id: "continue", label: "Send & replan", input: "edit" },
-  { id: "finish", label: "Send & ship", input: "Enter" },
-  { id: "work", label: "Send & start work", input: "failure" },
-  { id: "park", label: "Park", input: "click" },
-])("handles a composer draft for $id using $input", async ({ id, label, input }) => {
+  { stage: "plan", id: "work", label: "Send & start work", input: "click" },
+  { stage: "review", id: "work", label: "Send & work", input: "click" },
+  { stage: "review", id: "work", label: "Send & work", input: "failure" },
+  { stage: "review", id: "continue", label: "Send & replan", input: "click" },
+  { stage: "review", id: "finish", label: "Send & ship", input: "click" },
+  { stage: "plan", id: "work", label: "Send & start work", input: "Control" },
+  { stage: "review", id: "finish", label: "Send & ship", input: "Meta" },
+  { stage: "review", id: "continue", label: "Send & replan", input: "edit" },
+  { stage: "review", id: "finish", label: "Send & ship", input: "Enter" },
+  { stage: "plan", id: "work", label: "Send & start work", input: "failure" },
+  { stage: "review", id: "park", label: "Park", input: "click" },
+])("submits a $stage draft for $id via $input", async ({ stage, id, label, input }) => {
+  const plan = stage === "plan";
   // A pending command in the fake driver holds all subsequent sends to its thread.
-  const threadId = ThreadId.make(`composer-${id}-${input}`);
+  const threadId = ThreadId.make(`composer-${stage}-${id}-${input}`);
   const fixtures = [
     {
       ...threadWithHistory(threadId, 1),
@@ -465,7 +471,6 @@ it.each([
     [Symbol.dispose]: () =>
       useComposerDraftStore.getState().setPrompt({ environmentId, threadId }, ""),
   };
-  const plan = id === "work";
   const item = {
     ...choice,
     threadId,

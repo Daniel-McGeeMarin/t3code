@@ -553,7 +553,7 @@ describe("Focus", () => {
     expect(inspect("pin4", "pin3")).not.toContain("next");
     expect(inspect("pin4", "pin3", "pin2")).toEqual(["pin1", "review", "extra", "next"]);
   });
-  it("keeps a pinned review in its numbered slot through Another round, including exhausted review budgets", () => {
+  it("keeps a pinned review in its numbered slot through Replan, including exhausted review budgets", () => {
     const request = {
       ...item("review", "review_budget"),
       options: item("choice", "incident").options,
@@ -572,7 +572,7 @@ describe("Focus", () => {
     expect(before.shelves.review.rows[2]).toMatchObject({ slot: 3, thread: { id: "review" } });
     const after = selectFocus({
       servers: [live({ ...data, planning: [request.threadId] })],
-      threads,
+      threads: threads.map((thread) => ({ ...thread, hasActionableProposedPlan: true })),
       now,
     });
     expect(after.shelves.now.rows).toMatchObject([{ slot: 3, thread: { id: "review" } }]);

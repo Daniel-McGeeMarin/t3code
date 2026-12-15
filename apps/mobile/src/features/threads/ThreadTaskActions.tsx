@@ -176,7 +176,8 @@ function Decision({
         },
   );
   if (state === "saved") return graph;
-  // Several answers get a row of their own, so every label stays whole on a narrow phone.
+  // Several answers share one row of their own. Each gives up width in step, and its label
+  // shrinks to fit before it would clip, so a narrow phone still shows every label whole.
   const stacked = quickActions.length > 1;
   const actions = quickActions.map(({ option, label }) => {
     const primary = option.recommended || plan;
@@ -189,13 +190,17 @@ function Decision({
         accessibilityState={{ disabled }}
         className={cn(
           "min-h-[44px] min-w-[44px] justify-center rounded-full active:opacity-60 disabled:opacity-50",
-          stacked ? "grow px-3" : plan ? "px-3.5" : "max-w-[40%] shrink px-2.5",
+          stacked ? "shrink grow px-2" : plan ? "px-3.5" : "max-w-[40%] shrink px-2.5",
           primary ? "bg-primary" : "bg-card",
         )}
         onPress={() => void choose(option)}
       >
         <Text
-          {...(stacked || plan ? {} : { numberOfLines: 2 })}
+          {...(stacked
+            ? { numberOfLines: 1, adjustsFontSizeToFit: true, minimumFontScale: 0.8 }
+            : plan
+              ? {}
+              : { numberOfLines: 2 })}
           className={cn(
             "text-center text-[13px] font-t3-medium",
             primary ? "text-primary-foreground" : "text-foreground",
@@ -243,9 +248,7 @@ function Decision({
         {next}
         {stacked ? null : actions}
       </View>
-      {stacked ? (
-        <View className="flex-row flex-wrap gap-1.5 self-stretch px-1 pb-1">{actions}</View>
-      ) : null}
+      {stacked ? <View className="flex-row gap-1 self-stretch px-1 pb-1">{actions}</View> : null}
       {expanded ? (
         <Animated.View entering={FadeIn.duration(140)} className="gap-2 self-stretch px-2 pb-2">
           {/* Only the reading scrolls, so the answers stay under the thumb. */}

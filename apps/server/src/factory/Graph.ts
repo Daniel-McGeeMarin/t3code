@@ -153,12 +153,13 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     const ids = [...new Set(items.flatMap(localIds))];
     const rows = ids.length
       ? yield* sql<LocalThread>`
-      SELECT t.thread_id id,p.title project,t.updated_at updatedAt,
+      SELECT t.thread_id id,p.title project,t.updated_at updatedAt,s.stage,
         CASE WHEN t.archived_at IS NOT NULL THEN 'archived'
           WHEN json_extract(t.payload_json,'$.settledOverride')='settled' OR json_extract(t.payload_json,'$.settledAt') IS NOT NULL THEN 'settled'
           WHEN json_extract(t.payload_json,'$.snoozedUntil')>${now} THEN 'snoozed'
           ELSE coalesce((SELECT r.status FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1),'idle') END status
       FROM orchestration_v2_projection_threads t LEFT JOIN projection_projects p ON t.project_id=p.project_id
+      LEFT JOIN thread_stages s ON s.thread_id=t.thread_id
       WHERE t.deleted_at IS NULL AND t.thread_id IN (SELECT value FROM json_each(${encodeJson(ids)}))`
       : [];
     const view = project(

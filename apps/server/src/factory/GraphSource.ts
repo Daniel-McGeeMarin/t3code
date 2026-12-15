@@ -4,6 +4,7 @@ import {
   FactoryGraphResponse,
   ThreadId,
   type FactoryGraphNode,
+  type ThreadStage,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -157,6 +158,7 @@ export interface LocalThread {
   id: string;
   project: string | null;
   status: string;
+  stage: ThreadStage | null;
   updatedAt: string;
 }
 
@@ -220,12 +222,15 @@ export function project(
   for (const t of records) {
     const links = taskLinks(t);
     const attempt = t.execution;
+    const primary = primaryTaskThread(t, environmentId);
     const link = attempt?.thread_id
       ? links[0]
-      : (links.find(
+      : (links.find((l) => l.thread_id === primary && local.has(l.thread_id)) ??
+        links.find(
           (l) =>
             (!l.environment_id || l.environment_id === environmentId) && local.has(l.thread_id),
-        ) ?? links[0]);
+        ) ??
+        links[0]);
     const machine = link
       ? link.environment_id
         ? EnvironmentId.make(link.environment_id)
@@ -291,6 +296,7 @@ export function project(
       threadId: link ? ThreadId.make(link.thread_id) : null,
       environmentId: machine,
       threadStatus: thread?.status ?? t.t3_status ?? null,
+      ...(thread?.stage && thread.id === primary ? { threadStage: thread.stage } : {}),
       deadlineAt: t.deadline || t.due_at || null,
       doneAt: t.done_at || t.completed_at || (complete ? t.updated_at : null) || null,
       updatedAt: t.updated_at ?? thread?.updatedAt ?? updatedAt,

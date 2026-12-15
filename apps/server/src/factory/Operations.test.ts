@@ -31,6 +31,7 @@ import * as Workflows from "../workflows/Workflows.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as Operations from "./Operations.ts";
 import { generationOf } from "./PagerSource.ts";
+import * as ReviewBudgetService from "./ReviewBudgetService.ts";
 import * as ThreadStages from "./ThreadStages.ts";
 import * as ThreadAlerts from "./ThreadAlerts.ts";
 import { nowIso } from "./ThreadLedger.ts";
@@ -765,6 +766,14 @@ it.effect(
       ];
       const stages = yield* ThreadStages.make;
       expect(yield* stages.instructions(threadId)).toBe("");
+      expect((yield* ops.strip()).planActions).toEqual([]);
+      expect(yield* stages.instructions(threadId)).toContain('stage="working"');
+      yield* manager.dispatch({
+        type: "thread.interaction-mode.set",
+        commandId: CommandId.make("plan:gate"),
+        threadId,
+        interactionMode: "plan",
+      });
       const before = yield* ops.strip();
       expect(before.planActions).toHaveLength(1);
       expect(yield* stages.instructions(threadId)).toContain('stage="plan"');
@@ -888,6 +897,30 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("keeps completed plans and errands out of legacy reviews without a stage row", () =>
+  Effect.gen(function* () {
+    const { ops, sql, options } = yield* setup;
+    options.peers = [
+      { id: "e", kind: "errand", title: "Quick task", status: "active", t3_thread_id: "quick" },
+    ];
+    yield* thread("quick");
+    yield* sql`UPDATE orchestration_v2_projection_threads SET interaction_mode='plan' WHERE thread_id='root'`;
+    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"tags":["errand"]}' WHERE thread_id='quick'`;
+    for (const id of ["root", "quick"]) {
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
+        VALUES(${id},${id},1,'test','completed',${time},'2026-01-01T00:03:00.000Z','{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+        VALUES(${id},${id},${id},'assistant',0,${time},${time},'{"text":"What changed: Checked the release settings."}')`;
+    }
+    const board = yield* ops.strip();
+    expect(board).toMatchObject({ stages: [], planning: ["root"], reviews: [], reviewActions: [] });
+    expect(board.planActions.map((a) => a.threadId)).toEqual(["root"]);
+    const stages = yield* ThreadStages.make;
+    expect(yield* stages.instructions("root")).toContain('stage="plan"');
+    expect(yield* stages.instructions("quick")).toContain('stage="working"');
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("records only human web and mobile chat with the review packet at insert time", () =>
   Effect.gen(function* () {
     const { stages, threadId, sql, manager } = yield* decisionThread;
@@ -962,6 +995,46 @@ it.effect("records only human web and mobile chat with the review packet at inse
         message_time: sentAt,
       })),
     );
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("sends a review straight to work and renews exactly two rounds for each new packet", () =>
+  Effect.gen(function* () {
+    const { stages, threadId, sql, ops, manager } = yield* decisionThread;
+    const reviews = yield* ReviewBudgetService.make;
+    for (const key of ["first", "second"]) yield* reviews.reserve(threadId, key);
+    for (const [cycle, note] of ["", "  Do option two.  "].entries()) {
+      yield* TestClock.adjust("1 second");
+      yield* stages.set(threadId, reviewPacket);
+      const request = (yield* ops.strip()).reviewActions[0]!;
+      const send = { ...action(request, "work"), ...(note ? { note } : {}) };
+      yield* ops.action(send);
+      expect(yield* Effect.flip(ops.action(send))).toMatchObject({ status: 409 });
+      const board = yield* ops.strip();
+      expect(board.stages).toContainEqual(expect.objectContaining({ threadId, stage: "working" }));
+      expect(
+        [...board.planActions, ...board.reviewActions, ...board.needsYou].filter(
+          (item) => item.threadId === threadId,
+        ),
+      ).toEqual([]);
+      const projection = yield* manager.getThreadProjection(threadId);
+      expect(projection.thread.interactionMode).toBe("default");
+      const message = projection.messages.at(-1)!;
+      expect(message).toMatchObject({ createdBy: "agent", creationSource: "server" });
+      expect(message.text.startsWith((note ? note.trim() + "\n\n" : "") + "Send to work.")).toBe(
+        true,
+      );
+      expect(message.text).toContain("two fresh internal review rounds");
+      expect(message.text).toContain('t3_thread_stage(stage:"review"');
+      expect(yield* sql`SELECT * FROM review_followups`).toEqual([]);
+      expect(yield* reviews.reserve(threadId, "first")).toBe("replay");
+      expect(yield* reviews.reserve(threadId, cycle + ":a")).toBe("reserved");
+      expect(yield* reviews.reserve(threadId, cycle + ":b")).toBe("reserved");
+      expect(yield* reviews.reserve(threadId, cycle + ":c")).toBe("exhausted");
+      expect(yield* sql`SELECT choice FROM review_decisions WHERE thread_id=${threadId}`).toEqual([
+        { choice: null },
+      ]);
+    }
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
@@ -1268,6 +1341,10 @@ it.effect(
       yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"worktreePath":"/home/dev/.t3/scratch/job"}' WHERE thread_id='scratch'`;
       yield* sql`INSERT INTO factory_splits VALUES ('child','root','spinoff')`;
       yield* sql`UPDATE orchestration_v2_projection_threads SET title='Live title' WHERE thread_id='root'`;
+      yield* (yield* ThreadStages.make).set(ThreadId.make("root"), {
+        stage: "waiting",
+        waitingOn: "Build",
+      });
       const graph = yield* ops.graph(false);
       expect(isGraph(graph)).toBe(true);
       expect(graph.intakeCount).toBe(23);
@@ -1275,6 +1352,7 @@ it.effect(
       expect(graph.nodes[0]).toMatchObject({
         threadId: "root",
         threadStatus: "idle",
+        threadStage: "waiting",
         title: "First",
         revision: null,
         mode: "probe",
@@ -1436,7 +1514,10 @@ it.effect("offers Check-In completion only for an open owned primary link on thi
         ...task,
         id: "owned",
         landmark: "Launch",
-        t3_threads: [{ thread_id: "current", role: "primary", environment_id: environmentId }],
+        t3_threads: [
+          { thread_id: "related", role: "related" },
+          { thread_id: "current", role: "primary", environment_id: environmentId },
+        ],
       },
       { ...task, id: "related", t3_threads: [{ thread_id: "related", role: "related" }] },
       { ...task, id: "unowned", owner: null, t3_thread_id: "unowned" },
@@ -1457,6 +1538,15 @@ it.effect("offers Check-In completion only for an open owned primary link on thi
       { ...task, id: "incident", kind: "incident", t3_thread_id: "incident" },
       { ...task, id: "errand", kind: "errand", t3_thread_id: "quick" },
     ];
+    const stages = yield* ThreadStages.make;
+    yield* stages.set((yield* thread("related")).threadId, reviewPacket);
+    yield* stages.set((yield* thread("current")).threadId, { stage: "working" });
+    const { nodes } = yield* ops.graph(false);
+    expect(nodes.find((n) => n.id === "owned")).toMatchObject({
+      threadId: "current",
+      threadStage: "working",
+    });
+    expect(nodes.find((n) => n.id === "related")).not.toHaveProperty("threadStage");
     const board = yield* ops.strip();
     expect(isBoard(board)).toBe(true);
     expect(board.taskLinks?.filter((t) => t.settlement)).toMatchObject([
@@ -1734,6 +1824,7 @@ it.effect(
     Effect.gen(function* () {
       const { ops, options, sql, launched } = yield* setup;
       options.rich = true;
+      options.taskOverride = { status: "review_pending" };
       yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
       VALUES('run','root',1,'test','completed',${time},${time},'{}')`;
       for (const [id, role, text] of [
@@ -1762,7 +1853,8 @@ it.effect(
       expect((yield* ops.strip()).reviews[0]).toBe(first.reviews[0]);
       expect(first.reviewActions[0]?.options.map((o) => o.label)).toEqual([
         "Ship & settle",
-        "Another round",
+        "Send to work",
+        "Replan",
         "Park",
       ]);
       yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.snoozedUntil','2099-01-01T00:00:00.000Z'), updated_at='2026-02-01' WHERE thread_id='root'`;

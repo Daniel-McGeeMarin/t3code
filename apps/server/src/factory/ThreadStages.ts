@@ -18,9 +18,9 @@ const rules = {
   waiting:
     'Stay quiet until the external condition resolves. For scheduled waits you can set checkAfter to an ISO 8601 timestamp with a time zone. Do not interrupt the human. When it resolves call t3_thread_stage(stage:"working") and resume the work.',
   review:
-    "The review packet is presented. Wait for the human to choose Ship & settle, Another round or Park. Answer clarifying questions concisely in chat and stay in review. Do not edit code in response to a question. Wait for Another round to revise the work.",
+    'Wait for the human to choose Ship & settle, Send to work, Replan or Park. Answer clarifying questions briefly and stay in review. Do not edit code in response to a question. Clear chat approval of the proposed closeout (e.g. "go with your recommendations", "ship it" or "do 1 + 2") is enough. Immediately call t3_thread_stage(stage:"shipping") and carry it through to settlement without waiting for a click. If the human requests more work first, call t3_thread_stage(stage:"working") and execute it.',
   shipping:
-    "Complete the authorized merge or deploy and verify the result. Split post-merge customer or flag rollouts into a fresh Check-In follow-up using hub todos add-followup. Submit the final report and settle this thread with t3_thread_organize when successful.",
+    'Complete the authorized actions and verify the outcome. Split post-merge customer or flag rollouts into a fresh Check-In follow-up using hub todos add-followup. For a linked task, post the final Check-In report with hub todos report and mark it done with hub todos done once all work is finished. On success, settle this thread automatically with t3_thread_organize(action:"settle") without asking again.',
 } satisfies Record<ThreadStage, string>;
 
 export const changed = () =>
@@ -56,6 +56,17 @@ function record(row: Row): FocusStage {
   };
 }
 
+export const taggedErrand = (sql: SqlClient.SqlClient) =>
+  sql`EXISTS(SELECT 1 FROM json_each(t.payload_json,'$.tags') WHERE value='errand')`;
+
+// Idle records enrollment. Derive the stage from the live interaction mode so
+// changing modes immediately updates the instructions and the decision bar.
+export const inferredStage = (sql: SqlClient.SqlClient) => sql`CASE
+  WHEN l.phase='ready_for_review' THEN 'review'
+  WHEN l.phase='idle' AND t.interaction_mode='plan' THEN 'plan'
+  WHEN l.phase IS NOT NULL OR ${taggedErrand(sql)} THEN 'working'
+END`;
+
 const isTimestamp = Schema.is(IsoDateTimeWithOffset);
 
 export const make = Effect.gen(function* () {
@@ -85,13 +96,19 @@ export const make = Effect.gen(function* () {
   });
   const instructions = Effect.fn("ThreadStages.instructions")(function* (threadId: string) {
     const [row] = yield* sql<{
-      stage: ThreadStage;
-    }>`SELECT stage FROM thread_stages WHERE thread_id=${threadId}
-      UNION ALL SELECT CASE phase WHEN 'ready_for_review' THEN 'review' WHEN 'idle' THEN 'plan' ELSE 'working' END
-      FROM thread_checkin_links WHERE thread_id=${threadId} LIMIT 1`;
-    return row
-      ? `<t3_thread_stage stage="${row.stage}">\n${rules[row.stage]}\n</t3_thread_stage>`
-      : "";
+      stage: ThreadStage | null;
+      errand: number;
+    }>`SELECT coalesce(s.stage,${inferredStage(sql)}) stage, ${taggedErrand(sql)} errand
+      FROM orchestration_v2_projection_threads t
+      LEFT JOIN thread_stages s ON s.thread_id=t.thread_id
+      LEFT JOIN thread_checkin_links l ON l.thread_id=t.thread_id
+      WHERE t.thread_id=${threadId}`;
+    if (!row?.stage) return "";
+    const instruction =
+      row.stage === "working" && row.errand
+        ? 'Carry out this errand now and verify the result. If no decision remains, finish any linked task with hub todos done and settle this thread with t3_thread_organize(action:"settle").'
+        : rules[row.stage];
+    return `<t3_thread_stage stage="${row.stage}">\n${instruction}\n</t3_thread_stage>`;
   });
   const write = Effect.fn("ThreadStages.write")(function* (
     threadId: string,
@@ -132,6 +149,16 @@ export const make = Effect.gen(function* () {
   ) {
     return yield* sql.withTransaction(
       Effect.gen(function* () {
+        // Only the turn that leaves review proves its prompt was a directive. Button
+        // decisions use write directly and may share the last question's run ID.
+        if (
+          runId &&
+          (input.stage === "shipping" || input.stage === "working" || input.stage === "plan")
+        )
+          yield* sql`DELETE FROM review_followups WHERE thread_id=${threadId} AND message_id=(
+            SELECT json_extract(r.payload_json,'$.userMessageId')
+            FROM orchestration_v2_projection_runs r JOIN thread_stages s ON s.thread_id=r.thread_id
+            WHERE r.run_id=${runId} AND r.thread_id=${threadId} AND s.stage='review')`;
         const stage = yield* write(threadId, input, runId);
         // A new packet owns its own revision, even when a review-budget prompt came first.
         if (input.stage === "review")

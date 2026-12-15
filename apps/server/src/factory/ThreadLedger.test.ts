@@ -1,4 +1,4 @@
-import { it, expect } from "@effect/vitest";
+import { assert, it, expect } from "@effect/vitest";
 import {
   AuthOrchestrationReadScope,
   CommandId,
@@ -372,14 +372,14 @@ it.effect(
       const shipping = yield* threads.getThreadProjection(ThreadId.make("finish"));
       expect(shipping.thread.settledOverride).toBeNull();
       expect(shipping.messages.at(-1)?.text).toContain("Verify the report.\n\nShip & settle");
-      for (const choice of ["continue", "park"]) {
+      for (const choice of ["continue", "work", "park"]) {
         yield* create(choice);
         for (const key of ["a", "b", "c"]) yield* reviews.reserve(choice, key);
         const next = yield* call("ops-strip");
         const prompt = (yield* Effect.promise(() => next.json()).pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(FactoryOpsStrip)),
         )).needsYou[0]!;
-        expect(prompt.options.map((o) => o.id)).toEqual(["finish", "continue", "park"]);
+        expect(prompt.options.map((o) => o.id)).toEqual(["finish", "work", "continue", "park"]);
         const answer = {
           ...action,
           threadId: prompt.threadId,
@@ -390,7 +390,7 @@ it.effect(
         expect((yield* call("ops-action", answer, "operate")).status).toBe(200);
         expect((yield* call("ops-action", answer, "operate")).status).toBe(409);
         expect(yield* reviews.reserve(choice, "d")).toBe(
-          choice === "continue" ? "reserved" : "exhausted",
+          choice === "park" ? "exhausted" : "reserved",
         );
       }
       const parked = (yield* threads.getThreadProjection(ThreadId.make("park"))).thread;
@@ -420,6 +420,22 @@ it.effect(
           Effect.flatMap(Schema.decodeUnknownEffect(FactoryOpsStrip)),
         );
       expect((yield* currentBoard()).needsYou).toEqual([]);
+      // Returning to plan during follow-up work must leave the plan actionable
+      // without granting another review cycle when execution resumes.
+      const workId = ThreadId.make("work");
+      yield* (yield* ThreadStages.make).set(workId, { stage: "plan" });
+      const plan = (yield* currentBoard()).planActions?.find((item) => item.threadId === workId);
+      assert.isDefined(plan);
+      const resume = {
+        ...action,
+        threadId: workId,
+        id: plan.id,
+        revision: plan.revision,
+        optionId: "work",
+      };
+      expect((yield* call("ops-action", resume, "operate")).status).toBe(200);
+      expect(yield* reviews.reserve(workId, "e")).toBe("reserved");
+      expect(yield* reviews.reserve(workId, "f")).toBe("exhausted");
       // A final turn that cannot ship leaves the user in control.
       yield* sql`UPDATE orchestration_v2_projection_runs SET status='failed',completed_at=${time} WHERE thread_id='finish'`;
       const retry = (yield* currentBoard()).needsYou[0]!;
@@ -486,7 +502,7 @@ it.effect(
           title: "Review report",
           modelSelection,
           runtimeMode: "full-access",
-          interactionMode: "default",
+          interactionMode: "plan",
           branch: null,
           worktreePath: null,
           createdBy: "user",
@@ -532,17 +548,31 @@ it.effect(
           whatChanged: "Fixed the cache key",
           risk: "Cold start",
         });
-        const review = yield* send("Review");
+        const review = yield* send("What changed?");
         expect(review).toContain("Wait for the human");
         expect(review).toContain("stay in review");
         expect(review).toContain("Do not edit code");
-        yield* stages.set(threadId, { stage: "shipping" });
-        expect(yield* send("Ship")).toContain("hub todos add-followup");
+        expect(review).toContain('t3_thread_stage(stage:"shipping")');
+        expect(review).toContain('t3_thread_stage(stage:"working")');
+        const questions = sql`SELECT question_text FROM review_followups WHERE thread_id=${threadId} ORDER BY id`;
+        yield* send("yes to 1 and 2");
+        expect(yield* questions).toEqual([
+          { question_text: "What changed?" },
+          { question_text: "yes to 1 and 2" },
+        ]);
+        const approval = (yield* engine.getThreadProjection(threadId)).runs.at(-1)!;
+        yield* stages.set(threadId, { stage: "shipping" }, approval.id);
+        expect(yield* questions).toEqual([{ question_text: "What changed?" }]);
+        const shipping = yield* send("Ship");
+        expect(shipping).toContain("hub todos add-followup");
+        expect(shipping).toContain("hub todos report");
+        expect(shipping).toContain("hub todos done");
+        expect(shipping).toContain('t3_thread_organize(action:"settle")');
         expect(
           (yield* engine.getThreadProjection(threadId)).messages
             .filter((m) => m.role === "user")
             .map((m) => m.text),
-        ).toEqual(["Discuss", "Proceed", "Status", "Review", "Ship"]);
+        ).toEqual(["Discuss", "Proceed", "Status", "What changed?", "yes to 1 and 2", "Ship"]);
       }).pipe(Effect.provide(layer));
     }),
 );

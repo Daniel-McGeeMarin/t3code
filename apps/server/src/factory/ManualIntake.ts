@@ -2,6 +2,7 @@ import type { OrchestrationV2Run } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import { taggedErrand } from "./ThreadStages.ts";
 import { threadLandmark } from "./GraphSource.ts";
 import type * as CheckInDeliveries from "./CheckInDeliveries.ts";
 import { compact, humanMessage } from "./ThreadLedger.ts";
@@ -30,7 +31,7 @@ export const make = Effect.fn("ManualIntake.make")(function* (
         errand: number;
       }>`
       SELECT t.title, substr(json_extract(m.payload_json,'$.text'),1,480) request,
-        EXISTS(SELECT 1 FROM json_each(t.payload_json,'$.tags') WHERE value='errand') errand,
+        ${taggedErrand(sql)} errand,
         (EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items i
           WHERE i.run_id=${id ?? null} AND i.type IN ('file_change','subagent') AND i.status='completed')
         OR EXISTS(SELECT 1 FROM orchestration_v2_projection_subagents s

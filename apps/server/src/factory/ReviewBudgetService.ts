@@ -7,9 +7,16 @@ import { FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
 
 export const reviewChoices = [
   { id: "finish", label: "Ship & settle", recommended: true, requireReason: false },
-  { id: "continue", label: "Another round", recommended: false, requireReason: false },
+  { id: "work", label: "Send to work", recommended: false, requireReason: false },
+  { id: "continue", label: "Replan", recommended: false, requireReason: false },
   { id: "park", label: "Park", recommended: false, requireReason: false },
 ];
+
+const newCycleChoices = ["work", "continue"];
+
+export function startsReviewCycle(choice: string | null) {
+  return choice !== null && newCycleChoices.includes(choice);
+}
 
 export type ReviewTarget =
   | { type: "review"; token: string; retry?: boolean }
@@ -33,7 +40,7 @@ export const make = Effect.gen(function* () {
         )
           return "replay" as const;
         yield* sql`INSERT INTO review_decisions(thread_id,choice,updated_at,token) VALUES(${threadId},NULL,${now},hex(randomblob(16)))
-          ON CONFLICT(thread_id) DO UPDATE SET choice=NULL,updated_at=excluded.updated_at,token=excluded.token WHERE choice='continue'`;
+          ON CONFLICT(thread_id) DO UPDATE SET choice=NULL,updated_at=excluded.updated_at,token=excluded.token WHERE choice IN ${sql.in(newCycleChoices)}`;
         return "exhausted" as const;
       }),
     );
@@ -75,7 +82,8 @@ export const make = Effect.gen(function* () {
                 }>`SELECT ${commandId} token FROM orchestration_v2_projection_threads
           WHERE thread_id=${threadId} AND updated_at=${target.updatedAt}
           AND (SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=${threadId} ORDER BY ordinal DESC LIMIT 1) IS ${target.runId}
-          AND NOT EXISTS (SELECT 1 FROM review_decisions WHERE thread_id=${threadId} AND choice IS NOT 'continue')`
+          AND NOT EXISTS (SELECT 1 FROM review_decisions WHERE thread_id=${threadId}
+            AND (choice IS NULL OR choice NOT IN ${sql.in(newCycleChoices)}))`
               : yield* sql<{
                   token: string;
                 }>`INSERT OR IGNORE INTO review_decisions(thread_id,choice,updated_at,token)
@@ -118,7 +126,7 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.orDie),
       ),
     );
-    if (choice === "continue")
+    if (target.type === "review" && startsReviewCycle(choice))
       yield* sql`UPDATE review_rounds SET active=0 WHERE thread_id=${threadId} AND active=1 AND EXISTS (
         SELECT 1 FROM review_decisions WHERE thread_id=${threadId} AND token=${claimed.token})`;
     if (choice === "park") {

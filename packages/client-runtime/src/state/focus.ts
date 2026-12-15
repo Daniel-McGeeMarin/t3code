@@ -269,7 +269,8 @@ export function threadActions(
 export function decisionNote(item: FocusItem, optionId: string, draftText: string) {
   const acceptsNote =
     (item.kind === "send_to_work" && optionId === "work") ||
-    (item.kind === "review_budget" && (optionId === "finish" || optionId === "continue"));
+    (item.kind === "review_budget" &&
+      (optionId === "finish" || optionId === "work" || optionId === "continue"));
   return acceptsNote ? draftText.trim() || undefined : undefined;
 }
 
@@ -285,19 +286,22 @@ export function decisionSummary(item: FocusItem, resolve: M = mFallback, hasDraf
     };
   }
   if (item.kind === "review_budget") {
+    const labelFor = (id: string) => {
+      switch (id) {
+        case "finish":
+          return hasDraft ? resolve(msg("Send & ship")) : resolve(msg("Ship & settle"));
+        case "work":
+          return hasDraft ? resolve(msg("Send & work")) : resolve(msg("Send to work"));
+        case "continue":
+          return hasDraft ? resolve(msg("Send & replan")) : resolve(msg("Replan"));
+        case "park":
+          return resolve(msg("Park"));
+        default:
+          return null;
+      }
+    };
     const options = item.options.flatMap((option) => {
-      const label =
-        option.id === "finish"
-          ? hasDraft
-            ? resolve(msg("Send & ship"))
-            : resolve(msg("Ship & settle"))
-          : option.id === "continue"
-            ? hasDraft
-              ? resolve(msg("Send & replan"))
-              : resolve(msg("Another round"))
-            : option.id === "park"
-              ? resolve(msg("Park"))
-              : null;
+      const label = labelFor(option.id);
       return label ? [{ ...option, label }] : [];
     });
     return {
@@ -305,7 +309,7 @@ export function decisionSummary(item: FocusItem, resolve: M = mFallback, hasDraf
       options,
       description: resolve(
         msg(
-          "Ship after verification, start a new plan with two fresh reviews, or park this chat for 24 hours.",
+          "Resume work or replan with two fresh reviews. Ship after verification or park for 24 hours.",
         ),
       ),
       actions: options.map((option) => ({ option, label: option.label })),
@@ -686,7 +690,9 @@ export function selectFocus(input: {
       stage === "shipping" ||
       (!stage && shipping.has(key) && !requested);
     const overview =
-      cached && (stage === "review" || (!stage && (!cached.runId || cached.runId === run?.runId)))
+      !plan &&
+      cached &&
+      (stage === "review" || (!stage && (!cached.runId || cached.runId === run?.runId)))
         ? cached
         : undefined;
     const autonomous =
@@ -697,15 +703,15 @@ export function selectFocus(input: {
     const ready =
       stage === "review" ||
       requested ||
-      thread.hasActionableProposedPlan ||
       (!plan &&
-        (task?.phase === "ready_for_review" ||
+        (thread.hasActionableProposedPlan ||
+          task?.phase === "ready_for_review" ||
           (!stage && !workflow && overview && hasChangeSummary(overview.whatChanged))));
     const authored = Date.parse(thread.latestUserAuthoredMessageAt ?? "");
     const steering =
       now >= authored && now - authored < QUICK_TURN_MS && !thread.blockedOnThreadWait;
     const started = run ? Date.parse(run.startedAt ?? run.requestedAt ?? "") : authored;
-    const quickPlan = stage === "plan" && steering && !autonomous && now - started < QUICK_TURN_MS;
+    const quickPlan = plan && steering && !autonomous && now - started < QUICK_TURN_MS;
     const high = input.highPriorityThreadKeys?.has(key);
     const commitment =
       plan ||

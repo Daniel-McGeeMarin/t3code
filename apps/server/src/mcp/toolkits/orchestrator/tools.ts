@@ -416,7 +416,7 @@ const entryId = Schema.Struct({ entryId: Schema.String });
 const Stage = Tool.make("t3_thread_stage", {
   ...factoryTool,
   description:
-    'Set this thread’s stage. In plan, align on scope, tradeoffs and verification. Stay in plan for questions or open choices. Before implementing, wait for Send to work or clear chat approval (such as "1 + 2" or "go"), then call t3_thread_stage(stage:"working") and execute end-to-end. Waiting requires a short waitingOn reason and accepts an optional ISO 8601 checkAfter timestamp with a time zone. Enter review only for a genuine decision with verdict, whatChanged, verified if available, and either risk or decisionNeeded. Answer clarifying questions briefly in review without edits. Wait for Ship & settle, Another round to revise, or Park. Shipping requires human authorization.',
+    'Set this thread’s stage. In plan, align on scope, tradeoffs and verification. Stay in plan for questions or open choices. Before implementing, wait for Send to work or clear chat approval (such as "1 + 2" or "go"), then call t3_thread_stage(stage:"working") and execute end-to-end. Waiting requires a short waitingOn reason and accepts an optional ISO 8601 checkAfter timestamp with a time zone. Enter review only for a genuine decision with verdict, whatChanged, verified if available, and either risk or decisionNeeded. Answer questions in review without edits. Wait for Ship & settle, Send to work, Replan, Park, or direct chat approval. Shipping requires human authorization.',
   parameters: ThreadStageInput,
   success: FocusStage,
 }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);

@@ -20,7 +20,8 @@ import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { AgentAwarenessRelay } from "../relay/AgentAwarenessRelay.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Workflows from "../workflows/Workflows.ts";
-import { reviewChoices } from "./ReviewBudgetService.ts";
+import { inferredStage } from "./ThreadStages.ts";
+import { reviewChoices, startsReviewCycle } from "./ReviewBudgetService.ts";
 import { digest, entries, type Feed, type Feeds, projectBoard } from "./BoardProjection.ts";
 import * as CheckIn from "./CheckInSource.ts";
 import * as Commands from "./Commands.ts";
@@ -188,15 +189,7 @@ export const make = Effect.gen(function* () {
       );
     const stages = new Map(details.stages.map((row) => [row.threadId, row]));
     const planning = details.stages.filter((s) => s.stage === "plan").map((s) => s.threadId);
-    const plans = new Set(planning);
-    if (board.sources.checkin.status === "fresh") {
-      for (const task of details.taskLinks)
-        if (task.planReady && !task.errand && !stages.has(task.threadId)) plans.add(task.threadId);
-      for (const slot of board.activeSlots.items)
-        if (slot.lane === "now" && slot.source === "checkin" && !stages.has(slot.threadId))
-          plans.add(slot.threadId);
-    }
-    const candidates = encodeJson([...plans, ...details.reviews.map((r) => r.threadId)]);
+    const candidates = encodeJson([...planning, ...details.reviews.map((r) => r.threadId)]);
     const threads = yield* sql<{
       id: string;
       updatedAt: string;
@@ -208,7 +201,11 @@ export const make = Effect.gen(function* () {
       LEFT JOIN review_decisions d ON d.thread_id=t.thread_id
       LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=(SELECT run_id FROM orchestration_v2_projection_runs
         WHERE thread_id=t.thread_id ORDER BY ordinal DESC LIMIT 1)
-      WHERE t.thread_id IN (SELECT value FROM json_each(${candidates}))
+      WHERE t.thread_id IN (SELECT value FROM json_each(${candidates})
+        UNION ALL SELECT l.thread_id FROM thread_checkin_links l
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=l.thread_id
+        WHERE ${inferredStage(sql)}='plan' AND NOT EXISTS (
+          SELECT 1 FROM thread_stages s WHERE s.thread_id=l.thread_id))
         AND t.deleted_at IS NULL AND t.archived_at IS NULL AND json_extract(t.payload_json,'$.settledOverride') IS NOT 'settled'
         AND json_extract(t.payload_json,'$.settledAt') IS NULL AND coalesce(json_extract(t.payload_json,'$.snoozedUntil'),'')<=${yield* nowIso}`;
     const reviewable = new Set(details.reviews.map((r) => r.threadId));
@@ -219,7 +216,8 @@ export const make = Effect.gen(function* () {
       const { runId, updatedAt } = row;
       const stage = stages.get(threadId);
       const review = reviewable.has(threadId);
-      if (row.token && (review || row.choice !== "continue")) continue;
+      if (!review && !stage) planning.push(threadId);
+      if (row.token && (review || !startsReviewCycle(row.choice))) continue;
       if (
         !stage &&
         !review &&

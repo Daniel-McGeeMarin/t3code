@@ -378,6 +378,7 @@ export const FactoryGraphNode = Schema.Struct({
   threadId: Schema.NullOr(ThreadId),
   environmentId: Schema.NullOr(EnvironmentId),
   threadStatus: nullable,
+  threadStage: Schema.optionalKey(ThreadStage),
   doneAt: nullable,
   updatedAt: Schema.String,
   revision: Schema.NullOr(Schema.Union([Schema.Int, Schema.String])),

@@ -9,10 +9,18 @@ import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { DECISION_NOTE_MAX_LENGTH, type FocusItem, type ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
-import { ChevronLeftIcon, ChevronRightIcon, MessageCircleQuestionIcon } from "lucide-react";
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  MessageCircleQuestionIcon,
+  PauseIcon,
+  RotateCcwIcon,
+  type LucideIcon,
+} from "lucide-react";
 import { useImperativeHandle, useRef, useState, type Ref } from "react";
 import { focusEnvironment } from "../../state/focus";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
@@ -23,6 +31,14 @@ import { ThreadGraphButton } from "./ThreadGraphButton";
 
 type Choice = FocusItem["options"][number];
 type Request = ReturnType<typeof threadActions>["pages"][number];
+
+/** A banner narrower than this can't hold a review's four answers as buttons on one row. */
+const REVIEW_BUTTONS_MIN_WIDTH = 420;
+/** The answers a review row shows as icons once even four short labels can't share it. */
+const reviewRowIcons: Record<string, LucideIcon> = {
+  continue: RotateCcwIcon,
+  park: PauseIcon,
+};
 
 export interface ComposerDecisionCardHandle {
   /** True while a plan or review bar is showing an answer `submitPrimary` would claim. */
@@ -132,6 +148,13 @@ function DecisionRequest({
   // A plan has one answer and nothing to read, so it stays a single bar.
   const plan = item.kind === "send_to_work";
   const full = plan || summary.actions.length > 1;
+  const [narrow, setNarrow] = useState(false);
+  const measure = (banner: HTMLDivElement | null) => {
+    if (!banner || !review) return;
+    const update = () => setNarrow(banner.clientWidth < REVIEW_BUTTONS_MIN_WIDTH);
+    update();
+    return observeResize(banner, update);
+  };
   const open = plan ? confirm !== null || error !== null : expanded;
   const disabled = !fresh || !canOperateThread || status !== "idle";
   const blocked = !canOperateThread ? (
@@ -211,6 +234,7 @@ function DecisionRequest({
         aria-label={summary.title}
         tabIndex={0}
         data-pending-decision=""
+        ref={measure}
         className="rounded-t-2xl outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
         onKeyDown={(event) => {
           if (event.key === "Enter" && event.target === event.currentTarget) {
@@ -295,7 +319,35 @@ function DecisionRequest({
                 </Button>
               </span>
             ) : null}
-            {!confirm && (plan || !expanded) && summary.actions.length > 0 ? (
+            {!confirm && !expanded && review && narrow && summary.actions.length > 0 ? (
+              // Four answers share one row here, so they join into one control and split its width.
+              // Its outline is a ring, not a border, so each answer keeps the row's full height.
+              <div className="flex h-11 w-full min-w-0 divide-x divide-input overflow-hidden rounded-(--control-radius) bg-popover inset-ring inset-ring-input sm:h-8 dark:bg-input/32">
+                {summary.actions.map(({ option, label }) => {
+                  const Icon = reviewRowIcons[option.id];
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      ref={option.recommended ? recommended : undefined}
+                      aria-label={label}
+                      disabled={disabled}
+                      className={cn(
+                        "flex min-w-0 flex-auto cursor-pointer items-center justify-center px-px text-center text-xs/3.5 font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:opacity-64",
+                        Icon && "@max-[280px]:w-11 @max-[280px]:flex-none",
+                        option.recommended
+                          ? "bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:ring-primary-foreground"
+                          : "text-foreground hover:bg-accent/50",
+                      )}
+                      onClick={() => choose(option)}
+                    >
+                      {Icon ? <Icon className="size-4 @min-[280px]:hidden" /> : null}
+                      <span className={cn(Icon && "@max-[280px]:sr-only")}>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : !confirm && (plan || !expanded) && summary.actions.length > 0 ? (
               <div
                 className={
                   full ? "ms-auto flex max-w-full flex-wrap justify-end gap-1" : "contents"

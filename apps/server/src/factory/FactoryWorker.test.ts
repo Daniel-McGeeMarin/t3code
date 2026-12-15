@@ -10,6 +10,7 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as FactoryWorker from "./FactoryWorker.ts";
 import * as ThreadLedger from "./ThreadLedger.ts";
+import * as ThreadStages from "./ThreadStages.ts";
 import * as WorkflowSource from "./WorkflowSource.ts";
 import { deadline, environmentId, successfulProcess, thread, time } from "./factory.testkit.ts";
 
@@ -144,7 +145,11 @@ it.effect(
       });
       const sql = yield* SqlClient.SqlClient;
       yield* sql`UPDATE orchestration_v2_projection_threads SET title='New thread' WHERE thread_id=${run.threadId}`;
+      const stages = yield* ThreadStages.make;
+      expect(yield* stages.instructions(run.threadId)).toContain('stage="working"');
       yield* worker.enroll({ threadId: run.threadId });
+      expect(yield* stages.instructions(run.threadId)).toContain('stage="working"');
+      expect(yield* stages.instructions(run.threadId)).toContain('action:"settle"');
       expect(test.requests[0]).not.toHaveProperty("landmark");
       expect(test.requests).toMatchObject([
         {
@@ -178,6 +183,9 @@ it.effect("admits real work once, ignoring a short Q&A and synthetic messages", 
     yield* add("second");
     yield* Effect.all([worker.enroll(run), worker.enroll(run)], { concurrency: 2 });
     yield* worker.enroll(run);
+    expect(yield* (yield* ThreadStages.make).instructions(run.threadId)).toContain(
+      'stage="working"',
+    );
     expect(test.lookups).toBe(1);
     expect(test.requests).toMatchObject([
       {

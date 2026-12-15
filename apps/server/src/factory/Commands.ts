@@ -87,9 +87,11 @@ export const make = Effect.gen(function* () {
             if (replan && !note) return;
             const directive = replan
               ? "Another round. Revise the plan using the feedback above and wait for approval before implementing."
-              : choice.id === "work"
-                ? "Send to work. Execute the agreed plan autonomously end-to-end, including implementation, remote tests and internal review. Use t3_thread_stage for external waits and return a structured review packet when the work is ready for my decision."
-                : "Ship & settle. Complete the agreed work, merge or deploy where authorized, verify the outcome and report it. If already shipped, verify it. On success call t3_thread_organize with action settle for this thread. If checks fail or approval is missing, keep the thread open and explain the blocker.";
+              : choice.id === "work" && target.type === "review"
+                ? 'Send to work. Execute the follow-up work autonomously end-to-end, including remote tests and up to two fresh internal review rounds. When ready, return a new structured review packet with t3_thread_stage(stage:"review", verdict, whatChanged, verified, risk, decisionNeeded).'
+                : choice.id === "work"
+                  ? "Send to work. Execute the agreed plan autonomously end-to-end, including implementation, remote tests and internal review. Use t3_thread_stage for external waits and return a structured review packet when the work is ready for my decision."
+                  : "Ship & settle. Complete the agreed work, merge or deploy where authorized, verify the outcome and report it. If already shipped, verify it. On success call t3_thread_organize with action settle for this thread. If checks fail or approval is missing, keep the thread open and explain the blocker.";
             yield* threads.dispatch({
               ...common,
               type: "message.dispatch",

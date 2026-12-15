@@ -61,6 +61,11 @@ export function taskPhase(node: Task): TaskPhase {
   if (taskBand(node) === "completed") return "completed";
   const phase = node.execution?.phase;
   const status = node.threadStatus?.toLowerCase();
+  if (node.triageState === "parked" || status === "snoozed") return "parked";
+  if (node.threadStage === "working" || node.threadStage === "shipping") return "working";
+  if (node.threadStage === "waiting") return "blocked";
+  if (node.threadStage === "plan") return "ready";
+  if (node.threadStage === "review") return "review";
   if (status === "failed" || status === "error") return "failed";
   if (phase === "proving" || status === "proving") return "proving";
   if (status === "running" || status === "working" || status === "queued" || status === "preparing")
@@ -74,7 +79,6 @@ export function taskPhase(node: Task): TaskPhase {
     status === "completed"
   )
     return "review";
-  if (node.triageState === "parked" || status === "snoozed") return "parked";
   if (
     node.blockedBy.length ||
     node.status === "blocked" ||
