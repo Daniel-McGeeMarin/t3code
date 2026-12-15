@@ -10,7 +10,8 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { createTaskLinkAtoms } from "./taskLinks.ts";
 import { describe, expect, it } from "vite-plus/test";
 import { previewThreads } from "../threadRowPreviewThreads.ts";
 import { readFocusServer, FocusRequestError } from "./factory.ts";
@@ -135,6 +136,82 @@ const live = (data = board()): FocusServer => ({
 });
 
 describe("Focus", () => {
+  it("uses the preferred ready, personal and linked task labels while the graph loads", () => {
+    const row = {
+      environmentId: b,
+      nodeId: "tk-abc123",
+      title: "Check the queue",
+      landmark: "Queue",
+      starterReady: true,
+      priority: "p2",
+      mode: "probe",
+      unlocksCount: 0,
+      updatedAt: now,
+      revision: 1,
+      project: "tools",
+      deadlineAt: null,
+    } as const;
+    const first = live({
+      ...board(a),
+      readyTasks: [{ ...row, environmentId: a, landmark: "Old" }],
+    });
+    const second = live({
+      ...board(b),
+      readyTasks: [row],
+      personalTasks: [{ ...row, nodeId: "tk-abc456", landmark: "Book room", starterReady: false }],
+      taskLinks: [
+        {
+          threadId: ThreadId.make("current"),
+          nodeId: "tk-abc789",
+          mode: "ship",
+          phase: "proving",
+          settlement: { landmark: "Run tests", revision: 1 },
+        },
+      ],
+    });
+    const registry = AtomRegistry.make();
+    const servers = Atom.make([first, second]);
+    const preferred = Atom.make(b);
+    const requested: EnvironmentId[] = [];
+    const pending = Atom.make(AsyncResult.initial());
+    const links = createTaskLinkAtoms(
+      {
+        servers,
+        graph: ({ environmentId }) => {
+          requested.push(environmentId);
+          return pending;
+        },
+      },
+      preferred,
+    );
+    try {
+      expect(registry.get(links.forMarkdown("Plain chat")).size).toBe(0);
+      expect(requested).toEqual([]);
+      const message = links.forMarkdown("tk-abc123 `tk-abc456` <t3-task://tk-abc789> tk-ffffff");
+      const tasks = registry.get(message);
+      expect(requested).toEqual([b]);
+      expect(tasks.size).toBe(3);
+      expect(tasks.get(row.nodeId)).toMatchObject({
+        label: "Queue",
+        title: row.title,
+        phase: "starter",
+        domain: "factory",
+        project: "tools",
+      });
+      expect(tasks.get("tk-abc456")).toMatchObject({
+        label: "Book room",
+        phase: "ready",
+        domain: "personal",
+      });
+      expect(tasks.get("tk-abc789")).toMatchObject({ label: "Run tests", phase: "proving" });
+      registry.set(preferred, a);
+      expect(registry.get(message).get(row.nodeId)?.label).toBe("Old");
+      expect(requested).toEqual([b, a]);
+    } finally {
+      registry.dispose();
+    }
+  });
+
   it("routes the graph to the highest-weighted live host and honors primary fallback", () => {
     const local = live();
     const cloud = live(board(b));

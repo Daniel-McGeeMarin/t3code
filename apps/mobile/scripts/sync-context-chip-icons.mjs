@@ -34,17 +34,21 @@ if (!skillSvg) {
 
 const lucideIcons = [
   "bot",
+  "circle-check",
   "circle-dashed",
+  "circle-dot",
   "film",
   "git-merge",
   "git-pull-request-arrow",
   "git-pull-request-closed",
   "git-pull-request-draft",
   "image",
+  "lock",
   "message-circle",
   "messages-square",
   "mouse-pointer-click",
   "server",
+  "target",
   "terminal",
 ];
 

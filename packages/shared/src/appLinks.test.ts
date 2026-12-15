@@ -8,6 +8,8 @@ describe("appLinkUrl", () => {
       "obsidian://open?vault=vault&file=Note",
     );
     expect(appLinkUrl("t3-thread://v2/env/thread")).toBe("t3-thread://v2/env/thread");
+    expect(appLinkUrl("t3-task://tk-a1b2c3d4")).toBe("t3-task://tk-a1b2c3d4");
+    expect(appLinkUrl("t3-task://v1/Task_2")).toBe("t3-task://v1/Task_2");
     expect(appLinkUrl("mailto:a@example.com")).toBe("mailto:a@example.com");
   });
 
@@ -24,6 +26,8 @@ describe("appLinkUrl", () => {
       "view-source:https://example.com",
       "chrome://settings",
       "filesystem:https://example.com/temporary/a",
+      "t3-task://v1/",
+      "t3-task://a/path",
       "not a url",
     ]) {
       expect(appLinkUrl(url), url).toBeNull();

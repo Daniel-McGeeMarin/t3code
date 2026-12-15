@@ -7,7 +7,7 @@ import remarkParse from "remark-parse";
 import { unified, type Processor } from "unified";
 
 import { DEFAULT_HOSTED_APP_URL } from "./connectAuth.ts";
-import { UNFINISHED_DRIVE_PATH } from "./markdownLinks.ts";
+import { markdownLinkLabel } from "./markdownLinks.ts";
 import { remarkKeepWindowsPaths } from "./markdownWindowsPaths.ts";
 import { parseUrl } from "./url.ts";
 
@@ -318,20 +318,6 @@ function threadLinkHref({ environmentId, threadId }: ThreadLink): string {
     : `${V2_PREFIX}${environmentId}/${threadId}`;
 }
 
-// A label is plain text, such as a thread's title: escaped, its brackets, backslashes and inline
-// markup show as written. A label already written as Markdown is read with `threadLinkLabelText`.
-// Renderers keep escapes inside a drive path literally (`remarkKeepWindowsPaths`), so there
-// characters are written as character references instead.
-const linkLabel = (label: string | undefined) =>
-  label
-    ?.replace(/\s+/g, " ")
-    .trim()
-    .replace(/[[\]\\*_`~<&|$]/g, (character, index: number, text: string) =>
-      UNFINISHED_DRIVE_PATH.test(text.slice(text.lastIndexOf(" ", index) + 1, index))
-        ? `&#${character.charCodeAt(0)};`
-        : `\\${character}`,
-    );
-
 const LABEL_SYNTAX = /[\\&*_`~<[]/;
 const plainText = (node: Nodes): string =>
   node.type === "break"
@@ -357,7 +343,7 @@ export function threadLinkLabelText(label: string): string {
 
 /** Without a label, an autolink: clients show the thread's current title. */
 export function formatThreadLink(ref: ThreadLink, label?: string): string {
-  const cleaned = linkLabel(label);
+  const cleaned = markdownLinkLabel(label);
   const href = threadLinkHref(ref);
   const destination = /[()]/.test(href) ? `<${href}>` : href;
   return cleaned ? `[${cleaned}](${destination})` : `<${href}>`;
@@ -370,7 +356,7 @@ export function formatHostedThreadLink(
   origin?: string,
 ): string {
   const href = hostedThreadLink(ref, origin);
-  const cleaned = linkLabel(label);
+  const cleaned = markdownLinkLabel(label);
   return cleaned ? `[${cleaned}](${href})` : href;
 }
 

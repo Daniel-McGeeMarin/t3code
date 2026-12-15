@@ -1,12 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
-import {
-  preferredGraphEnvironment,
-  rosterHasOpenSlot,
-  taskRosterKey,
-} from "@t3tools/client-runtime/state/focus";
+import { rosterHasOpenSlot, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import { useFactoryLineup } from "../../hooks/useFactoryRoster";
-import { useClientSettings } from "../../hooks/useSettings";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
   domainCounts,
@@ -47,12 +42,8 @@ import { readComposerDraftPrompt, useComposerDraftStore } from "../../composerDr
 import { isElectron } from "../../env";
 import { cn, randomUUID } from "../../lib/utils";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
-import {
-  useConnectedEnvironmentIds,
-  useEnvironments,
-  usePrimaryEnvironmentId,
-} from "../../state/environments";
-import { focusEnvironment } from "../../state/focus";
+import { useConnectedEnvironmentIds, useEnvironments } from "../../state/environments";
+import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -188,20 +179,16 @@ function useGraphCommands(environmentId: EnvironmentId, readOnly: boolean): Grap
 
 export function GraphPage() {
   const search = useSearch({ from: "/_chat/graph" });
-  const primary = usePrimaryEnvironmentId();
+  const preferred = useAtomValue(defaultGraphEnvironmentAtom);
   const servers = useAtomValue(focusEnvironment.servers);
   const { environments } = useEnvironments();
   const options = servers.map((s) => ({
     value: s.environmentId,
     label: environments.find((e) => e.environmentId === s.environmentId)?.label ?? s.environmentId,
   }));
-  const settings = useClientSettings((s) => ({
-    loadBalancingEnabled: s.loadBalancingEnabled,
-    loadBalancingWeights: s.loadBalancingWeights,
-  }));
   const environmentId = search.env
     ? (servers.find((s) => s.environmentId === search.env)?.environmentId ?? null)
-    : preferredGraphEnvironment(servers, primary, settings);
+    : preferred;
   return (
     <SidebarInset
       {...workspaceAreaProps("graph", 1)}
@@ -240,7 +227,7 @@ function GraphSession({
       to: "/graph",
       search: { env, node },
       replace: true,
-      state: (prev) => ({ ...prev }),
+      state: (prev) => ({ ...prev, graphReturnOnEscape: false }),
     });
   const result = useEnvironmentQuery(
     environmentId ? focusEnvironment.graph({ environmentId }) : null,
@@ -583,7 +570,11 @@ function LoadedGraph({
             nesting={nesting}
             lineup={lineup}
             onPick={pick}
-            onClose={() => onPick()}
+            onClose={(reason) => {
+              if (reason === "escape" && router.state.location.state.graphReturnOnEscape) {
+                void toggleTaskGraph(router);
+              } else onPick();
+            }}
             onCreate={setCreation}
             onOpen={openChat}
           />

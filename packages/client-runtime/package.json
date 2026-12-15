@@ -511,6 +511,7 @@
     },
     "./state/factory": "./src/state/factory.ts",
     "./state/focus": "./src/state/focus.ts",
+    "./state/taskLinks": "./src/state/taskLinks.ts",
     "./state/task-graph": "./src/state/taskGraph.ts",
     "./state/thread-list-environments": {
       "types": "./src/state/threadListEnvironments.ts",

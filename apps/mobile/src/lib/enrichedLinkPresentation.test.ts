@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { ComposerContextId, EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { ENRICHED_INLINE_FILE_LINK_REGEX, threadChipTargets } from "./enrichedLinkPresentation";
+import {
+  ENRICHED_INLINE_FILE_LINK_REGEX,
+  enrichedTaskLinkPresentation,
+  threadChipTargets,
+} from "./enrichedLinkPresentation";
 
 describe("Enriched link presentation", () => {
   it("recognizes file-shaped code without turning commands or URLs into links", () => {
@@ -44,6 +48,37 @@ describe("Enriched link presentation", () => {
     ]) {
       expect(ENRICHED_INLINE_FILE_LINK_REGEX.test(text), text).toBe(false);
     }
+  });
+
+  it("uses live task labels and phase icons while keeping unresolved links tappable", () => {
+    const id = "tk-a1b2c3d4";
+    const href = "t3-task://" + id;
+    const task = {
+      id,
+      title: "Check the queue",
+      label: "Queue",
+      project: null,
+      domain: "factory",
+    } as const;
+    const text = "[Old](" + href + ")";
+    for (const [phase, name] of [
+      ["ready", "circle-dashed"],
+      ["blocked", "lock"],
+      ["proving", "circle-dot"],
+      ["completed", "circle-check"],
+    ] as const) {
+      expect(
+        enrichedTaskLinkPresentation(href, new Map([[id, { ...task, phase }]]), text),
+      ).toMatchObject({
+        icon: { kind: "chip", name },
+        label: "Queue",
+      });
+    }
+    expect(enrichedTaskLinkPresentation(href, new Map(), text)).toMatchObject({
+      icon: { kind: "chip", name: "target" },
+      label: undefined,
+    });
+    expect(enrichedTaskLinkPresentation(href, new Map(), "<" + href + ">")?.label).toBe(id);
   });
 
   it("finds each linked thread once and resolves thread records to their own environment", () => {

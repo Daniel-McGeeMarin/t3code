@@ -93,10 +93,13 @@ import React, {
 } from "react";
 import { parseAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import { parseComposerContextHref } from "@t3tools/shared/composerContextReferences";
+import { hydrateTaskMentions, parseTaskLinkHref } from "@t3tools/shared/taskLinks";
+import { taskLinks } from "../state/focus";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import { Link } from "@tanstack/react-router";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
+import { MarkdownTaskLink } from "./chat/MarkdownTaskLink";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { artifactTemplateFromHastProperties } from "@t3tools/shared/codexArtifactTemplates";
@@ -464,7 +467,7 @@ const parseChatThreadLinkHref = (href: string, environmentId: EnvironmentId | nu
 function markdownUrlTransform(href: string) {
   if (parseAssistantCitationHref(href)) return href;
   if (parseComposerContextHref(href)) return href;
-  if (parseThreadLinkHref(href)) return href;
+  if (parseThreadLinkHref(href) || parseTaskLinkHref(href)) return href;
   if (isWindowsDrivePathHref(href)) return href;
   if (isLocalEditorFileHref(href)) return href;
   if (parseMarkdownSandboxFileLink(href)) return href;
@@ -1463,6 +1466,13 @@ const CHAT_MARKDOWN_COMPONENTS = {
     if (citation) {
       return <AssistantCitationEmbed citation={citation} leading={leading} trailing={trailing} />;
     }
+    const nodeId = href ? parseTaskLinkHref(href) : null;
+    if (nodeId) {
+      const written = hastPlainTextDeep(node);
+      return (
+        <MarkdownTaskLink nodeId={nodeId} label={written && written !== href ? written : null} />
+      );
+    }
     const threadLink = href ? parseChatThreadLinkHref(href, environmentId) : null;
     if (threadLink) {
       const written = hastPlainTextDeep(node);
@@ -2319,7 +2329,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
 }
 
 const MarkdownSource = memo(function MarkdownSource({
-  text,
+  text: source,
   markdown,
   cache,
 }: {
@@ -2328,13 +2338,20 @@ const MarkdownSource = memo(function MarkdownSource({
   /** The text will not change again; streamed text would only fill the cache with prefixes. */
   cache: boolean;
 }) {
+  const islandState = use(ChatMarkdownRendererContext);
+  // Saved files and pull requests keep their authored source and checkbox offsets.
+  const chat =
+    !markdown.extensions.inert &&
+    !markdown.extensions.changeRequest &&
+    !islandState?.onTaskListChange;
+  const tasks = useAtomValue(taskLinks.forMarkdown(chat ? source : ""));
+  const text = tasks.size ? hydrateTaskMentions(source, (id) => tasks.get(id)) : source;
   const render = markdownRenderer(markdown);
   const entry = render.parse(text);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Caching during render would make React Compiler rebuild the element when `cache` flips.
   useEffect(() => {
     if (cache) render.remember(text, entry);
   }, [render, text, entry, cache]);
-  const islandState = use(ChatMarkdownRendererContext);
   return (
     <ChatMarkdownTextContext value={text}>
       {islandState

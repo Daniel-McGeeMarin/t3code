@@ -17,6 +17,15 @@ describe("resolveMarkdownLinkPresentation", () => {
     });
   });
 
+  it("keeps graph destinations in the app and rejects malformed task links", () => {
+    const href = "t3-task://v1/tk-a1b2c3d4";
+    expect(resolveMarkdownLinkPresentation(href)).toEqual({ kind: "link", href });
+    expect(resolveMarkdownLinkPresentation("t3-task://bad/id")).toEqual({
+      kind: "link",
+      href: null,
+    });
+  });
+
   it("recognizes relative source paths and bare filenames", () => {
     expect(resolveMarkdownLinkPresentation("apps/mobile/src/index.ts:10")).toEqual({
       kind: "file",

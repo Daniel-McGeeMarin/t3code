@@ -840,7 +840,7 @@ function sharedTaskServerRank(server: FocusServer) {
 }
 
 /** Shared Check-In tasks appear on every connected machine. Pick one authoritative host per nodeId. */
-function orderServersForSharedTasks(
+export function orderServersForSharedTasks(
   servers: readonly FocusServer[],
   preferredEnvironmentId?: EnvironmentId | null,
 ) {

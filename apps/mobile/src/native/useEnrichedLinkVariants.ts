@@ -26,6 +26,7 @@ import {
   enrichedModelReference,
   enrichedSkillReference,
   enrichedThreadLinkPresentation,
+  enrichedTaskLinkPresentation,
 } from "../lib/enrichedLinkPresentation";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 
@@ -51,6 +52,12 @@ export function enrichedContextLinkCustomization(
 
 export function enrichedThreadLinkCustomization(href: string) {
   return chipCustomization(enrichedThreadLinkPresentation(href));
+}
+
+export function enrichedTaskLinkCustomization(
+  ...args: Parameters<typeof enrichedTaskLinkPresentation>
+) {
+  return chipCustomization(enrichedTaskLinkPresentation(...args));
 }
 
 export function withChipIcon(

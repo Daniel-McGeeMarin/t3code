@@ -1200,3 +1200,17 @@ export function absoluteFilePathMatches(text: string): Array<{ index: number; pa
 
 // A drive path that has not reached whitespace yet: `C:`, `C:\Users\me`, `C:/work`.
 export const UNFINISHED_DRIVE_PATH = /(?:^|\W)[A-Za-z]:(?:[\\/]\S*)?$/;
+
+// A label is plain text, such as a thread's title: escaped, its brackets, backslashes and inline
+// markup show as written.
+// Renderers keep escapes inside a drive path literally (`remarkKeepWindowsPaths`), so there
+// characters are written as character references instead.
+export const markdownLinkLabel = (label: string | undefined) =>
+  label
+    ?.replace(/\s+/g, " ")
+    .trim()
+    .replace(/[[\]\\*_`~<&|$]/g, (character, index: number, text: string) =>
+      UNFINISHED_DRIVE_PATH.test(text.slice(text.lastIndexOf(" ", index) + 1, index))
+        ? `&#${character.charCodeAt(0)};`
+        : `\\${character}`,
+    );

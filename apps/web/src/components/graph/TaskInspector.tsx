@@ -595,7 +595,7 @@ export function TaskInspector({
   commands: GraphCommands;
   lineup: ReturnType<typeof useFactoryLineup>;
   onPick: (id: string) => void;
-  onClose: () => void;
+  onClose: (reason: "button" | "escape") => void;
   onOpen: (ref: ScopedThreadRef, draft?: string) => void;
   onCreate: (creation: Creation) => void;
 }) {
@@ -649,7 +649,7 @@ export function TaskInspector({
       onKeyDown={(e) => {
         if (e.key === "Escape" && !e.defaultPrevented) {
           e.stopPropagation();
-          onClose();
+          onClose("escape");
         }
       }}
     >
@@ -677,7 +677,7 @@ export function TaskInspector({
           variant="ghost-muted"
           ref={closeButton}
           aria-label={gt`Close inspector`}
-          onClick={onClose}
+          onClick={() => onClose("button")}
         >
           <XIcon />
         </Button>

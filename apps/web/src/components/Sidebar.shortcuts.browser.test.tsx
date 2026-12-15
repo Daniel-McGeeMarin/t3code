@@ -826,6 +826,54 @@ it("opens a task-only graph with Alt+G, traces both directions, filters and retu
   );
 });
 
+it("hydrates task pills in chat and returns from a linked inspector with Escape or Back", async () => {
+  const { focusApi, state } = graphApi();
+  const current = threads[0]!;
+  const items = current.items.map((item) =>
+    item.type === "user_message"
+      ? { ...item, text: "See tk-abcdef12" }
+      : item.type === "assistant_message"
+        ? { ...item, text: "See **`tk-a1b2c3d4`** or [Other](t3-task://unloaded)." }
+        : item,
+  );
+  await using screen = await openFocus(268, { focusApi }, [
+    { ...current, items },
+    ...threads.slice(1),
+  ]);
+  await expect.element(page.getByText("tk-a1b2c3d4")).toBeVisible();
+  await expect.element(page.getByRole("link", { name: "Other", exact: true })).toBeVisible();
+  state.graph = {
+    ...state.graph,
+    nodes: [
+      ...state.graph.nodes,
+      graphTask("tk-a1b2c3d4", "Check the queue", { landmark: "Queue" }),
+    ],
+    completedNodes: [
+      ...state.graph.completedNodes,
+      graphTask("tk-abcdef12", "Shipped", { status: "done" }),
+    ],
+  };
+  appAtomRegistry.refresh(focusEnvironment.graph({ environmentId }));
+  const pill = page.getByRole("link", { name: "Queue", exact: true });
+  await expect.element(pill).toHaveAttribute("title", "Check the queue · Ready · tk-a1b2c3d4");
+  const shipped = page.getByRole("link", { name: "Shipped", exact: true });
+  await expect.element(shipped).toHaveAttribute("title", "Shipped · Completed · tk-abcdef12");
+  const { router } = screen;
+  const origin = router.state.location;
+  await pill.click();
+  const inspector = page.getByRole("complementary", { name: "Task inspector" });
+  await expect.element(inspector.getByRole("heading", { name: "Queue" })).toBeVisible();
+  expect(router.state.location.pathname).toBe("/graph");
+  expect(router.state.location.search).toMatchObject({ env: environmentId, node: "tk-a1b2c3d4" });
+  expect(router.state.location.state.graphOrigin).toBe(origin.state.__TSR_index);
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => expect(router.state.location.href).toBe(origin.href));
+  await shipped.click();
+  await expect.element(inspector.getByRole("heading", { name: "Shipped" })).toBeVisible();
+  router.history.back();
+  await vi.waitFor(() => expect(router.state.location.href).toBe(origin.href));
+});
+
 it("opens a linked chat's inspector, reads the original Markdown report and accepts proposals against the selected revision", async () => {
   const { focusApi, state } = graphApi();
   await using screen = await openFocus(268, { focusApi });

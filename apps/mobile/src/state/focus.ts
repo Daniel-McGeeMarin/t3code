@@ -1,3 +1,4 @@
+import { createTaskLinkAtoms } from "@t3tools/client-runtime/state/taskLinks";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { preferredGraphEnvironment } from "@t3tools/client-runtime/state/focus";
 import { mobilePreferencesAtom } from "./preferences";
@@ -30,3 +31,5 @@ export const defaultGraphEnvironmentAtom = Atom.make((get) => {
     loadBalancingWeights: preferences?.loadBalancingWeights ?? {},
   });
 });
+
+export const taskLinks = createTaskLinkAtoms(focusEnvironment, defaultGraphEnvironmentAtom);

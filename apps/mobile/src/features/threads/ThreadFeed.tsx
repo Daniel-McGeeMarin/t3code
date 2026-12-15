@@ -32,6 +32,7 @@ import { useMarkdownImageSource } from "../../native/useMarkdownImageSource";
 import {
   enrichedContextLinkCustomization,
   enrichedThreadLinkCustomization,
+  enrichedTaskLinkCustomization,
   withChipIcon,
 } from "../../native/useEnrichedLinkVariants";
 import {
@@ -107,6 +108,9 @@ import {
   threadLinkRefs,
 } from "@t3tools/shared/threadLinks";
 import { PROMPT_LINK_MAX_PROMPT_LENGTH, sanitizeLinkedPrompt } from "@t3tools/shared/promptLinks";
+import { useAtomValue } from "@effect/atom-react";
+import { hydrateTaskMentions, parseTaskLinkHref } from "@t3tools/shared/taskLinks";
+import { taskLinks } from "../../state/focus";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import {
   parseComposerContextHref,
@@ -409,10 +413,23 @@ import { perfProbe, type PerfProbe } from "../development/perf-probe-hooks";
 // composer, so a drag toward older messages dismisses it explicitly.
 const KEYBOARD_DISMISS_DRAG_DISTANCE = 16;
 
-const linkedThreadEnvironmentIds = (markdown: string, environmentId: EnvironmentId) =>
-  hasThreadLinks(markdown)
-    ? threadLinkRefs(markdown, environmentId).map((ref) => ref.environmentId)
-    : [];
+function useMessageLinks(markdown: string, environmentId: EnvironmentId) {
+  const linked = hasThreadLinks(markdown);
+  const threadText = useLiveThreadLinkLabels(
+    markdown,
+    environmentId,
+    useLinkedEnvironments(
+      linked ? environmentId : null,
+      linked ? threadLinkRefs(markdown, environmentId).map((ref) => ref.environmentId) : [],
+    ),
+  );
+  const tasks = useAtomValue(taskLinks.forMarkdown(threadText));
+  const text = tasks.size ? hydrateTaskMentions(threadText, (id) => tasks.get(id)) : threadText;
+  return {
+    text,
+    taskChip: (href: string) => enrichedTaskLinkCustomization(href, tasks, text),
+  };
+}
 
 const WIDE_MARKDOWN_BLOCK_OPTIONS = {
   // iOS blockquotes and selectable text measure separately; definite bubble width matches UIKit's drawing width.
@@ -1458,14 +1475,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   readonly readAloudReadable?: boolean;
 }) {
   const gt = useGT();
-  const liveMarkdown = useLiveThreadLinkLabels(
-    props.markdown,
-    props.environmentId,
-    useLinkedEnvironments(
-      hasThreadLinks(props.markdown) ? props.environmentId : null,
-      linkedThreadEnvironmentIds(props.markdown, props.environmentId),
-    ),
-  );
+  const { text: liveMarkdown, taskChip } = useMessageLinks(props.markdown, props.environmentId);
   const [quoteSelection, setQuoteSelection] = useState<{
     markdown: string;
     selectors: ReturnType<typeof collectMobileAssistantTextSelectors>;
@@ -1493,6 +1503,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
     onFileContextMenuAction: (href, actionId) =>
       props.linkHandlers.onFileContextMenuAction(href, actionId, props.reply),
     linkCustomization: (href) =>
+      taskChip(href) ??
       withChipIcon(props.linkHandlers.linkCustomization?.(href), threadIcons.get(href)),
   };
 
@@ -2989,14 +3000,7 @@ function UserMessageContent(props: UserMessageContentProps) {
   const navigation = useNavigation();
   const openThreadLink = useOpenThreadLink(props.environmentId);
   const { selectedThread } = useThreadSelection();
-  const liveText = useLiveThreadLinkLabels(
-    props.text,
-    props.environmentId,
-    useLinkedEnvironments(
-      hasThreadLinks(props.text) ? props.environmentId : null,
-      linkedThreadEnvironmentIds(props.text, props.environmentId),
-    ),
-  );
+  const { text: liveText, taskChip } = useMessageLinks(props.text, props.environmentId);
   const threadIcons = useThreadChipIcons(props.environmentId, liveText, props.context?.records);
   const displayLabel = (label: string, contextId: string) => {
     const record = props.context?.records.find((item) => item.contextId === contextId);
@@ -3092,6 +3096,7 @@ function UserMessageContent(props: UserMessageContentProps) {
             }
           },
           linkCustomization: (href) =>
+            taskChip(href) ??
             withChipIcon(
               enrichedContextLinkCustomization(
                 href,
@@ -3739,6 +3744,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         { environmentId: String(props.environmentId), threadId: String(props.threadId) },
         deviceUrl,
       );
+      return;
+    }
+    const nodeId = parseTaskLinkHref(href);
+    if (nodeId) {
+      navigation.navigate("TaskGraph", { environmentId: props.environmentId, nodeId });
       return;
     }
     if (parseMessageThreadLink(href)) {

@@ -3,6 +3,8 @@ import type { AnyRouter } from "@tanstack/react-router";
 declare module "@tanstack/react-router" {
   interface HistoryState {
     graphOrigin?: number;
+    /** Escape from a task opened in chat goes back until another selection is made. */
+    graphReturnOnEscape?: boolean;
   }
 }
 

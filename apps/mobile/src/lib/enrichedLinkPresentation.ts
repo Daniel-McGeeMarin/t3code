@@ -17,6 +17,8 @@ import {
   formatComposerContextHref,
   parseComposerContextHref,
 } from "@t3tools/shared/composerContextReferences";
+import { parseTaskLinkHref } from "@t3tools/shared/taskLinks";
+import { taskLinkIcon, type TaskLinkInfo } from "@t3tools/client-runtime/state/taskLinks";
 import { hasThreadLinks, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { INLINE_CODE_FILE_LINK_REGEX } from "@t3tools/shared/markdownLinks";
 
@@ -49,6 +51,29 @@ export function enrichedThreadLinkPresentation(
   return {
     ...(presentation.accent ? { accent: presentation.accent } : {}),
     icon: contextChipIcon(presentation, ""),
+  };
+}
+
+export function enrichedTaskLinkPresentation(
+  href: string,
+  tasks: ReadonlyMap<string, TaskLinkInfo>,
+  markdown: string,
+): { accent?: string; icon: ContextChipIconRef; label?: string } | undefined {
+  const id = parseTaskLinkHref(href);
+  if (!id) return undefined;
+  const task = tasks.get(id);
+  const name = taskLinkIcon(task?.phase);
+  const accent =
+    name === "circle-check"
+      ? "#009f6e"
+      : name === "circle-dot"
+        ? "#2563eb"
+        : contextChipPresentation("thread").accent;
+  return {
+    icon: { kind: "chip", name },
+    accent,
+    // Keep the authored text on a missing task. Autolinks have only their URL.
+    label: task?.label ?? (markdown.includes(`<${href}>`) ? id : undefined),
   };
 }
 
