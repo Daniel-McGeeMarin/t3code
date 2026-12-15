@@ -31,6 +31,7 @@ import {
   type FocusBadgeKind,
   type FocusExpansion,
   type FocusLane,
+  type LineupAttentionState,
   type FocusServer,
   type FocusTaskRow,
   type FocusThreadRow,
@@ -380,6 +381,7 @@ export interface ThreadListV2Item {
   readonly taskPriority?: TaskPriorityTag | undefined;
   /** What a thread in Now asks of you: a review or a plan. */
   readonly focusBadgeKind?: FocusBadgeKind | undefined;
+  readonly lineupState?: LineupAttentionState | undefined;
   /** The one-tap lineup control a Factory row offers, with the roster key it acts on. */
   readonly rosterKey?: string | undefined;
   readonly rosterAction?: "add" | "remove" | undefined;
@@ -558,6 +560,7 @@ export function threadListV2ListItemsAreEqual(
         (previous.item.focusWaiting === true) === (item.item.focusWaiting === true) &&
         previous.item.taskPriority === item.item.taskPriority &&
         previous.item.focusBadgeKind === item.item.focusBadgeKind &&
+        previous.item.lineupState === item.item.lineupState &&
         groupRowsEqual(previous.item.outline, item.item.outline) &&
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
@@ -1007,6 +1010,7 @@ export function buildThreadListV2Items(input: {
             focusWaiting,
             taskPriority: taskPriorityTag(row.priority, row.errand),
             focusBadgeKind: row.badgeKind,
+            lineupState: row.lineupState,
             rosterKey: row.rosterKey,
             rosterAction: row.inRoster ? "remove" : open ? "add" : undefined,
             countdown:

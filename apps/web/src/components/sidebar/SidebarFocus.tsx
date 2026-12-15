@@ -3,6 +3,7 @@ import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import {
   CircleAlertIcon,
   CircleDashedIcon,
+  ArrowUpRightIcon,
   ChevronDownIcon,
   Clock3Icon,
   ShieldCheckIcon,
@@ -19,6 +20,7 @@ import { useSidebar } from "../ui/sidebar";
 import { Link, useLocation, useRouter } from "@tanstack/react-router";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
+  customerWatchSummary,
   focusBadgeLabel,
   focusLanes,
   focusRowKey,
@@ -523,7 +525,9 @@ function FocusTask({
           <span id={id + "-title"} className="min-w-0 truncate text-sm font-medium" dir="auto">
             {row.landmark ?? row.title}
           </span>
-          {row.priority ? <TaskPriorityPill tag={taskPriorityTag(row.priority, false)} /> : null}
+          {!row.inRoster && row.priority ? (
+            <TaskPriorityPill tag={taskPriorityTag(row.priority, false)} />
+          ) : null}
           {row.taskKind === "goal" ? (
             <span
               data-task-kind="goal"
@@ -620,24 +624,60 @@ function CustomerWatch({
   onOpen: FocusActions["onOpen"];
 }) {
   const gt = useGT();
+  const summary = customerWatchSummary(watch);
+  const [open, setOpen] = useState<boolean | null>(null);
+  const expanded = open ?? (summary.hasEmergency || summary.diagnosing > 0);
   return (
     <li
       data-thread-selection-safe
-      className="mx-1 mb-1.5 border-b border-sidebar-border/70 pb-2"
+      className={cn(
+        "mx-1 mb-1.5 pb-1",
+        summary.hasEmergency
+          ? "rounded-lg border border-destructive/60 bg-destructive/10 shadow-lg shadow-destructive/35"
+          : "border-b border-sidebar-border/70",
+      )}
       aria-label={gt`Customer Watch`}
     >
-      {watch.some((item) => item.tone !== "green") ? (
+      <div className="relative">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setOpen(!expanded)}
+          className="flex w-full flex-col gap-1 rounded-md px-1.5 py-1.5 text-left text-xs font-medium text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <span className="flex w-full items-center gap-1.5 pe-7">
+            <ChevronDownIcon
+              aria-hidden
+              className={cn("size-3 shrink-0", !expanded && "-rotate-90")}
+            />
+            <T>Customer Watch</T>
+          </span>
+          <span className="flex flex-wrap gap-1 text-2xs/4 tabular-nums">
+            {summary.emergency > 0 ? (
+              <span className="rounded-full bg-status-critical/15 px-1.5 text-status-critical">{gt`${{ count: summary.emergency }} emergency`}</span>
+            ) : null}
+            {summary.diagnosing > 0 ? (
+              <span className="rounded-full bg-status-attention/15 px-1.5 text-status-attention">{gt`${{ count: summary.diagnosing }} diagnosing`}</span>
+            ) : null}
+            {summary.hotpatched > 0 ? (
+              <span className="rounded-full bg-success/15 px-1.5 text-success-foreground">{gt`${{ count: summary.hotpatched }} hotpatched`}</span>
+            ) : null}
+          </span>
+        </button>
         <Link
           to="/customer-watch"
           search={{}}
-          className="flex h-8 items-center px-1.5 text-xs font-medium text-sidebar-foreground/80 hover:text-sidebar-foreground"
+          aria-label={gt`Customer Watch history`}
+          title={gt`Customer Watch history`}
+          className="absolute end-0 top-0 flex size-7 items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
-          <T>Customer Watch</T>
+          <ArrowUpRightIcon aria-hidden className="size-3.5" />
         </Link>
-      ) : null}
-      {watch.map((item) => (
-        <WatchRow key={item.incident.generation} item={item} now={now} onOpen={onOpen} />
-      ))}
+      </div>
+      {expanded &&
+        watch.map((item) => (
+          <WatchRow key={item.incident.generation} item={item} now={now} onOpen={onOpen} />
+        ))}
     </li>
   );
 }

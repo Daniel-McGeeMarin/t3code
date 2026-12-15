@@ -273,6 +273,22 @@ export function graphSubject(environmentId: EnvironmentId, node: Task) {
     ...(typeof node.revision === "number" ? { expectedRevision: node.revision } : {}),
   };
 }
+
+export function graphResumeInput(environmentId: EnvironmentId, node: Task) {
+  if (
+    !node.threadId ||
+    (node.environmentId && node.environmentId !== environmentId) ||
+    taskBand(node) === "completed" ||
+    (node.triageState !== "parked" && node.threadStatus !== "settled")
+  )
+    return null;
+  return {
+    ...graphSubject(environmentId, node),
+    action: "start" as const,
+    resumeThreadId: node.threadId,
+  };
+}
+
 export interface TaskProject {
   readonly id: ProjectId;
   readonly title: string;

@@ -414,16 +414,13 @@ export function useThreadListActions(): {
     if (!hasThreadOperationPermission(thread)) return [];
     const task = settlementTask(appAtomRegistry.get(focusEnvironment.servers), environmentId, id);
     if (!task) return [];
-    const markDone = async () => {
-      const result = await graphAction({ environmentId, input: task.input });
+    const update: CheckInPrompt["update"] = async (choice) => {
+      const input = choice === "done" ? task.doneInput : task.parkInput;
+      const result = await graphAction({ environmentId, input });
       if (result._tag === "Failure")
         Dialog.alert(m(msg("Couldn’t confirm the task update. Check the latest graph.")));
     };
-    if (task.errand) {
-      void markDone();
-      return [];
-    }
-    return [{ landmark: task.landmark, markDone }];
+    return [{ landmark: task.landmark, update }];
   };
   const offerUndo = (
     thread: EnvironmentThreadShell,

@@ -270,8 +270,8 @@ describe("delete navigation", () => {
 });
 
 describe("settle and snooze Undo", () => {
-  it.each(["errand", "done", "keep", "failed"])(
-    "offers Check-In completion only after settlement (%s)",
+  it.each(["errand", "done", "park", "keep", "failed", "undo"])(
+    "offers an explicit Check-In choice only after settlement (%s)",
     async (choice) => {
       const { environmentId, threadId } = target;
       const errand = choice === "errand";
@@ -286,6 +286,7 @@ describe("settle and snooze Undo", () => {
               {
                 threadId,
                 nodeId: "a",
+                domain: errand ? "personal" : "factory",
                 errand,
                 settlement: { landmark: "Build cache", revision: 4 },
               },
@@ -297,15 +298,27 @@ describe("settle and snooze Undo", () => {
       const close = vi.spyOn(toastManager, "close").mockImplementation(() => {});
       if (choice === "failed") commands.settle.mockResolvedValueOnce({ _tag: "Failure" });
       await useThreadActions().settleThread(target);
-      if (choice === "keep" || choice === "done") {
+      if (choice !== "failed") {
         expect(commands.graphAction).not.toHaveBeenCalled();
         expect(add).toHaveBeenCalledOnce();
         const notice = add.mock.calls[0]![0];
-        expect(notice.title).toBe("Mark Build cache done in Check-In?");
+        expect(notice.title).toBe("Update Build cache in Check-In?");
+        expect(notice.timeout).toBe(0);
+        expect(notice.data?.actionLayout).toBe("stacked-end");
         expect(notice.actionProps?.children).toBe("Mark done");
-        expect(notice.data?.secondaryActionProps?.children).toBe("Keep open");
-        const button = choice === "keep" ? notice.data?.secondaryActionProps : notice.actionProps;
-        button?.onClick?.({} as React.MouseEvent<HTMLButtonElement>);
+        expect(notice.data?.secondaryActionProps?.children).toBe("Park");
+        const keep = notice.data?.additionalActions?.[0]?.props;
+        expect(keep?.children).toBe("Keep open");
+        if (choice === "undo") await currentUndo()();
+        else {
+          const button =
+            choice === "keep"
+              ? keep
+              : choice === "park"
+                ? notice.data?.secondaryActionProps
+                : notice.actionProps;
+          button?.onClick?.({} as React.MouseEvent<HTMLButtonElement>);
+        }
         expect(close).toHaveBeenCalledWith("notice");
       } else expect(add).not.toHaveBeenCalled();
       if (errand || choice === "done")
@@ -318,6 +331,11 @@ describe("settle and snooze Undo", () => {
             expectedRevision: 4,
             settlement: { threadId, errand },
           },
+        });
+      else if (choice === "park")
+        expect(commands.graphAction).toHaveBeenCalledExactlyOnceWith({
+          environmentId,
+          input: { action: "park", environmentId, nodeId: "a", expectedRevision: 4 },
         });
       else expect(commands.graphAction).not.toHaveBeenCalled();
     },

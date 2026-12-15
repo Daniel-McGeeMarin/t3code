@@ -992,8 +992,9 @@ export function useThreadActions() {
       threadId,
     );
     if (!task) return;
-    const markDone = async () => {
-      const result = await graphAction({ environmentId, input: task.input });
+    const update = async (input: typeof task.doneInput | typeof task.parkInput) => {
+      toastManager.close(id);
+      const result = await graphAction({ environmentId, input });
       if (result._tag === "Failure") {
         toastManager.add({
           type: "error",
@@ -1002,30 +1003,30 @@ export function useThreadActions() {
         });
       }
     };
-    if (task.errand) {
-      void markDone();
-      return;
-    }
     const id = toastManager.add(
       stackedThreadToast({
         type: "info",
-        title: m(msg`Mark ${{ landmark: task.landmark }} done in Check-In?`),
-        timeout: 12_000,
+        title: m(msg`Update ${{ landmark: task.landmark }} in Check-In?`),
+        timeout: 0,
         data: {
+          additionalActions: [
+            {
+              id: "keep-open",
+              props: { children: m(msg("Keep open")), onClick: () => toastManager.close(id) },
+            },
+          ],
           secondaryActionProps: {
-            children: m(msg("Keep open")),
-            onClick: () => toastManager.close(id),
+            children: m(msg("Park")),
+            onClick: () => void update(task.parkInput),
           },
         },
         actionProps: {
           children: m(msg("Mark done")),
-          onClick: () => {
-            toastManager.close(id);
-            void markDone();
-          },
+          onClick: () => void update(task.doneInput),
         },
       }),
     );
+    return id;
   };
 
   const settleThread = async (target: ScopedThreadRef) => {
@@ -1076,11 +1077,14 @@ export function useThreadActions() {
     if (wokeAt !== null) {
       markThreadVisited(scopedThreadKey(target), wokeAt);
     }
-    if (action.isCurrent()) syncSettlement(target);
+    const promptId = action.isCurrent() ? syncSettlement(target) : undefined;
     showThreadUndoNotice({
       action: "Settled",
       claim: action,
-      undo: () => runUndoPlan(target, undoPlan),
+      undo: () => {
+        if (promptId) toastManager.close(promptId);
+        return runUndoPlan(target, undoPlan);
+      },
       failureTitle: m(msg("Failed to undo settle")),
     });
     return result;

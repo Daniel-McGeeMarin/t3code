@@ -146,7 +146,7 @@ export function ThreadUndoNotice(props: {
       // Also fires when the slot moves, such as above the keyboard, so the clearance follows it.
       onLayout={(event) => {
         const height = event.nativeEvent.layout.height;
-        if (hasSelectionBar) {
+        if (hasSelectionBar || prompt) {
           reportClearance(height > 0 ? height : undefined);
           return;
         }
@@ -166,9 +166,7 @@ export function ThreadUndoNotice(props: {
         />
       ) : (
         <Toast
-          message={
-            prompt ? gt`Mark ${{ landmark: prompt.landmark }} done in Check-In?` : undoMessage
-          }
+          message={prompt ? gt`Update ${{ landmark: prompt.landmark }} in Check-In?` : undoMessage}
           expanded={!!prompt}
           action={{
             label: gt`Undo`,
@@ -187,13 +185,18 @@ export function ThreadUndoNotice(props: {
               <Button
                 size="compact"
                 label={gt`Keep open`}
-                onPress={() => answerCheckInPrompt(prompt, false)}
+                onPress={() => answerCheckInPrompt(prompt, "keep")}
+              />
+              <Button
+                size="compact"
+                label={gt`Park`}
+                onPress={() => answerCheckInPrompt(prompt, "park")}
               />
               <Button
                 size="compact"
                 tone="primary"
                 label={gt`Mark done`}
-                onPress={() => answerCheckInPrompt(prompt, true)}
+                onPress={() => answerCheckInPrompt(prompt, "done")}
               />
             </View>
           ) : null}

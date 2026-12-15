@@ -14074,8 +14074,6 @@
   "64be234981016a96": "No active incidents",
   "c83b40e206076ede": "Recent · 24 hours",
   "f8f2d2d4d234a4e7": "No recent incidents",
-  "297f415036fbc412": "History",
-  "ca8c4658341b4daa": ["Mark ", ["landmark"], " done in Check-In?"],
   "5ecf4ad2b003c0c6": "Keep open",
   "cc21a0738c669cc1": "Search tasks…",
   "e7ffaf5bfaa0be17": ["Waiting · ", ["reason"]],
@@ -14134,5 +14132,12 @@
   "1ba54a56dfdd805d": "Choose how to start this subtask.",
   "90251c9e5d7e29b6": [["parent"], " already has a chat"],
   "92fae56b9480d001": "Open details",
-  "ecf08531715853b0": ["Subtasks ", ["done"], "/", ["total"]]
+  "ecf08531715853b0": ["Subtasks ", ["done"], "/", ["total"]],
+  "a400c4040bb2a105": "Approval",
+  "585819e58407f97f": "Your turn",
+  "d5621ea5aa817b6d": ["Update ", ["landmark"], " in Check-In?"],
+  "52d1310f31b6efe9": [["count"], " emergency"],
+  "2f1fb228d036750e": [["count"], " diagnosing"],
+  "2b772b44c1c54cdc": [["count"], " hotpatched"],
+  "3ab34f76f5079fee": "Customer Watch history"
 }

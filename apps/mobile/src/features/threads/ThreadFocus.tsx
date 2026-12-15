@@ -2,6 +2,7 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
+  customerWatchSummary,
   defaultFocusExpansion,
   focusBadgeLabel,
   focusRowLabel,
@@ -386,6 +387,9 @@ function MobileWatch({
   const gt = useGT();
   const navigation = useNavigation();
   const chat = useIncidentActions();
+  const summary = customerWatchSummary(items);
+  const [expandedOverride, setExpanded] = useState<boolean | null>(null);
+  const expanded = expandedOverride ?? (summary.hasEmergency || summary.diagnosing > 0);
   const now = new Date(useNowMinuteMs()).toISOString();
   const m = useMessages();
   const [details, setDetails] = useState<string | null>(null);
@@ -401,74 +405,110 @@ function MobileWatch({
     else void chat.start(item, actions.onOpen);
   };
   return (
-    <View className="mx-2 mb-1 border-b border-border pb-1">
-      {items.some((i) => i.tone !== "green") ? (
+    <View
+      className={cn(
+        "mx-2 mb-1 pb-1",
+        summary.hasEmergency
+          ? "rounded-xl border border-danger-foreground/60 bg-danger shadow-md shadow-danger-foreground/35"
+          : "border-b border-border",
+      )}
+    >
+      <View className="flex-row items-start">
         <Pressable
           accessibilityRole="button"
-          accessibilityHint={gt`History`}
-          className="min-h-[44px] flex-row items-center gap-1 rounded-lg px-2 active:bg-secondary"
+          accessibilityState={{ expanded }}
+          className="min-h-[44px] min-w-0 flex-1 gap-1 rounded-lg px-2 py-1.5 active:bg-secondary"
+          onPress={() => setExpanded(!expanded)}
+        >
+          <View className="flex-row items-center gap-1.5">
+            <SymbolView
+              name={expanded ? "chevron.down" : "chevron.right"}
+              size={12}
+              tintColorClassName="accent-foreground-muted"
+            />
+            <Text className="flex-1 text-sm font-t3-medium text-foreground">{gt`Customer Watch`}</Text>
+          </View>
+          <View className="flex-row flex-wrap gap-1">
+            {summary.emergency > 0 ? (
+              <Text className="overflow-hidden rounded-full bg-danger-foreground/15 px-1.5 text-[11px] font-t3-medium tabular-nums text-danger-foreground">{gt`${{ count: summary.emergency }} emergency`}</Text>
+            ) : null}
+            {summary.diagnosing > 0 ? (
+              <Text className="overflow-hidden rounded-full bg-warning px-1.5 text-[11px] font-t3-medium tabular-nums text-warning-foreground">{gt`${{ count: summary.diagnosing }} diagnosing`}</Text>
+            ) : null}
+            {summary.hotpatched > 0 ? (
+              <Text className="overflow-hidden rounded-full bg-adaptive-emerald-700-300/15 px-1.5 text-[11px] font-t3-medium tabular-nums text-adaptive-emerald-700-300">{gt`${{ count: summary.hotpatched }} hotpatched`}</Text>
+            ) : null}
+          </View>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Customer Watch history`}
+          className="size-[44px] items-center justify-center rounded-lg active:bg-secondary"
           onPress={() => navigation.navigate("CustomerWatch")}
         >
-          <Text className="flex-1 text-sm font-t3-medium text-foreground">{gt`Customer Watch`}</Text>
-          <Text className="text-xs text-foreground-muted">{gt`History`}</Text>
-          <SymbolView name="chevron.right" size={12} tintColorClassName="accent-foreground-muted" />
+          <SymbolView
+            name="arrow.up.right"
+            size={16}
+            tintColorClassName="accent-foreground-muted"
+          />
         </Pressable>
-      ) : null}
-      {items.map((item) => {
-        const { incident, tone, stale } = item;
-        const customer = incident.customerName ?? incident.title;
-        const expiry = focusCountdown(incident.hotpatch?.expiresAt ?? null, now, m);
-        return (
-          <Pressable
-            accessibilityRole="button"
-            key={incident.generation}
-            className="min-h-[44px] justify-center rounded-lg px-2 py-1 active:bg-secondary"
-            onPress={() => open(item)}
-          >
-            {tone === "green" ? (
-              <Text className="text-xs text-adaptive-emerald-700-300" numberOfLines={2}>
-                {expiry && !expiry.late
-                  ? gt`${{ customer }} · Hotpatch active (expires ${{ duration: expiry.text }})`
-                  : gt`${{ customer }} · Hotpatch active`}
-              </Text>
-            ) : (
-              <>
-                <Text className="text-sm font-t3-medium text-foreground" numberOfLines={2}>
-                  {incident.title}
+      </View>
+      {expanded &&
+        items.map((item) => {
+          const { incident, tone, stale } = item;
+          const customer = incident.customerName ?? incident.title;
+          const expiry = focusCountdown(incident.hotpatch?.expiresAt ?? null, now, m);
+          return (
+            <Pressable
+              accessibilityRole="button"
+              key={incident.generation}
+              className="min-h-[44px] justify-center rounded-lg px-2 py-1 active:bg-secondary"
+              onPress={() => open(item)}
+            >
+              {tone === "green" ? (
+                <Text className="text-xs text-adaptive-emerald-700-300" numberOfLines={2}>
+                  {expiry && !expiry.late
+                    ? gt`${{ customer }} · Hotpatch active (expires ${{ duration: expiry.text }})`
+                    : gt`${{ customer }} · Hotpatch active`}
                 </Text>
-                <View className="flex-row items-center">
-                  <ConnectionStatusDot
-                    state={tone === "red" ? "error" : "connecting"}
-                    size={6}
-                    pulse={tone === "amber"}
-                  />
-                  <Text
-                    className={
-                      tone === "red"
-                        ? "text-xs text-danger-foreground"
-                        : "text-xs text-warning-foreground"
-                    }
-                  >
-                    {tone === "red" ? gt`Needs you` : gt`Diagnosing`}
-                    {stale ? gt` · Last known` : null}
+              ) : (
+                <>
+                  <Text className="text-sm font-t3-medium text-foreground" numberOfLines={2}>
+                    {incident.title}
                   </Text>
-                </View>
-              </>
-            )}
-            {details === incident.generation ? (
-              <TaskMarkdown
-                text={incident.hotpatch?.summary || incident.impact || incident.whatBroke}
-              />
-            ) : null}
-            {chat.failure?.generation === incident.generation ? (
-              <Text
-                accessibilityLiveRegion="polite"
-                className="text-xs text-danger-foreground"
-              >{gt`Couldn’t open incident chat`}</Text>
-            ) : null}
-          </Pressable>
-        );
-      })}
+                  <View className="flex-row items-center">
+                    <ConnectionStatusDot
+                      state={tone === "red" ? "error" : "connecting"}
+                      size={6}
+                      pulse={tone === "amber"}
+                    />
+                    <Text
+                      className={
+                        tone === "red"
+                          ? "text-xs text-danger-foreground"
+                          : "text-xs text-warning-foreground"
+                      }
+                    >
+                      {tone === "red" ? gt`Needs you` : gt`Diagnosing`}
+                      {stale ? gt` · Last known` : null}
+                    </Text>
+                  </View>
+                </>
+              )}
+              {details === incident.generation ? (
+                <TaskMarkdown
+                  text={incident.hotpatch?.summary || incident.impact || incident.whatBroke}
+                />
+              ) : null}
+              {chat.failure?.generation === incident.generation ? (
+                <Text
+                  accessibilityLiveRegion="polite"
+                  className="text-xs text-danger-foreground"
+                >{gt`Couldn’t open incident chat`}</Text>
+              ) : null}
+            </Pressable>
+          );
+        })}
     </View>
   );
 }
@@ -638,7 +678,9 @@ function MobileTask({
           <Text numberOfLines={1} className="min-w-0 shrink text-sm font-t3-medium text-foreground">
             {name}
           </Text>
-          {row.priority ? <TaskPriorityPill tag={taskPriorityTag(row.priority, false)} /> : null}
+          {!row.inRoster && row.priority ? (
+            <TaskPriorityPill tag={taskPriorityTag(row.priority, false)} />
+          ) : null}
           {row.taskKind === "goal" ? (
             <Text
               numberOfLines={1}

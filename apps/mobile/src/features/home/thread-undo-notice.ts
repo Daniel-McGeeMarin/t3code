@@ -8,7 +8,7 @@ export interface ThreadUndoClaim {
 
 export interface CheckInPrompt {
   readonly landmark: string;
-  readonly markDone: () => Promise<void>;
+  readonly update: (choice: "done" | "park") => Promise<void>;
 }
 
 type UndoNotice = {
@@ -45,14 +45,18 @@ ThreadUndo.subscribe(() => {
   if (notice !== null && !notice.claim.isCurrent()) dismissThreadUndoNotice();
 });
 
-export function answerCheckInPrompt(prompt: CheckInPrompt, complete: boolean) {
+function expireUndoOnly() {
+  clearTimeout(expiry);
+  if (!notice?.prompts?.length) expiry = setTimeout(dismissThreadUndoNotice, 5_000);
+}
+
+export function answerCheckInPrompt(prompt: CheckInPrompt, choice: "done" | "park" | "keep") {
   if (!notice || notice.prompts?.[0] !== prompt || !notice.claim.isCurrent()) return;
   const prompts = notice.prompts.slice(1);
   notice = { ...notice, prompts };
-  clearTimeout(expiry);
-  expiry = setTimeout(dismissThreadUndoNotice, prompts.length ? 12_000 : 5_000);
+  expireUndoOnly();
   notify();
-  if (complete) void prompt.markDone();
+  if (choice !== "keep") void prompt.update(choice);
 }
 
 export function showThreadUndoNotice(options: UndoNotice) {
@@ -72,8 +76,8 @@ export function showThreadUndoNotice(options: UndoNotice) {
       await options.undo();
     },
   };
+  expireUndoOnly();
   notify();
-  expiry = setTimeout(dismissThreadUndoNotice, options.prompts?.length ? 12_000 : 5_000);
 }
 
 export function useThreadUndoNotice() {

@@ -1942,6 +1942,37 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("resumes a parked task and its settled chat without launching another agent", () =>
+  Effect.gen(function* () {
+    const { ops, options, manager, threadId, launched, writes } = yield* decisionThread;
+    options.taskOverride = { t3_thread_id: threadId, revision: 3, triage_state: "parked" };
+    yield* manager.dispatch({
+      type: "thread.settle",
+      commandId: CommandId.make("settle:decision"),
+      threadId,
+    });
+    const start = { action: "start", environmentId, nodeId: "a", expectedRevision: 3 } as const;
+    expect(
+      yield* Effect.flip(ops.graphAction({ ...start, resumeThreadId: ThreadId.make("other") })),
+    ).toMatchObject({ status: 409 });
+    expect(writes).toEqual([]);
+    expect((yield* manager.getThreadProjection(threadId)).thread.settledOverride).toBe("settled");
+    expect(yield* ops.graphAction({ ...start, resumeThreadId: threadId })).toEqual({
+      environmentId,
+      nodeId: "a",
+      threadId,
+    });
+    expect((yield* manager.getThreadProjection(threadId)).thread).toMatchObject({
+      settledAt: null,
+      settledOverride: "active",
+    });
+    yield* ops.graphAction(start);
+    expect(options.patches).toEqual([{ triage_state: "placed", expected_revision: 3 }]);
+    expect(writes).toEqual(["PATCH /a"]);
+    expect(launched).toEqual([]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("loads context as an unsent draft and never launches over an existing chat", () =>
   Effect.gen(function* () {
     const { ops, options, launched } = yield* setup;

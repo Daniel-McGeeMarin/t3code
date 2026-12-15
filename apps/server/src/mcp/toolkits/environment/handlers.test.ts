@@ -104,6 +104,37 @@ const layerEnvironment = (overrides: {
     }),
   );
 
+it.effect("updates and reads the full Factory roster through environment preferences", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const factoryRoster = {
+      size: 3,
+      locked: ["node:first"],
+      benched: ["node:second"],
+      emptySlots: 1,
+    };
+    const updated = yield* toolkit
+      .handle("t3_environment_preferences_update", { factoryRoster })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(updated.at(-1)?.result).toMatchObject({ factoryRoster });
+    const read = yield* toolkit
+      .handle("t3_environment_read", {})
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(read.at(-1)?.result).toMatchObject({ preferences: { factoryRoster } });
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+        Layer.provideMerge(
+          Layer.merge(
+            layerEnvironment({ getThreadShell: () => Effect.succeed(liveThreadShell(threadId)) }),
+            Settings.layerTest(),
+          ),
+        ),
+      ),
+    ),
+  ),
+);
+
 it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it back", () => {
   const ref = SecretRef.make("secret-ref:linear");
   const clientRef = SecretRef.make("secret-ref:linear-client");

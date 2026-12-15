@@ -31,6 +31,7 @@ import {
   graphIndex,
   graphLayers,
   graphLayout,
+  graphResumeInput,
   graphSubject,
   initialGraphFilter,
   landmark,
@@ -1823,6 +1824,7 @@ function NativeInspector({
     (n) => n.id !== node.id && !teammate(n, index) && taskBand(n) !== "completed",
   );
   const canStart = !owner && !node.threadId && !readOnly && !done && !parked;
+  const resume = !readOnly && graphResumeInput(environmentId, node);
   const go =
     owner && !actions.readOnly ? (
       <View className="flex-row gap-2">
@@ -1845,7 +1847,9 @@ function NativeInspector({
         label={gt`Open agent chat`}
         icon="bubble.left"
         fullWidth
-        onPress={() => {
+        disabled={!!resume && actions.disabled}
+        onPress={async () => {
+          if (resume && !(await actions.submit(resume))) return;
           if (node.threadId)
             actions.open({
               environmentId: node.environmentId ?? environmentId,

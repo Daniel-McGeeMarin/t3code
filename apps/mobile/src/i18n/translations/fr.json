@@ -14342,8 +14342,6 @@
   "64be234981016a96": "Aucun incident en cours",
   "c83b40e206076ede": "Récents · 24 heures",
   "f8f2d2d4d234a4e7": "Aucun incident récent",
-  "297f415036fbc412": "Historique",
-  "ca8c4658341b4daa": ["Marquer ", ["landmark"], " comme terminée dans Check-In ?"],
   "5ecf4ad2b003c0c6": "Laisser ouverte",
   "cc21a0738c669cc1": "Rechercher des tâches…",
   "e7ffaf5bfaa0be17": ["En attente · ", ["reason"]],
@@ -14402,5 +14400,12 @@
   "1ba54a56dfdd805d": "Choose how to start this subtask.",
   "90251c9e5d7e29b6": [["parent"], " already has a chat"],
   "92fae56b9480d001": "Open details",
-  "ecf08531715853b0": ["Subtasks ", ["done"], "/", ["total"]]
+  "ecf08531715853b0": ["Subtasks ", ["done"], "/", ["total"]],
+  "a400c4040bb2a105": "Approval",
+  "585819e58407f97f": "Your turn",
+  "d5621ea5aa817b6d": ["Update ", ["landmark"], " in Check-In?"],
+  "52d1310f31b6efe9": [["count"], " emergency"],
+  "2f1fb228d036750e": [["count"], " diagnosing"],
+  "2b772b44c1c54cdc": [["count"], " hotpatched"],
+  "3ab34f76f5079fee": "Customer Watch history"
 }

@@ -410,7 +410,7 @@ describe("thread action undo", () => {
     expect(state.archivedRefreshes).toEqual([primaryEnvironmentId]);
   });
 
-  it.each(["errand", "keep", "done", "failed"])(
+  it.each(["errand", "keep", "done", "park", "failed"] as const)(
     "syncs a settled task only when appropriate (%s)",
     async (choice) => {
       const { environmentId, id: threadId } = makeThread();
@@ -431,11 +431,11 @@ describe("thread action undo", () => {
       if (choice === "failed") state.failedAction = "settle";
       await useThreadListActions().settleThread(makeThread());
       const prompt = readThreadUndoNotice()?.prompts?.[0];
-      if (choice === "done" || choice === "keep") {
+      if (choice !== "failed") {
         expect(prompt?.landmark).toBe("Launch");
         expect(state.graphAction).not.toHaveBeenCalled();
-        answerCheckInPrompt(prompt!, choice === "done");
-        answerCheckInPrompt(prompt!, true);
+        answerCheckInPrompt(prompt!, choice === "errand" ? "done" : choice);
+        answerCheckInPrompt(prompt!, "done");
         expect(readThreadUndoNotice()?.prompts).toEqual([]);
       } else expect(prompt).toBeUndefined();
       if (choice === "done" || errand)
@@ -448,6 +448,11 @@ describe("thread action undo", () => {
             expectedRevision: 7,
             settlement: { threadId, errand },
           },
+        });
+      else if (choice === "park")
+        expect(state.graphAction).toHaveBeenCalledExactlyOnceWith({
+          environmentId,
+          input: { action: "park", environmentId, nodeId: "task", expectedRevision: 7 },
         });
       else expect(state.graphAction).not.toHaveBeenCalled();
     },

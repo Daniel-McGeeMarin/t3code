@@ -514,6 +514,8 @@ export const FactoryGraphAction = Schema.Union([
   Schema.Struct({
     ...subject,
     action: Schema.Literal("start"),
+    /** Opening an existing chat must not launch a new agent if the link was removed. */
+    resumeThreadId: Schema.optionalKey(ThreadId),
     projectId: Schema.optionalKey(ProjectId),
     starterPrompt: Schema.optionalKey(nullable),
     /** The parent task's chat, when the client already knows it. The server looks it up otherwise. */

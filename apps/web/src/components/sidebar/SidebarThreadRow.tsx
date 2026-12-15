@@ -161,7 +161,12 @@ import { ActivityShimmerOverlay } from "../chat/TimelineRowParts";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
-import type { FocusBadgeKind, TaskPriorityTag } from "@t3tools/client-runtime/state/focus";
+import {
+  focusBadgeLabel,
+  type FocusBadgeKind,
+  type LineupAttentionState,
+  type TaskPriorityTag,
+} from "@t3tools/client-runtime/state/focus";
 import { TaskPriorityPill } from "../graph/TaskPriorityPill";
 import { FocusBadgePill } from "./FocusBadgePill";
 
@@ -692,7 +697,7 @@ type SidebarThreadRowProps = {
   countdown?: { text: string; title: string; late: boolean } | null;
   receded?: boolean | undefined;
   focusLabel?: string | null;
-  focusWall?: boolean;
+  lineupState?: LineupAttentionState | undefined;
   /** The linked task's priority, shown on Focus rows. */
   taskPriority?: TaskPriorityTag | undefined;
   /** What a thread in Now asks of you: a review or a plan. */
@@ -899,7 +904,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   };
   const isRegeneratingTitle = thread.titleRegeneration != null;
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
-  const isHighPriority = useIsThreadHighPriority(threadRef);
+  const { lineupState } = props;
+  const isHighPriority = useIsThreadHighPriority(threadRef) && !lineupState;
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
   const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
   const openPrLink = useOpenPrLink();
@@ -958,13 +964,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     wokeAtDate !== null &&
     (lastVisitedDate === null || lastVisitedDate < wokeAtDate) &&
     thread.settledOverride !== "settled";
-  const shouldRecede = shouldRecedeThreadListRow({
-    status,
-    isUnread,
-    isWoke,
-    isActive: props.isActive,
-    isSelected,
-  });
+  const shouldRecede = lineupState
+    ? lineupState === "agent_busy"
+    : shouldRecedeThreadListRow({
+        status,
+        isUnread,
+        isWoke,
+        isActive: props.isActive,
+        isSelected,
+      });
   const runStatus =
     status === "preparing" || status === "working"
       ? {
@@ -1038,19 +1046,23 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           icon: "connection" as const,
           className: "text-muted-foreground",
         }
-      : props.focusLabel && (props.focusWall || !runStatus || runStatus.icon === "done")
+      : props.focusLabel && (!runStatus || runStatus.icon === "done")
         ? {
             label: props.focusLabel,
-            icon: props.focusWall ? ("input" as const) : ("waiting" as const),
-            className: props.focusWall ? "text-status-attention" : "text-sidebar-muted-foreground",
+            icon: "waiting" as const,
+            className: "text-sidebar-muted-foreground",
           }
         : props.focusWaiting && runStatus?.icon === "done"
           ? null
           : runStatus;
+  const lineupBadge =
+    lineupState && props.focusBadgeKind ? focusBadgeLabel(props.focusBadgeKind, messages) : null;
   const topStatus =
-    props.focusMuted && liveStatus
-      ? { ...liveStatus, className: "text-sidebar-muted-foreground" }
-      : liveStatus;
+    lineupBadge && status !== "failed" && status !== "limited"
+      ? null
+      : (props.focusMuted || lineupState === "agent_busy") && liveStatus
+        ? { ...liveStatus, className: "text-sidebar-muted-foreground" }
+        : liveStatus;
   const isWokeStatus = topStatus?.icon === "woke";
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
@@ -1244,8 +1256,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             : shouldRecede
               ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
               : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
-    isHighPriority &&
-      "before:pointer-events-none before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-warning/85",
+    (isHighPriority || lineupState) &&
+      "before:pointer-events-none before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full",
+    isHighPriority && "before:bg-warning/85",
+    lineupState === "needs_you" &&
+      "bg-status-critical/10 text-sidebar-foreground before:bg-status-critical hover:bg-status-critical/15",
+    lineupState === "your_turn" &&
+      "bg-success/10 text-sidebar-foreground before:bg-success hover:bg-success/15",
+    lineupState === "agent_busy" && "bg-info/5 before:bg-info/60 hover:bg-info/10",
+    lineupState &&
+      (props.isActive || isSelected || props.sweepAction !== null) &&
+      "ring-1 ring-inset ring-sidebar-foreground/35",
     shouldRecede &&
       (status === "preparing" || status === "working") &&
       "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
@@ -1291,7 +1312,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
-    statusLabel: props.countdown?.text ?? (pendingSync ? gt`Pending` : (topStatus?.label ?? null)),
+    statusLabel:
+      lineupBadge ??
+      props.countdown?.text ??
+      (pendingSync ? gt`Pending` : (topStatus?.label ?? null)),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
@@ -1465,7 +1489,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     )
   ) : null;
   const showPin =
-    props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
+    !lineupState &&
+    props.isPinned &&
+    (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
   const pinIndicator = showPin ? (
     props.pinningSupported && canOperateThread && !sortable?.isDragging ? (
       <SharedTooltipTrigger
@@ -1604,7 +1630,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         <span
           className={cn(
             "pointer-events-auto whitespace-nowrap tabular-nums",
-            props.countdown.late && "text-warning-foreground",
+            !lineupState && props.countdown.late && "text-warning-foreground",
           )}
         />
       }
@@ -2198,6 +2224,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             aria-label={accessibility.label}
             aria-current={accessibility.current}
             data-testid="sidebar-row-card"
+            data-lineup-state={lineupState}
             aria-busy={isRegeneratingTitle || undefined}
             className={rowSurfaceClassName}
             onClick={handleClick}
@@ -2239,8 +2266,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   label for the wider row controls. */}
               {pinIndicator}
               {priorityIndicator}
-              <FocusBadgePill kind={props.focusBadgeKind} />
-              <TaskPriorityPill tag={props.taskPriority} />
+              <FocusBadgePill kind={props.focusBadgeKind} inLineup={!!lineupState} />
+              {!lineupState ? <TaskPriorityPill tag={props.taskPriority} /> : null}
               {hostPressureIcon}
               {renderLine("top", topTokens.slice(leadingTopTokens))}
             </div>

@@ -22461,7 +22461,6 @@
   "1b1166f3a53c9234": [["customer"], " · 핫픽스 적용 중(", ["duration"], " 만료)"],
   "f6978333e4deae1d": [["customer"], " · 핫픽스 적용 중"],
   "2c6242031515778d": " · 마지막 확인",
-  "ca8c4658341b4daa": ["Check-In에서 ", ["landmark"], " 항목을 완료로 표시할까요?"],
   "a881f20ee1d07f09": "완료로 표시",
   "cc21a0738c669cc1": "작업 검색…",
   "7396d44bd1e6a2d7": "검색 지우기",
@@ -22537,5 +22536,12 @@
   "46ac2bb4c746d624": ["Empty slot ", ["number"], ". Pick a card to fill it."],
   "9d84a91166e1a7a5": "Pick a card",
   "90251c9e5d7e29b6": [["parent"], " already has a chat"],
-  "ecf08531715853b0": ["Subtasks ", ["done"], "/", ["total"]]
+  "ecf08531715853b0": ["Subtasks ", ["done"], "/", ["total"]],
+  "a400c4040bb2a105": "Approval",
+  "585819e58407f97f": "Your turn",
+  "d5621ea5aa817b6d": ["Update ", ["landmark"], " in Check-In?"],
+  "52d1310f31b6efe9": [["count"], " emergency"],
+  "2f1fb228d036750e": [["count"], " diagnosing"],
+  "2b772b44c1c54cdc": [["count"], " hotpatched"],
+  "3ab34f76f5079fee": "Customer Watch history"
 }

@@ -23732,7 +23732,6 @@
   "1b1166f3a53c9234": [["customer"], " · Hotfix aktiv (läuft ", ["duration"], " ab)"],
   "f6978333e4deae1d": [["customer"], " · Hotfix aktiv"],
   "2c6242031515778d": " · Letzter Stand",
-  "ca8c4658341b4daa": [["landmark"], " in Check-In als erledigt markieren?"],
   "a881f20ee1d07f09": "Als erledigt markieren",
   "cc21a0738c669cc1": "Aufgaben suchen…",
   "7396d44bd1e6a2d7": "Suche löschen",
@@ -23808,5 +23807,12 @@
   "46ac2bb4c746d624": ["Empty slot ", ["number"], ". Pick a card to fill it."],
   "9d84a91166e1a7a5": "Pick a card",
   "90251c9e5d7e29b6": [["parent"], " already has a chat"],
-  "ecf08531715853b0": ["Subtasks ", ["done"], "/", ["total"]]
+  "ecf08531715853b0": ["Subtasks ", ["done"], "/", ["total"]],
+  "a400c4040bb2a105": "Approval",
+  "585819e58407f97f": "Your turn",
+  "d5621ea5aa817b6d": ["Update ", ["landmark"], " in Check-In?"],
+  "52d1310f31b6efe9": [["count"], " emergency"],
+  "2f1fb228d036750e": [["count"], " diagnosing"],
+  "2b772b44c1c54cdc": [["count"], " hotpatched"],
+  "3ab34f76f5079fee": "Customer Watch history"
 }

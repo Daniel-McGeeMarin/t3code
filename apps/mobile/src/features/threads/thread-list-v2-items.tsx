@@ -111,7 +111,12 @@ import {
   type ThreadListV2Status,
 } from "./threadListV2";
 import { QueuedMessageIcon } from "./queued-message-icon";
-import type { FocusBadgeKind, TaskPriorityTag } from "@t3tools/client-runtime/state/focus";
+import {
+  focusBadgeLabel,
+  type FocusBadgeKind,
+  type LineupAttentionState,
+  type TaskPriorityTag,
+} from "@t3tools/client-runtime/state/focus";
 import { TaskPriorityPill } from "./TaskPriorityPill";
 import { FocusBadgePill } from "./FocusBadgePill";
 import { shouldFadeThreadRow } from "./thread-row-emphasis";
@@ -1118,6 +1123,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly taskPriority?: TaskPriorityTag | undefined;
   /** What a thread in Now asks of you: a review or a plan. */
   readonly focusBadgeKind?: FocusBadgeKind | undefined;
+  readonly lineupState?: LineupAttentionState | undefined;
   /** The one-tap lineup control a Factory row offers, with the roster key it acts on. */
   readonly rosterKey?: string | undefined;
   readonly rosterAction?: "add" | "remove" | undefined;
@@ -1210,7 +1216,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     onToggleMultiSelect,
   } = props;
   const snoozedRow = props.snoozed === true;
-  const pinnedRow = props.pinned === true;
+  const { lineupState } = props;
+  const pinnedRow = !lineupState && props.pinned === true;
   const selectionMode = props.selectionMode === true;
   const multiSelected = selectionMode && props.multiSelected === true;
   const inFolder = variant === "folder";
@@ -1257,28 +1264,35 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const rawStatus = resolveThreadListV2Status(thread);
   const status = resolveThreadListV2RowStatus(thread);
   const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
-  const showsWoke = status === "ready" && props.wokeAt !== null;
+  const showsWoke = !lineupState && status === "ready" && props.wokeAt !== null;
   const liveSyncing = useAtomValue(staleThreadRowEnvironmentIdsAtom, (ids) =>
     ids.has(thread.environmentId),
   );
   const syncing = !props.preview && liveSyncing;
-  const statusEntry = threadRowStatusLabel(status, {
-    goalActive: thread.goal?.status === "active",
-    // A completion read from rows that are still checking in can be old news.
-    unread: isUnread && !syncing && props.focusWaiting !== true,
-  });
+  const lineupBadge =
+    lineupState && props.focusBadgeKind ? focusBadgeLabel(props.focusBadgeKind, m) : null;
+  const statusEntry =
+    lineupBadge && status !== "failed" && status !== "limited"
+      ? undefined
+      : threadRowStatusLabel(status, {
+          goalActive: thread.goal?.status === "active",
+          // A completion read from rows that are still checking in can be old news.
+          unread: isUnread && !syncing && props.focusWaiting !== true && !lineupState,
+        });
   const statusLabel = statusEntry && {
     ...statusEntry,
     label: statusEntry.label === null ? null : m(statusEntry.label),
   };
-  const recede = shouldRecedeThreadListRow({
-    status,
-    isUnread,
-    isWoke: showsWoke,
-    isActive: false,
-    isSelected: selected,
-  });
-  const fadeCard = shouldFadeThreadRow({ status, selected });
+  const recede = lineupState
+    ? lineupState === "agent_busy"
+    : shouldRecedeThreadListRow({
+        status,
+        isUnread,
+        isWoke: showsWoke,
+        isActive: false,
+        isSelected: selected,
+      });
+  const fadeCard = !lineupState && shouldFadeThreadRow({ status, selected });
   const livePendingSync = useAtomValue(
     threadEnvironment.pendingSyncAtom(thread.environmentId),
     (threads) => threads.has(thread.id),
@@ -1311,7 +1325,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       title: thread.title,
       variant,
       woke: !pendingSync && showsWoke,
-      statusLabel: pendingSync ? undefined : (statusLabel?.label ?? undefined),
+      statusLabel: pendingSync ? undefined : (lineupBadge ?? statusLabel?.label ?? undefined),
       timeLabel,
       snoozeWakeLabel: snoozedRow && !pendingSync ? snoozeWakeLabelText : undefined,
       providerNameLabel,
@@ -1918,6 +1932,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       "text-base",
       !recede && "font-t3-medium",
       selected ? selectedThreadRowColors.foregroundClassName : rowAppearance.foregroundClassName,
+      lineupState === "agent_busy" && !selected && "text-foreground-muted",
       isRegeneratingTitle && "opacity-55",
     ),
     project: props.project,
@@ -1972,9 +1987,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const hasTopTrailing = Boolean(
     props.hasQueuedMessages ||
     pinnedRow ||
-    highPriorityRow ||
+    (highPriorityRow && !lineupState) ||
     hostPressure ||
-    props.taskPriority ||
+    (props.taskPriority && !lineupState) ||
     props.focusBadgeKind ||
     rosterAction,
   );
@@ -2034,7 +2049,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 type="monochrome"
               />
             ) : null}
-            {highPriorityRow ? (
+            {highPriorityRow && !lineupState ? (
               <SymbolView
                 name="arrow.up.circle"
                 size={13}
@@ -2045,8 +2060,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 weight="semibold"
               />
             ) : null}
-            <FocusBadgePill kind={props.focusBadgeKind} />
-            <TaskPriorityPill tag={props.taskPriority} />
+            <FocusBadgePill kind={props.focusBadgeKind} inLineup={!!lineupState} />
+            {!lineupState ? <TaskPriorityPill tag={props.taskPriority} /> : null}
             {hostPressure ? (
               <ThreadHostPressureIcon
                 note={hostPressure}
@@ -2239,22 +2254,39 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         }}
         style={cardStyle}
       >
-        {sidebarPane ? (
-          <View className="relative overflow-hidden rounded-lg">{selectableCardContent}</View>
-        ) : (
-          <View className="relative overflow-hidden">
-            {highPriorityRow ? (
-              <View
-                pointerEvents="none"
-                className="absolute bottom-2 left-0 top-2 w-[3px] rounded-full bg-warning-foreground"
-              />
-            ) : null}
+        <View
+          className={cn(
+            "relative overflow-hidden",
+            sidebarPane && "rounded-lg",
+            lineupState === "needs_you" && "bg-danger-foreground/10",
+            lineupState === "your_turn" && "bg-adaptive-emerald-700-300/10",
+            lineupState === "agent_busy" && "bg-adaptive-blue-600-400/5",
+          )}
+        >
+          {lineupState || (highPriorityRow && !sidebarPane) ? (
+            <View
+              pointerEvents="none"
+              className={cn(
+                "absolute bottom-2 left-0 top-2 w-[3px] rounded-full",
+                lineupState === "needs_you"
+                  ? "bg-danger-foreground"
+                  : lineupState === "your_turn"
+                    ? "bg-adaptive-emerald-700-300"
+                    : lineupState === "agent_busy"
+                      ? "bg-adaptive-blue-600-400/60"
+                      : "bg-warning-foreground",
+              )}
+            />
+          ) : null}
+          {sidebarPane ? (
+            selectableCardContent
+          ) : (
             <View className={THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME}>{selectableCardContent}</View>
-            {THREAD_LIST_V2_ROW_DIVIDERS && props.showTrailingDivider !== false ? (
-              <View className="ml-5 h-px bg-border-subtle" />
-            ) : null}
-          </View>
-        )}
+          )}
+          {!sidebarPane && THREAD_LIST_V2_ROW_DIVIDERS && props.showTrailingDivider !== false ? (
+            <View className="ml-5 h-px bg-border-subtle" />
+          ) : null}
+        </View>
       </RowPressable>
     ) : (
       <RowPressable

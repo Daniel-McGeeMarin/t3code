@@ -22,7 +22,7 @@ import type {
 } from "@t3tools/contracts";
 import { mFallback, msg, type M } from "gt-i18n";
 import { scopedProjectKey, scopedThreadKey } from "../environment/scoped.ts";
-import type { EnvironmentThreadShell } from "./models.ts";
+import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import { resolveThreadListStatus } from "./threadStatus.ts";
 
@@ -31,7 +31,8 @@ const ROSTER_KEY_LIMIT = 200;
 const QUICK_TURN_MS = 120_000;
 export const focusLanes = ["blocked", "now", "waiting", "working"] as const;
 export type FocusLane = (typeof focusLanes)[number];
-export type FocusBadgeKind = "review" | "plan" | "start";
+export type FocusBadgeKind = "review" | "plan" | "start" | "approval" | "needs_you" | "your_turn";
+export type LineupAttentionState = "needs_you" | "your_turn" | "agent_busy" | "unstarted";
 export type FocusMode = "focus" | "all";
 export interface FocusServer {
   readonly environmentId: EnvironmentId;
@@ -113,6 +114,7 @@ export function taskPriorityTag(
 
 export interface FocusThreadRow {
   readonly kind: "thread";
+  readonly lineupState?: LineupAttentionState;
   readonly badgeKind?: FocusBadgeKind;
   readonly priority?: FocusPriority;
   readonly errand?: boolean;
@@ -158,6 +160,34 @@ export interface FocusTaskRow {
 }
 
 export type FocusRow = FocusThreadRow | FocusTaskRow;
+
+function hasBackgroundWork(thread: EnvironmentThreadShell) {
+  return (
+    !!thread.blockedOnThreadWait ||
+    (thread.runningSubagentCount ?? 0) > 0 ||
+    thread.pendingBackgroundTasks.length > 0
+  );
+}
+
+export function lineupAttentionState(row: FocusRow): LineupAttentionState {
+  if (row.kind === "task") return "unstarted";
+  const { thread, stage } = row;
+  const status = resolveThreadListStatus(thread);
+  if (row.wall || status === "approval" || status === "input" || status === "request")
+    return "needs_you";
+  if (
+    stage === "working" ||
+    stage === "shipping" ||
+    stage === "waiting" ||
+    row.externalWait ||
+    row.waitingOn ||
+    threadRuntimeIsActive(thread.runtime) ||
+    thread.remoteWorking ||
+    hasBackgroundWork(thread)
+  )
+    return "agent_busy";
+  return "your_turn";
+}
 
 export function isFocusTaskRow(row: FocusRow): row is FocusTaskRow {
   return row.kind === "task";
@@ -267,6 +297,12 @@ export function focusBadgeLabel(badgeKind: FocusBadgeKind, resolve: M = mFallbac
       return resolve(msg("Plan"));
     case "start":
       return resolve(msg("Start"));
+    case "approval":
+      return resolve(msg("Approval"));
+    case "needs_you":
+      return resolve(msg("Needs you"));
+    case "your_turn":
+      return resolve(msg("Your turn"));
   }
 }
 
@@ -277,7 +313,9 @@ export function focusRowLabel(row: FocusRow, resolve: M = mFallback) {
   if (row.wall === "decision") return resolve(msg("Decision"));
   if (row.wall === "needs_human") return resolve(msg("Input"));
   if (row.waitingOn) return resolve(msg`Waiting · ${{ reason: row.waitingOn }}`);
-  if (row.externalWait) return resolve(msg("Waiting"));
+  if (row.externalWait || (row.inRoster && row.thread.blockedOnThreadWait))
+    return resolve(msg("Waiting"));
+  if (row.lineupState === "agent_busy") return resolve(msg("Working"));
   if (row.stage === "working" || row.stage === "shipping") return resolve(msg("Working"));
   if (row.badgeKind) return null;
   if (row.slot) return resolve(msg`Slot ${{ slot: row.slot }}`);
@@ -321,6 +359,19 @@ export interface CustomerWatchItem {
   readonly tone: "amber" | "green" | "red";
   readonly stale: boolean;
 }
+
+export function customerWatchSummary(watch: readonly CustomerWatchItem[]) {
+  let emergency = 0;
+  let diagnosing = 0;
+  let hotpatched = 0;
+  for (const item of watch) {
+    if (item.tone === "red") emergency++;
+    if (item.tone === "amber") diagnosing++;
+    if (item.incident.hotpatch?.active === true) hotpatched++;
+  }
+  return { emergency, diagnosing, hotpatched, total: watch.length, hasEmergency: emergency > 0 };
+}
+
 export interface FocusRoster {
   readonly size: number;
   readonly filled: number;
@@ -389,16 +440,18 @@ export function settlementTask(
   const link = server.board.taskLinks?.find((t) => t.threadId === threadId);
   if (!link?.settlement) return null;
   const errand = link.errand === true;
+  const subject = {
+    environmentId,
+    nodeId: link.nodeId,
+    expectedRevision: link.settlement.revision,
+  };
+  const doneInput = { ...subject, action: "done" as const, settlement: { threadId, errand } };
   return {
     landmark: link.settlement.landmark,
     errand,
-    input: {
-      environmentId,
-      action: "done" as const,
-      nodeId: link.nodeId,
-      expectedRevision: link.settlement.revision,
-      settlement: { threadId, errand },
-    },
+    input: doneInput,
+    doneInput,
+    parkInput: { ...subject, action: "park" as const },
   };
 }
 
@@ -1059,10 +1112,7 @@ export function selectFocus(input: {
       (stage === "review" || (!stage && (!cached.runId || cached.runId === run?.runId)))
         ? cached
         : undefined;
-    const autonomous =
-      !!thread.blockedOnThreadWait ||
-      (thread.runningSubagentCount ?? 0) > 0 ||
-      thread.pendingBackgroundTasks.length > 0;
+    const autonomous = hasBackgroundWork(thread);
     const active = status === "working" || status === "preparing" || autonomous;
     const ready =
       stage === "review" ||
@@ -1200,8 +1250,28 @@ export function selectFocus(input: {
   dealt.members.forEach((member, index) => {
     const row = { ...member.row, inRoster: true, slot: index + 1 };
     if (!inScope(row)) return;
-    if (row.kind === "thread" && member.state === "blocked") blocked.push(row);
-    else lineup.push(row);
+    if (row.kind === "thread") {
+      const key = scopedThreadKey({
+        environmentId: row.thread.environmentId,
+        threadId: row.thread.id,
+      });
+      if (waits.has(key)) row.externalWait = true;
+      // Older boards report shipping and planning separately from explicit stages.
+      if (!row.stage && member.state === "working" && shipping.has(key)) row.stage = "shipping";
+      row.lineupState = lineupAttentionState(row);
+      if (row.lineupState === "needs_you") {
+        row.badgeKind =
+          resolveThreadListStatus(row.thread) === "approval" ? "approval" : "needs_you";
+        blocked.push(row);
+        return;
+      }
+      if (row.lineupState === "agent_busy") delete row.badgeKind;
+      else if (row.badgeKind !== "review" && row.thread.latestRun?.status === "completed") {
+        const plan = row.stage === "plan" || planning.has(key) || tasks.get(key)?.planReady;
+        row.badgeKind = plan ? "plan" : "your_turn";
+      }
+    }
+    lineup.push(row);
   });
   blocked.sort((a, b) => a.rank - b.rank);
   const extraBlocked = blocked.splice(2);

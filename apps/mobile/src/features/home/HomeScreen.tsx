@@ -803,6 +803,7 @@ export function HomeScreen(props: HomeScreenProps) {
         focusWaiting={item.item.focusWaiting}
         taskPriority={item.item.taskPriority}
         focusBadgeKind={item.item.focusBadgeKind}
+        lineupState={item.item.lineupState}
         rosterKey={item.item.rosterKey}
         rosterAction={item.item.rosterAction}
         onRosterAction={focus.changeRoster}

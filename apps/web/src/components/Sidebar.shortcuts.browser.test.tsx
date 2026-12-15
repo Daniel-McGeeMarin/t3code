@@ -147,7 +147,9 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
   await expect.element(page.getByRole("button", { name: "Hold rollout" })).toBeVisible();
   const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
   expect(sidebar.getBoundingClientRect().width).toBe(208);
-  expect(sidebar.textContent).toContain("Decision");
+  expect(sidebar.querySelector('[data-lineup-state="needs_you"]')?.textContent).toContain(
+    "Needs you",
+  );
   // The sidebar's resize handle intentionally extends past its right edge.
   const bounds = sidebar.getBoundingClientRect();
   for (const row of sidebar.querySelectorAll<HTMLElement>(
@@ -554,14 +556,12 @@ it.each([
   await expect.element(button(plan ? "Send to work" : "Ship & settle")).toBeEnabled();
   const priority = plan ? "p0" : "p1";
   const pill = `[data-task-priority="${priority}"]`;
-  await expect.poll(() => screen.container.querySelectorAll(pill).length).toBe(2);
-  const sidebar = page.elementLocator(
-    screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!,
+  await expect.poll(() => screen.container.querySelectorAll(pill).length).toBe(1);
+  const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
+  await vi.waitFor(() =>
+    expect(sidebar.querySelector('[data-lineup-state="your_turn"]')).not.toBeNull(),
   );
-  await expect.element(sidebar.getByText(priority.toUpperCase(), { exact: true })).toBeVisible();
-  await expect.element(sidebar.getByText("P2", { exact: true })).toBeVisible();
-  await expect.element(sidebar.getByText("P3", { exact: true })).toBeVisible();
-  await expect.element(sidebar.getByText("Errand", { exact: true })).toBeVisible();
+  expect(sidebar.querySelector("[data-lineup-state] [data-task-priority]")).toBeNull();
   const editor = page.getByTestId("composer-editor");
   const text = plan ? "Include the mobile checks." : "Verify the release notes first.";
   await editor.click();
@@ -682,6 +682,8 @@ it("sends a plan to work once and shows a waiting member's reason in its slot", 
   const row = screen.container.querySelector("[data-waiting-on]")!.previousElementSibling!;
   expect(row.textContent).toContain(threads[2]!.title);
   expect(row.textContent).not.toContain("Done");
+  expect(row.querySelector('[data-lineup-state="agent_busy"]')).not.toBeNull();
+  expect(row.querySelector("[data-focus-badge]")).toBeNull();
   await expect.element(lineupHeader()).toHaveTextContent("Lineup7/12");
 });
 
@@ -866,6 +868,29 @@ it("opens a linked chat's inspector, reads the original Markdown report and acce
   );
 });
 
+it("resumes the existing chat when opening a parked task in the Graph", async () => {
+  const { focusApi, state } = graphApi();
+  const resumeThreadId = threads[2]!.id;
+  state.graph = {
+    ...state.graph,
+    nodes: state.graph.nodes.map((node) =>
+      node.id === "archive"
+        ? { ...node, threadId: resumeThreadId, environmentId, threadStatus: "settled" }
+        : node,
+    ),
+  };
+  await using screen = await openFocus(268, { focusApi });
+  await openGraph();
+  await button("Archive migration").click();
+  await button("Open agent chat").click();
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${resumeThreadId}`),
+  );
+  expect(state.actions).toEqual([
+    { environmentId, nodeId: "archive", action: "start", resumeThreadId, expectedRevision: 3 },
+  ]);
+});
+
 it("renders diagrams and keeps untrusted markup inert in a context packet", async () => {
   const { focusApi, state } = graphApi();
   const contextPacket = [
@@ -892,6 +917,23 @@ it("renders diagrams and keeps untrusted markup inert in a context packet", asyn
   );
 });
 
+it("collapses a hotpatch-only watch by default and keeps the count visible", async () => {
+  const { focusApi, state } = graphApi();
+  state.board = {
+    ...state.board,
+    incidents: state.board.incidents.filter((incident) => incident.hotpatch?.active),
+  };
+  await using screen = await openFocus(208, { focusApi });
+  refresh();
+  const watch = page.getByRole("button", { name: "Customer Watch 1 hotpatched", exact: true });
+  await expect.element(watch).toHaveAttribute("aria-expanded", "false");
+  expect(screen.container.querySelector("[data-watch]")).toBeNull();
+  await watch.click();
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector('[data-watch="green"]')).not.toBeNull(),
+  );
+});
+
 it("keeps all shelves, watch, and a cached review accessible at the narrowest sidebar width", async () => {
   const { focusApi, state } = graphApi();
   await using screen = await openFocus(208, { focusApi });
@@ -901,6 +943,16 @@ it("keeps all shelves, watch, and a cached review accessible at the narrowest si
     .toHaveAttribute("aria-expanded", "false");
   refresh();
   await vi.waitFor(() => expect(screen.container.querySelectorAll("[data-watch]")).toHaveLength(3));
+  const watch = page.getByRole("button", { name: /Customer Watch.*1 emergency/ });
+  await expect.element(watch).toHaveAttribute("aria-expanded", "true");
+  await watch.click();
+  await expect.element(watch).toHaveAttribute("aria-expanded", "false");
+  await expect.element(watch.getByText("1 diagnosing")).toBeVisible();
+  await expect.element(watch.getByText("1 hotpatched")).toBeVisible();
+  expect(watch.element().scrollWidth).toBeLessThanOrEqual(watch.element().clientWidth + 1);
+  expect(screen.container.querySelector("[data-watch]")).toBeNull();
+  await expect.element(page.getByRole("link", { name: "Customer Watch history" })).toBeVisible();
+  await watch.click();
   const overview = page.getByRole("button", { name: /Overview.*Safe to close/ });
   await expect.element(overview).toHaveAttribute("aria-expanded", "false");
   (overview.element() as HTMLButtonElement).focus();
@@ -915,9 +967,11 @@ it("keeps all shelves, watch, and a cached review accessible at the narrowest si
   await expect.element(button("Snooze for one hour")).toBeEnabled();
   const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
   expect(sidebar.getBoundingClientRect().width).toBe(208);
-  expect(sidebar.textContent).toContain("Decision");
+  expect(sidebar.querySelector('[data-lineup-state="needs_you"]')?.textContent).toContain(
+    "Needs you",
+  );
   expect(sidebar.querySelector('[data-focus-badge="review"]')).not.toBeNull();
-  expect(sidebar.querySelector('[data-focus-badge="plan"]')).not.toBeNull();
+  expect(sidebar.querySelector('[data-focus-badge="your_turn"]')).not.toBeNull();
   for (const row of sidebar.querySelectorAll<HTMLElement>(
     "[data-watch],[data-review-brief],[data-slot=toggle-group]",
   )) {
@@ -1329,7 +1383,10 @@ it("queues a Factory task and offers the lineup in place of cram", async () => {
   });
   refresh();
   await openGraph();
-  await button("Recovery drills").click();
+  const graph = page.elementLocator(
+    screen.container.querySelector<HTMLElement>("[data-task-viewport]")!,
+  );
+  await graph.getByRole("button", { name: "Recovery drills", exact: true }).click();
   const drawer = page.getByRole("complementary", { name: "Task inspector" });
   // A ready Factory task is dealt into an open slot, and its inspector can take it back out.
   await expect.element(drawer.getByText("In lineup", { exact: true })).toBeVisible();
@@ -1594,6 +1651,7 @@ it("renders the lineup with Review, Plan, and threadless Start tasks and starts 
     expect(sidebar.querySelector('[data-focus-badge="review"]')).not.toBeNull();
     expect(sidebar.querySelector('[data-focus-badge="plan"]')).not.toBeNull();
     expect(sidebar.querySelector('[data-focus-task="coverage"]')).not.toBeNull();
+    expect(sidebar.querySelector('[data-focus-task="coverage"] [data-task-priority]')).toBeNull();
   });
   const startButton = page.getByRole("button", { name: "Start Recovery drills" });
   await expect.element(startButton).toBeEnabled();

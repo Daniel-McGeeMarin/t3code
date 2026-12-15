@@ -16,6 +16,8 @@ import { previewThreads } from "../threadRowPreviewThreads.ts";
 import { readFocusServer, FocusRequestError } from "./factory.ts";
 import {
   addToRoster,
+  customerWatchSummary,
+  lineupAttentionState,
   fillEmptyRosterSlots,
   isThreadMutedByRoster,
   removeFromRoster,
@@ -46,6 +48,7 @@ import {
   threadActions,
   type FocusRow,
   type FocusServer,
+  type FocusThreadRow,
 } from "./focus.ts";
 
 const rowId = (row: FocusRow) => (row.kind === "task" ? row.nodeId : row.thread.id);
@@ -307,6 +310,27 @@ describe("Focus", () => {
       now,
     });
     expect(view.watch.map((i) => i.tone)).toEqual(["red", "amber", "amber", "green"]);
+    expect(customerWatchSummary(view.watch)).toEqual({
+      emergency: 1,
+      diagnosing: 2,
+      hotpatched: 1,
+      total: 4,
+      hasEmergency: true,
+    });
+    expect(customerWatchSummary([{ ...view.watch[3]!, tone: "amber" }])).toEqual({
+      emergency: 0,
+      diagnosing: 1,
+      hotpatched: 1,
+      total: 1,
+      hasEmergency: false,
+    });
+    expect(customerWatchSummary([])).toEqual({
+      emergency: 0,
+      diagnosing: 0,
+      hotpatched: 0,
+      total: 0,
+      hasEmergency: false,
+    });
     expect(view.watch[0]?.thread?.environmentId).toBe(a);
     expect(selectCustomerWatchHistory(servers)).toHaveLength(7);
     expect(view.shelves.now.rows).toHaveLength(1);
@@ -512,6 +536,7 @@ describe("Focus", () => {
       [4, "review4", "review"],
     ]);
     expect(isFocusTaskRow(view.shelves.now.rows[1]!)).toBe(true);
+    expect(lineupAttentionState(view.shelves.now.rows[1]!)).toBe("unstarted");
     expect(isFocusThreadRow(view.shelves.now.rows[0]!)).toBe(true);
     expect(focusBadgeLabel("review")).toBe("Review");
     expect(focusBadgeLabel("plan")).toBe("Plan");
@@ -662,6 +687,61 @@ describe("Focus", () => {
     expect(after.shelves.now.rows.map(rowId)).toHaveLength(4);
     expect(after.shelves.waiting.rows).toHaveLength(3);
   });
+  it("keeps waiting and background work quiet until a live request needs attention", () => {
+    const thread = {
+      ...shell("finished"),
+      latestRun: { ...sample.latestRun!, status: "completed" as const, completedAt: now },
+    };
+    const row: FocusThreadRow = {
+      kind: "thread",
+      thread,
+      rank: 1,
+      inRoster: true,
+      rosterKey: "node:first",
+      receded: false,
+      deadlineAt: null,
+    };
+    expect(lineupAttentionState(row)).toBe("your_turn");
+    expect(
+      lineupAttentionState({
+        ...row,
+        thread: { ...thread, runtime: { ...sample.runtime!, status: "idle" } },
+      }),
+    ).toBe("your_turn");
+    for (const stage of ["review", "plan"] as const)
+      expect(lineupAttentionState({ ...row, stage })).toBe("your_turn");
+    for (const stage of ["working", "shipping", "waiting"] as const)
+      expect(lineupAttentionState({ ...row, stage })).toBe("agent_busy");
+    for (const busy of [
+      { ...row, externalWait: true },
+      { ...row, thread: { ...thread, blockedOnThreadWait: true } },
+      { ...row, thread: { ...thread, runningSubagentCount: 1 } },
+      {
+        ...row,
+        thread: { ...thread, runtime: { ...sample.runtime!, status: "waiting" as const } },
+      },
+      {
+        ...row,
+        thread: {
+          ...thread,
+          pendingBackgroundTasks: [{ taskId: "one", kind: "subagent" as const }],
+        },
+      },
+      {
+        ...row,
+        thread: { ...thread, runtime: { ...sample.runtime!, status: "preparing" as const } },
+      },
+    ]) {
+      expect(lineupAttentionState({ ...busy, badgeKind: "review" })).toBe("agent_busy");
+    }
+    expect(lineupAttentionState({ ...row, stage: "waiting", wall: "needs_human" })).toBe(
+      "needs_you",
+    );
+    expect(lineupAttentionState({ ...row, wall: "decision" })).toBe("needs_you");
+    expect(lineupAttentionState({ ...row, thread: { ...thread, hasPendingApprovals: true } })).toBe(
+      "needs_you",
+    );
+  });
   it("keeps members in their slots while they work and badges only the ones waiting on a decision", () => {
     const old = DateTime.formatIso(DateTime.makeUnsafe(Date.parse(now) - 25 * 60_000));
     const active = {
@@ -728,7 +808,7 @@ describe("Focus", () => {
     const { shelves } = selectFocus({ servers, threads, now, roster: roomy });
     expect(shelves.now.rows.map((r) => [rowId(r), r.badgeKind])).toEqual([
       ["active", undefined],
-      ["plan", "plan"],
+      ["plan", undefined],
       ["working", undefined],
       ["waiting", undefined],
       ["shipping", undefined],

@@ -1,5 +1,6 @@
 import { focusTime, rosterHasOpenSlot, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
+  graphResumeInput,
   graphSubject,
   landmark,
   leverageLabel,
@@ -258,6 +259,7 @@ function AgentControls({
   const projectId = matchTaskProject(node.project, projects, chosen);
   const done = taskBand(node) === "completed";
   const canStart = !done && node.triageState !== "parked" && !node.threadId;
+  const resume = !external && !readOnly && graphResumeInput(environmentId, node);
   const disabled = readOnly || busy || obsolete;
   const start = async () => {
     const result = await commands.submit({
@@ -370,7 +372,9 @@ function AgentControls({
           size="sm"
           variant="outline"
           className="w-full"
-          onClick={() => {
+          disabled={!!resume && busy}
+          onClick={async () => {
+            if (resume && !(await commands.submit(resume))) return;
             if (node.threadId)
               onOpen({
                 environmentId: node.environmentId ?? environmentId,
