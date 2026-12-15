@@ -76,9 +76,11 @@ describe("project thread title", () => {
       startFromOrigin: false,
       worktreeRepositories: ["/workspace/api"],
       worktreeBranchName: "t3/new",
+      isFactory: true,
     });
 
     expect(input.asErrand).toBe(true);
+    expect(input.bootstrap.createThread.isFactory).toBe(true);
     expect(input.bootstrap.prepareWorktree).toEqual({
       projectCwd: "/workspace",
       baseBranch: "HEAD",

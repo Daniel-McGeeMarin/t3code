@@ -124,6 +124,7 @@ export const local = Effect.gen(function* () {
       FROM review_decisions d JOIN orchestration_v2_projection_threads t ON d.thread_id=t.thread_id
       LEFT JOIN thread_stages s ON s.thread_id=d.thread_id
       WHERE (s.stage IS NULL OR s.stage NOT IN ('working','waiting'))
+        AND t.is_factory=1
         AND (d.choice IS NULL OR (d.choice='finish' AND EXISTS (
         SELECT 1 FROM orchestration_v2_projection_messages m JOIN orchestration_v2_projection_runs r ON r.run_id=m.run_id
           WHERE m.message_id=d.token AND m.thread_id=t.thread_id AND r.completed_at IS NOT NULL
@@ -139,7 +140,7 @@ export const local = Effect.gen(function* () {
   }>`
     SELECT t.thread_id AS threadId, t.title, min(w.deadline) AS deadlineAt, max(w.breached_at IS NOT NULL OR w.deadline<=${yield* nowIso}) AS breached
       FROM factory_awaits w JOIN orchestration_v2_projection_threads t ON t.thread_id=w.consumer
-      WHERE w.done_at IS NULL AND w.artifact_id IS NULL AND t.deleted_at IS NULL AND t.archived_at IS NULL
+      WHERE w.done_at IS NULL AND w.artifact_id IS NULL AND t.is_factory=1 AND t.deleted_at IS NULL AND t.archived_at IS NULL
       GROUP BY t.thread_id ORDER BY deadlineAt`;
   const rows: Candidate[] = [];
   for (const a of alerts) {

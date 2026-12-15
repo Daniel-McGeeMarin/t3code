@@ -12,6 +12,11 @@ import {
   resolveOlderSettledScopes,
   type ThreadListV2ProjectFolders,
 } from "@t3tools/client-runtime/state/thread-list";
+import {
+  selectChatThreads,
+  selectPersonalTasks,
+  type FocusServer,
+} from "@t3tools/client-runtime/state/focus";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { useLocale, useMessages } from "gt-react-native";
@@ -166,6 +171,14 @@ function observeInbox(
  */
 export function useThreadListV2(input: {
   readonly focus?: LayoutInput["focus"];
+  /** Set on the Chats tab: Factory threads leave the list and ready personal tasks join it. */
+  readonly chats?:
+    | {
+        readonly servers: readonly FocusServer[];
+        readonly tasksExpanded: boolean;
+        readonly allTasksShown: boolean;
+      }
+    | undefined;
   readonly threads: LayoutInput["threads"];
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly environmentId: EnvironmentId | null;
@@ -194,7 +207,21 @@ export function useThreadListV2(input: {
 }) {
   // Rows hold resolved text, so two builds of an unchanged row compare equal; a language switch rebuilds them.
   const messages = useMessages();
-  const { threads, workingShelfEnabled, projectFolders = null } = input;
+  const { workingShelfEnabled, projectFolders = null } = input;
+  const chatServers = input.chats?.servers;
+  const threads = useMemo(
+    () => (chatServers ? selectChatThreads(input.threads, chatServers) : input.threads),
+    [input.threads, chatServers],
+  );
+  const personalTasks = useMemo(
+    () =>
+      chatServers
+        ? selectPersonalTasks({ servers: chatServers, environmentId: input.environmentId })
+        : [],
+    [chatServers, input.environmentId],
+  );
+  const tasksExpanded = input.chats?.tasksExpanded === true;
+  const allTasksShown = input.chats?.allTasksShown === true;
   const activeReorderDisabled =
     workingShelfEnabled || projectFolders !== null || input.focus !== undefined;
   const layoutTime = useMemo(
@@ -410,6 +437,7 @@ export function useThreadListV2(input: {
     );
     return buildThreadListV2ListItems({
       focus: layout.focus,
+      personal: { tasks: personalTasks, expanded: tasksExpanded, allShown: allTasksShown },
       items: layout.items,
       pendingTasks,
       projectFolders: layout.projectFolders,
@@ -434,6 +462,9 @@ export function useThreadListV2(input: {
     });
   }, [
     layout,
+    personalTasks,
+    tasksExpanded,
+    allTasksShown,
     pendingTasks,
     input.workingShelfExpanded,
     input.snoozedShelfExpanded,

@@ -203,6 +203,7 @@ export const make = Effect.gen(function* () {
       LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=(
         SELECT last.run_id FROM orchestration_v2_projection_runs last WHERE last.thread_id=t.thread_id ORDER BY last.ordinal DESC LIMIT 1)
       WHERE NOT EXISTS (SELECT 1 FROM thread_stages s WHERE s.thread_id=t.thread_id)
+        AND t.is_factory = 1
         AND t.archived_at IS NULL AND t.deleted_at IS NULL AND json_extract(t.payload_json,'$.settledOverride') IS NOT 'settled'
         AND json_extract(t.payload_json,'$.settledAt') IS NULL AND
         (r.status='completed' OR r.run_id IS NULL) AND

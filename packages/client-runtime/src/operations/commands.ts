@@ -105,6 +105,7 @@ export interface CreateThreadInput extends CommandMetadata {
   readonly interactionMode: ProviderInteractionMode;
   readonly branch: string | null;
   readonly worktreePath: string | null;
+  readonly isFactory?: boolean;
 }
 
 export interface ThreadCommandInput extends CommandMetadata {
@@ -195,6 +196,8 @@ interface StartThreadBootstrap {
     readonly createdAt: string;
     /** The group the new thread starts in. */
     readonly group?: ThreadGroup;
+    /** True when creating the thread in Factory mode. */
+    readonly isFactory?: boolean;
   };
   /**
    * Avoids a round trip to fetch thread metadata when preparing a worktree for a loaded thread.
@@ -580,6 +583,7 @@ export const createThread = Effect.fn("EnvironmentCommands.createThread")(functi
     interactionMode: input.interactionMode,
     branch: input.branch,
     worktreePath: input.worktreePath,
+    ...(input.isFactory === true ? { isFactory: true } : {}),
   });
 });
 
@@ -932,6 +936,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       interactionMode: input.interactionMode,
       workspaceStrategy,
       ...(bootstrap?.group === undefined ? {} : { group: bootstrap.group }),
+      ...(bootstrap?.isFactory === true ? { isFactory: true } : {}),
       initialMessage: {
         ...errand,
         messageId: input.message.messageId,

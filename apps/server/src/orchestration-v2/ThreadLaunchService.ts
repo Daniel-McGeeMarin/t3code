@@ -120,6 +120,8 @@ export interface ThreadLaunchInput {
   readonly toolOverrides?: ThreadToolOverrides;
   /** The group a new thread starts in. */
   readonly group?: ThreadGroup;
+  /** True when the thread is created in Factory mode. */
+  readonly isFactory?: boolean;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
   readonly initialMessage?: ThreadLaunchInitialMessage;
   readonly importedNativeThread?: {
@@ -1663,6 +1665,7 @@ const make = Effect.gen(function* () {
               ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
               ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
               ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
+              ...(input.isFactory === true ? { isFactory: true } : {}),
               createdBy: input.createdBy,
               creationSource: input.creationSource,
               ...(initialMessage === undefined
@@ -1671,6 +1674,7 @@ const make = Effect.gen(function* () {
             });
       const shouldStampStage =
         stages !== null &&
+        input.isFactory === true &&
         input.reuseExistingThread !== true &&
         input.workflowRun === undefined &&
         input.delegatedFrom === undefined &&

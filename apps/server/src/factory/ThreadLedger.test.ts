@@ -267,6 +267,7 @@ it.effect(
           modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
           runtimeMode: "full-access",
           interactionMode: "default",
+          isFactory: true,
           branch: null,
           worktreePath: null,
           createdBy: "user",
@@ -503,6 +504,7 @@ it.effect(
           modelSelection,
           runtimeMode: "full-access",
           interactionMode: "plan",
+          isFactory: true,
           branch: null,
           worktreePath: null,
           createdBy: "user",
@@ -541,7 +543,8 @@ it.effect(
         yield* stages.set(threadId, { stage: "working" });
         const working = yield* send("Proceed");
         expect(working).toContain('t3_thread_stage(stage:"review"');
-        expect(working).toContain("Auto-ship");
+        expect(working).toContain("graphide-mq");
+        expect(working).toContain("NEVER manage rollout");
         expect(working).toContain("waitingOnKind");
         yield* stages.set(threadId, {
           stage: "waiting",
@@ -572,11 +575,30 @@ it.effect(
         yield* stages.set(threadId, { stage: "shipping" }, approval.id);
         expect(yield* questions).toEqual([{ question_text: "What changed?" }]);
         const shipping = yield* send("Ship");
-        expect(shipping).toContain("Prod Release Train");
-        expect(shipping).toContain("hub todos add-followup");
+        expect(shipping).toContain("graphide-mq");
+        expect(shipping).toContain("NEVER manage rollout");
+        expect(shipping).not.toContain("Prod Release Train");
         expect(shipping).toContain("hub todos report");
         expect(shipping).toContain("hub todos done");
         expect(shipping).toContain('t3_thread_organize(action:"settle")');
+        // Non-factory chats must NEVER receive <t3_thread_stage> instructions.
+        const chatId = ThreadId.make("plain-chat");
+        yield* engine.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("chat:create"),
+          threadId: chatId,
+          projectId: ProjectId.make("project"),
+          title: "Normal chat",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* stages.initialize(chatId, "working");
+        expect(yield* stages.instructions(chatId)).toBe("");
         expect(
           (yield* engine.getThreadProjection(threadId)).messages
             .filter((m) => m.role === "user")

@@ -40,7 +40,12 @@ import {
   steadyNavigationThreadShellsAtom,
   useThreadListOnScreen,
 } from "../../state/threads";
-import { ThreadFocusShelf, ThreadFocusSwitch, useThreadFocus } from "./ThreadFocus";
+import {
+  PersonalTasksShelf,
+  ThreadFocusShelf,
+  ThreadFocusSwitch,
+  useThreadFocus,
+} from "./ThreadFocus";
 import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
 import { useThreadListNow } from "./use-thread-list-now";
 import { usePendingThreadOrder } from "../../state/thread-order";
@@ -375,6 +380,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     olderSettledShelf,
   } = useThreadListV2({
     focus: focus.layout,
+    chats: focus.chats,
     threads: launchingThreads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
@@ -697,11 +703,21 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           onToggleShowAll: toggleProjectFolderShowAll,
           pane: "sidebar",
         });
+      case "v2-personal":
+        return (
+          <PersonalTasksShelf
+            item={item}
+            focus={focus}
+            pane="sidebar"
+            canOperate={(id) => rowPermissionsByEnvironmentId.get(id)?.canOperateThread ?? false}
+            onOpen={props.onOpenThread}
+          />
+        );
       case "v2-focus":
         return (
           <ThreadFocusShelf
             item={item}
-            onToggle={focus.toggle}
+            focus={focus}
             pane="sidebar"
             canOperate={(id) => rowPermissionsByEnvironmentId.get(id)?.canOperateThread ?? false}
             onOpen={props.onOpenThread}

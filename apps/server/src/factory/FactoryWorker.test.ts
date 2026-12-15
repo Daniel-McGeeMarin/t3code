@@ -568,3 +568,24 @@ it.effect("auto-wakes waiting threads once bound delegate, thread, or todo refs 
     expect(test.dispatched).toHaveLength(4);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
+
+it.effect("never enrolls non-factory chats into Check-In or injects stage prompts", () =>
+  Effect.gen(function* () {
+    const test = harness();
+    const worker = yield* test.worker;
+    const { threadId } = yield* thread("normal-chat", false);
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE orchestration_v2_projection_threads SET title='Casual question', payload_json='{"createdBy":"user","creationSource":"web","tags":["errand"]}' WHERE thread_id=${threadId}`;
+    yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+      VALUES('m1',${threadId},'r1','user',0,${time},${time},'{"text":"Hello","createdBy":"user"}')`;
+    yield* worker.enroll({
+      threadId,
+      id: RunId.make("r1"),
+      startedAt: DateTime.makeUnsafe(0),
+      completedAt: DateTime.makeUnsafe(200_000),
+    });
+    expect(test.lookups).toBe(0);
+    expect(test.requests).toEqual([]);
+    expect(yield* (yield* ThreadStages.make).instructions(threadId)).toBe("");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);

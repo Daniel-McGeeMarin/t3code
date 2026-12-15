@@ -244,6 +244,8 @@ export interface FakeThread {
   readonly woke?: true;
   /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
   readonly deleted?: true;
+  /** Defaults to a Factory thread on a server with a Factory API, and to a normal chat without. */
+  readonly isFactory?: boolean;
   readonly id: ThreadId;
   readonly title: string;
   /** Defaults to GPT-5.4 on Codex. */
@@ -288,6 +290,8 @@ export function threadWithHistory(
 }
 
 const parentOf = (thread: FakeThread) => thread.sideChatOf ?? thread.providerSubagentOf;
+
+let factoryServer = false;
 
 function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const latest = thread.runs.at(-1);
@@ -337,6 +341,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     lastVisitedAt: AT,
     deletedAt: null,
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
+    ...((thread.isFactory ?? factoryServer) ? { isFactory: true } : {}),
   };
 }
 
@@ -622,6 +627,7 @@ export function installFakeEnvironment(
   },
 ): Disposable {
   threads = fixtures;
+  factoryServer = options?.focusApi !== undefined;
   baseServerConfig = {
     ...makeServerConfig(
       options?.providers ?? [CODEX_PROVIDER],

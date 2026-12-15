@@ -58,6 +58,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { InlineButton } from "../ui/button";
 import { DraftProjectName } from "./DraftProjectName";
 import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
+import { DraftModeToggle } from "./DraftModeToggle";
 import { TriageDraftHero } from "./TriageDraftHero";
 
 const ADD_PROJECT_VALUE = "add-project";
@@ -276,6 +277,9 @@ export function DraftHeroHeadline({
           <ListTreeIcon aria-hidden className="size-4 shrink-0" />
           <span className="min-w-0 truncate">{gt`In group ${{ name: groupName }}`}</span>
         </p>
+      )}
+      {draftId === null || activeProjectRef === null ? null : (
+        <DraftModeToggle draftId={draftId} environmentId={activeProjectRef.environmentId} />
       )}
     </div>
   );

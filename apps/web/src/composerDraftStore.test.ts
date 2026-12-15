@@ -771,7 +771,9 @@ describe("composerDraftStore project draft thread mapping", () => {
       otherDraftId,
     );
 
-    // The empty group draft keeps its group when it moves machine and when the app reloads.
+    // The empty group draft keeps its group and its Factory mode when it moves machine and
+    // when the app reloads.
+    next.setDraftFactoryMode(otherDraftId, true);
     next.setDraftThreadContext(otherDraftId, { projectRef: remoteProjectRef });
     const state = useComposerDraftStore.getState();
     const hydrated = useComposerDraftStore.persist.getOptions().merge!(
@@ -782,8 +784,15 @@ describe("composerDraftStore project draft thread mapping", () => {
       environmentId: OTHER_TEST_ENVIRONMENT_ID,
       logicalProjectKey: logicalKey,
       group,
+      isFactory: true,
     });
     expect(hydrated.draftThreadsByThreadKey[draftId]?.group).toBeUndefined();
+    expect(hydrated.draftThreadsByThreadKey[draftId]?.isFactory).toBeUndefined();
+    // Switching back to Chat leaves no flag behind.
+    useComposerDraftStore.getState().setDraftFactoryMode(otherDraftId, false);
+    expect(
+      useComposerDraftStore.getState().getDraftSession(otherDraftId)?.isFactory,
+    ).toBeUndefined();
     expect(hydrated.logicalProjectDraftThreadKeyByLogicalProjectKey[logicalKey]).toBe(draftId);
   });
 

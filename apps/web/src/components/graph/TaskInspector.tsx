@@ -6,17 +6,19 @@ import {
   matchTaskProject,
   taskBand,
   teammate,
+  taskDomainLabel,
   taskPriorities,
   taskKindLabel,
   taskPhase,
   type Task,
   type GraphIndex,
 } from "@t3tools/client-runtime/state/task-graph";
-import type {
-  FactoryGraphEdge,
-  FactoryGraphReport,
-  ProjectId,
-  ScopedThreadRef,
+import {
+  taskDomain,
+  type FactoryGraphEdge,
+  type FactoryGraphReport,
+  type ProjectId,
+  type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import {
@@ -593,6 +595,9 @@ export function TaskInspector({
   ) => void commands.submit({ ...graphSubject(environmentId, node), action });
   const crammed = Boolean(node.crammedAt);
   const queued = Boolean(node.queueTopAt);
+  const domain = taskDomain(node);
+  // An incident always belongs to the Factory, and a finished task keeps the world it ran in.
+  const canMoveDomain = !readOnly && !done && node.kind !== "incident";
   // Shown to every viewer, since a read-only one has no buttons to read the state from.
   const slotStatus = done ? null : crammed ? gt`Crammed in Now` : queued ? gt`Queued next` : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Move keyboard focus into each newly opened inspector without moving the graph viewport.
@@ -660,6 +665,9 @@ export function TaskInspector({
                 {slotStatus}
               </span>
             ) : null}
+            {canMoveDomain ? null : (
+              <span data-task-domain={domain}>{taskDomainLabel(domain, m)}</span>
+            )}
             {leverage ? <span>{leverage}</span> : null}
             {node.project ? <span className="truncate">{node.project}</span> : null}
             {done && node.doneAt ? (
@@ -672,7 +680,7 @@ export function TaskInspector({
         {owner ? (
           <AgentControls external node={node} commands={commands} onOpen={onOpen} />
         ) : !readOnly && !done ? (
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2">
             <span className="text-xs font-medium text-muted-foreground">{gt`Priority`}</span>
             <ToggleGroup
               aria-label={gt`Priority`}
@@ -694,6 +702,33 @@ export function TaskInspector({
                 </Toggle>
               ))}
             </ToggleGroup>
+            {canMoveDomain ? (
+              <>
+                <span className="text-xs font-medium text-muted-foreground">{gt`Domain`}</span>
+                <ToggleGroup
+                  aria-label={gt`Domain`}
+                  value={[domain]}
+                  disabled={busy}
+                  onValueChange={(values) => {
+                    const next = values[0];
+                    if ((next === "factory" || next === "personal") && next !== domain)
+                      void commands.submit({
+                        ...graphSubject(environmentId, node),
+                        action: "set_domain",
+                        domain: next,
+                      });
+                  }}
+                >
+                  <Toggle value="factory">{taskDomainLabel("factory", m)}</Toggle>
+                  <Toggle value="personal">{taskDomainLabel("personal", m)}</Toggle>
+                </ToggleGroup>
+                <p className="col-span-2 text-2xs text-muted-foreground">
+                  {domain === "factory"
+                    ? gt`Starts a Factory thread · PR, merge queue & review.`
+                    : gt`Starts a normal chat in Chats.`}
+                </p>
+              </>
+            ) : null}
           </div>
         ) : null}
         {node.description ? (

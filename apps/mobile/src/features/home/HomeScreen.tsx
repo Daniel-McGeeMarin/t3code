@@ -103,7 +103,12 @@ import {
   type ThreadListV2ShelfSpacerItem,
 } from "../threads/thread-list-shelf-anchor";
 import { useThreadListScrollAnchor } from "../threads/thread-list-scroll-anchor";
-import { ThreadFocusShelf, ThreadFocusSwitch, useThreadFocus } from "../threads/ThreadFocus";
+import {
+  PersonalTasksShelf,
+  ThreadFocusShelf,
+  ThreadFocusSwitch,
+  useThreadFocus,
+} from "../threads/ThreadFocus";
 import { useThreadListV2ShelfPreferences } from "../threads/use-thread-list-v2-shelf-preferences";
 import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";
 import {
@@ -525,6 +530,7 @@ export function HomeScreen(props: HomeScreenProps) {
     olderSettledShelf,
   } = useThreadListV2({
     focus: focus.layout,
+    chats: focus.chats,
     threads: props.threads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
@@ -717,6 +723,16 @@ export function HomeScreen(props: HomeScreenProps) {
         pane: sidebarSurface ? "sidebar" : "screen",
       });
     }
+    if (item.type === "v2-personal")
+      return (
+        <PersonalTasksShelf
+          item={item}
+          focus={focus}
+          canOperate={(id) => rowPermissionsByEnvironmentId.get(id)?.canOperateThread ?? false}
+          onOpen={props.onOpenThread}
+          pane={sidebarSurface ? "sidebar" : "screen"}
+        />
+      );
     if (item.type === "v2-focus")
       return (
         <ThreadFocusShelf
@@ -725,7 +741,7 @@ export function HomeScreen(props: HomeScreenProps) {
           onOpen={props.onOpenThread}
           onSettle={handleSettleThread}
           onSnooze={handleSnoozeThread}
-          onToggle={focus.toggle}
+          focus={focus}
           pane={sidebarSurface ? "sidebar" : "screen"}
         />
       );

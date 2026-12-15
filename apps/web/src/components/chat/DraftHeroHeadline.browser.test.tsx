@@ -20,6 +20,7 @@ import {
   installFakeEnvironment,
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
+import { data } from "../../../test/focusFixture";
 import { render } from "../../../test/render";
 
 // The socket is the only fake layer.
@@ -80,4 +81,33 @@ it("starting without a project moves focus to the newly mounted No project trigg
     expect(document.activeElement).toBe(trigger);
   });
   await expect.element(page.getByRole("combobox", { name: "No project" })).toHaveFocus();
+});
+
+it("offers Chat or Factory for a new thread only on a machine with the Factory", async () => {
+  using _environment = installFakeEnvironment([], { focusApi: () => Response.json(data()) });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draft = DraftId.make("draft-factory-mode");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draft);
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draft}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  const chat = page.getByRole("radio", { name: "Chat" });
+  const factory = page.getByRole("radio", { name: "Factory" });
+  await expect.element(chat).toBeChecked();
+  await expect.element(page.getByText("Normal T3 chat · no factory rules")).toBeVisible();
+  await factory.click();
+  await expect.element(factory).toBeChecked();
+  await expect.element(page.getByText("Code tasks · PR, merge queue & task graph")).toBeVisible();
+  expect(useComposerDraftStore.getState().getDraftSession(draft)?.isFactory).toBe(true);
+  // Either arrow key moves to the other mode, and focus follows the choice.
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(chat).toBeChecked();
+  await expect.element(chat).toHaveFocus();
+  expect(useComposerDraftStore.getState().getDraftSession(draft)?.isFactory).toBeUndefined();
 });

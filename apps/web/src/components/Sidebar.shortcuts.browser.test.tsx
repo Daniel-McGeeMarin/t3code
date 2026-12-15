@@ -131,7 +131,9 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
   const retry = page.getByRole("button", { name: "Retry", exact: true });
   await expect.element(retry).toBeVisible();
   expect(needs.element().textContent).toContain("Offline");
-  await expect.element(page.getByText("Nothing needs you")).not.toBeInTheDocument();
+  await expect
+    .element(page.getByText("Factory is clean. Triage tasks from Intake or open the Task Graph."))
+    .not.toBeInTheDocument();
   code = 401;
   await retry.click();
   await expect.element(page.getByText("Sign in", { exact: true }).first()).toBeVisible();
@@ -152,11 +154,13 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
   }
   board = { ...board, needsYou: [], activeSlots: { ...board.activeSlots, items: [], used: 0 } };
   refresh();
-  await expect.element(page.getByText("Nothing needs you")).toBeVisible();
+  await expect
+    .element(page.getByText("Factory is clean. Triage tasks from Intake or open the Task Graph."))
+    .toBeVisible();
   await expect.element(needs).not.toBeInTheDocument();
   code = 404;
   refresh();
-  await expect.element(page.getByText("Focus", { exact: true })).not.toBeInTheDocument();
+  await expect.element(page.getByText("Factory", { exact: true })).not.toBeInTheDocument();
   await expect.element(page.getByText(threads[1]!.title, { exact: true }).first()).toBeVisible();
   code = 200;
   board = data();
@@ -179,7 +183,7 @@ it("uses the visible Focus order for keyboard navigation, linked threads and dec
     threads.map((thread, index) => (index === 1 ? { ...thread, olderSettled: true } : thread)),
   );
   const { router } = screen;
-  const toggle = page.getByText("Focus", { exact: true }).first();
+  const toggle = page.getByText("Factory", { exact: true }).first();
   await expect.element(toggle).toBeVisible();
   await expect.element(page.getByText("Blocked", { exact: true })).toBeVisible();
   const primary = page.getByRole("button", { name: "Hold rollout" });

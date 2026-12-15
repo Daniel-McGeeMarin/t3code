@@ -3,6 +3,7 @@ import {
   FactoryGraphEdge,
   FactoryGraphResponse,
   ThreadId,
+  taskDomain,
   type FactoryGraphNode,
   type ThreadStage,
 } from "@t3tools/contracts";
@@ -159,6 +160,7 @@ export interface LocalThread {
   project: string | null;
   status: string;
   stage: ThreadStage | null;
+  isFactory?: number | boolean;
   updatedAt: string;
 }
 
@@ -255,6 +257,7 @@ export function project(
     }
     (complete ? completedNodes : nodes).push({
       ...taskFields(t),
+      domain: taskDomain(t),
       ...(t.owner ? { owner: t.owner } : {}),
       status: t.status,
       triageState:
@@ -302,7 +305,9 @@ export function project(
       threadId: link ? ThreadId.make(link.thread_id) : null,
       environmentId: machine,
       threadStatus: thread?.status ?? t.t3_status ?? null,
-      ...(thread?.stage && thread.id === primary ? { threadStage: thread.stage } : {}),
+      ...(thread?.stage && thread.isFactory && thread.id === primary
+        ? { threadStage: thread.stage }
+        : {}),
       deadlineAt: t.deadline || t.due_at || null,
       doneAt: t.done_at || t.completed_at || (complete ? t.updated_at : null) || null,
       updatedAt: t.updated_at ?? thread?.updatedAt ?? updatedAt,

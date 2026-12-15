@@ -201,6 +201,7 @@ export const make = Effect.gen(function* () {
       LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=(SELECT run_id FROM orchestration_v2_projection_runs
         WHERE thread_id=t.thread_id ORDER BY ordinal DESC LIMIT 1)
       WHERE t.thread_id IN (SELECT value FROM json_each(${candidates}))
+        AND t.is_factory = 1
         AND t.deleted_at IS NULL AND t.archived_at IS NULL AND json_extract(t.payload_json,'$.settledOverride') IS NOT 'settled'
         AND json_extract(t.payload_json,'$.settledAt') IS NULL AND coalesce(json_extract(t.payload_json,'$.snoozedUntil'),'')<=${yield* nowIso}`;
     const reviewable = new Set(details.reviews.map((r) => r.threadId));
@@ -348,6 +349,7 @@ export const make = Effect.gen(function* () {
         ...defaults,
         commandId: CommandId.make(ref),
         title: incident.title,
+        isFactory: true,
         interactionMode: "plan",
         initialMessage: {
           text: [

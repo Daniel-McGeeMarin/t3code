@@ -5,6 +5,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  taskDomain,
   type FactoryGraphAction,
   type FactoryGraphActionResult,
 } from "@t3tools/contracts";
@@ -287,19 +288,23 @@ export const make = Effect.fn("GraphActions.make")(function* (
       threadId = ThreadId.make(prior.threadId);
     } else {
       const id = ThreadId.make("task-" + digest(ref));
+      const isFactoryTask = taskDomain(task) === "factory";
       const initialStage = task.mode === "ship" || prompt ? "working" : "plan";
-      yield* stages.initialize(id, initialStage);
+      if (isFactoryTask) yield* stages.initialize(id, initialStage);
       const launched = yield* launch
         .launch({
           commandId: CommandId.make(ref),
           ...launchOptions,
-          interactionMode: initialStage === "plan" ? "plan" : "default",
+          isFactory: isFactoryTask,
+          interactionMode: isFactoryTask && initialStage === "plan" ? "plan" : "default",
           threadId: id,
           title: task.landmark?.trim() || task.title,
           ...(prompt ? { initialMessage: { text: content, attachments: [] } } : {}),
         })
         .pipe(
-          Effect.onError(() => stages.discardUnlaunched(id).pipe(Effect.orDie)),
+          Effect.onError(() =>
+            isFactoryTask ? stages.discardUnlaunched(id).pipe(Effect.orDie) : Effect.void,
+          ),
           Effect.mapError(
             (cause) =>
               new FactoryError({
@@ -344,6 +349,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
       title: input.title.trim(),
       description: input.description?.trim(),
       kind: input.kind ?? "task",
+      ...(input.domain ? { domain: input.domain } : {}),
       priority: input.priority ?? "p2",
       mode: input.mode ?? "probe",
       icon: input.icon,
@@ -523,6 +529,15 @@ export const make = Effect.fn("GraphActions.make")(function* (
         result = yield* patch(nodeId, { ...expected, priority, ...(notes ? { notes } : {}) });
         if (result.priority !== priority || (notes && result.notes !== notes))
           return yield* conflict();
+        break;
+      }
+      case "set_domain": {
+        if (current.status === "done" || typeof current.revision !== "number")
+          return yield* conflict();
+        if (current.kind === "incident" && input.domain !== "factory")
+          return yield* invalid("Incidents always belong to the Factory domain.");
+        result = yield* patch(nodeId, { ...expected, domain: input.domain });
+        if (result.domain !== input.domain) return yield* conflict();
         break;
       }
       case "promote":

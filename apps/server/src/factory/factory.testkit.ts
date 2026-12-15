@@ -48,11 +48,11 @@ export const threadLaunchLayer = (launch: ThreadLaunchService["Service"]["launch
 export const environmentId = EnvironmentId.make("lab");
 export const time = "2026-01-01T00:00:00.000Z";
 export const deadline = "2099-01-01T00:00:00.000Z";
-export const thread = (id: string) =>
+export const thread = (id: string, isFactory = true) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
-    VALUES(${id},'project',${id},'codex','default','default',${time},${time},'{"worktreePath":"/sample"}')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,is_factory,created_at,updated_at,payload_json)
+    VALUES(${id},'project',${id},'codex','default','default',${isFactory ? 1 : 0},${time},${time},'{"worktreePath":"/sample"}')`;
     return { threadId: ThreadId.make(id) };
   });
 export const successfulProcess = {

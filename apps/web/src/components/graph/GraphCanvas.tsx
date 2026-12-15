@@ -3,6 +3,7 @@ import {
   defaultGraphZoom,
   graphLayers,
   graphLayout,
+  isGoalWithFactoryPrereq,
   landmark,
   leverageLabel,
   phaseLabel,
@@ -144,13 +145,23 @@ function TaskCard({
   const compact = width < 244 || (node.mode === "ship" && width < 285);
   const preview = taskPreview(node);
   const doneTime = done ? focusTime(node.doneAt ?? node.updatedAt, true) : null;
+  // The one personal card in the Factory view: a goal that Factory work unlocks.
+  const personalGoal = isGoalWithFactoryPrereq(node, index);
+  const personalGoalLabel = gt`Personal goal`;
   return (
     <button
       type="button"
       data-task-node={node.id}
       aria-pressed={selected}
       aria-label={node.title}
-      aria-description={[owner, doneTime ?? kind, phaseLabel(phase, m), leverage]
+      data-personal-goal={personalGoal || undefined}
+      aria-description={[
+        owner,
+        personalGoal ? personalGoalLabel : null,
+        doneTime ?? kind,
+        phaseLabel(phase, m),
+        leverage,
+      ]
         .filter(Boolean)
         .join(" · ")}
       style={{ left: x, top: y, width, height }}
@@ -168,6 +179,7 @@ function TaskCard({
       }}
       className={cn(
         "group absolute flex cursor-pointer flex-col gap-1 overflow-hidden rounded-xl border border-border/85 [--graph-card:var(--card)] dark:[--graph-card:var(--surface-raised)] [html[data-theme-id]_&]:[--graph-card:var(--app-theme-surface-raised)] bg-(--graph-card)/(--glass-opacity) px-3.5 py-3 text-left text-foreground shadow-xs backdrop-blur-lg transition-[background-color,border-color,box-shadow,opacity,transform] duration-150 outline-none hover:border-foreground/35 hover:shadow-md focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-safe:hover:-translate-y-0.5 motion-reduce:transition-none",
+        personalGoal && !done && "border-personal/45 hover:border-personal/75",
         done && "border-success/28 inset-shadow-2xs inset-shadow-success/10",
         owner && "border-dashed border-warning/70 bg-warning/10 hover:border-warning",
         muted && "opacity-85",
@@ -183,17 +195,26 @@ function TaskCard({
             "text-muted-foreground",
             node.kind === "lever" && "text-info-foreground",
             node.kind === "incident" && "text-status-attention",
+            personalGoal && "text-personal-foreground",
             done && "text-success-foreground",
           )}
         />
-        <span
-          className={cn(
-            "min-w-0 grow truncate text-2xs font-medium text-muted-foreground",
-            done && "text-success-foreground",
-          )}
-        >
-          {done ? doneTime : kind}
-        </span>
+        {personalGoal && !done ? (
+          <span className="flex min-w-0 grow">
+            <span className="truncate rounded-full bg-personal/15 px-2 py-0.5 text-2xs font-medium text-personal-foreground">
+              {personalGoalLabel}
+            </span>
+          </span>
+        ) : (
+          <span
+            className={cn(
+              "min-w-0 grow truncate text-2xs font-medium text-muted-foreground",
+              done && "text-success-foreground",
+            )}
+          >
+            {done ? doneTime : kind}
+          </span>
+        )}
         {owner ? <OwnerPill owner={owner} /> : null}
         {node.mode === "ship" ? (
           <span className="max-w-[44%] shrink-0 truncate rounded-full bg-info-foreground/10 px-2 py-0.5 text-2xs font-medium text-info-foreground">{gt`Auto-ship`}</span>
@@ -294,6 +315,7 @@ export function GraphCanvas({
   selected,
   onPick,
   onReset,
+  onShowAllDomains,
 }: {
   data: FactoryGraphResponse;
   index: GraphIndex;
@@ -301,6 +323,7 @@ export function GraphCanvas({
   selected: string | null;
   onPick: (id: string) => void;
   onReset: () => void;
+  onShowAllDomains: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -550,6 +573,16 @@ export function GraphCanvas({
                 <T>No tasks match these filters.</T>
                 <Button variant="outline" size="sm" onClick={onReset}>
                   <T>Show all tasks</T>
+                </Button>
+              </>
+            ) : (filter.domainScope ?? "factory") === "factory" &&
+              [...index.tasks.values()].some(
+                (task) => task.domain === "personal" && taskBand(task) !== "completed",
+              ) ? (
+              <>
+                <T>No Factory tasks here yet. Personal tasks live in Chats.</T>
+                <Button variant="outline" size="sm" onClick={onShowAllDomains}>
+                  <T>Show all domains</T>
                 </Button>
               </>
             ) : data.intakeCount ? (

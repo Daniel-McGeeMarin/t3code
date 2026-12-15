@@ -2056,8 +2056,8 @@ function OpenCommandPaletteDialog(props: {
     actionItems.push({
       kind: "action",
       value: "action:sidebar-focus",
-      searchTerms: ["sidebar", "focus", "all", "threads"],
-      title: gt`Toggle Focus`,
+      searchTerms: ["sidebar", "focus", "factory", "chats", "all", "threads"],
+      title: gt`Switch between Factory and Chats`,
       icon: <ListFilterIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "sidebar.focus",
       run: async () => {

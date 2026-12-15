@@ -253,9 +253,20 @@ export const ThreadStageInput = Schema.Struct({
   decisionNeeded: stageText,
 });
 export type ThreadStageInput = typeof ThreadStageInput.Type;
+export const TaskDomain = Schema.Literals(["factory", "personal"]);
+export type TaskDomain = typeof TaskDomain.Type;
+export function taskDomain(task: {
+  readonly domain?: string | null | undefined;
+  readonly kind?: string | null | undefined;
+}): TaskDomain {
+  if (task.domain === "factory" || task.domain === "personal") return task.domain;
+  return task.kind === "incident" ? "factory" : "personal";
+}
+
 export const FocusStage = Schema.Struct({
   ...ThreadStageInput.fields,
   threadId: ThreadId,
+  isFactory: Schema.optionalKey(Schema.Boolean),
   runId: nullable,
   updatedAt: Schema.String,
 });
@@ -299,11 +310,15 @@ const focusPlacement = {
   queueTopAt: Schema.optionalKey(Schema.String),
   crammedAt: Schema.optionalKey(Schema.String),
 };
+const mainSlot = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 }));
+const kind = Schema.Literals(["goal", "lever", "task", "incident", "errand"]);
 export const FocusTask = Schema.Struct({
   environmentId: EnvironmentId,
   nodeId: Schema.NonEmptyString,
   title: Schema.String,
   landmark: Schema.optionalKey(Schema.String),
+  kind: Schema.optionalKey(kind),
+  domain: Schema.optionalKey(TaskDomain),
   priority: Schema.String,
   unlocksCount: Schema.Int,
   coreLever: Schema.optionalKey(Schema.Boolean),
@@ -318,17 +333,20 @@ export const FocusTask = Schema.Struct({
 export type FocusTask = typeof FocusTask.Type;
 export const FactoryOpsStrip = Schema.Struct({
   stages: Schema.optionalKey(Schema.Array(FocusStage)),
+  factoryThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
   planActions: Schema.optionalKey(Schema.Array(FocusItem)),
   reviews: Schema.optionalKey(Schema.Array(FocusOverview)),
   planning: Schema.optionalKey(Schema.Array(ThreadId)),
   shipping: Schema.optionalKey(Schema.Array(ThreadId)),
   reviewActions: Schema.optionalKey(Schema.Array(FocusItem)),
   readyTasks: Schema.optionalKey(Schema.Array(FocusTask)),
+  personalTasks: Schema.optionalKey(Schema.Array(FocusTask)),
   taskLinks: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
         threadId: ThreadId,
         nodeId: Schema.String,
+        domain: Schema.optionalKey(TaskDomain),
         errand: Schema.optionalKey(Schema.Boolean),
         priority: Schema.optionalKey(Schema.String),
         unlocksCount: Schema.optional(Schema.Int),
@@ -357,8 +375,6 @@ export const FactoryOpsStrip = Schema.Struct({
 });
 export type FactoryOpsStrip = typeof FactoryOpsStrip.Type;
 
-const mainSlot = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 }));
-const kind = Schema.Literals(["goal", "lever", "task", "incident", "errand"]);
 const taskFields = {
   id: Schema.NonEmptyString,
   title: Schema.String,
@@ -371,6 +387,7 @@ const taskFields = {
 };
 export const FactoryGraphNode = Schema.Struct({
   owner: Schema.optionalKey(Schema.String),
+  domain: Schema.optionalKey(TaskDomain),
   ...taskFields,
   status: Schema.String,
   triageState: Schema.Literals(["intake", "placed", "parked"]),
@@ -450,6 +467,7 @@ const newTask = {
   title: Schema.NonEmptyString.check(Schema.isMaxLength(300)),
   description: Schema.optionalKey(Schema.String),
   kind: Schema.optionalKey(kind),
+  domain: Schema.optionalKey(TaskDomain),
   priority: Schema.optionalKey(priority),
   mode: Schema.optionalKey(mode),
   icon: Schema.optionalKey(nullable),
@@ -500,6 +518,7 @@ export const FactoryGraphAction = Schema.Union([
     starterPrompt: Schema.optionalKey(nullable),
   }),
   Schema.Struct({ ...subject, action: Schema.Literal("priority"), priority }),
+  Schema.Struct({ ...subject, action: Schema.Literal("set_domain"), domain: TaskDomain }),
   Schema.Struct({ ...subject, action: Schema.Literal("bump") }),
   Schema.Struct({
     ...subject,

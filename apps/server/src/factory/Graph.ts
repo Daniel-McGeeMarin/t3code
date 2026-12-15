@@ -1,7 +1,9 @@
 import {
   ThreadId,
+  taskDomain,
   type EnvironmentId,
   type FactoryGraphAction,
+  type FactoryGraphNode,
   type FactoryGraphReport,
   type FactoryGraphResponse,
   type FactoryOpsStrip,
@@ -122,7 +124,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     const ids = [...new Set(items.flatMap(localIds))];
     const rows = ids.length
       ? yield* sql<LocalThread>`
-      SELECT t.thread_id id,p.title project,t.updated_at updatedAt,s.stage,
+      SELECT t.thread_id id,p.title project,t.updated_at updatedAt,s.stage,t.is_factory isFactory,
         CASE WHEN t.archived_at IS NOT NULL THEN 'archived'
           WHEN json_extract(t.payload_json,'$.settledOverride')='settled' OR json_extract(t.payload_json,'$.settledAt') IS NOT NULL THEN 'settled'
           WHEN json_extract(t.payload_json,'$.snoozedUntil')>${now} THEN 'snoozed'
@@ -175,6 +177,11 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     const linked = new Map<string, Todo>();
     const links = new Map<string, NonNullable<FactoryOpsStrip["taskLinks"]>[number]>();
     const readyTasks: FocusTask[] = [];
+    const personalTasks: FocusTask[] = [];
+    const normalizeKind = (value?: string | null): FactoryGraphNode["kind"] =>
+      value === "goal" || value === "lever" || value === "incident" || value === "errand"
+        ? value
+        : "task";
     if (data._tag === "Some") {
       const items = tasks(data.value);
       const openIds = new Set(items.filter((t) => t.status !== "done").map((t) => t.id));
@@ -196,6 +203,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         const allLinks = taskLinks(t);
         const primary = primaryTaskThread(t, environmentId);
         const active = t.status !== "done" && t.triage_state !== "parked";
+        const domain = taskDomain(t);
         for (const id of new Set(localIds(t))) {
           const settlement = id === primary && settlementTask(t, primaryOwner);
           // An older related chat must never mask an open primary task.
@@ -205,12 +213,14 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
             ...(settlement ? { settlement } : {}),
             threadId: ThreadId.make(id),
             nodeId: t.id,
+            domain,
             priority: t.effective_priority ?? t.priority ?? "p2",
             unlocksCount: t.unlocks_count ?? t.unlocks_ids?.length ?? 0,
             coreLever: t.kind === "lever",
             ...(id === primary && active && t.queue_top_at ? { queueTopAt: t.queue_top_at } : {}),
             ...(id === primary && active && t.crammed_at ? { crammedAt: t.crammed_at } : {}),
             ...(id === primary &&
+            domain === "factory" &&
             t.kind !== "incident" &&
             t.triage_state !== "parked" &&
             t.triage_state !== "intake" &&
@@ -229,7 +239,27 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
                   : (t.execution?.phase ?? null),
           });
         }
+        const taskRow: FocusTask = {
+          environmentId,
+          nodeId: t.id,
+          title: t.title,
+          ...(t.landmark?.trim() ? { landmark: t.landmark.trim() } : {}),
+          kind: normalizeKind(t.kind),
+          domain,
+          priority: t.effective_priority ?? t.priority ?? "p2",
+          unlocksCount: t.unlocks_count ?? t.unlocks_ids?.length ?? 0,
+          ...(t.kind === "lever" ? { coreLever: true } : {}),
+          ...(t.crammed_at ? { crammedAt: t.crammed_at } : {}),
+          ...(t.queue_top_at ? { queueTopAt: t.queue_top_at } : {}),
+          mode: t.mode === "ship" ? "ship" : "probe",
+          starterReady: Boolean(t.starter_prompt?.trim() || t.context_packet?.trim()),
+          project: t.project ?? null,
+          deadlineAt: t.deadline || t.due_at || null,
+          updatedAt: t.updated_at ?? data.value.generated_at ?? now,
+          revision: t.revision ?? null,
+        };
         if (
+          domain === "factory" &&
           allLinks.length === 0 &&
           active &&
           t.status !== "snoozed" &&
@@ -242,23 +272,20 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
               t.kind !== "goal" &&
               (t.status === "open" || t.status === "ready" || t.status === "active")))
         ) {
-          readyTasks.push({
-            environmentId,
-            nodeId: t.id,
-            title: t.title,
-            ...(t.landmark?.trim() ? { landmark: t.landmark.trim() } : {}),
-            priority: t.effective_priority ?? t.priority ?? "p2",
-            unlocksCount: t.unlocks_count ?? t.unlocks_ids?.length ?? 0,
-            ...(t.kind === "lever" ? { coreLever: true } : {}),
-            ...(t.crammed_at ? { crammedAt: t.crammed_at } : {}),
-            ...(t.queue_top_at ? { queueTopAt: t.queue_top_at } : {}),
-            mode: t.mode === "ship" ? "ship" : "probe",
-            starterReady: Boolean(t.starter_prompt?.trim() || t.context_packet?.trim()),
-            project: t.project ?? null,
-            deadlineAt: t.deadline || t.due_at || null,
-            updatedAt: t.updated_at ?? data.value.generated_at ?? now,
-            revision: t.revision ?? null,
-          });
+          readyTasks.push(taskRow);
+        } else if (
+          domain === "personal" &&
+          allLinks.length === 0 &&
+          active &&
+          t.status !== "snoozed" &&
+          t.status !== "blocked" &&
+          t.kind !== "incident" &&
+          !blocked.has(t.id) &&
+          (Boolean(t.crammed_at || t.queue_top_at) ||
+            (t.triage_state !== "intake" &&
+              (t.status === "open" || t.status === "ready" || t.status === "active")))
+        ) {
+          personalTasks.push(taskRow);
         }
       }
     }
@@ -273,23 +300,51 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         Number(Boolean(b.coreLever)) - Number(Boolean(a.coreLever)) ||
         b.updatedAt.localeCompare(a.updatedAt),
     );
+    personalTasks.sort(
+      (a, b) =>
+        Number(Boolean(b.crammedAt)) - Number(Boolean(a.crammedAt)) ||
+        (b.crammedAt ?? "").localeCompare(a.crammedAt ?? "") ||
+        Number(Boolean(b.queueTopAt)) - Number(Boolean(a.queueTopAt)) ||
+        (b.queueTopAt ?? "").localeCompare(a.queueTopAt ?? "") ||
+        priorityOrder(a.priority) - priorityOrder(b.priority) ||
+        b.updatedAt.localeCompare(a.updatedAt),
+    );
     const surfacedTasks = readyTasks.filter(
       (t, i) => Boolean(t.crammedAt || t.queueTopAt) || i < 16,
     );
-    return { linked, taskLinks: [...links.values()], readyTasks: surfacedTasks, fixes };
+    const surfacedPersonalTasks = personalTasks.filter(
+      (t, i) => Boolean(t.crammedAt || t.queueTopAt) || i < 24,
+    );
+    return {
+      linked,
+      taskLinks: [...links.values()],
+      readyTasks: surfacedTasks,
+      personalTasks: surfacedPersonalTasks,
+      fixes,
+    };
   });
   let lastLinks: Effect.Success<ReturnType<typeof readLinks>> | undefined;
   const focus = Effect.fn("FactoryGraph.focus")(function* (mode: "read" | "local") {
     if (mode === "read") lastLinks = yield* readLinks();
-    const { linked, taskLinks, readyTasks, fixes } = lastLinks ?? {
+    const { linked, taskLinks, readyTasks, personalTasks, fixes } = lastLinks ?? {
       linked: new Map<string, Todo>(),
       taskLinks: [],
       readyTasks: [],
+      personalTasks: [],
       fixes: new Map<string, string>(),
     };
-    const stages = yield* stageStore.list();
+    const [stages, factoryRows] = yield* Effect.all(
+      [
+        stageStore.list(),
+        sql<{ thread_id: string }>`
+          SELECT thread_id FROM orchestration_v2_projection_threads
+          WHERE is_factory=1 AND deleted_at IS NULL AND archived_at IS NULL`,
+      ],
+      { concurrency: 2 },
+    );
+    const factoryThreadIds = factoryRows.map((row) => ThreadId.make(row.thread_id));
     const reviews = yield* briefs.summaries(linked, reports, stages);
-    return { reviews, stages, taskLinks, readyTasks, fixes };
+    return { reviews, stages, taskLinks, readyTasks, personalTasks, fixes, factoryThreadIds };
   });
   // Warm immutable report bodies in the worker, never on the client read path.
   const warm = Effect.fn("FactoryGraph.warm")(function* (board: FactoryOpsStrip) {

@@ -2736,6 +2736,7 @@ export const layerWsRpc = (
                           [
                             recordClientCommandAnalytics(command),
                             command.type === "thread.create" &&
+                            command.isFactory === true &&
                             command.workflowRun === undefined &&
                             command.delegatedFrom === undefined &&
                             command.importedNativeThread === undefined
@@ -3040,6 +3041,7 @@ export const layerWsRpc = (
                         interactionMode: input.interactionMode,
                         workspaceStrategy,
                         ...(input.group === undefined ? {} : { group: input.group }),
+                        ...(input.isFactory === true ? { isFactory: true } : {}),
                         ...(input.initialMessage === undefined
                           ? {}
                           : {

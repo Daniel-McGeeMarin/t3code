@@ -10,6 +10,7 @@ import {
   teammate,
   slotUsageLabel,
   type GraphFilter,
+  type Task,
 } from "@t3tools/client-runtime/state/task-graph";
 import {
   isAtomCommandInterrupted,
@@ -332,15 +333,26 @@ function LoadedGraph({
   const [creation, setCreation] = useState<Creation | null>(null);
   const index = graphIndex(data);
   const node = selected ? index.tasks.get(selected) : undefined;
+  const reveal = (task: Task, current: GraphFilter) => {
+    if (visibleTask(task, index, current)) return;
+    const next = {
+      ...initialGraphFilter,
+      allOwners:
+        current.allOwners ||
+        (!!teammate(task, index) && !visibleTask(task, index, initialGraphFilter)),
+    };
+    // A personal task outside the Factory view needs every domain to show its card.
+    setFilter(visibleTask(task, index, next) ? next : { ...next, domainScope: "all" });
+  };
+  // A link from Chats or a thread selects a task without going through `pick`.
+  const [revealed, setRevealed] = useState<string | null>(null);
+  if (revealed !== selected) {
+    setRevealed(selected);
+    if (node) reveal(node, filter);
+  }
   const pick = (id: string) => {
     const task = index.tasks.get(id);
-    if (task && !visibleTask(task, index, filter))
-      setFilter({
-        ...initialGraphFilter,
-        allOwners:
-          filter.allOwners ||
-          (!!teammate(task, index) && !visibleTask(task, index, initialGraphFilter)),
-      });
+    if (task) reveal(task, filter);
     onPick(id);
   };
   const openChat = (ref: ScopedThreadRef, draft?: string) => {
@@ -413,15 +425,29 @@ function LoadedGraph({
                 {filter.includeParked ? <CheckIcon /> : null}
                 <T>Include parked</T>
               </Toggle>
+              <Toggle
+                variant="pill"
+                size="xs"
+                pressed={filter.domainScope === "all"}
+                onPressedChange={(all) =>
+                  changeFilter({ ...filter, domainScope: all ? "all" : "factory" })
+                }
+              >
+                {filter.domainScope === "all" ? <CheckIcon /> : null}
+                <T>All domains</T>
+              </Toggle>
             </div>
-            <div className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
+            {/* The status gives up width before it wraps, so a long one never resizes the canvas. */}
+            <div className="flex min-w-0 flex-1 basis-32 items-center justify-end gap-2 text-xs text-muted-foreground tabular-nums">
               {commands.busy ? (
                 <LoaderCircleIcon
                   aria-label={gt`Saving…`}
-                  className="size-3 motion-safe:animate-spin"
+                  className="size-3 shrink-0 motion-safe:animate-spin"
                 />
               ) : null}
-              {readOnly ? <T>Read only</T> : slotUsageLabel(data.activeSlots, m)}
+              <span className="truncate">
+                {readOnly ? <T>Read only</T> : slotUsageLabel(data.activeSlots, m)}
+              </span>
             </div>
           </div>
           <GraphCanvas
@@ -431,6 +457,7 @@ function LoadedGraph({
             selected={selected}
             onPick={pick}
             onReset={() => setFilter(initialGraphFilter)}
+            onShowAllDomains={() => changeFilter({ ...filter, domainScope: "all" })}
           />
         </div>
         {node ? (

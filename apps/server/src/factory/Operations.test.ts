@@ -206,6 +206,7 @@ const setup = Effect.gen(function* () {
                   id: "a",
                   title: "First",
                   landmark: "Build cache",
+                  domain: "factory",
                   ...(options.teammate ? { owner: "teammate" } : {}),
                   notes: options.notes,
                   priority: options.taskPriority,
@@ -234,6 +235,7 @@ const setup = Effect.gen(function* () {
                   id: "b",
                   title: "Second",
                   landmark: "  Test plan  ",
+                  domain: "factory",
                   project: options.project,
                   parent_todo_id: options.peers.length ? "parent" : null,
                   kind: "goal",
@@ -285,10 +287,20 @@ const setup = Effect.gen(function* () {
                   return options.report
                     ? respond({ report: options.report, report_ref: "ref" })
                     : respond({}, 66);
-                if (method === "GET") return respond({ todo: path === "/b" ? b : a });
+                const findPeer = (peerId: string | undefined) =>
+                  options.peers.find(
+                    (p) => "id" in p && typeof p.id === "string" && p.id === peerId,
+                  );
+                if (method === "GET") {
+                  const id = path?.slice(1);
+                  const peer = findPeer(id);
+                  return respond({ todo: path === "/b" ? b : (peer ?? a) });
+                }
                 writes.push(method + " " + path);
                 const payload = JSON.parse(stdin ?? "{}") as object;
-                if (path === "/b/start") {
+                if (path === "/b/start" || path?.endsWith("/start")) {
+                  const id = path.slice(1, -"/start".length);
+                  const target = id === "b" ? b : (findPeer(id) ?? b);
                   expect(payload).toMatchObject({
                     expected_revision: 3,
                     environment_id: environmentId,
@@ -302,7 +314,12 @@ const setup = Effect.gen(function* () {
                   };
                   return respond({
                     attempt_id: "attempt",
-                    todo: { ...b, status: "active", revision: 4, execution: options.execution },
+                    todo: {
+                      ...target,
+                      status: "active",
+                      revision: 4,
+                      execution: options.execution,
+                    },
                   });
                 }
                 if (path === "/a/report") {
@@ -346,6 +363,11 @@ const setup = Effect.gen(function* () {
                     if ("execution" in payload && payload.execution)
                       options.execution = { ...payload.execution };
                     return respond({ todo: { ...b, ...payload } });
+                  }
+                  const peerTarget = findPeer(path?.slice(1));
+                  if (peerTarget) {
+                    if (options.patchExit) return respond({}, options.patchExit);
+                    return respond({ todo: { ...peerTarget, ...payload } });
                   }
                   if ("parent_todo_id" in payload) {
                     if (payload.parent_todo_id === null && !options.supportDetach)
@@ -763,6 +785,7 @@ it.effect(
         modelSelection: globalModel,
         runtimeMode: "full-access",
         interactionMode: "default",
+        isFactory: true,
         branch: null,
         worktreePath: null,
         createdBy: "user",
@@ -773,6 +796,7 @@ it.effect(
         {
           id: "a",
           title: "Report",
+          domain: "factory",
           kind: "task",
           active_slot: 1,
           status: "active",
@@ -855,7 +879,8 @@ it.effect(
       yield* stages.set(threadId, packet);
       yield* ops.action(action((yield* ops.strip()).reviewActions[0]!, "finish"));
       expect((yield* stages.current(threadId))?.stage).toBe("shipping");
-      expect(yield* stages.instructions(threadId)).toContain("hub todos add-followup");
+      expect(yield* stages.instructions(threadId)).toContain("graphide-mq");
+      expect(yield* stages.instructions(threadId)).toContain("NEVER manage rollout");
       expect(
         yield* sql`SELECT verdict,waiting_on,check_after FROM thread_stages WHERE thread_id=${threadId}`,
       ).toEqual([{ verdict: null, waiting_on: null, check_after: null }]);
@@ -883,6 +908,7 @@ const decisionThread = Effect.gen(function* () {
     modelSelection: globalModel,
     runtimeMode: "full-access",
     interactionMode: "default",
+    isFactory: true,
     branch: null,
     worktreePath: null,
     createdBy: "user",
@@ -1045,7 +1071,8 @@ it.effect("sends a review straight to work and renews exactly two rounds for eac
       expect(message.text.startsWith((note ? note.trim() + "\n\n" : "") + "Send to work.")).toBe(
         true,
       );
-      expect(message.text).toContain("two fresh internal review rounds");
+      expect(message.text).toContain("fast local/remote tests");
+      expect(message.text).toContain("graphide-mq");
       expect(message.text).toContain('t3_thread_stage(stage:"review"');
       expect(yield* sql`SELECT * FROM review_followups`).toEqual([]);
       expect(yield* reviews.reserve(threadId, "first")).toBe("replay");
@@ -1126,6 +1153,7 @@ it.effect(
           title: "Unstarted high-leverage task",
           landmark: "Ready task",
           owner: "alice",
+          domain: "factory",
           kind: "task",
           priority: "p1",
           effective_priority: "p0",
@@ -1214,6 +1242,7 @@ it.effect("renames only the linked primary chat on Graph edits", () =>
       modelSelection: globalModel,
       runtimeMode: "full-access",
       interactionMode: "default",
+      isFactory: true,
       branch: null,
       worktreePath: null,
       createdBy: "user",
@@ -1253,6 +1282,7 @@ it.effect.each(["ready", "review"] as const)(
         modelSelection: globalModel,
         runtimeMode: "full-access",
         interactionMode: "default",
+        isFactory: true,
         branch: null,
         worktreePath: null,
         createdBy: "user",
@@ -1367,6 +1397,7 @@ it.effect("keeps main slots separate from waiting, overdue backlog and a fresh u
     const task = {
       id: "placed",
       status: "active",
+      domain: "factory",
       title: "Placed",
       active_slot: 1,
       t3_thread_id: "root",
@@ -2321,5 +2352,74 @@ it.effect(
         expect(options.patches.at(-1)).toEqual({ expected_revision: 3, priority });
         expect((yield* ops.graph(true)).nodes[0]?.effectivePriority).toBe(priority);
       }
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "surfaces unblocked personal tasks and goals separately from Factory readyTasks and starts them as non-factory chats",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options, launched } = yield* setup;
+      options.rich = true;
+      options.peers = [
+        {
+          id: "p-goal-unblocked",
+          title: "Follow up on launch prep",
+          owner: "alice",
+          domain: "personal",
+          kind: "goal",
+          priority: "p0",
+          status: "ready",
+          triage_state: "placed",
+          revision: 3,
+          depends_on: [],
+        },
+        {
+          id: "p-goal-blocked",
+          title: "Goal still waiting on Factory",
+          owner: "alice",
+          domain: "personal",
+          kind: "goal",
+          priority: "p0",
+          status: "ready",
+          triage_state: "placed",
+          revision: 3,
+          depends_on: ["a"],
+        },
+        {
+          id: "p-crammed",
+          title: "Reply to advisor",
+          owner: "alice",
+          kind: "task",
+          priority: "p2",
+          status: "ready",
+          triage_state: "placed",
+          crammed_at: "2026-12-14T10:15:00.000Z",
+          revision: 3,
+        },
+      ];
+      const strip = yield* ops.strip();
+      expect(strip.personalTasks?.map((t) => t.nodeId)).toEqual(["p-crammed", "p-goal-unblocked"]);
+      expect(strip.readyTasks?.map((t) => t.nodeId)).not.toContain("p-goal-unblocked");
+      expect(strip.readyTasks?.map((t) => t.nodeId)).not.toContain("p-crammed");
+      const started = yield* ops.graphAction({
+        action: "start",
+        environmentId,
+        nodeId: "p-goal-unblocked",
+        expectedRevision: 3,
+      });
+      expect(launched[0]).toMatchObject({
+        isFactory: false,
+        interactionMode: "default",
+      });
+      expect(yield* (yield* ThreadStages.make).current(started.threadId!)).toBeUndefined();
+      yield* ops.graphAction({
+        action: "set_domain",
+        environmentId,
+        nodeId: "a",
+        domain: "personal",
+        expectedRevision: 3,
+      });
+      expect(options.patches.at(-1)).toEqual({ expected_revision: 3, domain: "personal" });
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

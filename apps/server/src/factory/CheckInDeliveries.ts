@@ -90,6 +90,7 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
         description,
         triage_state: "intake",
         t3_status: "ready",
+        domain: "factory",
         kind,
         priority: "p2",
         mode: "probe",
@@ -105,11 +106,14 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
       .pipe(Effect.flatMap(receipt));
     const [threadRow] = yield* sql<{
       interaction_mode: string;
-    }>`SELECT interaction_mode FROM orchestration_v2_projection_threads WHERE thread_id=${threadId}`;
-    yield* stages.initialize(
-      ThreadId.make(threadId),
-      kind === "errand" || threadRow?.interaction_mode !== "plan" ? "working" : "plan",
-    );
+      is_factory: number;
+    }>`SELECT interaction_mode, is_factory FROM orchestration_v2_projection_threads WHERE thread_id=${threadId}`;
+    if (threadRow?.is_factory) {
+      yield* stages.initialize(
+        ThreadId.make(threadId),
+        kind === "errand" || threadRow.interaction_mode !== "plan" ? "working" : "plan",
+      );
+    }
   });
   const syncNames = Effect.fn("CheckInDeliveries.syncNames")(function* () {
     const rows = yield* sql<{

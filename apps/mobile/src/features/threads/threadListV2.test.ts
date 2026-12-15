@@ -69,13 +69,19 @@ function makeThread(
 const NOW = "2026-06-02T00:00:00.000Z";
 
 it("uses Focus's scoped shelves, normal thread rows and a collapsed Working countdown", () => {
+  // The Factory shelves list only Factory threads.
   const needed = makeThread({
     id: ThreadId.make("ask"),
     title: "Input",
     hasPendingUserInput: true,
+    isFactory: true,
   });
-  const waiting = makeThread({ id: ThreadId.make("wait"), title: "Report" });
-  const child = makeThread({ id: ThreadId.make("child"), title: "A child request" });
+  const waiting = makeThread({ id: ThreadId.make("wait"), title: "Report", isFactory: true });
+  const child = makeThread({
+    id: ThreadId.make("child"),
+    title: "A child request",
+    isFactory: true,
+  });
   const fresh = { status: "fresh", asOf: NOW } as const;
   const servers = [
     {
@@ -178,6 +184,7 @@ it("uses Focus's scoped shelves, normal thread rows and a collapsed Working coun
       id: ThreadId.make("task-" + i),
       title: "Task " + i,
       hasActionableProposedPlan: true,
+      isFactory: true,
     }),
   );
   const collapsed = rows(false, reviews);
@@ -927,6 +934,46 @@ describe("buildThreadListV2ListItems", () => {
         item.type === "v2-thread" || item.type === "v2-pending" ? item.showTrailingDivider : null,
       ),
     ).toEqual([true, true, true, false, null, false]);
+  });
+
+  it("leads the Chats list with ready personal tasks, previewing the first few", () => {
+    const tasks = Array.from({ length: 7 }, (_, index) => ({
+      kind: "task" as const,
+      badgeKind: "start" as const,
+      environmentId,
+      nodeId: "personal-" + index,
+      title: "Personal " + index,
+      unlocksCount: 0,
+      mode: "probe" as const,
+      starterReady: false,
+      project: null,
+      deadlineAt: null,
+      updatedAt: NOW,
+      revision: 1,
+      receded: false,
+    }));
+    const keys = (expanded: boolean, allShown: boolean) =>
+      buildThreadListV2ListItems({
+        items: layout.items,
+        pendingTasks: [],
+        personal: { tasks, expanded, allShown },
+      }).flatMap((item) =>
+        item.type === "v2-personal" ? [item.kind + ":" + (item.task?.nodeId ?? item.hidden)] : [],
+      );
+    expect(keys(true, false)).toEqual([
+      "header:2",
+      ...tasks.slice(0, 5).map((task) => "task:" + task.nodeId),
+      "more:2",
+    ]);
+    expect(keys(true, true)).toHaveLength(9);
+    expect(keys(false, false)).toEqual(["header:2"]);
+    expect(
+      buildThreadListV2ListItems({
+        items: layout.items,
+        pendingTasks: [],
+        personal: { tasks: [], expanded: true, allShown: false },
+      })[0]?.type,
+    ).toBe("v2-thread");
   });
 });
 

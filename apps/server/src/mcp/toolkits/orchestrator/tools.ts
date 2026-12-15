@@ -416,7 +416,7 @@ const entryId = Schema.Struct({ entryId: Schema.String });
 const Stage = Tool.make("t3_thread_stage", {
   ...factoryTool,
   description:
-    "Set this thread’s stage. Plan waits for Send to work or clear chat approval before working. Waiting requires waitingOn and accepts optional waitingOnKind/waitingOnRef (for auto-wake) and ISO checkAfter. Auto-ship tasks verify, land on main, verify Dev, split Prod follow-ups, report, and settle without review unless blocked. Manual tasks enter review with verdict, whatChanged, and risk or decisionNeeded. Shipping ends at merged on main, Dev verified, follow-ups split, and settled.",
+    "Set this Factory thread’s stage. Plan waits for approval before working. Waiting requires waitingOn (optional waitingOnKind/waitingOnRef and ISO checkAfter). Working runs fast tests, opens a PR with structured thread/task/lineage footer, comments /merge for graphide-mq, and settles immediately without managing deploys or rollouts. Review requires verdict, whatChanged, and risk or decisionNeeded.",
   parameters: ThreadStageInput,
   success: FocusStage,
 }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);

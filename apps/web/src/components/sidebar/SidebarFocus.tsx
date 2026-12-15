@@ -8,6 +8,7 @@ import {
   ShieldCheckIcon,
   ListChecksIcon,
   CheckIcon,
+  WorkflowIcon,
 } from "lucide-react";
 import { TaskMarkdown } from "../graph/TaskMarkdown";
 import { TaskPriorityPill } from "../graph/TaskPriorityPill";
@@ -24,7 +25,9 @@ import {
   focusTime,
   focusCountdown,
   isFocusThreadRow,
+  PERSONAL_TASK_PREVIEW_COUNT,
   selectFocus,
+  selectPersonalTasks,
   supportsFocus,
   taskPriorityTag,
   visibleFocusRows,
@@ -93,6 +96,11 @@ export function useSidebarFocus(input: {
     });
   }, [available, graph, isMobile, router, setOpenMobile]);
   const view = active ? selectFocus({ ...input, servers }) : null;
+  // The Chats tab lists ready personal tasks and goals above its threads.
+  const chats = available && !selected && !input.searching;
+  const personalTasks = chats ? selectPersonalTasks({ servers }) : [];
+  const [tasksExpanded, setTasksExpanded] = useState(true);
+  const [allTasksShown, setAllTasksShown] = useState(false);
   // Thread rows only: a task waiting to start has no thread to select or reorder.
   const rows = view
     ? focusLanes.flatMap((lane) =>
@@ -115,6 +123,15 @@ export function useSidebarFocus(input: {
     view,
     rows,
     expanded,
+    personalTasks,
+    tasksExpanded,
+    toggleTasks: () => setTasksExpanded((current) => !current),
+    allTasksShown,
+    toggleAllTasks: () => setAllTasksShown((current) => !current),
+    openGraph: () => {
+      if (isMobile) setOpenMobile(false);
+      if (!graph) void toggleTaskGraph(router);
+    },
     now: input.now,
     toggle: (lane: FocusLane | "extraBlocked") =>
       setExpanded((current) => ({ ...current, [lane]: !current[lane] })),
@@ -136,10 +153,10 @@ export function FocusSwitch({ focus }: { focus: SidebarFocus }) {
         }}
       >
         <Toggle className="flex-1" value="focus">
-          <T>Focus</T>
+          <T>Factory</T>
         </Toggle>
         <Toggle className="flex-1" value="all">
-          <T>All</T>
+          <T>Chats</T>
         </Toggle>
         <Toggle className="flex-1" value="graph">
           <T>Graph</T>
@@ -194,8 +211,21 @@ export function FocusShelves({
   if (!view) return null;
   if (view.empty)
     return (
-      <li role="status" className="px-2 py-5 text-center text-xs text-sidebar-muted-foreground">
-        <T>Nothing needs you</T>
+      <li
+        data-thread-selection-safe
+        className="flex flex-col items-center gap-2.5 px-3 py-6 text-center text-xs text-sidebar-muted-foreground"
+      >
+        <p role="status" className="text-balance">
+          <T>Factory is clean. Triage tasks from Intake or open the Task Graph.</T>
+        </p>
+        <button
+          type="button"
+          className={cn(actionStyle, "gap-1.5 border border-sidebar-border")}
+          onClick={focus.openGraph}
+        >
+          <WorkflowIcon aria-hidden className="size-3.5" />
+          <T>Open Graph</T>
+        </button>
       </li>
     );
   const labels = {
@@ -252,7 +282,12 @@ export function FocusShelves({
             ) : (
               visibleFocusRows(view, lane, expanded).map((row) =>
                 row.kind === "task" ? (
-                  <FocusTask key={focusRowKey(row)} row={row} lane={lane} actions={actions} />
+                  <FocusTask
+                    key={focusRowKey(row)}
+                    row={row}
+                    parent={"shelf:focus-" + lane}
+                    actions={actions}
+                  />
                 ) : (
                   <Fragment key={focusRowKey(row)}>
                     {renderRow(row, lane)}
@@ -326,15 +361,18 @@ interface FocusActions {
   onSnooze: (ref: ScopedThreadRef) => void;
 }
 
+type TaskActions = Pick<FocusActions, "onStartTask" | "canOperate">;
+
 /** A ready task with no chat yet. The title opens it in the graph. Start creates its chat. */
 function FocusTask({
   row,
-  lane,
+  parent,
   actions,
 }: {
   row: FocusTaskRow;
-  lane: FocusLane;
-  actions: FocusActions;
+  /** The shelf header this row sits under, for keyboard traversal. */
+  parent: string;
+  actions: TaskActions;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -391,7 +429,7 @@ function FocusTask({
         <button
           type="button"
           data-sidebar-row={rowKey}
-          data-sidebar-parent={"shelf:focus-" + lane}
+          data-sidebar-parent={parent}
           className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md py-1.5 ps-(--sidebar-row-content-inset) pe-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           onClick={() => {
             if (isMobile) setOpenMobile(false);
@@ -410,6 +448,14 @@ function FocusTask({
             {row.landmark ?? row.title}
           </span>
           {row.priority ? <TaskPriorityPill tag={taskPriorityTag(row.priority, false)} /> : null}
+          {row.taskKind === "goal" ? (
+            <span
+              data-task-kind="goal"
+              className="inline-flex shrink-0 items-center rounded-sm bg-foreground/6 px-1 text-2xs/4 font-medium whitespace-nowrap text-muted-foreground"
+            >
+              {gt({ context: "task kind badge" })`Goal`}
+            </span>
+          ) : null}
         </button>
         <button
           type="button"
@@ -425,6 +471,51 @@ function FocusTask({
         </button>
       </div>
     </li>
+  );
+}
+
+const personalShelf = "shelf:chats-tasks";
+
+/** Ready personal tasks and goals, above the Chats list. Start opens each as a normal chat. */
+export function ChatsTasks({ focus, ...actions }: TaskActions & { focus: SidebarFocus }) {
+  const gt = useGT();
+  const { personalTasks: tasks, tasksExpanded, allTasksShown } = focus;
+  if (!tasks.length) return null;
+  const hidden = allTasksShown ? 0 : Math.max(0, tasks.length - PERSONAL_TASK_PREVIEW_COUNT);
+  return (
+    <>
+      <li data-thread-selection-safe className="mx-0.5">
+        <CollapsibleSectionHeader
+          data-sidebar-row={personalShelf}
+          expanded={tasksExpanded}
+          tone="muted"
+          onClick={focus.toggleTasks}
+          accessory={<span className="shrink-0 font-normal tabular-nums">{tasks.length}</span>}
+        >
+          <T>Tasks & Goals</T>
+        </CollapsibleSectionHeader>
+      </li>
+      {tasksExpanded ? (
+        <>
+          {tasks.slice(0, tasks.length - hidden).map((row) => (
+            <FocusTask key={focusRowKey(row)} row={row} parent={personalShelf} actions={actions} />
+          ))}
+          {tasks.length > PERSONAL_TASK_PREVIEW_COUNT ? (
+            <li data-thread-selection-safe>
+              <button
+                type="button"
+                className={cn(actionStyle, "text-sidebar-muted-foreground")}
+                aria-expanded={allTasksShown}
+                onClick={focus.toggleAllTasks}
+              >
+                {allTasksShown ? gt`Show fewer tasks` : gt`Show ${{ count: hidden }} more tasks`}
+              </button>
+            </li>
+          ) : null}
+        </>
+      ) : null}
+      <li aria-hidden className="mx-2 mt-1 mb-1.5 border-b border-sidebar-border/70" />
+    </>
   );
 }
 

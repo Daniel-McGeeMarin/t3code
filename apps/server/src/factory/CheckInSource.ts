@@ -1,3 +1,4 @@
+import { taskDomain } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { Candidate, Feed } from "./BoardProjection.ts";
@@ -10,6 +11,7 @@ export const record = Schema.Struct({
   owner: text,
   status: Schema.String,
   kind: text,
+  domain: text,
   priority: text,
   triage_state: text,
   active_slot: Schema.optional(Schema.NullOr(Schema.Union([Schema.Int, Schema.String]))),
@@ -142,6 +144,8 @@ export const read = Effect.fn("CheckInSource.read")(function* (io: SourceIO, now
         });
       continue;
     }
+    const domain = taskDomain(row);
+    if (domain !== "factory") continue;
     const slot = Number(row.active_slot);
     const active =
       row.kind !== "errand" &&

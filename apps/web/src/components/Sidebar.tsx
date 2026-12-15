@@ -2,11 +2,15 @@ import {
   focusCountdown,
   focusRowLabel,
   focusWaitingReason,
+  selectChatThreads,
+  supportsFocus,
   taskPriorityTag,
   type FocusLane,
   type FocusThreadRow,
 } from "@t3tools/client-runtime/state/focus";
-import { FocusShelves, FocusSwitch, useSidebarFocus } from "./sidebar/SidebarFocus";
+import { ChatsTasks, FocusShelves, FocusSwitch, useSidebarFocus } from "./sidebar/SidebarFocus";
+import { useFocusPreference } from "../hooks/useFocusPreference";
+import { focusEnvironment } from "../state/focus";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { m } from "../i18n/messages";
@@ -1258,10 +1262,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
   const threads = useQuietThreadShells(isSearchingThreads);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
+  // The Chats tab lists only threads outside the Factory. A search spans both worlds.
+  const focusServers = useAtomValue(focusEnvironment.servers);
+  const [factoryTabSelected] = useFocusPreference();
+  const worldThreads =
+    supportsFocus(focusServers) && !factoryTabSelected && !isSearchingThreads
+      ? selectChatThreads(threads, focusServers)
+      : threads;
   const listedThreads =
     promotingDraftThreadKeys.length === 0
-      ? threads
-      : threads.map((thread) =>
+      ? worldThreads
+      : worldThreads.map((thread) =>
           promotingDraftThreadKeys.includes(threadShellKey(thread))
             ? asLaunchingThread(thread)
             : thread,
@@ -4032,17 +4043,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         />
                       );
                     };
+                    const startTask = (ref: ScopedThreadRef, draft?: string) => {
+                      // As in the graph: never replace a prompt the user has begun.
+                      if (draft && !readComposerDraftPrompt(ref))
+                        useComposerDraftStore.getState().setPrompt(ref, draft);
+                      void navigateToThread(ref);
+                    };
                     if (focus.view) {
                       return (
                         <FocusShelves
                           focus={focus}
                           onOpen={navigateToThread}
-                          onStartTask={(ref, draft) => {
-                            // As in the graph: never replace a prompt the user has begun.
-                            if (draft && !readComposerDraftPrompt(ref))
-                              useComposerDraftStore.getState().setPrompt(ref, draft);
-                            void navigateToThread(ref);
-                          }}
+                          onStartTask={startTask}
                           canOperate={(id) => operableEnvironments.has(id)}
                           onSettle={attemptSettleStable}
                           onSnooze={(ref) =>
@@ -4064,6 +4076,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     const from =
                       isContextDrag || draggedOutline ? null : (dragState?.activeSection ?? null);
                     const items: ReactNode[] = [
+                      <ChatsTasks
+                        key="chats-tasks"
+                        focus={focus}
+                        onStartTask={startTask}
+                        canOperate={(id) => operableEnvironments.has(id)}
+                      />,
                       <SidebarDraftBlock
                         key="draft-sessions"
                         draftIds={draftIds}

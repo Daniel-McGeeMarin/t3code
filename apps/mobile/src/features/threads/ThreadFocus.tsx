@@ -52,7 +52,7 @@ import { openSettings } from "../settings/settings-navigation";
 import { TaskMarkdown } from "./TaskMarkdown";
 import { TaskPriorityPill } from "./TaskPriorityPill";
 import { ThreadShelfButton } from "./thread-list-v2-items";
-import type { FocusListItem } from "./threadListV2";
+import type { FocusListItem, PersonalTaskListItem } from "./threadListV2";
 
 const noThreads = Atom.make<readonly never[]>([]);
 export function useThreadFocus(
@@ -65,6 +65,8 @@ export function useThreadFocus(
   const preferred = useAtomValue(defaultGraphEnvironmentAtom);
   const save = useAtomCommand(saveMobilePreferences);
   const [expanded, setExpanded] = useState(defaultFocusExpansion);
+  const [tasksExpanded, setTasksExpanded] = useState(true);
+  const [allTasksShown, setAllTasksShown] = useState(false);
   const available = supportsFocus(servers, environmentId) && searchQuery.trim() === "";
   const selected =
     AsyncResult.isSuccess(preferences) && preferences.value.threadListFocus === false
@@ -87,6 +89,10 @@ export function useThreadFocus(
     selected,
     selectedThreadKey: direct ? openThreadKey : ancestor,
     layout: active ? { servers, expanded, allThreads } : undefined,
+    // The Chats tab lists threads outside the Factory, under its ready personal tasks.
+    chats: available && selected === "all" ? { servers, tasksExpanded, allTasksShown } : undefined,
+    toggleTasks: () => setTasksExpanded((previous) => !previous),
+    toggleAllTasks: () => setAllTasksShown((previous) => !previous),
     select: (value: FocusMode) =>
       void save({ transform: () => ({ threadListFocus: value === "focus" }) }),
     toggle: (lane: FocusLane | "extraBlocked") =>
@@ -115,8 +121,8 @@ export function ThreadFocusSwitch({
         role="tab"
         size={compact ? "compact" : "default"}
         options={[
-          { value: "focus", label: gt`Focus` },
-          { value: "all", label: gt`All` },
+          { value: "focus", label: gt`Factory` },
+          { value: "all", label: gt`Chats` },
           { value: "graph", label: gt`Graph` },
         ]}
         selected={focus.selected}
@@ -177,12 +183,12 @@ function useShelfStatus() {
 
 export function ThreadFocusShelf({
   item,
-  onToggle,
+  focus,
   pane,
   ...actions
 }: MobileActions & {
   item: FocusListItem;
-  onToggle: (lane: FocusLane | "extraBlocked") => void;
+  focus: ReturnType<typeof useThreadFocus>;
   pane: "screen" | "sidebar";
 }) {
   const gt = useGT();
@@ -190,10 +196,31 @@ export function ThreadFocusShelf({
   const navigation = useNavigation();
   const status = useShelfStatus();
   const { kind, view, expanded } = item;
-  if (kind === "empty")
+  const onToggle = focus.toggle;
+  if (kind === "empty") {
+    const { environmentId, explicit } = focus;
     return (
-      <Text className="px-4 py-3 text-center text-sm text-foreground-muted">{gt`Nothing needs you`}</Text>
+      <View className="items-center gap-1 px-6 py-5">
+        <Text className="text-center text-sm text-foreground-muted">
+          {gt`Factory is clean. Triage tasks from Intake or open the Task Graph.`}
+        </Text>
+        {environmentId ? (
+          <Pressable
+            accessibilityRole="button"
+            className="min-h-[44px] flex-row items-center justify-center gap-1.5 rounded-full px-4 active:bg-secondary"
+            onPress={() => navigation.navigate("TaskGraph", { environmentId, explicit })}
+          >
+            <SymbolView
+              name="arrow.triangle.branch"
+              size={16}
+              tintColorClassName="accent-primary-text"
+            />
+            <Text className="text-sm font-t3-medium text-primary-text">{gt`Open Graph`}</Text>
+          </Pressable>
+        ) : null}
+      </View>
     );
+  }
   if (kind === "actions")
     return (
       <View className="flex-row flex-wrap gap-2 px-2">
@@ -389,6 +416,49 @@ function MobileWatch({
 const briefAction =
   "min-h-[44px] min-w-[44px] items-center justify-center rounded-full px-3 py-1 active:opacity-70";
 
+/** Ready personal tasks and goals above the Chats list. Start opens each as a normal chat. */
+export function PersonalTasksShelf({
+  item,
+  focus,
+  pane,
+  ...actions
+}: TaskActions & {
+  item: PersonalTaskListItem;
+  focus: ReturnType<typeof useThreadFocus>;
+  pane: "screen" | "sidebar";
+}) {
+  const gt = useGT();
+  if (item.kind === "task")
+    return item.task ? <MobileTask row={item.task} pane={pane} actions={actions} /> : null;
+  if (item.kind === "more")
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: item.hidden === 0 }}
+        className={cn(
+          "min-h-[44px] justify-center active:opacity-60",
+          pane === "sidebar" ? "px-3" : "px-5",
+        )}
+        onPress={focus.toggleAllTasks}
+      >
+        <Text className="text-xs text-foreground-muted">
+          {item.hidden === 0 ? gt`Show fewer tasks` : gt`Show ${{ count: item.hidden }} more tasks`}
+        </Text>
+      </Pressable>
+    );
+  return (
+    <ThreadShelfButton
+      pane={pane}
+      label={gt`Tasks & Goals`}
+      count={item.count}
+      expanded={item.expanded}
+      onToggle={focus.toggleTasks}
+    />
+  );
+}
+
+type TaskActions = Pick<MobileActions, "onOpen" | "canOperate">;
+
 /** A ready task with no chat yet. The title opens it in the graph. Start creates its chat. */
 function MobileTask({
   row,
@@ -397,7 +467,7 @@ function MobileTask({
 }: {
   row: FocusTaskRow;
   pane: "screen" | "sidebar";
-  actions: MobileActions;
+  actions: TaskActions;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -458,6 +528,14 @@ function MobileTask({
             {name}
           </Text>
           {row.priority ? <TaskPriorityPill tag={taskPriorityTag(row.priority, false)} /> : null}
+          {row.taskKind === "goal" ? (
+            <Text
+              numberOfLines={1}
+              className="shrink-0 overflow-hidden rounded bg-subtle-strong px-1.5 py-px text-[11px] leading-[15px] font-t3-medium text-foreground-muted"
+            >
+              {gt({ context: "task kind badge" })`Goal`}
+            </Text>
+          ) : null}
         </Pressable>
         <Pressable
           accessibilityRole="button"

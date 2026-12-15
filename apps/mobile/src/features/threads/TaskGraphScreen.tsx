@@ -22,6 +22,7 @@ import {
   graphLayout,
   graphSubject,
   initialGraphFilter,
+  isGoalWithFactoryPrereq,
   landmark,
   leverageLabel,
   matchTaskProject,
@@ -33,15 +34,18 @@ import {
   taskChain,
   taskIcon,
   taskCardLabel,
+  taskDomainLabel,
   taskKindLabel,
   taskPhase,
   taskPreview,
+  visibleTask,
   type GraphIndex,
   type Task,
   type GraphFilter,
 } from "@t3tools/client-runtime/state/task-graph";
 import {
   AuthOrchestrationOperateScope,
+  taskDomain,
   type EnvironmentId,
   type FactoryGraphAction,
   type FactoryGraphActionResult,
@@ -127,6 +131,13 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const data = query.data;
   const index = data ? graphIndex(data) : null;
   const task = selected ? index?.tasks.get(selected) : null;
+  // A personal task opened from Chats sits outside the Factory view, so widen it to show its card.
+  const [revealed, setRevealed] = useState<string | null>(null);
+  if (index && task && revealed !== task.id) {
+    setRevealed(task.id);
+    const widened: GraphFilter = { ...filter, domainScope: "all" };
+    if (!visibleTask(task, index, filter) && visibleTask(task, index, widened)) setFilter(widened);
+  }
   const readOnly =
     !canOperate || server?.status !== "live" || data?.sources.checkin.status !== "fresh";
   const back = () => {
@@ -479,6 +490,17 @@ function NativeGraph({
               checked={filter.includeParked}
               onPress={() => onFilter({ ...filter, includeParked: !filter.includeParked })}
             />
+            <Chip
+              role="checkbox"
+              label={gt`All domains`}
+              checked={filter.domainScope === "all"}
+              onPress={() =>
+                onFilter({
+                  ...filter,
+                  domainScope: filter.domainScope === "all" ? "factory" : "all",
+                })
+              }
+            />
           </View>
         </ScrollView>
       </View>
@@ -587,11 +609,15 @@ function NativeGraph({
               const busy = phase === "working" || phase === "starting" || phase === "proving";
               const singleton = !index.incoming.has(node.id) && !index.outgoing.has(node.id);
               const leverage = leverageLabel(node, index, m);
+              // The one personal card in the Factory view: a goal that Factory work unlocks.
+              const personalGoal = !done && isGoalWithFactoryPrereq(node, index);
               return (
                 <Pressable
                   key={node.id}
                   accessibilityRole="button"
-                  accessibilityLabel={node.title}
+                  accessibilityLabel={
+                    personalGoal ? gt`Personal goal · ${{ title: node.title }}` : node.title
+                  }
                   accessibilityHint={gt`Hold to highlight dependencies.`}
                   onPress={() => actions.pick(node.id)}
                   onLongPress={() => setTrace(node.id)}
@@ -600,6 +626,7 @@ function NativeGraph({
                   className={cn(
                     "absolute justify-between overflow-hidden rounded-2xl border border-border bg-card px-3 py-2 active:bg-secondary",
                     done && "border-adaptive-emerald-700-300/40",
+                    personalGoal && "border-adaptive-violet-600-400/50",
                     owner &&
                       "border-dashed border-adaptive-amber-700-300/60 bg-adaptive-amber-700-300/10",
                     chain.nodes.has(node.id) && "border-primary",
@@ -612,14 +639,23 @@ function NativeGraph({
                       size={15}
                       tintColorClassName="accent-foreground-muted"
                     />
-                    <Text
-                      numberOfLines={1}
-                      className="min-w-0 flex-1 text-xs text-foreground-muted"
-                    >
-                      {done
-                        ? focusTime(node.doneAt ?? node.updatedAt, true)
-                        : taskCardLabel(node, singleton, m)}
-                    </Text>
+                    {personalGoal ? (
+                      <View className="min-w-0 flex-1 flex-row">
+                        <Text
+                          numberOfLines={1}
+                          className="shrink overflow-hidden rounded-full bg-adaptive-violet-500-a12-a16 px-2 py-0.5 text-xs font-t3-medium text-adaptive-violet-600-400"
+                        >{gt`Personal goal`}</Text>
+                      </View>
+                    ) : (
+                      <Text
+                        numberOfLines={1}
+                        className="min-w-0 flex-1 text-xs text-foreground-muted"
+                      >
+                        {done
+                          ? focusTime(node.doneAt ?? node.updatedAt, true)
+                          : taskCardLabel(node, singleton, m)}
+                      </Text>
+                    )}
                     {done && (node.reportRef || node.reportSummary) ? (
                       <Text
                         numberOfLines={1}
@@ -1222,6 +1258,9 @@ function NativeInspector({
   const queued = Boolean(node.queueTopAt);
   // Shown to every viewer, since a read-only one has no buttons to read the state from.
   const slotStatus = done ? null : crammed ? gt`Crammed in Now` : queued ? gt`Queued next` : null;
+  const domain = taskDomain(node);
+  // An incident always belongs to the Factory, and a finished task keeps the world it ran in.
+  const canMoveDomain = !readOnly && !done && node.kind !== "incident";
   const start = async () => {
     const result = await actions.submit({
       ...subject,
@@ -1363,6 +1402,7 @@ function NativeInspector({
         <Text className="text-sm text-foreground-muted">
           {[
             phaseLabel(phase, m),
+            canMoveDomain ? null : taskDomainLabel(domain, m),
             leverage,
             node.project,
             node.doneAt ? focusTime(node.doneAt, true) : null,
@@ -1379,16 +1419,41 @@ function NativeInspector({
       {owner && !actions.readOnly ? (
         workspace
       ) : !done && !readOnly ? (
-        <ChoiceRow
-          label={gt`Priority`}
-          disabled={disabled}
-          choices={taskPriorities.map((id) => ({ id, label: id.toUpperCase() }))}
-          value={taskPriorities.find((p) => p === node.priority) ?? null}
-          onSelect={(priority) => {
-            if (priority !== node.priority)
-              void actions.submit({ ...subject, action: "priority", priority });
-          }}
-        />
+        <>
+          <ChoiceRow
+            label={gt`Priority`}
+            disabled={disabled}
+            choices={taskPriorities.map((id) => ({ id, label: id.toUpperCase() }))}
+            value={taskPriorities.find((p) => p === node.priority) ?? null}
+            onSelect={(priority) => {
+              if (priority !== node.priority)
+                void actions.submit({ ...subject, action: "priority", priority });
+            }}
+          />
+          {canMoveDomain ? (
+            <View className="gap-1">
+              <ChoiceRow
+                inline
+                label={gt`Domain`}
+                disabled={disabled}
+                choices={(["factory", "personal"] as const).map((id) => ({
+                  id,
+                  label: taskDomainLabel(id, m),
+                }))}
+                value={domain}
+                onSelect={(next) => {
+                  if (next !== domain)
+                    void actions.submit({ ...subject, action: "set_domain", domain: next });
+                }}
+              />
+              <Text className="text-xs text-foreground-muted">
+                {domain === "factory"
+                  ? gt`Starts a Factory thread · PR, merge queue & review.`
+                  : gt`Starts a normal chat in Chats.`}
+              </Text>
+            </View>
+          ) : null}
+        </>
       ) : null}
       {node.description ? <Detail title={gt`Description`} body={node.description} /> : null}
       {node.acceptance ? <Detail title={gt`Acceptance criteria`} body={node.acceptance} /> : null}

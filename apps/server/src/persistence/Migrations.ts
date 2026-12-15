@@ -153,6 +153,7 @@ import Migration0139 from "./Migrations/139_ReviewCycles.ts";
 import Migration0140 from "./Migrations/140_ThreadStages.ts";
 import Migration0141 from "./Migrations/141_StageFollowupsAndWaitDeadline.ts";
 import Migration0142 from "./Migrations/142_SingleWriterFocusAndEventWaits.ts";
+import Migration0143 from "./Migrations/143_FactoryModeSplit.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -298,6 +299,7 @@ const migrationEntries = [
   [140, "ThreadStages", Migration0140],
   [141, "StageFollowupsAndWaitDeadline", Migration0141],
   [142, "SingleWriterFocusAndEventWaits", Migration0142],
+  [143, "FactoryModeSplit", Migration0143],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

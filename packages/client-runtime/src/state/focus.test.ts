@@ -14,7 +14,9 @@ import { describe, expect, it } from "vite-plus/test";
 import { previewThreads } from "../threadRowPreviewThreads.ts";
 import { readFocusServer, FocusRequestError } from "./factory.ts";
 import {
+  selectChatThreads,
   selectFocus,
+  selectPersonalTasks,
   focusBadgeLabel,
   focusLanes,
   focusRowKey,
@@ -48,10 +50,11 @@ const sample = previewThreads({
   now: Date.parse(now),
   random: null,
 })[0]!.thread;
-const shell = (id: string, environmentId = a) => ({
+const shell = (id: string, environmentId = a, isFactory = true) => ({
   ...sample,
   environmentId,
   id: ThreadId.make(id),
+  isFactory,
   runtime: null,
   pinnedAt: null,
   latestRun: null,
@@ -190,6 +193,14 @@ describe("Focus", () => {
       const servers = [live(board(a, [clear, card]))];
       expect(threadActions(servers, clear, null).current?.item).toEqual(card);
       expect(threadActions(servers, clear, clear.id).index).toBe(1);
+      // Once the server reports the split, only a Factory thread keeps its plan and review bars.
+      const split = (factoryThreadIds: readonly ThreadId[]) => [
+        live({ ...board(a, [clear, card]), factoryThreadIds }),
+      ];
+      expect(threadActions(split([]), clear, null).current?.item).toEqual(
+        kind === "decision" ? card : clear,
+      );
+      expect(threadActions(split([clear.threadId]), clear, null).current?.item).toEqual(card);
     },
   );
   it("keeps internal workflow steps out of Focus unless explicitly staged, linked or asking for help", () => {
@@ -973,5 +984,103 @@ describe("Focus", () => {
     expect(tracker([{ ...next, status: "offline", board: null }])).toEqual([]);
     expect(tracker([live(board(a, [{ ...ask, revision: "2" }]))])).toEqual([]);
     expect(tracker([live(board(a, [ask, item("new", "incident")]))]).map((v) => v.id)).toEqual([]);
+  });
+  it("never admits non-factory chats into Factory shelves and surfaces personalTasks sorted for Chats", () => {
+    const factoryThread = shell("factory-work", a, true);
+    const normalChat = {
+      ...shell("normal-chat", a, false),
+      pinnedAt: now,
+      latestUserAuthoredMessageAt: now,
+    };
+    const strip: FactoryOpsStrip = {
+      ...board(a),
+      factoryThreadIds: [factoryThread.id],
+      stages: [
+        { threadId: factoryThread.id, isFactory: true, stage: "plan", runId: null, updatedAt: now },
+      ],
+      readyTasks: [
+        {
+          environmentId: a,
+          nodeId: "f1",
+          title: "Factory build",
+          domain: "factory",
+          kind: "task",
+          priority: "p1",
+          unlocksCount: 1,
+          mode: "ship",
+          starterReady: true,
+          project: "core",
+          deadlineAt: null,
+          updatedAt: now,
+          revision: 1,
+        },
+      ],
+      personalTasks: [
+        {
+          environmentId: a,
+          nodeId: "p-low",
+          title: "Later personal task",
+          domain: "personal",
+          kind: "task",
+          priority: "p2",
+          unlocksCount: 0,
+          mode: "probe",
+          starterReady: false,
+          project: null,
+          deadlineAt: null,
+          updatedAt: "2026-12-14T10:00:00.000Z",
+          revision: 1,
+        },
+        {
+          environmentId: a,
+          nodeId: "p-goal",
+          title: "Unblocked personal goal",
+          domain: "personal",
+          kind: "goal",
+          priority: "p0",
+          unlocksCount: 0,
+          mode: "probe",
+          starterReady: false,
+          project: null,
+          deadlineAt: null,
+          updatedAt: "2026-12-14T09:00:00.000Z",
+          revision: 2,
+        },
+        {
+          environmentId: a,
+          nodeId: "p-cram",
+          title: "Crammed personal task",
+          domain: "personal",
+          kind: "task",
+          priority: "p3",
+          unlocksCount: 0,
+          crammedAt: "2026-12-14T10:15:00.000Z",
+          mode: "probe",
+          starterReady: false,
+          project: null,
+          deadlineAt: null,
+          updatedAt: "2026-12-14T08:00:00.000Z",
+          revision: 3,
+        },
+      ],
+    };
+    const servers: FocusServer[] = [{ environmentId: a, status: "live", board: strip }];
+    const view = selectFocus({
+      servers,
+      threads: [factoryThread, normalChat],
+      now,
+    });
+    expect(view.shelves.now.rows.map(rowId)).toEqual(["f1", "factory-work"]);
+    expect(view.shelves.working.rows).toEqual([]);
+    expect(view.shelves.blocked.rows).toEqual([]);
+    // Chats lists the other world, and trusts the board over a shell that predates its flag.
+    const stale = shell("factory-work", a, false);
+    expect(selectChatThreads([factoryThread, normalChat, stale], servers)).toEqual([normalChat]);
+    const personal = selectPersonalTasks({ servers });
+    expect(personal.map((t) => [t.nodeId, t.taskKind])).toEqual([
+      ["p-cram", "task"],
+      ["p-goal", "goal"],
+      ["p-low", "task"],
+    ]);
   });
 });

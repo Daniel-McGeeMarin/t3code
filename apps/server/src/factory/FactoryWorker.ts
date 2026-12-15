@@ -169,13 +169,14 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
       FROM thread_stages s
       JOIN orchestration_v2_projection_threads t ON t.thread_id = s.thread_id
       WHERE s.stage = 'waiting'
+        AND t.is_factory = 1
         AND s.waiting_on_kind IN ('delegate', 'thread', 'todo')
         AND length(trim(coalesce(s.waiting_on_ref, ''))) > 0
         AND t.deleted_at IS NULL
         AND t.archived_at IS NULL
         AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
         AND json_extract(t.payload_json, '$.settledAt') IS NULL
-      ORDER BY s.updated_at LIMIT 50`;
+      ORDER BY s.updated_at, s.rowid LIMIT 50`;
     if (stageWaits.length > 0) {
       const doneTodos = stageWaits.some((w) => w.waiting_on_kind === "todo")
         ? yield* graphSnapshot.pipe(

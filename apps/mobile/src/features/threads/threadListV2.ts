@@ -23,6 +23,7 @@ import {
   focusRowLabel,
   focusWaitingReason,
   isFocusThreadRow,
+  PERSONAL_TASK_PREVIEW_COUNT,
   selectFocus,
   taskPriorityTag,
   visibleFocusRows,
@@ -476,8 +477,27 @@ export interface FocusListItem {
   readonly expanded: FocusExpansion;
 }
 
+/** The Chats list's ready personal tasks and goals: a header, its rows, and a "Show more" row. */
+export interface PersonalTaskListItem {
+  readonly type: "v2-personal";
+  readonly key: string;
+  readonly kind: "header" | "task" | "more";
+  readonly count: number;
+  /** Rows the preview leaves out; zero once every task shows. */
+  readonly hidden: number;
+  readonly expanded: boolean;
+  readonly task?: FocusTaskRow;
+}
+
+export interface PersonalTaskSection {
+  readonly tasks: readonly FocusTaskRow[];
+  readonly expanded: boolean;
+  readonly allShown: boolean;
+}
+
 export type ThreadListV2ListItem =
   | FocusListItem
+  | PersonalTaskListItem
   | ThreadListV2ThreadListItem
   | ThreadListV2PendingListItem
   | ThreadListV2ProjectFolderListItem
@@ -491,6 +511,7 @@ export function isThreadListV2ListItem(value: {
 }): value is ThreadListV2ListItem {
   return (
     value.type === "v2-focus" ||
+    value.type === "v2-personal" ||
     value.type === "v2-thread" ||
     value.type === "v2-pending" ||
     value.type === "v2-project-folder" ||
@@ -513,6 +534,15 @@ export function threadListV2ListItemsAreEqual(
         previous.key === item.key &&
         previous.view === item.view &&
         previous.expanded === item.expanded
+      );
+    case "v2-personal":
+      return (
+        previous.type === "v2-personal" &&
+        previous.key === item.key &&
+        previous.count === item.count &&
+        previous.hidden === item.hidden &&
+        previous.expanded === item.expanded &&
+        previous.task === item.task
       );
     case "v2-thread":
       return (
@@ -598,6 +628,8 @@ function resolveThreadListV2ItemTimeLabel(
 
 export function buildThreadListV2ListItems(input: {
   readonly focus?: ThreadListV2Layout["focus"];
+  /** Ready personal tasks and goals, listed above the Chats threads. */
+  readonly personal?: PersonalTaskSection | undefined;
   readonly items: ReadonlyArray<ThreadListV2Item>;
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly projectFolders?: ThreadListV2Layout["projectFolders"];
@@ -717,6 +749,7 @@ export function buildThreadListV2ListItems(input: {
   const activeEnd = workingShelfHeaderIndex ?? workingEnd;
   const shelfDisabled = input.shelfPreferencesLoading === true;
   const result: ThreadListV2ListItem[] = [
+    ...personalTaskListItems(input.personal),
     ...pendingItems,
     ...(input.projectFolders != null
       ? spliceProjectFolderListItems(threadItems, activeEnd, input.projectFolders, shelfDisabled)
@@ -761,6 +794,20 @@ export function buildThreadListV2ListItems(input: {
       ? entry
       : { ...entry, showTrailingDivider };
   });
+}
+
+function personalTaskListItems(section: PersonalTaskSection | undefined): PersonalTaskListItem[] {
+  if (!section?.tasks.length) return [];
+  const { tasks, expanded, allShown } = section;
+  const hidden = allShown ? 0 : Math.max(0, tasks.length - PERSONAL_TASK_PREVIEW_COUNT);
+  const base = { type: "v2-personal", count: tasks.length, hidden, expanded } as const;
+  const items: PersonalTaskListItem[] = [{ ...base, key: "personal-header", kind: "header" }];
+  if (!expanded) return items;
+  for (const task of tasks.slice(0, tasks.length - hidden))
+    items.push({ ...base, key: "personal-" + focusRowKey(task), kind: "task", task });
+  if (tasks.length > PERSONAL_TASK_PREVIEW_COUNT)
+    items.push({ ...base, key: "personal-more", kind: "more" });
+  return items;
 }
 
 const sortSettledThreadsReusingLast = createMemoizedSettledThreadSorter<EnvironmentThreadShell>();

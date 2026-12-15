@@ -83,6 +83,9 @@ import {
   useRemoteEnvironmentRuntime,
 } from "../../state/use-remote-environment-registry";
 import { useNewTaskFlow } from "./new-task-flow-provider";
+import { DraftModeToggle } from "./DraftModeToggle";
+import { supportsFocus } from "@t3tools/client-runtime/state/focus";
+import { focusEnvironment } from "../../state/focus";
 import {
   nextEnvironmentId,
   useHardwareKeyboardCommand,
@@ -172,8 +175,15 @@ export function NewTaskDraftScreen(props: {
   const gt = useGT();
   const m = useMessages();
   const [creationMetadata] = useState(makeTurnCommandMetadata);
+  // One screen starts one thread, so its Chat or Factory choice lives and ends with it.
+  const [isFactory, setIsFactory] = useState(false);
   const projects = useProjects();
   const flow = useNewTaskFlow();
+  const factoryEnvironmentId = flow.selectedProject?.environmentId ?? null;
+  const factorySupported = useAtomValue(
+    focusEnvironment.servers,
+    (servers) => factoryEnvironmentId !== null && supportsFocus(servers, factoryEnvironmentId),
+  );
   const navigation = useNavigation();
   const isFocused = useIsFocused();
   const goBack = useWorkspaceBackNavigation();
@@ -710,7 +720,13 @@ export function NewTaskDraftScreen(props: {
     // Persist locally before clearing or leaving the draft; server setup runs on the thread.
     flow.setSubmitting(true);
     const queued = await settlePromise(() =>
-      enqueueThreadOutboxMessage(action === "errand" ? { ...message, asErrand: true } : message),
+      enqueueThreadOutboxMessage({
+        ...message,
+        ...(action === "errand" ? { asErrand: true } : {}),
+        ...(isFactory && factorySupported && message.creation
+          ? { creation: { ...message.creation, isFactory: true } }
+          : {}),
+      }),
     );
     flow.setSubmitting(false);
     if (AsyncResult.isFailure(queued)) {
@@ -790,6 +806,13 @@ export function NewTaskDraftScreen(props: {
       <T>The shared content is no longer in the inbox. You can continue editing this task draft.</T>
     </Text>
   ) : null;
+  const modeToggle = factorySupported ? (
+    <DraftModeToggle
+      isFactory={isFactory}
+      disabled={isComposerInteractionLocked}
+      onChange={setIsFactory}
+    />
+  ) : null;
   const headingParts = gt`What should we build in ${{ project: HEADING_PROJECT_SLOT }}?`.split(
     HEADING_PROJECT_SLOT,
   );
@@ -815,6 +838,7 @@ export function NewTaskDraftScreen(props: {
         />
         {environmentControl}
       </View>
+      {modeToggle}
       {shareUnavailableNotice}
     </View>
   ) : (
@@ -849,6 +873,7 @@ export function NewTaskDraftScreen(props: {
       </View>
 
       {environmentControl}
+      {modeToggle}
       {shareUnavailableNotice}
     </View>
   );

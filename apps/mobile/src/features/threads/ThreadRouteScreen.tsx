@@ -1384,6 +1384,8 @@ function ThreadRouteContent(
         worktreePath: null,
         startFromOrigin: false,
         worktreeBranchName: "",
+        // The relaunch replaces the thread, so it stays in the world the first one started in.
+        ...(selectedThread.isFactory ? { isFactory: true } : {}),
       }),
     });
     localResendBusy.current = false;

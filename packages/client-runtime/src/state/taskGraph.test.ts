@@ -10,6 +10,7 @@ import {
   connectorTileHeight,
   visibleConnectorTiles,
   graphLayers,
+  isGoalWithFactoryPrereq,
   defaultGraphZoom,
   graphLayout,
   graphSubject,
@@ -394,5 +395,29 @@ describe("Task graph", () => {
     expect(matchTaskProject("missing", repos)).toBe("alpha");
     expect(matchTaskProject(null, [])).toBeNull();
     expect(matchTaskProject(null, repos.slice(1))).toBe("beta");
+  });
+  it("filters standalone personal tasks out of Factory graph while keeping personal goals unlocked by Factory prereqs", () => {
+    const data: FactoryGraphResponse = {
+      ...graph(),
+      completedNodes: [],
+      nodes: [
+        task("f-build", { domain: "factory", kind: "lever" }),
+        task("p-goal", { domain: "personal", kind: "goal" }),
+        task("p-solo", { domain: "personal", kind: "task" }),
+      ],
+      edges: [edge("f-build", "p-goal", "blocks")],
+      leverageRanking: ["f-build"],
+    };
+    const idx = graphIndex(data);
+    expect(isGoalWithFactoryPrereq(idx.tasks.get("p-goal")!, idx)).toBe(true);
+    expect(isGoalWithFactoryPrereq(idx.tasks.get("p-solo")!, idx)).toBe(false);
+    const factoryOnlyIds = graphLayers(data, idx, initialGraphFilter).flatMap((l) =>
+      l.rows.flat().map((n) => n.id),
+    );
+    expect(factoryOnlyIds).toEqual(["f-build", "p-goal"]);
+    const allIds = graphLayers(data, idx, { ...initialGraphFilter, domainScope: "all" }).flatMap(
+      (l) => l.rows.flat().map((n) => n.id),
+    );
+    expect(allIds).toEqual(["f-build", "p-solo", "p-goal"]);
   });
 });

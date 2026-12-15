@@ -4,6 +4,7 @@ import type {
   FactoryGraphNode,
   FactoryGraphResponse,
   ProjectId,
+  TaskDomain,
 } from "@t3tools/contracts";
 import { mFallback, msg, type M } from "gt-i18n";
 import { workflowOneLine } from "../workflows.ts";
@@ -17,11 +18,13 @@ export type GraphFilter = {
   readonly allOwners: boolean;
   readonly coreOnly: boolean;
   readonly includeParked: boolean;
+  readonly domainScope?: "factory" | "all";
 };
 export const initialGraphFilter: GraphFilter = {
   allOwners: false,
   coreOnly: false,
   includeParked: true,
+  domainScope: "factory",
 };
 export type TaskPhase =
   | "completed"
@@ -304,10 +307,27 @@ function matchesFilters(node: Task, filter: GraphFilter, external = false) {
   );
 }
 
+export function taskDomainLabel(domain: TaskDomain, m: M = mFallback) {
+  return domain === "factory" ? m(msg("Factory")) : m(msg("Personal"));
+}
+
+export function isGoalWithFactoryPrereq(node: Task, index: GraphIndex): boolean {
+  if (node.kind !== "goal") return false;
+  const incoming = index.incoming.get(node.id) ?? [];
+  return incoming.some((e) => index.tasks.get(e.from)?.domain === "factory");
+}
+
 export function visibleTask(node: Task, index: GraphIndex, filter: GraphFilter) {
   // Incoming personal work waits in Intake. A teammate's blocker can already affect a placed task.
   const external = !!teammate(node, index);
   if (!matchesFilters(node, filter, external)) return false;
+  if (
+    !external &&
+    (filter.domainScope ?? "factory") === "factory" &&
+    node.domain === "personal" &&
+    !isGoalWithFactoryPrereq(node, index)
+  )
+    return false;
   const query = filter.query?.trim().toLowerCase();
   if (
     query &&

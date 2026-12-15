@@ -38,7 +38,7 @@ export const make = Effect.fn("ManualIntake.make")(function* (
           WHERE s.thread_id=t.thread_id AND s.run_id=${id ?? null})) worked
       FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_messages m
         ON t.thread_id=m.thread_id
-      WHERE t.thread_id=${threadId} AND t.deleted_at IS NULL AND t.archived_at IS NULL
+      WHERE t.thread_id=${threadId} AND t.is_factory=1 AND t.deleted_at IS NULL AND t.archived_at IS NULL
         AND json_extract(t.payload_json,'$.createdBy')='user'
         AND json_extract(t.payload_json,'$.creationSource') IN ('web','mobile')
         AND json_extract(t.payload_json,'$.lineage.parentThreadId') IS NULL

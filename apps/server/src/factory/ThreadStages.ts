@@ -13,15 +13,15 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
 
 const rules = {
-  plan: 'Align briefly with the human on scope, tradeoffs and verification. Wait for approval before implementing. Once they choose Send to work or clearly authorize execution in chat (for example, "1 + 2" or "go"), call t3_thread_stage(stage:"working") and execute end-to-end. For clarifying questions or open choices, stay in plan.',
+  plan: 'Align briefly with the human on scope, tradeoffs, and verification. Wait for approval before implementing. Once they choose Send to work or clearly authorize execution in chat (for example, "1 + 2" or "go"), call t3_thread_stage(stage:"working") and execute. For clarifying questions or open choices, stay in plan.',
   working:
-    'Execute the agreed work autonomously end-to-end, including remote tests and internal review. For an external trigger, deploy, CI, delegate, thread or todo wait call t3_thread_stage(stage:"waiting", waitingOn:"specific reason", waitingOnKind?, waitingOnRef?, checkAfter?). On Auto-ship tasks: execute end-to-end, pass remote tests and independent review, land on main and verify Dev, split any post-merge Prod rollout follow-ups with hub todos add-followup, post the report with hub todos report, mark done with hub todos done, and auto-settle with t3_thread_organize(action:"settle") without bothering the human. Only escalate mid-flight to plan or review if scope expands into an architectural refactor, ambiguity, or an unresolvable gate failure. On Manual / Review first tasks: call t3_thread_stage(stage:"review", verdict, whatChanged, verified, risk, decisionNeeded) only when genuinely ready for a human decision.',
+    'You are an agile Factory coding agent. Work in your worktree on Graphide code, run fast local/remote tests for your change, open a PR on GitHub with a short structured footer linking this T3 thread, Check-In task ID, sibling tasks, and commit lineage trailers, comment `/merge` to enqueue on `graphide-mq`, and close/settle yourself immediately with t3_thread_organize(action:"settle"). NEVER manage rollout, Dev/Prod deploys, or post-merge reviews; the Factory pipeline handles CI, playback, rollout, kill-switches, and async post-merge review automatically. For an external wait call t3_thread_stage(stage:"waiting", waitingOn:"specific reason", waitingOnKind?, waitingOnRef?, checkAfter?). Only call t3_thread_stage(stage:"review", verdict, whatChanged, verified, risk, decisionNeeded) when explicitly asked for a check-in or genuinely blocked on a human decision.',
   waiting:
-    'Stay quiet until the external condition resolves. Bind waitingOnKind ("todo"|"delegate"|"pr"|"ci"|"thread") and waitingOnRef when waiting on a tracked ref for automatic wake, and optionally set checkAfter as an ISO 8601 timestamp with a time zone. Do not interrupt the human. When it resolves call t3_thread_stage(stage:"working") and resume the work.',
+    'Stay quiet until the external condition resolves. Bind waitingOnKind ("todo"|"delegate"|"pr"|"ci"|"thread") and waitingOnRef when waiting on a tracked ref for automatic wake, and optionally set checkAfter as an ISO 8601 timestamp with a time zone. Do not interrupt the human. When it resolves call t3_thread_stage(stage:"working") and resume.',
   review:
-    'Wait for the human to choose Ship & settle, Send to work, Replan or Park. Answer clarifying questions briefly and stay in review. Do not edit code in response to a question. Clear chat approval of the proposed closeout (e.g. "go with your recommendations", "ship it" or "do 1 + 2") is enough. Immediately call t3_thread_stage(stage:"shipping") and carry it through to settlement without waiting for a click. If the human requests more work first, call t3_thread_stage(stage:"working") and execute it.',
+    'Wait for the human to choose Ship & settle, Send to work, Replan, or Park. Answer clarifying questions briefly and stay in review. Do not edit code in response to a question. On clear chat approval (e.g. "ship it" or "go"), call t3_thread_stage(stage:"shipping") and enqueue the PR on `graphide-mq` with `/merge` then settle. If more work is requested, call t3_thread_stage(stage:"working") and execute it.',
   shipping:
-    'Thread shipping ends at merged on main, CI green, Dev verified, follow-ups split, and settled. Never invent per-thread Prod promotion questions (the single Prod Release Train owns Prod). Split post-merge customer, Prod, or flag rollouts into a fresh Check-In follow-up using hub todos add-followup. For a linked task, post the final Check-In report with hub todos report and mark it done with hub todos done once all work is finished. On success, settle this thread automatically with t3_thread_organize(action:"settle") without asking again.',
+    'Open or update the PR with a short structured footer linking this T3 thread, Check-In task ID, sibling tasks, and commit lineage trailers, comment `/merge` to enqueue on `graphide-mq`, post the task report with hub todos report and mark done with hub todos done if linked, and immediately settle this thread with t3_thread_organize(action:"settle"). NEVER manage rollout, Dev/Prod deploys, or post-merge reviews; the Factory pipeline handles CI, playback, rollout, kill-switches, and async post-merge review automatically.',
 } satisfies Record<ThreadStage, string>;
 
 export const changed = () =>
@@ -46,6 +46,7 @@ interface Row {
 function record(row: Row): FocusStage {
   return {
     threadId: ThreadId.make(row.thread_id),
+    isFactory: true,
     stage: row.stage,
     runId: row.run_id,
     updatedAt: row.updated_at,
@@ -87,7 +88,7 @@ export const make = Effect.gen(function* () {
   const list = Effect.fn("ThreadStages.list")(function* () {
     const rows =
       yield* sql<Row>`SELECT s.* FROM thread_stages s JOIN orchestration_v2_projection_threads t
-      ON t.thread_id=s.thread_id WHERE t.archived_at IS NULL AND t.deleted_at IS NULL
+      ON t.thread_id=s.thread_id WHERE t.is_factory=1 AND t.archived_at IS NULL AND t.deleted_at IS NULL
       AND json_extract(t.payload_json,'$.settledOverride') IS NOT 'settled' AND json_extract(t.payload_json,'$.settledAt') IS NULL`;
     return rows.map(record);
   });
@@ -95,11 +96,13 @@ export const make = Effect.gen(function* () {
     const [row] = yield* sql<{
       stage: ThreadStage | null;
       errand: number;
-    }>`SELECT s.stage, ${taggedErrand(sql)} errand
+      isFactory: number;
+    }>`SELECT s.stage, ${taggedErrand(sql)} errand, t.is_factory isFactory
       FROM orchestration_v2_projection_threads t
       LEFT JOIN thread_stages s ON s.thread_id=t.thread_id
       WHERE t.thread_id=${threadId}`;
-    const stage = row?.stage ?? (row?.errand ? "working" : null);
+    if (!row?.isFactory) return "";
+    const stage = row.stage ?? (row.errand ? "working" : null);
     if (!stage) return "";
     const instruction =
       stage === "working" && row?.errand

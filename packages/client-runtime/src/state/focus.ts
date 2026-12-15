@@ -1,6 +1,7 @@
 import { hasChangeSummary, incidentVerdict } from "@t3tools/contracts";
 import type {
   EnvironmentId,
+  FactoryGraphNode,
   FactoryOpsStrip,
   FocusIncident,
   FocusItem,
@@ -9,6 +10,7 @@ import type {
   FocusSource,
   FocusStage,
   ScopedThreadRef,
+  TaskDomain,
   ThreadId,
 } from "@t3tools/contracts";
 import { mFallback, msg, type M } from "gt-i18n";
@@ -123,6 +125,8 @@ export interface FocusThreadRow {
 export interface FocusTaskRow {
   readonly kind: "task";
   readonly badgeKind: "start";
+  readonly taskKind?: FactoryGraphNode["kind"];
+  readonly domain?: TaskDomain;
   readonly environmentId: EnvironmentId;
   readonly nodeId: string;
   readonly title: string;
@@ -305,7 +309,14 @@ export function threadActions(
     server?.status === "live" && board?.sources.pager.status === "fresh"
       ? (board.incidents.find(linked) ?? board.customerWatchHistory?.find(linked))
       : undefined;
-  const requests = pendingDecisions(servers, environmentId, threadId);
+  // A chat outside the Factory never shows a plan or review bar. A server that
+  // predates the split lists no Factory threads, so every thread keeps its bars.
+  const staged =
+    board?.factoryThreadIds === undefined ||
+    isFactoryThread({ id: threadId, environmentId }, servers);
+  const requests = pendingDecisions(servers, environmentId, threadId).filter(
+    ({ item }) => staged || (item.kind !== "send_to_work" && item.kind !== "review_budget"),
+  );
   const clearOnly = (item: FocusItem) =>
     item.kind === "needs_human" && item.options.every((option) => option.id === "clear");
   const pages = requests
@@ -605,6 +616,103 @@ function admitNowCandidates(candidates: readonly NowCandidate[]) {
   };
 }
 
+export function isFactoryThread(
+  thread: Pick<EnvironmentThreadShell, "id" | "environmentId" | "isFactory">,
+  servers?: readonly FocusServer[],
+): boolean {
+  if (thread.isFactory === true) return true;
+  if (!servers) return false;
+  const server = servers.find((s) => s.environmentId === thread.environmentId);
+  return server?.board?.factoryThreadIds?.includes(thread.id) ?? false;
+}
+
+/** The threads outside the Factory, as the Chats list shows them. */
+export function selectChatThreads<
+  T extends Pick<EnvironmentThreadShell, "id" | "environmentId" | "isFactory">,
+>(threads: readonly T[], servers: readonly FocusServer[]): readonly T[] {
+  // A shell can predate its Factory flag, so the board's list also counts.
+  const factory = new Set<string>();
+  for (const { board, environmentId } of servers) {
+    if (!board || board.environmentId !== environmentId) continue;
+    for (const threadId of board.factoryThreadIds ?? [])
+      factory.add(scopedThreadKey({ environmentId, threadId }));
+  }
+  return threads.filter(
+    (thread) =>
+      thread.isFactory !== true &&
+      !factory.has(scopedThreadKey({ environmentId: thread.environmentId, threadId: thread.id })),
+  );
+}
+
+/** How many ready personal tasks the Chats list shows before "Show more". */
+export const PERSONAL_TASK_PREVIEW_COUNT = 5;
+
+export function selectPersonalTasks(input: {
+  readonly servers: readonly FocusServer[];
+  readonly environmentId?: EnvironmentId | null;
+}): readonly FocusTaskRow[] {
+  const servers = input.environmentId
+    ? input.servers.filter((s) => s.environmentId === input.environmentId)
+    : input.servers;
+  const linkedNodeKeys = new Set<string>();
+  for (const s of servers) {
+    const { board, environmentId } = s;
+    if (!board || board.environmentId !== environmentId) continue;
+    for (const link of board.taskLinks ?? []) linkedNodeKeys.add(`${environmentId}:${link.nodeId}`);
+  }
+  const seen = new Set<string>();
+  const rows: FocusTaskRow[] = [];
+  for (const s of servers) {
+    const { board, environmentId } = s;
+    if (!board || board.environmentId !== environmentId) continue;
+    for (const task of board.personalTasks ?? []) {
+      const nodeKey = `${environmentId}:${task.nodeId}`;
+      if (linkedNodeKeys.has(nodeKey) || seen.has(nodeKey)) continue;
+      seen.add(nodeKey);
+      const priority = focusPriority(task.priority);
+      rows.push({
+        kind: "task",
+        badgeKind: "start",
+        ...(task.kind ? { taskKind: task.kind } : {}),
+        domain: task.domain ?? "personal",
+        environmentId,
+        nodeId: task.nodeId,
+        title: task.title,
+        ...(task.landmark ? { landmark: task.landmark } : {}),
+        ...(priority ? { priority } : {}),
+        unlocksCount: task.unlocksCount,
+        ...(task.coreLever ? { coreLever: true } : {}),
+        ...(task.crammedAt ? { crammedAt: task.crammedAt } : {}),
+        ...(task.queueTopAt ? { queueTopAt: task.queueTopAt } : {}),
+        mode: task.mode,
+        starterReady: task.starterReady,
+        project: task.project,
+        deadlineAt: task.deadlineAt,
+        updatedAt: task.updatedAt,
+        revision: task.revision,
+        receded: s.status !== "live",
+      });
+    }
+  }
+  rows.sort((a, b) => {
+    const crammedA = a.crammedAt ?? "";
+    const crammedB = b.crammedAt ?? "";
+    const queueA = a.queueTopAt ?? "";
+    const queueB = b.queueTopAt ?? "";
+    const prioA = a.priority ? priorities.indexOf(a.priority) : priorities.length;
+    const prioB = b.priority ? priorities.indexOf(b.priority) : priorities.length;
+    return (
+      Number(crammedB !== "") - Number(crammedA !== "") ||
+      crammedB.localeCompare(crammedA) ||
+      Number(queueB !== "") - Number(queueA !== "") ||
+      queueB.localeCompare(queueA) ||
+      prioA - prioB ||
+      b.updatedAt.localeCompare(a.updatedAt)
+    );
+  });
+  return rows;
+}
+
 export function selectFocus(input: {
   readonly servers: readonly FocusServer[];
   readonly threads: readonly EnvironmentThreadShell[];
@@ -635,10 +743,19 @@ export function selectFocus(input: {
   const linkedNodeKeys = new Set<string>();
   const shipping = new Set<string>();
   const reviewRequests = new Set<string>();
+  const factoryThreadKeys = new Set<string>();
+  for (const s of servers) {
+    const { board, environmentId } = s;
+    if (!board || board.environmentId !== environmentId) continue;
+    for (const threadId of board.factoryThreadIds ?? []) {
+      factoryThreadKeys.add(scopedThreadKey({ environmentId, threadId }));
+    }
+  }
   const permitted = (t: EnvironmentThreadShell) =>
     !t.archivedAt &&
     !t.deletedAt &&
     byEnvironment.has(t.environmentId) &&
+    (t.isFactory === true || factoryThreadKeys.has(keyOf(t))) &&
     (!input.scopedProjectKeys || input.scopedProjectKeys.has(scopedProjectKey(t)));
   const admit = (key: string, lane: FocusLane) => {
     const t = known.get(key);
@@ -862,6 +979,7 @@ export function selectFocus(input: {
       const { board, environmentId } = s;
       if (!board || board.environmentId !== environmentId) continue;
       for (const task of board.readyTasks ?? []) {
+        if (task.domain === "personal") continue;
         const nodeKey = `${environmentId}:${task.nodeId}`;
         if (linkedNodeKeys.has(nodeKey) || seenTasks.has(nodeKey)) continue;
         seenTasks.add(nodeKey);
@@ -869,6 +987,8 @@ export function selectFocus(input: {
         const row: FocusTaskRow = {
           kind: "task",
           badgeKind: "start",
+          ...(task.kind ? { taskKind: task.kind } : {}),
+          domain: task.domain ?? "factory",
           environmentId,
           nodeId: task.nodeId,
           title: task.title,
