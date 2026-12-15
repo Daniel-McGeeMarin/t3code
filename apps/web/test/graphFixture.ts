@@ -17,6 +17,7 @@ export function graphTask(
     id,
     title,
     kind: "task",
+    domain: "factory",
     mode: "ship",
     icon: null,
     priority: "p0",
@@ -294,7 +295,10 @@ export function graphApi() {
         if (action.action === "triage")
           return Response.json({ environmentId, nodeId: null, runId: "triage-1" });
         if ("title" in action) {
-          const created = graphTask("new", action.title, { description: action.description ?? "" });
+          const created = graphTask("new", action.title, {
+            description: action.description ?? "",
+            ...(action.domain ? { domain: action.domain } : {}),
+          });
           state.graph = { ...state.graph, nodes: [created, ...state.graph.nodes] };
           return Response.json({ environmentId, nodeId: "new" });
         }

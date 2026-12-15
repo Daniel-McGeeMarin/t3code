@@ -1,10 +1,11 @@
-import type {
-  EnvironmentId,
-  FactoryGraphEdge,
-  FactoryGraphNode,
-  FactoryGraphResponse,
-  ProjectId,
-  TaskDomain,
+import {
+  taskDomain,
+  type EnvironmentId,
+  type FactoryGraphEdge,
+  type FactoryGraphNode,
+  type FactoryGraphResponse,
+  type ProjectId,
+  type TaskDomain,
 } from "@t3tools/contracts";
 import { mFallback, msg, type M } from "gt-i18n";
 import { workflowOneLine } from "../workflows.ts";
@@ -18,7 +19,10 @@ export type GraphFilter = {
   readonly allOwners: boolean;
   readonly coreOnly: boolean;
   readonly includeParked: boolean;
-  readonly domainScope?: "factory" | "all";
+  /** The graph shows one world at a time: Factory work or Personal goals and tasks. */
+  readonly domainScope: TaskDomain;
+  /** A Factory `project` cluster, matched without regard to case. Ignored in Personal. */
+  readonly cluster?: string | null;
 };
 export const initialGraphFilter: GraphFilter = {
   allOwners: false,
@@ -311,23 +315,22 @@ export function taskDomainLabel(domain: TaskDomain, m: M = mFallback) {
   return domain === "factory" ? m(msg("Factory")) : m(msg("Personal"));
 }
 
-export function isGoalWithFactoryPrereq(node: Task, index: GraphIndex): boolean {
-  if (node.kind !== "goal") return false;
-  const incoming = index.incoming.get(node.id) ?? [];
-  return incoming.some((e) => index.tasks.get(e.from)?.domain === "factory");
+function clusterKey(project: string | null | undefined) {
+  return project?.trim().toLowerCase() ?? "";
 }
 
 export function visibleTask(node: Task, index: GraphIndex, filter: GraphFilter) {
+  // The two worlds never mix. A personal goal reports its Factory prerequisites as a badge instead.
+  if (taskDomain(node) !== filter.domainScope) return false;
+  if (
+    filter.domainScope === "factory" &&
+    filter.cluster?.trim() &&
+    clusterKey(node.project) !== clusterKey(filter.cluster)
+  )
+    return false;
   // Incoming personal work waits in Intake. A teammate's blocker can already affect a placed task.
   const external = !!teammate(node, index);
   if (!matchesFilters(node, filter, external)) return false;
-  if (
-    !external &&
-    (filter.domainScope ?? "factory") === "factory" &&
-    node.domain === "personal" &&
-    !isGoalWithFactoryPrereq(node, index)
-  )
-    return false;
   const query = filter.query?.trim().toLowerCase();
   if (
     query &&
@@ -339,13 +342,93 @@ export function visibleTask(node: Task, index: GraphIndex, filter: GraphFilter) 
   if (filter.allOwners || !external) return true;
   const own = (id: string) => {
     const neighbor = index.tasks.get(id);
-    return neighbor && !teammate(neighbor, index) && matchesFilters(neighbor, filter);
+    return (
+      neighbor &&
+      taskDomain(neighbor) === filter.domainScope &&
+      !teammate(neighbor, index) &&
+      matchesFilters(neighbor, filter)
+    );
   };
   return (
     index.incoming.get(node.id)?.some((e) => e.kind !== "retires" && own(e.from)) ||
     index.outgoing.get(node.id)?.some((e) => e.kind !== "retires" && own(e.to)) ||
     false
   );
+}
+
+export interface LinkedFactoryProgress {
+  readonly total: number;
+  readonly done: number;
+  readonly nodes: readonly Task[];
+}
+/** The Factory work a personal goal or task waits on, which the Personal view does not draw. */
+export function linkedFactoryProgress(node: Task, index: GraphIndex): LinkedFactoryProgress | null {
+  if (taskDomain(node) !== "personal") return null;
+  const nodes = new Map<string, Task>();
+  for (const edge of index.incoming.get(node.id) ?? []) {
+    const source = index.tasks.get(edge.from);
+    if (source && taskDomain(source) === "factory") nodes.set(source.id, source);
+  }
+  if (!nodes.size) return null;
+  const linked = [...nodes.values()];
+  return {
+    total: linked.length,
+    done: linked.filter((task) => taskBand(task) === "completed").length,
+    nodes: linked,
+  };
+}
+export function linkedFactoryLabel(
+  { done, total }: Pick<LinkedFactoryProgress, "done" | "total">,
+  resolve: M = mFallback,
+) {
+  return done === total
+    ? resolve(msg("Factory ready"))
+    : resolve(msg`Factory ${{ done }}/${{ total }}`);
+}
+
+export interface FactoryCluster {
+  readonly name: string;
+  readonly count: number;
+}
+/** Factory `project` clusters among the tasks the other filters show, largest first. */
+export function factoryClusters(index: GraphIndex, filter: GraphFilter): readonly FactoryCluster[] {
+  const scope: GraphFilter = { ...filter, domainScope: "factory", cluster: null };
+  const clusters = new Map<string, { name: string; count: number }>();
+  for (const node of index.tasks.values()) {
+    const name = node.project?.trim();
+    if (!name || !visibleTask(node, index, scope)) continue;
+    const cluster = clusters.get(clusterKey(name));
+    if (cluster) cluster.count++;
+    else clusters.set(clusterKey(name), { name, count: 1 });
+  }
+  return [...clusters.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+/** Open tasks in each world under the other filters, for the Factory and Personal tabs. */
+export function domainCounts(index: GraphIndex, filter: GraphFilter): Record<TaskDomain, number> {
+  const counts = { factory: 0, personal: 0 };
+  for (const node of index.tasks.values()) {
+    const domainScope = taskDomain(node);
+    if (
+      taskBand(node) !== "completed" &&
+      visibleTask(node, index, { ...filter, domainScope, cluster: null })
+    )
+      counts[domainScope]++;
+  }
+  return counts;
+}
+
+/** The filter that shows a task: the current one in the task's own world, or else a fresh one. */
+export function revealFilter(task: Task, index: GraphIndex, current: GraphFilter): GraphFilter {
+  if (visibleTask(task, index, current)) return current;
+  const domainScope = taskDomain(task);
+  const switched: GraphFilter = { ...current, domainScope, cluster: null };
+  if (visibleTask(task, index, switched)) return switched;
+  const fresh: GraphFilter = { ...initialGraphFilter, domainScope };
+  return {
+    ...fresh,
+    allOwners: current.allOwners || (!!teammate(task, index) && !visibleTask(task, index, fresh)),
+  };
 }
 
 export function graphLayers(

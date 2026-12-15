@@ -3,9 +3,10 @@ import {
   defaultGraphZoom,
   graphLayers,
   graphLayout,
-  isGoalWithFactoryPrereq,
   landmark,
   leverageLabel,
+  linkedFactoryLabel,
+  linkedFactoryProgress,
   phaseLabel,
   taskBand,
   teammate,
@@ -21,12 +22,13 @@ import {
   type TaskRect,
 } from "@t3tools/client-runtime/state/task-graph";
 import { focusTime } from "@t3tools/client-runtime/state/focus";
-import type { FactoryGraphResponse } from "@t3tools/contracts";
+import { taskDomain, type FactoryGraphResponse, type TaskDomain } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
   CheckCircle2Icon,
+  CheckIcon,
   CircleDotIcon,
   FlameIcon,
   CircleIcon,
@@ -108,10 +110,50 @@ export function Phase({ node }: { node: Task }) {
   );
 }
 
+/** How much linked Factory work a personal goal or task still waits on. */
+export function FactoryProgress({
+  progress,
+  className,
+}: {
+  progress: { readonly done: number; readonly total: number };
+  className?: string;
+}) {
+  const m = useMessages();
+  const ready = progress.done === progress.total;
+  return (
+    <span
+      data-factory-progress={ready ? "ready" : "waiting"}
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 rounded-full bg-foreground/5 px-2 py-0.5 text-2xs font-medium whitespace-nowrap text-muted-foreground tabular-nums",
+        ready && "bg-success/10 text-success-foreground",
+        className,
+      )}
+    >
+      {ready ? <CheckIcon aria-hidden className="size-3" /> : null}
+      {linkedFactoryLabel(progress, m)}
+    </span>
+  );
+}
+
 export function OwnerPill({ owner }: { owner: string }) {
   return (
     <bdi className="max-w-[42%] truncate rounded-full bg-warning/15 px-2 py-0.5 text-2xs font-semibold text-warning-foreground">
       {owner}
+    </bdi>
+  );
+}
+
+/** The Factory `project` cluster of a card, quieter than its status and leverage. */
+function ClusterPill({ name, className }: { name: string; className?: string }) {
+  return (
+    <bdi
+      data-task-cluster=""
+      className={cn(
+        "min-w-0 truncate rounded-full border border-border/70 px-1.5 py-px text-2xs text-muted-foreground",
+        className,
+      )}
+    >
+      {name}
     </bdi>
   );
 }
@@ -145,21 +187,20 @@ function TaskCard({
   const compact = width < 244 || (node.mode === "ship" && width < 285);
   const preview = taskPreview(node);
   const doneTime = done ? focusTime(node.doneAt ?? node.updatedAt, true) : null;
-  // The one personal card in the Factory view: a goal that Factory work unlocks.
-  const personalGoal = isGoalWithFactoryPrereq(node, index);
-  const personalGoalLabel = gt`Personal goal`;
+  const factory = done ? null : linkedFactoryProgress(node, index);
+  const cluster = taskDomain(node) === "factory" ? node.project?.trim() : null;
   return (
     <button
       type="button"
       data-task-node={node.id}
       aria-pressed={selected}
       aria-label={node.title}
-      data-personal-goal={personalGoal || undefined}
       aria-description={[
         owner,
-        personalGoal ? personalGoalLabel : null,
         doneTime ?? kind,
+        cluster,
         phaseLabel(phase, m),
+        factory ? linkedFactoryLabel(factory, m) : null,
         leverage,
       ]
         .filter(Boolean)
@@ -179,7 +220,6 @@ function TaskCard({
       }}
       className={cn(
         "group absolute flex cursor-pointer flex-col gap-1 overflow-hidden rounded-xl border border-border/85 [--graph-card:var(--card)] dark:[--graph-card:var(--surface-raised)] [html[data-theme-id]_&]:[--graph-card:var(--app-theme-surface-raised)] bg-(--graph-card)/(--glass-opacity) px-3.5 py-3 text-left text-foreground shadow-xs backdrop-blur-lg transition-[background-color,border-color,box-shadow,opacity,transform] duration-150 outline-none hover:border-foreground/35 hover:shadow-md focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-safe:hover:-translate-y-0.5 motion-reduce:transition-none",
-        personalGoal && !done && "border-personal/45 hover:border-personal/75",
         done && "border-success/28 inset-shadow-2xs inset-shadow-success/10",
         owner && "border-dashed border-warning/70 bg-warning/10 hover:border-warning",
         muted && "opacity-85",
@@ -195,26 +235,17 @@ function TaskCard({
             "text-muted-foreground",
             node.kind === "lever" && "text-info-foreground",
             node.kind === "incident" && "text-status-attention",
-            personalGoal && "text-personal-foreground",
             done && "text-success-foreground",
           )}
         />
-        {personalGoal && !done ? (
-          <span className="flex min-w-0 grow">
-            <span className="truncate rounded-full bg-personal/15 px-2 py-0.5 text-2xs font-medium text-personal-foreground">
-              {personalGoalLabel}
-            </span>
-          </span>
-        ) : (
-          <span
-            className={cn(
-              "min-w-0 grow truncate text-2xs font-medium text-muted-foreground",
-              done && "text-success-foreground",
-            )}
-          >
-            {done ? doneTime : kind}
-          </span>
-        )}
+        <span
+          className={cn(
+            "min-w-0 grow truncate text-2xs font-medium text-muted-foreground",
+            done && "text-success-foreground",
+          )}
+        >
+          {done ? doneTime : kind}
+        </span>
         {owner ? <OwnerPill owner={owner} /> : null}
         {node.mode === "ship" ? (
           <span className="max-w-[44%] shrink-0 truncate rounded-full bg-info-foreground/10 px-2 py-0.5 text-2xs font-medium text-info-foreground">{gt`Auto-ship`}</span>
@@ -269,6 +300,8 @@ function TaskCard({
           <Phase node={node} />
           {leverage ? (
             <span className="truncate text-2xs text-muted-foreground">{leverage}</span>
+          ) : cluster ? (
+            <ClusterPill name={cluster} />
           ) : null}
         </span>
       ) : (
@@ -283,6 +316,11 @@ function TaskCard({
           ) : null}
           <span className="mt-auto flex min-h-5 min-w-0 items-center justify-between gap-1">
             <Phase node={node} />
+            {factory ? (
+              <FactoryProgress progress={factory} className="ml-auto" />
+            ) : cluster && !(compact && leverage) ? (
+              <ClusterPill name={cluster} className="ml-auto max-w-[40%]" />
+            ) : null}
             {leverage ? (
               <SharedTooltipTrigger
                 label={leverage}
@@ -314,16 +352,18 @@ export function GraphCanvas({
   filter,
   selected,
   onPick,
+  counts,
   onReset,
-  onShowAllDomains,
+  onShowDomain,
 }: {
   data: FactoryGraphResponse;
   index: GraphIndex;
   filter: GraphFilter;
   selected: string | null;
   onPick: (id: string) => void;
+  counts: Record<TaskDomain, number>;
   onReset: () => void;
-  onShowAllDomains: () => void;
+  onShowDomain: (domain: TaskDomain) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -336,6 +376,13 @@ export function GraphCanvas({
   const layout = graphLayout(layers, index, size.width, { zoom });
   const now = layout.now * layout.scale;
   const query = filter.query?.trim() ?? "";
+  const scope = filter.domainScope;
+  const other: TaskDomain = scope === "factory" ? "personal" : "factory";
+  const filtered =
+    !!query ||
+    filter.coreOnly ||
+    !filter.includeParked ||
+    (scope === "factory" && !!filter.cluster);
   const target = hover && layout.cards.has(hover) ? hover : selected;
   const chain = taskChain(index, target);
   const selectedRect = selected ? layout.cards.get(selected) : undefined;
@@ -568,28 +615,41 @@ export function GraphCanvas({
             className="relative flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-muted-foreground"
           >
             <LayersIcon aria-hidden className="size-6" />
-            {query || filter.coreOnly || !filter.includeParked ? (
-              <>
-                <T>No tasks match these filters.</T>
-                <Button variant="outline" size="sm" onClick={onReset}>
-                  <T>Show all tasks</T>
-                </Button>
-              </>
-            ) : (filter.domainScope ?? "factory") === "factory" &&
-              [...index.tasks.values()].some(
-                (task) => task.domain === "personal" && taskBand(task) !== "completed",
-              ) ? (
-              <>
-                <T>No Factory tasks here yet. Personal tasks live in Chats.</T>
-                <Button variant="outline" size="sm" onClick={onShowAllDomains}>
-                  <T>Show all domains</T>
-                </Button>
-              </>
-            ) : data.intakeCount ? (
-              <T>Run Plan Triage to place incoming tasks.</T>
+            {filtered ? (
+              <T>No tasks match these filters.</T>
             ) : (
-              <T>Create a task to start your graph.</T>
+              <>
+                {scope === "factory" ? (
+                  <T>No Factory tasks here yet.</T>
+                ) : (
+                  <T>No Personal goals or tasks here yet.</T>
+                )}
+                <span className="text-xs">
+                  {data.intakeCount ? (
+                    <T>Run Plan Triage to place incoming tasks.</T>
+                  ) : (
+                    <T>Create a task to start your graph.</T>
+                  )}
+                </span>
+              </>
             )}
+            {filtered || counts[other] ? (
+              <div className="flex flex-wrap justify-center gap-2">
+                {filtered ? (
+                  <Button variant="outline" size="sm" onClick={onReset}>
+                    <T>Show all tasks</T>
+                  </Button>
+                ) : null}
+                {counts[other] ? (
+                  <Button variant="outline" size="sm" onClick={() => onShowDomain(other)}>
+                    {other === "personal" ? <T>Show Personal</T> : <T>Show Factory</T>}
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      {counts[other]}
+                    </span>
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>

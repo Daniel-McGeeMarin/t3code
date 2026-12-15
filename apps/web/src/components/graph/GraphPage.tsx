@@ -4,11 +4,14 @@ import { preferredGraphEnvironment } from "@t3tools/client-runtime/state/focus";
 import { useClientSettings } from "../../hooks/useSettings";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
+  domainCounts,
+  factoryClusters,
   graphIndex,
   initialGraphFilter,
-  visibleTask,
-  teammate,
+  revealFilter,
   slotUsageLabel,
+  taskDomainLabel,
+  visibleTask,
   type GraphFilter,
   type Task,
 } from "@t3tools/client-runtime/state/task-graph";
@@ -21,6 +24,7 @@ import {
   type EnvironmentId,
   type FactoryGraphResponse,
   type ScopedThreadRef,
+  type TaskDomain,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import {
@@ -333,16 +337,10 @@ function LoadedGraph({
   const [creation, setCreation] = useState<Creation | null>(null);
   const index = graphIndex(data);
   const node = selected ? index.tasks.get(selected) : undefined;
+  // Selecting a task from the other world, such as a linked Factory prerequisite, switches tabs.
   const reveal = (task: Task, current: GraphFilter) => {
-    if (visibleTask(task, index, current)) return;
-    const next = {
-      ...initialGraphFilter,
-      allOwners:
-        current.allOwners ||
-        (!!teammate(task, index) && !visibleTask(task, index, initialGraphFilter)),
-    };
-    // A personal task outside the Factory view needs every domain to show its card.
-    setFilter(visibleTask(task, index, next) ? next : { ...next, domainScope: "all" });
+    const next = revealFilter(task, index, current);
+    if (next !== current) setFilter(next);
   };
   // A link from Chats or a thread selects a task without going through `pick`.
   const [revealed, setRevealed] = useState<string | null>(null);
@@ -365,6 +363,11 @@ function LoadedGraph({
     setFilter(next);
     if (node && !visibleTask(node, index, next)) onPick();
   };
+  const domains = ["factory", "personal"] as const satisfies readonly TaskDomain[];
+  const counts = domainCounts(index, filter);
+  const clusters = filter.domainScope === "factory" ? factoryClusters(index, filter) : [];
+  const clusterPill =
+    "rounded-full px-2.5 py-0.5 text-2xs text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-pressed:bg-foreground/8 aria-pressed:font-medium aria-pressed:text-foreground motion-reduce:transition-none";
   return (
     <>
       <WorkspacePageHeader electron={isElectron} className="gap-1.5 border-b border-border/70">
@@ -376,7 +379,7 @@ function LoadedGraph({
             <Button
               size="sm"
               disabled={commands.busy}
-              onClick={() => setCreation({ kind: "create" })}
+              onClick={() => setCreation({ kind: "create", domain: filter.domainScope })}
             >
               <PlusIcon />
               <T>New task</T>
@@ -389,6 +392,30 @@ function LoadedGraph({
         <div className={cn("flex min-w-0 flex-1 flex-col", node && "invisible @3xl/graph:visible")}>
           <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-2 sm:px-5">
             <div className="flex flex-wrap items-center gap-1.5">
+              <ToggleGroup
+                className="mr-1"
+                size="sm"
+                value={[filter.domainScope]}
+                aria-label={gt`Graph view`}
+                onValueChange={(v) => {
+                  const domainScope = domains.find((d) => d === v[0]);
+                  if (domainScope && domainScope !== filter.domainScope)
+                    changeFilter({ ...filter, domainScope, cluster: null });
+                }}
+              >
+                {domains.map((domain) => (
+                  <Toggle key={domain} value={domain} data-graph-domain={domain}>
+                    {taskDomainLabel(domain, m)}
+                    <span
+                      aria-hidden
+                      className="text-2xs font-normal text-muted-foreground tabular-nums"
+                    >
+                      {counts[domain]}
+                    </span>
+                    <span className="sr-only">{gt`${{ count: counts[domain] }} open`}</span>
+                  </Toggle>
+                ))}
+              </ToggleGroup>
               <GraphSearch
                 value={filter.query ?? ""}
                 onChange={(query) => changeFilter({ ...filter, query })}
@@ -425,17 +452,6 @@ function LoadedGraph({
                 {filter.includeParked ? <CheckIcon /> : null}
                 <T>Include parked</T>
               </Toggle>
-              <Toggle
-                variant="pill"
-                size="xs"
-                pressed={filter.domainScope === "all"}
-                onPressedChange={(all) =>
-                  changeFilter({ ...filter, domainScope: all ? "all" : "factory" })
-                }
-              >
-                {filter.domainScope === "all" ? <CheckIcon /> : null}
-                <T>All domains</T>
-              </Toggle>
             </div>
             {/* The status gives up width before it wraps, so a long one never resizes the canvas. */}
             <div className="flex min-w-0 flex-1 basis-32 items-center justify-end gap-2 text-xs text-muted-foreground tabular-nums">
@@ -450,14 +466,46 @@ function LoadedGraph({
               </span>
             </div>
           </div>
+          {clusters.length ? (
+            <div
+              role="group"
+              aria-label={gt`Factory cluster`}
+              className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b border-border/60 px-3 py-1.5 [scrollbar-width:none] sm:px-5"
+            >
+              <button
+                type="button"
+                aria-pressed={!filter.cluster}
+                className={clusterPill}
+                onClick={() => changeFilter({ ...filter, cluster: null })}
+              >
+                <T>All clusters</T>
+              </button>
+              {clusters.map(({ name, count }) => {
+                const active = filter.cluster?.trim().toLowerCase() === name.toLowerCase();
+                return (
+                  <button
+                    key={name.toLowerCase()}
+                    type="button"
+                    aria-pressed={active}
+                    className={cn(clusterPill, "inline-flex shrink-0 items-center gap-1.5")}
+                    onClick={() => changeFilter({ ...filter, cluster: active ? null : name })}
+                  >
+                    <bdi className="max-w-40 truncate">{name}</bdi>
+                    <span className="font-normal text-muted-foreground tabular-nums">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
           <GraphCanvas
             data={data}
             index={index}
             filter={filter}
             selected={selected}
             onPick={pick}
-            onReset={() => setFilter(initialGraphFilter)}
-            onShowAllDomains={() => changeFilter({ ...filter, domainScope: "all" })}
+            counts={counts}
+            onReset={() => setFilter({ ...initialGraphFilter, domainScope: filter.domainScope })}
+            onShowDomain={(domainScope) => changeFilter({ ...filter, domainScope, cluster: null })}
           />
         </div>
         {node ? (
@@ -495,9 +543,10 @@ function LoadedGraph({
           index={index}
           commands={commands}
           onClose={() => setCreation(null)}
-          onCreated={(id) => {
+          onCreated={(id, domainScope) => {
             setCreation(null);
-            setFilter(initialGraphFilter);
+            // Stay in the world of the new task.
+            setFilter({ ...initialGraphFilter, domainScope });
             onPick(id);
           }}
         />

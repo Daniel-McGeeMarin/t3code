@@ -14179,9 +14179,6 @@
   "cdc4bd4153a3c440": "Läge för nya trådar",
   "b55339c172c8d8f3": "Koduppgifter · PR, merge-kö och uppgiftsgraf",
   "5c40f995370629be": "Vanlig T3-chatt · inga fabriksregler",
-  "38b4cd745281ef6a": "Alla domäner",
-  "5888f00d5d628820": ["Personligt mål · ", ["title"]],
-  "f15ba2f9e31ceb79": "Personligt mål",
   "64ad280361a632cb": "Domän",
   "e1a99a603cafdca6": "Startar en Fabrik-tråd · PR, merge-kö och granskning.",
   "9f149e65b73e6856": "Startar en vanlig chatt i Chattar.",
@@ -14191,5 +14188,15 @@
   "db959cbdc54ec6cf": "Visa färre uppgifter",
   "009b133f838929a2": ["Visa fler uppgifter (", ["count"], ")"],
   "735f8806d7c49cfd": "Uppgifter och mål",
-  "d25da6ec5951927a": "Mål"
+  "d25da6ec5951927a": "Mål",
+  "92f45517601c75b7": "Fabrik klar",
+  "f8902e47434c73ec": ["Fabrik ", ["done"], "/", ["total"]],
+  "d7cd265d393540ae": [["domain"], ", ", ["count"], " öppna"],
+  "2c69c8f0daa384c8": ["Kluster ", ["name"], ", uppgifter: ", ["count"]],
+  "eb9dfceb0fa8a839": "Inga Fabrik-uppgifter här ännu.",
+  "800262ddfa65c4c0": "Inga personliga mål eller uppgifter här ännu.",
+  "23bf6e2745a29593": "Visa alla uppgifter",
+  "72e4a98cd67873a7": ["Visa Personlig (", ["count"], ")"],
+  "fb21fc40f040850b": ["Visa Fabrik (", ["count"], ")"],
+  "c1d513725d0b71dd": "Länkat Fabrik-arbete"
 }

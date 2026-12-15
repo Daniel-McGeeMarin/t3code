@@ -16,17 +16,21 @@ import {
 import {
   bandLabel,
   connectorTileHeight,
+  domainCounts,
+  factoryClusters,
   visibleConnectorTiles,
   graphIndex,
   graphLayers,
   graphLayout,
   graphSubject,
   initialGraphFilter,
-  isGoalWithFactoryPrereq,
   landmark,
   leverageLabel,
+  linkedFactoryLabel,
+  linkedFactoryProgress,
   matchTaskProject,
   phaseLabel,
+  revealFilter,
   slotUsageLabel,
   taskBand,
   teammate,
@@ -38,7 +42,6 @@ import {
   taskKindLabel,
   taskPhase,
   taskPreview,
-  visibleTask,
   type GraphIndex,
   type Task,
   type GraphFilter,
@@ -52,6 +55,7 @@ import {
   type FactoryGraphResponse,
   type ProjectId,
   type ScopedThreadRef,
+  type TaskDomain,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState, type ReactNode } from "react";
@@ -93,7 +97,9 @@ type GraphTarget = {
   readonly environmentId: EnvironmentId;
   readonly nodeId?: string;
 };
-type Creation = { kind: "create" } | { kind: "attach_child" | "add_followup"; parent: Task };
+type Creation =
+  | { kind: "create"; domain: TaskDomain }
+  | { kind: "attach_child" | "add_followup"; parent: Task; domain: TaskDomain };
 interface Actions {
   readonly environmentId: EnvironmentId;
   readonly disabled: boolean;
@@ -131,12 +137,12 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const data = query.data;
   const index = data ? graphIndex(data) : null;
   const task = selected ? index?.tasks.get(selected) : null;
-  // A personal task opened from Chats sits outside the Factory view, so widen it to show its card.
+  // Opening a task from Chats, or a linked Factory prerequisite, switches to the task's own tab.
   const [revealed, setRevealed] = useState<string | null>(null);
   if (index && task && revealed !== task.id) {
     setRevealed(task.id);
-    const widened: GraphFilter = { ...filter, domainScope: "all" };
-    if (!visibleTask(task, index, filter) && visibleTask(task, index, widened)) setFilter(widened);
+    const next = revealFilter(task, index, filter);
+    if (next !== filter) setFilter(next);
   }
   const readOnly =
     !canOperate || server?.status !== "live" || data?.sources.checkin.status !== "fresh";
@@ -247,8 +253,9 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
                 creation={creation}
                 actions={actions}
                 index={index}
-                onCreated={(id) => {
-                  setFilter(initialGraphFilter);
+                onCreated={(id, domainScope) => {
+                  // Stay in the world of the new task.
+                  setFilter({ ...initialGraphFilter, domainScope });
                   setCreation(null);
                   actions.pick(id);
                 }}
@@ -352,6 +359,27 @@ function OwnerPill({ owner }: { owner: string }) {
   );
 }
 
+/** How much linked Factory work a personal goal or task still waits on. */
+function FactoryProgress({
+  progress,
+}: {
+  progress: { readonly done: number; readonly total: number };
+}) {
+  const m = useMessages();
+  return (
+    <Text
+      numberOfLines={1}
+      className={cn(
+        "ml-auto shrink-0 overflow-hidden rounded-full bg-secondary px-2 py-0.5 text-xs font-t3-medium text-foreground-muted",
+        progress.done === progress.total &&
+          "bg-adaptive-emerald-700-300/15 text-adaptive-emerald-700-300",
+      )}
+    >
+      {linkedFactoryLabel(progress, m)}
+    </Text>
+  );
+}
+
 function NativeGraph({
   anchor,
   data,
@@ -394,6 +422,16 @@ function NativeGraph({
     search.current?.focus(),
   );
   const query = filter.query ?? "";
+  const domains = ["factory", "personal"] as const satisfies readonly TaskDomain[];
+  const scope = filter.domainScope;
+  const other: TaskDomain = scope === "factory" ? "personal" : "factory";
+  const counts = domainCounts(index, filter);
+  const clusters = scope === "factory" ? factoryClusters(index, filter) : [];
+  const filtered =
+    !!query.trim() ||
+    filter.coreOnly ||
+    !filter.includeParked ||
+    (scope === "factory" && !!filter.cluster);
   const label = gt`Search tasks…`;
   const layout = graphLayout(graphLayers(data, index, filter), index, size.width, {
     compact: true,
@@ -439,10 +477,25 @@ function NativeGraph({
               icon="plus"
               size="compact"
               tone="primary"
-              onPress={() => actions.create({ kind: "create" })}
+              onPress={() => actions.create({ kind: "create", domain: filter.domainScope })}
             />
           )}
         </View>
+        <SegmentedControl
+          role="tab"
+          options={domains.map((value) => ({
+            value,
+            label: taskDomainLabel(value, m) + "  " + counts[value],
+            accessibilityLabel: gt`${{ domain: taskDomainLabel(value, m) }}, ${{ count: counts[value] }} open`,
+          }))}
+          selected={scope}
+          onSelect={(domainScope) => {
+            if (domainScope === scope) return;
+            setTrace(null);
+            positioned.current = false;
+            onFilter({ ...filter, domainScope, cluster: null });
+          }}
+        />
         <View className="flex-row">
           <SearchField
             inputRef={search}
@@ -490,17 +543,24 @@ function NativeGraph({
               checked={filter.includeParked}
               onPress={() => onFilter({ ...filter, includeParked: !filter.includeParked })}
             />
-            <Chip
-              role="checkbox"
-              label={gt`All domains`}
-              checked={filter.domainScope === "all"}
-              onPress={() =>
-                onFilter({
-                  ...filter,
-                  domainScope: filter.domainScope === "all" ? "factory" : "all",
-                })
-              }
-            />
+            {clusters.length ? (
+              <>
+                <View className="h-5 w-px bg-border" />
+                {clusters.map(({ name, count }) => {
+                  const active = filter.cluster?.trim().toLowerCase() === name.toLowerCase();
+                  return (
+                    <Chip
+                      key={name.toLowerCase()}
+                      role="checkbox"
+                      label={name + "  " + count}
+                      accessibilityLabel={gt`Cluster ${{ name }}, ${{ count }} tasks`}
+                      checked={active}
+                      onPress={() => onFilter({ ...filter, cluster: active ? null : name })}
+                    />
+                  );
+                })}
+              </>
+            ) : null}
           </View>
         </ScrollView>
       </View>
@@ -540,7 +600,33 @@ function NativeGraph({
         }}
       >
         {!layout.cards.size ? (
-          <Text className="p-5 text-center text-sm text-foreground-muted">{gt`No tasks match these filters.`}</Text>
+          <View className="items-center gap-3 p-5">
+            <Text className="text-center text-sm text-foreground-muted">
+              {filtered
+                ? gt`No tasks match these filters.`
+                : scope === "factory"
+                  ? gt`No Factory tasks here yet.`
+                  : gt`No Personal goals or tasks here yet.`}
+            </Text>
+            {filtered ? (
+              <Button
+                size="compact"
+                label={gt`Show all tasks`}
+                onPress={() => onFilter({ ...initialGraphFilter, domainScope: scope })}
+              />
+            ) : null}
+            {counts[other] ? (
+              <Button
+                size="compact"
+                label={
+                  other === "personal"
+                    ? gt`Show Personal (${{ count: counts.personal }})`
+                    : gt`Show Factory (${{ count: counts.factory }})`
+                }
+                onPress={() => onFilter({ ...filter, domainScope: other, cluster: null })}
+              />
+            ) : null}
+          </View>
         ) : null}
         {size.width > 0 ? (
           <View style={{ height: layout.height, width: layout.width }}>
@@ -609,15 +695,19 @@ function NativeGraph({
               const busy = phase === "working" || phase === "starting" || phase === "proving";
               const singleton = !index.incoming.has(node.id) && !index.outgoing.has(node.id);
               const leverage = leverageLabel(node, index, m);
-              // The one personal card in the Factory view: a goal that Factory work unlocks.
-              const personalGoal = !done && isGoalWithFactoryPrereq(node, index);
+              const factory = done ? null : linkedFactoryProgress(node, index);
+              const cluster = taskDomain(node) === "factory" ? node.project?.trim() : null;
               return (
                 <Pressable
                   key={node.id}
                   accessibilityRole="button"
-                  accessibilityLabel={
-                    personalGoal ? gt`Personal goal · ${{ title: node.title }}` : node.title
-                  }
+                  accessibilityLabel={[
+                    node.title,
+                    cluster,
+                    factory ? linkedFactoryLabel(factory, m) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                   accessibilityHint={gt`Hold to highlight dependencies.`}
                   onPress={() => actions.pick(node.id)}
                   onLongPress={() => setTrace(node.id)}
@@ -626,7 +716,6 @@ function NativeGraph({
                   className={cn(
                     "absolute justify-between overflow-hidden rounded-2xl border border-border bg-card px-3 py-2 active:bg-secondary",
                     done && "border-adaptive-emerald-700-300/40",
-                    personalGoal && "border-adaptive-violet-600-400/50",
                     owner &&
                       "border-dashed border-adaptive-amber-700-300/60 bg-adaptive-amber-700-300/10",
                     chain.nodes.has(node.id) && "border-primary",
@@ -639,23 +728,14 @@ function NativeGraph({
                       size={15}
                       tintColorClassName="accent-foreground-muted"
                     />
-                    {personalGoal ? (
-                      <View className="min-w-0 flex-1 flex-row">
-                        <Text
-                          numberOfLines={1}
-                          className="shrink overflow-hidden rounded-full bg-adaptive-violet-500-a12-a16 px-2 py-0.5 text-xs font-t3-medium text-adaptive-violet-600-400"
-                        >{gt`Personal goal`}</Text>
-                      </View>
-                    ) : (
-                      <Text
-                        numberOfLines={1}
-                        className="min-w-0 flex-1 text-xs text-foreground-muted"
-                      >
-                        {done
-                          ? focusTime(node.doneAt ?? node.updatedAt, true)
-                          : taskCardLabel(node, singleton, m)}
-                      </Text>
-                    )}
+                    <Text
+                      numberOfLines={1}
+                      className="min-w-0 flex-1 text-xs text-foreground-muted"
+                    >
+                      {done
+                        ? focusTime(node.doneAt ?? node.updatedAt, true)
+                        : taskCardLabel(node, singleton, m)}
+                    </Text>
                     {done && (node.reportRef || node.reportSummary) ? (
                       <Text
                         numberOfLines={1}
@@ -711,9 +791,19 @@ function NativeGraph({
                     >
                       {phaseLabel(phase, m)}
                     </Text>
+                    {factory ? (
+                      <FactoryProgress progress={factory} />
+                    ) : cluster && !(leverage && width < 244) ? (
+                      <Text
+                        numberOfLines={1}
+                        className="ml-auto max-w-[40%] overflow-hidden rounded-full border border-border px-1.5 text-xs text-foreground-muted"
+                      >
+                        {cluster}
+                      </Text>
+                    ) : null}
                     {leverage ? (
                       <Text numberOfLines={1} className="max-w-[48%] text-xs text-foreground-muted">
-                        {width < 244 ? "↳ " + node.unlocksCount : leverage}
+                        {width < 244 || factory || cluster ? "↳ " + node.unlocksCount : leverage}
                       </Text>
                     ) : null}
                   </View>
@@ -744,10 +834,12 @@ function Chip({
   label,
   checked,
   disabled = false,
+  accessibilityLabel,
   onPress,
 }: {
   role: "radio" | "checkbox";
   label: string;
+  accessibilityLabel?: string;
   checked: boolean;
   disabled?: boolean;
   onPress: () => void;
@@ -755,6 +847,7 @@ function Chip({
   return (
     <Pressable
       accessibilityRole={role}
+      accessibilityLabel={accessibilityLabel}
       disabled={disabled}
       accessibilityState={{ checked, disabled }}
       className={cn(
@@ -851,10 +944,11 @@ function Field({
     </View>
   );
 }
-function TaskLink({ node, onPress }: { node: Task; onPress: () => void }) {
+function TaskLink({ node, status, onPress }: { node: Task; status?: string; onPress: () => void }) {
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={status ? node.title + " · " + status : undefined}
       onPress={onPress}
       className="min-h-[44px] flex-row items-center gap-2 rounded-xl bg-secondary px-3 py-3 active:opacity-70"
     >
@@ -864,6 +958,11 @@ function TaskLink({ node, onPress }: { node: Task; onPress: () => void }) {
         tintColorClassName="accent-foreground-muted"
       />
       <Text className="min-w-0 flex-1 text-sm text-foreground">{node.title}</Text>
+      {status ? (
+        <Text numberOfLines={1} className="max-w-[40%] text-xs text-foreground-muted">
+          {status}
+        </Text>
+      ) : null}
       <SymbolView name="chevron.right" size={13} tintColorClassName="accent-foreground-muted" />
     </Pressable>
   );
@@ -932,11 +1031,12 @@ function TaskEditor({
   creation: Creation;
   index: GraphIndex;
   actions: Actions;
-  onCreated: (id: string) => void;
+  onCreated: (id: string, domain: TaskDomain) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const [requestId] = useState(() => uuidv4());
+  const [chosenDomain, setDomain] = useState(creation.domain);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [acceptance, setAcceptance] = useState("");
@@ -950,6 +1050,8 @@ function TaskEditor({
   const toggle = (arr: string[], id: string) =>
     arr.includes(id) ? arr.filter((v) => v !== id) : [...arr, id];
   const options = [...index.tasks.values()].filter((n) => taskBand(n) !== "completed");
+  // An incident always belongs to the Factory.
+  const domain = kind === "incident" ? "factory" : chosenDomain;
   const save = async () => {
     const base = {
       title: title.trim(),
@@ -957,6 +1059,7 @@ function TaskEditor({
       acceptance: acceptance.trim() || null,
       starterPrompt: starterPrompt.trim() || null,
       kind,
+      domain,
       mode,
       priority,
       icon: icon === "auto" ? null : icon,
@@ -978,7 +1081,7 @@ function TaskEditor({
             project: creation.parent.project,
           },
     );
-    if (result?.nodeId) onCreated(result.nodeId);
+    if (result?.nodeId) onCreated(result.nodeId, domain);
   };
   return (
     <Body>
@@ -991,6 +1094,23 @@ function TaskEditor({
       ) : null}
       <Field label={gt`Title`} value={title} onChange={setTitle} />
       <Field label={gt`Description`} value={description} onChange={setDescription} multiline />
+      <View className="gap-1">
+        <ChoiceRow
+          label={gt`Domain`}
+          disabled={kind === "incident"}
+          choices={(["factory", "personal"] as const).map((id) => ({
+            id,
+            label: taskDomainLabel(id, m),
+          }))}
+          value={domain}
+          onSelect={setDomain}
+        />
+        <Text className="text-xs text-foreground-muted">
+          {domain === "factory"
+            ? gt`Starts a Factory thread · PR, merge queue & review.`
+            : gt`Starts a normal chat in Chats.`}
+        </Text>
+      </View>
       <ChoiceRow
         label={gt`Kind`}
         choices={(["task", "lever", "goal", "incident"] as const).map((id) => ({
@@ -1248,6 +1368,7 @@ function NativeInspector({
   const projects = useProjects().filter((p) => p.environmentId === environmentId && !p.archivedAt);
   const projectId = matchTaskProject(node.project, projects, chosen);
   const leverage = leverageLabel(node, index, m);
+  const factory = linkedFactoryProgress(node, index);
   const phase = taskPhase(node);
   const done = phase === "completed";
   const parked = node.triageState === "parked";
@@ -1455,6 +1576,23 @@ function NativeInspector({
           ) : null}
         </>
       ) : null}
+      {factory ? (
+        <View className="gap-2">
+          <View className="flex-row items-center justify-between gap-2">
+            <Text className="text-xs font-t3-medium text-foreground-muted">{gt`Linked Factory work`}</Text>
+            <FactoryProgress progress={factory} />
+          </View>
+          {/* Opening a Factory task switches the graph to the Factory tab. */}
+          {factory.nodes.map((linked) => (
+            <TaskLink
+              key={linked.id}
+              node={linked}
+              status={phaseLabel(taskPhase(linked), m)}
+              onPress={() => actions.pick(linked.id)}
+            />
+          ))}
+        </View>
+      ) : null}
       {node.description ? <Detail title={gt`Description`} body={node.description} /> : null}
       {node.acceptance ? <Detail title={gt`Acceptance criteria`} body={node.acceptance} /> : null}
       {node.reportRef || node.reportSummary || ((done || phase === "review") && node.threadId) ? (
@@ -1629,14 +1767,14 @@ function NativeInspector({
             label={gt`Add follow-up`}
             size="compact"
             disabled={disabled}
-            onPress={() => actions.create({ kind: "add_followup", parent: node })}
+            onPress={() => actions.create({ kind: "add_followup", parent: node, domain })}
           />
           {!done ? (
             <Button
               label={gt`Add blocking child`}
               size="compact"
               disabled={disabled}
-              onPress={() => actions.create({ kind: "attach_child", parent: node })}
+              onPress={() => actions.create({ kind: "attach_child", parent: node, domain })}
             />
           ) : null}
           {!reporting ? (

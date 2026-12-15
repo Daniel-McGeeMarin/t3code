@@ -1095,10 +1095,74 @@ it("scrolls from completed history to Now, runs Plan Triage and creates a task w
     {
       action: "create",
       title: "Cross-platform smoke tests",
+      domain: "factory",
       dependsOn: ["cache", "rollout"],
       blocks: [],
     },
   ]);
+});
+
+it("keeps Factory and Personal in separate tabs, links a personal goal to its Factory work and filters by cluster", async () => {
+  const { focusApi, state } = graphApi();
+  state.graph = {
+    ...state.graph,
+    nodes: [
+      ...state.graph.nodes.map((n) => (n.id === "cache" ? { ...n, project: "Core" } : n)),
+      graphTask("goal", "Public beta", { kind: "goal", domain: "personal", project: null }),
+      graphTask("errand", "Book the venue", { domain: "personal", project: null }),
+    ],
+    edges: [
+      ...state.graph.edges,
+      { from: "cache", to: "goal", kind: "blocks" },
+      { from: "trace", to: "goal", kind: "blocks" },
+    ],
+  };
+  await using screen = await openFocus(268, { focusApi });
+  await openGraph();
+  const tab = (domain: string) =>
+    screen.container.querySelector<HTMLElement>(`[data-graph-domain="${domain}"]`)!;
+  const cards = () => screen.container.querySelectorAll("[data-task-node]").length;
+  expect(tab("factory").getAttribute("aria-pressed")).toBe("true");
+  expect(tab("personal").textContent).toContain("2");
+  await expect.element(button("Public beta")).not.toBeInTheDocument();
+  expect(screen.container.querySelector("[data-factory-progress]")).toBeNull();
+  const all = cards();
+
+  const clusters = page.getByRole("group", { name: "Factory cluster" });
+  await clusters.getByRole("button", { name: /^Core/ }).click();
+  await vi.waitFor(() => expect(cards()).toBe(1));
+  await expect.element(button("Shared build cache")).toBeVisible();
+  await clusters.getByRole("button", { name: "All clusters" }).click();
+  await vi.waitFor(() => expect(cards()).toBe(all));
+
+  tab("personal").click();
+  await expect.element(button("Public beta")).toBeVisible();
+  await expect.element(button("Book the venue")).toBeVisible();
+  expect(cards()).toBe(2);
+  await expect.element(clusters).not.toBeInTheDocument();
+  expect(button("Public beta").element().textContent).toContain("Factory 1/2");
+  expect(screen.container.querySelectorAll("[data-task-edge]")).toHaveLength(0);
+
+  await button("Public beta").click();
+  const drawer = page.getByRole("complementary", { name: "Task inspector" });
+  await expect.element(drawer.getByText("Linked Factory work")).toBeVisible();
+  await drawer.getByRole("button", { name: "Open Shared build cache in Factory" }).click();
+  await expect.element(drawer.getByRole("heading", { name: "Shared build cache" })).toBeVisible();
+  expect(tab("factory").getAttribute("aria-pressed")).toBe("true");
+  // The Factory task still names the goal it unlocks, but the goal has no card here.
+  await expect.element(drawer.getByRole("button", { name: "Public beta" })).toBeVisible();
+  expect(screen.container.querySelector('[data-task-node="goal"]')).toBeNull();
+  await userEvent.keyboard("{Escape}");
+
+  tab("personal").click();
+  await expect.element(button("Book the venue")).toBeVisible();
+  await button("New task").click();
+  await page.getByRole("textbox", { name: "Task title" }).fill("Plan the offsite");
+  await button("Create task").click();
+  await expect.element(page.getByRole("heading", { name: "Plan the offsite" })).toBeVisible();
+  expect(state.actions).toMatchObject([{ action: "create", domain: "personal" }]);
+  expect(tab("personal").getAttribute("aria-pressed")).toBe("true");
+  await expect.element(button("Book the venue")).toBeVisible();
 });
 
 it("fills a context-only draft and opens exactly the returned thread", async () => {

@@ -10,14 +10,18 @@ import {
   connectorTileHeight,
   visibleConnectorTiles,
   graphLayers,
-  isGoalWithFactoryPrereq,
   defaultGraphZoom,
+  domainCounts,
+  factoryClusters,
   graphLayout,
   graphSubject,
   initialGraphFilter,
   landmark,
   leverageLabel,
+  linkedFactoryLabel,
+  linkedFactoryProgress,
   matchTaskProject,
+  revealFilter,
   slotUsageLabel,
   taskBand,
   taskChain,
@@ -25,7 +29,9 @@ import {
   taskIcon,
   taskPhase,
   taskPreview,
+  type GraphFilter,
   type Task,
+  visibleTask,
 } from "./taskGraph.ts";
 
 const stamp = "2026-12-14T16:00:00Z";
@@ -35,6 +41,7 @@ function task(id: string, patch: Partial<Task> = {}): Task {
   return {
     id,
     title: id,
+    domain: "factory",
     priority: "p0",
     effectivePriority: "p0",
     mode: "ship",
@@ -396,28 +403,184 @@ describe("Task graph", () => {
     expect(matchTaskProject(null, [])).toBeNull();
     expect(matchTaskProject(null, repos.slice(1))).toBe("beta");
   });
-  it("filters standalone personal tasks out of Factory graph while keeping personal goals unlocked by Factory prereqs", () => {
-    const data: FactoryGraphResponse = {
-      ...graph(),
-      completedNodes: [],
-      nodes: [
-        task("f-build", { domain: "factory", kind: "lever" }),
-        task("p-goal", { domain: "personal", kind: "goal" }),
-        task("p-solo", { domain: "personal", kind: "task" }),
-      ],
-      edges: [edge("f-build", "p-goal", "blocks")],
-      leverageRanking: ["f-build"],
-    };
-    const idx = graphIndex(data);
-    expect(isGoalWithFactoryPrereq(idx.tasks.get("p-goal")!, idx)).toBe(true);
-    expect(isGoalWithFactoryPrereq(idx.tasks.get("p-solo")!, idx)).toBe(false);
-    const factoryOnlyIds = graphLayers(data, idx, initialGraphFilter).flatMap((l) =>
-      l.rows.flat().map((n) => n.id),
-    );
-    expect(factoryOnlyIds).toEqual(["f-build", "p-goal"]);
-    const allIds = graphLayers(data, idx, { ...initialGraphFilter, domainScope: "all" }).flatMap(
-      (l) => l.rows.flat().map((n) => n.id),
-    );
-    expect(allIds).toEqual(["f-build", "p-solo", "p-goal"]);
+  describe("Factory and Personal worlds", () => {
+    const personal: GraphFilter = { ...initialGraphFilter, domainScope: "personal" };
+    const ids = (data: FactoryGraphResponse, filter: GraphFilter) =>
+      graphLayers(data, graphIndex(data), filter)
+        .flatMap((l) => l.rows.flat().map((n) => n.id))
+        .sort();
+    function legacy(id: string, patch: Partial<Task> = {}): Task {
+      const { domain: _, ...node } = task(id, patch);
+      return node;
+    }
+    function worlds(): FactoryGraphResponse {
+      return {
+        ...graph(),
+        primaryOwner: "alice",
+        completedNodes: [
+          task("f-done", { domain: "factory", doneAt: stamp, status: "done", project: "Core" }),
+          task("p-done", { domain: "personal", doneAt: stamp, status: "done" }),
+        ],
+        nodes: [
+          task("f-build", { domain: "factory", kind: "lever", project: "Core" }),
+          task("f-queue", { domain: "factory", project: " merge queue " }),
+          task("f-queue-2", { domain: "factory", project: "Merge Queue" }),
+          task("f-research", { domain: "factory", project: "R&D", triageState: "parked" }),
+          task("f-loose", { domain: "factory", project: "  " }),
+          // A server from before the two worlds reports no domain.
+          legacy("f-incident", { kind: "incident" }),
+          legacy("p-legacy"),
+          task("p-goal", { domain: "personal", kind: "goal", project: "Core" }),
+          task("p-solo", { domain: "personal" }),
+          task("p-errand", { domain: "personal", kind: "errand", triageState: "intake" }),
+          task("p-mate", { domain: "personal", owner: "bob" }),
+          task("f-mate", { domain: "factory", owner: "bob" }),
+          task("p-mate-far", { domain: "personal", owner: "bob" }),
+        ],
+        edges: [
+          edge("f-done", "p-goal"),
+          edge("f-build", "p-goal"),
+          edge("f-build", "p-goal", "parent"),
+          edge("f-queue", "p-goal", "retires"),
+          edge("p-solo", "p-goal"),
+          edge("p-mate", "p-solo"),
+          edge("f-mate", "p-solo"),
+          edge("p-mate-far", "f-build"),
+        ],
+        leverageRanking: ["f-build"],
+      };
+    }
+    it("opens on Factory and never shows a personal goal or task there, even one that Factory work unlocks", () => {
+      const data = worlds();
+      expect(initialGraphFilter.domainScope).toBe("factory");
+      expect(ids(data, initialGraphFilter)).toEqual([
+        "f-build",
+        "f-done",
+        "f-incident",
+        "f-loose",
+        "f-queue",
+        "f-queue-2",
+        "f-research",
+      ]);
+      const everyone = ids(data, { ...initialGraphFilter, allOwners: true });
+      expect(everyone).toContain("f-mate");
+      expect(everyone.filter((id) => id.startsWith("p-"))).toEqual([]);
+    });
+    it("shows only personal goals, tasks and blockers in Personal", () => {
+      const data = worlds();
+      expect(ids(data, personal)).toEqual([
+        "p-done",
+        "p-errand",
+        "p-goal",
+        "p-legacy",
+        "p-mate",
+        "p-solo",
+      ]);
+      const everyone = ids(data, { ...personal, allOwners: true });
+      expect(everyone).toContain("p-mate-far");
+      expect(everyone.filter((id) => id.startsWith("f-"))).toEqual([]);
+      // A Factory cluster left selected does not filter the other world.
+      expect(ids(data, { ...personal, cluster: "R&D" })).toEqual(ids(data, personal));
+    });
+    it("keeps a teammate's task out of a world where it touches none of the owner's tasks", () => {
+      const data = worlds();
+      const index = graphIndex(data);
+      // Each one links only to a task in the other world.
+      expect(visibleTask(index.tasks.get("f-mate")!, index, initialGraphFilter)).toBe(false);
+      expect(visibleTask(index.tasks.get("p-mate-far")!, index, personal)).toBe(false);
+      expect(visibleTask(index.tasks.get("p-mate")!, index, personal)).toBe(true);
+    });
+    it("draws no connector between the two worlds", () => {
+      const data = worlds();
+      const index = graphIndex(data);
+      for (const filter of [initialGraphFilter, personal]) {
+        const layout = graphLayout(graphLayers(data, index, filter), index, 960);
+        for (const { edge: link } of layout.connectors)
+          expect(link.from.slice(0, 2)).toBe(link.to.slice(0, 2));
+      }
+    });
+    it("reports the distinct Factory prerequisites of a personal task and how many are done", () => {
+      const index = graphIndex(worlds());
+      const progress = linkedFactoryProgress(index.tasks.get("p-goal")!, index)!;
+      expect(progress.nodes.map((n) => n.id)).toEqual(["f-done", "f-build", "f-queue"]);
+      expect(progress).toMatchObject({ total: 3, done: 1 });
+      expect(linkedFactoryLabel(progress)).toBe("Factory 1/3");
+      expect(linkedFactoryLabel({ done: 3, total: 3 })).toBe("Factory ready");
+      // A teammate's Factory task counts. A personal prerequisite does not.
+      expect(linkedFactoryProgress(index.tasks.get("p-solo")!, index)).toMatchObject({
+        total: 1,
+        done: 0,
+      });
+      // Tasks with no Factory prerequisite, and Factory tasks themselves, carry no badge.
+      expect(linkedFactoryProgress(index.tasks.get("p-errand")!, index)).toBeNull();
+      expect(linkedFactoryProgress(index.tasks.get("p-mate")!, index)).toBeNull();
+      expect(linkedFactoryProgress(index.tasks.get("f-build")!, index)).toBeNull();
+      expect(linkedFactoryProgress(index.tasks.get("f-incident")!, index)).toBeNull();
+    });
+    it("lists Factory clusters by size then name, ignoring case, blank projects and the selected cluster", () => {
+      const index = graphIndex(worlds());
+      const all = [
+        { name: "Core", count: 2 },
+        { name: "merge queue", count: 2 },
+        { name: "R&D", count: 1 },
+      ];
+      expect(factoryClusters(index, initialGraphFilter)).toEqual(all);
+      expect(factoryClusters(index, { ...initialGraphFilter, cluster: "R&D" })).toEqual(all);
+      // The list is the same from the Personal tab, and a personal task's project is no cluster.
+      expect(factoryClusters(index, personal)).toEqual(all);
+      expect(factoryClusters(index, { ...initialGraphFilter, includeParked: false })).toEqual(
+        all.slice(0, 2),
+      );
+      expect(factoryClusters(index, { ...initialGraphFilter, query: "queue-2" })).toEqual([
+        { name: "Merge Queue", count: 1 },
+      ]);
+      expect(factoryClusters(graphIndex(graph()), initialGraphFilter)).toEqual([]);
+    });
+    it("filters the Factory graph to one cluster", () => {
+      const data = worlds();
+      const cluster = (name: string | null) => ids(data, { ...initialGraphFilter, cluster: name });
+      expect(cluster("Core")).toEqual(["f-build", "f-done"]);
+      expect(cluster(" MERGE QUEUE")).toEqual(["f-queue", "f-queue-2"]);
+      expect(cluster("Billing")).toEqual([]);
+      expect(cluster(null)).toEqual(ids(data, initialGraphFilter));
+      expect(cluster("  ")).toEqual(ids(data, initialGraphFilter));
+    });
+    it("counts the open tasks of each world under the other filters", () => {
+      const index = graphIndex(worlds());
+      expect(domainCounts(index, initialGraphFilter)).toEqual({ factory: 6, personal: 5 });
+      expect(domainCounts(index, { ...personal, cluster: "Core" })).toEqual({
+        factory: 6,
+        personal: 5,
+      });
+      expect(domainCounts(index, { ...initialGraphFilter, query: "goal" })).toEqual({
+        factory: 0,
+        personal: 1,
+      });
+    });
+    it("reveals a task by switching to its world and keeping the filters that still show it", () => {
+      const index = graphIndex(worlds());
+      const at = (id: string) => index.tasks.get(id)!;
+      const current: GraphFilter = { ...initialGraphFilter, includeParked: false, cluster: "Core" };
+      expect(revealFilter(at("f-build"), index, current)).toBe(current);
+      expect(revealFilter(at("p-goal"), index, current)).toEqual({
+        ...current,
+        domainScope: "personal",
+        cluster: null,
+      });
+      expect(revealFilter(at("f-queue"), index, current)).toEqual({ ...current, cluster: null });
+      // A filter that hides the task gives way to a fresh one in the task's world.
+      expect(revealFilter(at("f-research"), index, { ...personal, includeParked: false })).toEqual(
+        initialGraphFilter,
+      );
+      expect(revealFilter(at("p-solo"), index, { ...initialGraphFilter, query: "build" })).toEqual(
+        personal,
+      );
+      expect(revealFilter(at("p-mate-far"), index, initialGraphFilter)).toEqual({
+        ...personal,
+        allOwners: true,
+      });
+      for (const id of ["p-goal", "p-mate-far", "f-research", "f-mate"])
+        expect(visibleTask(at(id), index, revealFilter(at(id), index, current))).toBe(true);
+    });
   });
 });

@@ -14366,9 +14366,6 @@
   "cdc4bd4153a3c440": "Mode des nouveaux fils",
   "b55339c172c8d8f3": "Tâches de code · PR, file de fusion et graphe des tâches",
   "5c40f995370629be": "Discussion T3 normale · sans règles d’usine",
-  "38b4cd745281ef6a": "Tous les domaines",
-  "5888f00d5d628820": ["Objectif personnel · ", ["title"]],
-  "f15ba2f9e31ceb79": "Objectif personnel",
   "64ad280361a632cb": "Domaine",
   "e1a99a603cafdca6": "Démarre un fil d’Usine · PR, file de fusion et revue.",
   "9f149e65b73e6856": "Démarre une discussion normale dans Discussions.",
@@ -14378,5 +14375,15 @@
   "db959cbdc54ec6cf": "Afficher moins de tâches",
   "009b133f838929a2": ["Afficher les autres tâches (", ["count"], ")"],
   "735f8806d7c49cfd": "Tâches et objectifs",
-  "d25da6ec5951927a": "Objectif"
+  "d25da6ec5951927a": "Objectif",
+  "92f45517601c75b7": "Usine prête",
+  "f8902e47434c73ec": ["Usine ", ["done"], "/", ["total"]],
+  "d7cd265d393540ae": [["domain"], ", ", ["count"], " ouvertes"],
+  "2c69c8f0daa384c8": ["Cluster ", ["name"], ", tâches : ", ["count"]],
+  "eb9dfceb0fa8a839": "Aucune tâche d’Usine ici pour l’instant.",
+  "800262ddfa65c4c0": "Aucun objectif ni tâche personnels ici pour l’instant.",
+  "23bf6e2745a29593": "Afficher toutes les tâches",
+  "72e4a98cd67873a7": ["Afficher Personnel (", ["count"], ")"],
+  "fb21fc40f040850b": ["Afficher Usine (", ["count"], ")"],
+  "c1d513725d0b71dd": "Travail d’Usine lié"
 }

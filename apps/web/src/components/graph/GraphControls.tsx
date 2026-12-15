@@ -1,6 +1,7 @@
 import {
   graphSubject,
   taskBand,
+  taskDomainLabel,
   taskKindLabel,
   type Task,
   type GraphIndex,
@@ -9,6 +10,7 @@ import type {
   EnvironmentId,
   FactoryGraphAction,
   FactoryGraphActionResult,
+  TaskDomain,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { CheckIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
@@ -30,6 +32,7 @@ import { Kbd } from "../ui/kbd";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 
 export interface GraphCommands {
   readonly environmentId: EnvironmentId;
@@ -37,7 +40,9 @@ export interface GraphCommands {
   readonly busy: boolean;
   readonly submit: (input: FactoryGraphAction) => Promise<FactoryGraphActionResult | null>;
 }
-export type Creation = { kind: "create" } | { kind: "add_followup" | "attach_child"; node: Task };
+export type Creation =
+  | { kind: "create"; domain: TaskDomain }
+  | { kind: "add_followup" | "attach_child"; node: Task; domain: TaskDomain };
 
 export function GraphSearch({
   value,
@@ -280,11 +285,12 @@ export function TaskDialog({
   index: GraphIndex;
   commands: GraphCommands;
   onClose: () => void;
-  onCreated: (id: string) => void;
+  onCreated: (id: string, domain: TaskDomain) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const parent = creation.kind === "create" ? null : creation.node;
+  const [chosenDomain, setDomain] = useState(creation.domain);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [acceptance, setAcceptance] = useState("");
@@ -301,6 +307,8 @@ export function TaskDialog({
   const [blocks, setBlocks] = useState<readonly string[]>([]);
   const [requestId] = useState(() => randomUUID());
   const { environmentId, busy, readOnly } = commands;
+  // An incident always belongs to the Factory.
+  const domain = kind === "incident" ? "factory" : chosenDomain;
   const submit = async () => {
     if (!title.trim() || busy || readOnly) return;
     const fields = {
@@ -311,6 +319,7 @@ export function TaskDialog({
       starterPrompt: starterPrompt.trim() || null,
       priority,
       kind,
+      domain,
       mode,
       icon: icon === "auto" ? null : icon,
     };
@@ -324,7 +333,7 @@ export function TaskDialog({
             project: creation.node.project,
           },
     );
-    if (result?.nodeId) onCreated(result.nodeId);
+    if (result?.nodeId) onCreated(result.nodeId, domain);
   };
   const items = [...index.tasks.values()].filter((n) => taskBand(n) !== "completed");
   const titleLabel =
@@ -364,6 +373,24 @@ export function TaskDialog({
               }}
             />
           </Field>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <ToggleGroup
+              aria-label={gt`Domain`}
+              value={[domain]}
+              disabled={kind === "incident"}
+              onValueChange={(values) => {
+                if (values[0] === "factory" || values[0] === "personal") setDomain(values[0]);
+              }}
+            >
+              <Toggle value="factory">{taskDomainLabel("factory", m)}</Toggle>
+              <Toggle value="personal">{taskDomainLabel("personal", m)}</Toggle>
+            </ToggleGroup>
+            <p className="min-w-0 text-2xs text-muted-foreground">
+              {domain === "factory"
+                ? gt`Starts a Factory thread · PR, merge queue & review.`
+                : gt`Starts a normal chat in Chats.`}
+            </p>
+          </div>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <Field label={gt`Kind`}>
               <Choice

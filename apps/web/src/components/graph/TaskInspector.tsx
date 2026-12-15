@@ -3,6 +3,7 @@ import {
   graphSubject,
   landmark,
   leverageLabel,
+  linkedFactoryProgress,
   matchTaskProject,
   taskBand,
   teammate,
@@ -45,7 +46,7 @@ import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { randomUUID } from "../../lib/utils";
-import { Phase, TaskIcon, OwnerPill } from "./GraphCanvas";
+import { FactoryProgress, Phase, TaskIcon, OwnerPill } from "./GraphCanvas";
 import { Choice, TaskPicker, type Creation, type GraphCommands } from "./GraphControls";
 
 function Section({ label, children }: { label: string; children: ReactNode }) {
@@ -590,6 +591,7 @@ export function TaskInspector({
   const done = taskBand(node) === "completed";
   const parked = node.triageState === "parked";
   const leverage = leverageLabel(node, index, m);
+  const factory = linkedFactoryProgress(node, index);
   const act = (
     action: "accept_prereqs" | "promote" | "cram" | "uncram" | "park" | "unpark" | "done",
   ) => void commands.submit({ ...graphSubject(environmentId, node), action });
@@ -777,6 +779,40 @@ export function TaskInspector({
         {!owner ? (
           <AgentControls external={false} node={node} commands={commands} onOpen={onOpen} />
         ) : null}
+        {factory ? (
+          <section className="min-w-0 space-y-2" data-linked-factory="">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-medium text-muted-foreground">
+                <T>Linked Factory work</T>
+              </h3>
+              <FactoryProgress progress={factory} />
+            </div>
+            <ul className="-mx-1.5">
+              {factory.nodes.map((linked) => (
+                <li key={linked.id}>
+                  {/* Selecting a Factory task switches the graph to the Factory tab. */}
+                  <button
+                    type="button"
+                    aria-label={gt`Open ${{ title: linked.title }} in Factory`}
+                    className="group/linked flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    onClick={() => onPick(linked.id)}
+                  >
+                    <span dir="auto" className="min-w-0 grow truncate text-sm">
+                      {landmark(linked)}
+                    </span>
+                    <span className="shrink-0">
+                      <Phase node={linked} />
+                    </span>
+                    <ChevronRightIcon
+                      aria-hidden
+                      className="size-3.5 shrink-0 text-muted-foreground/60 group-hover/linked:text-foreground"
+                    />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         <Relationships node={node} index={index} commands={commands} onPick={onPick} />
         {!readOnly ? (
           <div className="flex flex-wrap gap-1 border-t border-border/70 pt-3">
@@ -784,7 +820,7 @@ export function TaskInspector({
               size="xs"
               variant="ghost"
               disabled={busy}
-              onClick={() => onCreate({ kind: "add_followup", node })}
+              onClick={() => onCreate({ kind: "add_followup", node, domain })}
             >
               <PlusIcon />
               <T>Add follow-up</T>
@@ -794,7 +830,7 @@ export function TaskInspector({
                 size="xs"
                 variant="ghost"
                 disabled={busy}
-                onClick={() => onCreate({ kind: "attach_child", node })}
+                onClick={() => onCreate({ kind: "attach_child", node, domain })}
               >
                 <PlusIcon />
                 <T>Add blocking child</T>
