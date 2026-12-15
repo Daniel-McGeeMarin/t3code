@@ -36,7 +36,7 @@ jobs:
   build_apk:
     name: Build & Sign Android arm64 APK
     if: github.event_name != 'workflow_dispatch' || inputs.apk_release_tag == ''
-    runs-on: ubuntu-24.04
+    runs-on: graphide-large
     timeout-minutes: 55
     outputs:
       base: ${{ steps.version.outputs.base }}
@@ -103,12 +103,54 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Cache Android SDK
+        id: android_sdk_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/android-sdk
+          key: fork-android-sdk-v1-37-27.1.12297006
+
+      - name: Ensure Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}" && -d "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}/build-tools/37.0.0" ]]; then
+            echo "Using preinstalled Android SDK at ${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+            exit 0
+          fi
+          SDK_DIR="$HOME/android-sdk"
+          mkdir -p "$SDK_DIR"
+          if [[ ! -d "$SDK_DIR/build-tools/37.0.0" || ! -d "$SDK_DIR/platforms/android-37" || ! -d "$SDK_DIR/ndk/27.1.12297006" ]]; then
+            command -v unzip >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq unzip; }
+            if [[ ! -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]]; then
+              curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$RUNNER_TEMP/cmdline-tools.zip"
+              rm -rf "$SDK_DIR/cmdline-tools/latest" "$RUNNER_TEMP/cmdline-extract"
+              mkdir -p "$SDK_DIR/cmdline-tools" "$RUNNER_TEMP/cmdline-extract"
+              unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$RUNNER_TEMP/cmdline-extract"
+              mv "$RUNNER_TEMP/cmdline-extract/cmdline-tools" "$SDK_DIR/cmdline-tools/latest"
+              rm -rf "$RUNNER_TEMP/cmdline-tools.zip" "$RUNNER_TEMP/cmdline-extract"
+            fi
+            SDKMGR="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+            yes | "$SDKMGR" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
+            "$SDKMGR" --sdk_root="$SDK_DIR" \
+              "platform-tools" \
+              "build-tools;37.0.0" \
+              "platforms;android-37" \
+              "ndk;27.1.12297006" \
+              "cmake;3.22.1"
+          fi
+          {
+            echo "ANDROID_HOME=$SDK_DIR"
+            echo "ANDROID_SDK_ROOT=$SDK_DIR"
+          } >> "$GITHUB_ENV"
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+
       - name: Setup Gradle & ccache
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ccache zip
+          sudo apt-get install -y -qq ccache zip unzip
           mkdir -p "$HOME/.gradle" "$HOME/.cache/ccache"
           printf 'org.gradle.caching=true\norg.gradle.daemon=false\norg.gradle.parallel=true\n' > "$HOME/.gradle/gradle.properties"
           {
@@ -216,7 +258,7 @@ jobs:
     name: Publish Signed F-Droid Repo (GitHub Pages)
     needs: [build_apk]
     if: always() && (needs.build_apk.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.apk_release_tag != ''))
-    runs-on: ubuntu-24.04
+    runs-on: graphide-small
     timeout-minutes: 10
     environment:
       name: github-pages
@@ -251,10 +293,45 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Cache Android build-tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/android-sdk-min
+          key: fork-android-buildtools-v1-37.0.0
+
+      - name: Ensure Android build-tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}" && -d "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}/build-tools/37.0.0" ]]; then
+            exit 0
+          fi
+          SDK_DIR="$HOME/android-sdk-min"
+          mkdir -p "$SDK_DIR"
+          if [[ ! -d "$SDK_DIR/build-tools/37.0.0" ]]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq unzip
+            if [[ ! -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]]; then
+              curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$RUNNER_TEMP/cmdline-tools.zip"
+              rm -rf "$SDK_DIR/cmdline-tools/latest" "$RUNNER_TEMP/cmdline-extract"
+              mkdir -p "$SDK_DIR/cmdline-tools" "$RUNNER_TEMP/cmdline-extract"
+              unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$RUNNER_TEMP/cmdline-extract"
+              mv "$RUNNER_TEMP/cmdline-extract/cmdline-tools" "$SDK_DIR/cmdline-tools/latest"
+              rm -rf "$RUNNER_TEMP/cmdline-tools.zip" "$RUNNER_TEMP/cmdline-extract"
+            fi
+            SDKMGR="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+            yes | "$SDKMGR" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
+            "$SDKMGR" --sdk_root="$SDK_DIR" "build-tools;37.0.0"
+          fi
+          {
+            echo "ANDROID_HOME=$SDK_DIR"
+            echo "ANDROID_SDK_ROOT=$SDK_DIR"
+          } >> "$GITHUB_ENV"
+
       - name: Install modern fdroidserver (Android 15/16+ APK support)
         shell: bash
         run: |
           set -euo pipefail
+          python3 -m venv --help >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq python3-venv; }
           python3 -m venv "$RUNNER_TEMP/fdroid-venv"
           "$RUNNER_TEMP/fdroid-venv/bin/pip" install --quiet --upgrade pip
           "$RUNNER_TEMP/fdroid-venv/bin/pip" install --quiet fdroidserver
