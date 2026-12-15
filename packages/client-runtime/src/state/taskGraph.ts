@@ -43,20 +43,6 @@ export type TaskPhase =
   | "starting"
   | "failed";
 
-export function slotUsageLabel(
-  { used, cap, incidentBorrowed }: FactoryGraphResponse["activeSlots"],
-  resolve: M = mFallback,
-) {
-  if (used === null || cap === null) return null;
-  if (incidentBorrowed && incidentBorrowed > 0 && incidentBorrowed <= used) {
-    const personal = used - incidentBorrowed;
-    return resolve(
-      msg`${{ personal }} of ${{ cap }} personal slots used · ${{ incidentBorrowed }} reserved for incidents`,
-    );
-  }
-  return resolve(msg`${{ used }} of ${{ cap }} slots in use`);
-}
-
 export function taskBand(node: Task): TaskBand {
   if (node.doneAt || node.status === "done") return "completed";
   if (node.triageState === "parked") return "parked";

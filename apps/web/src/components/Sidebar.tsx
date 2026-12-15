@@ -3930,7 +3930,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             focusRow && !focusWaiting ? focusRowLabel(focusRow.row, messages) : null
                           }
                           focusWaiting={focusWaiting}
-                          focusWall={Boolean(focusRow?.row.wall)}
+                          focusWall={Boolean(focusRow?.row.inRoster && focusRow.row.wall)}
+                          focusMuted={focusRow ? !focusRow.row.inRoster : undefined}
+                          rosterKey={focusRow?.row.rosterKey}
+                          rosterAction={focusRow ? focus.rosterActionFor(focusRow.row) : undefined}
+                          onRosterAction={focus.changeRoster}
                           taskPriority={
                             focusRow
                               ? taskPriorityTag(focusRow.row.priority, focusRow.row.errand)
@@ -3938,7 +3942,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           }
                           focusBadgeKind={focusRow?.row.badgeKind}
                           countdown={
-                            focusRow && (focusRow.lane === "working" || focusRow.lane === "blocked")
+                            focusRow && !focusRow.row.badgeKind
                               ? focusCountdown(focusRow.row.deadlineAt, focus.now, messages)
                               : null
                           }

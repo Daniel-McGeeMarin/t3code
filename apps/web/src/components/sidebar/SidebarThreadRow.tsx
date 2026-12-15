@@ -57,6 +57,7 @@ import {
   MessageCircleQuestionIcon,
   PinIcon,
   PinOffIcon,
+  PlusIcon,
   ShieldQuestionIcon,
   SquarePenIcon,
   TerminalIcon,
@@ -698,6 +699,12 @@ type SidebarThreadRowProps = {
   focusBadgeKind?: FocusBadgeKind | undefined;
   /** The thread waits on something outside it, so a finished turn is not Done. */
   focusWaiting?: boolean;
+  /** Off the Factory lineup: the row keeps its status but never in an attention color. */
+  focusMuted?: boolean | undefined;
+  /** The one-click lineup control this row offers, with the roster key it acts on. */
+  rosterAction?: "add" | "remove" | undefined;
+  rosterKey?: string | undefined;
+  onRosterAction?: ((key: string, action: "add" | "remove") => void) | undefined;
   thread: SidebarThreadSummary;
   // "folder" is a one-line row inside a boring sidebar project folder;
   // "folder-multiline" adds the card's top and bottom line items under it.
@@ -1019,7 +1026,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                           className: "text-success-foreground",
                         }
                       : null;
-  const topStatus =
+  const liveStatus =
     status === "connecting" || status === "reconnecting" || status === "offline"
       ? {
           label:
@@ -1040,6 +1047,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         : props.focusWaiting && runStatus?.icon === "done"
           ? null
           : runStatus;
+  const topStatus =
+    props.focusMuted && liveStatus
+      ? { ...liveStatus, className: "text-sidebar-muted-foreground" }
+      : liveStatus;
   const isWokeStatus = topStatus?.icon === "woke";
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
@@ -1198,7 +1209,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   // Closing here, not just masking, keeps the menu from reopening when the button returns.
   if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
   const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
-  const hasStatusSlotControls = props.settlementSupported || showSnoozeButton || hasUnsentDraft;
+  const rosterAction = props.rosterKey && props.onRosterAction ? props.rosterAction : undefined;
+  const hasStatusSlotControls =
+    props.settlementSupported || showSnoozeButton || hasUnsentDraft || rosterAction !== undefined;
+  const handleRosterClick = (event: ReactMouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (rosterAction && props.rosterKey) props.onRosterAction?.(props.rosterKey, rosterAction);
+  };
   const jumpHintLabel = snoozeMenuOpen ? null : props.jumpLabel;
   const handlePrClick = (event: ReactMouseEvent<HTMLElement>, targetUrl?: string) => {
     const url = targetUrl ?? pr?.url ?? currentLinkedPr?.url;
@@ -2268,6 +2286,29 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       snoozeMenuOpen && "pointer-events-auto static opacity-100",
                     )}
                   >
+                    {rosterAction ? (
+                      <SharedTooltipTrigger
+                        render={
+                          <button
+                            type="button"
+                            data-roster-action={rosterAction}
+                            aria-label={
+                              rosterAction === "add" ? gt`Add to lineup` : gt`Remove from lineup`
+                            }
+                            onClick={handleRosterClick}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            className="inline-flex cursor-pointer items-center rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground"
+                          />
+                        }
+                        label={rosterAction === "add" ? gt`Add to lineup` : gt`Remove from lineup`}
+                      >
+                        {rosterAction === "add" ? (
+                          <PlusIcon className="size-3.5" />
+                        ) : (
+                          <XIcon className="size-3.5" />
+                        )}
+                      </SharedTooltipTrigger>
+                    ) : null}
                     {hasUnsentDraft ? (
                       <SharedTooltipTrigger
                         render={

@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { preferredGraphEnvironment } from "@t3tools/client-runtime/state/focus";
+import { useFactoryLineup } from "../../hooks/useFactoryRoster";
 import { useClientSettings } from "../../hooks/useSettings";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
@@ -9,7 +10,6 @@ import {
   graphIndex,
   initialGraphFilter,
   revealFilter,
-  slotUsageLabel,
   taskDomainLabel,
   visibleTask,
   type GraphFilter,
@@ -51,6 +51,7 @@ import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { RosterStepper } from "../sidebar/RosterStepper";
 import { SidebarInset } from "../ui/sidebar";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
@@ -333,6 +334,7 @@ function LoadedGraph({
   const m = useMessages();
   const { environmentId } = data;
   const commands = useGraphCommands(environmentId, readOnly);
+  const lineup = useFactoryLineup();
   const [filter, setFilter] = useState<GraphFilter>(initialGraphFilter);
   const [creation, setCreation] = useState<Creation | null>(null);
   const index = graphIndex(data);
@@ -461,9 +463,21 @@ function LoadedGraph({
                   className="size-3 shrink-0 motion-safe:animate-spin"
                 />
               ) : null}
-              <span className="truncate">
-                {readOnly ? <T>Read only</T> : slotUsageLabel(data.activeSlots, m)}
-              </span>
+              {readOnly ? (
+                <span className="truncate">
+                  <T>Read only</T>
+                </span>
+              ) : filter.domainScope === "factory" ? (
+                <>
+                  <span className="truncate" data-graph-lineup="">
+                    {gt`Lineup ${{ filled: lineup.roster.filled }}/${{ size: lineup.roster.size }}`}
+                  </span>
+                  <RosterStepper
+                    size={lineup.roster.size}
+                    onResize={(delta) => lineup.resize(delta, lineup.roster)}
+                  />
+                </>
+              ) : null}
             </div>
           </div>
           {clusters.length ? (
@@ -500,6 +514,7 @@ function LoadedGraph({
           <GraphCanvas
             data={data}
             index={index}
+            lineupKeys={lineup.roster.keys}
             filter={filter}
             selected={selected}
             onPick={pick}
@@ -514,6 +529,7 @@ function LoadedGraph({
             node={node}
             commands={commands}
             index={index}
+            lineup={lineup}
             onPick={pick}
             onClose={() => onPick()}
             onCreate={setCreation}

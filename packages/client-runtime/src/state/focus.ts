@@ -1,6 +1,13 @@
-import { hasChangeSummary, incidentVerdict } from "@t3tools/contracts";
+import {
+  DEFAULT_FACTORY_ROSTER_SETTINGS,
+  hasChangeSummary,
+  incidentVerdict,
+  MAX_FACTORY_ROSTER_SIZE,
+  MIN_FACTORY_ROSTER_SIZE,
+} from "@t3tools/contracts";
 import type {
   EnvironmentId,
+  FactoryRosterSettings,
   FactoryGraphNode,
   FactoryOpsStrip,
   FocusIncident,
@@ -19,7 +26,8 @@ import type { EnvironmentThreadShell } from "./models.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import { resolveThreadListStatus } from "./threadStatus.ts";
 
-const MAX_ATTENTION_SLOTS = 4;
+/** Stale keys of shipped work stay in settings, so each list keeps only its newest entries. */
+const ROSTER_KEY_LIMIT = 200;
 const QUICK_TURN_MS = 120_000;
 export const focusLanes = ["blocked", "now", "waiting", "working"] as const;
 export type FocusLane = (typeof focusLanes)[number];
@@ -109,13 +117,14 @@ export interface FocusThreadRow {
   readonly priority?: FocusPriority;
   readonly errand?: boolean;
   readonly rank: number;
+  readonly rosterKey: string;
+  readonly inRoster: boolean;
   readonly thread: EnvironmentThreadShell;
   readonly deadlineAt: string | null;
   readonly receded: boolean;
   readonly overview?: FocusOverview;
   readonly wall?: FocusItem["kind"];
   readonly slot?: number;
-  readonly crammedAt?: string;
   readonly queueTopAt?: string;
   readonly externalWait?: boolean;
   readonly waitingOn?: string;
@@ -129,6 +138,8 @@ export interface FocusTaskRow {
   readonly domain?: TaskDomain;
   readonly environmentId: EnvironmentId;
   readonly nodeId: string;
+  readonly rosterKey: string;
+  readonly inRoster: boolean;
   readonly title: string;
   readonly landmark?: string;
   readonly priority?: FocusPriority;
@@ -162,8 +173,90 @@ export function focusRowKey(row: FocusRow) {
     : scopedThreadKey({ environmentId: row.thread.environmentId, threadId: row.thread.id });
 }
 
+/** A task and the chat it starts share one key, so a locked task keeps its slot once started. */
+export function taskRosterKey(nodeId: string) {
+  return `node:${nodeId}`;
+}
+
+export function threadRosterKey(
+  thread: Pick<EnvironmentThreadShell, "id" | "environmentId">,
+  servers: readonly FocusServer[],
+) {
+  const board = servers.find((s) => s.environmentId === thread.environmentId)?.board;
+  const link =
+    board?.environmentId === thread.environmentId
+      ? board.taskLinks?.find((t) => t.threadId === thread.id)
+      : undefined;
+  return link ? taskRosterKey(link.nodeId) : `thread:${thread.environmentId}:${thread.id}`;
+}
+
+export function focusRosterKey(row: FocusRow) {
+  return row.rosterKey;
+}
+
+const without = (keys: readonly string[], key: string) => keys.filter((k) => k !== key);
+const withKey = (keys: readonly string[], key: string) =>
+  [...without(keys, key), key].slice(-ROSTER_KEY_LIMIT);
+
+/** A manual removal leaves its slot open. Only shipped or settled work is replaced automatically. */
+export function removeFromRoster(
+  roster: FactoryRosterSettings,
+  key: string,
+): FactoryRosterSettings {
+  return {
+    ...roster,
+    locked: without(roster.locked, key),
+    benched: withKey(roster.benched, key),
+    emptySlots: Math.min(roster.size, roster.emptySlots + 1),
+  };
+}
+
+export function addToRoster(roster: FactoryRosterSettings, key: string): FactoryRosterSettings {
+  return {
+    ...roster,
+    locked: roster.locked.includes(key) ? roster.locked : withKey(roster.locked, key),
+    benched: without(roster.benched, key),
+    emptySlots: Math.max(0, roster.emptySlots - 1),
+  };
+}
+
+/** Shrinking trims an open slot first. With none open, the trailing members move to the bench and keep running. */
+export function resizeRoster(
+  roster: FactoryRosterSettings,
+  delta: 1 | -1,
+  activeRosterKeys: readonly string[] = [],
+): FactoryRosterSettings {
+  if (delta === 1) return { ...roster, size: Math.min(MAX_FACTORY_ROSTER_SIZE, roster.size + 1) };
+  const size = Math.max(MIN_FACTORY_ROSTER_SIZE, roster.size - 1);
+  if (size === roster.size) return roster;
+  if (roster.emptySlots > 0) return { ...roster, size, emptySlots: roster.emptySlots - 1 };
+  const trailing = activeRosterKeys.slice(size);
+  return {
+    ...roster,
+    size,
+    locked: roster.locked.filter((key) => !trailing.includes(key)),
+    benched: trailing.reduce(withKey, roster.benched),
+  };
+}
+
+export function fillEmptyRosterSlots(roster: FactoryRosterSettings): FactoryRosterSettings {
+  return { ...roster, emptySlots: 0 };
+}
+
+/** Only lineup members may chime, notify or raise a badge. */
+export function isThreadMutedByRoster(
+  thread: Pick<EnvironmentThreadShell, "id" | "environmentId" | "isFactory">,
+  servers: readonly FocusServer[],
+  rosterKeys: ReadonlySet<string>,
+) {
+  return isFactoryThread(thread, servers) && !rosterKeys.has(threadRosterKey(thread, servers));
+}
+
 export function focusWaitingReason(row: FocusRow, lane: FocusLane) {
-  return row.kind === "thread" && lane === "working" && !row.wall ? row.waitingOn : undefined;
+  // A lineup member keeps its slot while it waits, so the reason shows there as on the bench.
+  return row.kind === "thread" && (lane === "working" || lane === "now") && !row.wall
+    ? row.waitingOn
+    : undefined;
 }
 
 export function focusBadgeLabel(badgeKind: FocusBadgeKind, resolve: M = mFallback) {
@@ -194,7 +287,6 @@ export interface FocusShelf {
   readonly rows: readonly FocusRow[];
   readonly status: FocusServer["status"] | "partial";
   readonly asOf: string | null;
-  readonly over: number;
 }
 
 export type FocusExpansion = Readonly<Record<FocusLane, boolean>> & {
@@ -229,7 +321,22 @@ export interface CustomerWatchItem {
   readonly tone: "amber" | "green" | "red";
   readonly stale: boolean;
 }
+export interface FocusRoster {
+  readonly size: number;
+  readonly filled: number;
+  /** Slots a manual removal left open. They stay open until the user fills them. */
+  readonly emptySlots: number;
+  /** Member keys in slot order. */
+  readonly keys: ReadonlySet<string>;
+  readonly benchedKeys: ReadonlySet<string>;
+  /** Live Factory work outside the lineup, benched or queued. */
+  readonly offKeys: ReadonlySet<string>;
+}
+export function rosterHasOpenSlot(roster: FocusRoster) {
+  return roster.filled < roster.size;
+}
 export interface FocusView {
+  readonly roster: FocusRoster;
   readonly watch: readonly CustomerWatchItem[];
   readonly extraBlocked: readonly FocusRow[];
   readonly shelves: Record<FocusLane, FocusShelf>;
@@ -575,44 +682,64 @@ function shelfStatus(
   return "live";
 }
 
-interface NowCandidate {
+interface RosterCandidate {
   readonly row: FocusRow;
-  readonly crammedAt: string;
+  readonly state: "blocked" | "now" | "working";
   readonly queueTopAt: string;
   readonly priority: number;
   readonly unlocksCount: number;
   readonly coreLever: boolean;
-  readonly updatedAt: string;
+  /** Started chats come before unstarted tasks, oldest first, so activity never reshuffles the lineup. */
+  readonly tie: number;
 }
 
-function compareNowImportance(a: NowCandidate, b: NowCandidate) {
+function compareImportance(a: RosterCandidate, b: RosterCandidate) {
   return (
-    Number(b.crammedAt !== "") - Number(a.crammedAt !== "") ||
-    b.crammedAt.localeCompare(a.crammedAt) ||
     Number(b.queueTopAt !== "") - Number(a.queueTopAt !== "") ||
     b.queueTopAt.localeCompare(a.queueTopAt) ||
     a.priority - b.priority ||
     b.unlocksCount - a.unlocksCount ||
     Number(b.coreLever) - Number(a.coreLever) ||
-    b.updatedAt.localeCompare(a.updatedAt)
+    Number(b.row.kind === "thread") - Number(a.row.kind === "thread") ||
+    a.tie - b.tie
   );
 }
 
-function admitNowCandidates(candidates: readonly NowCandidate[]) {
-  const sorted = [...candidates].sort(compareNowImportance);
-  const admitted: FocusRow[] = [];
-  const overflow: FocusRow[] = [];
-  for (const candidate of sorted) {
-    if (candidate.crammedAt !== "" || admitted.length < MAX_ATTENTION_SLOTS) {
-      admitted.push({ ...candidate.row, slot: admitted.length + 1 });
-    } else {
-      overflow.push(candidate.row);
-    }
+/** Locked members keep their slots in lock order. The best of the rest fill what the user left to auto-fill. */
+function dealRoster(candidates: readonly RosterCandidate[], settings: FactoryRosterSettings) {
+  const size = Math.min(
+    MAX_FACTORY_ROSTER_SIZE,
+    Math.max(MIN_FACTORY_ROSTER_SIZE, Math.trunc(settings.size)),
+  );
+  const reserved = Math.min(size, Math.max(0, Math.trunc(settings.emptySlots)));
+  const benched = new Set(settings.benched);
+  const lockOrder = new Map(settings.locked.map((key, index) => [key, index]));
+  const eligible = candidates.filter((c) => !benched.has(c.row.rosterKey));
+  const members = eligible
+    .filter((c) => lockOrder.has(c.row.rosterKey))
+    .sort((a, b) => lockOrder.get(a.row.rosterKey)! - lockOrder.get(b.row.rosterKey)!)
+    .slice(0, size);
+  const taken = new Set(members);
+  for (const candidate of eligible
+    .filter((c) => !lockOrder.has(c.row.rosterKey))
+    .sort(compareImportance)) {
+    if (members.length >= size - reserved) break;
+    members.push(candidate);
+    taken.add(candidate);
   }
+  const off = candidates.filter((c) => !taken.has(c));
   return {
-    now: admitted,
-    overflow,
-    over: Math.max(0, admitted.length - MAX_ATTENTION_SLOTS),
+    members,
+    off,
+    benched,
+    roster: {
+      size,
+      filled: members.length,
+      emptySlots: Math.min(reserved, size - members.length),
+      keys: new Set(members.map((c) => c.row.rosterKey)),
+      benchedKeys: benched,
+      offKeys: new Set(off.map((c) => c.row.rosterKey)),
+    } satisfies FocusRoster,
   };
 }
 
@@ -699,6 +826,8 @@ export function selectPersonalTasks(input: {
         domain: task.domain ?? "personal",
         environmentId,
         nodeId: task.nodeId,
+        rosterKey: taskRosterKey(task.nodeId),
+        inRoster: false,
         title: task.title,
         ...(task.landmark ? { landmark: task.landmark } : {}),
         ...(priority ? { priority } : {}),
@@ -743,6 +872,7 @@ export function selectFocus(input: {
   readonly highPriorityThreadKeys?: ReadonlySet<string> | undefined;
   readonly environmentId?: EnvironmentId | null;
   readonly preferredEnvironmentId?: EnvironmentId | null;
+  readonly roster?: FactoryRosterSettings;
   readonly now: string;
 }): FocusView {
   const servers = input.environmentId
@@ -783,8 +913,11 @@ export function selectFocus(input: {
     !t.archivedAt &&
     !t.deletedAt &&
     byEnvironment.has(t.environmentId) &&
-    (t.isFactory === true || factoryThreadKeys.has(keyOf(t))) &&
-    (!input.scopedProjectKeys || input.scopedProjectKeys.has(scopedProjectKey(t)));
+    (t.isFactory === true || factoryThreadKeys.has(keyOf(t)));
+  // The lineup is dealt across every project, then the shelves show the scoped part of it.
+  const inScope = (row: FocusRow) =>
+    !input.scopedProjectKeys ||
+    (row.kind === "thread" && input.scopedProjectKeys.has(scopedProjectKey(row.thread)));
   const admit = (key: string, lane: FocusLane) => {
     const t = known.get(key);
     if (!t || t.deletedAt || t.archivedAt) {
@@ -810,7 +943,7 @@ export function selectFocus(input: {
       const key = scopedThreadKey({ environmentId, threadId: t.threadId });
       tasks.set(key, t);
       linkedNodeIds.add(t.nodeId);
-      if (t.crammedAt || t.queueTopAt) admit(key, "now");
+      if (t.queueTopAt) admit(key, "now");
     }
     for (const row of board.stages ?? []) {
       const key = scopedThreadKey({ environmentId, threadId: row.threadId });
@@ -868,16 +1001,14 @@ export function selectFocus(input: {
         continue;
       if (
         slot.activeSlot !== undefined &&
-        (slot.activeSlot < 1 || slot.activeSlot > MAX_ATTENTION_SLOTS)
+        (slot.activeSlot < 1 || slot.activeSlot > MAX_FACTORY_ROSTER_SIZE)
       )
         continue;
       slots.set(key, slot);
     }
   }
   const now = Date.parse(input.now);
-  const blocked: FocusThreadRow[] = [];
-  const working: FocusThreadRow[] = [];
-  const nowCandidates: NowCandidate[] = [];
+  const candidates: RosterCandidate[] = [];
   for (const [key, thread] of listed) {
     if (!permitted(thread) || incidents.has(key)) continue;
     const wall = walls.get(key);
@@ -900,9 +1031,7 @@ export function selectFocus(input: {
     if (workflow && !stage && !task && !slot && wait?.source !== "checkin" && !human) continue;
     const plan = stage === "plan" || (!stage && planning.has(key));
     const requested = reviewRequests.has(key);
-    const crammedAt = task?.crammedAt ?? "";
     const queueTopAt = task?.queueTopAt ?? "";
-    const crammed = crammedAt !== "";
     const background =
       stage === "working" ||
       stage === "waiting" ||
@@ -940,31 +1069,28 @@ export function selectFocus(input: {
           high ||
           steering ||
           (!active && (task?.planReady || queueTopAt !== ""))));
-    // Explicit cram ALWAYS wins, even when a review thread has an old background child running.
-    const lane: "blocked" | "now" | "working" | null = human
+    const phase: RosterCandidate["state"] | null = human
       ? "blocked"
-      : crammed
-        ? "now"
-        : background || (active && !quickPlan)
-          ? "working"
-          : ready
+      : background || (active && !quickPlan)
+        ? "working"
+        : ready
+          ? "now"
+          : commitment && (plan || !wait)
             ? "now"
-            : commitment && (plan || !wait)
-              ? "now"
-              : wait
-                ? "working"
-                : null;
-    if (!lane) continue;
+            : wait
+              ? "working"
+              : null;
+    if (!phase) continue;
     const badgeKind: FocusBadgeKind | undefined =
-      lane === "now" ? (ready ? "review" : "plan") : undefined;
+      phase === "now" ? (ready ? "review" : "plan") : undefined;
     const rank =
-      lane === "blocked"
+      phase === "blocked"
         ? explicit
           ? 0
           : status === "approval"
             ? 1
             : 2
-        : lane === "working"
+        : phase === "working"
           ? 8
           : badgeKind === "review" || plan
             ? 4
@@ -974,6 +1100,8 @@ export function selectFocus(input: {
       ...(badgeKind ? { badgeKind } : {}),
       thread,
       rank,
+      rosterKey: task ? taskRosterKey(task.nodeId) : `thread:${thread.environmentId}:${thread.id}`,
+      inRoster: false,
       ...(priority ? { priority } : {}),
       ...(errand ? { errand } : {}),
       receded: state.status !== "live",
@@ -981,27 +1109,22 @@ export function selectFocus(input: {
         wall?.deadlineAt ?? record?.checkAfter ?? wait?.deadlineAt ?? slot?.deadlineAt ?? null,
       ...(wall ? { wall: wall.kind } : {}),
       ...(stage ? { stage } : {}),
-      ...(crammedAt ? { crammedAt } : {}),
       ...(queueTopAt ? { queueTopAt } : {}),
-      ...(lane === "working" && (wait || stage === "waiting") ? { externalWait: true } : {}),
+      ...(phase === "working" && (wait || stage === "waiting") ? { externalWait: true } : {}),
       ...(stage === "waiting" && record?.waitingOn ? { waitingOn: record.waitingOn } : {}),
       ...(overview ? { overview } : {}),
     };
-    if (lane === "blocked") blocked.push(row);
-    else if (lane === "working") working.push(row);
-    else {
-      nowCandidates.push({
-        row,
-        crammedAt,
-        queueTopAt,
-        priority: priority ? priorities.indexOf(priority) : priorities.length,
-        unlocksCount: task?.unlocksCount ?? 0,
-        coreLever: task?.coreLever ?? false,
-        updatedAt: thread.updatedAt,
-      });
-    }
+    candidates.push({
+      row,
+      state: phase,
+      queueTopAt,
+      priority: priority ? priorities.indexOf(priority) : priorities.length,
+      unlocksCount: task?.unlocksCount ?? 0,
+      coreLever: task?.coreLever ?? false,
+      tie: Date.parse(thread.createdAt) || 0,
+    });
   }
-  if (!input.scopedProjectKeys) {
+  {
     const seenTasks = new Set<string>();
     for (const s of orderServersForSharedTasks(servers, input.preferredEnvironmentId)) {
       const { board, environmentId } = s;
@@ -1018,6 +1141,8 @@ export function selectFocus(input: {
           domain: task.domain ?? "factory",
           environmentId,
           nodeId: task.nodeId,
+          rosterKey: taskRosterKey(task.nodeId),
+          inRoster: false,
           title: task.title,
           ...(task.landmark ? { landmark: task.landmark } : {}),
           ...(priority ? { priority } : {}),
@@ -1033,36 +1158,48 @@ export function selectFocus(input: {
           revision: task.revision,
           receded: s.status !== "live",
         };
-        nowCandidates.push({
+        candidates.push({
           row,
-          crammedAt: task.crammedAt ?? "",
+          state: "now",
           queueTopAt: task.queueTopAt ?? "",
           priority: priority ? priorities.indexOf(priority) : priorities.length,
           unlocksCount: task.unlocksCount,
           coreLever: task.coreLever ?? false,
-          updatedAt: task.updatedAt,
+          tie: -(Date.parse(task.updatedAt) || 0),
         });
       }
     }
   }
+  const dealt = dealRoster(candidates, input.roster ?? DEFAULT_FACTORY_ROSTER_SETTINGS);
+  // Attention gate: only a lineup member reaches Blocked or the lineup itself.
+  const blocked: FocusThreadRow[] = [];
+  const lineup: FocusRow[] = [];
+  dealt.members.forEach((member, index) => {
+    const row = { ...member.row, inRoster: true, slot: index + 1 };
+    if (!inScope(row)) return;
+    if (row.kind === "thread" && member.state === "blocked") blocked.push(row);
+    else lineup.push(row);
+  });
   blocked.sort((a, b) => a.rank - b.rank);
   const extraBlocked = blocked.splice(2);
-  const admitted = admitNowCandidates(nowCandidates);
-  const deadline = (row: FocusThreadRow) =>
-    row.deadlineAt ? Date.parse(row.deadlineAt) : Infinity;
-  working.sort((a, b) => deadline(a) - deadline(b));
+  // Off the lineup, queued reviews, plans and starts wait to be dealt in. The rest sit on the bench.
+  const queued = dealt.off
+    .filter((c) => c.state === "now" && !dealt.benched.has(c.row.rosterKey))
+    .sort(compareImportance);
+  const bench = dealt.off.filter((c) => !queued.includes(c)).map((c) => c.row);
+  const deadline = (row: FocusRow) => (row.deadlineAt ? Date.parse(row.deadlineAt) : Infinity);
+  bench.sort((a, b) => deadline(a) - deadline(b));
   const rows: Record<FocusLane, readonly FocusRow[]> = {
     blocked,
-    now: admitted.now,
-    waiting: admitted.overflow,
-    working,
+    now: lineup,
+    waiting: queued.map((c) => c.row).filter(inScope),
+    working: bench.filter(inScope),
   };
   const asOf = servers.flatMap((s) => (s.board ? [s.board.updatedAt] : [])).sort()[0] ?? null;
   const shelf = (lane: FocusLane): FocusShelf => ({
     rows: rows[lane],
     status: shelfStatus(servers, lane, missing.has(lane)),
     asOf,
-    over: lane === "now" ? admitted.over : 0,
   });
   const shelves = {
     blocked: shelf("blocked"),
@@ -1071,11 +1208,13 @@ export function selectFocus(input: {
     working: shelf("working"),
   };
   return {
+    roster: dealt.roster,
     watch,
     extraBlocked,
     shelves,
     empty:
       !watch.length &&
+      dealt.roster.emptySlots === 0 &&
       focusLanes.every((lane) => !rows[lane].length && shelves[lane].status === "live"),
     signIn: servers.filter((s) => s.status === "unauthorized").map((s) => s.environmentId),
     retry: servers

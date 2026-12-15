@@ -8,7 +8,9 @@ import {
   ShieldCheckIcon,
   ListChecksIcon,
   CheckIcon,
+  PlusIcon,
   WorkflowIcon,
+  XIcon,
 } from "lucide-react";
 import { TaskMarkdown } from "../graph/TaskMarkdown";
 import { TaskPriorityPill } from "../graph/TaskPriorityPill";
@@ -27,6 +29,7 @@ import {
   isFocusThreadRow,
   PERSONAL_TASK_PREVIEW_COUNT,
   preferredGraphEnvironment,
+  rosterHasOpenSlot,
   selectFocus,
   selectPersonalTasks,
   supportsFocus,
@@ -35,6 +38,7 @@ import {
   defaultFocusExpansion,
   type CustomerWatchItem,
   type FocusLane,
+  type FocusRow,
   type FocusShelf,
   type FocusTaskRow,
   type FocusThreadRow,
@@ -50,6 +54,7 @@ import { T, useGT, useMessages } from "gt-react";
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
+import { useFactoryRosterSettings } from "../../hooks/useFactoryRoster";
 import { useFocusPreference, toggleSidebarFocus } from "../../hooks/useFocusPreference";
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
@@ -62,6 +67,7 @@ import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { RosterStepper } from "./RosterStepper";
 
 export function useSidebarFocus(input: {
   readonly threads: readonly EnvironmentThreadShell[];
@@ -105,7 +111,10 @@ export function useSidebarFocus(input: {
       },
     });
   }, [available, graph, isMobile, router, setOpenMobile]);
-  const view = active ? selectFocus({ ...input, servers, preferredEnvironmentId }) : null;
+  const lineup = useFactoryRosterSettings();
+  const view = active
+    ? selectFocus({ ...input, servers, preferredEnvironmentId, roster: lineup.settings })
+    : null;
   // The Chats tab lists ready personal tasks and goals above its threads.
   const chats = available && !selected && !input.searching;
   const personalTasks = chats ? selectPersonalTasks({ servers, preferredEnvironmentId }) : [];
@@ -143,6 +152,13 @@ export function useSidebarFocus(input: {
       if (!graph) void toggleTaskGraph(router);
     },
     now: input.now,
+    /** A member can leave the lineup. Anything else can join while a slot is open. */
+    rosterActionFor: (row: FocusRow): "add" | "remove" | undefined =>
+      row.inRoster ? "remove" : view && rosterHasOpenSlot(view.roster) ? "add" : undefined,
+    changeRoster: (key: string, action: "add" | "remove") =>
+      action === "add" ? lineup.add(key) : lineup.remove(key),
+    resizeRoster: (delta: 1 | -1) => lineup.resize(delta, view?.roster ?? null),
+    fillRoster: lineup.fill,
     toggle: (lane: FocusLane | "extraBlocked") =>
       setExpanded((current) => ({ ...current, [lane]: !current[lane] })),
   };
@@ -190,9 +206,7 @@ function ShelfStatus({ shelf }: { shelf: FocusShelf }) {
     case "stale":
       return shelf.asOf ? gt`as of ${{ time: focusTime(shelf.asOf) }}` : gt`Offline`;
     case "live":
-      return shelf.over
-        ? gt`${{ count: shelf.rows.length }} · ${{ over: shelf.over }} over`
-        : shelf.rows.length;
+      return shelf.rows.length;
   }
 }
 
@@ -240,9 +254,9 @@ export function FocusShelves({
     );
   const labels = {
     blocked: gt`Blocked`,
-    now: gt`Now`,
+    now: gt`Lineup`,
     waiting: gt`Up next`,
-    working: gt`Working`,
+    working: gt`Bench`,
   } satisfies Record<FocusLane, string>;
   return (
     <>
@@ -255,31 +269,45 @@ export function FocusShelves({
         const pending = shelf.status === "loading";
         return (
           <Fragment key={lane}>
-            <li data-thread-selection-safe className="mx-0.5 mt-1 first:mt-0">
-              <CollapsibleSectionHeader
-                data-sidebar-row={"shelf:focus-" + lane}
-                expanded={expanded[lane]}
-                tone={lane === "blocked" && shelf.rows.length > 0 ? "emphasized" : "muted"}
-                onClick={() => focus.toggle(lane)}
-                accessory={
-                  pending || shelf.status === "unauthorized" ? undefined : (
-                    <span
-                      className={cn(
-                        "shrink-0 font-normal tabular-nums",
-                        shelf.over > 0 && shelf.status === "live" && "text-status-attention",
-                      )}
-                    >
-                      {lane === "waiting" && shelf.status === "live" ? (
-                        `(${shelf.rows.length})`
-                      ) : (
-                        <ShelfStatus shelf={shelf} />
-                      )}
-                    </span>
-                  )
-                }
-              >
-                {labels[lane]}
-              </CollapsibleSectionHeader>
+            <li
+              data-thread-selection-safe
+              className="mx-0.5 mt-1 flex items-center gap-0.5 first:mt-0"
+            >
+              <div className="min-w-0 flex-1">
+                <CollapsibleSectionHeader
+                  data-sidebar-row={"shelf:focus-" + lane}
+                  expanded={expanded[lane]}
+                  tone={lane === "blocked" && shelf.rows.length > 0 ? "emphasized" : "muted"}
+                  onClick={() => focus.toggle(lane)}
+                  accessory={
+                    pending || shelf.status === "unauthorized" ? undefined : (
+                      <span className="shrink-0 font-normal tabular-nums">
+                        {lane === "waiting" && shelf.status === "live" ? (
+                          `(${shelf.rows.length})`
+                        ) : lane === "now" && shelf.status === "live" ? (
+                          // Members asking for you sit in Blocked and still hold their slots.
+                          <span
+                            aria-label={gt`${{ filled: view.roster.filled }} of ${{ size: view.roster.size }} lineup slots filled`}
+                          >
+                            {view.roster.filled}/{view.roster.size}
+                          </span>
+                        ) : (
+                          <ShelfStatus shelf={shelf} />
+                        )}
+                      </span>
+                    )
+                  }
+                >
+                  {labels[lane]}
+                </CollapsibleSectionHeader>
+              </div>
+              {lane === "now" ? (
+                <RosterStepper
+                  className="pe-1"
+                  size={view.roster.size}
+                  onResize={focus.resizeRoster}
+                />
+              ) : null}
             </li>
             {pending ? (
               <li
@@ -297,6 +325,8 @@ export function FocusShelves({
                     row={row}
                     parent={"shelf:focus-" + lane}
                     actions={actions}
+                    rosterAction={focus.rosterActionFor(row)}
+                    onRosterAction={focus.changeRoster}
                   />
                 ) : (
                   <Fragment key={focusRowKey(row)}>
@@ -317,6 +347,38 @@ export function FocusShelves({
                 ),
               )
             )}
+            {lane === "now" && expanded.now && !pending
+              ? Array.from({ length: view.roster.emptySlots }, (_, slot) => (
+                  <li
+                    key={"empty-slot-" + slot}
+                    data-thread-selection-safe
+                    data-roster-empty-slot=""
+                    className="mx-1 flex items-center gap-1 py-0.5"
+                  >
+                    <button
+                      type="button"
+                      className="flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-dashed border-sidebar-border px-2 text-xs text-sidebar-muted-foreground outline-none hover:border-sidebar-foreground/30 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      aria-label={gt`Empty slot. Pick a task in the Graph`}
+                      onClick={focus.openGraph}
+                    >
+                      <PlusIcon aria-hidden className="size-3.5 shrink-0" />
+                      <span className="truncate">
+                        <T>Empty slot</T>
+                      </span>
+                    </button>
+                    {view.shelves.waiting.rows.length ? (
+                      <button
+                        type="button"
+                        className={cn(actionStyle, "text-sidebar-muted-foreground")}
+                        aria-label={gt`Fill empty slots from Up next`}
+                        onClick={focus.fillRoster}
+                      >
+                        <T>Fill</T>
+                      </button>
+                    ) : null}
+                  </li>
+                ))
+              : null}
             {lane === "blocked" && expanded.blocked && view.extraBlocked.length ? (
               <li data-thread-selection-safe>
                 <button
@@ -378,11 +440,15 @@ function FocusTask({
   row,
   parent,
   actions,
+  rosterAction,
+  onRosterAction,
 }: {
   row: FocusTaskRow;
   /** The shelf header this row sits under, for keyboard traversal. */
   parent: string;
   actions: TaskActions;
+  rosterAction?: "add" | "remove" | undefined;
+  onRosterAction?: (key: string, action: "add" | "remove") => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -432,7 +498,7 @@ function FocusTask({
     >
       <div
         className={cn(
-          "flex min-h-9 items-center gap-1 rounded-md pe-1 text-sidebar-foreground hover:bg-sidebar-row-hover",
+          "group/focus-task flex min-h-9 items-center gap-1 rounded-md pe-1 text-sidebar-foreground hover:bg-sidebar-row-hover",
           row.receded && "opacity-60 hover:opacity-100 focus-within:opacity-100",
         )}
       >
@@ -479,6 +545,21 @@ function FocusTask({
         >
           {focusBadgeLabel("start", m)}
         </button>
+        {rosterAction && onRosterAction ? (
+          <button
+            type="button"
+            data-roster-action={rosterAction}
+            aria-label={rosterAction === "add" ? gt`Add to lineup` : gt`Remove from lineup`}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-sidebar-muted-foreground opacity-0 outline-none group-focus-within/focus-task:opacity-100 group-hover/focus-task:opacity-100 pointer-coarse:opacity-100 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            onClick={() => onRosterAction(row.rosterKey, rosterAction)}
+          >
+            {rosterAction === "add" ? (
+              <PlusIcon aria-hidden className="size-3.5" />
+            ) : (
+              <XIcon aria-hidden className="size-3.5" />
+            )}
+          </button>
+        ) : null}
       </div>
     </li>
   );

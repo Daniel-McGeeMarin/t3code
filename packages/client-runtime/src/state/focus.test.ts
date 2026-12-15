@@ -1,4 +1,5 @@
 import {
+  DEFAULT_FACTORY_ROSTER_SETTINGS,
   EnvironmentId,
   ProviderInstanceId,
   RunId,
@@ -14,8 +15,16 @@ import { describe, expect, it } from "vite-plus/test";
 import { previewThreads } from "../threadRowPreviewThreads.ts";
 import { readFocusServer, FocusRequestError } from "./factory.ts";
 import {
+  addToRoster,
+  fillEmptyRosterSlots,
+  isThreadMutedByRoster,
+  removeFromRoster,
+  resizeRoster,
+  rosterHasOpenSlot,
   selectChatThreads,
   selectFocus,
+  taskRosterKey,
+  threadRosterKey,
   selectPersonalTasks,
   focusBadgeLabel,
   focusLanes,
@@ -40,6 +49,9 @@ import {
 } from "./focus.ts";
 
 const rowId = (row: FocusRow) => (row.kind === "task" ? row.nodeId : row.thread.id);
+const lineup = DEFAULT_FACTORY_ROSTER_SETTINGS;
+const roomy = { ...lineup, size: 12 };
+const chatKey = (id: string, environmentId: string = "one") => `thread:${environmentId}:${id}`;
 
 const now = "2026-12-14T10:23:00.000Z";
 const a = EnvironmentId.make("one"),
@@ -161,7 +173,12 @@ describe("Focus", () => {
       { ...shell("guest"), pendingGuestMessageCount: 1 },
     ];
     const servers = [live(board(a, requests)), live(board(b, [item("agent", "needs_human", b)]))];
-    const view = selectFocus({ threads: [...threads, shell("agent", b)], servers, now });
+    const view = selectFocus({
+      threads: [...threads, shell("agent", b)],
+      servers,
+      now,
+      roster: roomy,
+    });
     expect(
       view.shelves.blocked.rows.map((r) =>
         r.kind === "thread" ? r.thread.environmentId + ":" + r.thread.id : r.nodeId,
@@ -385,11 +402,16 @@ describe("Focus", () => {
       waitingOn: "Checks",
       checkAfter: i ? "2026-12-14T11:00:00Z" : "2026-12-14T08:00:00-08:00",
     }));
-    const { shelves } = selectFocus({ servers: [live({ ...board(), stages })], threads, now });
+    const { shelves } = selectFocus({
+      servers: [live({ ...board(), stages })],
+      threads,
+      now,
+      roster: { ...lineup, benched: [chatKey("later"), chatKey("first")] },
+    });
     expect(shelves.working.rows.map(rowId)).toEqual(["first", "later"]);
     expect(shelves.working.rows[0]?.deadlineAt).toBe(stages[1]?.checkAfter);
   });
-  it("keeps active errands in Working and requires evidence for review after completion", () => {
+  it("keeps active errands badge-free and requires evidence for review after completion", () => {
     const active = {
       ...shell("manual"),
       latestUserAuthoredMessageAt: now,
@@ -414,9 +436,12 @@ describe("Focus", () => {
     ];
     const threads = [tagged, triaged];
     const view = selectFocus({ servers, threads, now });
-    expect(view.shelves.now.rows).toEqual([]);
-    expect(view.shelves.working.rows.map(rowId)).toEqual(["manual", "triaged"]);
-    expect(view.shelves.working.rows[1]).toMatchObject({ priority: "p3", errand: true });
+    expect(view.shelves.now.rows.map((r) => [rowId(r), r.badgeKind])).toEqual([
+      ["triaged", undefined],
+      ["manual", undefined],
+    ]);
+    expect(view.shelves.working.rows).toEqual([]);
+    expect(view.shelves.now.rows[0]).toMatchObject({ priority: "p3", errand: true });
     const completed = threads.map((t) => ({
       ...t,
       runtime: null,
@@ -433,7 +458,7 @@ describe("Focus", () => {
       selectFocus({ servers, threads: completed, now }).shelves.now.rows.map((r) => focusRowKey(r)),
     ).toEqual([]);
   });
-  it("merges Review, Plan, and threadless Start tasks into one unified Now shelf and drains overflow", () => {
+  it("merges Review, Plan, and threadless Start tasks into one lineup and keeps the overflow off it", () => {
     const reviews = Array.from({ length: 6 }, (_, i) => shell("review" + i));
     const threads = [shell("plan-top"), ...reviews, shell("approval")];
     const data: FactoryOpsStrip = {
@@ -476,7 +501,10 @@ describe("Focus", () => {
     };
     const view = selectFocus({ servers: [live(data)], threads, now });
     expect(focusLanes).toEqual(["blocked", "now", "waiting", "working"]);
-    expect(view.shelves.blocked.rows.map(rowId)).toEqual(["approval"]);
+    // The lineup is full of more important work, so the request stays quiet on the bench.
+    expect(view.shelves.blocked.rows).toEqual([]);
+    expect(view.shelves.working.rows.map(rowId)).toEqual(["approval"]);
+    expect(view.roster).toMatchObject({ size: 4, filled: 4, emptySlots: 0 });
     expect(view.shelves.now.rows.map((r) => [r.slot, rowId(r), r.badgeKind])).toEqual([
       [1, "review5", "review"],
       [2, "task-unstarted", "start"],
@@ -499,15 +527,16 @@ describe("Focus", () => {
       ),
       now,
     });
-    expect(next.shelves.working.rows.map(rowId)).toEqual(["review5"]);
-    expect(next.shelves.now.rows.map(rowId)).toEqual([
-      "task-unstarted",
-      "plan-top",
-      "review0",
-      "review1",
+    // A member that starts shipping keeps its slot. Only the snoozed one is replaced.
+    expect(next.shelves.working.rows.map(rowId)).toEqual(["approval"]);
+    expect(next.shelves.now.rows.map((r) => [rowId(r), r.badgeKind])).toEqual([
+      ["review5", undefined],
+      ["task-unstarted", "start"],
+      ["plan-top", "plan"],
+      ["review0", "review"],
     ]);
   });
-  it("ranks unified Now by crammedAt, queueTopAt, priority, unlocks, lever, then recency", () => {
+  it("ranks the lineup by queueTopAt, priority, unlocks, lever, then age", () => {
     const tasks = [
       { id: "ordinary", priority: "p2", unlocksCount: 90 },
       { id: "recent", priority: "p0", unlocksCount: 0 },
@@ -547,74 +576,47 @@ describe("Focus", () => {
     expect(next.shelves.now.rows.map(rowId)).toEqual(["ordinary", "recent", "plan", "review"]);
   });
 
-  it("enforces exact 6->5->4->3 cram drain math and lets explicit cram override background children", () => {
-    const crammedIds = ["c1", "c2", "c3", "c4", "c5", "c6"];
+  it("never fills past the lineup size and deals the queue in as members settle", () => {
+    const ids = ["c1", "c2", "c3", "c4", "c5", "c6"];
     const taskLinks: FactoryOpsStrip["taskLinks"] = [
-      ...crammedIds.map((id, i) => ({
+      ...ids.map((id) => ({
         threadId: ThreadId.make(id),
         nodeId: id,
         mode: "ship" as const,
         priority: "p2",
-        phase: i === 0 ? ("ready_for_review" as const) : ("idle" as const),
+        phase: "idle" as const,
         planReady: true,
-        crammedAt: `2026-12-14T10:0${6 - i}:00.000Z`,
+        // A cram from before the lineup no longer jumps the queue or overfills it.
+        crammedAt: now,
       })),
       {
         threadId: ThreadId.make("queued"),
         nodeId: "queued",
         mode: "ship" as const,
-        priority: "p0",
+        priority: "p3",
         phase: "idle" as const,
         planReady: true,
         queueTopAt: now,
       },
     ];
-    const data: FactoryOpsStrip = {
-      ...board(),
-      stages: [
-        {
-          threadId: ThreadId.make("c1"),
-          stage: "review",
-          runId: null,
-          updatedAt: now,
-          verdict: "Ready",
-          whatChanged: "Optimized pipeline",
-          risk: "None",
-        },
-      ],
-      taskLinks,
-    };
-    const run = (done: string[], withOverflow = true) => {
-      const threads = taskLinks
-        .filter((t) => withOverflow || t.nodeId !== "queued")
-        .map(({ threadId }) => ({
+    const run = (done: string[]) =>
+      selectFocus({
+        servers: [live({ ...board(), taskLinks })],
+        threads: taskLinks.map(({ threadId }) => ({
           ...shell(threadId),
-          // c1 has an old background child still running; explicit cram must still win.
-          ...(threadId === "c1" ? { runningSubagentCount: 1 } : {}),
           settledAt: done.includes(threadId) ? now : null,
-        }));
-      return selectFocus({ servers: [live(data)], threads, now });
-    };
-    const six = run([]);
-    expect(six.shelves.now.rows.map(rowId)).toEqual(["c1", "c2", "c3", "c4", "c5", "c6"]);
-    expect(six.shelves.now.rows[0]?.badgeKind).toBe("review");
-    expect(six.shelves.now.over).toBe(2);
-    expect(six.shelves.waiting.rows.map(rowId)).toEqual(["queued"]);
-    const five = run(["c6"]);
-    expect(five.shelves.now.rows.map(rowId)).toEqual(["c1", "c2", "c3", "c4", "c5"]);
-    expect(five.shelves.now.over).toBe(1);
-    expect(five.shelves.waiting.rows.map(rowId)).toEqual(["queued"]);
-    const four = run(["c6", "c5"]);
-    expect(four.shelves.now.rows.map(rowId)).toEqual(["c1", "c2", "c3", "c4"]);
-    expect(four.shelves.now.over).toBe(0);
-    expect(four.shelves.waiting.rows.map(rowId)).toEqual(["queued"]);
-    const threeFilled = run(["c6", "c5", "c4"]);
-    expect(threeFilled.shelves.now.rows.map(rowId)).toEqual(["c1", "c2", "c3", "queued"]);
-    expect(threeFilled.shelves.now.over).toBe(0);
-    expect(threeFilled.shelves.waiting.rows).toEqual([]);
-    const threeOnly = run(["c6", "c5", "c4"], false);
-    expect(threeOnly.shelves.now.rows.map(rowId)).toEqual(["c1", "c2", "c3"]);
-    expect(threeOnly.shelves.now.over).toBe(0);
+        })),
+        now,
+      });
+    const full = run([]);
+    expect(full.shelves.now.rows.map(rowId)).toEqual(["queued", "c1", "c2", "c3"]);
+    expect(full.roster).toMatchObject({ size: 4, filled: 4 });
+    expect(full.shelves.waiting.rows.map(rowId)).toEqual(["c4", "c5", "c6"]);
+    const drained = run(["c1", "c2", "c3", "c4"]);
+    expect(drained.shelves.now.rows.map(rowId)).toEqual(["queued", "c5", "c6"]);
+    expect(drained.shelves.waiting.rows).toEqual([]);
+    expect(drained.roster).toMatchObject({ filled: 3, emptySlots: 0 });
+    expect(rosterHasOpenSlot(drained.roster)).toBe(true);
   });
   it("keeps a review in unified Now through Replan, including exhausted review budgets", () => {
     const request = {
@@ -660,7 +662,7 @@ describe("Focus", () => {
     expect(after.shelves.now.rows.map(rowId)).toHaveLength(4);
     expect(after.shelves.waiting.rows).toHaveLength(3);
   });
-  it("frees pinned slots on long turns and keeps explicit work off the attention shelves after completion", () => {
+  it("keeps members in their slots while they work and badges only the ones waiting on a decision", () => {
     const old = DateTime.formatIso(DateTime.makeUnsafe(Date.parse(now) - 25 * 60_000));
     const active = {
       ...shell("active"),
@@ -723,11 +725,18 @@ describe("Focus", () => {
       shell("shipping"),
       shell("review"),
     ];
-    const { shelves } = selectFocus({ servers, threads, now });
-    expect(shelves.now.rows.map(rowId)).toEqual(["plan", "review"]);
-    expect(shelves.working.rows.map(rowId)).toEqual(["active", "working", "waiting", "shipping"]);
-    expect(focusRowLabel(shelves.working.rows[1]!)).toBe("Working");
-    expect(focusRowLabel(shelves.working.rows[2]!)).toBe("Waiting · CI checks");
+    const { shelves } = selectFocus({ servers, threads, now, roster: roomy });
+    expect(shelves.now.rows.map((r) => [rowId(r), r.badgeKind])).toEqual([
+      ["active", undefined],
+      ["plan", "plan"],
+      ["working", undefined],
+      ["waiting", undefined],
+      ["shipping", undefined],
+      ["review", "review"],
+    ]);
+    expect(shelves.working.rows).toEqual([]);
+    expect(focusRowLabel(shelves.now.rows[2]!)).toBe("Working");
+    expect(focusRowLabel(shelves.now.rows[3]!)).toBe("Waiting · CI checks");
     const longPlan = {
       ...plan,
       latestRun: {
@@ -740,8 +749,11 @@ describe("Focus", () => {
       },
     };
     expect(
-      selectFocus({ servers, threads: [longPlan], now }).shelves.working.rows.map(rowId),
-    ).toEqual(["plan"]);
+      selectFocus({ servers, threads: [longPlan], now }).shelves.now.rows.map((r) => [
+        rowId(r),
+        r.badgeKind,
+      ]),
+    ).toEqual([["plan", undefined]]);
     expect(
       shelves.now.rows.flatMap((r) => (r.kind === "thread" && r.overview ? [r.overview] : [])),
     ).toEqual([overview]);
@@ -753,11 +765,13 @@ describe("Focus", () => {
       ],
       now,
     });
-    expect(later.shelves.now.rows).toEqual([]);
+    expect(later.shelves.now.rows.map((r) => [rowId(r), r.badgeKind])).toEqual([
+      ["plan", undefined],
+    ]);
     expect(later.shelves.blocked.rows.map(rowId)).toEqual(["working"]);
-    expect(later.shelves.working.rows.map(rowId)).toEqual(["plan"]);
+    expect(later.shelves.working.rows).toEqual([]);
   });
-  it("uses four priority slots and keeps quiet agents in collapsed Working", () => {
+  it("uses the lineup size as the exact cap and keeps the bench collapsed", () => {
     const slots = Array.from({ length: 4 }, (_, i) => ({
       ...item("slot" + i, "decision"),
       source: "checkin" as const,
@@ -771,12 +785,238 @@ describe("Focus", () => {
     ];
     const servers = [live({ ...board(), activeSlots: { items: slots, used: 4, cap: 4 } })];
     const view = selectFocus({ servers, threads, now });
-    expect(view.shelves.now.rows).toHaveLength(4);
-    expect(view.shelves.working.rows.map(rowId)).toEqual(["extra"]);
-    expect(visibleFocusRows(view, "working", defaultFocusExpansion)).toEqual([]);
+    expect(view.shelves.now.rows.map(rowId)).toEqual(["extra", "slot0", "slot1", "slot2"]);
+    expect(view.shelves.waiting.rows.map(rowId)).toEqual(["slot3", "steering"]);
+    expect(view.shelves.working.rows).toEqual([]);
+    const benched = selectFocus({
+      servers,
+      threads,
+      now,
+      roster: removeFromRoster(lineup, chatKey("extra")),
+    });
+    expect(benched.shelves.now.rows.map(rowId)).toEqual(["slot0", "slot1", "slot2"]);
+    expect(benched.shelves.working.rows.map(rowId)).toEqual(["extra"]);
+    expect(visibleFocusRows(benched, "working", defaultFocusExpansion)).toEqual([]);
     expect(selectFocus({ servers: [live()], threads, now }).shelves.now.rows.map(rowId)).toEqual([
+      "extra",
       "steering",
     ]);
+  });
+  describe("roster", () => {
+    const ready = (nodeId: string, priority: string) => ({
+      environmentId: a,
+      nodeId,
+      title: nodeId,
+      priority,
+      unlocksCount: 0,
+      mode: "ship" as const,
+      starterReady: true,
+      project: null,
+      deadlineAt: null,
+      updatedAt: now,
+      revision: 1,
+    });
+    const link = (id: string, priority: string) => ({
+      threadId: ThreadId.make(id),
+      nodeId: id,
+      mode: "ship" as const,
+      phase: "ready_for_review" as const,
+      priority,
+    });
+    const reviews = ["r1", "r2", "r3", "r4"];
+    const data: FactoryOpsStrip = {
+      ...board(),
+      taskLinks: reviews.map((id) => link(id, "p1")),
+      readyTasks: [ready("next", "p2"), ready("later", "p3")],
+    };
+    const threads = reviews.map((id) => shell(id));
+    const select = (
+      roster = lineup,
+      input: { data?: FactoryOpsStrip; threads?: ReturnType<typeof shell>[] } = {},
+    ) =>
+      selectFocus({
+        servers: [live(input.data ?? data)],
+        threads: input.threads ?? threads,
+        now,
+        roster,
+      });
+    const ids = (rows: readonly FocusRow[]) => rows.map(rowId);
+
+    it("replaces a shipped or settled member with the top queued task", () => {
+      const full = select();
+      expect(ids(full.shelves.now.rows)).toEqual(reviews);
+      expect(ids(full.shelves.waiting.rows)).toEqual(["next", "later"]);
+      expect(full.shelves.now.rows.every((row) => row.inRoster)).toBe(true);
+      expect(full.shelves.waiting.rows.some((row) => row.inRoster)).toBe(false);
+      const settled = select(lineup, {
+        threads: threads.map((t) => (t.id === "r2" ? { ...t, settledAt: now } : t)),
+      });
+      expect(ids(settled.shelves.now.rows)).toEqual(["r1", "r3", "r4", "next"]);
+      expect(settled.roster).toMatchObject({ filled: 4, emptySlots: 0 });
+      // A lock on shipped work frees its slot the same way.
+      const locked = select(addToRoster(lineup, taskRosterKey("r2")), {
+        threads: threads.filter((t) => t.id !== "r2"),
+      });
+      expect(ids(locked.shelves.now.rows)).toEqual(["r1", "r3", "r4", "next"]);
+    });
+
+    it("leaves an explicit empty slot after a manual removal until the user fills it", () => {
+      const removed = removeFromRoster(lineup, taskRosterKey("r2"));
+      expect(removed).toEqual({ size: 4, locked: [], benched: ["node:r2"], emptySlots: 1 });
+      const view = select(removed);
+      expect(ids(view.shelves.now.rows)).toEqual(["r1", "r3", "r4"]);
+      expect(view.roster).toMatchObject({ size: 4, filled: 3, emptySlots: 1 });
+      expect(view.empty).toBe(false);
+      expect(ids(view.shelves.working.rows)).toEqual(["r2"]);
+      expect(ids(view.shelves.waiting.rows)).toEqual(["next", "later"]);
+      expect(view.roster.offKeys.has("node:next")).toBe(true);
+      // Removing twice never reserves more slots than the lineup has.
+      expect(removeFromRoster({ ...removed, size: 1 }, "node:r3").emptySlots).toBe(1);
+
+      const added = addToRoster(removed, taskRosterKey("later"));
+      expect(added).toEqual({
+        size: 4,
+        locked: ["node:later"],
+        benched: ["node:r2"],
+        emptySlots: 0,
+      });
+      expect(ids(select(added).shelves.now.rows)).toEqual(["later", "r1", "r3", "r4"]);
+      const back = addToRoster(removed, taskRosterKey("r2"));
+      expect(back).toEqual({ size: 4, locked: ["node:r2"], benched: [], emptySlots: 0 });
+      expect(addToRoster(back, taskRosterKey("r2")).locked).toEqual(["node:r2"]);
+      const dealt = select(fillEmptyRosterSlots(removed));
+      expect(ids(dealt.shelves.now.rows)).toEqual(["r1", "r3", "r4", "next"]);
+    });
+
+    it("mutes a benched chat that asks for input, approval or review and surfaces a member at once", () => {
+      const asking = (roster: typeof lineup, kind: "needs_human" | "approval" | "review") => {
+        const servers = [
+          live({
+            ...data,
+            needsYou: kind === "needs_human" ? [item("r2", "needs_human")] : [],
+          }),
+        ];
+        const all = threads.map((t) =>
+          t.id === "r2" && kind === "approval" ? { ...t, hasPendingApprovals: true } : t,
+        );
+        const view = selectFocus({ servers, threads: all, now, roster });
+        const muted = isThreadMutedByRoster(all[1]!, servers, view.roster.keys);
+        return { view, muted };
+      };
+      const benched = removeFromRoster(lineup, taskRosterKey("r2"));
+      for (const kind of ["needs_human", "approval", "review"] as const) {
+        const { view, muted } = asking(benched, kind);
+        expect(ids(view.shelves.blocked.rows)).toEqual([]);
+        expect(ids(view.extraBlocked)).toEqual([]);
+        expect(ids(view.shelves.now.rows)).not.toContain("r2");
+        expect(ids(view.shelves.waiting.rows)).not.toContain("r2");
+        expect(view.shelves.working.rows.map((row) => [rowId(row), row.inRoster])).toEqual([
+          ["r2", false],
+        ]);
+        expect(muted).toBe(true);
+      }
+      for (const kind of ["needs_human", "approval"] as const) {
+        const { view, muted } = asking(lineup, kind);
+        expect(view.shelves.blocked.rows.map((row) => [rowId(row), row.inRoster])).toEqual([
+          ["r2", true],
+        ]);
+        expect(ids(view.shelves.now.rows)).toEqual(["r1", "r3", "r4"]);
+        expect(view.roster.filled).toBe(4);
+        expect(muted).toBe(false);
+      }
+      // A chat outside the Factory is never gated.
+      expect(isThreadMutedByRoster(shell("chat", a, false), [live(data)], new Set())).toBe(false);
+    });
+
+    it("keeps a working member in its slot and a removed one quiet on the bench", () => {
+      const stages = [
+        { threadId: ThreadId.make("r1"), stage: "working" as const, runId: null, updatedAt: now },
+      ];
+      const busy = { ...data, stages };
+      const view = select(lineup, { data: busy });
+      expect(view.shelves.now.rows.map((row) => [row.slot, rowId(row), row.badgeKind])).toEqual([
+        [1, "r1", undefined],
+        [2, "r2", "review"],
+        [3, "r3", "review"],
+        [4, "r4", "review"],
+      ]);
+      expect(focusRowLabel(view.shelves.now.rows[0]!)).toBe("Working");
+      const benched = select(removeFromRoster(lineup, taskRosterKey("r1")), { data: busy });
+      expect(ids(benched.shelves.working.rows)).toEqual(["r1"]);
+      expect(ids(benched.shelves.now.rows)).toEqual(["r2", "r3", "r4"]);
+    });
+
+    it("deals the next task into a new slot and trims an empty slot before benching anyone", () => {
+      const grown = resizeRoster(lineup, 1);
+      expect(grown.size).toBe(5);
+      expect(ids(select(grown).shelves.now.rows)).toEqual([...reviews, "next"]);
+      const spare = select({ ...lineup, size: 8 });
+      expect(spare.roster).toMatchObject({ size: 8, filled: 6, emptySlots: 0 });
+      expect(rosterHasOpenSlot(spare.roster)).toBe(true);
+      expect(resizeRoster({ ...lineup, size: 12 }, 1).size).toBe(12);
+      expect(resizeRoster({ ...lineup, size: 1 }, -1)).toEqual({ ...lineup, size: 1 });
+
+      const removed = removeFromRoster(lineup, taskRosterKey("r4"));
+      expect(resizeRoster(removed, -1, ["node:r1", "node:r2", "node:r3"])).toEqual({
+        size: 3,
+        locked: [],
+        benched: ["node:r4"],
+        emptySlots: 0,
+      });
+      const pinned = addToRoster(lineup, taskRosterKey("r4"));
+      const members = [...select(pinned).roster.keys];
+      expect(members).toEqual(["node:r4", "node:r1", "node:r2", "node:r3"]);
+      const shrunk = resizeRoster(pinned, -1, members);
+      expect(shrunk).toEqual({ size: 3, locked: ["node:r4"], benched: ["node:r3"], emptySlots: 0 });
+      const view = select(shrunk);
+      expect(ids(view.shelves.now.rows)).toEqual(["r4", "r1", "r2"]);
+      expect(ids(view.shelves.working.rows)).toEqual(["r3"]);
+      // With room to spare, shrinking benches nobody.
+      expect(resizeRoster({ ...lineup, size: 6 }, -1, members).benched).toEqual([]);
+    });
+
+    it("keeps a locked Start task in its slot once its chat appears", () => {
+      const locked = addToRoster(lineup, taskRosterKey("later"));
+      const before = select(locked);
+      expect(before.shelves.now.rows.map((row) => [row.slot, rowId(row), row.kind])).toEqual([
+        [1, "later", "task"],
+        [2, "r1", "thread"],
+        [3, "r2", "thread"],
+        [4, "r3", "thread"],
+      ]);
+      const started: FactoryOpsStrip = {
+        ...data,
+        readyTasks: [ready("next", "p2")],
+        taskLinks: [
+          ...data.taskLinks!,
+          { threadId: ThreadId.make("spawned"), nodeId: "later", mode: "ship", phase: null },
+        ],
+        stages: [
+          { threadId: ThreadId.make("spawned"), stage: "working", runId: null, updatedAt: now },
+        ],
+      };
+      const spawned = shell("spawned");
+      const after = select(locked, { data: started, threads: [...threads, spawned] });
+      expect(after.shelves.now.rows.map((row) => [row.slot, rowId(row), row.rosterKey])).toEqual([
+        [1, "spawned", "node:later"],
+        [2, "r1", "node:r1"],
+        [3, "r2", "node:r2"],
+        [4, "r3", "node:r3"],
+      ]);
+      expect(threadRosterKey(spawned, [live(started)])).toBe("node:later");
+      expect(threadRosterKey(shell("loose"), [live(started)])).toBe(chatKey("loose"));
+    });
+
+    it("deals the lineup across every project and shows only the scoped part of it", () => {
+      const scoped = selectFocus({
+        servers: [live(data)],
+        threads,
+        now,
+        scopedProjectKeys: new Set<string>(),
+      });
+      expect(scoped.roster).toMatchObject({ size: 4, filled: 4 });
+      expect(focusLanes.flatMap((lane) => scoped.shelves[lane].rows)).toEqual([]);
+    });
   });
   it("puts a fresh plan in Now ahead of an old brief and queues overflow into Up next when four slots are taken", () => {
     const task = shell("plan");
@@ -966,9 +1206,12 @@ describe("Focus", () => {
     const threads = slots.map((i) => shell(i.id));
     const servers = [live({ ...board(), activeSlots: { used: 3, cap: 2, items: slots } })];
     const { shelves } = selectFocus({ servers, threads, now });
-    expect(shelves.now.over).toBe(0);
-    expect(shelves.working.rows.map(rowId)).toEqual(["waiting"]);
-    expect(selectFocus({ servers, threads: threads.slice(0, 2), now }).shelves.now.over).toBe(0);
+    expect(shelves.now.rows.map(rowId)).toEqual(["a", "b", "c", "waiting"]);
+    expect(shelves.working.rows).toEqual([]);
+    expect(selectFocus({ servers, threads: threads.slice(0, 2), now }).roster).toMatchObject({
+      size: 4,
+      filled: 2,
+    });
     expect(focusCountdown("2026-12-14T13:23:00.000Z", now)).toMatchObject({
       text: "in 3h",
       title: expect.stringContaining("5:23 AM PT"),

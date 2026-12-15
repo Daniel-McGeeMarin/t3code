@@ -68,7 +68,7 @@ function makeThread(
 
 const NOW = "2026-06-02T00:00:00.000Z";
 
-it("uses Focus's scoped shelves, normal thread rows and a collapsed Working countdown", () => {
+it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () => {
   // The Factory shelves list only Factory threads.
   const needed = makeThread({
     id: ThreadId.make("ask"),
@@ -176,8 +176,13 @@ it("uses Focus's scoped shelves, normal thread rows and a collapsed Working coun
     "v2-thread:environment-1:child",
     "v2-thread:environment-1:ask",
     "focus-now",
+    "v2-thread:environment-1:wait",
+    "waiting-v2-thread:environment-1:wait",
     "focus-working",
   ]);
+  expect(rows(false)[1]).toMatchObject({
+    item: { rosterAction: "remove", rosterKey: "node:feedback" },
+  });
   expect(rows(false)[1]).toMatchObject({ item: { thread: child, taskPriority: "p1" } });
   const reviews = Array.from({ length: 12 }, (_, i) =>
     makeThread({
@@ -189,21 +194,28 @@ it("uses Focus's scoped shelves, normal thread rows and a collapsed Working coun
   );
   const collapsed = rows(false, reviews);
   expect(collapsed.map((i) => i.key).slice(-2)).toEqual(["focus-waiting", "focus-working"]);
-  expect(collapsed.filter((i) => i.key.startsWith("brief-"))).toHaveLength(4);
+  // Three members already hold slots, so one review joins the lineup and eleven queue up.
+  expect(collapsed.filter((i) => i.key.startsWith("brief-"))).toHaveLength(1);
   expect(
     collapsed.filter((i) => i.type === "v2-thread" && i.item.focusBadgeKind === "review"),
-  ).toHaveLength(4);
+  ).toHaveLength(1);
   const expanded = rows(false, reviews, true);
   expect(expanded.filter((i) => i.key.startsWith("brief-"))).toHaveLength(12);
-  expect(
-    expanded.filter((i) => i.type === "v2-thread" && i.item.focusBadgeKind === "review"),
-  ).toHaveLength(12);
-  expect(rows(true).at(-1)).toMatchObject({
+  const queued = expanded.filter(
+    (i) => i.type === "v2-thread" && i.item.focusBadgeKind === "review",
+  );
+  expect(queued).toHaveLength(12);
+  // A full lineup offers no way in from the queue.
+  expect(queued.map((i) => i.type === "v2-thread" && i.item.rosterAction)).toEqual([
+    "remove",
+    ...Array.from({ length: 11 }, () => undefined),
+  ]);
+  expect(rows(true).at(-2)).toMatchObject({
     type: "v2-focus",
     kind: "waitingOn",
     brief: { waitingOn: "CI results" },
   });
-  expect(rows(true).at(-2)).toMatchObject({
+  expect(rows(true).at(-3)).toMatchObject({
     type: "v2-thread",
     item: { thread: waiting, focusWaiting: true, taskPriority: "errand" },
     timeLabel: "in 3h",
@@ -942,6 +954,8 @@ describe("buildThreadListV2ListItems", () => {
       badgeKind: "start" as const,
       environmentId,
       nodeId: "personal-" + index,
+      rosterKey: "node:personal-" + index,
+      inRoster: false,
       title: "Personal " + index,
       unlocksCount: 0,
       mode: "probe" as const,

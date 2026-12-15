@@ -8,7 +8,13 @@ import {
 } from "@react-navigation/native";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
-import { focusTime } from "@t3tools/client-runtime/state/focus";
+import {
+  focusTime,
+  rosterHasOpenSlot,
+  selectFocus,
+  taskRosterKey,
+  type FocusRoster,
+} from "@t3tools/client-runtime/state/focus";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -31,7 +37,6 @@ import {
   matchTaskProject,
   phaseLabel,
   revealFilter,
-  slotUsageLabel,
   taskBand,
   teammate,
   taskPriorities,
@@ -78,6 +83,9 @@ import { uuidv4 } from "../../lib/uuid";
 import { TaskMarkdown } from "./TaskMarkdown";
 import { useProjects } from "../../state/entities";
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
+import { steadyFocusThreadShellsAtom } from "../../state/threads";
+import { RosterStepper } from "./ThreadFocus";
+import { useFactoryRoster, type FactoryRosterControls } from "./useFactoryRoster";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -108,6 +116,8 @@ interface Actions {
   readonly pick: (id: string | null) => void;
   readonly create: (intent: Creation) => void;
   readonly open: (ref: ScopedThreadRef, draft?: string) => void;
+  /** The Factory lineup as dealt across every chat and task, with its controls. */
+  readonly lineup: FactoryRosterControls & { readonly roster: FocusRoster };
 }
 
 export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
@@ -153,8 +163,19 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
     else if (navigation.canGoBack()) navigation.goBack();
   };
   usePreventRemove(!!(creation || selected || intake), back);
+  const lineupControls = useFactoryRoster(environmentId);
+  const lineupThreads = useAtomValue(steadyFocusThreadShellsAtom);
+  // Only snooze wake-ups read the clock, and the thread list owns those.
+  const [lineupNow] = useState(() => new Date().toISOString());
+  const { roster } = selectFocus({
+    servers,
+    threads: lineupThreads,
+    roster: lineupControls.settings,
+    now: lineupNow,
+  });
   const actions: Actions = {
     environmentId,
+    lineup: { ...lineupControls, roster },
     readOnly,
     disabled: busy || readOnly,
     pick: (id) => {
@@ -461,13 +482,22 @@ function NativeGraph({
             size="compact"
             onPress={onIntake}
           />
-          {data.activeSlots.used !== null && data.activeSlots.cap !== null ? (
-            <Text
-              numberOfLines={2}
-              className="min-w-[56px] flex-1 text-center text-xs text-foreground-muted"
-            >
-              {slotUsageLabel(data.activeSlots, m)}
-            </Text>
+          {filter.domainScope === "factory" ? (
+            <View className="min-w-[56px] flex-1 flex-row items-center justify-center gap-1">
+              <Text
+                numberOfLines={1}
+                className="shrink text-xs text-foreground-muted"
+                style={{ fontVariant: ["tabular-nums"] }}
+              >
+                {gt`Lineup ${{ filled: actions.lineup.roster.filled }}/${{ size: actions.lineup.roster.size }}`}
+              </Text>
+              {actions.readOnly ? null : (
+                <RosterStepper
+                  size={actions.lineup.roster.size}
+                  onResize={(delta) => actions.lineup.resize(delta, actions.lineup.roster)}
+                />
+              )}
+            </View>
           ) : null}
           {actions.readOnly ? (
             <Text className="text-sm text-foreground-muted">{gt`Read only`}</Text>
@@ -749,11 +779,11 @@ function NativeGraph({
                         className="max-w-[40%] rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary-text"
                       >{gt`Auto-ship`}</Text>
                     ) : null}
-                    {!owner && !done && node.activeSlot ? (
+                    {!done && actions.lineup.roster.keys.has(taskRosterKey(node.id)) ? (
                       <Text
                         numberOfLines={1}
-                        className="max-w-[35%] text-xs text-foreground-muted"
-                      >{gt`Slot ${{ slot: node.activeSlot }}`}</Text>
+                        className="max-w-[35%] rounded-full border border-border px-2 py-0.5 text-xs text-foreground-muted"
+                      >{gt`In lineup`}</Text>
                     ) : null}
                     {busy ? (
                       <AppActivityIndicator size="small" colorClassName="accent-primary" />
@@ -1378,8 +1408,22 @@ function NativeInspector({
   const crammed = Boolean(node.crammedAt);
   const queued = Boolean(node.queueTopAt);
   // Shown to every viewer, since a read-only one has no buttons to read the state from.
-  const slotStatus = done ? null : crammed ? gt`Crammed in Now` : queued ? gt`Queued next` : null;
   const domain = taskDomain(node);
+  // The lineup covers live Factory work. A personal task keeps its own cram.
+  const { lineup } = actions;
+  const rosterKey = taskRosterKey(node.id);
+  const inLineup = domain === "factory" && lineup.roster.keys.has(rosterKey);
+  const offLineup = domain === "factory" && lineup.roster.offKeys.has(rosterKey);
+  const lineupOpen = rosterHasOpenSlot(lineup.roster);
+  const slotStatus = done
+    ? null
+    : inLineup
+      ? gt`In lineup`
+      : domain !== "factory" && crammed
+        ? gt`Crammed in Now`
+        : queued
+          ? gt`Queued next`
+          : null;
   // An incident always belongs to the Factory, and a finished task keeps the world it ran in.
   const canMoveDomain = !readOnly && !done && node.kind !== "incident";
   const start = async () => {
@@ -1465,11 +1509,25 @@ function NativeInspector({
               label={queued ? gt`Queued next` : gt`Queue next`}
               onPress={() => act("promote")}
             />
-            <BarButton
-              disabled={disabled}
-              label={crammed ? gt`Uncram` : gt`Cram into Now`}
-              onPress={() => act(crammed ? "uncram" : "cram")}
-            />
+            {domain !== "factory" ? (
+              <BarButton
+                disabled={disabled}
+                label={crammed ? gt`Uncram` : gt`Cram into Now`}
+                onPress={() => act(crammed ? "uncram" : "cram")}
+              />
+            ) : inLineup ? (
+              <BarButton label={gt`Remove from lineup`} onPress={() => lineup.remove(rosterKey)} />
+            ) : offLineup ? (
+              <BarButton
+                disabled={!lineupOpen}
+                label={
+                  lineupOpen
+                    ? gt`Add to lineup`
+                    : gt`Lineup full (${{ filled: lineup.roster.filled }}/${{ size: lineup.roster.size }})`
+                }
+                onPress={() => lineup.add(rosterKey)}
+              />
+            ) : null}
           </View>
         )}
         <View className="flex-row gap-2">

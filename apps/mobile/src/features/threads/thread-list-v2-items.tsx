@@ -1118,6 +1118,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly taskPriority?: TaskPriorityTag | undefined;
   /** What a thread in Now asks of you: a review or a plan. */
   readonly focusBadgeKind?: FocusBadgeKind | undefined;
+  /** The one-tap lineup control a Factory row offers, with the roster key it acts on. */
+  readonly rosterKey?: string | undefined;
+  readonly rosterAction?: "add" | "remove" | undefined;
+  readonly onRosterAction?: ((key: string, action: "add" | "remove") => void) | undefined;
   readonly snoozePresetMinute: string | undefined;
   readonly resolvedSnoozePresets: ReadonlyArray<SnoozePreset> | undefined;
   readonly project: EnvironmentProject | null;
@@ -1961,13 +1965,18 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   };
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
+  const rosterAction =
+    props.rosterKey && props.onRosterAction && !props.selectionMode
+      ? props.rosterAction
+      : undefined;
   const hasTopTrailing = Boolean(
     props.hasQueuedMessages ||
     pinnedRow ||
     highPriorityRow ||
     hostPressure ||
     props.taskPriority ||
-    props.focusBadgeKind,
+    props.focusBadgeKind ||
+    rosterAction,
   );
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
@@ -2045,6 +2054,28 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                   selected ? selectedThreadRowColors.iconTintClassName : "accent-warning-foreground"
                 }
               />
+            ) : null}
+            {rosterAction ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  rosterAction === "add" ? gt`Add to lineup` : gt`Remove from lineup`
+                }
+                hitSlop={14}
+                className="size-5 items-center justify-center rounded-full active:opacity-60"
+                onPress={() => props.onRosterAction?.(props.rosterKey!, rosterAction)}
+              >
+                <SymbolView
+                  name={rosterAction === "add" ? "plus" : "xmark"}
+                  size={12}
+                  tintColorClassName={
+                    selected
+                      ? selectedThreadRowColors.mutedIconTintClassName
+                      : rowAppearance.mutedIconTintClassName
+                  }
+                  type="monochrome"
+                />
+              </Pressable>
             ) : null}
           </>
         ) : undefined

@@ -106,6 +106,11 @@ it("keeps custom thread shortcuts working after the composer takes focus", async
 });
 
 const environmentId = ENVIRONMENT_ID;
+// The fixtures carry more live Factory work than the default four slots, and only members surface.
+const roomy = {
+  settings: { factoryRoster: { size: 12, locked: [], benched: [], emptySlots: 0 } },
+};
+const lineupHeader = () => page.getByRole("button", { name: /^Lineup/ }).first();
 const refresh = () => appAtomRegistry.refresh(focusEnvironment.board(environmentId));
 
 // The native sidebar ignores pointer presses for 500ms after a row moves under the cursor.
@@ -179,6 +184,7 @@ it("uses the visible Focus order for keyboard navigation, linked threads and dec
         ),
       ),
       focusApi: (request) => decisionData(new URL(request.url).pathname) ?? Response.json(data()),
+      ...roomy,
     },
     threads.map((thread, index) => (index === 1 ? { ...thread, olderSettled: true } : thread)),
   );
@@ -188,9 +194,8 @@ it("uses the visible Focus order for keyboard navigation, linked threads and dec
   await expect.element(page.getByText("Blocked", { exact: true })).toBeVisible();
   const primary = page.getByRole("button", { name: "Hold rollout" });
   await expect.element(primary).toBeVisible();
-  await expect
-    .element(page.getByRole("button", { name: /^Now/ }).first())
-    .toHaveTextContent("Now4");
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup8/12");
+  await expect.element(page.getByRole("group", { name: "Lineup size" })).toBeVisible();
   await userEvent.keyboard("{Alt>}a{/Alt}");
   await expect.element(page.getByText("Blocked", { exact: true })).not.toBeInTheDocument();
   await userEvent.keyboard("{Alt>}a{/Alt}");
@@ -230,17 +235,18 @@ it("uses the visible Focus order for keyboard navigation, linked threads and dec
   await expect.element(page.getByText("Dec 14, 2:23 AM PT", { exact: true })).toBeVisible();
   await hit.click();
   await onThread(0);
-  const waiting = page.getByRole("button", { name: /^Working/ }).first();
-  await waiting.click();
+  // A waiting member keeps its slot, so its countdown shows without opening the bench.
   await expect.element(page.getByText("in 3h", { exact: true })).toBeVisible();
   await expect.element(page.getByText("Collect release notes", { exact: true })).toBeVisible();
-  await waiting.click();
+  await expect
+    .element(page.getByRole("button", { name: /^Bench/ }).first())
+    .toHaveAttribute("aria-expanded", "false");
 });
 
 it("opens the actual side chat for a child request missing from the initial shell", async () => {
   await using screen = await openFocus(
     268,
-    { focusApi: () => Response.json(data()) },
+    { focusApi: () => Response.json(data()), ...roomy },
     threads.map((thread, index) =>
       index === 1 ? { ...thread, olderSettled: true, sideChatOf: threads[2]!.id } : thread,
     ),
@@ -353,6 +359,7 @@ it.each(reviewOptions)(
     };
     const responses: unknown[] = [];
     await using screen = await openFocus(268, {
+      ...roomy,
       focusApi: async (request) => {
         if (new URL(request.url).pathname === "/api/factory/ops-action") {
           responses.push(await request.json());
@@ -363,9 +370,7 @@ it.each(reviewOptions)(
     });
     // Each case reuses the environment id. Wait for this case's initial board.
     refresh();
-    await expect
-      .element(page.getByRole("button", { name: /^Now/ }).first())
-      .toHaveTextContent("Now4");
+    await expect.element(lineupHeader()).toHaveTextContent("Lineup6/12");
     await expect.poll(() => screen.container.querySelector("[data-pending-decision]")).toBeNull();
     await expect.element(page.getByTestId("composer-editor")).toBeVisible();
     board = {
@@ -605,7 +610,7 @@ it.each([
   else await expect.poll(draft).toBe(input === "failure" || id === "park" ? text : "");
 });
 
-it("sends a plan to work once and shows waiting reasons outside Now", async () => {
+it("sends a plan to work once and shows a waiting member's reason in its slot", async () => {
   const plan = {
     ...choice,
     kind: "send_to_work" as const,
@@ -637,6 +642,7 @@ it("sends a plan to work once and shows waiting reasons outside Now", async () =
   await using screen = await openFocus(
     310,
     {
+      ...roomy,
       focusApi: async (request) => {
         if (new URL(request.url).pathname === "/api/factory/ops-action") {
           replies.push(await request.json());
@@ -670,17 +676,13 @@ it("sends a plan to work once and shows waiting reasons outside Now", async () =
     .toEqual([{ threadId, environmentId, id: plan.id, revision: plan.revision, optionId: "work" }]);
   refresh();
   await expect.element(button("Send to work")).not.toBeInTheDocument();
-  const working = page.getByRole("button", { name: /^Working/ }).first();
-  if (working.element().getAttribute("aria-expanded") === "false") await working.click();
   await vi.waitFor(() =>
     expect(screen.container.querySelector("[data-waiting-on]")?.textContent).toContain("CI checks"),
   );
   const row = screen.container.querySelector("[data-waiting-on]")!.previousElementSibling!;
   expect(row.textContent).toContain(threads[2]!.title);
   expect(row.textContent).not.toContain("Done");
-  await expect
-    .element(page.getByRole("button", { name: /^Now/ }).first())
-    .toHaveTextContent("Now2");
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup7/12");
 });
 
 const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -691,7 +693,7 @@ const openGraph = async () => {
   await expect.element(button("Shared build cache")).toBeVisible();
 };
 
-it("keeps four unified Now items visible and exposes the other eight in Up next on demand", async () => {
+it("keeps four lineup members visible and exposes the other nine in Up next on demand", async () => {
   const { focusApi, state } = graphApi();
   const reviews = [
     "Verify notifications",
@@ -717,16 +719,17 @@ it("keeps four unified Now items visible and exposes the other eight in Up next 
   };
   await using screen = await openFocus(302, { focusApi }, [...threads.slice(0, 3), ...reviews]);
   refresh();
-  const waiting = page.getByRole("button", { name: /Up next.*\(8\)/ });
+  const waiting = page.getByRole("button", { name: /Up next.*\(9\)/ });
   await expect.element(waiting).toHaveAttribute("aria-expanded", "false");
   const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup4/4");
+  // Every member can leave in one click, and a full lineup offers the queue no way in.
   await vi.waitFor(() =>
-    expect(
-      sidebar.querySelectorAll('[data-focus-badge="review"],[data-focus-badge="plan"]'),
-    ).toHaveLength(4),
+    expect(sidebar.querySelectorAll('[data-roster-action="remove"]')).toHaveLength(4),
   );
+  expect(sidebar.querySelectorAll('[data-roster-action="add"]')).toHaveLength(0);
   const initialBriefs = sidebar.querySelectorAll("[data-review-brief]").length;
-  expect(initialBriefs).toBeGreaterThanOrEqual(2);
+  expect(initialBriefs).toBeGreaterThanOrEqual(1);
   using _clock = afterSidebarShift();
   await waiting.click();
   await expect.element(waiting).toHaveAttribute("aria-expanded", "true");
@@ -890,9 +893,9 @@ it("renders diagrams and keeps untrusted markup inert in a context packet", asyn
 it("keeps all shelves, watch, and a cached review accessible at the narrowest sidebar width", async () => {
   const { focusApi, state } = graphApi();
   await using screen = await openFocus(208, { focusApi });
-  await expect.element(page.getByRole("button", { name: /^Now/ }).first()).toBeVisible();
+  await expect.element(lineupHeader()).toBeVisible();
   await expect
-    .element(page.getByRole("button", { name: /^Working/ }).first())
+    .element(page.getByRole("button", { name: /^Bench/ }).first())
     .toHaveAttribute("aria-expanded", "false");
   refresh();
   await vi.waitFor(() => expect(screen.container.querySelectorAll("[data-watch]")).toHaveLength(3));
@@ -982,7 +985,7 @@ it("keeps quiet incidents in history and opens a cleared notification at the mat
   state.board = { ...state.board, incidents: [], customerWatchHistory: [closed] };
   await using screen = await openFocus(294, { focusApi });
   await expect.element(button("Customer Watch")).toBeVisible();
-  await expect.element(page.getByRole("button", { name: /^Now/ }).first()).toBeVisible();
+  await expect.element(lineupHeader()).toBeVisible();
   refresh();
   await vi.waitFor(() => expect(screen.container.querySelector("[data-watch]")).toBeNull());
   await button("Customer Watch").click();
@@ -1044,7 +1047,7 @@ it("keeps quiet incidents in history and opens a cleared notification at the mat
   await expect.element(page.getByRole("heading", { name: "Release gates" })).toBeVisible();
 });
 
-it("scrolls from completed history to Now, runs Plan Triage and creates a task with two upstream dependencies", async () => {
+it("scrolls from completed history to Now, shows the lineup control, runs Plan Triage and creates a task with two upstream dependencies", async () => {
   const { focusApi, state } = graphApi();
   state.graph = {
     ...state.graph,
@@ -1059,9 +1062,17 @@ it("scrolls from completed history to Now, runs Plan Triage and creates a task w
   await using screen = await openFocus(268, { focusApi });
   await openGraph();
   await expect.element(button("Completed 27")).toBeInTheDocument();
-  await expect
-    .element(page.getByText("2 of 4 personal slots used · 2 reserved for incidents"))
-    .toBeVisible();
+  // The toolbar shows the lineup and its size control in place of the old slot count.
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector("[data-graph-lineup]")?.textContent).toMatch(
+      /^Lineup \d\/4$/,
+    ),
+  );
+  expect(
+    screen.container
+      .querySelector("[data-graph-lineup]")!
+      .parentElement!.querySelector("[data-roster-stepper]")?.textContent,
+  ).toBe("4");
   const viewport = screen.container.querySelector<HTMLElement>("[data-task-viewport]")!;
   const checkNow = () => {
     const band = viewport.querySelector('[data-task-band="p0"]')!;
@@ -1252,6 +1263,8 @@ it("keeps a direct external blocker visible and limits the inspector to a bump a
     "Park / Snooze",
     "Queue next",
     "Cram into Now",
+    "Add to lineup",
+    "Remove from lineup",
     "Edit links",
     "Submit report",
     "Add follow-up",
@@ -1282,52 +1295,61 @@ it("keeps a direct external blocker visible and limits the inspector to a bump a
   });
 });
 
-it("queues a task and can still cram and uncram it when all Check-In slots are occupied", async () => {
+it("queues a Factory task and offers the lineup in place of cram", async () => {
   const { focusApi, state } = graphApi();
-  state.graph = { ...state.graph, activeSlots: { used: 4, cap: 4 } };
-  await using _screen = await openFocus(268, {
+  const ready = {
+    environmentId,
+    nodeId: "coverage",
+    title: "Expand recovery drill coverage",
+    landmark: "Recovery drills",
+    priority: "p3",
+    unlocksCount: 0,
+    mode: "ship" as const,
+    starterReady: true,
+    project: null,
+    deadlineAt: null,
+    updatedAt: focusTime,
+    revision: 3,
+  };
+  state.board = { ...state.board, readyTasks: [ready] };
+  await using screen = await openFocus(268, {
     focusApi: async (request) => {
       const response = await focusApi(request);
-      if (new URL(request.url).pathname.endsWith("/graph/action")) {
-        const last = state.actions.at(-1)?.action;
+      if (new URL(request.url).pathname.endsWith("/graph/action"))
         state.graph = {
           ...state.graph,
-          nodes: state.graph.nodes.map((node) => {
-            if (node.id !== "coverage") return node;
-            if (last === "cram") return { ...node, crammedAt: focusTime };
-            if (last === "uncram") {
-              const { crammedAt: _removed, ...rest } = node;
-              return rest;
-            }
-            return { ...node, queueTopAt: focusTime };
-          }),
+          nodes: state.graph.nodes.map((node) =>
+            node.id === "coverage" ? { ...node, queueTopAt: focusTime } : node,
+          ),
         };
-      }
       return response;
     },
   });
+  refresh();
   await openGraph();
   await button("Recovery drills").click();
-  await expect.element(button("Cram into Now")).toBeEnabled();
+  const drawer = page.getByRole("complementary", { name: "Task inspector" });
+  // A ready Factory task is dealt into an open slot, and its inspector can take it back out.
+  await expect.element(drawer.getByText("In lineup", { exact: true })).toBeVisible();
+  await expect
+    .element(drawer.getByRole("button", { name: "Remove from lineup", exact: true }))
+    .toBeEnabled();
+  await expect.element(button("Cram into Now")).not.toBeInTheDocument();
+  await expect
+    .element(drawer.getByRole("button", { name: "Add to lineup", exact: true }))
+    .not.toBeInTheDocument();
+  expect(
+    screen.container.querySelector('[data-task-node="coverage"] [data-in-lineup]'),
+  ).not.toBeNull();
   await button("Queue next").click();
   await expect.element(page.getByText("Queued next", { exact: true }).first()).toBeVisible();
   await expect.element(button("Queued next")).toBeDisabled();
-  await button("Cram into Now").click();
-  await expect.element(page.getByText("Crammed in Now", { exact: true })).toBeVisible();
-  await expect.element(button("Uncram")).toBeEnabled();
-  await button("Uncram").click();
-  await expect.element(button("Cram into Now")).toBeEnabled();
-  expect(state.actions).toEqual(
-    ["promote", "cram", "uncram"].map((action) => ({
-      environmentId,
-      nodeId: "coverage",
-      action,
-      expectedRevision: 3,
-    })),
-  );
+  expect(state.actions).toEqual([
+    { environmentId, nodeId: "coverage", action: "promote", expectedRevision: 3 },
+  ]);
 });
 
-it("renders unified Now with Review, Plan, and threadless Start tasks and starts a task in one click", async () => {
+it("renders the lineup with Review, Plan, and threadless Start tasks and starts a task in one click", async () => {
   const { focusApi, state } = graphApi();
   state.board = {
     ...state.board,
@@ -1367,7 +1389,7 @@ it("renders unified Now with Review, Plan, and threadless Start tasks and starts
       },
     ],
   };
-  await using screen = await openFocus(296, { focusApi });
+  await using screen = await openFocus(296, { focusApi, ...roomy });
   refresh();
   const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
   await vi.waitFor(() => {

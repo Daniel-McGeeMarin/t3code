@@ -22,7 +22,6 @@ import {
   linkedFactoryProgress,
   matchTaskProject,
   revealFilter,
-  slotUsageLabel,
   taskBand,
   taskChain,
   taskCardLabel,
@@ -204,13 +203,6 @@ describe("Task graph", () => {
       "solo",
       "up",
     ]);
-  });
-  it("distinguishes borrowed capacity from the owner's personal work", () => {
-    expect(slotUsageLabel({ used: 4, cap: 4, incidentBorrowed: 2 })).toBe(
-      "2 of 4 personal slots used · 2 reserved for incidents",
-    );
-    expect(slotUsageLabel({ used: 2, cap: 4 })).toBe("2 of 4 slots in use");
-    expect(slotUsageLabel({ used: null, cap: null })).toBeNull();
   });
   it("orders by the effective priority and all incoming links, preserving independent tasks and completed history", () => {
     const data = graph(),

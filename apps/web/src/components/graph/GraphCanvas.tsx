@@ -21,7 +21,7 @@ import {
   type TaskPhase,
   type TaskRect,
 } from "@t3tools/client-runtime/state/task-graph";
-import { focusTime } from "@t3tools/client-runtime/state/focus";
+import { focusTime, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import { taskDomain, type FactoryGraphResponse, type TaskDomain } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import {
@@ -164,12 +164,14 @@ function TaskCard({
   selected,
   highlighted,
   muted,
+  inLineup,
   onPick,
   onHover,
 }: {
   rect: TaskRect;
   index: GraphIndex;
   selected: boolean;
+  inLineup: boolean;
   highlighted: boolean;
   muted: boolean;
   onPick: (id: string) => void;
@@ -199,6 +201,7 @@ function TaskCard({
         owner,
         doneTime ?? kind,
         cluster,
+        inLineup ? gt`In lineup` : null,
         phaseLabel(phase, m),
         factory ? linkedFactoryLabel(factory, m) : null,
         leverage,
@@ -267,8 +270,11 @@ function TaskCard({
           ) : null
         ) : (
           <>
-            {!owner && node.activeSlot ? (
-              <span className="shrink-0 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">{gt`Slot ${{ slot: node.activeSlot }}`}</span>
+            {inLineup ? (
+              <span
+                data-in-lineup=""
+                className="shrink-0 rounded-full border border-border px-1.5 py-px text-2xs font-medium whitespace-nowrap text-foreground/80"
+              >{gt`In lineup`}</span>
             ) : null}
             {!owner && node.threadId ? (
               <span
@@ -355,9 +361,12 @@ export function GraphCanvas({
   counts,
   onReset,
   onShowDomain,
+  lineupKeys,
 }: {
   data: FactoryGraphResponse;
   index: GraphIndex;
+  /** Roster keys of the Factory lineup's members. */
+  lineupKeys: ReadonlySet<string>;
   filter: GraphFilter;
   selected: string | null;
   onPick: (id: string) => void;
@@ -604,6 +613,7 @@ export function GraphCanvas({
                 selected={selected === rect.node.id}
                 highlighted={chain.nodes.has(rect.node.id)}
                 muted={chain.nodes.size > 0 && !chain.nodes.has(rect.node.id)}
+                inLineup={lineupKeys.has(taskRosterKey(rect.node.id))}
                 onPick={onPick}
                 onHover={setHover}
               />

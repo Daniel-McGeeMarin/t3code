@@ -7,6 +7,7 @@ import {
   focusRowLabel,
   focusTime,
   focusCountdown,
+  rosterHasOpenSlot,
   selectCustomerWatch,
   supportsFocus,
   taskPriorityTag,
@@ -24,6 +25,7 @@ import {
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { OpenThread } from "../home/HostPressurePill";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { MAX_FACTORY_ROSTER_SIZE, MIN_FACTORY_ROSTER_SIZE } from "@t3tools/contracts/settings";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { steadyFocusThreadShellsAtom } from "../../state/threads";
@@ -45,6 +47,7 @@ import {
   isComposerDraftEmpty,
   setComposerDraftText,
 } from "../../state/use-composer-drafts";
+import { useFactoryRoster } from "./useFactoryRoster";
 import { useIncidentActions } from "./useIncidentActions";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
@@ -75,6 +78,7 @@ export function useThreadFocus(
   const active = available && selected === "focus";
   useAtomMount(active ? focusEnvironment.mountRows : focusEnvironment.inactive);
   const allThreads = useAtomValue(active ? steadyFocusThreadShellsAtom : noThreads);
+  const lineup = useFactoryRoster(environmentId ?? preferred);
   const ancestor = useSidebarRowThreadKey(openThreadKey);
   const direct =
     active &&
@@ -88,7 +92,10 @@ export function useThreadFocus(
     explicit: environmentId !== null,
     selected,
     selectedThreadKey: direct ? openThreadKey : ancestor,
-    layout: active ? { servers, expanded, allThreads } : undefined,
+    layout: active ? { servers, expanded, allThreads, roster: lineup.settings } : undefined,
+    lineup,
+    changeRoster: (key: string, action: "add" | "remove") =>
+      action === "add" ? lineup.add(key) : lineup.remove(key),
     // The Chats tab lists threads outside the Factory, under its ready personal tasks.
     chats: available && selected === "all" ? { servers, tasksExpanded, allTasksShown } : undefined,
     toggleTasks: () => setTasksExpanded((previous) => !previous),
@@ -174,9 +181,7 @@ function useShelfStatus() {
       case "stale":
         return shelf.asOf ? gt`as of ${{ time: focusTime(shelf.asOf) }}` : gt`Offline`;
       case "live":
-        return shelf.over
-          ? gt`${{ count: shelf.rows.length }} · ${{ over: shelf.over }} over`
-          : shelf.rows.length;
+        return shelf.rows.length;
     }
   };
 }
@@ -254,8 +259,46 @@ export function ThreadFocusShelf({
     return item.brief ? <MobileBrief key={item.key} row={item.brief} actions={actions} /> : null;
   if (kind === "task")
     return item.task ? (
-      <MobileTask key={item.key} row={item.task} pane={pane} actions={actions} />
+      <MobileTask
+        key={item.key}
+        row={item.task}
+        pane={pane}
+        actions={actions}
+        rosterAction={
+          item.task.inRoster ? "remove" : rosterHasOpenSlot(view.roster) ? "add" : undefined
+        }
+        onRosterAction={focus.changeRoster}
+      />
     ) : null;
+  if (kind === "emptySlot") {
+    const { environmentId, explicit } = focus;
+    return (
+      <View className={cn("flex-row items-center gap-1", pane === "sidebar" ? "px-3" : "px-5")}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Empty slot. Pick a task in the Graph`}
+          disabled={!environmentId}
+          className="my-1 min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 rounded-xl border border-dashed border-border px-3 active:opacity-60"
+          onPress={() => {
+            if (environmentId) navigation.navigate("TaskGraph", { environmentId, explicit });
+          }}
+        >
+          <SymbolView name="plus" size={14} tintColorClassName="accent-foreground-muted" />
+          <Text className="text-sm text-foreground-muted">{gt`Empty slot`}</Text>
+        </Pressable>
+        {view.shelves.waiting.rows.length ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`Fill empty slots from Up next`}
+            className="min-h-[44px] min-w-[44px] items-center justify-center px-2 active:opacity-60"
+            onPress={focus.lineup.fill}
+          >
+            <Text className="text-sm font-t3-medium text-foreground-muted">{gt`Fill`}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+    );
+  }
   if (kind === "waitingOn")
     return item.brief ? (
       <Text
@@ -286,22 +329,39 @@ export function ThreadFocusShelf({
   const shelf = view.shelves[kind];
   const label = {
     blocked: gt`Blocked`,
-    now: gt`Now`,
+    now: gt`Lineup`,
     waiting: gt`Up next`,
-    working: gt`Working`,
+    working: gt`Bench`,
   }[kind];
+  const header = (
+    <ThreadShelfButton
+      pane={pane}
+      label={label}
+      count={
+        kind === "waiting" && shelf.status === "live"
+          ? `(${shelf.rows.length})`
+          : kind === "now" && shelf.status === "live"
+            ? `${view.roster.filled}/${view.roster.size}`
+            : status(shelf)
+      }
+      expanded={expanded[kind]}
+      onToggle={() => onToggle(kind)}
+    />
+  );
   return (
     <>
-      <ThreadShelfButton
-        pane={pane}
-        label={label}
-        count={
-          kind === "waiting" && shelf.status === "live" ? `(${shelf.rows.length})` : status(shelf)
-        }
-        warning={shelf.status === "live" && shelf.over > 0}
-        expanded={expanded[kind]}
-        onToggle={() => onToggle(kind)}
-      />
+      {kind === "now" ? (
+        <View className="flex-row items-center">
+          <View className="min-w-0 flex-1">{header}</View>
+          <RosterStepper
+            className={pane === "sidebar" ? "pe-1" : "pe-3"}
+            size={view.roster.size}
+            onResize={(delta) => focus.lineup.resize(delta, view.roster)}
+          />
+        </View>
+      ) : (
+        header
+      )}
       {shelf.status === "loading" ? (
         <View className="mx-4 my-3 h-3 w-3/5 rounded bg-secondary" />
       ) : null}
@@ -413,6 +473,53 @@ function MobileWatch({
   );
 }
 
+/** The lineup size control: one slot fewer, the size, one slot more. */
+export function RosterStepper({
+  size,
+  onResize,
+  className,
+}: {
+  size: number;
+  onResize: (delta: 1 | -1) => void;
+  className?: string;
+}) {
+  const gt = useGT();
+  const step = (delta: 1 | -1, label: string, disabled: boolean) => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      className={cn(
+        "min-h-[44px] w-9 items-center justify-center active:opacity-60",
+        disabled && "opacity-35",
+      )}
+      onPress={() => onResize(delta)}
+    >
+      <SymbolView
+        name={delta === 1 ? "plus" : "minus"}
+        size={13}
+        tintColorClassName="accent-foreground-muted"
+      />
+    </Pressable>
+  );
+  return (
+    <View
+      accessibilityLabel={gt`Lineup size`}
+      className={cn("shrink-0 flex-row items-center", className)}
+    >
+      {step(-1, gt`Remove a lineup slot`, size <= MIN_FACTORY_ROSTER_SIZE)}
+      <Text
+        className="min-w-[18px] text-center text-sm font-t3-medium text-foreground"
+        style={{ fontVariant: ["tabular-nums"] }}
+      >
+        {size}
+      </Text>
+      {step(1, gt`Add a lineup slot`, size >= MAX_FACTORY_ROSTER_SIZE)}
+    </View>
+  );
+}
+
 const briefAction =
   "min-h-[44px] min-w-[44px] items-center justify-center rounded-full px-3 py-1 active:opacity-70";
 
@@ -464,10 +571,14 @@ function MobileTask({
   row,
   pane,
   actions,
+  rosterAction,
+  onRosterAction,
 }: {
   row: FocusTaskRow;
   pane: "screen" | "sidebar";
   actions: TaskActions;
+  rosterAction?: "add" | "remove" | undefined;
+  onRosterAction?: (key: string, action: "add" | "remove") => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -551,6 +662,21 @@ function MobileTask({
             </Text>
           </View>
         </Pressable>
+        {rosterAction && onRosterAction ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={rosterAction === "add" ? gt`Add to lineup` : gt`Remove from lineup`}
+            accessibilityHint={name}
+            className="min-h-[44px] w-9 items-center justify-center active:opacity-60"
+            onPress={() => onRosterAction(row.rosterKey, rosterAction)}
+          >
+            <SymbolView
+              name={rosterAction === "add" ? "plus" : "xmark"}
+              size={13}
+              tintColorClassName="accent-foreground-muted"
+            />
+          </Pressable>
+        ) : null}
       </View>
       {failure ? (
         <Text accessibilityLiveRegion="polite" className="pb-2 text-xs text-danger-foreground">

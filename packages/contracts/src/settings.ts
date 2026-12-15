@@ -129,6 +129,29 @@ export const SnoozePresetDay = Schema.Literals([
   "sunday",
 ]);
 export type SnoozePresetDay = typeof SnoozePresetDay.Type;
+export const MIN_FACTORY_ROSTER_SIZE = 1;
+export const MAX_FACTORY_ROSTER_SIZE = 12;
+/**
+ * The Factory lineup: how many jobs may ask for attention at once.
+ * `locked` and `benched` hold roster keys (`node:<id>` or `thread:<environment>:<id>`).
+ * `emptySlots` counts slots a manual removal left open; nothing fills them automatically.
+ */
+export const FactoryRosterSettings = Schema.Struct({
+  size: Schema.Int.check(
+    Schema.isBetween({ minimum: MIN_FACTORY_ROSTER_SIZE, maximum: MAX_FACTORY_ROSTER_SIZE }),
+  ),
+  locked: Schema.Array(Schema.String),
+  benched: Schema.Array(Schema.String),
+  emptySlots: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: MAX_FACTORY_ROSTER_SIZE })),
+});
+export type FactoryRosterSettings = typeof FactoryRosterSettings.Type;
+export const DEFAULT_FACTORY_ROSTER_SETTINGS: FactoryRosterSettings = {
+  size: 4,
+  locked: [],
+  benched: [],
+  emptySlots: 0,
+};
+
 /** `after` wakes a fixed time from now. `at` wakes at a local time; a weekday is its next occurrence after today. */
 export const SnoozePresetSetting = Schema.Union([
   Schema.Struct({
@@ -1564,6 +1587,9 @@ export const ServerSettings = Schema.Struct({
   snoozePresets: SnoozePresetSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNOOZE_PRESETS)),
   ),
+  factoryRoster: FactoryRosterSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_FACTORY_ROSTER_SETTINGS)),
+  ),
   /** Clients hide threads with these tags while `hideTaggedThreads` is on. Bad entries drop alone, so a hand edit cannot reset settings. */
   hiddenThreadTags: Schema.Array(Schema.Unknown).pipe(
     Schema.decodeTo(
@@ -2303,6 +2329,7 @@ export const ServerSettingsPatch = Schema.Struct({
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),
+  factoryRoster: Schema.optionalKey(FactoryRosterSettings),
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),

@@ -1,7 +1,11 @@
 import {
   createFocusInterruptTracker,
   createWatchTransitionTracker,
+  isFactoryThread,
+  isThreadMutedByRoster,
+  selectFocus,
 } from "@t3tools/client-runtime/state/focus";
+import { primaryServerSettingsAtom } from "../state/server";
 import { focusEnvironment } from "../state/focus";
 import { msg } from "gt-react";
 import { m } from "../i18n/messages";
@@ -181,6 +185,21 @@ export function startThreadNotifications(
     setNotificationBadge(0);
   };
 
+  // A Factory chat outside the lineup never chimes, toasts or notifies. Customer Watch is not gated.
+  const mutedByRoster = (
+    thread: Pick<EnvironmentThreadShell, "id" | "environmentId" | "isFactory">,
+  ) => {
+    const servers = registry.get(focusEnvironment.servers);
+    if (!isFactoryThread(thread, servers)) return false;
+    const { roster } = selectFocus({
+      servers,
+      threads: registry.get(environmentThreadShells.quietThreadShellsAtom),
+      roster: registry.get(primaryServerSettingsAtom).factoryRoster,
+      now: new Date().toISOString(),
+    });
+    return isThreadMutedByRoster(thread, servers, roster.keys);
+  };
+
   const present = (
     environmentId: EnvironmentId,
     state: NotificationState,
@@ -188,6 +207,7 @@ export function startThreadNotifications(
   ) => {
     const { thread, status } = state;
     if (
+      mutedByRoster(thread) ||
       !inProjectScope(environmentId, thread) ||
       registry
         .get(environmentThreadShells.hiddenThreadKeysAtom)
@@ -526,7 +546,10 @@ export function startThreadNotifications(
     (servers) => {
       const changes = watchChanges(servers);
       if (
-        (enteredFocus(servers).length || changes.some((item) => item.tone === "red")) &&
+        (enteredFocus(servers).some(
+          (item) => !mutedByRoster({ id: item.threadId, environmentId: item.environmentId }),
+        ) ||
+          changes.some((item) => item.tone === "red")) &&
         soundEnabled()
       )
         void playNotificationSound("input", soundEnabled);

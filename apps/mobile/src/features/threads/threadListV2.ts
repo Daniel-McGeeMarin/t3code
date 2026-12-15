@@ -24,6 +24,7 @@ import {
   focusWaitingReason,
   isFocusThreadRow,
   PERSONAL_TASK_PREVIEW_COUNT,
+  rosterHasOpenSlot,
   selectFocus,
   taskPriorityTag,
   visibleFocusRows,
@@ -76,7 +77,7 @@ import {
   sortPinnedThreadsByOrderKey,
 } from "@t3tools/client-runtime/state/thread-sort";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
-import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
+import type { FactoryRosterSettings, SnoozePresetSetting } from "@t3tools/contracts/settings";
 
 import type { ThreadListProvider } from "../../state/thread-list-environments";
 import type { ThreadMoveAvailability } from "./threadOrder";
@@ -379,6 +380,9 @@ export interface ThreadListV2Item {
   readonly taskPriority?: TaskPriorityTag | undefined;
   /** What a thread in Now asks of you: a review or a plan. */
   readonly focusBadgeKind?: FocusBadgeKind | undefined;
+  /** The one-tap lineup control a Factory row offers, with the roster key it acts on. */
+  readonly rosterKey?: string | undefined;
+  readonly rosterAction?: "add" | "remove" | undefined;
   readonly countdown?: string | null;
   readonly outline?: ThreadGroupRow | undefined;
   readonly thread: EnvironmentThreadShell;
@@ -468,6 +472,7 @@ export interface FocusListItem {
     | "brief"
     | "waitingOn"
     | "extraBlocked"
+    | "emptySlot"
     | "task";
   /** The row a brief or a waiting reason describes. */
   readonly brief?: FocusThreadRow;
@@ -725,6 +730,9 @@ export function buildThreadListV2ListItems(input: {
         else if (focusWaitingReason(entry, lane))
           result.push({ ...row("waitingOn"), key: "waiting-" + item.key, brief: entry });
       }
+      if (lane === "now" && expanded.now && view.shelves.now.status !== "loading")
+        for (let slot = 0; slot < view.roster.emptySlots; slot++)
+          result.push({ ...row("emptySlot"), key: "focus-empty-slot-" + slot });
       if (lane === "blocked" && expanded.blocked && view.extraBlocked.length)
         result.push(row("extraBlocked"));
     }
@@ -819,6 +827,7 @@ export function buildThreadListV2Items(input: {
         readonly servers: readonly FocusServer[];
         readonly expanded: FocusExpansion;
         readonly allThreads?: readonly EnvironmentThreadShell[];
+        readonly roster?: FactoryRosterSettings;
       }
     | undefined;
   readonly pendingOrder?: PendingThreadOrder | null;
@@ -972,8 +981,10 @@ export function buildThreadListV2Items(input: {
       highPriorityThreadKeys: input.highPriorityThreadKeys,
       scopedProjectKeys,
       environmentId: input.environmentId,
+      ...(input.focus.roster ? { roster: input.focus.roster } : {}),
       now,
     });
+    const open = rosterHasOpenSlot(view.roster);
     const snoozed = new Set(partition.snoozedThreads);
     const pinned = new Set(partition.pinnedThreads);
     return {
@@ -996,8 +1007,10 @@ export function buildThreadListV2Items(input: {
             focusWaiting,
             taskPriority: taskPriorityTag(row.priority, row.errand),
             focusBadgeKind: row.badgeKind,
+            rosterKey: row.rosterKey,
+            rosterAction: row.inRoster ? "remove" : open ? "add" : undefined,
             countdown:
-              (row.slot ? null : focusCountdown(deadlineAt, now, input.resolve)?.text) ??
+              (row.badgeKind ? null : focusCountdown(deadlineAt, now, input.resolve)?.text) ??
               (focusWaiting ? null : focusRowLabel(row, input.resolve)),
           };
         });

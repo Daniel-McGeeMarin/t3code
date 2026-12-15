@@ -1,4 +1,4 @@
-import { focusTime } from "@t3tools/client-runtime/state/focus";
+import { focusTime, rosterHasOpenSlot, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
   graphSubject,
   landmark,
@@ -37,6 +37,7 @@ import {
   ZapOffIcon,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { useFactoryLineup } from "../../hooks/useFactoryRoster";
 import { useProjects } from "../../state/entities";
 import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentQuery } from "../../state/query";
@@ -568,6 +569,7 @@ export function TaskInspector({
   node,
   index,
   commands,
+  lineup,
   onPick,
   onClose,
   onOpen,
@@ -576,6 +578,7 @@ export function TaskInspector({
   node: Task;
   index: GraphIndex;
   commands: GraphCommands;
+  lineup: ReturnType<typeof useFactoryLineup>;
   onPick: (id: string) => void;
   onClose: () => void;
   onOpen: (ref: ScopedThreadRef, draft?: string) => void;
@@ -601,7 +604,20 @@ export function TaskInspector({
   // An incident always belongs to the Factory, and a finished task keeps the world it ran in.
   const canMoveDomain = !readOnly && !done && node.kind !== "incident";
   // Shown to every viewer, since a read-only one has no buttons to read the state from.
-  const slotStatus = done ? null : crammed ? gt`Crammed in Now` : queued ? gt`Queued next` : null;
+  // The lineup covers live Factory work. A personal task keeps its own cram.
+  const rosterKey = taskRosterKey(node.id);
+  const inLineup = domain === "factory" && lineup.roster.keys.has(rosterKey);
+  const offLineup = domain === "factory" && lineup.roster.offKeys.has(rosterKey);
+  const lineupOpen = rosterHasOpenSlot(lineup.roster);
+  const slotStatus = done
+    ? null
+    : inLineup
+      ? gt`In lineup`
+      : domain !== "factory" && crammed
+        ? gt`Crammed in Now`
+        : queued
+          ? gt`Queued next`
+          : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Move keyboard focus into each newly opened inspector without moving the graph viewport.
   useLayoutEffect(() => {
     closeButton.current?.focus({ preventScroll: true });
@@ -866,15 +882,40 @@ export function TaskInspector({
                 <ArrowUpIcon />
                 {queued ? gt`Queued next` : gt`Queue next`}
               </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => act(crammed ? "uncram" : "cram")}
-              >
-                {crammed ? <ZapOffIcon /> : <ZapIcon />}
-                {crammed ? gt`Uncram` : gt`Cram into Now`}
-              </Button>
+              {domain !== "factory" ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => act(crammed ? "uncram" : "cram")}
+                >
+                  {crammed ? <ZapOffIcon /> : <ZapIcon />}
+                  {crammed ? gt`Uncram` : gt`Cram into Now`}
+                </Button>
+              ) : inLineup ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-lineup-action="remove"
+                  onClick={() => lineup.remove(rosterKey)}
+                >
+                  <XIcon />
+                  <T>Remove from lineup</T>
+                </Button>
+              ) : offLineup ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-lineup-action="add"
+                  disabled={!lineupOpen}
+                  onClick={() => lineup.add(rosterKey)}
+                >
+                  <PlusIcon />
+                  {lineupOpen
+                    ? gt`Add to lineup`
+                    : gt`Lineup full (${{ filled: lineup.roster.filled }}/${{ size: lineup.roster.size }})`}
+                </Button>
+              ) : null}
             </>
           ) : null}
           {/* Kept whole, so a narrow inspector wraps the pair onto its own row. */}
