@@ -368,6 +368,45 @@ describe("Focus", () => {
     expect(view.shelves.blocked.rows.map(rowId)).toEqual(["approval"]);
     expect(view.shelves.now.rows).toEqual([]);
   });
+  it("lists settled Factory chats newest first without duplicating requests or locked members", () => {
+    const older = { ...shell("older"), settledAt: "2026-12-12T12:00:00.000Z", updatedAt: now };
+    const linked = {
+      ...shell("linked", a, false),
+      settledOverride: "settled" as const,
+      settledAt: null,
+      updatedAt: "2026-12-13T12:00:00.000Z",
+    };
+    const recent = { ...shell("recent"), settledAt: now };
+    const servers = [
+      live({ ...board(a, [item("incident", "incident")]), factoryThreadIds: [linked.id] }),
+      live(board(b)),
+    ];
+    const view = selectFocus({
+      servers,
+      now,
+      roster: addToRoster(lineup, chatKey("locked")),
+      scopedProjectKeys: new Set([a + ":" + recent.projectId]),
+      threads: [
+        older,
+        recent,
+        linked,
+        { ...shell("personal", a, false), settledAt: now },
+        { ...shell("other-project", b), settledAt: now },
+        { ...shell("incident"), settledAt: now },
+        { ...shell("archived"), settledAt: now, archivedAt: now },
+        { ...shell("deleted"), settledAt: now, deletedAt: now },
+        { ...shell("approval"), settledAt: now, hasPendingApprovals: true },
+        { ...shell("locked"), settledAt: now },
+        { ...shell("active"), pinnedAt: now },
+      ],
+    });
+    expect(view.settled.map((thread) => thread.id)).toEqual(["recent", "linked", "older"]);
+    expect(view.shelves.blocked.rows.map(rowId)).toEqual(["approval"]);
+    expect(view.shelves.now.rows.map(rowId)).toEqual(["locked", "active"]);
+    const clean = selectFocus({ servers: [live()], now, threads: [recent] });
+    expect(clean.empty).toBe(true);
+    expect(clean.settled).toEqual([recent]);
+  });
   it("separates every live customer generation from personal slots and ignores closed or unauthorized evidence", () => {
     const notices = Array.from({ length: 7 }, (_, i) => item("issue" + i, "incident"));
     const source = board(a, notices);

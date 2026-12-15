@@ -49,6 +49,10 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import {
+  THREAD_LIST_SETTLED_INITIAL_COUNT,
+  THREAD_LIST_SETTLED_PAGE_COUNT,
+} from "@t3tools/client-runtime/state/thread-list";
 import { workflowOneLine } from "@t3tools/client-runtime/workflows";
 import { useWatchActions } from "../../hooks/useWatchActions";
 import { T, useGT, useMessages } from "gt-react";
@@ -70,6 +74,13 @@ import { RosterStepper } from "./RosterStepper";
 
 export function useSidebarFocus(input: {
   readonly threads: readonly EnvironmentThreadShell[];
+  readonly factorySettled: {
+    readonly limit: number;
+    readonly hasOlder: boolean;
+    readonly loading: boolean;
+    readonly failed: boolean;
+    readonly show: (limit: number, loaded: number) => void;
+  };
   readonly allThreads: readonly EnvironmentThreadShell[];
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   readonly highPriorityThreadKeys: ReadonlySet<string>;
@@ -134,6 +145,8 @@ export function useSidebarFocus(input: {
     },
     view,
     rows,
+    factorySettled: input.factorySettled,
+    visibleSettled: view?.settled.slice(0, input.factorySettled.limit) ?? [],
     expanded,
     personalTasks,
     tasksExpanded,
@@ -217,34 +230,35 @@ function ConnectSignIn() {
 export function FocusShelves({
   focus,
   renderRow,
+  renderSettled,
   ...actions
 }: FocusActions & {
   focus: SidebarFocus;
   renderRow: (row: FocusThreadRow, lane: FocusLane) => ReactNode;
+  renderSettled: (thread: EnvironmentThreadShell) => ReactNode;
 }) {
   const gt = useGT();
   const m = useMessages();
   const { view, expanded } = focus;
   if (!view) return null;
-  if (view.empty)
-    return (
-      <li
-        data-thread-selection-safe
-        className="flex flex-col items-center gap-2.5 px-3 py-6 text-center text-xs text-sidebar-muted-foreground"
+  const emptyState = view.empty ? (
+    <li
+      data-thread-selection-safe
+      className="flex flex-col items-center gap-2.5 px-3 py-6 text-center text-xs text-sidebar-muted-foreground"
+    >
+      <p role="status" className="text-balance">
+        <T>Factory is clean. Triage tasks from Intake or open the Task Graph.</T>
+      </p>
+      <button
+        type="button"
+        className={cn(actionStyle, "gap-1.5 border border-sidebar-border")}
+        onClick={focus.openGraph}
       >
-        <p role="status" className="text-balance">
-          <T>Factory is clean. Triage tasks from Intake or open the Task Graph.</T>
-        </p>
-        <button
-          type="button"
-          className={cn(actionStyle, "gap-1.5 border border-sidebar-border")}
-          onClick={focus.openGraph}
-        >
-          <WorkflowIcon aria-hidden className="size-3.5" />
-          <T>Open Graph</T>
-        </button>
-      </li>
-    );
+        <WorkflowIcon aria-hidden className="size-3.5" />
+        <T>Open Graph</T>
+      </button>
+    </li>
+  ) : null;
   const labels = {
     blocked: gt`Blocked`,
     now: gt`Lineup`,
@@ -253,10 +267,11 @@ export function FocusShelves({
   } satisfies Record<FocusLane, string>;
   return (
     <>
+      {emptyState}
       {view.watch.length ? (
         <CustomerWatch watch={view.watch} now={focus.now} onOpen={actions.onOpen} />
       ) : null}
-      {focusLanes.map((lane) => {
+      {(view.empty ? [] : focusLanes).map((lane) => {
         const shelf = view.shelves[lane];
         if (lane === "waiting" && !shelf.rows.length) return null;
         const pending = shelf.status === "loading";
@@ -411,6 +426,61 @@ export function FocusShelves({
               <T>Retry</T>
             </button>
           ) : null}
+        </li>
+      ) : null}
+      <FactorySettled focus={focus} renderRow={renderSettled} />
+    </>
+  );
+}
+
+function FactorySettled({
+  focus,
+  renderRow,
+}: {
+  focus: SidebarFocus;
+  renderRow: (thread: EnvironmentThreadShell) => ReactNode;
+}) {
+  const gt = useGT();
+  const { factorySettled, visibleSettled, view } = focus;
+  const count = view?.settled.length ?? 0;
+  const { limit, hasOlder, loading, failed, show } = factorySettled;
+  const expanded = limit > 0;
+  if (!expanded && !count && !hasOlder) return null;
+  return (
+    <>
+      <li data-thread-selection-safe className="mx-0.5 mt-1">
+        <CollapsibleSectionHeader
+          data-sidebar-row="shelf:settled"
+          expanded={expanded}
+          onClick={() => show(expanded ? 0 : THREAD_LIST_SETTLED_INITIAL_COUNT, count)}
+          accessory={<span className="shrink-0 font-normal tabular-nums">({count})</span>}
+        >
+          {gt({ context: "sidebar section" })`Settled`}
+        </CollapsibleSectionHeader>
+      </li>
+      {visibleSettled.map(renderRow)}
+      {expanded && (count > limit || hasOlder) ? (
+        <li data-thread-selection-safe>
+          <button
+            type="button"
+            data-sidebar-row="settled:more"
+            data-sidebar-parent="shelf:settled"
+            aria-disabled={loading}
+            className={cn(actionStyle, "text-sidebar-muted-foreground")}
+            onClick={() => {
+              if (!loading)
+                show(
+                  failed ? limit : visibleSettled.length + THREAD_LIST_SETTLED_PAGE_COUNT,
+                  count,
+                );
+            }}
+          >
+            {loading
+              ? gt`Loading`
+              : failed
+                ? gt`Could not load older threads. Retry`
+                : gt`Show more`}
+          </button>
         </li>
       ) : null}
     </>

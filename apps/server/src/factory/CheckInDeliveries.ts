@@ -145,24 +145,6 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
         );
     }
   });
-  const exportOpen = Effect.fn("CheckInDeliveries.exportOpen")(function* (row: {
-    thread_id: string;
-    entry_id: string;
-    text: string;
-  }) {
-    const key = "t3:open:" + digest(environmentId, row.thread_id, row.entry_id);
-    const condition = sql`thread_id=${row.thread_id} AND entry_id=${row.entry_id} AND todo_id IS NULL`;
-    const [pending] = yield* sql<{
-      source_key: string;
-    }>`UPDATE factory_exports SET source_key=coalesce(source_key,${key})
-      WHERE ${condition} RETURNING source_key`;
-    if (!pending) return;
-    const id = yield* create(row.thread_id, pending.source_key, {
-      task: "Open loop · " + row.text,
-      description: `thread:${row.thread_id}#${row.entry_id}`,
-    });
-    yield* sql`UPDATE factory_exports SET todo_id=${id} WHERE ${condition} AND source_key=${pending.source_key}`;
-  });
   const register = Effect.fn("CheckInDeliveries.register")(function* (w: Wait) {
     const key = "t3:await:" + digest(environmentId, w.consumer, w.producer, w.name);
     const condition = sql`consumer=${w.consumer} AND producer=${w.producer} AND name=${w.name}
@@ -218,5 +200,5 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
         return yield* invalid("Check-In did not confirm completion.");
     }
   });
-  return { enroll, syncNames, exportOpen, register, finish, finishLinked };
+  return { enroll, syncNames, register, finish, finishLinked };
 });

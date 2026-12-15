@@ -391,6 +391,7 @@ export interface FocusView {
   readonly watch: readonly CustomerWatchItem[];
   readonly extraBlocked: readonly FocusRow[];
   readonly shelves: Record<FocusLane, FocusShelf>;
+  readonly settled: readonly EnvironmentThreadShell[];
   readonly empty: boolean;
   readonly signIn: readonly EnvironmentId[];
   readonly retry: readonly EnvironmentId[];
@@ -982,9 +983,10 @@ export function selectFocus(input: {
     byEnvironment.has(t.environmentId) &&
     (t.isFactory === true || factoryThreadKeys.has(keyOf(t)));
   // The lineup is dealt across every project, then the shelves show the scoped part of it.
+  const threadInScope = (thread: EnvironmentThreadShell) =>
+    !input.scopedProjectKeys || input.scopedProjectKeys.has(scopedProjectKey(thread));
   const inScope = (row: FocusRow) =>
-    !input.scopedProjectKeys ||
-    (row.kind === "thread" && input.scopedProjectKeys.has(scopedProjectKey(row.thread)));
+    row.kind === "thread" ? threadInScope(row.thread) : !input.scopedProjectKeys;
   const admit = (key: string, lane: FocusLane) => {
     const t = known.get(key);
     if (!t || t.deletedAt || t.archivedAt) {
@@ -1078,19 +1080,27 @@ export function selectFocus(input: {
   const lockedKeys = new Set(rosterSettings.locked);
   const now = Date.parse(input.now);
   const candidates: RosterCandidate[] = [];
+  const settled: EnvironmentThreadShell[] = [];
   for (const [key, thread] of listed) {
     if (!permitted(thread) || incidents.has(key)) continue;
+    const task = tasks.get(key);
+    const rosterKey = task
+      ? taskRosterKey(task.nodeId)
+      : `thread:${thread.environmentId}:${thread.id}`;
+    const explicitlyLocked = lockedKeys.has(rosterKey);
     const wall = walls.get(key);
     const explicit = wall?.kind === "needs_human";
-    if (!explicit && effectiveSnoozed(thread, { now: input.now })) continue;
     const status = resolveThreadListStatus(thread);
     const human = !!wall || status === "approval" || status === "input" || status === "request";
-    if (!human && (thread.settledOverride === "settled" || thread.settledAt)) continue;
+    if (!human && !explicitlyLocked && (thread.settledOverride === "settled" || thread.settledAt)) {
+      if (threadInScope(thread)) settled.push(thread);
+      continue;
+    }
+    if (!explicit && !explicitlyLocked && effectiveSnoozed(thread, { now: input.now })) continue;
     const state = byEnvironment.get(thread.environmentId)!;
     const slot = slots.get(key);
     const wait = waits.get(key);
     const run = thread.latestRun;
-    const task = tasks.get(key);
     const priority = focusPriority(task?.priority);
     const errand = task ? task.errand : thread.source.tags?.includes("errand");
     const cached = reviews.get(key);
@@ -1135,11 +1145,7 @@ export function selectFocus(input: {
           high ||
           steering ||
           (!active && (task?.planReady || queueTopAt !== ""))));
-    const rosterKey = task
-      ? taskRosterKey(task.nodeId)
-      : `thread:${thread.environmentId}:${thread.id}`;
     const openFactoryTask = task?.domain === "factory" && task.phase !== "completed";
-    const explicitlyLocked = lockedKeys.has(rosterKey);
     const phase: RosterCandidate["state"] | null = human
       ? "blocked"
       : background || (active && !quickPlan)
@@ -1244,6 +1250,7 @@ export function selectFocus(input: {
     }
   }
   const dealt = dealRoster(candidates, rosterSettings);
+  settled.sort((a, b) => (b.settledAt ?? b.updatedAt).localeCompare(a.settledAt ?? a.updatedAt));
   // Attention gate: only a lineup member reaches Blocked or the lineup itself.
   const blocked: FocusThreadRow[] = [];
   const lineup: FocusRow[] = [];
@@ -1305,6 +1312,7 @@ export function selectFocus(input: {
     watch,
     extraBlocked,
     shelves,
+    settled,
     empty:
       !watch.length &&
       dealt.roster.emptySlots === 0 &&

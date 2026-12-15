@@ -509,13 +509,13 @@ export interface FactoryCluster {
   readonly name: string;
   readonly count: number;
 }
-/** Factory `project` clusters among the tasks the other filters show, largest first. */
+/** Open Factory `project` clusters among the tasks the other filters show, largest first. */
 export function factoryClusters(index: GraphIndex, filter: GraphFilter): readonly FactoryCluster[] {
   const scope: GraphFilter = { ...filter, domainScope: "factory", cluster: null };
   const clusters = new Map<string, { name: string; count: number }>();
   for (const node of index.tasks.values()) {
     const name = node.project?.trim();
-    if (!name || !visibleTask(node, index, scope)) continue;
+    if (!name || taskBand(node) === "completed" || !visibleTask(node, index, scope)) continue;
     const cluster = clusters.get(clusterKey(name));
     if (cluster) cluster.count++;
     else clusters.set(clusterKey(name), { name, count: 1 });

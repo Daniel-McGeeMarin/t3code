@@ -227,6 +227,57 @@ export const make = Effect.fn("GraphActions.make")(function* (
         )
       : Effect.void;
 
+  const wakeLinkedThread = Effect.fn("GraphActions.wakeLinkedThread")(function* (
+    nodeId: string,
+    threadId: ThreadId,
+  ) {
+    const [thread] = yield* sql<{
+      settledAt: string | null;
+      snoozedUntil: string | null;
+      updatedAt: string;
+      settled: number;
+    }>`
+      SELECT json_extract(payload_json,'$.settledAt') settledAt,
+        json_extract(payload_json,'$.snoozedUntil') snoozedUntil,
+        updated_at updatedAt,
+        json_extract(payload_json,'$.settledOverride') IS 'settled' settled
+      FROM orchestration_v2_projection_threads WHERE thread_id=${threadId} AND deleted_at IS NULL`;
+    if (!thread) return;
+    if (thread.snoozedUntil) {
+      yield* threads
+        .dispatch({
+          type: "thread.unsnooze",
+          commandId: CommandId.make(
+            "factory:unsnooze:" + digest(nodeId, threadId, thread.snoozedUntil),
+          ),
+          threadId,
+          reason: "user",
+        })
+        .pipe(Effect.ignore);
+    }
+    if (thread.settled || thread.settledAt) {
+      yield* threads
+        .dispatch({
+          type: "thread.unsettle",
+          commandId: CommandId.make(
+            "factory:resume:" + digest(nodeId, threadId, thread.settledAt ?? thread.updatedAt),
+          ),
+          threadId,
+          reason: "user",
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new FactoryError({
+                status: 503,
+                cause,
+                message: "Could not resume the linked chat.",
+              }),
+          ),
+        );
+    }
+  });
+
   const start = Effect.fn("GraphActions.start")(function* (
     input: Extract<FactoryGraphAction, { action: "start" | "discuss" }>,
     current: Todo,
@@ -249,32 +300,8 @@ export const make = Effect.fn("GraphActions.make")(function* (
           message: "Open the linked chat on its original server.",
         });
       const threadId = ThreadId.make(linked.thread_id);
-      const [thread] = yield* sql<{ settledAt: string | null; updatedAt: string; settled: number }>`
-        SELECT json_extract(payload_json,'$.settledAt') settledAt, updated_at updatedAt,
-          json_extract(payload_json,'$.settledOverride') IS 'settled' settled
-        FROM orchestration_v2_projection_threads WHERE thread_id=${threadId} AND deleted_at IS NULL`;
       if (current.triage_state === "parked") yield* setParked(current, false);
-      if (thread && (thread.settled || thread.settledAt)) {
-        yield* threads
-          .dispatch({
-            type: "thread.unsettle",
-            commandId: CommandId.make(
-              "factory:resume:" + digest(nodeId, threadId, thread.settledAt ?? thread.updatedAt),
-            ),
-            threadId,
-            reason: "user",
-          })
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new FactoryError({
-                  status: 503,
-                  cause,
-                  message: "Could not resume the linked chat.",
-                }),
-            ),
-          );
-      }
+      yield* wakeLinkedThread(nodeId, threadId);
       return { nodeId, environmentId, threadId };
     }
     const launchOptions = yield* defaults({
@@ -733,6 +760,12 @@ export const make = Effect.fn("GraphActions.make")(function* (
       case "park":
       case "unpark":
         result = yield* setParked(current, action === "park");
+        if (action === "unpark") {
+          const linked = taskLinks(current)[0];
+          if (linked && (!linked.environment_id || linked.environment_id === environmentId)) {
+            yield* wakeLinkedThread(nodeId, ThreadId.make(linked.thread_id)).pipe(Effect.ignore);
+          }
+        }
         break;
       case "done":
         if (input.settlement) {

@@ -629,7 +629,13 @@ export function TaskInspector({
   // The lineup covers live Factory work. A personal task keeps its own cram.
   const rosterKey = taskRosterKey(node.id);
   const inLineup = domain === "factory" && lineup.roster.keys.has(rosterKey);
-  const offLineup = domain === "factory" && lineup.roster.offKeys.has(rosterKey);
+  const offLineup =
+    domain === "factory" &&
+    !done &&
+    !inLineup &&
+    node.kind !== "errand" &&
+    node.kind !== "incident" &&
+    (lineup.roster.offKeys.has(rosterKey) || parked);
   const lineupOpen = rosterHasOpenSlot(lineup.roster);
   const slotStatus = done
     ? null
@@ -1002,7 +1008,10 @@ export function TaskInspector({
                       variant="ghost"
                       data-lineup-action="add"
                       disabled={!lineupOpen}
-                      onClick={() => lineup.add(rosterKey)}
+                      onClick={() => {
+                        lineup.add(rosterKey);
+                        if (parked) act("unpark");
+                      }}
                     >
                       <PlusIcon />
                       {lineupOpen

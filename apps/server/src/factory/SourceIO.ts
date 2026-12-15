@@ -13,6 +13,15 @@ export function isCurrent(at: string, sampled: string | null) {
   return age >= -5_000 && age <= 180_000;
 }
 
+const decodeConflictPayload = Schema.decodeOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      code: Schema.optional(Schema.String),
+      error: Schema.optional(Schema.String),
+    }),
+  ),
+);
+
 export const decode = <A, I>(source: string, schema: Schema.Codec<A, I>) => {
   const parse = Schema.decodeUnknownEffect(Schema.fromJsonString(schema));
   return (text: string) =>
@@ -39,7 +48,8 @@ except urllib.error.HTTPError as ex:
         with contextlib.suppress(ValueError, OSError, EOFError):
             raw=ex.read()
             body=json.loads(gzip.decompress(raw) if ex.headers.get("Content-Encoding")=="gzip" else raw)
-            if isinstance(body,dict) and isinstance(body.get("code"),str): print(body["code"])
+            if isinstance(body,dict):
+                print(json.dumps({"code": body.get("code") if isinstance(body.get("code"),str) else "", "error": body.get("error") if isinstance(body.get("error"),str) else ""}))
     sys.exit({400:64,401:77,403:77,404:66,409:75}.get(ex.code,1))`;
 
 const boardIdentity = decode(
@@ -76,12 +86,23 @@ export const make = Effect.gen(function* () {
             status: 404,
             message: "Check-In could not find this item or action.",
           });
-        if (result.code === 75)
+        if (result.code === 75) {
+          const raw = result.stdout.trim();
+          const parsed = decodeConflictPayload(raw);
+          const code = parsed._tag === "Some" ? (parsed.value.code ?? "") : raw;
+          const detail = parsed._tag === "Some" ? (parsed.value.error ?? "").trim() : "";
+          const message =
+            code === "revision_conflict"
+              ? "This task was updated elsewhere and refreshed to the latest version. Try again."
+              : detail
+                ? `Check-In conflict: ${detail}`
+                : "Check-In reported a conflict. Refresh and check blockers and slot capacity.";
           return yield* new FactoryError({
             status: 409,
-            code: result.stdout.trim(),
-            message: "Check-In reported a conflict. Refresh and check blockers and slot capacity.",
+            code,
+            message,
           });
+        }
       }
       return yield* unavailable(command, unauthorized ? 401 : 503);
     }

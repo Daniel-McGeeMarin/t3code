@@ -1,0 +1,1735 @@
+/*
+ * Fable graph skin: a transit map of the work.
+ * Day map is ink on warm paper. Night map is cream on deep petrol.
+ * Six signal colors carry status; everything else stays neutral.
+ */
+.root {
+  --fb-ground: oklch(0.958 0.013 86);
+  --fb-plate: oklch(0.978 0.009 86);
+  --fb-tile: oklch(0.997 0.003 86);
+  --fb-tile-hover: oklch(1 0 0);
+  --fb-sunk: oklch(0.928 0.016 86);
+  --fb-ink: oklch(0.235 0.022 248);
+  --fb-ink-2: oklch(0.4 0.022 248);
+  --fb-ink-3: oklch(0.5 0.02 248);
+  --fb-line: oklch(0.868 0.016 86);
+  --fb-line-strong: oklch(0.76 0.018 86);
+
+  --fb-needs: oklch(0.815 0.155 82);
+  --fb-needs-ink: oklch(0.26 0.05 70);
+  --fb-needs-text: oklch(0.47 0.11 66);
+  --fb-needs-edge: oklch(0.72 0.14 80);
+  --fb-failed: oklch(0.54 0.2 27);
+  --fb-working: oklch(0.5 0.17 252);
+  --fb-blocked: oklch(0.49 0.11 322);
+  --fb-done: oklch(0.47 0.115 158);
+  --fb-parked: oklch(0.52 0.012 248);
+  --fb-ready: var(--fb-ink-2);
+
+  --fb-route: oklch(0.7 0.02 248);
+  --fb-route-cleared: oklch(0.62 0.11 158);
+  --fb-route-lit: var(--fb-ink);
+  --fb-focus: oklch(0.5 0.17 252);
+  --fb-shadow: 0 1px 2px oklch(0.3 0.03 86 / 0.08), 0 2px 8px -2px oklch(0.3 0.03 86 / 0.1);
+  --fb-lift: 0 2px 4px oklch(0.3 0.03 86 / 0.1), 0 10px 24px -8px oklch(0.3 0.03 86 / 0.22);
+  --fb-glow: oklch(0.815 0.155 82 / 0.16);
+
+  --tone-emerald: #047857;
+  --tone-violet: #6d28d9;
+  --tone-rose: #be123c;
+  --tone-amber: #b45309;
+  --tone-sky: #0369a1;
+  --tone-teal: #0f766e;
+  --tone-indigo: #4338ca;
+  --tone-orange: #c2410c;
+
+  /* The app's own controls inside the skin take its palette. */
+  --background: var(--fb-ground);
+  --foreground: var(--fb-ink);
+  --card: var(--fb-tile);
+  --card-foreground: var(--fb-ink);
+  --muted-foreground: var(--fb-ink-3);
+  --secondary-label: var(--fb-ink-3);
+  --placeholder: var(--fb-ink-3);
+  --border: var(--fb-line);
+  --input: var(--fb-line-strong);
+  --accent: color-mix(in srgb, var(--fb-ink) 8%, transparent);
+  --accent-foreground: var(--fb-ink);
+  --secondary: color-mix(in srgb, var(--fb-ink) 6%, transparent);
+  --secondary-foreground: var(--fb-ink);
+  --muted: color-mix(in srgb, var(--fb-ink) 5%, transparent);
+  --primary: var(--fb-ink);
+  --primary-foreground: var(--fb-ground);
+  --ring: var(--fb-focus);
+  --toolbar-control: var(--fb-tile);
+
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  background:
+    radial-gradient(
+      1100px 520px at 12% -8%,
+      color-mix(in srgb, var(--fb-needs) 9%, transparent),
+      transparent 62%
+    ),
+    var(--fb-ground);
+  color: var(--fb-ink);
+  font-feature-settings:
+    "tnum" 1,
+    "cv11" 1;
+  accent-color: var(--fb-ink);
+}
+:global(.dark) .root {
+  --fb-ground: oklch(0.168 0.019 222);
+  --fb-plate: oklch(0.2 0.022 222);
+  --fb-tile: oklch(0.242 0.025 222);
+  --fb-tile-hover: oklch(0.274 0.027 222);
+  --fb-sunk: oklch(0.142 0.017 222);
+  --fb-ink: oklch(0.957 0.013 88);
+  --fb-ink-2: oklch(0.82 0.018 205);
+  --fb-ink-3: oklch(0.7 0.022 212);
+  --fb-line: oklch(0.315 0.024 222);
+  --fb-line-strong: oklch(0.43 0.026 222);
+
+  --fb-needs: oklch(0.86 0.15 86);
+  --fb-needs-ink: oklch(0.22 0.04 80);
+  --fb-needs-text: oklch(0.87 0.14 86);
+  --fb-needs-edge: oklch(0.62 0.11 86);
+  --fb-failed: oklch(0.75 0.165 27);
+  --fb-working: oklch(0.81 0.115 232);
+  --fb-blocked: oklch(0.78 0.09 320);
+  --fb-done: oklch(0.8 0.125 162);
+  --fb-parked: oklch(0.64 0.016 222);
+
+  --fb-route: oklch(0.5 0.026 222);
+  --fb-route-cleared: oklch(0.66 0.11 162);
+  --fb-focus: oklch(0.81 0.115 232);
+  --fb-shadow: 0 1px 0 oklch(1 0 0 / 0.03) inset;
+  --fb-lift: 0 1px 0 oklch(1 0 0 / 0.05) inset, 0 14px 28px -12px oklch(0 0 0 / 0.6);
+  --fb-glow: oklch(0.86 0.15 86 / 0.1);
+
+  --tone-emerald: #34d399;
+  --tone-violet: #a78bfa;
+  --tone-rose: #fb7185;
+  --tone-amber: #fbbf24;
+  --tone-sky: #38bdf8;
+  --tone-teal: #2dd4bf;
+  --tone-indigo: #818cf8;
+  --tone-orange: #fb923c;
+
+  background:
+    radial-gradient(
+      1100px 520px at 10% -12%,
+      color-mix(in srgb, var(--fb-working) 10%, transparent),
+      transparent 64%
+    ),
+    var(--fb-ground);
+}
+.root ::selection {
+  background: color-mix(in srgb, var(--fb-needs) 45%, transparent);
+  color: var(--fb-ink);
+}
+.root * {
+  scrollbar-color: var(--fb-line-strong) transparent;
+  scrollbar-width: thin;
+}
+
+.bar {
+  border-bottom: 1px solid var(--fb-line);
+  background: color-mix(in srgb, var(--fb-plate) 82%, transparent);
+}
+.noDrag {
+  -webkit-app-region: no-drag;
+}
+
+/* ---------- signal vocabulary ---------- */
+.root [data-signal="needs"] {
+  --sig: var(--fb-needs-text);
+  --sig-solid: var(--fb-needs);
+}
+.root [data-signal="failed"] {
+  --sig: var(--fb-failed);
+  --sig-solid: var(--fb-failed);
+}
+.root [data-signal="working"] {
+  --sig: var(--fb-working);
+  --sig-solid: var(--fb-working);
+}
+.root [data-signal="blocked"] {
+  --sig: var(--fb-blocked);
+  --sig-solid: var(--fb-blocked);
+}
+.root [data-signal="ready"],
+.root [data-signal="idle"] {
+  --sig: var(--fb-ready);
+  --sig-solid: var(--fb-ink-3);
+}
+.root [data-signal="done"] {
+  --sig: var(--fb-done);
+  --sig-solid: var(--fb-done);
+}
+.root [data-signal="parked"] {
+  --sig: var(--fb-parked);
+  --sig-solid: var(--fb-parked);
+}
+
+.chip {
+  display: inline-flex;
+  min-width: 0;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 5px;
+  color: var(--sig);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 20px;
+  letter-spacing: 0.005em;
+  white-space: nowrap;
+}
+.chip svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  stroke-width: 2.2;
+}
+/* The one loud thing on the board: a task waiting on its owner. */
+.chip[data-signal="needs"],
+.chip[data-signal="failed"] {
+  border-radius: 999px;
+  background: var(--sig-solid);
+  color: var(--fb-needs-ink);
+  padding: 0 8px 0 6px;
+}
+.chip[data-signal="failed"] {
+  color: var(--fb-ground);
+}
+.pulse {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  margin: 0 2.5px;
+  border-radius: 999px;
+  background: currentColor;
+}
+.pulse::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  content: "";
+  animation: fb-ping 1.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+@keyframes fb-ping {
+  0% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+  80%,
+  100% {
+    opacity: 0;
+    transform: scale(2.8);
+  }
+}
+.detail {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--fb-ink-3);
+  font-size: 12px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.priority {
+  flex-shrink: 0;
+  color: var(--fb-ink-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.priority[data-priority="p0"] {
+  color: var(--fb-ink);
+}
+.toneDot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--tone, var(--fb-ink-3));
+}
+.root [data-tone="emerald"] {
+  --tone: var(--tone-emerald);
+}
+.root [data-tone="violet"] {
+  --tone: var(--tone-violet);
+}
+.root [data-tone="rose"] {
+  --tone: var(--tone-rose);
+}
+.root [data-tone="amber"] {
+  --tone: var(--tone-amber);
+}
+.root [data-tone="sky"] {
+  --tone: var(--tone-sky);
+}
+.root [data-tone="teal"] {
+  --tone: var(--tone-teal);
+}
+.root [data-tone="indigo"] {
+  --tone: var(--tone-indigo);
+}
+.root [data-tone="orange"] {
+  --tone: var(--tone-orange);
+}
+
+/* Small in-surface buttons: Chat, lineup, remove. */
+.act {
+  display: inline-flex;
+  height: 24px;
+  flex-shrink: 0;
+  cursor: pointer;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--fb-line-strong);
+  border-radius: 7px;
+  background: var(--fb-tile);
+  color: var(--fb-ink);
+  padding: 0 8px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: auto;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s,
+    color 0.15s;
+}
+.act svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+.act:hover {
+  border-color: var(--fb-ink);
+  background: var(--fb-ink);
+  color: var(--fb-ground);
+}
+.act:focus-visible,
+.hit:focus-visible,
+.plain:focus-visible {
+  outline: 2px solid var(--fb-focus);
+  outline-offset: 2px;
+}
+.act:disabled {
+  cursor: default;
+  opacity: 0.45;
+  pointer-events: none;
+}
+.act[data-tone="quiet"] {
+  border-color: transparent;
+  background: transparent;
+  color: var(--fb-ink-3);
+  padding: 0 6px;
+}
+.act[data-tone="quiet"]:hover {
+  background: color-mix(in srgb, var(--fb-ink) 10%, transparent);
+  color: var(--fb-ink);
+}
+.act[data-tone="lock"] {
+  border-color: var(--fb-working);
+  background: color-mix(in srgb, var(--fb-working) 14%, var(--fb-tile));
+  color: var(--fb-working);
+}
+.act[data-tone="lock"]:hover {
+  background: var(--fb-working);
+  color: var(--fb-ground);
+}
+.plain {
+  cursor: pointer;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  text-align: inherit;
+}
+
+/* ---------- deck: what needs you, and the lineup ---------- */
+.deck {
+  display: grid;
+  flex-shrink: 0;
+  grid-template-columns: minmax(240px, 330px) minmax(0, 1fr);
+  gap: 14px;
+  border-bottom: 1px solid var(--fb-line);
+  padding: 10px 20px 12px;
+}
+.deck[data-solo] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.deckHead {
+  display: flex;
+  height: 22px;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 7px;
+  color: var(--fb-ink-2);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.deckHead strong {
+  color: var(--fb-ink);
+  font-size: 13px;
+  font-weight: 700;
+}
+.deckCount {
+  display: inline-flex;
+  min-width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--fb-needs);
+  color: var(--fb-needs-ink);
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.deckCount[data-clear] {
+  background: color-mix(in srgb, var(--fb-done) 18%, transparent);
+  color: var(--fb-done);
+}
+.queue {
+  display: flex;
+  height: 98px;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--fb-needs-edge);
+  border-radius: 11px;
+  background: linear-gradient(var(--fb-glow), var(--fb-glow)), var(--fb-plate);
+  padding: 3px;
+}
+.deck[data-solo] .queue {
+  height: auto;
+  max-height: 98px;
+}
+.queue[data-clear] {
+  align-items: center;
+  justify-content: center;
+  border-style: dashed;
+  border-color: var(--fb-line-strong);
+  background: none;
+  color: var(--fb-ink-3);
+  font-size: 13px;
+}
+.queueRow {
+  position: relative;
+  display: flex;
+  min-height: 28px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 7px;
+  border-radius: 8px;
+  padding: 0 3px 0 8px;
+  transition:
+    background-color 0.15s,
+    opacity 0.2s;
+}
+.queueRow .act {
+  height: 22px;
+}
+.queueRow:hover,
+.queueRow[data-selected] {
+  background: color-mix(in srgb, var(--fb-ink) 8%, transparent);
+}
+.queueKind {
+  width: 46px;
+  flex-shrink: 0;
+  color: var(--fb-needs-text);
+  font-size: 12px;
+  font-weight: 700;
+}
+.queueRow[data-signal="failed"] .queueKind {
+  color: var(--fb-failed);
+}
+.queueTitle {
+  overflow: hidden;
+  min-width: 0;
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bays {
+  display: grid;
+  grid-auto-columns: minmax(150px, 1fr);
+  grid-auto-flow: column;
+  gap: 10px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding: 9px 9px 1px 1px;
+  margin: -8px -8px 0 0;
+  scrollbar-width: none;
+}
+.bays > li {
+  container: bay / inline-size;
+  min-width: 0;
+}
+.bay {
+  position: relative;
+  display: flex;
+  height: 98px;
+  min-width: 0;
+  flex-direction: column;
+  border: 1px solid var(--fb-line-strong);
+  border-radius: 11px;
+  background: var(--fb-tile);
+  box-shadow: var(--fb-shadow);
+  padding: 8px 8px 7px 10px;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.2s,
+    opacity 0.2s;
+}
+.bay:hover {
+  border-color: var(--fb-ink-3);
+  box-shadow: var(--fb-lift);
+}
+.bay[data-signal="needs"],
+.bay[data-signal="failed"] {
+  border-color: var(--sig-solid);
+  background: color-mix(in srgb, var(--sig-solid) 11%, var(--fb-tile));
+}
+.bay[data-signal="working"] {
+  border-color: color-mix(in srgb, var(--fb-working) 60%, var(--fb-line));
+  background: color-mix(in srgb, var(--fb-working) 7%, var(--fb-tile));
+}
+.bay[data-selected] {
+  outline: 2px solid var(--fb-focus);
+  outline-offset: 1px;
+}
+.bayEmpty {
+  display: flex;
+  height: 98px;
+  cursor: pointer;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  border: 1.5px dashed var(--fb-line-strong);
+  border-radius: 11px;
+  background: none;
+  color: var(--fb-ink-3);
+  padding: 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+  transition:
+    border-color 0.15s,
+    color 0.15s,
+    background-color 0.15s;
+}
+.bayEmpty small {
+  font-size: 12px;
+  font-weight: 400;
+}
+.bayEmpty:hover:not(:disabled),
+.bayEmpty[aria-pressed="true"] {
+  border-color: var(--fb-working);
+  background: color-mix(in srgb, var(--fb-working) 9%, transparent);
+  color: var(--fb-working);
+}
+.bayEmpty:disabled {
+  cursor: default;
+}
+.bayEmpty:focus-visible {
+  outline: 2px solid var(--fb-focus);
+  outline-offset: 2px;
+}
+.bayTop {
+  display: flex;
+  height: 20px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.slotNo {
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  background: var(--fb-ink);
+  color: var(--fb-ground);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.bayTitle {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  margin-top: 4px;
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 18px;
+  letter-spacing: -0.006em;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.bayMeta {
+  display: flex;
+  height: 22px;
+  min-width: 0;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 7px;
+  margin-top: auto;
+  color: var(--fb-ink-3);
+  font-size: 12px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.bayMeta .act {
+  height: 22px;
+}
+.bayRemove {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  display: inline-flex;
+  width: 20px;
+  height: 20px;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--fb-line-strong);
+  border-radius: 999px;
+  background: var(--fb-tile);
+  color: var(--fb-ink-2);
+  padding: 0;
+}
+.bayRemove svg {
+  width: 12px;
+  height: 12px;
+}
+.bayRemove:hover {
+  border-color: var(--fb-ink);
+  background: var(--fb-ink);
+  color: var(--fb-ground);
+}
+.bayRemove:focus-visible {
+  outline: 2px solid var(--fb-focus);
+  outline-offset: 1px;
+}
+@container bay (max-width: 214px) {
+  .bayTop .detail {
+    display: none;
+  }
+}
+/* A narrow bay keeps the cluster's color and drops its name instead of cutting it short. */
+@container bay (max-width: 200px) {
+  .bayMeta .cluster bdi {
+    display: none;
+  }
+  .bayMeta .cluster {
+    min-width: 0;
+  }
+}
+.reveal {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.bay:hover .reveal,
+.bay:focus-within .reveal,
+.tile:hover .reveal,
+.tile:focus-within .reveal,
+.strip:hover .reveal,
+.strip:focus-within .reveal,
+.reveal[data-show] {
+  opacity: 1;
+}
+@media (hover: none) {
+  .reveal {
+    opacity: 1;
+  }
+}
+
+/* ---------- tally and trace note ---------- */
+.tally {
+  display: flex;
+  min-height: 40px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 6px 20px 0;
+}
+.tallyItem {
+  display: inline-flex;
+  height: 28px;
+  cursor: pointer;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: none;
+  color: var(--fb-ink-2);
+  padding: 0 10px 0 8px;
+  font-size: 13px;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s;
+}
+.tallyItem b {
+  color: var(--fb-ink);
+  font-weight: 700;
+}
+.tallyItem svg,
+.tallyItem .pulse {
+  color: var(--sig);
+}
+.tallyItem svg {
+  width: 14px;
+  height: 14px;
+}
+.tallyItem:hover {
+  background: color-mix(in srgb, var(--fb-ink) 7%, transparent);
+}
+.tallyItem[aria-pressed="true"] {
+  border-color: var(--sig-solid);
+  background: color-mix(in srgb, var(--sig-solid) 14%, transparent);
+}
+.tallyItem[data-zero] {
+  opacity: 0.55;
+}
+.tallyItem:focus-visible {
+  outline: 2px solid var(--fb-focus);
+  outline-offset: 1px;
+}
+.traceNote {
+  display: flex;
+  overflow: hidden;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  color: var(--fb-ink-3);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.traceNote b {
+  overflow: hidden;
+  max-width: 260px;
+  color: var(--fb-ink);
+  font-weight: 650;
+  text-overflow: ellipsis;
+}
+.legendKey {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.legendKey svg {
+  width: 13px;
+  height: 13px;
+}
+.legendLine {
+  display: inline-block;
+  width: 22px;
+  height: 0;
+  border-top: 2px solid var(--fb-route);
+}
+.legendLine[data-cleared] {
+  border-top-color: var(--fb-route-cleared);
+}
+
+/* ---------- board ---------- */
+.stage {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex: 1;
+}
+.main {
+  container: board / inline-size;
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+}
+.scroll {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px 20px 28px;
+}
+.zones {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 18px 26px;
+}
+.zone {
+  min-width: 0;
+  max-width: 100%;
+}
+.zone[data-zone="chains"] {
+  flex: 0 1 auto;
+}
+.zone[data-zone="ledger"] {
+  flex: 1 1 232px;
+}
+.zoneHead {
+  display: flex;
+  height: 26px;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+  white-space: nowrap;
+}
+.zoneHead h2 {
+  color: var(--fb-ink);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.zoneHead span {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--fb-ink-3);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+}
+.tracks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.track {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  border: 1px solid var(--fb-line);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--fb-plate) 70%, transparent);
+  padding: 8px 10px;
+}
+.trackInner {
+  position: relative;
+}
+.routes {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.route {
+  fill: none;
+  stroke: var(--fb-route);
+  stroke-linecap: round;
+  stroke-width: 2.5;
+  transition:
+    stroke 0.2s,
+    stroke-width 0.2s,
+    opacity 0.2s;
+}
+.route[data-cleared] {
+  stroke: var(--fb-route-cleared);
+}
+.routeEnd {
+  fill: var(--fb-ground);
+  stroke: var(--fb-route);
+  stroke-width: 2.5;
+  transition:
+    stroke 0.2s,
+    opacity 0.2s;
+}
+.routeEnd[data-cleared] {
+  stroke: var(--fb-route-cleared);
+}
+.route[data-trace="on"],
+.routeEnd[data-trace="on"] {
+  stroke: var(--fb-route-lit);
+}
+.route[data-trace="on"] {
+  stroke-width: 3.5;
+}
+.route[data-trace="off"],
+.routeEnd[data-trace="off"] {
+  opacity: 0.25;
+}
+/* The traced route flows the way the work does: from what must finish to what it unlocks. */
+.flow {
+  fill: none;
+  stroke: var(--fb-ground);
+  stroke-dasharray: 2 12;
+  stroke-linecap: round;
+  stroke-width: 2;
+  animation: fb-flow 0.9s linear infinite;
+}
+@keyframes fb-flow {
+  to {
+    stroke-dashoffset: -14;
+  }
+}
+
+.tile {
+  position: absolute;
+  border: 1px solid var(--fb-line-strong);
+  border-radius: 11px;
+  background: var(--fb-tile);
+  box-shadow: var(--fb-shadow);
+  color: var(--fb-ink);
+  transition:
+    border-color 0.15s,
+    background-color 0.15s,
+    box-shadow 0.2s,
+    opacity 0.2s,
+    transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.tile:hover {
+  z-index: 2;
+  border-color: var(--fb-ink-3);
+  background: var(--fb-tile-hover);
+  box-shadow: var(--fb-lift);
+  transform: translateY(-1px);
+}
+.tile[data-signal="needs"],
+.tile[data-signal="failed"] {
+  border-color: var(--sig-solid);
+  background: color-mix(in srgb, var(--sig-solid) 11%, var(--fb-tile));
+}
+.tile[data-signal="working"] {
+  border-color: color-mix(in srgb, var(--fb-working) 60%, var(--fb-line));
+  background: color-mix(in srgb, var(--fb-working) 7%, var(--fb-tile));
+}
+.tile[data-signal="blocked"],
+.tile[data-signal="parked"] {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--fb-tile) 45%, transparent);
+  box-shadow: none;
+}
+.tile[data-signal="blocked"] .title,
+.tile[data-signal="parked"] .title {
+  color: var(--fb-ink-2);
+}
+.tile[data-teammate] {
+  border-style: dashed;
+  border-color: var(--fb-needs-text);
+}
+.tile[data-selected],
+.strip[data-selected] {
+  z-index: 3;
+  outline: 2px solid var(--fb-focus);
+  outline-offset: 1px;
+}
+.root [data-spot="dim"] {
+  opacity: 0.3;
+}
+/* A trace pinned by the selected task stays readable while the inspector is open. */
+.root[data-trace="pinned"] [data-spot="dim"] {
+  opacity: 0.52;
+}
+.tile[data-spot="up"],
+.tile[data-spot="down"],
+.tile[data-spot="focus"] {
+  border-style: solid;
+  border-color: var(--fb-route-lit);
+}
+.hit {
+  position: absolute;
+  inset: -1px;
+  cursor: pointer;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  padding: 0;
+}
+.tileBody {
+  position: relative;
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  padding: 7px 8px 7px 11px;
+  pointer-events: none;
+}
+.tileTop {
+  display: flex;
+  height: 20px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.grow {
+  min-width: 0;
+  flex: 1;
+}
+.title {
+  display: -webkit-box;
+  overflow: hidden;
+  flex-shrink: 0;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  margin-top: 3px;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 19px;
+  letter-spacing: -0.008em;
+  overflow-wrap: anywhere;
+}
+.title[data-lines="1"] {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.title svg,
+.stripTitle svg,
+.bayTitle svg,
+.queueTitle svg {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  margin: -2px 4px 0 0;
+  color: var(--fb-needs-text);
+  vertical-align: middle;
+}
+.meta {
+  display: flex;
+  height: 22px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 7px;
+  margin-top: 4px;
+  color: var(--fb-ink-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.meta .act {
+  height: 22px;
+}
+/* The lineup control takes room in a tile only while the tile is hovered or focused. */
+.meta .reveal {
+  display: none;
+}
+.tile:hover .meta .reveal,
+.tile:focus-within .meta .reveal {
+  display: inline-flex;
+}
+.cluster {
+  display: inline-flex;
+  overflow: hidden;
+  min-width: 34px;
+  align-items: center;
+  gap: 5px;
+}
+.cluster bdi {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.cluster .toneDot {
+  flex-shrink: 0;
+}
+.leverage {
+  flex-shrink: 0;
+  color: var(--fb-ink);
+  font-size: 12px;
+  font-weight: 650;
+}
+.slotTab {
+  position: absolute;
+  top: -10px;
+  right: 12px;
+  z-index: 1;
+  display: inline-flex;
+  height: 19px;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+  background: var(--fb-ink);
+  color: var(--fb-ground);
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+}
+.tile[data-lineup] {
+  border-color: var(--fb-ink-2);
+}
+
+/* Nested rows: the subtasks inside a task, or the Factory work a goal waits on. */
+.rows {
+  margin-top: 8px;
+  border-top: 1px solid var(--fb-line);
+  padding-top: 0;
+  pointer-events: auto;
+}
+.rowsHead {
+  display: flex;
+  height: 20px;
+  align-items: flex-end;
+  justify-content: space-between;
+  color: var(--fb-ink-3);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.row {
+  display: flex;
+  width: 100%;
+  height: 26px;
+  cursor: pointer;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--fb-ink);
+  margin: 0 -5px;
+  padding: 0 5px;
+  width: calc(100% + 10px);
+  font-size: 12.5px;
+  text-align: left;
+}
+.row:hover,
+.row[data-selected] {
+  background: color-mix(in srgb, var(--fb-ink) 9%, transparent);
+}
+.row:focus-visible {
+  outline: 2px solid var(--fb-focus);
+  outline-offset: -2px;
+}
+.rowTitle {
+  overflow: hidden;
+  min-width: 0;
+  flex: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rowState {
+  flex-shrink: 0;
+  color: var(--fb-ink-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.rowMark {
+  display: inline-flex;
+  width: 14px;
+  flex-shrink: 0;
+  justify-content: center;
+  color: var(--sig);
+}
+.rowMark svg {
+  width: 12px;
+  height: 12px;
+}
+.rowMore {
+  color: var(--fb-ink-3);
+}
+
+/* ---------- ledger: independent work, by cluster ---------- */
+.ledger {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  align-items: start;
+  gap: 8px;
+}
+.group {
+  container: group / inline-size;
+  border: 1px solid var(--fb-line);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--fb-plate) 70%, transparent);
+  padding: 4px;
+}
+.groupHead {
+  display: flex;
+  height: 30px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  color: var(--fb-ink);
+  font-size: 13px;
+  font-weight: 700;
+}
+.groupHead .toneDot {
+  width: 9px;
+  height: 9px;
+}
+.groupHead bdi {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.groupHead span:last-child {
+  margin-left: auto;
+  color: var(--fb-ink-3);
+  font-size: 12px;
+  font-weight: 600;
+}
+.strip {
+  position: relative;
+  border-radius: 10px;
+  transition:
+    background-color 0.15s,
+    opacity 0.2s;
+}
+.strip + .strip {
+  margin-top: 1px;
+}
+.strip:hover {
+  background: color-mix(in srgb, var(--fb-ink) 6%, transparent);
+}
+.strip[data-signal="needs"],
+.strip[data-signal="failed"] {
+  background: color-mix(in srgb, var(--sig-solid) 13%, transparent);
+}
+.strip[data-signal="working"] {
+  background: color-mix(in srgb, var(--fb-working) 8%, transparent);
+}
+.stripLine {
+  position: relative;
+  display: grid;
+  min-height: 36px;
+  grid-template-areas: "chip prio title end";
+  grid-template-columns: 100px 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 5px 6px 5px 10px;
+  pointer-events: none;
+}
+.stripLine > .chip {
+  grid-area: chip;
+  justify-self: start;
+}
+.stripLine > .stripTitle {
+  grid-area: title;
+}
+.stripLine > .stripEnd {
+  grid-area: end;
+}
+.stripLine > .priority {
+  grid-area: prio;
+}
+.doneLine {
+  position: relative;
+  display: grid;
+  min-height: 36px;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 5px 10px;
+  pointer-events: none;
+}
+/* Beside the chains the ledger is narrow, so each line stacks: status over title. */
+.stripTitle {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.strip[data-signal="blocked"] .stripTitle,
+.strip[data-signal="parked"] .stripTitle,
+.strip[data-signal="done"] .stripTitle {
+  color: var(--fb-ink-2);
+  font-weight: 500;
+}
+.stripEnd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fb-ink-3);
+  font-size: 12px;
+}
+.stripEnd .act {
+  height: 22px;
+}
+/* The lineup control floats over the end of the title, so showing it never reflows the line. */
+.stripEnd {
+  position: relative;
+}
+.stripEnd .reveal {
+  position: absolute;
+  right: 100%;
+  margin-right: 6px;
+  border-color: var(--fb-line-strong);
+  background: var(--fb-tile);
+  color: var(--fb-ink);
+}
+.slotPill {
+  display: inline-flex;
+  height: 18px;
+  flex-shrink: 0;
+  align-items: center;
+  border-radius: 5px;
+  background: var(--fb-ink);
+  color: var(--fb-ground);
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.stripRows {
+  padding: 0 10px 6px 146px;
+}
+.stripRows .rows {
+  margin-top: 0;
+}
+
+.shelves {
+  display: grid;
+  gap: 12px;
+  margin-top: 20px;
+}
+.shelf {
+  border-top: 1px solid var(--fb-line);
+  padding-top: 8px;
+}
+.shelfGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  gap: 1px 12px;
+}
+.shelfGrid[data-wide] {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+}
+.shelfTime {
+  color: var(--fb-ink-3);
+  font-size: 12px;
+}
+.empty {
+  display: flex;
+  min-height: 240px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: 1.5px dashed var(--fb-line-strong);
+  border-radius: 14px;
+  color: var(--fb-ink-2);
+  padding: 24px;
+  font-size: 14px;
+  text-align: center;
+}
+.empty p {
+  max-width: 46ch;
+}
+
+/* ---------- inspector ---------- */
+.inspector {
+  z-index: 10;
+  display: flex;
+  width: min(100%, 432px);
+  min-width: 0;
+  flex-shrink: 0;
+  flex-direction: column;
+  border-left: 1px solid var(--fb-line);
+  background: var(--fb-plate);
+  box-shadow: -18px 0 36px -28px oklch(0 0 0 / 0.5);
+  transition:
+    opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+    translate 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@starting-style {
+  .inspector {
+    opacity: 0;
+    translate: 16px 0;
+  }
+}
+.insTop {
+  display: flex;
+  height: 44px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 0 14px;
+  color: var(--fb-ink-3);
+  font-size: 12.5px;
+}
+.insHero {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--fb-line);
+  padding: 2px 18px 14px;
+}
+.insHero[data-signal="needs"],
+.insHero[data-signal="failed"] {
+  background: linear-gradient(to bottom, transparent, var(--fb-glow));
+}
+.insTitle {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 24px;
+  letter-spacing: -0.018em;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.insFacts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 8px;
+  color: var(--fb-ink-3);
+  font-size: 12.5px;
+}
+.insFacts .chip {
+  font-size: 12.5px;
+  line-height: 22px;
+}
+.fact {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+}
+.fact svg {
+  width: 13px;
+  height: 13px;
+}
+.insPrimary {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+.cta {
+  display: inline-flex;
+  height: 36px;
+  min-width: 0;
+  flex: 1;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid var(--fb-ink);
+  border-radius: 9px;
+  background: var(--fb-ink);
+  color: var(--fb-ground);
+  padding: 0 14px;
+  font-size: 13.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  transition:
+    background-color 0.15s,
+    opacity 0.15s,
+    transform 0.1s;
+}
+.cta svg {
+  width: 15px;
+  height: 15px;
+}
+.cta:hover {
+  background: color-mix(in srgb, var(--fb-ink) 86%, var(--fb-ground));
+}
+.cta:active {
+  transform: translateY(1px);
+}
+.cta:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.cta:focus-visible {
+  outline: 2px solid var(--fb-focus);
+  outline-offset: 2px;
+}
+.cta[data-tone="outline"] {
+  flex: 0 0 auto;
+  border-color: var(--fb-line-strong);
+  background: var(--fb-tile);
+  color: var(--fb-ink);
+}
+.cta[data-tone="outline"]:hover {
+  border-color: var(--fb-ink);
+}
+.insBody {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 18px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 18px 22px;
+  font-size: 13.5px;
+}
+.section {
+  min-width: 0;
+}
+.section > h3 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--fb-ink-2);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+.section > h3 svg {
+  width: 13px;
+  height: 13px;
+}
+.link {
+  display: flex;
+  width: calc(100% + 12px);
+  min-height: 32px;
+  cursor: pointer;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--fb-ink);
+  margin: 0 -6px;
+  padding: 4px 6px;
+  font-size: 13.5px;
+  text-align: left;
+  transition: background-color 0.15s;
+}
+.link:hover {
+  background: color-mix(in srgb, var(--fb-ink) 8%, transparent);
+}
+.link:focus-visible {
+  outline: 2px solid var(--fb-focus);
+  outline-offset: -2px;
+}
+.linkTitle {
+  display: -webkit-box;
+  overflow: hidden;
+  min-width: 0;
+  flex: 1;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-weight: 550;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.link > svg:last-child {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--fb-ink-3);
+}
+.deps {
+  display: grid;
+  gap: 2px;
+  border: 1px solid var(--fb-line);
+  border-radius: 12px;
+  background: var(--fb-tile);
+  padding: 8px 12px;
+}
+.depsLabel {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  color: var(--fb-ink-3);
+  font-size: 12px;
+  font-weight: 650;
+}
+.depsLabel:first-child {
+  margin-top: 0;
+}
+.depsLabel svg {
+  width: 13px;
+  height: 13px;
+}
+.depsHere {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--fb-ink) 7%, transparent);
+  margin: 4px -6px;
+  padding: 6px 8px;
+  color: var(--fb-ink);
+  font-size: 13px;
+  font-weight: 650;
+}
+.depsHere span {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.box {
+  border: 1px solid var(--fb-line);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+.box[data-tone="warn"] {
+  border-color: color-mix(in srgb, var(--fb-needs) 60%, var(--fb-line));
+  background: var(--fb-glow);
+}
+.bar2 {
+  position: relative;
+  overflow: hidden;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fb-ink) 12%, transparent);
+}
+.bar2 > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--fb-done);
+}
+.insFoot {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  border-top: 1px solid var(--fb-line);
+  background: var(--fb-plate);
+  padding: 9px 12px;
+}
+.toast {
+  position: absolute;
+  right: 14px;
+  bottom: 16px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--fb-line-strong);
+  border-radius: 10px;
+  background: var(--fb-tile);
+  box-shadow: var(--fb-lift);
+  padding: 8px 10px 8px 14px;
+  font-size: 13px;
+}
+.pickBanner {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--fb-working) 45%, var(--fb-line));
+  background: color-mix(in srgb, var(--fb-working) 12%, var(--fb-ground));
+  color: var(--fb-ink);
+  padding: 7px 20px;
+  font-size: 13px;
+}
+.pickBanner b {
+  color: var(--fb-working);
+}
+
+@media (max-width: 900px) {
+  .inspector {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(100%, 432px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .root *,
+  .root *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+.stub {
+  position: absolute;
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border: 2px solid var(--fb-route-cleared);
+  border-radius: 999px;
+  background: var(--fb-ground);
+  color: var(--fb-done);
+  padding: 0;
+  font-size: 10px;
+  font-weight: 700;
+}
+.stub svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 3;
+}
+.stub:hover {
+  background: var(--fb-route-cleared);
+  color: var(--fb-ground);
+}
+.stub:focus-visible {
+  outline: 2px solid var(--fb-focus);
+  outline-offset: 2px;
+}
+.linkTitle svg,
+.depsHere svg,
+.insTitle svg {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  margin: -2px 5px 0 0;
+  color: var(--fb-needs-text);
+  vertical-align: middle;
+}
+
+.stripRows .row {
+  height: auto;
+  min-height: 26px;
+  align-items: baseline;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.stripRows .rowTitle {
+  white-space: normal;
+}
+.stripRows .rowMark {
+  align-self: center;
+}
+/* A narrow cluster panel stacks each line: status over title. */
+@container group (max-width: 400px) {
+  .stripLine {
+    grid-template-areas:
+      "chip prio end"
+      "title title title";
+    grid-template-columns: auto 20px minmax(0, 1fr);
+    padding: 6px 6px 7px 10px;
+  }
+  .stripLine > .stripEnd {
+    justify-self: end;
+  }
+  .stripRows {
+    padding-left: 10px;
+  }
+}
+/* A narrow board stacks the deck, and leaves the tally row to the counts. */
+@container board (max-width: 900px) {
+  .deck {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .queue {
+    height: auto;
+    max-height: 98px;
+  }
+  .traceNote {
+    display: none;
+  }
+}

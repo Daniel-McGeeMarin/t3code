@@ -623,7 +623,7 @@ function TaskCard({
                   "group/lineup gap-0.5 border-success/40 bg-success/10 pr-1 text-success-foreground hover:border-foreground/30 hover:bg-foreground/8 hover:text-foreground",
                 )}
               >
-                {iconOnly ? <CheckIcon aria-hidden className="size-3.5" /> : gt`In lineup`}
+                {gt`In lineup`}
                 <XIcon aria-hidden className="size-3 opacity-55 group-hover/lineup:opacity-100" />
               </button>
             ) : (

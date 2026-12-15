@@ -297,7 +297,7 @@ const wait = {
 };
 const delivered = { name: "report", ref: "thread:producer#L3", fields: { tests: true } };
 
-it.effect("exports a settled open loop once, even if the server loses the first receipt", () =>
+it.effect("records open ledger notes in the settle receipt without creating Check-In todos", () =>
   Effect.gen(function* () {
     yield* thread("root");
     const sql = yield* SqlClient.SqlClient;
@@ -306,12 +306,6 @@ it.effect("exports a settled open loop once, even if the server loses the first 
     yield* ledger.note("root", { kind: "decision", text: "Ship" });
     yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"settledOverride":"settled","settledAt":"2099-01-01","worktreePath":"/repo"}'`;
     const test = harness(true);
-    yield* (yield* test.worker).drain();
-    const [pending] = yield* sql`SELECT * FROM factory_exports`;
-    expect(pending).toMatchObject({
-      source_key: expect.stringMatching(/^t3:open:/),
-      todo_id: null,
-    });
     const worker = yield* test.worker;
     yield* worker.drain();
     yield* worker.drain();
@@ -320,16 +314,12 @@ it.effect("exports a settled open loop once, even if the server loses the first 
     }>`SELECT receipt_json FROM factory_settlements`;
     expect(JSON.parse(row!.receipt_json)).toMatchObject({
       decisions: 1,
+      open: ["thread:root#L1"],
       warning: "Uncommitted workspace changes",
     });
-    expect(test.requests).toHaveLength(2);
-    expect(test.requests[1]).toEqual(test.requests[0]);
-    expect(test.requests[0]).toMatchObject({
-      description: "thread:root#L1",
-      t3_environment_id: environmentId,
-    });
-    expect(test.todos.size).toBe(1);
-    expect(yield* sql`SELECT todo_id FROM factory_exports`).toEqual([{ todo_id: "todo-0" }]);
+    expect(yield* sql`SELECT * FROM factory_exports`).toEqual([]);
+    expect(test.requests).toHaveLength(0);
+    expect(test.todos.size).toBe(0);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 

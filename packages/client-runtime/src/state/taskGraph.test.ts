@@ -742,11 +742,11 @@ describe("Task graph", () => {
       expect(linkedFactoryProgress(index.tasks.get("f-build")!, index)).toBeNull();
       expect(linkedFactoryProgress(index.tasks.get("f-incident")!, index)).toBeNull();
     });
-    it("lists Factory clusters by size then name, ignoring case, blank projects and the selected cluster", () => {
+    it("lists open Factory clusters by size then name, excluding completed tasks and blank projects", () => {
       const index = graphIndex(worlds());
       const all = [
-        { name: "Core", count: 2 },
         { name: "merge queue", count: 2 },
+        { name: "Core", count: 1 },
         { name: "R&D", count: 1 },
       ];
       expect(factoryClusters(index, initialGraphFilter)).toEqual(all);

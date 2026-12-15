@@ -61,13 +61,7 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
         dirty === null ? "Git status unavailable" : dirty ? "Uncommitted workspace changes" : null,
       open: loops.map((e) => `thread:${threadId}#${e.id}`),
     };
-    yield* sql.withTransaction(
-      Effect.gen(function* () {
-        for (const entry of loops)
-          yield* sql`INSERT OR IGNORE INTO factory_exports(thread_id,entry_id) VALUES(${threadId},${entry.id})`;
-        yield* sql`UPDATE factory_settlements SET receipt_json=${ThreadLedger.encodeJson(receipt)} WHERE thread_id=${threadId} AND settled_at=${at} AND receipt_json IS NULL`;
-      }),
-    );
+    yield* sql`UPDATE factory_settlements SET receipt_json=${ThreadLedger.encodeJson(receipt)} WHERE thread_id=${threadId} AND settled_at=${at} AND receipt_json IS NULL`;
     yield* Effect.logInfo("Settle Receipt", receipt);
     return receipt;
   });
@@ -111,10 +105,6 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
     }>`SELECT * FROM factory_settlements WHERE receipt_json IS NULL AND thread_id IN (SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL) LIMIT 50`;
     for (const row of pending)
       yield* report(settle(row.thread_id, row.settled_at, !!row.finish_linked));
-    const exports = yield* sql<{ thread_id: string; entry_id: string; text: string }>`
-      SELECT x.thread_id,x.entry_id,l.text FROM factory_exports x JOIN current_thread_ledger l
-      ON x.thread_id=l.thread_id AND x.entry_id=l.id WHERE x.todo_id IS NULL AND (l.status='active' OR x.source_key IS NOT NULL) LIMIT 25`;
-    for (const row of exports) yield* report(deliveries.exportOpen(row));
     const waits = yield* sql<CheckInDeliveries.Wait>`
       SELECT a.*,json_extract(l.check_json,'$.ref') ref FROM factory_awaits a
       JOIN orchestration_v2_projection_threads t ON t.thread_id=a.consumer AND t.deleted_at IS NULL AND t.archived_at IS NULL

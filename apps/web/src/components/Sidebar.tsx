@@ -90,7 +90,10 @@ import {
   type ThreadGroup,
   type ThreadId,
 } from "@t3tools/contracts";
-import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
+import {
+  resolveListedAncestorThreadRef,
+  wantedOlderSettledPages,
+} from "@t3tools/client-runtime/state/threads";
 
 import { ChevronDownIcon, PlusIcon } from "lucide-react";
 import {
@@ -496,6 +499,7 @@ function routeThreadOnly(
 
 // Separate hooks cache maps independently of later Sidebar hooks and preserve dnd-kit inputs.
 function useSidebarThreads(input: {
+  readonly factory: boolean;
   readonly projectScopeKey: string | null;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   readonly serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>;
@@ -583,14 +587,15 @@ function useSidebarThreads(input: {
 
   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
     partition;
+  const [factorySettledLimit, setFactorySettledLimit] = useState(0);
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
       environmentIds: [...serverConfigs.keys()],
       scopedProjectKeys,
     }),
-    expanded: settledShelfExpanded,
-    visibleCount: settledVisibleCount,
+    expanded: input.factory ? factorySettledLimit > 0 : settledShelfExpanded,
+    visibleCount: input.factory ? 0 : settledVisibleCount,
   });
   const shelves = deriveThreadListShelves({
     workingThreads,
@@ -613,6 +618,9 @@ function useSidebarThreads(input: {
     visibleSnoozedThreads,
     visibleWorkingThreads,
   } = shelves;
+  const hasOlder =
+    settledCount > settledThreads.length &&
+    [...olderSettledShelf.environments.values()].some(({ pages }) => pages.frontier !== null);
   const projectFolders =
     folderGroups === null
       ? null
@@ -661,6 +669,27 @@ function useSidebarThreads(input: {
   }
   return {
     ...partition,
+    factorySettled: {
+      limit: factorySettledLimit,
+      hasOlder,
+      loading: olderSettledShelf.loading,
+      failed: olderSettledShelf.failed,
+      show: (limit: number, loaded: number) => {
+        setFactorySettledLimit(limit);
+        if (limit <= loaded || !hasOlder) return;
+        if (olderSettledShelf.failed) return olderSettledShelf.retry();
+        // Older pages mix Chats and Factory. Read one page per request so a sparse
+        // Factory history never fetches the whole account to fill the preview.
+        olderSettledShelf.grow(
+          wantedOlderSettledPages({
+            requested: olderSettledShelf.pages,
+            environments: olderSettledShelf.environments,
+            listedCount: loaded,
+            visibleCount: limit,
+          }),
+        );
+      },
+    },
     threads,
     highPriorityThreadKeys: new Set(
       threads
@@ -1471,6 +1500,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     highPriorityThreadKeys,
     orderedThreadKeys: allOrderedThreadKeys,
     threadByKey: nativeThreadByKey,
+    factorySettled,
     settledThreadKeys,
     snoozedThreadKeys,
     sectionByThreadKey,
@@ -1479,6 +1509,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     pinnedKeysById,
     activeKeysById,
   } = useSidebarThreads({
+    factory: factoryTabSelected && supportsFocus(focusServers) && !isSearchingThreads,
     projectScopeKey,
     scopedProjectKeys,
     serverConfigs,
@@ -1519,6 +1550,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
   const focus = useSidebarFocus({
     threads: searchableThreads,
+    factorySettled,
     highPriorityThreadKeys,
     allThreads: listedThreads,
     scopedProjectKeys,
@@ -1528,11 +1560,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const focusByKey = focus.view
     ? new Map(focus.rows.map((row) => [threadShellKey(row.thread), row]))
     : null;
-  const focusKeys = focusByKey ? [...focusByKey.keys()] : null;
-  const orderedThreadKeys = focusKeys ?? nativeThreadKeys;
   const threadByKey = focus.view
-    ? new Map(focus.rows.map(({ thread }) => [threadShellKey(thread), thread]))
+    ? new Map(
+        [...focus.rows.map(({ thread }) => thread), ...focus.visibleSettled].map(
+          (thread) => [threadShellKey(thread), thread] as const,
+        ),
+      )
     : nativeThreadByKey;
+  const focusKeys = focus.view ? [...threadByKey.keys()] : null;
+  const orderedThreadKeys = focusKeys ?? nativeThreadKeys;
   const selectedRowKey =
     focus.view && routeThreadKey && threadByKey.has(routeThreadKey)
       ? routeThreadKey
@@ -3899,7 +3935,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       );
                       const isCard =
                         section === "active" || section === "pinned" || section === "working";
-                      const outline = focusRow ? undefined : outlines.get(threadKey);
+                      const outline = focus.view ? undefined : outlines.get(threadKey);
                       // The reason has a line of its own under the row.
                       const focusWaiting = Boolean(
                         focusRow && focusWaitingReason(focusRow.row, focusRow.lane),
@@ -3919,6 +3955,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           sortableId={threadKey}
                           contextDrag={isContextDrag}
                           sortableDisabled={
+                            (focus.view !== null && !focusRow) ||
                             renamingThreadKey === threadKey ||
                             (!draggableThreadKeys.has(threadKey) &&
                               !(focusRow && operableEnvironments.has(thread.environmentId))) ||
@@ -4057,6 +4094,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       return (
                         <FocusShelves
                           focus={focus}
+                          renderSettled={(thread) => renderThreadRow(thread, "settled")}
                           onOpen={navigateToThread}
                           onStartTask={startTask}
                           canOperate={(id) => operableEnvironments.has(id)}

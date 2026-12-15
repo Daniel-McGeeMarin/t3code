@@ -59,7 +59,9 @@ import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { ClusterDot, GraphCanvas, type CardLineup } from "./GraphCanvas";
 import { LineupTray } from "./LineupTray";
 import { AstraGraphView } from "./astra/AstraGraphView";
+import { FableGraphView } from "./fable/FableGraphView";
 import { GraphSearch, TaskDialog, type Creation, type GraphCommands } from "./GraphControls";
+import { GraphSkinSelect } from "./GraphSkinSelect";
 import {
   readStoredGraphSkin,
   writeStoredGraphSkin,
@@ -166,7 +168,11 @@ function Intake({
   );
 }
 
-function useGraphCommands(environmentId: EnvironmentId, readOnly: boolean): GraphCommands {
+function useGraphCommands(
+  environmentId: EnvironmentId,
+  readOnly: boolean,
+  onConflict?: () => void,
+): GraphCommands {
   const gt = useGT();
   const action = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
   const [busy, setBusy] = useState(false);
@@ -181,6 +187,7 @@ function useGraphCommands(environmentId: EnvironmentId, readOnly: boolean): Grap
     if (result._tag === "Success") return result.value;
     if (!isAtomCommandInterrupted(result)) {
       const failure = squashAtomCommandFailure(result);
+      if (isFocusRequestError(failure) && failure.status === 409) onConflict?.();
       toastManager.add({
         type: "error",
         title: gt`Couldn’t confirm the task update`,
@@ -207,36 +214,6 @@ function GraphBar({ children }: { children: React.ReactNode }) {
       </h1>
       {children}
     </WorkspacePageHeader>
-  );
-}
-
-// Proper names, the same in every language.
-const skinNames: Record<GraphSkinId, string> = { fable: "Fable", astra: "Astra" };
-
-function SkinSwitch({
-  skin,
-  onSelectSkin,
-}: {
-  skin: GraphSkinId;
-  onSelectSkin: (skin: GraphSkinId) => void;
-}) {
-  const gt = useGT();
-  return (
-    <ToggleGroup
-      size="sm"
-      value={[skin]}
-      aria-label={gt`Graph skin`}
-      className="@max-md/bar:hidden"
-      onValueChange={(v) => {
-        if ((v[0] === "fable" || v[0] === "astra") && v[0] !== skin) onSelectSkin(v[0]);
-      }}
-    >
-      {(["fable", "astra"] as const).map((id) => (
-        <Toggle key={id} value={id} data-graph-skin={id}>
-          {skinNames[id]}
-        </Toggle>
-      ))}
-    </ToggleGroup>
   );
 }
 
@@ -336,6 +313,7 @@ function GraphSession({
       }
       selected={selected}
       onPick={(node) => select(environmentId, node)}
+      onRefresh={result.refresh}
       onClose={leave}
     />
   );
@@ -346,19 +324,21 @@ function LoadedGraph({
   selected,
   readOnly,
   onPick,
+  onRefresh,
   onClose,
 }: {
   data: FactoryGraphResponse;
   selected: string | null;
   readOnly: boolean;
   onPick: (node?: string) => void;
+  onRefresh: () => void;
   onClose: () => void;
 }) {
   const gt = useGT();
   const router = useRouter();
   const m = useMessages();
   const { environmentId } = data;
-  const commands = useGraphCommands(environmentId, readOnly);
+  const commands = useGraphCommands(environmentId, readOnly, onRefresh);
   const lineup = useFactoryLineup();
   const [filter, setFilter] = useState<GraphFilter>(initialGraphFilter);
   const [creation, setCreation] = useState<Creation | null>(null);
@@ -412,7 +392,7 @@ function LoadedGraph({
       });
     else void router.navigate({ to: "/" });
   };
-  if (skin === "astra") {
+  if (skin === "fable" || skin === "astra") {
     const props: GraphSkinProps = {
       data,
       index,
@@ -427,7 +407,7 @@ function LoadedGraph({
       skin,
       onSelectSkin: selectSkin,
     };
-    return <AstraGraphView {...props} />;
+    return skin === "fable" ? <FableGraphView {...props} /> : <AstraGraphView {...props} />;
   }
   const changeFilter = (next: GraphFilter) => {
     setFilter(next);
@@ -439,15 +419,15 @@ function LoadedGraph({
     if (
       taskDomain(task) !== "factory" ||
       band === "completed" ||
-      band === "parked" ||
       task.kind === "errand" ||
-      task.kind === "incident"
+      task.kind === "incident" ||
+      task.owner !== data.primaryOwner
     )
       return null;
     const key = taskRosterKey(task.id);
     const state = lineup.roster.keys.has(key)
       ? "in"
-      : lineup.roster.offKeys.has(key)
+      : lineup.roster.offKeys.has(key) || band === "parked"
         ? "off"
         : null;
     if (!state) return null;
@@ -463,6 +443,16 @@ function LoadedGraph({
               if (state === "in") lineup.remove(key);
               else {
                 lineup.add(key);
+                if (band === "parked") {
+                  void commands.submit({
+                    environmentId,
+                    nodeId: task.id,
+                    ...(typeof task.revision === "number"
+                      ? { expectedRevision: task.revision }
+                      : {}),
+                    action: "unpark",
+                  });
+                }
                 setPicking(false);
               }
             },
@@ -567,7 +557,7 @@ function LoadedGraph({
               </span>
             </Button>
           ) : null}
-          <SkinSwitch skin={skin} onSelectSkin={selectSkin} />
+          <GraphSkinSelect skin={skin} onSelectSkin={selectSkin} />
           <Button
             variant="ghost-muted"
             size="icon-sm"

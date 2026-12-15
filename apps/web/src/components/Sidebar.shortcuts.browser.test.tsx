@@ -1,5 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import { createMemoryHistory } from "@tanstack/react-router";
+import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { AuthStandardClientScopes, AuthOrchestrationReadScope, ThreadId } from "@t3tools/contracts";
 import { DEFAULT_KEYBINDINGS, compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -173,6 +174,57 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
   board = data();
   refresh();
   await expect.element(needs).toBeVisible();
+});
+
+it("opens settled Factory chats below the clean state and keeps collapsed rows out of navigation", async () => {
+  const history = Array.from({ length: 11 }, (_, index) => ({
+    ...threadWithHistory("past-" + index, 1),
+    title: "Past release " + index,
+    olderSettled: true as const,
+  }));
+  const board = data();
+  const items = history.map((thread) => ({
+    ...board.activeSlots.items[0]!,
+    id: thread.id,
+    threadId: thread.id,
+    title: thread.title,
+  }));
+  await using screen = await openFocus(
+    268,
+    {
+      focusApi: () =>
+        Response.json({ ...board, needsYou: [], activeSlots: { ...board.activeSlots, items } }),
+    },
+    [threads[0]!, ...history],
+  );
+  refresh();
+  const sidebar = page.elementLocator(
+    screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!,
+  );
+  const shelf = sidebar.getByRole("button", { name: /^Settled/ });
+  await expect.element(sidebar.getByText(/Factory is clean/)).toBeVisible();
+  await expect.element(shelf).toHaveTextContent("Settled(11)");
+  await expect.element(shelf).toHaveAttribute("aria-expanded", "false");
+  const rows = sidebar.getByRole("button", { name: /Past release/ });
+  await expect.element(rows).not.toBeInTheDocument();
+  using _clock = afterSidebarShift();
+  await shelf.click();
+  await expect.element(rows).toHaveLength(10);
+  (rows.first().element() as HTMLElement).focus();
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(shelf).toHaveFocus();
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(rows).not.toBeInTheDocument();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(rows).toHaveLength(10);
+  await sidebar.getByRole("button", { name: "Show more" }).click();
+  await expect.element(rows).toHaveLength(11);
+  const target = rows.last();
+  const ref = parseScopedThreadKey(target.element().getAttribute("data-sidebar-row")!)!;
+  await target.click();
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${ref.environmentId}/${ref.threadId}`),
+  );
 });
 
 it("uses the visible Focus order for keyboard navigation, linked threads and decision results", async () => {
@@ -824,11 +876,13 @@ it("opens a task-only graph with Alt+G, traces both directions, filters and retu
     .not.toBeInTheDocument();
   await expect.element(button("Core & goals")).not.toBeInTheDocument();
   await expect.element(button("Manager")).toBeVisible();
-  const skins = page.getByRole("group", { name: "Graph skin" });
-  await expect
-    .element(skins.getByRole("button", { name: "Fable" }))
-    .toHaveAttribute("aria-pressed", "true");
-  await expect.element(skins.getByRole("button", { name: "Astra" })).toBeVisible();
+  const skinSelect = page.getByRole("combobox", { name: "Graph skin" });
+  await expect.element(skinSelect).toHaveTextContent("Original");
+  await skinSelect.click();
+  await expect.element(page.getByRole("option", { name: "Original" })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: "Fable" })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: "Astra" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
   await button("Include parked").click();
   await expect.element(button("Archive migration")).not.toBeInTheDocument();
   await userEvent.keyboard("{Alt>}g{/Alt}");
