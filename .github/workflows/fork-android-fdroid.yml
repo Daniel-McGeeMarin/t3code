@@ -219,7 +219,7 @@ jobs:
             "$WORK_DIR/aligned.apk"
 
           "$BUILD_TOOLS/apksigner" verify --print-certs "$OUT_APK"
-          unzip -Z1 "$OUT_APK" | grep -q '^META-INF/services/' || {
+          unzip -Z1 "$OUT_APK" | grep -c '^META-INF/services/' >/dev/null || {
             echo "ERROR: META-INF/services/ entries missing from signed APK" >&2
             exit 1
           }
@@ -356,7 +356,7 @@ jobs:
           printf '%s' "$FDROID_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/fdroid.p12"
           chmod 600 "$RUNNER_TEMP/fdroid.p12"
 
-          VERSION_CODE="$(aapt2 dump badging release-android/T3-Code-Fork-arm64.apk | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p" | head -n 1)"
+          VERSION_CODE="$(aapt2 dump badging release-android/T3-Code-Fork-arm64.apk | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p" | awk 'NR==1{v=$0} END{print v}')"
           APK_NAME="com.t3tools.t3code.preview_${VERSION_CODE}.apk"
           cp release-android/T3-Code-Fork-arm64.apk "$FDROID_DIR/repo/${APK_NAME}"
           if [[ -f release-android/fdroid-icon.png ]]; then
