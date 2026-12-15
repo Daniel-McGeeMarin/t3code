@@ -6,6 +6,16 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  clusterTone,
+  clusterTones,
+  directionalTaskChain,
+  nestedSubtasks,
+  openBlockers,
+  parentChat,
+  subtaskInset,
+  subtaskRowHeight,
+  taskStarted,
+  taskStatusLabel,
   graphIndex,
   connectorTileHeight,
   visibleConnectorTiles,
@@ -23,7 +33,6 @@ import {
   matchTaskProject,
   revealFilter,
   taskBand,
-  taskChain,
   taskCardLabel,
   taskIcon,
   taskPhase,
@@ -72,6 +81,12 @@ function task(id: string, patch: Partial<Task> = {}): Task {
     ...patch,
   };
 }
+const startingExecution = {
+  attemptId: "attempt",
+  environmentId,
+  threadId: null,
+  phase: "starting",
+} as const;
 const edge = (from: string, to: string, kind: FactoryGraphEdge["kind"] = "blocks") => ({
   from,
   to,
@@ -204,15 +219,68 @@ describe("Task graph", () => {
       "up",
     ]);
   });
-  it("orders by the effective priority and all incoming links, preserving independent tasks and completed history", () => {
+  it("puts the unblocked frontier above locked work in dependency order, ahead of priority", () => {
+    const data: FactoryGraphResponse = {
+      ...graph(),
+      completedNodes: [task("past", { doneAt: stamp, status: "done" })],
+      nodes: [
+        task("gate", { priority: "p1", effectivePriority: "p1", unlocksCount: 3 }),
+        task("lever", { kind: "lever", priority: "p2", effectivePriority: "p2" }),
+        task("goal", { kind: "goal" }),
+        task("chore", { priority: "p3", effectivePriority: "p3", activeSlot: 1 }),
+        task("urgent", { blockedBy: ["gate"] }),
+        task("deep", { priority: "p1", effectivePriority: "p1", blockedBy: ["urgent"] }),
+        task("wide", { kind: "lever", blockedBy: ["gate", "past"] }),
+        task("shelved", { triageState: "parked", blockedBy: ["gate"] }),
+      ],
+      leverageRanking: [],
+      edges: [
+        edge("past", "gate"),
+        edge("gate", "urgent"),
+        edge("gate", "wide"),
+        edge("urgent", "deep"),
+        edge("gate", "shelved"),
+        edge("past", "wide"),
+      ],
+    };
+    const index = graphIndex(data);
+    const layers = graphLayers(data, index, initialGraphFilter);
+    expect(layers.map((l) => [l.band, l.count])).toEqual([
+      ["completed", 1],
+      ["frontier", 4],
+      ["blocked", 3],
+      ["parked", 1],
+    ]);
+    // A blocked P0 never sits above an unblocked P1. Levers lead, then priority, then leverage.
+    expect(layers[1]!.rows.map((r) => r.map((n) => n.id))).toEqual([
+      ["lever", "goal", "gate", "chore"],
+    ]);
+    expect(layers[2]!.rows.map((r) => r.map((n) => n.id))).toEqual([["wide", "urgent"], ["deep"]]);
+    // A finished blocker no longer locks anything.
+    expect(openBlockers(index.tasks.get("wide")!, index)).toEqual(["gate"]);
+    expect(taskStatusLabel(index.tasks.get("wide")!, { blockers: 1 })).toBe("Blocked by 1");
+    const layout = graphLayout(layers, index, 1200);
+    for (const link of layout.connectors) {
+      if (link.edge.to === "shelved") continue;
+      const from = layout.cards.get(link.edge.from)!;
+      const to = layout.cards.get(link.edge.to)!;
+      // Every blocker sits above what it blocks, and the arrow lands on the blocked card's top edge.
+      expect(from.y + from.height).toBeLessThan(to.y);
+      expect(link.end).toEqual({ x: to.x + to.width / 2, y: to.y });
+    }
+    expect(layout.now).toBeLessThan(layout.cards.get("lever")!.y);
+  });
+  it("keeps independent tasks, every incoming link and completed history under the filters", () => {
     const data = graph(),
       index = graphIndex(data);
     const layers = graphLayers(data, index, initialGraphFilter);
-    expect(layers.map((l) => l.band)).toEqual(["completed", "p0", "p1", "upcoming", "parked"]);
+    expect(layers.map((l) => l.band)).toEqual(["completed", "frontier", "parked"]);
     expect(layers[1]?.rows.map((r) => r.map((n) => n.id))).toEqual([
       ["agent", "solo"],
       ["a", "b"],
       ["joint"],
+      ["later"],
+      ["future"],
     ]);
     expect(index.incoming.get("joint")?.map((e) => e.kind)).toEqual(["blocks", "blocks", "parent"]);
     expect(index.edges.filter((e) => e.to === "joint")).toHaveLength(2);
@@ -231,22 +299,183 @@ describe("Task graph", () => {
       "joint",
     ]);
   });
-  it("traces both directions without walking from an ancestor into a sibling or inventing shortcuts", () => {
+  it("separates the blockers above a card from the work it unlocks, without walking into siblings", () => {
     const index = graphIndex(graph());
-    const chain = taskChain(index, "a");
-    expect([...chain.nodes].sort()).toEqual([
-      "a",
-      "agent",
-      "future",
-      "joint",
-      "later",
-      "parked",
-      "past",
+    const chain = directionalTaskChain(index, "a");
+    expect([...chain.upstreamNodes].sort()).toEqual(["agent", "past"]);
+    expect([...chain.downstreamNodes].sort()).toEqual(["future", "joint", "later"]);
+    const keys = (from: string, to: string) => JSON.stringify([from, to]);
+    expect([...chain.upstreamEdges].sort()).toEqual([keys("agent", "a"), keys("past", "agent")]);
+    expect([...chain.downstreamEdges].sort()).toEqual([
+      keys("a", "joint"),
+      keys("joint", "later"),
+      keys("later", "future"),
     ]);
-    expect(chain.edges.size).toBe(6);
-    expect(taskChain(index, "solo").nodes).toEqual(new Set(["solo"]));
-    expect(taskChain(index, "missing").edges.size).toBe(0);
-    expect(taskChain(index, null).nodes.size).toBe(0);
+    // A sibling of the hovered card and a retirement are not on its path.
+    expect(chain.upstreamNodes.has("b") || chain.downstreamNodes.has("b")).toBe(false);
+    expect(chain.upstreamNodes.has("parked")).toBe(false);
+    for (const id of ["solo", "missing", null]) {
+      const none = directionalTaskChain(index, id);
+      expect(none.upstreamNodes.size + none.downstreamNodes.size).toBe(0);
+      expect(none.upstreamEdges.size + none.downstreamEdges.size).toBe(0);
+    }
+  });
+  it("gives every cluster one stable tone and fixed tones only to generic engineering names", () => {
+    for (const [name, tone] of [
+      ["Core", "emerald"],
+      [" R&D ", "violet"],
+      ["research", "violet"],
+      ["Stability", "rose"],
+      ["reliability", "rose"],
+      ["INFRA", "rose"],
+      ["Merge Queue", "sky"],
+      ["ci", "sky"],
+      ["Billing", "teal"],
+      ["revenue", "teal"],
+    ] as const)
+      expect(clusterTone(name)).toBe(tone);
+    expect(clusterTone(null)).toBeNull();
+    expect(clusterTone("   ")).toBeNull();
+    const names = Array.from({ length: 200 }, (_, i) => "Cluster " + i);
+    const tones = names.map((name) => clusterTone(name));
+    expect(names.map((name) => clusterTone("  " + name.toUpperCase() + " "))).toEqual(tones);
+    // Arbitrary names spread across the whole palette.
+    expect(new Set(tones)).toEqual(new Set(clusterTones));
+  });
+  it("nests subtasks in the nearest visible card of their world and moves their links to it", () => {
+    const data: FactoryGraphResponse = {
+      ...graph(),
+      completedNodes: [
+        task("proof", { doneAt: stamp, status: "done", parentId: "epic" }),
+        task("old", { doneAt: stamp, status: "done" }),
+      ],
+      nodes: [
+        task("epic", { threadId: "chat" as Task["threadId"], blockedBy: ["build", "wire"] }),
+        task("build", { parentId: "epic", project: "Other" }),
+        task("wire", { parentId: "build", blockedBy: ["gate"] }),
+        task("gate"),
+        task("after", { blockedBy: ["wire"] }),
+        task("alive", { parentId: "old" }),
+        task("errand", { parentId: "epic", domain: "personal" }),
+        task("orphan", { parentId: "gone" }),
+      ],
+      edges: [
+        edge("build", "epic"),
+        edge("build", "epic", "parent"),
+        edge("wire", "epic"),
+        edge("wire", "build", "parent"),
+        edge("proof", "epic", "parent"),
+        edge("gate", "wire"),
+        edge("wire", "after"),
+        edge("alive", "old", "parent"),
+      ],
+    };
+    const index = graphIndex(data);
+    const nesting = nestedSubtasks(index, initialGraphFilter);
+    expect(nesting.subtasks.get("epic")?.map((t) => t.id)).toEqual(["build", "wire", "proof"]);
+    expect([...nesting.host]).toEqual([
+      ["proof", "epic"],
+      ["build", "epic"],
+      ["wire", "epic"],
+    ]);
+    // Open work never hides in history, and the other world keeps its own cards.
+    expect(nesting.host.has("alive")).toBe(false);
+    expect(nesting.host.has("errand")).toBe(false);
+    expect(nesting.host.has("orphan")).toBe(false);
+    // Its own subtasks do not lock the card. The gate in front of one of them still shows.
+    const epic = index.tasks.get("epic")!;
+    expect(openBlockers(epic, index, nesting)).toEqual([]);
+    expect(taskPhase(epic, false)).not.toBe("blocked");
+    expect(nesting.graph.edges.map((e) => [e.from, e.to, e.kind])).toEqual([
+      ["gate", "epic", "blocks"],
+      ["epic", "after", "blocks"],
+      ["alive", "old", "parent"],
+    ]);
+    const layers = graphLayers(data, index, initialGraphFilter, nesting);
+    expect(layers.find((l) => l.band === "frontier")?.rows.map((r) => r.map((n) => n.id))).toEqual([
+      ["alive", "gate", "orphan"],
+      ["epic"],
+    ]);
+    expect(
+      layers
+        .find((l) => l.band === "blocked")
+        ?.rows.flat()
+        .map((n) => n.id),
+    ).toEqual(["after"]);
+    for (const compact of [false, true]) {
+      const layout = graphLayout(layers, index, 900, { compact, nesting });
+      const card = layout.cards.get("epic")!;
+      const plain = layout.cards.get("gate")!;
+      expect(layout.cards.has("build")).toBe(false);
+      expect(card.subtasks.map((t) => t.id)).toEqual(["build", "wire", "proof"]);
+      expect(card.height).toBe(plain.height + subtaskInset + 3 * subtaskRowHeight(compact));
+      // The taller card pushes the next row down, and its links leave from its true bottom edge.
+      expect(layout.cards.get("after")!.y).toBeGreaterThan(card.y + card.height);
+      const out = layout.connectors.find((c) => c.edge.from === "epic")!;
+      expect(out.start.y).toBe(card.y + card.height);
+      expect(layout.connectors.map((c) => c.edge.from + ">" + c.edge.to).sort()).toEqual([
+        "alive>old",
+        "epic>after",
+        "gate>epic",
+      ]);
+      for (const a of layout.cards.values())
+        for (const b of layout.cards.values())
+          if (a !== b)
+            expect(
+              a.x + a.width <= b.x ||
+                b.x + b.width <= a.x ||
+                a.y + a.height <= b.y ||
+                b.y + b.height <= a.y,
+            ).toBe(true);
+    }
+    // Filtering the parent's cluster out turns its subtask back into a card.
+    const other = nestedSubtasks(index, { ...initialGraphFilter, cluster: "other" });
+    expect(other.host.size).toBe(0);
+    // A parent cycle from an older server nests nothing and loses no task.
+    const cyclic = {
+      ...data,
+      nodes: [task("x", { parentId: "y" }), task("y", { parentId: "x" })],
+      completedNodes: [],
+      edges: [],
+    };
+    const loop = graphIndex(cyclic);
+    expect(nestedSubtasks(loop, initialGraphFilter).host.size).toBe(0);
+    expect(graphLayers(cyclic, loop, initialGraphFilter)[0]?.count).toBe(2);
+  });
+  it("offers the parent chat only for an unstarted subtask of a task that has one", () => {
+    const thread = "chat" as Task["threadId"];
+    const index = graphIndex({
+      ...graph(),
+      primaryOwner: "me",
+      completedNodes: [task("done", { parentId: "parent", doneAt: stamp, status: "done" })],
+      nodes: [
+        task("parent", { threadId: thread }),
+        task("idle", { parentId: "parent" }),
+        task("running", { parentId: "parent", threadId: thread }),
+        task("starting", { parentId: "parent", execution: startingExecution }),
+        task("shelved", { parentId: "parent", triageState: "parked" }),
+        task("theirs", { parentId: "parent", owner: "teammate" }),
+        task("quiet", {}),
+        task("child", { parentId: "quiet" }),
+      ],
+      edges: [],
+    });
+    const offered = (id: string) => parentChat(index.tasks.get(id)!, index)?.id ?? null;
+    expect(offered("idle")).toBe("parent");
+    for (const id of ["running", "starting", "shelved", "theirs", "done", "child", "parent"])
+      expect(offered(id)).toBeNull();
+    expect(taskStarted(index.tasks.get("idle")!)).toBe(false);
+    expect(taskStarted(index.tasks.get("running")!)).toBe(true);
+    expect(taskStatusLabel(index.tasks.get("idle")!)).toBe("Not started");
+    const primed = task("primed", { starterPrompt: "Go" });
+    expect(taskStatusLabel(primed)).toBe("Starter ready");
+    expect(taskStatusLabel(primed, { short: true })).toBe("Not started");
+    expect(taskStatusLabel(index.tasks.get("done")!, { short: true })).toBe("Done");
+    expect(taskStatusLabel(task("r", { status: "review_pending" }), { short: true })).toBe(
+      "Review",
+    );
+    // A chat waiting at its plan is ready, not unstarted.
+    expect(taskStatusLabel(task("p", { threadId: thread, threadStage: "plan" }))).toBe("Ready");
   });
   it("keeps every task reachable on cyclic data from older servers", () => {
     const original = graph();
@@ -254,7 +483,7 @@ describe("Task graph", () => {
     const index = graphIndex(data);
     const layout = graphLayout(graphLayers(data, index, initialGraphFilter), index, 400);
     expect(layout.cards.size).toBe(index.tasks.size - 1);
-    expect(taskChain(index, "agent").nodes.has("b")).toBe(true);
+    expect(directionalTaskChain(index, "agent").downstreamNodes.has("b")).toBe(true);
   });
   it("shows intake errands, fits more siblings by default and keeps mobile rows compact", () => {
     const data = {
@@ -323,7 +552,9 @@ describe("Task graph", () => {
     expect(layout.height).toBeGreaterThan(40_000);
     const viewport = 844;
     const step = connectorTileHeight;
-    for (const y of [0, step - 1, step, 13_236, layout.height - viewport]) {
+    // Connectors end at the top edge of the last card, so tiles are only needed down to there.
+    const lowest = layout.cards.get("parked")!.y;
+    for (const y of [0, step - 1, step, 13_236, lowest - viewport]) {
       const tiles = visibleConnectorTiles(layout, viewport, Math.floor(y / step));
       expect(tiles.length).toBeLessThanOrEqual(Math.ceil(viewport / step) + 3);
       expect(tiles[0]!.top).toBeLessThanOrEqual(y);
@@ -357,7 +588,9 @@ describe("Task graph", () => {
       [{ status: "done", threadStatus: "running" }, "completed"],
     ] as const)
       expect(taskPhase(task("t", input))).toBe(phase);
-    expect(taskBand(task("t", { priority: "p2", effectivePriority: "p0" }))).toBe("p0");
+    expect(taskBand(task("t", { priority: "p2", effectivePriority: "p0" }))).toBe("frontier");
+    expect(taskBand(task("t", { blockedBy: ["gate"] }))).toBe("blocked");
+    expect(taskBand(task("t", { blockedBy: ["own"] }), false)).toBe("frontier");
     const title = "#42: Repair shared cache — verify on mobile";
     expect(landmark({ title })).toBe(title);
     expect(landmark({ title, landmark: "  " })).toBe(title);

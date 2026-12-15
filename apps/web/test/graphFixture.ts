@@ -318,6 +318,8 @@ export function graphApi() {
                 : n,
             ),
           };
+        if (action.action === "send_to_parent")
+          return Response.json({ environmentId, nodeId: action.nodeId, threadId: threads[0]!.id });
         if (action.action === "start")
           return Response.json({
             environmentId,

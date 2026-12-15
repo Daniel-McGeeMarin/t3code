@@ -1,6 +1,7 @@
 import {
   CommandId,
   DEFAULT_MODEL,
+  MessageId,
   ModelSelection,
   ProjectId,
   ProviderInstanceId,
@@ -91,6 +92,33 @@ function coordination(task: Todo, graph: readonly Todo[]) {
         ...peers,
       ].join("\n")
     : "";
+}
+
+// A subtask's agent starts out knowing which chat owns the parent task and how to reach it.
+function parentCoordination(
+  task: Todo,
+  graph: readonly Todo[],
+  parentThreadId: string | undefined,
+  environmentId: string,
+) {
+  if (!task.parent_todo_id) return "";
+  const parent = graph.find((node) => node.id === task.parent_todo_id);
+  const links = parent ? taskLinks(parent) : [];
+  const threadId = links[0]?.thread_id ?? parentThreadId;
+  if (!threadId) return "";
+  const machine =
+    links.find((link) => link.thread_id === threadId && link.environment_id)?.environment_id ??
+    environmentId;
+  return [
+    "Parent Task Coordination",
+    "This is a subtask" +
+      (parent ? " of “" + compact(parent.title, 160) + "”" : "") +
+      ". The parent task's agent works in T3 thread " +
+      threadId +
+      " (environment " +
+      machine +
+      "). Read it with t3_thread_read before you start, and report results, questions and blockers back with t3_thread_send. Stay inside this subtask.",
+  ].join("\n");
 }
 
 // Resolve launch policy at click time. A previous chat's per-thread choices are never defaults.
@@ -271,11 +299,18 @@ export const make = Effect.fn("GraphActions.make")(function* (
       input.starterPrompt === undefined ? task.starter_prompt : input.starterPrompt
     )?.trim();
     const context = task.context_packet?.trim() || task.description?.trim() || task.notes?.trim();
+    const graph = yield* snapshot;
     const content = [
+      parentCoordination(
+        task,
+        graph,
+        input.action === "start" ? input.parentThreadId : undefined,
+        environmentId,
+      ),
       prompt,
       context || (!prompt ? task.title : ""),
       task.acceptance?.trim(),
-      coordination(task, yield* snapshot),
+      coordination(task, graph),
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -337,6 +372,80 @@ export const make = Effect.fn("GraphActions.make")(function* (
     )
       return yield* conflict();
     return { environmentId, nodeId, threadId, ...(!prompt ? { draft: content + "\n\n" } : {}) };
+  });
+
+  const sendToParent = Effect.fn("GraphActions.sendToParent")(function* (
+    input: Extract<FactoryGraphAction, { action: "send_to_parent" }>,
+    current: Todo,
+  ) {
+    const { nodeId, environmentId } = input;
+    if (current.status === "done" || current.triage_state === "parked")
+      return yield* new FactoryError({ status: 409, message: "This task is no longer active." });
+    if (!current.parent_todo_id) return yield* invalid("This task has no parent task.");
+    if (taskLinks(current)[0])
+      return yield* new FactoryError({ status: 409, message: "This subtask already has a chat." });
+    const parent = yield* get(current.parent_todo_id);
+    const link = taskLinks(parent)[0];
+    if (!link || parent.status === "done")
+      return yield* new FactoryError({
+        status: 409,
+        message: "The parent task has no open chat. Start this subtask as its own agent.",
+      });
+    const machine =
+      link.environment_id ??
+      taskLinks(parent).find((other) => other.thread_id === link.thread_id && other.environment_id)
+        ?.environment_id;
+    if (machine && machine !== environmentId)
+      return yield* new FactoryError({
+        status: 409,
+        message: "Open the parent chat on its original server.",
+      });
+    const threadId = ThreadId.make(link.thread_id);
+    const context =
+      current.context_packet?.trim() || current.description?.trim() || current.notes?.trim();
+    const text = [
+      "Take on this subtask in this chat. It belongs to the task you are already working on, so no separate agent will start for it.",
+      "Subtask: " + current.title.trim(),
+      context,
+      current.acceptance?.trim() ? "Acceptance:\n" + current.acceptance.trim() : "",
+      current.starter_prompt?.trim(),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    // The same revision replays the same receipt, so a retried click never sends twice.
+    const ref = "send-to-parent:" + digest(environmentId, nodeId, threadId, current.revision);
+    yield* threads
+      .dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(ref),
+        messageId: MessageId.make(ref),
+        threadId,
+        createdBy: "user",
+        creationSource: "server",
+        text,
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+      })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new FactoryError({
+              status: 503,
+              cause,
+              message: "Could not send the subtask to the parent chat.",
+            }),
+        ),
+      );
+    // The parent chat has the work either way. The link only lets the graph show who has it.
+    yield* io
+      .todo("POST", "/" + nodeId + "/threads", {
+        thread_id: threadId,
+        environment_id: environmentId,
+        role: "related",
+        status: "working",
+      })
+      .pipe(Effect.ignore);
+    return { environmentId, nodeId, threadId };
   });
 
   const create = Effect.fn("GraphActions.create")(function* (
@@ -434,6 +543,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
       if (!external) return yield* invalid("Choose a teammate’s task.");
       return yield* start(input, current);
     }
+    if (action === "send_to_parent") return yield* sendToParent(input, current);
     if ("title" in input) return yield* create(input);
     const expected = currentRevision(current);
     const post = (verb: string, data: object = {}) =>

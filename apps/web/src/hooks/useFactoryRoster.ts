@@ -46,6 +46,13 @@ export function useFactoryLineup() {
   const threads = useQuietThreadShells(false);
   // Only snooze wake-ups read the clock, and the sidebar owns those.
   const [now] = useState(() => new Date().toISOString());
-  const { roster } = selectFocus({ servers, threads, roster: controls.settings, now });
-  return { ...controls, roster };
+  const view = selectFocus({ servers, threads, roster: controls.settings, now });
+  const { roster } = view;
+  const rows = [...view.shelves.now.rows, ...view.shelves.blocked.rows, ...view.extraBlocked];
+  // One entry per filled slot, in slot order. A member out of the current scope has no row.
+  const members = [...roster.keys].map((key) => ({
+    key,
+    row: rows.find((row) => row.rosterKey === key),
+  }));
+  return { ...controls, roster, members };
 }

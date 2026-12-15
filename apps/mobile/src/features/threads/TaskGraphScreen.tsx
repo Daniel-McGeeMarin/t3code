@@ -21,7 +21,10 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   bandLabel,
+  clusterTone,
+  clusterToneColors,
   connectorTileHeight,
+  directionalTaskChain,
   domainCounts,
   factoryClusters,
   visibleConnectorTiles,
@@ -35,21 +38,29 @@ import {
   linkedFactoryLabel,
   linkedFactoryProgress,
   matchTaskProject,
+  nestedSubtasks,
+  openBlockers,
+  parentChat,
   phaseLabel,
   revealFilter,
+  subtaskInset,
+  subtaskRowHeight,
   taskBand,
   teammate,
   taskPriorities,
-  taskChain,
   taskIcon,
   taskCardLabel,
   taskDomainLabel,
   taskKindLabel,
   taskPhase,
   taskPreview,
+  taskStarted,
+  taskStatusLabel,
   type GraphIndex,
   type Task,
   type GraphFilter,
+  type TaskNesting,
+  type TaskPhase,
 } from "@t3tools/client-runtime/state/task-graph";
 import {
   AuthOrchestrationOperateScope,
@@ -66,7 +77,7 @@ import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, ScrollView, View, type TextInputInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Svg, { Circle, Path } from "react-native-svg";
+import Svg, { Path } from "react-native-svg";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
@@ -76,6 +87,7 @@ import { SearchField } from "../../components/ui/SearchField";
 import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { useControlTheme } from "../../components/ui/useControlTheme";
 import { cn } from "../../lib/cn";
 import { useResolveClassNames } from "uniwind";
 import { RefreshControl } from "../../components/ui/RefreshControl";
@@ -282,7 +294,13 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
                 }}
               />
             ) : task ? (
-              <NativeInspector key={task.id} node={task} actions={actions} index={index} />
+              <NativeInspector
+                key={task.id}
+                node={task}
+                actions={actions}
+                index={index}
+                nesting={nestedSubtasks(index, filter)}
+              />
             ) : intake ? (
               <Body>
                 <Text className="text-sm text-foreground-muted">
@@ -401,6 +419,133 @@ function FactoryProgress({
   );
 }
 
+const lockSymbol: AppSymbolName = { ios: "lock", android: "lock" };
+const livePhase = (phase: TaskPhase) =>
+  phase === "working" || phase === "starting" || phase === "proving";
+
+/** The color of a Factory cluster, the same on its filter chip and on every card in it. */
+function useClusterColor() {
+  const { colorScheme } = useControlTheme();
+  return (name: string | null | undefined) => {
+    const tone = clusterTone(name);
+    return tone ? clusterToneColors[tone][colorScheme === "dark" ? "dark" : "light"] : null;
+  };
+}
+
+/** One glyph and label per state, so a running chat never looks like a task nobody has started. */
+function StatusLine({
+  node,
+  blockers,
+  short = false,
+}: {
+  node: Task;
+  blockers: number;
+  short?: boolean;
+}) {
+  const m = useMessages();
+  const phase = taskPhase(node, blockers > 0);
+  const done = phase === "completed";
+  const unstarted = !done && !taskStarted(node, phase) && phase !== "blocked" && phase !== "parked";
+  const tint =
+    done || phase === "review"
+      ? "accent-adaptive-emerald-700-300"
+      : livePhase(phase)
+        ? "accent-primary"
+        : phase === "blocked"
+          ? "accent-adaptive-amber-700-300"
+          : "accent-foreground-muted";
+  const symbol: AppSymbolName = done
+    ? "checkmark"
+    : phase === "blocked"
+      ? lockSymbol
+      : phase === "parked"
+        ? "clock"
+        : unstarted
+          ? "circle.dashed"
+          : "circle.fill";
+  return (
+    <View className="min-w-0 shrink flex-row items-center gap-1.5">
+      {livePhase(phase) ? (
+        <AppActivityIndicator size="small" colorClassName="accent-primary" />
+      ) : (
+        <SymbolView
+          name={symbol}
+          size={symbol === "circle.fill" ? 8 : 12}
+          tintColorClassName={tint}
+        />
+      )}
+      <Text
+        numberOfLines={1}
+        className={cn(
+          "shrink text-xs font-t3-medium text-foreground-muted",
+          phase === "blocked" && "text-adaptive-amber-700-300",
+          livePhase(phase) && "text-primary-text",
+          (phase === "review" || done) && "text-adaptive-emerald-700-300",
+        )}
+      >
+        {taskStatusLabel(node, { phase, blockers, short }, m)}
+      </Text>
+    </View>
+  );
+}
+
+/** The two ways to begin a subtask whose parent already has a chat. */
+function ParentChatChoices({
+  subtask,
+  parent,
+  actions,
+  onDone,
+}: {
+  subtask: Task;
+  parent: Task;
+  actions: Actions;
+  onDone?: () => void;
+}) {
+  const gt = useGT();
+  const { environmentId } = actions;
+  const subject = graphSubject(environmentId, subtask);
+  const run = async (input: FactoryGraphAction) => {
+    const result = await actions.submit(input);
+    if (!result) return;
+    onDone?.();
+    if (result.threadId) actions.open({ environmentId, threadId: result.threadId }, result.draft);
+  };
+  const blocked = subtask.blockedBy.length > 0;
+  return (
+    <View className="gap-2">
+      <Button
+        label={gt`Send to parent chat`}
+        icon="arrow.uturn.forward"
+        tone="primary"
+        fullWidth
+        disabled={actions.disabled}
+        onPress={() => void run({ ...subject, action: "send_to_parent" })}
+      />
+      <Text className="text-center text-xs text-foreground-muted">
+        {gt`${{ parent: landmark(parent) }} takes it on. No new thread.`}
+      </Text>
+      <Button
+        label={gt`Start as linked agent`}
+        icon="play.fill"
+        fullWidth
+        disabled={actions.disabled || blocked}
+        onPress={() =>
+          void run({
+            ...subject,
+            action: "start",
+            ...(parent.threadId ? { parentThreadId: parent.threadId } : {}),
+          })
+        }
+      />
+      <Text className="text-center text-xs text-foreground-muted">
+        {blocked
+          ? gt`Finish the prerequisites first.`
+          : gt`A new agent that reports back to the parent chat.`}
+      </Text>
+    </View>
+  );
+}
+
 function NativeGraph({
   anchor,
   data,
@@ -429,12 +574,16 @@ function NativeGraph({
   const gt = useGT();
   const m = useMessages();
   const insets = useSafeAreaInsets();
-  const primary = colorOf(useResolveClassNames("text-primary"));
   const foreground = colorOf(useResolveClassNames("text-foreground"));
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [trace, setTrace] = useState<string | null>(null);
   const [away, setAway] = useState(false);
   const [topTile, setTopTile] = useState(0);
+  // The unstarted subtask whose two start choices are on screen.
+  const [choosing, setChoosing] = useState<string | null>(null);
+  const clusterColor = useClusterColor();
+  const upstream = colorOf(useResolveClassNames("text-adaptive-amber-700-300"));
+  const downstream = colorOf(useResolveClassNames("text-adaptive-emerald-600-400"));
   const ref = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const positioned = useRef(false);
   const search = useRef<TextInputInstance>(null);
@@ -454,14 +603,18 @@ function NativeGraph({
     !filter.includeParked ||
     (scope === "factory" && !!filter.cluster);
   const label = gt`Search tasks…`;
-  const layout = graphLayout(graphLayers(data, index, filter), index, size.width, {
+  const nesting = nestedSubtasks(index, filter);
+  const layout = graphLayout(graphLayers(data, index, filter, nesting), index, size.width, {
     compact: true,
+    nesting,
   });
-  const chain = taskChain(index, trace);
+  const chain = directionalTaskChain(nesting.graph, trace);
+  const direction = (key: string) =>
+    chain.upstreamEdges.has(key) ? upstream : chain.downstreamEdges.has(key) ? downstream : null;
   const tiles = visibleConnectorTiles(layout, size.height, topTile);
-  const hasNow = layout.bands.some(
-    (b) => b.band === "p0" || b.band === "p1" || b.band === "upcoming",
-  );
+  const hasNow = layout.bands.some((b) => b.band === "frontier" || b.band === "blocked");
+  const chosen = choosing ? index.tasks.get(choosing) : undefined;
+  const chosenParent = chosen && !actions.readOnly ? parentChat(chosen, index) : null;
   const jump = () =>
     ref.current?.scrollTo({ y: Math.max(0, layout.now - size.height * 0.22), animated: true });
   return (
@@ -582,6 +735,7 @@ function NativeGraph({
                     <Chip
                       key={name.toLowerCase()}
                       role="checkbox"
+                      dot={clusterColor(name)}
                       label={name + "  " + count}
                       accessibilityLabel={gt`Cluster ${{ name }}, ${{ count }} tasks`}
                       checked={active}
@@ -670,28 +824,34 @@ function NativeGraph({
                 pointerEvents="none"
               >
                 {connectors.map((c) => {
-                  const lit = chain.edges.has(c.key);
+                  const lit = direction(c.key);
+                  const blocks = c.edge.kind === "blocks";
                   return (
                     <Path
                       key={c.key}
                       d={c.path}
-                      stroke={lit ? primary : foreground}
-                      strokeWidth={lit ? 2 : 1.3}
-                      opacity={lit ? 1 : 0.28}
+                      stroke={lit ?? foreground}
+                      strokeWidth={lit ? 2.25 : blocks ? 1.5 : 1.25}
+                      strokeDasharray={blocks ? undefined : "4 4"}
+                      opacity={lit ? 1 : trace ? 0.12 : blocks ? 0.45 : 0.25}
                       fill="none"
                     />
                   );
                 })}
-                {connectors.map((c) => (
-                  <Circle
-                    key={c.key}
-                    cx={c.end.x}
-                    cy={c.end.y}
-                    r={3}
-                    fill={chain.edges.has(c.key) ? primary : foreground}
-                    opacity={chain.edges.has(c.key) ? 1 : 0.4}
-                  />
-                ))}
+                {connectors.map((c) => {
+                  const lit = direction(c.key);
+                  const { x, y } = c.end;
+                  const up = c.end.y >= c.start.y ? -1 : 1;
+                  // A solid head lands on the card that waits.
+                  return (
+                    <Path
+                      key={c.key}
+                      d={`M ${x - 4.5} ${y + up * 8.5} L ${x} ${y + up * 0.5} L ${x + 4.5} ${y + up * 8.5} Z`}
+                      fill={lit ?? foreground}
+                      opacity={lit ? 1 : trace ? 0.12 : 0.45}
+                    />
+                  );
+                })}
               </Svg>
             ))}
             {layout.bands.map(({ band, count, y }) => (
@@ -700,150 +860,353 @@ function NativeGraph({
                 style={{ top: y }}
                 className="absolute inset-x-5 h-10 flex-row items-center gap-2"
               >
+                <SymbolView
+                  name={
+                    band === "completed"
+                      ? "checkmark.circle"
+                      : band === "frontier"
+                        ? "circle.dashed.inset.filled"
+                        : band === "blocked"
+                          ? lockSymbol
+                          : "clock"
+                  }
+                  size={15}
+                  tintColorClassName={
+                    band === "completed"
+                      ? "accent-adaptive-emerald-700-300"
+                      : band === "frontier"
+                        ? "accent-primary"
+                        : "accent-foreground-muted"
+                  }
+                />
                 <Text
                   className={cn(
                     "font-t3-medium text-sm text-foreground",
                     band === "completed" && "text-adaptive-emerald-700-300",
+                    (band === "blocked" || band === "parked") && "text-foreground-muted",
                   )}
                 >
-                  {band === "p0"
-                    ? "P0 · "
-                    : band === "p1"
-                      ? "P1 · "
-                      : band === "upcoming"
-                        ? "P2+ · "
-                        : ""}
                   {bandLabel(band, m)}
                 </Text>
                 <Text className="text-xs text-foreground-muted">{count}</Text>
               </View>
             ))}
-            {[...layout.cards.values()].map(({ node, x, y, width, height }) => {
+            {[...layout.cards.values()].map(({ node, x, y, width, height, subtasks }) => {
               const owner = teammate(node, index);
               const done = taskBand(node) === "completed";
-              const phase = taskPhase(node);
-              const busy = phase === "working" || phase === "starting" || phase === "proving";
+              const blockers = openBlockers(node, index, nesting).length;
+              const phase = taskPhase(node, blockers > 0);
+              const locked = phase === "blocked" && blockers > 0;
               const singleton = !index.incoming.has(node.id) && !index.outgoing.has(node.id);
               const leverage = leverageLabel(node, index, m);
               const factory = done ? null : linkedFactoryProgress(node, index);
               const cluster = taskDomain(node) === "factory" ? node.project?.trim() : null;
+              const tone = clusterColor(cluster);
+              const lever = node.kind === "lever" && !done;
+              const goal = node.kind === "goal" && !done;
+              const spot = !trace
+                ? null
+                : node.id === trace
+                  ? "focus"
+                  : chain.upstreamNodes.has(node.id)
+                    ? "upstream"
+                    : chain.downstreamNodes.has(node.id)
+                      ? "downstream"
+                      : "dim";
+              const finished = subtasks.filter((t) => taskBand(t) === "completed").length;
               return (
-                <Pressable
+                <View
                   key={node.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={[
-                    node.title,
-                    cluster,
-                    factory ? linkedFactoryLabel(factory, m) : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                  accessibilityHint={gt`Hold to highlight dependencies.`}
-                  onPress={() => actions.pick(node.id)}
-                  onLongPress={() => setTrace(node.id)}
-                  onPressOut={() => setTrace(null)}
-                  style={{ top: y, left: x, width, height }}
+                  style={[
+                    { top: y, left: x, width, height },
+                    spot === "upstream"
+                      ? { borderColor: upstream }
+                      : spot === "downstream"
+                        ? { borderColor: downstream }
+                        : null,
+                  ]}
                   className={cn(
-                    "absolute justify-between overflow-hidden rounded-2xl border border-border bg-card px-3 py-2 active:bg-secondary",
+                    "absolute overflow-hidden rounded-2xl border border-border bg-card",
+                    lever && "border-foreground-muted",
+                    livePhase(phase) && "border-primary/50 bg-primary/5",
                     done && "border-adaptive-emerald-700-300/40",
+                    locked && "bg-secondary/40",
                     owner &&
                       "border-dashed border-adaptive-amber-700-300/60 bg-adaptive-amber-700-300/10",
-                    chain.nodes.has(node.id) && "border-primary",
-                    trace && !chain.nodes.has(node.id) && "opacity-75",
+                    spot === "focus" && "border-primary",
+                    spot === "dim" && "opacity-50",
                   )}
                 >
-                  <View className="flex-row items-center gap-2">
-                    <SymbolView
-                      name={taskSymbols[taskIcon(node, singleton)]}
-                      size={15}
-                      tintColorClassName="accent-foreground-muted"
+                  {tone ? (
+                    <View
+                      pointerEvents="none"
+                      className="absolute inset-y-0 left-0 w-[3px]"
+                      style={{ backgroundColor: tone }}
                     />
-                    <Text
-                      numberOfLines={1}
-                      className="min-w-0 flex-1 text-xs text-foreground-muted"
-                    >
-                      {done
-                        ? focusTime(node.doneAt ?? node.updatedAt, true)
-                        : taskCardLabel(node, singleton, m)}
-                    </Text>
-                    {done && (node.reportRef || node.reportSummary) ? (
-                      <Text
-                        numberOfLines={1}
-                        className="shrink text-xs text-adaptive-emerald-700-300"
-                      >{gt`Report`}</Text>
-                    ) : null}
-                    {owner ? <OwnerPill owner={owner} /> : null}
-                    {node.mode === "ship" ? (
-                      <Text
-                        numberOfLines={1}
-                        className="max-w-[40%] rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary-text"
-                      >{gt`Auto-ship`}</Text>
-                    ) : null}
-                    {!done && actions.lineup.roster.keys.has(taskRosterKey(node.id)) ? (
-                      <Text
-                        numberOfLines={1}
-                        className="max-w-[35%] rounded-full border border-border px-2 py-0.5 text-xs text-foreground-muted"
-                      >{gt`In lineup`}</Text>
-                    ) : null}
-                    {busy ? (
-                      <AppActivityIndicator size="small" colorClassName="accent-primary" />
-                    ) : null}
-                    {!owner && node.threadId ? (
-                      <SymbolView
-                        name="bubble.left"
-                        size={14}
-                        tintColorClassName={
-                          phase === "review" ? "accent-adaptive-emerald-700-300" : "accent-primary"
-                        }
-                      />
-                    ) : null}
-                  </View>
-                  <Text
-                    numberOfLines={2}
-                    className="text-base leading-5 font-t3-bold text-foreground"
-                  >
-                    {landmark(node)}
-                  </Text>
-                  {!done ? (
-                    <Text numberOfLines={2} className="text-xs text-foreground-muted">
-                      {taskPreview(node)}
-                    </Text>
                   ) : null}
-                  <View className="flex-row items-center justify-between gap-1">
-                    <Text
-                      numberOfLines={1}
-                      className={cn(
-                        "shrink text-xs font-t3-medium text-foreground-muted",
-                        phase === "blocked" && "text-warning-foreground",
-                        phase === "working" && "text-primary-text",
-                        (phase === "review" || done) && "text-adaptive-emerald-700-300",
-                      )}
-                    >
-                      {phaseLabel(phase, m)}
-                    </Text>
-                    {factory ? (
-                      <FactoryProgress progress={factory} />
-                    ) : cluster && !(leverage && width < 244) ? (
+                  {/* The card is one button underneath, so each subtask row stays its own control. */}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={[
+                      node.title,
+                      done ? null : node.effectivePriority.toUpperCase(),
+                      cluster,
+                      taskStatusLabel(node, { phase, blockers }, m),
+                      factory ? linkedFactoryLabel(factory, m) : null,
+                      subtasks.length
+                        ? gt`${{ done: finished }} of ${{ total: subtasks.length }} subtasks done`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                    accessibilityHint={gt`Hold to highlight dependencies.`}
+                    onPress={() => actions.pick(node.id)}
+                    onLongPress={() => setTrace(node.id)}
+                    onPressOut={() => setTrace(null)}
+                    style={StyleSheet.absoluteFill}
+                    className="active:bg-secondary"
+                  />
+                  <View pointerEvents="box-none" className="flex-1 py-2 pr-3 pl-3.5">
+                    <View pointerEvents="none" className="flex-1 justify-between">
+                      <View className="flex-row items-center gap-1.5">
+                        {lever || goal ? (
+                          <View
+                            className={cn(
+                              "size-5 items-center justify-center",
+                              lever ? "rounded-md bg-primary/15" : "rounded-full bg-secondary",
+                            )}
+                          >
+                            <SymbolView
+                              name={lever ? { ios: "bolt.fill", android: "bolt" } : "target"}
+                              size={13}
+                              tintColorClassName={lever ? "accent-primary" : "accent-foreground"}
+                            />
+                          </View>
+                        ) : (
+                          <SymbolView
+                            name={taskSymbols[taskIcon(node, singleton)]}
+                            size={15}
+                            tintColorClassName="accent-foreground-muted"
+                          />
+                        )}
+                        <Text
+                          numberOfLines={1}
+                          className={cn(
+                            "min-w-0 shrink text-xs text-foreground-muted",
+                            (lever || goal) && "font-t3-medium text-foreground",
+                          )}
+                        >
+                          {done
+                            ? focusTime(node.doneAt ?? node.updatedAt, true)
+                            : taskCardLabel(node, singleton, m)}
+                        </Text>
+                        {done ? null : (
+                          <Text
+                            className={cn(
+                              "text-xs text-foreground-muted",
+                              node.effectivePriority.toLowerCase() === "p0" &&
+                                "font-t3-medium text-foreground",
+                            )}
+                            style={{ fontVariant: ["tabular-nums"] }}
+                          >
+                            {node.effectivePriority.toUpperCase()}
+                          </Text>
+                        )}
+                        <View className="flex-1" />
+                        {done && (node.reportRef || node.reportSummary) ? (
+                          <Text
+                            numberOfLines={1}
+                            className="shrink text-xs text-adaptive-emerald-700-300"
+                          >{gt`Report`}</Text>
+                        ) : null}
+                        {owner ? <OwnerPill owner={owner} /> : null}
+                        {node.mode === "ship" ? (
+                          <Text
+                            numberOfLines={1}
+                            className="max-w-[40%] rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary-text"
+                          >{gt`Auto-ship`}</Text>
+                        ) : null}
+                        {!done && actions.lineup.roster.keys.has(taskRosterKey(node.id)) ? (
+                          <Text
+                            numberOfLines={1}
+                            className="max-w-[35%] rounded-full border border-adaptive-emerald-700-300/40 px-2 py-0.5 text-xs text-adaptive-emerald-700-300"
+                          >{gt`In lineup`}</Text>
+                        ) : null}
+                        {/* Only a task with a chat gets the chat mark. */}
+                        {!owner && node.threadId ? (
+                          <SymbolView
+                            name="bubble.left"
+                            size={14}
+                            tintColorClassName={
+                              phase === "review" || done
+                                ? "accent-adaptive-emerald-700-300"
+                                : livePhase(phase)
+                                  ? "accent-primary"
+                                  : "accent-foreground-muted"
+                            }
+                          />
+                        ) : null}
+                      </View>
                       <Text
-                        numberOfLines={1}
-                        className="ml-auto max-w-[40%] overflow-hidden rounded-full border border-border px-1.5 text-xs text-foreground-muted"
+                        numberOfLines={2}
+                        className={cn(
+                          "text-base leading-5 font-t3-bold text-foreground",
+                          locked && "text-foreground-muted",
+                        )}
                       >
-                        {cluster}
+                        {landmark(node)}
                       </Text>
-                    ) : null}
-                    {leverage ? (
-                      <Text numberOfLines={1} className="max-w-[48%] text-xs text-foreground-muted">
-                        {width < 244 || factory || cluster ? "↳ " + node.unlocksCount : leverage}
-                      </Text>
+                      {!done ? (
+                        <Text numberOfLines={2} className="text-xs text-foreground-muted">
+                          {taskPreview(node)}
+                        </Text>
+                      ) : null}
+                      <View className="flex-row items-center justify-between gap-1">
+                        <StatusLine node={node} blockers={blockers} />
+                        {factory ? (
+                          <FactoryProgress progress={factory} />
+                        ) : cluster && !(leverage && width < 244) ? (
+                          <Text
+                            numberOfLines={1}
+                            style={
+                              tone
+                                ? {
+                                    color: tone,
+                                    borderColor: tone + "55",
+                                    backgroundColor: tone + "1a",
+                                  }
+                                : undefined
+                            }
+                            className="ml-auto max-w-[40%] overflow-hidden rounded-full border border-border px-1.5 text-xs text-foreground-muted"
+                          >
+                            {cluster}
+                          </Text>
+                        ) : null}
+                        {leverage ? (
+                          <Text
+                            numberOfLines={1}
+                            className={cn(
+                              "max-w-[48%] text-xs text-foreground-muted",
+                              lever &&
+                                "overflow-hidden rounded-full bg-primary/15 px-2 py-0.5 font-t3-medium text-primary-text",
+                            )}
+                          >
+                            {width < 244 || factory || cluster
+                              ? gt`Unlocks ${{ count: node.unlocksCount }}`
+                              : leverage}
+                          </Text>
+                        ) : null}
+                      </View>
+                    </View>
+                    {subtasks.length ? (
+                      <View
+                        accessibilityLabel={gt`Subtasks of ${{ title: node.title }}`}
+                        style={{
+                          height: subtaskInset + subtasks.length * subtaskRowHeight(true) - 2,
+                          marginTop: 2,
+                        }}
+                        className="-mx-1.5 border-t border-border pt-1"
+                      >
+                        {subtasks.map((subtask) => {
+                          const waits = openBlockers(subtask, index, nesting).length;
+                          const offer = !actions.readOnly && parentChat(subtask, index);
+                          return (
+                            <Pressable
+                              key={subtask.id}
+                              accessibilityRole="button"
+                              accessibilityLabel={
+                                subtask.title +
+                                " · " +
+                                taskStatusLabel(
+                                  subtask,
+                                  {
+                                    phase: taskPhase(subtask, waits > 0),
+                                    blockers: waits,
+                                    short: true,
+                                  },
+                                  m,
+                                )
+                              }
+                              accessibilityHint={
+                                offer ? gt`Choose how to start this subtask.` : undefined
+                              }
+                              style={{ height: subtaskRowHeight(true) }}
+                              className="flex-row items-center gap-2 rounded-lg px-1.5 active:bg-secondary"
+                              onPress={() =>
+                                offer ? setChoosing(subtask.id) : actions.pick(subtask.id)
+                              }
+                            >
+                              <Text
+                                numberOfLines={1}
+                                className={cn(
+                                  "min-w-0 flex-1 text-sm text-foreground",
+                                  taskBand(subtask) === "completed" && "text-foreground-muted",
+                                )}
+                              >
+                                {landmark(subtask)}
+                              </Text>
+                              <StatusLine node={subtask} blockers={waits} short />
+                            </Pressable>
+                          );
+                        })}
+                      </View>
                     ) : null}
                   </View>
-                </Pressable>
+                  {factory && factory.total > 0 ? (
+                    <View
+                      pointerEvents="none"
+                      className="absolute inset-x-0 bottom-0 h-0.5 bg-secondary"
+                    >
+                      <View
+                        className="h-full bg-adaptive-emerald-600-400"
+                        style={{ width: `${(factory.done / factory.total) * 100}%` }}
+                      />
+                    </View>
+                  ) : null}
+                </View>
               );
             })}
           </View>
         ) : null}
       </ScrollView>
-      {hasNow && away ? (
+      {chosen && chosenParent ? (
+        <View className="absolute inset-0 justify-end" accessibilityViewIsModal>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`Cancel`}
+            className="absolute inset-0 bg-adaptive-black-a15-a35"
+            onPress={() => setChoosing(null)}
+          />
+          <View
+            className="gap-3 rounded-t-3xl border-t border-border bg-card px-4 pt-4"
+            style={{ paddingBottom: insets.bottom + 16 }}
+          >
+            <View className="gap-0.5">
+              <Text numberOfLines={2} className="text-base font-t3-bold text-foreground">
+                {landmark(chosen)}
+              </Text>
+              <Text numberOfLines={1} className="text-xs text-foreground-muted">
+                {gt`${{ parent: landmark(chosenParent) }} already has a chat`}
+              </Text>
+            </View>
+            <ParentChatChoices
+              subtask={chosen}
+              parent={chosenParent}
+              actions={actions}
+              onDone={() => setChoosing(null)}
+            />
+            <Button
+              label={gt`Open details`}
+              fullWidth
+              onPress={() => {
+                setChoosing(null);
+                actions.pick(chosen.id);
+              }}
+            />
+          </View>
+        </View>
+      ) : null}
+      {hasNow && away && !chosen ? (
         <View
           className="absolute inset-x-0 items-center"
           style={{ bottom: insets.bottom + 16 }}
@@ -865,9 +1228,12 @@ function Chip({
   checked,
   disabled = false,
   accessibilityLabel,
+  dot,
   onPress,
 }: {
   role: "radio" | "checkbox";
+  /** A cluster's color, shown ahead of the label. */
+  dot?: string | null;
   label: string;
   accessibilityLabel?: string;
   checked: boolean;
@@ -894,6 +1260,7 @@ function Chip({
           tintColorClassName={checked ? "accent-primary" : "accent-foreground-muted"}
         />
       ) : null}
+      {dot ? <View className="size-2 rounded-full" style={{ backgroundColor: dot }} /> : null}
       <Text
         className={checked ? "text-sm font-t3-medium text-primary-text" : "text-sm text-foreground"}
       >
@@ -1374,10 +1741,12 @@ function BarButton({
 function NativeInspector({
   node,
   index,
+  nesting,
   actions,
 }: {
   node: Task;
   index: GraphIndex;
+  nesting: TaskNesting;
   actions: Actions;
 }) {
   const gt = useGT();
@@ -1399,8 +1768,12 @@ function NativeInspector({
   const projectId = matchTaskProject(node.project, projects, chosen);
   const leverage = leverageLabel(node, index, m);
   const factory = linkedFactoryProgress(node, index);
-  const phase = taskPhase(node);
+  const blockers = openBlockers(node, index, nesting).length;
+  const phase = taskPhase(node, blockers > 0);
   const done = phase === "completed";
+  const subtasks = nesting.subtasks.get(node.id) ?? [];
+  // An unstarted subtask of a task with a chat can go to that chat instead of a new agent.
+  const parent = readOnly ? null : parentChat(node, index);
   const parked = node.triageState === "parked";
   const act = (
     action: "accept_prereqs" | "park" | "unpark" | "promote" | "cram" | "uncram" | "done",
@@ -1580,7 +1953,7 @@ function NativeInspector({
         ) : null}
         <Text className="text-sm text-foreground-muted">
           {[
-            phaseLabel(phase, m),
+            taskStatusLabel(node, { phase, blockers }, m),
             canMoveDomain ? null : taskDomainLabel(domain, m),
             leverage,
             node.project,
@@ -1633,6 +2006,36 @@ function NativeInspector({
             </View>
           ) : null}
         </>
+      ) : null}
+      {parent ? (
+        <View className="gap-2 rounded-xl border border-border p-3">
+          <Text className="text-xs font-t3-medium text-foreground-muted">
+            {gt`${{ parent: landmark(parent) }} already has a chat`}
+          </Text>
+          <ParentChatChoices subtask={node} parent={parent} actions={actions} />
+        </View>
+      ) : null}
+      {subtasks.length ? (
+        <View className="gap-2">
+          <Text className="text-xs font-t3-medium text-foreground-muted">
+            {gt`Subtasks ${{ done: subtasks.filter((t) => taskBand(t) === "completed").length }}/${{ total: subtasks.length }}`}
+          </Text>
+          {subtasks.map((subtask) => {
+            const waits = openBlockers(subtask, index, nesting).length;
+            return (
+              <TaskLink
+                key={subtask.id}
+                node={subtask}
+                status={taskStatusLabel(
+                  subtask,
+                  { phase: taskPhase(subtask, waits > 0), blockers: waits, short: true },
+                  m,
+                )}
+                onPress={() => actions.pick(subtask.id)}
+              />
+            );
+          })}
+        </View>
       ) : null}
       {factory ? (
         <View className="gap-2">

@@ -162,6 +162,38 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }),
     ).pipe(Effect.provide(layerServerSettings())),
   );
+  it.effect("persists atomic factoryRoster edits even when sub-keys match defaults", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const updated = yield* service.updateSettings({
+          factoryRoster: {
+            size: 5,
+            locked: [],
+            benched: [],
+            emptySlots: 0,
+          },
+        });
+        assert.deepEqual(updated.factoryRoster, {
+          size: 5,
+          locked: [],
+          benched: [],
+          emptySlots: 0,
+        });
+        const saved = yield* decodeServerSettingsJson(
+          yield* fs.readFileString(config.settingsPath),
+        );
+        assert.deepEqual(saved.factoryRoster, {
+          size: 5,
+          locked: [],
+          benched: [],
+          emptySlots: 0,
+        });
+      }),
+    ).pipe(Effect.provide(layerServerSettings())),
+  );
   it.effect("migrates saved token delivery to paragraph buffering without resetting settings", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

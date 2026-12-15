@@ -1,5 +1,6 @@
 import {
   graphSubject,
+  landmark,
   taskBand,
   taskDomainLabel,
   taskKindLabel,
@@ -10,10 +11,18 @@ import type {
   EnvironmentId,
   FactoryGraphAction,
   FactoryGraphActionResult,
+  ScopedThreadRef,
   TaskDomain,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
-import { CheckIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
+import {
+  CheckIcon,
+  CornerDownRightIcon,
+  PlayIcon,
+  PlusIcon,
+  SearchIcon,
+  XIcon,
+} from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { randomUUID } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -43,6 +52,80 @@ export interface GraphCommands {
 export type Creation =
   | { kind: "create"; domain: TaskDomain }
   | { kind: "add_followup" | "attach_child"; node: Task; domain: TaskDomain };
+
+/**
+ * The two ways to begin a subtask whose parent already has a chat: hand it to that chat,
+ * or start a separate agent that knows how to reach it.
+ */
+export function ParentChatChoices({
+  subtask,
+  parent,
+  commands,
+  onOpen,
+  onDone,
+}: {
+  subtask: Task;
+  parent: Task;
+  commands: GraphCommands;
+  onOpen: (ref: ScopedThreadRef, draft?: string) => void;
+  onDone?: () => void;
+}) {
+  const gt = useGT();
+  const { environmentId, busy, readOnly } = commands;
+  const run = async (input: FactoryGraphAction) => {
+    const result = await commands.submit(input);
+    if (!result) return;
+    onDone?.();
+    if (result.threadId) onOpen({ environmentId, threadId: result.threadId }, result.draft);
+  };
+  const subject = graphSubject(environmentId, subtask);
+  const choice =
+    "group/choice flex w-full items-start gap-2.5 rounded-md px-2 py-2 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none";
+  const blocked = subtask.blockedBy.length > 0;
+  return (
+    <div data-parent-chat-choices="" className="flex min-w-0 flex-col gap-0.5">
+      <button
+        type="button"
+        className={choice}
+        disabled={busy || readOnly}
+        onClick={() => void run({ ...subject, action: "send_to_parent" })}
+      >
+        <CornerDownRightIcon
+          aria-hidden
+          className="mt-0.5 size-3.5 shrink-0 text-info-foreground"
+        />
+        <span className="min-w-0">
+          <span className="block text-sm font-medium">{gt`Send to parent chat`}</span>
+          <span className="block text-xs wrap-anywhere text-muted-foreground">
+            {gt`${{ parent: landmark(parent) }} takes it on. No new thread.`}
+          </span>
+        </span>
+      </button>
+      <button
+        type="button"
+        className={choice}
+        disabled={busy || readOnly || blocked}
+        onClick={() =>
+          void run({
+            ...subject,
+            action: "start",
+            ...(parent.threadId ? { parentThreadId: parent.threadId } : {}),
+          })
+        }
+      >
+        <PlayIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0">
+          <span className="block text-sm font-medium">{gt`Start as linked agent`}</span>
+          <span className="block text-xs wrap-anywhere text-muted-foreground">
+            {blocked
+              ? gt`Finish the prerequisites first.`
+              : gt`A new agent that reports back to the parent chat.`}
+          </span>
+        </span>
+      </button>
+    </div>
+  );
+}
 
 export function GraphSearch({
   value,

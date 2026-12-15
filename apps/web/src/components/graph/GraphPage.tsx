@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
-import { preferredGraphEnvironment } from "@t3tools/client-runtime/state/focus";
+import {
+  preferredGraphEnvironment,
+  rosterHasOpenSlot,
+  taskRosterKey,
+} from "@t3tools/client-runtime/state/focus";
 import { useFactoryLineup } from "../../hooks/useFactoryRoster";
 import { useClientSettings } from "../../hooks/useSettings";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
@@ -9,7 +13,9 @@ import {
   factoryClusters,
   graphIndex,
   initialGraphFilter,
+  nestedSubtasks,
   revealFilter,
+  taskBand,
   taskDomainLabel,
   visibleTask,
   type GraphFilter,
@@ -21,6 +27,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
+  taskDomain,
   type EnvironmentId,
   type FactoryGraphResponse,
   type ScopedThreadRef,
@@ -51,12 +58,12 @@ import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { RosterStepper } from "../sidebar/RosterStepper";
 import { SidebarInset } from "../ui/sidebar";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
-import { GraphCanvas } from "./GraphCanvas";
+import { ClusterDot, GraphCanvas, type CardLineup } from "./GraphCanvas";
+import { LineupTray } from "./LineupTray";
 import {
   Choice,
   GraphSearch,
@@ -337,7 +344,10 @@ function LoadedGraph({
   const lineup = useFactoryLineup();
   const [filter, setFilter] = useState<GraphFilter>(initialGraphFilter);
   const [creation, setCreation] = useState<Creation | null>(null);
+  // An empty lineup slot is waiting for a card. Cards that can take it say "Lock in".
+  const [picking, setPicking] = useState(false);
   const index = graphIndex(data);
+  const nesting = nestedSubtasks(index, filter);
   const node = selected ? index.tasks.get(selected) : undefined;
   // Selecting a task from the other world, such as a linked Factory prerequisite, switches tabs.
   const reveal = (task: Task, current: GraphFilter) => {
@@ -364,6 +374,42 @@ function LoadedGraph({
   const changeFilter = (next: GraphFilter) => {
     setFilter(next);
     if (node && !visibleTask(node, index, next)) onPick();
+  };
+  const lineupOpen = rosterHasOpenSlot(lineup.roster);
+  const lineupOf = (task: Task): CardLineup | null => {
+    const band = taskBand(task);
+    if (
+      taskDomain(task) !== "factory" ||
+      band === "completed" ||
+      band === "parked" ||
+      task.kind === "errand" ||
+      task.kind === "incident"
+    )
+      return null;
+    const key = taskRosterKey(task.id);
+    const state = lineup.roster.keys.has(key)
+      ? "in"
+      : lineup.roster.offKeys.has(key)
+        ? "off"
+        : null;
+    if (!state) return null;
+    return {
+      state,
+      open: lineupOpen,
+      picking: picking && lineupOpen,
+      full: gt`Lineup full (${{ filled: lineup.roster.filled }}/${{ size: lineup.roster.size }})`,
+      ...(readOnly
+        ? {}
+        : {
+            toggle: () => {
+              if (state === "in") lineup.remove(key);
+              else {
+                lineup.add(key);
+                setPicking(false);
+              }
+            },
+          }),
+    };
   };
   const domains = ["factory", "personal"] as const satisfies readonly TaskDomain[];
   const counts = domainCounts(index, filter);
@@ -467,16 +513,6 @@ function LoadedGraph({
                 <span className="truncate">
                   <T>Read only</T>
                 </span>
-              ) : filter.domainScope === "factory" ? (
-                <>
-                  <span className="truncate" data-graph-lineup="">
-                    {gt`Lineup ${{ filled: lineup.roster.filled }}/${{ size: lineup.roster.size }}`}
-                  </span>
-                  <RosterStepper
-                    size={lineup.roster.size}
-                    onResize={(delta) => lineup.resize(delta, lineup.roster)}
-                  />
-                </>
               ) : null}
             </div>
           </div>
@@ -504,6 +540,7 @@ function LoadedGraph({
                     className={cn(clusterPill, "inline-flex shrink-0 items-center gap-1.5")}
                     onClick={() => changeFilter({ ...filter, cluster: active ? null : name })}
                   >
+                    <ClusterDot name={name} />
                     <bdi className="max-w-40 truncate">{name}</bdi>
                     <span className="font-normal text-muted-foreground tabular-nums">{count}</span>
                   </button>
@@ -511,13 +548,27 @@ function LoadedGraph({
               })}
             </div>
           ) : null}
+          {filter.domainScope === "factory" ? (
+            <LineupTray
+              lineup={lineup}
+              index={index}
+              nesting={nesting}
+              readOnly={readOnly}
+              picking={picking && lineupOpen}
+              onPicking={setPicking}
+              onPick={pick}
+            />
+          ) : null}
           <GraphCanvas
             data={data}
             index={index}
-            lineupKeys={lineup.roster.keys}
+            nesting={nesting}
+            lineupOf={lineupOf}
             filter={filter}
             selected={selected}
+            commands={commands}
             onPick={pick}
+            onOpen={openChat}
             counts={counts}
             onReset={() => setFilter({ ...initialGraphFilter, domainScope: filter.domainScope })}
             onShowDomain={(domainScope) => changeFilter({ ...filter, domainScope, cluster: null })}
@@ -529,6 +580,7 @@ function LoadedGraph({
             node={node}
             commands={commands}
             index={index}
+            nesting={nesting}
             lineup={lineup}
             onPick={pick}
             onClose={() => onPick()}

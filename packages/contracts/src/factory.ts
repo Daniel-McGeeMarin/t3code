@@ -516,7 +516,11 @@ export const FactoryGraphAction = Schema.Union([
     action: Schema.Literal("start"),
     projectId: Schema.optionalKey(ProjectId),
     starterPrompt: Schema.optionalKey(nullable),
+    /** The parent task's chat, when the client already knows it. The server looks it up otherwise. */
+    parentThreadId: Schema.optionalKey(ThreadId),
   }),
+  // Hands a subtask to the chat already working on its parent instead of opening another thread.
+  Schema.Struct({ ...subject, action: Schema.Literal("send_to_parent") }),
   Schema.Struct({ ...subject, action: Schema.Literal("priority"), priority }),
   Schema.Struct({ ...subject, action: Schema.Literal("set_domain"), domain: TaskDomain }),
   Schema.Struct({ ...subject, action: Schema.Literal("bump") }),

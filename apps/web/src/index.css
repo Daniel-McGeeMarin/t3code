@@ -255,6 +255,18 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
      foregrounds may instead be ink for a solid, brightly colored button. */
   --color-status-attention: light-dark(var(--color-amber-700), var(--color-amber-300));
   --color-status-critical: light-dark(var(--color-red-700), var(--color-red-300));
+  /* Task Graph clusters. One tone per cluster name, on its filter chip and on its cards. */
+  --color-cluster-emerald: light-dark(var(--color-emerald-700), var(--color-emerald-400));
+  --color-cluster-violet: light-dark(var(--color-violet-700), var(--color-violet-400));
+  --color-cluster-rose: light-dark(var(--color-rose-700), var(--color-rose-400));
+  --color-cluster-amber: light-dark(var(--color-amber-700), var(--color-amber-400));
+  --color-cluster-sky: light-dark(var(--color-sky-700), var(--color-sky-400));
+  --color-cluster-teal: light-dark(var(--color-teal-700), var(--color-teal-400));
+  --color-cluster-indigo: light-dark(var(--color-indigo-700), var(--color-indigo-400));
+  --color-cluster-orange: light-dark(var(--color-orange-700), var(--color-orange-400));
+  /* Task Graph spotlight: warm for what blocks a card, green for what it unlocks. */
+  --color-chain-upstream: light-dark(var(--color-amber-600), var(--color-amber-400));
+  --color-chain-downstream: light-dark(var(--color-emerald-600), var(--color-emerald-400));
   --color-warning-foreground: var(--warning-foreground);
   --color-warning: var(--warning);
   --color-warning-surface: var(--warning-surface);

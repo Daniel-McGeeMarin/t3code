@@ -10,7 +10,8 @@ import {
 import { mFallback, msg, type M } from "gt-i18n";
 import { workflowOneLine } from "../workflows.ts";
 
-const taskBands = ["completed", "p0", "p1", "upcoming", "parked"] as const;
+// A tech tree reads top to bottom: what is proved, what can run now, what waits on it, what is shelved.
+const taskBands = ["completed", "frontier", "blocked", "parked"] as const;
 export type TaskBand = (typeof taskBands)[number];
 export type Task = FactoryGraphNode;
 export const taskPriorities = ["p0", "p1", "p2", "p3"] as const;
@@ -43,14 +44,14 @@ export type TaskPhase =
   | "starting"
   | "failed";
 
-export function taskBand(node: Task): TaskBand {
+/** Pass `blocked` from `openBlockers` when a card's own nested subtasks should not lock it. */
+export function taskBand(node: Task, blocked = node.blockedBy.length > 0): TaskBand {
   if (node.doneAt || node.status === "done") return "completed";
   if (node.triageState === "parked") return "parked";
-  const priority = node.effectivePriority.toLowerCase();
-  return priority === "p0" || priority === "p1" ? priority : "upcoming";
+  return blocked ? "blocked" : "frontier";
 }
 
-export function taskPhase(node: Task): TaskPhase {
+export function taskPhase(node: Task, blocked = node.blockedBy.length > 0): TaskPhase {
   if (taskBand(node) === "completed") return "completed";
   const phase = node.execution?.phase;
   const status = node.threadStatus?.toLowerCase();
@@ -72,12 +73,7 @@ export function taskPhase(node: Task): TaskPhase {
     status === "completed"
   )
     return "review";
-  if (
-    node.blockedBy.length ||
-    node.status === "blocked" ||
-    node.status === "waiting" ||
-    status === "needs_human"
-  )
+  if (blocked || node.status === "blocked" || node.status === "waiting" || status === "needs_human")
     return "blocked";
   if (phase === "working" && !status) return "working";
   if (node.triageState === "intake") return "intake";
@@ -109,6 +105,40 @@ export function phaseLabel(phase: TaskPhase, m: M = mFallback) {
       return m(msg("Failed"));
   }
 }
+/** A task with a chat or a live run. Everything else is still waiting for someone to start it. */
+export function taskStarted(node: Task, phase: TaskPhase = taskPhase(node)) {
+  return (
+    !!node.threadId ||
+    phase === "working" ||
+    phase === "starting" ||
+    phase === "proving" ||
+    phase === "review" ||
+    phase === "failed"
+  );
+}
+
+/** The status chip of a card or subtask row. `blockers` counts open upstream tasks. */
+export function taskStatusLabel(
+  node: Task,
+  {
+    phase = taskPhase(node),
+    blockers = 0,
+    short = false,
+  }: { phase?: TaskPhase; blockers?: number; short?: boolean } = {},
+  m: M = mFallback,
+) {
+  if (phase === "blocked" && blockers > 0) return m(msg`Blocked by ${{ count: blockers }}`);
+  if (short && phase === "completed") return m(msg("Done"));
+  if (short && phase === "review") return m(msg("Review"));
+  // A row has no room to say why a task is ready. A card keeps "Starter ready".
+  if (
+    (phase === "ready" || phase === "intake" || (short && phase === "starter")) &&
+    !taskStarted(node, phase)
+  )
+    return m(msg("Not started"));
+  return phaseLabel(phase, m);
+}
+
 export function taskIcon(node: Task, singleton = false) {
   const custom = node.icon?.toLowerCase();
   switch (custom) {
@@ -156,16 +186,72 @@ export function bandLabel(band: TaskBand, m: M = mFallback) {
   switch (band) {
     case "completed":
       return m(msg("Completed & proved"));
-    case "p0":
-      return m(msg("Now"));
-    case "p1":
-      return m(msg("Next"));
-    case "upcoming":
-      return m(msg("Upcoming"));
+    case "frontier":
+      return m(msg("Ready & Active"));
+    case "blocked":
+      return m(msg("Locked / Downstream"));
     case "parked":
       return m(msg("Parked"));
   }
 }
+/** One line under a band title that says why its cards are there. */
+export function bandHint(band: TaskBand, m: M = mFallback) {
+  switch (band) {
+    case "frontier":
+      return m(msg("Unblocked. Can run now."));
+    case "blocked":
+      return m(msg("Waiting on the cards above."));
+    default:
+      return null;
+  }
+}
+
+export const clusterTones = [
+  "emerald",
+  "violet",
+  "rose",
+  "amber",
+  "sky",
+  "teal",
+  "indigo",
+  "orange",
+] as const;
+export type ClusterTone = (typeof clusterTones)[number];
+// Only generic engineering names get a fixed tone. Every other cluster is hashed.
+const clusterDefaults: Readonly<Record<string, ClusterTone>> = {
+  core: "emerald",
+  "r&d": "violet",
+  research: "violet",
+  stability: "rose",
+  reliability: "rose",
+  infra: "rose",
+  "merge queue": "sky",
+  ci: "sky",
+  billing: "teal",
+  revenue: "teal",
+};
+/** The same cluster name always gets the same tone, on every client and in every session. */
+export function clusterTone(project: string | null | undefined): ClusterTone | null {
+  const key = clusterKey(project);
+  if (!key) return null;
+  const fixed = clusterDefaults[key];
+  if (fixed) return fixed;
+  // FNV-1a over UTF-16 units.
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 0x01000193);
+  return clusterTones[(hash >>> 0) % clusterTones.length]!;
+}
+/** Tone colors for clients without a utility-class palette. Both clear 3:1 on their surface. */
+export const clusterToneColors: Readonly<Record<ClusterTone, { light: string; dark: string }>> = {
+  emerald: { light: "#059669", dark: "#34d399" },
+  violet: { light: "#7c3aed", dark: "#a78bfa" },
+  rose: { light: "#e11d48", dark: "#fb7185" },
+  amber: { light: "#b45309", dark: "#fbbf24" },
+  sky: { light: "#0284c7", dark: "#38bdf8" },
+  teal: { light: "#0f766e", dark: "#2dd4bf" },
+  indigo: { light: "#4f46e5", dark: "#818cf8" },
+  orange: { light: "#c2410c", dark: "#fb923c" },
+};
 
 export function landmark(node: Pick<Task, "title" | "landmark">) {
   return node.landmark?.trim() || node.title;
@@ -224,13 +310,24 @@ export interface GraphIndex {
 }
 export function graphIndex(data: FactoryGraphResponse): GraphIndex {
   const tasks = new Map([...data.completedNodes, ...data.nodes].map((n) => [n.id, n]));
+  return indexEdges(data.primaryOwner, tasks, data.edges);
+}
+function indexEdges(
+  primaryOwner: string | undefined,
+  tasks: ReadonlyMap<string, Task>,
+  links: Iterable<FactoryGraphEdge>,
+): GraphIndex {
   const incoming = new Map<string, FactoryGraphEdge[]>();
   const outgoing = new Map<string, FactoryGraphEdge[]>();
   const edges = new Map<string, FactoryGraphEdge>();
-  for (const edge of data.edges) {
+  const seen = new Set<string>();
+  for (const edge of links) {
     const { from, to } = edge;
     if (from === to || !tasks.has(from) || !tasks.has(to)) continue;
     const key = edgeKey(edge);
+    const exact = key + edge.kind;
+    if (seen.has(exact)) continue;
+    seen.add(exact);
     const prior = edges.get(key);
     // A blocking child has both a structural and a dependency link. Draw one
     // connector while preserving both relations for the inspector.
@@ -242,29 +339,49 @@ export function graphIndex(data: FactoryGraphResponse): GraphIndex {
     targets.push(edge);
     outgoing.set(from, targets);
   }
-  return { primaryOwner: data.primaryOwner, tasks, incoming, outgoing, edges: [...edges.values()] };
+  return { primaryOwner, tasks, incoming, outgoing, edges: [...edges.values()] };
 }
 function edgeKey({ from, to }: FactoryGraphEdge) {
   return JSON.stringify([from, to]);
 }
 
-export function taskChain(graph: GraphIndex, id: string | null) {
-  const nodes = new Set<string>();
-  const edges = new Set<string>();
-  if (id === null || !graph.tasks.has(id)) return { nodes, edges };
+export interface DirectionalTaskChain {
+  /** What must finish before this card can. */
+  readonly upstreamNodes: ReadonlySet<string>;
+  /** What this card unlocks. */
+  readonly downstreamNodes: ReadonlySet<string>;
+  readonly upstreamEdges: ReadonlySet<string>;
+  readonly downstreamEdges: ReadonlySet<string>;
+}
+/** The blockers above a card and the work below it, keyed like `TaskConnector.key`. */
+export function directionalTaskChain(graph: GraphIndex, id: string | null): DirectionalTaskChain {
+  const chain = {
+    upstreamNodes: new Set<string>(),
+    downstreamNodes: new Set<string>(),
+    upstreamEdges: new Set<string>(),
+    downstreamEdges: new Set<string>(),
+  };
+  if (id === null || !graph.tasks.has(id)) return chain;
   // Traverse in each direction independently. Crossing from an ancestor
   // to its other dependent would light up siblings instead of the critical path.
-  for (const direction of ["incoming", "outgoing"] as const) {
-    const seen = new Set([id]);
+  for (const up of [true, false]) {
+    const nodes = up ? chain.upstreamNodes : chain.downstreamNodes;
+    const edges = up ? chain.upstreamEdges : chain.downstreamEdges;
+    const seen = new Set<string>([id]);
     for (const current of seen) {
-      nodes.add(current);
-      for (const edge of graph[direction].get(current) ?? []) {
+      const links: readonly FactoryGraphEdge[] =
+        (up ? graph.incoming : graph.outgoing).get(current) ?? [];
+      for (const edge of links) {
+        // A retirement replaces a task. It does not gate it.
+        if (edge.kind === "retires") continue;
         edges.add(edgeKey(edge));
-        seen.add(direction === "incoming" ? edge.from : edge.to);
+        const next = up ? edge.from : edge.to;
+        if (next !== id) nodes.add(next);
+        seen.add(next);
       }
     }
   }
-  return { nodes, edges };
+  return chain;
 }
 
 export function leverageLabel(node: Task, index: GraphIndex, resolve: M = mFallback) {
@@ -417,20 +534,131 @@ export function revealFilter(task: Task, index: GraphIndex, current: GraphFilter
   };
 }
 
+export interface TaskNesting {
+  /** A top-level card and the subtasks drawn inside it, in tree order. */
+  readonly subtasks: ReadonlyMap<string, readonly Task[]>;
+  /** A nested subtask and the card that shows it. */
+  readonly host: ReadonlyMap<string, string>;
+  /** The graph between cards: every link of a nested subtask moves to its card. */
+  readonly graph: GraphIndex;
+}
+// Completed history and parked work never hide a task that is more alive than they are.
+const liveness = (task: Task) => {
+  const band = taskBand(task);
+  return band === "completed" ? 0 : band === "parked" ? 1 : 2;
+};
+/**
+ * Folds each visible subtask into the nearest visible ancestor card of its own world.
+ * A subtask stays a card when that ancestor is filtered out, in the other world, or less alive.
+ */
+export function nestedSubtasks(index: GraphIndex, filter: GraphFilter): TaskNesting {
+  const visible = new Set<string>();
+  for (const node of index.tasks.values())
+    if (visibleTask(node, index, filter)) visible.add(node.id);
+  const parent = new Map<string, string>();
+  for (const id of visible) {
+    const task = index.tasks.get(id)!;
+    const seen = new Set([id]);
+    for (
+      let ancestor = task.parentId ? index.tasks.get(task.parentId) : undefined;
+      ancestor && !seen.has(ancestor.id) && taskDomain(ancestor) === taskDomain(task);
+      ancestor = ancestor.parentId ? index.tasks.get(ancestor.parentId) : undefined
+    ) {
+      seen.add(ancestor.id);
+      if (!visible.has(ancestor.id)) continue;
+      if (liveness(task) <= liveness(ancestor)) parent.set(id, ancestor.id);
+      break;
+    }
+  }
+  const host = new Map<string, string>();
+  const children = new Map<string, Task[]>();
+  for (const id of parent.keys()) {
+    let root = id;
+    const seen = new Set([id]);
+    while (parent.has(root) && !seen.has(parent.get(root)!)) {
+      root = parent.get(root)!;
+      seen.add(root);
+    }
+    // A parent cycle from an older server has no root. Its tasks stay cards.
+    if (parent.has(root)) continue;
+    host.set(id, root);
+    const direct = parent.get(id)!;
+    const list = children.get(direct) ?? [];
+    list.push(index.tasks.get(id)!);
+    children.set(direct, list);
+  }
+  const order = (a: Task, b: Task) =>
+    liveness(b) - liveness(a) ||
+    a.effectivePriority.localeCompare(b.effectivePriority) ||
+    landmark(a).localeCompare(landmark(b));
+  const subtasks = new Map<string, Task[]>();
+  const collect = (id: string, into: Task[]) => {
+    for (const child of (children.get(id) ?? []).sort(order)) {
+      into.push(child);
+      collect(child.id, into);
+    }
+  };
+  for (const id of new Set(host.values())) {
+    const rows: Task[] = [];
+    collect(id, rows);
+    subtasks.set(id, rows);
+  }
+  const links: FactoryGraphEdge[] = [];
+  for (const edges of index.incoming.values())
+    for (const edge of edges) {
+      const from = host.get(edge.from) ?? edge.from;
+      const to = host.get(edge.to) ?? edge.to;
+      const moved = from !== edge.from || to !== edge.to;
+      // Nesting already shows the structure. Only real dependencies leave a card.
+      if (moved && edge.kind === "parent") continue;
+      links.push(moved ? { from, to, kind: edge.kind } : edge);
+    }
+  return { subtasks, host, graph: indexEdges(index.primaryOwner, index.tasks, links) };
+}
+
+/** The open tasks a card waits on. Subtasks nested in the card itself are its own work. */
+export function openBlockers(node: Task, index: GraphIndex, nesting?: TaskNesting) {
+  if (taskBand(node) === "completed") return [];
+  return node.blockedBy.filter((id) => {
+    if (nesting?.host.get(id) === node.id) return false;
+    const blocker = index.tasks.get(id);
+    return !blocker || taskBand(blocker) !== "completed";
+  });
+}
+
+/** A not-yet-started subtask's direct parent, when that parent already has a chat to send it to. */
+export function parentChat(subtask: Task, index: GraphIndex): Task | null {
+  const parent = subtask.parentId ? index.tasks.get(subtask.parentId) : undefined;
+  if (!parent?.threadId || taskBand(parent) === "completed" || teammate(subtask, index))
+    return null;
+  const band = taskBand(subtask);
+  if (band === "completed" || band === "parked" || taskStarted(subtask)) return null;
+  return parent;
+}
+
+const kindRank = (node: Task) => (node.kind === "lever" || node.kind === "incident" ? 0 : 1);
+const priorityRank = (node: Task) => {
+  const at = taskPriorities.findIndex((p) => p === node.effectivePriority.toLowerCase());
+  return at < 0 ? taskPriorities.length : at;
+};
+
 export function graphLayers(
   data: FactoryGraphResponse,
   index: GraphIndex,
   filter: GraphFilter,
+  nesting: TaskNesting = nestedSubtasks(index, filter),
 ): TaskLayer[] {
   const rank = new Map(data.leverageRanking.map((id, i) => [id, i]));
   const groups = new Map<TaskBand, Task[]>();
   for (const node of index.tasks.values()) {
-    const band = taskBand(node);
-    if (!visibleTask(node, index, filter)) continue;
+    if (nesting.host.has(node.id) || !visibleTask(node, index, filter)) continue;
+    const band = taskBand(node, openBlockers(node, index, nesting).length > 0);
     const group = groups.get(band) ?? [];
     group.push(node);
     groups.set(band, group);
   }
+  const blocking = (edges: readonly FactoryGraphEdge[] | undefined) =>
+    edges?.filter((e) => e.kind === "blocks") ?? [];
   const result: TaskLayer[] = [];
   for (const band of taskBands) {
     const tasks = groups.get(band) ?? [];
@@ -438,16 +666,22 @@ export function graphLayers(
     const byId = new Map(tasks.map((n) => [n.id, n]));
     const degree = new Map<string, number>();
     for (const n of tasks)
-      degree.set(n.id, (index.incoming.get(n.id) ?? []).filter((e) => byId.has(e.from)).length);
+      degree.set(
+        n.id,
+        blocking(nesting.graph.incoming.get(n.id)).filter((e) => byId.has(e.from)).length,
+      );
+    // Highest impact first: levers, then priority, then how much each one unlocks.
     const order = (a: Task, b: Task) =>
       band === "completed"
         ? (a.doneAt ?? a.updatedAt).localeCompare(b.doneAt ?? b.updatedAt)
-        : (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) ||
-          Number(b.kind === "lever") - Number(a.kind === "lever") ||
-          (a.activeSlot ?? Infinity) - (b.activeSlot ?? Infinity) ||
+        : kindRank(a) - kindRank(b) ||
+          priorityRank(a) - priorityRank(b) ||
           b.unlocksCount - a.unlocksCount ||
-          Number(b.kind === "goal") - Number(a.kind === "goal") ||
+          (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) ||
+          (a.activeSlot ?? Infinity) - (b.activeSlot ?? Infinity) ||
+          Number(a.kind === "goal") - Number(b.kind === "goal") ||
           a.title.localeCompare(b.title);
+    // Each row sits one dependency deeper than the last, so a blocking arrow always points down.
     const rows: Task[][] = [];
     let current = tasks.filter((n) => degree.get(n.id) === 0).sort(order);
     const visited = new Set<string>();
@@ -456,7 +690,7 @@ export function graphLayers(
       const next: Task[] = [];
       for (const node of current) {
         visited.add(node.id);
-        for (const edge of index.outgoing.get(node.id) ?? []) {
+        for (const edge of blocking(nesting.graph.outgoing.get(node.id))) {
           const child = byId.get(edge.to);
           if (!child) continue;
           const remaining = degree.get(child.id)! - 1;
@@ -481,6 +715,8 @@ export interface TaskRect {
   readonly width: number;
   readonly height: number;
   readonly row: number;
+  /** Subtasks drawn inside the card. `height` already includes their rows. */
+  readonly subtasks: readonly Task[];
 }
 export interface TaskConnector {
   readonly edge: FactoryGraphEdge;
@@ -539,11 +775,20 @@ function connector(
 
 export const defaultGraphZoom = 85;
 
+/** One nested subtask row. Compact rows stay tall enough to tap. */
+export const subtaskRowHeight = (compact = false) => (compact ? 40 : 26);
+/** The divider and padding between a card's own content and its first subtask row. */
+export const subtaskInset = 10;
+
 export function graphLayout(
   layers: readonly TaskLayer[],
   graph: GraphIndex,
   viewportWidth: number,
-  { zoom, compact = false }: { zoom?: number; compact?: boolean } = {},
+  {
+    zoom,
+    compact = false,
+    nesting,
+  }: { zoom?: number; compact?: boolean; nesting?: TaskNesting } = {},
 ) {
   const scale = (zoom ?? 100) / 100;
   const width =
@@ -567,19 +812,26 @@ export function graphLayout(
     if (!completed && now === null) now = y;
     bands.push({ band, y, count });
     y += compact ? 44 : 54;
-    const height = (completed ? 116 : 156) - (compact ? 12 : 0);
+    const base = (completed ? 116 : 156) - (compact ? 12 : 0);
     for (const tasks of layer.rows) {
       const lines = Math.ceil(tasks.length / columns);
       const perLine = Math.ceil(tasks.length / lines);
       for (let first = 0; first < tasks.length; first += perLine) {
         const line = tasks.slice(first, first + perLine);
         const offset = Math.round((width - line.length * cardWidth - (line.length - 1) * gap) / 2);
+        let tallest = base;
         for (const [i, node] of line.entries()) {
           const x = offset + i * (cardWidth + gap);
-          cards.set(node.id, { node, x, y, width: cardWidth, height, row });
+          const subtasks = nesting?.subtasks.get(node.id) ?? [];
+          // A card grows by its subtask rows, so the next line starts below the tallest one.
+          const height =
+            base +
+            (subtasks.length ? subtaskInset + subtasks.length * subtaskRowHeight(compact) : 0);
+          tallest = Math.max(tallest, height);
+          cards.set(node.id, { node, x, y, width: cardWidth, height, row, subtasks });
         }
         row++;
-        y += height + (compact ? 32 : 40);
+        y += tallest + (compact ? 32 : 40);
       }
     }
     y -= 20;
@@ -590,7 +842,8 @@ export function graphLayout(
   const spanning: FactoryGraphEdge[] = [];
   const top = (edge: FactoryGraphEdge) =>
     Math.min(cards.get(edge.from)!.row, cards.get(edge.to)!.row);
-  for (const edge of graph.edges) {
+  // Links of nested subtasks are drawn from their card, never to a task without one.
+  for (const edge of (nesting?.graph ?? graph).edges) {
     const from = cards.get(edge.from);
     const to = cards.get(edge.to);
     if (!from || !to) continue;

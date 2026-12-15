@@ -1818,6 +1818,130 @@ it.effect("adds only linked parents, siblings and direct children to the starter
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("starts a subtask already wired to the chat that owns its parent task", () =>
+  Effect.gen(function* () {
+    const { ops, options, launched } = yield* setup;
+    options.rich = true;
+    options.peers = [
+      {
+        id: "parent",
+        title: "Plan",
+        status: "active",
+        t3_thread_id: "planning",
+        t3_environment_id: "remote",
+      },
+    ];
+    yield* ops.graphAction({ action: "start", environmentId, nodeId: "b" });
+    const [block, prompt] = launched[0]!.initialMessage!.text.split("\n\n");
+    // The parent comes first, so the agent reads it before the task itself.
+    expect(block).toBe(
+      "Parent Task Coordination\nThis is a subtask of “Plan”. The parent task's agent works in T3 thread planning (environment remote). Read it with t3_thread_read before you start, and report results, questions and blockers back with t3_thread_send. Stay inside this subtask.",
+    );
+    expect(prompt).toBe("Check the budget");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("uses the parent chat the client names when the graph has not linked it yet", () =>
+  Effect.gen(function* () {
+    const { ops, options, launched } = yield* setup;
+    options.rich = true;
+    options.peers = [{ id: "parent", title: "Plan", status: "active" }];
+    yield* ops.graphAction({
+      action: "start",
+      environmentId,
+      nodeId: "b",
+      parentThreadId: ThreadId.make("planning"),
+    });
+    const text = launched[0]!.initialMessage!.text;
+    expect(text.startsWith("Parent Task Coordination\nThis is a subtask of “Plan”.")).toBe(true);
+    expect(text).toContain("T3 thread planning (environment " + environmentId + ")");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "sends an unstarted subtask into its parent's chat once, links that chat and launches nothing",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options, launched, writes, manager } = yield* setup;
+      options.rich = true;
+      const parentThread = ThreadId.make("planning");
+      yield* manager.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:planning"),
+        threadId: parentThread,
+        projectId: ProjectId.make("project"),
+        title: "Plan",
+        modelSelection: globalModel,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        isFactory: true,
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const send = {
+        action: "send_to_parent",
+        environmentId,
+        nodeId: "b",
+        expectedRevision: 3,
+      } as const;
+      // No parent, an unstarted parent and a parent on another server all refuse without sending.
+      expect(yield* Effect.flip(ops.graphAction(send))).toMatchObject({ status: 400 });
+      options.peers = [{ id: "parent", title: "Plan", status: "active" }];
+      expect(yield* Effect.flip(ops.graphAction(send))).toMatchObject({ status: 409 });
+      options.peers = [
+        {
+          id: "parent",
+          title: "Plan",
+          status: "active",
+          t3_thread_id: parentThread,
+          t3_environment_id: "remote",
+        },
+      ];
+      expect(yield* Effect.flip(ops.graphAction(send))).toMatchObject({ status: 409 });
+      expect(yield* Effect.flip(ops.graphAction({ ...send, expectedRevision: 2 }))).toMatchObject({
+        status: 409,
+      });
+      const sent = () =>
+        manager
+          .getThreadProjection(parentThread)
+          .pipe(Effect.map((p) => p.messages.filter((m) => m.text.includes("Subtask: Second"))));
+      expect(yield* sent()).toHaveLength(0);
+      expect(writes).toEqual([]);
+
+      options.peers = [
+        {
+          id: "parent",
+          title: "Plan",
+          status: "active",
+          t3_thread_id: parentThread,
+          t3_environment_id: environmentId,
+        },
+      ];
+      // The fake Check-In has no thread endpoint. The link is best effort and the send still succeeds.
+      expect(yield* ops.graphAction(send)).toEqual({
+        environmentId,
+        nodeId: "b",
+        threadId: parentThread,
+      });
+      expect(yield* ops.graphAction(send)).toMatchObject({ threadId: parentThread });
+      const messages = yield* sent();
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({ createdBy: "user", creationSource: "server" });
+      expect(messages[0]!.text).toBe(
+        [
+          "Take on this subtask in this chat. It belongs to the task you are already working on, so no separate agent will start for it.",
+          "Subtask: Second",
+          "Queued work",
+          "Check the budget",
+        ].join("\n\n"),
+      );
+      expect(writes).toEqual(["POST /b/threads", "POST /b/threads"]);
+      expect(launched).toHaveLength(0);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("loads context as an unsent draft and never launches over an existing chat", () =>
   Effect.gen(function* () {
     const { ops, options, launched } = yield* setup;

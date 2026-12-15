@@ -5,6 +5,8 @@ import {
   leverageLabel,
   linkedFactoryProgress,
   matchTaskProject,
+  openBlockers,
+  parentChat,
   taskBand,
   teammate,
   taskDomainLabel,
@@ -13,6 +15,7 @@ import {
   taskPhase,
   type Task,
   type GraphIndex,
+  type TaskNesting,
 } from "@t3tools/client-runtime/state/task-graph";
 import {
   taskDomain,
@@ -48,7 +51,13 @@ import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { randomUUID } from "../../lib/utils";
 import { FactoryProgress, Phase, TaskIcon, OwnerPill } from "./GraphCanvas";
-import { Choice, TaskPicker, type Creation, type GraphCommands } from "./GraphControls";
+import {
+  Choice,
+  ParentChatChoices,
+  TaskPicker,
+  type Creation,
+  type GraphCommands,
+} from "./GraphControls";
 
 function Section({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -568,6 +577,7 @@ function Relationships({
 export function TaskInspector({
   node,
   index,
+  nesting,
   commands,
   lineup,
   onPick,
@@ -577,6 +587,7 @@ export function TaskInspector({
 }: {
   node: Task;
   index: GraphIndex;
+  nesting: TaskNesting;
   commands: GraphCommands;
   lineup: ReturnType<typeof useFactoryLineup>;
   onPick: (id: string) => void;
@@ -595,6 +606,10 @@ export function TaskInspector({
   const parked = node.triageState === "parked";
   const leverage = leverageLabel(node, index, m);
   const factory = linkedFactoryProgress(node, index);
+  const blockers = openBlockers(node, index, nesting).length;
+  const subtasks = nesting.subtasks.get(node.id) ?? [];
+  // An unstarted subtask of a task with a chat can go to that chat instead of a new agent.
+  const parent = readOnly ? null : parentChat(node, index);
   const act = (
     action: "accept_prereqs" | "promote" | "cram" | "uncram" | "park" | "unpark" | "done",
   ) => void commands.submit({ ...graphSubject(environmentId, node), action });
@@ -677,7 +692,7 @@ export function TaskInspector({
             </p>
           ) : null}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-            <Phase node={node} />
+            <Phase node={node} blockers={blockers} />
             {slotStatus ? (
               <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-2xs font-medium text-foreground">
                 {slotStatus}
@@ -792,8 +807,49 @@ export function TaskInspector({
             ) : null}
           </section>
         ) : null}
+        {parent ? (
+          <section
+            data-parent-chat=""
+            className="min-w-0 space-y-1.5 rounded-lg border border-border/70 p-2"
+          >
+            <h3 className="px-2 pt-1 text-xs font-medium text-muted-foreground">
+              {gt`${{ parent: landmark(parent) }} already has a chat`}
+            </h3>
+            <ParentChatChoices subtask={node} parent={parent} commands={commands} onOpen={onOpen} />
+          </section>
+        ) : null}
         {!owner ? (
           <AgentControls external={false} node={node} commands={commands} onOpen={onOpen} />
+        ) : null}
+        {subtasks.length ? (
+          <section className="min-w-0 space-y-2" data-inspector-subtasks="">
+            <h3 className="text-xs font-medium text-muted-foreground">
+              {gt`Subtasks ${{ done: subtasks.filter((s) => taskBand(s) === "completed").length }}/${{ total: subtasks.length }}`}
+            </h3>
+            <ul className="-mx-1.5">
+              {subtasks.map((subtask) => (
+                <li key={subtask.id}>
+                  <button
+                    type="button"
+                    aria-label={subtask.title}
+                    className="flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    onClick={() => onPick(subtask.id)}
+                  >
+                    <span dir="auto" className="min-w-0 grow truncate text-sm">
+                      {landmark(subtask)}
+                    </span>
+                    <span className="shrink-0">
+                      <Phase
+                        node={subtask}
+                        blockers={openBlockers(subtask, index, nesting).length}
+                        short
+                      />
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
         ) : null}
         {factory ? (
           <section className="min-w-0 space-y-2" data-linked-factory="">
