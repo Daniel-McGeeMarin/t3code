@@ -342,7 +342,11 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       ],
       { concurrency: 2 },
     );
-    const factoryThreadIds = factoryRows.map((row) => ThreadId.make(row.thread_id));
+    const factoryIdSet = new Set<ThreadId>(factoryRows.map((row) => ThreadId.make(row.thread_id)));
+    for (const link of taskLinks) {
+      if (link.domain === "factory") factoryIdSet.add(link.threadId);
+    }
+    const factoryThreadIds = [...factoryIdSet];
     const reviews = yield* briefs.summaries(linked, reports, stages);
     return { reviews, stages, taskLinks, readyTasks, personalTasks, fixes, factoryThreadIds };
   });

@@ -1428,4 +1428,82 @@ describe("Focus", () => {
       expect(fallbackRow.environmentId).toBe(a);
     }
   });
+
+  it("admits threads with isFactory=false when linked to an open domain=factory task and keeps idle/working locked members in Lineup", () => {
+    const idleLinked = shell("idle-linked", a, false);
+    const workingLinked = {
+      ...shell("working-linked", a, false),
+      latestRun: {
+        runId: RunId.make("run-1"),
+        status: "running" as const,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: null,
+        assistantMessageId: null,
+      },
+    };
+    const normalChat = shell("plain-chat", a, false);
+    const strip: FactoryOpsStrip = {
+      ...board(a),
+      // Deliberately omit both linked threads from factoryThreadIds to test older-server resilience too.
+      factoryThreadIds: [],
+      taskLinks: [
+        {
+          threadId: idleLinked.id,
+          nodeId: "f-idle",
+          domain: "factory",
+          mode: "ship",
+          phase: "idle",
+          priority: "p0",
+        },
+        {
+          threadId: workingLinked.id,
+          nodeId: "f-working",
+          domain: "factory",
+          mode: "ship",
+          phase: "working",
+          priority: "p0",
+        },
+      ],
+      readyTasks: [
+        {
+          environmentId: a,
+          nodeId: "f-unstarted",
+          title: "Unstarted task",
+          domain: "factory",
+          kind: "task",
+          priority: "p1",
+          unlocksCount: 0,
+          mode: "ship",
+          starterReady: true,
+          project: "Core",
+          deadlineAt: null,
+          updatedAt: now,
+          revision: 1,
+        },
+      ],
+    };
+    const servers: FocusServer[] = [{ environmentId: a, status: "live", board: strip }];
+    // Linked Factory threads leave Chats cleanly without vanishing into a black hole.
+    expect(selectChatThreads([idleLinked, workingLinked, normalChat], servers)).toEqual([
+      normalChat,
+    ]);
+    const view = selectFocus({
+      servers,
+      threads: [],
+      allThreads: [idleLinked, workingLinked, normalChat],
+      roster: {
+        size: 3,
+        locked: ["node:f-working", "node:f-idle"],
+        benched: [],
+        emptySlots: 0,
+      },
+      now,
+    });
+    expect(view.shelves.now.rows.map(rowId)).toEqual([
+      "working-linked",
+      "idle-linked",
+      "f-unstarted",
+    ]);
+  });
 });

@@ -750,19 +750,28 @@ export function isFactoryThread(
   if (thread.isFactory === true) return true;
   if (!servers) return false;
   const server = servers.find((s) => s.environmentId === thread.environmentId);
-  return server?.board?.factoryThreadIds?.includes(thread.id) ?? false;
+  const board = server?.board;
+  if (!board || board.environmentId !== thread.environmentId) return false;
+  return (
+    (board.factoryThreadIds?.includes(thread.id) ?? false) ||
+    (board.taskLinks?.some((link) => link.threadId === thread.id && link.domain === "factory") ??
+      false)
+  );
 }
 
 /** The threads outside the Factory, as the Chats list shows them. */
 export function selectChatThreads<
   T extends Pick<EnvironmentThreadShell, "id" | "environmentId" | "isFactory">,
 >(threads: readonly T[], servers: readonly FocusServer[]): readonly T[] {
-  // A shell can predate its Factory flag, so the board's list also counts.
+  // A shell can predate its Factory flag, so the board's list and Factory task links also count.
   const factory = new Set<string>();
   for (const { board, environmentId } of servers) {
     if (!board || board.environmentId !== environmentId) continue;
     for (const threadId of board.factoryThreadIds ?? [])
       factory.add(scopedThreadKey({ environmentId, threadId }));
+    for (const link of board.taskLinks ?? [])
+      if (link.domain === "factory")
+        factory.add(scopedThreadKey({ environmentId, threadId: link.threadId }));
   }
   return threads.filter(
     (thread) =>
@@ -908,6 +917,11 @@ export function selectFocus(input: {
     for (const threadId of board.factoryThreadIds ?? []) {
       factoryThreadKeys.add(scopedThreadKey({ environmentId, threadId }));
     }
+    for (const link of board.taskLinks ?? []) {
+      if (link.domain === "factory") {
+        factoryThreadKeys.add(scopedThreadKey({ environmentId, threadId: link.threadId }));
+      }
+    }
   }
   const permitted = (t: EnvironmentThreadShell) =>
     !t.archivedAt &&
@@ -943,7 +957,7 @@ export function selectFocus(input: {
       const key = scopedThreadKey({ environmentId, threadId: t.threadId });
       tasks.set(key, t);
       linkedNodeIds.add(t.nodeId);
-      if (t.queueTopAt) admit(key, "now");
+      if (t.queueTopAt || (t.domain === "factory" && t.phase !== "completed")) admit(key, "now");
     }
     for (const row of board.stages ?? []) {
       const key = scopedThreadKey({ environmentId, threadId: row.threadId });
@@ -1007,6 +1021,8 @@ export function selectFocus(input: {
       slots.set(key, slot);
     }
   }
+  const rosterSettings = input.roster ?? DEFAULT_FACTORY_ROSTER_SETTINGS;
+  const lockedKeys = new Set(rosterSettings.locked);
   const now = Date.parse(input.now);
   const candidates: RosterCandidate[] = [];
   for (const [key, thread] of listed) {
@@ -1069,6 +1085,11 @@ export function selectFocus(input: {
           high ||
           steering ||
           (!active && (task?.planReady || queueTopAt !== ""))));
+    const rosterKey = task
+      ? taskRosterKey(task.nodeId)
+      : `thread:${thread.environmentId}:${thread.id}`;
+    const openFactoryTask = task?.domain === "factory" && task.phase !== "completed";
+    const explicitlyLocked = lockedKeys.has(rosterKey);
     const phase: RosterCandidate["state"] | null = human
       ? "blocked"
       : background || (active && !quickPlan)
@@ -1079,7 +1100,9 @@ export function selectFocus(input: {
             ? "now"
             : wait
               ? "working"
-              : null;
+              : openFactoryTask || explicitlyLocked
+                ? "now"
+                : null;
     if (!phase) continue;
     const badgeKind: FocusBadgeKind | undefined =
       phase === "now" ? (ready ? "review" : "plan") : undefined;
@@ -1100,7 +1123,7 @@ export function selectFocus(input: {
       ...(badgeKind ? { badgeKind } : {}),
       thread,
       rank,
-      rosterKey: task ? taskRosterKey(task.nodeId) : `thread:${thread.environmentId}:${thread.id}`,
+      rosterKey,
       inRoster: false,
       ...(priority ? { priority } : {}),
       ...(errand ? { errand } : {}),
@@ -1170,7 +1193,7 @@ export function selectFocus(input: {
       }
     }
   }
-  const dealt = dealRoster(candidates, input.roster ?? DEFAULT_FACTORY_ROSTER_SETTINGS);
+  const dealt = dealRoster(candidates, rosterSettings);
   // Attention gate: only a lineup member reaches Blocked or the lineup itself.
   const blocked: FocusThreadRow[] = [];
   const lineup: FocusRow[] = [];
