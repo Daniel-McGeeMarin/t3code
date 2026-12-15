@@ -1,3 +1,4 @@
+import type { FactoryOpsAction } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ThreadStages from "./ThreadStages.ts";
@@ -46,11 +47,10 @@ export const make = Effect.gen(function* () {
       }),
     );
   const decide = Effect.fn("ReviewBudgetService.decide")(function* (
-    threadId: string,
-    choice: string,
+    { threadId, optionId: choice, note }: Pick<FactoryOpsAction, "threadId" | "optionId" | "note">,
     target: ReviewTarget,
     commandId: string,
-    apply: Effect.Effect<void, FactoryError>,
+    apply: (note: string | undefined) => Effect.Effect<void, FactoryError>,
   ) {
     if (target.type === "work" ? choice !== "work" : !reviewChoices.some((o) => o.id === choice))
       return yield* invalid("Invalid review decision.");
@@ -106,7 +106,7 @@ export const make = Effect.gen(function* () {
       "token" in target
         ? sql`UPDATE review_decisions SET choice=${target.retry ? "finish" : null},token=${target.token} WHERE thread_id=${threadId} AND token=${claimed.token}`
         : sql`DELETE FROM review_decisions WHERE thread_id=${threadId} AND token=${claimed.token}`;
-    yield* apply.pipe(
+    yield* apply(choice === "park" ? undefined : note?.trim() || undefined).pipe(
       Effect.onError(() =>
         sql
           .withTransaction(

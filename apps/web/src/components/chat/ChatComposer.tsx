@@ -147,7 +147,7 @@ import {
   useRetainedContextPayloads,
 } from "./composerContextUndo";
 import { ComposerBanner } from "./ComposerBanner";
-import { ComposerDecisionCard } from "./ComposerDecisionCard";
+import { ComposerDecisionCard, type ComposerDecisionCardHandle } from "./ComposerDecisionCard";
 import { ReadAloudBar } from "./ReadAloudBar";
 import { composerMainSurfaceClassName } from "./ComposerSurface";
 import { CollapsedComposerPromptPreview } from "./CollapsedComposerPromptPreview";
@@ -421,6 +421,8 @@ export interface ChatComposerHandle {
   openControl: (command: KeybindingCommand) => void;
   isModelPickerOpen: () => boolean;
   isVoiceInputActive: () => boolean;
+  /** True when this key, pressed in the editor, answers an open plan or review bar. */
+  claimsDecisionShortcut: (event: KeyboardEvent) => boolean;
   isCaretAtStart: () => boolean;
   compactContext: () => void;
   readSnapshot: () => {
@@ -3016,9 +3018,53 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       composerEditorRef.current?.isCaretOnVisualEdge(edge) === true,
   );
 
+  const decisionCardRef = useRef<ComposerDecisionCardHandle>(null);
+  // The draft is the plan or review bar's note only while it is an ordinary message: an answer
+  // to a question, a queued edit and text still being dictated belong to something else.
+  const decisionDraftText =
+    routeKind === "server" && !activePendingProgress && !isEditingQueuedMessage && !voiceInputActive
+      ? prompt
+      : null;
+  // Only the exact text the bar sent goes: edits made while it was sending stay, and so does
+  // the draft of whichever thread is on screen by then.
+  const clearDecisionNote = (submitted: string) => {
+    if (readComposerDraftPrompt(composerDraftTarget) !== submitted) return;
+    setComposerDraftPrompt(composerDraftTarget, "");
+    if (
+      composerMountedRef.current &&
+      composerDraftTargetKeyRef.current === composerDraftTargetKey &&
+      promptRef.current === submitted
+    ) {
+      promptRef.current = "";
+      setComposerHighlightedItemId(null);
+      setComposerCursor(0);
+      resetComposerTrigger(null);
+    }
+  };
+  // Mod+Enter answers an open plan or review bar with the draft as its note.
+  const isDecisionShortcut = (event: KeyboardEvent) =>
+    event.key === "Enter" &&
+    decisionDraftText !== null &&
+    (isMacPlatform(navigator.platform)
+      ? event.metaKey && !event.ctrlKey
+      : event.ctrlKey && !event.metaKey) &&
+    !event.shiftKey &&
+    !event.altKey &&
+    !event.isComposing &&
+    event.keyCode !== 229;
+  const isDecisionShortcutStable = useStableCallback(isDecisionShortcut);
+
   const onComposerCommandKey = (key: string, event: KeyboardEvent, isTaskItem?: boolean) => {
     if (key === "Escape" && composerSendHeld && !event.isComposing) {
       cancelHeldSend();
+      return true;
+    }
+    // The bar claims the key even when it cannot answer, so the note never goes out as a plain
+    // message.
+    if (
+      isDecisionShortcut(event) &&
+      decisionCardRef.current?.submitPrimary({ repeat: event.repeat })
+    ) {
       return true;
     }
     return composerCommandKeyHandler({
@@ -4186,6 +4232,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       compactContext: compactThreadContextStable,
       isModelPickerOpen: () => isComposerModelPickerOpen,
       isVoiceInputActive: () => voiceInputActive,
+      claimsDecisionShortcut: (event) =>
+        isDecisionShortcutStable(event) &&
+        decisionCardRef.current?.hasPrimary() === true &&
+        composerFormRef.current
+          ?.querySelector('[data-testid="composer-editor"]')
+          ?.contains(event.target as Node | null) === true,
       isCaretAtStart: () => {
         const range = composerEditorRef.current?.readSelectionRange();
         return range !== undefined && range.start === 0 && range.end === 0;
@@ -4356,6 +4408,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       speechInput.freezesEditor,
       voiceInputActive,
       applyPromptReplacementStable,
+      isDecisionShortcutStable,
       isComposerModelPickerOpen,
       openModelPickerStable,
       readComposerSnapshotStable,
@@ -4554,7 +4607,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           <ComposerBannerStack items={shelfItems} />
           <ReadAloudBar />
           {routeKind === "server" ? (
-            <ComposerDecisionCard threadRef={routeThreadRef} canOperateThread={canOperateThread} />
+            <ComposerDecisionCard
+              threadRef={routeThreadRef}
+              canOperateThread={canOperateThread}
+              draftText={decisionDraftText ?? ""}
+              onNoteSubmitted={clearDecisionNote}
+              handleRef={decisionCardRef}
+            />
           ) : null}
           {showComposerTopDrawer ? (
             <ComposerBanner.Attachment>

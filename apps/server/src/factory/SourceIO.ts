@@ -21,7 +21,7 @@ export const decode = <A, I>(source: string, schema: Schema.Codec<A, I>) => {
 
 // The installed tools own URL discovery and credentials. Use their authenticated
 // clients for resources without structured CLI flags. Bodies stay off argv.
-const request = `import json,runpy,shutil,sys,urllib.error,urllib.request
+const request = `import contextlib,gzip,json,runpy,shutil,sys,urllib.error,urllib.request
 try:
     if sys.argv[1]=="hub":
         hub=runpy.run_path(shutil.which("hub"))
@@ -35,6 +35,11 @@ try:
         req=urllib.request.Request(url+"/v1/"+sys.argv[2],data=sys.stdin.buffer.read() or None,headers=headers)
         with urllib.request.urlopen(req,timeout=5) as res: print(res.read().decode())
 except urllib.error.HTTPError as ex:
+    if sys.argv[1]=="hub" and ex.code==409:
+        with contextlib.suppress(ValueError, OSError, EOFError):
+            raw=ex.read()
+            body=json.loads(gzip.decompress(raw) if ex.headers.get("Content-Encoding")=="gzip" else raw)
+            if isinstance(body,dict) and isinstance(body.get("code"),str): print(body["code"])
     sys.exit({400:64,401:77,403:77,404:66,409:75}.get(ex.code,1))`;
 
 const boardIdentity = decode(
@@ -74,6 +79,7 @@ export const make = Effect.gen(function* () {
         if (result.code === 75)
           return yield* new FactoryError({
             status: 409,
+            code: result.stdout.trim(),
             message: "Check-In reported a conflict. Refresh and check blockers and slot capacity.",
           });
       }

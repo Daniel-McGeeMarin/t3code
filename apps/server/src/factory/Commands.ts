@@ -60,46 +60,47 @@ export const make = Effect.gen(function* () {
           threadId: item.threadId,
           commandId: CommandId.make(`factory:review:${item.revision}:${choice.id}`),
         };
-        const apply = Effect.gen(function* () {
-          if (choice.id === "continue")
-            yield* threads.dispatch({
-              ...common,
-              type: "thread.interaction-mode.set",
-              interactionMode: "plan",
-            });
-          if (choice.id === "finish" || choice.id === "work") {
-            const linked = board.taskLinks?.find((t) => t.threadId === item.threadId);
-            if (choice.id === "finish" && linked?.phase === "completed") {
-              yield* threads.settleThread({ ...common, byOwnAgent: false });
+        const apply = Effect.fnUntraced(
+          function* (note: string | undefined) {
+            if (choice.id === "park") {
+              yield* threads.dispatch({
+                ...common,
+                type: "thread.snooze",
+                snoozedUntil: DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 24 })),
+              });
               return;
             }
+            if (choice.id === "finish" && !note) {
+              const linked = board.taskLinks?.find((t) => t.threadId === item.threadId);
+              if (linked?.phase === "completed") {
+                yield* threads.settleThread({ ...common, byOwnAgent: false });
+                return;
+              }
+            }
+            const replan = choice.id === "continue";
             yield* threads.dispatch({
               ...common,
-              commandId: CommandId.make(common.commandId + ":execute"),
+              commandId: CommandId.make(common.commandId + (replan ? ":plan" : ":execute")),
               type: "thread.interaction-mode.set",
-              interactionMode: "default",
+              interactionMode: replan ? "plan" : "default",
             });
+            if (replan && !note) return;
+            const directive = replan
+              ? "Another round. Revise the plan using the feedback above and wait for approval before implementing."
+              : choice.id === "work"
+                ? "Send to work. Execute the agreed plan autonomously end-to-end, including implementation, remote tests and internal review. Use t3_thread_stage for external waits and return a structured review packet when the work is ready for my decision."
+                : "Ship & settle. Complete the agreed work, merge or deploy where authorized, verify the outcome and report it. If already shipped, verify it. On success call t3_thread_organize with action settle for this thread. If checks fail or approval is missing, keep the thread open and explain the blocker.";
             yield* threads.dispatch({
               ...common,
               type: "message.dispatch",
               messageId: MessageId.make(common.commandId),
               createdBy: "agent",
               creationSource: "server",
-              text:
-                choice.id === "work"
-                  ? "Send to work. Execute the agreed plan autonomously end-to-end, including implementation, remote tests and internal review. Use t3_thread_stage for external waits and return a structured review packet when the work is ready for my decision."
-                  : "Ship & settle. Complete the agreed work, merge or deploy where authorized, verify the outcome and report it. If already shipped, verify it. On success call t3_thread_organize with action settle for this thread. If checks fail or approval is missing, keep the thread open and explain the blocker.",
+              text: note ? `${note}\n\n${directive}` : directive,
               attachments: [],
               dispatchMode: { type: "queue_after_active" },
             });
-          }
-          if (choice.id === "park")
-            yield* threads.dispatch({
-              ...common,
-              type: "thread.snooze",
-              snoozedUntil: DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 24 })),
-            });
-        }).pipe(
+          },
           Effect.mapError(
             (cause) =>
               new FactoryError({
@@ -109,7 +110,7 @@ export const make = Effect.gen(function* () {
               }),
           ),
         );
-        yield* reviews.decide(item.threadId, choice.id, target, common.commandId, apply);
+        yield* reviews.decide(input, target, common.commandId, apply);
         break;
       }
       case "workflow":

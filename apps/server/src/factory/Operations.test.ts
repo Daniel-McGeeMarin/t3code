@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
+  MessageId,
   ProjectId,
   ProviderInstanceId,
   RunId,
@@ -95,6 +96,8 @@ const setup = Effect.gen(function* () {
       main_cap: number;
       incident_borrowed?: number;
     },
+    activationError: "",
+    activations: [] as object[],
     startExit: 0,
     patchExit: 0,
     execution: null as Record<string, unknown> | null,
@@ -309,8 +312,12 @@ const setup = Effect.gen(function* () {
                   return respond({ todo: { ...payload, id: "created", status: "ready" } });
                 if (path === "/a/accept-prereqs")
                   return respond({ todo: { ...a, proposed_prereqs: [] } });
-                if (path === "/a/activate")
+                if (path === "/a/activate") {
+                  options.activations.push(payload);
+                  if (options.activationError)
+                    return { ...respond({}, 75), stdout: options.activationError + "\n" };
                   return respond({ todo: { ...a, status: "active", ...payload } });
+                }
                 if (path === "/a/done") return respond({ todo: { ...a, status: "done" } });
                 if (method === "PATCH") {
                   options.patches.push(payload);
@@ -806,22 +813,257 @@ it.effect(
         reviews: [],
         stages: [{ stage: "working" }],
       });
-      yield* stages.set(threadId, { stage: "waiting", waitingOn: " CI " });
+      const checkAfter = "2028-02-29T11:30:00.000Z";
+      yield* stages.set(threadId, { stage: "waiting", waitingOn: " CI ", checkAfter });
       expect(yield* (yield* ThreadStages.make).current(threadId)).toMatchObject({
         stage: "waiting",
         waitingOn: "CI",
+        checkAfter,
       });
       yield* sql`UPDATE review_decisions SET choice=NULL WHERE thread_id=${threadId}`;
       const waiting = yield* ops.strip();
-      expect(waiting).toMatchObject({ reviewActions: [], planActions: [] });
+      expect(waiting).toMatchObject({
+        reviewActions: [],
+        planActions: [],
+        stages: [{ checkAfter }],
+      });
       expect(waiting.needsYou.filter((r) => r.threadId === threadId)).toEqual([]);
       yield* stages.set(threadId, packet);
       yield* ops.action(action((yield* ops.strip()).reviewActions[0]!, "finish"));
       expect((yield* stages.current(threadId))?.stage).toBe("shipping");
       expect(yield* stages.instructions(threadId)).toContain("hub todos add-followup");
       expect(
-        yield* sql`SELECT verdict,waiting_on FROM thread_stages WHERE thread_id=${threadId}`,
-      ).toEqual([{ verdict: null, waiting_on: null }]);
+        yield* sql`SELECT verdict,waiting_on,check_after FROM thread_stages WHERE thread_id=${threadId}`,
+      ).toEqual([{ verdict: null, waiting_on: null, check_after: null }]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+const reviewPacket = {
+  stage: "review",
+  verdict: "Ready for release",
+  whatChanged: "Rebuilt the cache",
+  verified: "Unit tests passed",
+  risk: "Cold starts",
+  decisionNeeded: "Release today?",
+} as const;
+
+const decisionThread = Effect.gen(function* () {
+  const services = yield* setup;
+  const threadId = ThreadId.make("decision");
+  yield* services.manager.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make("create:decision"),
+    threadId,
+    projectId: ProjectId.make("project"),
+    title: "Report",
+    modelSelection: globalModel,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  const stages = yield* ThreadStages.make;
+  return { ...services, stages, threadId };
+});
+
+it.effect(
+  "excludes completed workflow steps from legacy briefs while preserving explicit reviews",
+  () =>
+    Effect.gen(function* () {
+      const { ops, sql } = yield* setup;
+      const workflow = ThreadId.make("workflow:summary");
+      for (const id of [workflow, "step", "plain"]) {
+        yield* thread(id);
+        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
+        VALUES(${id},${id},1,'test','completed',${time},${time},'{}')`;
+        yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+        VALUES(${id},${id},${id},'assistant',0,${time},${time},'{"text":"What changed: Verified the release package."}')`;
+      }
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"workflowRun":{"step":"run"}}' WHERE thread_id='step'`;
+      expect((yield* ops.strip()).reviews.map((r) => r.threadId)).toEqual(["plain"]);
+      yield* (yield* ThreadStages.make).set(workflow, reviewPacket);
+      expect((yield* ops.strip()).reviews.map((r) => r.threadId)).toEqual([workflow, "plain"]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("records only human web and mobile chat with the review packet at insert time", () =>
+  Effect.gen(function* () {
+    const { stages, threadId, sql, manager } = yield* decisionThread;
+    const send = (
+      id: string,
+      creationSource: "web" | "mobile" | "mcp" | "server",
+      createdBy: "agent" | "user" = "user",
+    ) =>
+      manager.dispatch({
+        type: "message.dispatch",
+        threadId,
+        commandId: CommandId.make("send:" + id),
+        messageId: MessageId.make(id),
+        text: id,
+        createdBy,
+        creationSource,
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+      });
+    yield* send("Before review", "web");
+    const saved = yield* stages.set(threadId, reviewPacket);
+    yield* TestClock.adjust("1 second");
+    const sentAt = yield* nowIso;
+    yield* send("What about cold starts?", "web");
+    yield* send("Ship & settle?", "mobile");
+    yield* send("Tool", "mcp", "agent");
+    yield* send("Automation", "server", "agent");
+    for (const fields of [
+      { creationSource: "mcp" },
+      { creationSource: "server" },
+      { createdBy: "agent" },
+      { createdBy: "system" },
+      { senderThreadId: "other" },
+      { linkedSender: {} },
+      { scheduledTaskId: "timer" },
+      { notification: {} },
+      { delegatedCompletion: {} },
+      { idleCompaction: "onReturn" },
+      { workflowScript: true },
+    ]) {
+      const payload = JSON.stringify({
+        text: "Synthetic",
+        createdBy: "user",
+        creationSource: "web",
+        ...fields,
+      });
+      yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,role,streaming,created_at,updated_at,payload_json)
+        VALUES(${JSON.stringify(fields)},${threadId},'user',0,${time},${time},${payload})`;
+    }
+    expect(yield* stages.current(threadId)).toEqual(saved);
+    yield* stages.set(threadId, { stage: "working" });
+    yield* send("After review", "mobile");
+    const questions = ["What about cold starts?", "Ship & settle?"];
+    expect(
+      yield* sql`SELECT f.*,m.created_at AS message_time FROM review_followups f
+      JOIN orchestration_v2_projection_messages m USING(message_id) ORDER BY f.id`,
+    ).toEqual(
+      questions.map((question, index) => ({
+        id: index + 1,
+        thread_id: threadId,
+        message_id: question,
+        question_text: question,
+        provider_instance_id: globalModel.instanceId,
+        model: globalModel.model,
+        stage_updated_at: saved.updatedAt,
+        verdict: reviewPacket.verdict,
+        what_changed: reviewPacket.whatChanged,
+        verified: reviewPacket.verified,
+        risk: reviewPacket.risk,
+        decision_needed: reviewPacket.decisionNeeded,
+        created_at: sentAt,
+        message_time: sentAt,
+      })),
+    );
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect.each(["finish", "continue", "park", "work"] as const)(
+  "%s claims the stage before dispatch and never records button notes as review questions",
+  (id) =>
+    Effect.gen(function* () {
+      const { stages, threadId, sql, ops, manager } = yield* decisionThread;
+      yield* sql`CREATE TEMP TABLE dispatched(stage TEXT, message TEXT)`;
+      yield* sql`CREATE TEMP TRIGGER observe_dispatch AFTER INSERT ON orchestration_v2_projection_messages
+      BEGIN INSERT INTO dispatched SELECT stage,json_extract(new.payload_json,'$.text')
+      FROM thread_stages WHERE thread_id=new.thread_id; END`;
+      const stage = { finish: "shipping", continue: "plan", park: "review", work: "working" }[id];
+      const directive = {
+        finish: "Ship & settle.",
+        continue: "Another round.",
+        park: "",
+        work: "Send to work.",
+      }[id];
+      for (const note of ["", "  Keep this line.\n  And this one.  "]) {
+        if (note && id === "park") {
+          yield* manager.dispatch({
+            type: "thread.unsnooze",
+            threadId,
+            commandId: CommandId.make("wake"),
+            reason: "user",
+          });
+        }
+        yield* TestClock.adjust("1 second");
+        yield* stages.set(threadId, id === "work" ? { stage: "plan" } : reviewPacket);
+        const board = yield* ops.strip();
+        const request = (id === "work" ? board.planActions : board.reviewActions)[0]!;
+        yield* ops.action({ ...action(request, id), ...(note ? { note } : {}) });
+        expect((yield* stages.current(threadId))?.stage).toBe(stage);
+        const dispatched = yield* sql<{ stage: string; message: string }>`SELECT * FROM dispatched`;
+        if (id === "park" || (id === "continue" && !note)) expect(dispatched).toEqual([]);
+        else {
+          expect(dispatched).toHaveLength(1);
+          expect(dispatched[0]!.stage).toBe(stage);
+          expect(
+            dispatched[0]!.message.startsWith((note ? note.trim() + "\n\n" : "") + directive),
+          ).toBe(true);
+        }
+        expect(yield* sql`SELECT * FROM review_followups`).toEqual([]);
+        yield* sql`DELETE FROM dispatched`;
+      }
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "queues or crams on slot capacity without displacing another task, and retires overrides",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options, writes, sql } = yield* setup;
+      options.taskOverride = {
+        revision: 9,
+        owner: "alice",
+        priority: "p1",
+        effective_priority: "p0",
+        unlocks_count: 8,
+      };
+      const input = { action: "promote", nodeId: "a", environmentId, expectedRevision: 9 } as const;
+      const cram = { ...input, action: "cram" } as const;
+      const rows = sql`SELECT mode FROM focus_overrides`;
+      options.activationError = "todo_blocked";
+      for (const request of [input, cram])
+        expect(yield* Effect.flip(ops.graphAction(request))).toMatchObject({ status: 409 });
+      expect(yield* rows).toEqual([]);
+      options.activationError = "active_slot_cap_reached";
+      yield* ops.graphAction(input);
+      const queued = { queueTopAt: yield* nowIso };
+      expect((yield* ops.strip()).taskLinks).toContainEqual(
+        expect.objectContaining({
+          nodeId: "a",
+          priority: "p0",
+          unlocksCount: 8,
+          coreLever: true,
+          ...queued,
+        }),
+      );
+      expect((yield* ops.graph(false)).nodes[0]).toMatchObject(queued);
+      yield* ops.graphAction(cram);
+      expect(yield* rows).toEqual([{ mode: "cram" }]);
+      const link = (yield* ops.strip()).taskLinks?.find((t) => t.nodeId === "a");
+      expect(link).toMatchObject({ cram: true });
+      expect(link).not.toHaveProperty("queueTopAt");
+      expect((yield* ops.graph(false)).nodes[0]).toMatchObject({ cram: true });
+      expect(options.activations).toEqual(
+        Array.from({ length: 4 }, () => ({ expected_revision: 9 })),
+      );
+      expect(writes).toEqual(Array(4).fill("POST /a/activate"));
+      options.activationError = "";
+      yield* ops.graphAction(input);
+      expect(yield* rows).toEqual([]);
+      yield* ops.graphAction(cram);
+      expect(yield* rows).toEqual([{ mode: "cram" }]);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"settledOverride":"settled","settledAt":"2099-01-01"}' WHERE thread_id='root'`;
+      expect(yield* rows).toEqual([]);
+      options.activationError = "active_slot_cap_reached";
+      yield* ops.graphAction(input);
+      yield* ops.graphAction({ ...input, action: "done" });
+      expect(yield* rows).toEqual([]);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 

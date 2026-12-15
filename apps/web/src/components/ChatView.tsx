@@ -3290,6 +3290,8 @@ export default function ChatView(props: ChatViewProps) {
       },
       "thread.steerQueuedMessage": ({ event }) => {
         if (event.isComposing || event.keyCode === 229) return false;
+        // An open plan or review bar owns this key in the composer; the editor answers it.
+        if (composerRef.current?.claimsDecisionShortcut(event)) return false;
         // Frozen dictation blurs the composer to the page; keep Ctrl+Enter free for dictation submit on non-Mac.
         if (
           (composerRef.current?.isVoiceInputActive() || hasPresentedActiveVoiceInput()) &&

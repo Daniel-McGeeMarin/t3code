@@ -1535,16 +1535,22 @@ function ThreadDetailBody(
     composerEditorRef.current?.blur();
   };
 
+  const composerDictating =
+    voiceInputSession.ownerKey === props.composerDraftKey &&
+    voiceInputBlocksSubmission(voiceInputSession.controller.currentState);
   const canCiteAssistantText =
     props.composerDraftKey !== null &&
     !isProviderSubagent &&
     !composerSlotHidden &&
     !props.isSavingQueuedEdit &&
     !props.draftMode?.interactionLocked &&
-    !(
-      voiceInputSession.ownerKey === props.composerDraftKey &&
-      voiceInputBlocksSubmission(voiceInputSession.controller.currentState)
-    );
+    !composerDictating;
+  // The draft is the plan or review bar's note only while the composer shows it as an ordinary
+  // message: a hidden composer, a queued edit and text still being dictated are something else.
+  const decisionDraftKey =
+    isProviderSubagent || composerSlotHidden || props.queuedRunEdit !== null || composerDictating
+      ? null
+      : props.composerDraftKey;
   const handleCiteAssistantText = (citation: AssistantCitation) => {
     if (!canCiteAssistantText || props.composerDraftKey === null) return;
     const target = captureComposerDraftInsertion(props.composerDraftKey);
@@ -1934,6 +1940,7 @@ function ThreadDetailBody(
                           threadId: props.selectedThread.id,
                         }}
                         canOperate={props.canOperateThread}
+                        draftKey={decisionDraftKey}
                       />
                     ) : null}
                     <ThreadGuestShareBar

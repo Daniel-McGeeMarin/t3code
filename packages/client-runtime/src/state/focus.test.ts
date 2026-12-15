@@ -16,6 +16,7 @@ import { readFocusServer, FocusRequestError } from "./factory.ts";
 import {
   selectFocus,
   focusRowLabel,
+  taskPriorityTag,
   supportsFocus,
   focusCountdown,
   createFocusInterruptTracker,
@@ -26,6 +27,7 @@ import {
   defaultFocusExpansion,
   visibleFocusRows,
   pendingDecisions,
+  threadActions,
   type FocusServer,
 } from "./focus.ts";
 
@@ -161,6 +163,72 @@ describe("Focus", () => {
     expect(pendingDecisions(servers, b, ThreadId.make("agent"))[0]?.item.kind).toBe("needs_human");
     expect(selectFocus({ servers, threads: [], now }).shelves.blocked.status).toBe("partial");
   });
+  it.each(["review_budget", "send_to_work", "decision"] as const)(
+    "shows %s before Clear request",
+    (kind) => {
+      const clear = {
+        ...item("one", "needs_human"),
+        options: [
+          { id: "clear", label: "Clear request", recommended: false, requireReason: false },
+        ],
+      };
+      const card = {
+        ...item("one", kind),
+        id: "answer",
+        options: item("choice", "incident").options,
+      };
+      const servers = [live(board(a, [clear, card]))];
+      expect(threadActions(servers, clear, null).current?.item).toEqual(card);
+      expect(threadActions(servers, clear, clear.id).index).toBe(1);
+    },
+  );
+  it("keeps internal workflow steps out of Focus unless explicitly staged, linked or asking for help", () => {
+    const internal = shell("workflow:summary");
+    const running = {
+      ...shell("step"),
+      runtime: sample.runtime,
+      workflowRun: { environmentId: a, runId: "r", workflow: "check", step: "run" },
+    };
+    const staged = shell("workflow:staged");
+    const linked = shell("workflow:linked");
+    const blocked = shell("workflow:blocked");
+    const servers = [
+      live({
+        ...board(a, [item(blocked.id, "needs_human")]),
+        stages: [{ threadId: staged.id, stage: "plan", updatedAt: now, runId: null }],
+        taskLinks: [
+          { threadId: linked.id, nodeId: "task", mode: "ship", phase: "ready_for_review" },
+        ],
+        reviews: [
+          {
+            threadId: internal.id,
+            runId: null,
+            goal: "Check",
+            whatChanged: "Verified the release package.",
+            verifiedStatus: "Passed",
+            sharpestRisk: "None",
+            safeToClose: null,
+          },
+        ],
+      }),
+    ];
+    const { shelves } = selectFocus({
+      servers,
+      threads: [
+        internal,
+        running,
+        { ...internal, id: ThreadId.make("workflow:pin"), pinnedAt: now },
+        staged,
+        linked,
+        blocked,
+      ],
+      now,
+    });
+    expect(shelves.now.rows.map((r) => r.thread.id)).toEqual([staged.id]);
+    expect(shelves.review.rows.map((r) => r.thread.id)).toEqual([linked.id]);
+    expect(shelves.working.rows).toEqual([]);
+    expect(shelves.blocked.rows.map((r) => r.thread.id)).toEqual([blocked.id]);
+  });
   it("surfaces new approvals after settlement while respecting a snoozed question", () => {
     const view = selectFocus({
       threads: [
@@ -277,6 +345,27 @@ describe("Focus", () => {
       ]),
     ).toEqual([]);
   });
+  it("labels routine errands without hiding urgent priorities", () => {
+    expect(taskPriorityTag("p0", true)).toBe("p0");
+    expect(taskPriorityTag("p1", true)).toBe("p1");
+    expect(taskPriorityTag("p2", true)).toBe("errand");
+    expect(taskPriorityTag("p3", false)).toBe("p3");
+    expect(taskPriorityTag(undefined, undefined)).toBeUndefined();
+  });
+  it("orders scheduled waits by their absolute check time across time zones", () => {
+    const threads = [shell("later"), shell("first")];
+    const stages = threads.map(({ id }, i) => ({
+      threadId: id,
+      stage: "waiting" as const,
+      runId: null,
+      updatedAt: now,
+      waitingOn: "Checks",
+      checkAfter: i ? "2026-12-14T11:00:00Z" : "2026-12-14T08:00:00-08:00",
+    }));
+    const { shelves } = selectFocus({ servers: [live({ ...board(), stages })], threads, now });
+    expect(shelves.working.rows.map((r) => r.thread.id)).toEqual(["first", "later"]);
+    expect(shelves.working.rows[0]?.deadlineAt).toBe(stages[1]?.checkAfter);
+  });
   it("keeps active errands in Working and requires evidence for review after completion", () => {
     const active = {
       ...shell("manual"),
@@ -289,7 +378,14 @@ describe("Focus", () => {
       live({
         ...board(),
         taskLinks: [
-          { threadId: triaged.id, nodeId: "linked", mode: "ship", phase: null, errand: true },
+          {
+            threadId: triaged.id,
+            nodeId: "linked",
+            mode: "ship",
+            phase: null,
+            priority: "P3",
+            errand: true,
+          },
         ],
       }),
     ];
@@ -297,6 +393,7 @@ describe("Focus", () => {
     const view = selectFocus({ servers, threads, now });
     expect(view.shelves.now.rows).toEqual([]);
     expect(view.shelves.working.rows.map((r) => r.thread.id)).toEqual(["manual", "triaged"]);
+    expect(view.shelves.working.rows[1]).toMatchObject({ priority: "p3", errand: true });
     const completed = threads.map((t) => ({
       ...t,
       runtime: null,
@@ -371,6 +468,90 @@ describe("Focus", () => {
     expect(next.shelves.working.rows.map((r) => r.thread.id)).toEqual(["review7"]);
     expect(next.shelves.now.rows.map((r) => r.thread.id)).toEqual(["start", "pin2", "pin4"]);
     expect(next.shelves.review.rows.map((r) => [r.thread.id, r.slot])).toEqual([["review8", 3]]);
+  });
+  it("ranks both lanes by queue order, priority, unlocks and lever before recency", () => {
+    const tasks = [
+      { id: "ordinary", priority: "p2", unlocksCount: 90 },
+      { id: "recent", priority: "p0", unlocksCount: 0 },
+      { id: "important", priority: "p1", unlocksCount: 30 },
+      { id: "lever", priority: "p0", unlocksCount: 0 },
+      { id: "plan", priority: "p0", unlocksCount: 8 },
+      { id: "review", priority: "p0", unlocksCount: 5 },
+    ];
+    const data: FactoryOpsStrip = {
+      ...board(),
+      taskLinks: tasks.map(({ id, priority, unlocksCount }) => ({
+        threadId: ThreadId.make(id),
+        nodeId: id,
+        mode: "ship",
+        priority,
+        unlocksCount,
+        coreLever: id === "lever",
+        phase: id === "review" ? "ready_for_review" : "idle",
+        planReady: true,
+      })),
+    };
+    const threads = tasks.map(({ id }, i) => ({
+      ...shell(id),
+      updatedAt: DateTime.formatIso(DateTime.makeUnsafe(Date.parse(now) - i * 60000)),
+    }));
+    const { shelves } = selectFocus({ servers: [live(data)], threads, now });
+    expect(shelves.now.rows.map((row) => [row.slot, row.thread.id])).toEqual([
+      [1, "plan"],
+      [3, "lever"],
+      [4, "recent"],
+    ]);
+    expect(shelves.review.rows.map((row) => [row.slot, row.thread.id])).toEqual([[2, "review"]]);
+    const boosted = data.taskLinks!.map((link, i) =>
+      i < 2 ? { ...link, queueTopAt: i === 0 ? now : "2026-12-14T09:00:00Z" } : link,
+    );
+    const next = selectFocus({ servers: [live({ ...data, taskLinks: boosted })], threads, now });
+    expect(next.shelves.now.rows.map((row) => row.thread.id)).toEqual([
+      "ordinary",
+      "recent",
+      "plan",
+    ]);
+    expect(next.shelves.review.rows[0]?.slot).toBe(4);
+  });
+
+  it("drains crammed plans and reviews before filling the next vacancy", () => {
+    const pins = [1, 2, 3, 4].map((activeSlot) => ({
+      ...item("pin" + activeSlot, "decision"),
+      source: "checkin" as const,
+      lane: "now" as const,
+      activeSlot,
+    }));
+    const taskLinks: FactoryOpsStrip["taskLinks"] = ["extra", "review", "next", "later"].map(
+      (id) => ({
+        threadId: ThreadId.make(id),
+        nodeId: id,
+        mode: "ship",
+        priority: id === "later" ? "p0" : "p3",
+        phase: id === "review" ? "ready_for_review" : "idle",
+        planReady: true,
+        ...(id === "next" ? { queueTopAt: now } : { cram: id !== "later" }),
+      }),
+    );
+    const data = { ...board(), activeSlots: { items: pins, used: 4, cap: 4 }, taskLinks };
+    const inspect = (...done: string[]) => {
+      const threads = [...pins, ...taskLinks].map(({ threadId }) => ({
+        ...shell(threadId),
+        settledAt: done.includes(threadId) ? now : null,
+      }));
+      const { shelves } = selectFocus({ servers: [live(data)], threads, now });
+      const rows = [...shelves.now.rows, ...shelves.review.rows].toSorted(
+        (a, b) => a.slot! - b.slot!,
+      );
+      expect(shelves.now.over).toBe(Math.max(0, rows.length - 4));
+      return rows.map((row) => row.thread.id);
+    };
+    expect(inspect("review")).toEqual(["pin1", "pin2", "pin3", "pin4", "extra"]);
+    expect(inspect("review", "pin4")).toEqual(["pin1", "pin2", "pin3", "extra"]);
+    expect(inspect("review", "extra")).toEqual(["pin1", "pin2", "pin3", "pin4"]);
+    expect(inspect()).toHaveLength(6);
+    expect(inspect("pin4")).toHaveLength(5);
+    expect(inspect("pin4", "pin3")).not.toContain("next");
+    expect(inspect("pin4", "pin3", "pin2")).toEqual(["pin1", "review", "extra", "next"]);
   });
   it("keeps a pinned review in its numbered slot through Another round, including exhausted review budgets", () => {
     const request = {
@@ -679,7 +860,7 @@ describe("Focus", () => {
     expect(pendingDecisions(servers, a, stale.threadId)[0]?.fresh).toBe(false);
     expect(pendingDecisions(servers, a, current.threadId)[0]?.fresh).toBe(true);
   });
-  it("counts only over capacity, joins waiting rows and labels absolute Pacific times", () => {
+  it("uses four natural slots independent of the source cap and labels absolute Pacific times", () => {
     const slots = ["a", "b", "c", "waiting"].map((id) => ({
       id,
       threadId: ThreadId.make(id),
@@ -692,7 +873,7 @@ describe("Focus", () => {
     const threads = slots.map((i) => shell(i.id));
     const servers = [live({ ...board(), activeSlots: { used: 3, cap: 2, items: slots } })];
     const { shelves } = selectFocus({ servers, threads, now });
-    expect(shelves.now.over).toBe(1);
+    expect(shelves.now.over).toBe(0);
     expect(shelves.working.rows[0]?.thread.id).toBe("waiting");
     expect(selectFocus({ servers, threads: threads.slice(0, 2), now }).shelves.now.over).toBe(0);
     expect(focusCountdown("2026-12-14T13:23:00.000Z", now)).toMatchObject({

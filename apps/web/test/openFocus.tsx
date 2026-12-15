@@ -16,6 +16,7 @@ export async function openFocus(
   width: number,
   opts: NonNullable<Parameters<typeof installFakeEnvironment>[1]>,
   fixtures: Parameters<typeof installFakeEnvironment>[0] = threads,
+  initialThreadId = threadId,
 ) {
   await using stack = new AsyncDisposableStack();
   vi.setSystemTime(new Date(focusTime));
@@ -31,7 +32,7 @@ export async function openFocus(
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
   const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${environmentId}/${threadId}`] }),
+    createMemoryHistory({ initialEntries: [`/${environmentId}/${initialThreadId}`] }),
   );
   await router.load();
   const container = document.createElement("div");

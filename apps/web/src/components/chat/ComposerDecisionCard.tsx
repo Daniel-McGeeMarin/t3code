@@ -1,11 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
-import { threadActions, decisionSummary, focusTime } from "@t3tools/client-runtime/state/focus";
+import {
+  threadActions,
+  decisionNote,
+  decisionSummary,
+  focusTime,
+} from "@t3tools/client-runtime/state/focus";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { FocusItem, ScopedThreadRef } from "@t3tools/contracts";
+import { DECISION_NOTE_MAX_LENGTH, type FocusItem, type ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { ChevronLeftIcon, ChevronRightIcon, MessageCircleQuestionIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useImperativeHandle, useRef, useState, type Ref } from "react";
 import { focusEnvironment } from "../../state/focus";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { cn } from "../../lib/utils";
@@ -19,12 +24,31 @@ import { ThreadGraphButton } from "./ThreadGraphButton";
 type Choice = FocusItem["options"][number];
 type Request = ReturnType<typeof threadActions>["pages"][number];
 
+export interface ComposerDecisionCardHandle {
+  /** True while a plan or review bar is showing an answer `submitPrimary` would claim. */
+  hasPrimary: () => boolean;
+  /**
+   * Runs the plan or review bar's primary answer, as its button would.
+   * False when no such bar is showing, so the key that asked keeps its usual meaning.
+   * A held key (`repeat`) is claimed without answering again.
+   */
+  submitPrimary: (options?: { readonly repeat?: boolean }) => boolean;
+}
+
 export function ComposerDecisionCard({
   threadRef,
   canOperateThread,
+  draftText = "",
+  onNoteSubmitted,
+  handleRef,
 }: {
   threadRef: ScopedThreadRef;
   canOperateThread: boolean;
+  /** The composer's text. A plan or review answer that starts, ships or replans takes it as its note. */
+  draftText?: string;
+  /** The server accepted an answer carrying `submitted`, the draft text exactly as it was sent. */
+  onNoteSubmitted?: (submitted: string) => void;
+  handleRef?: Ref<ComposerDecisionCardHandle>;
 }) {
   const servers = useAtomValue(focusEnvironment.servers);
   const [selected, setSelected] = useState<string | null>(null);
@@ -55,6 +79,9 @@ export function ComposerDecisionCard({
           request={current}
           nodeId={task?.nodeId}
           canOperateThread={canOperateThread}
+          draftText={draftText}
+          onNoteSubmitted={onNoteSubmitted}
+          handleRef={handleRef}
           incident={incident}
           index={index}
           count={pages.length}
@@ -71,6 +98,9 @@ function DecisionRequest({
   request: { item, fresh },
   nodeId,
   canOperateThread,
+  draftText,
+  onNoteSubmitted,
+  handleRef,
   incident,
   index,
   count,
@@ -79,6 +109,9 @@ function DecisionRequest({
   request: Request;
   nodeId: string | undefined;
   canOperateThread: boolean;
+  draftText: string;
+  onNoteSubmitted: ((submitted: string) => void) | undefined;
+  handleRef: Ref<ComposerDecisionCardHandle> | undefined;
   incident: FocusItem | undefined;
   index: number;
   count: number;
@@ -87,7 +120,7 @@ function DecisionRequest({
   const gt = useGT();
   const m = useMessages();
   const [expanded, setExpanded] = useState(false);
-  const summary = decisionSummary(item, m);
+  const summary = decisionSummary(item, m, draftText.trim().length > 0);
   const answer = useAtomCommand(focusEnvironment.answer, { reportFailure: false });
   const recommended = useRef<HTMLButtonElement>(null);
   const inFlight = useRef(false);
@@ -108,6 +141,15 @@ function DecisionRequest({
   ) : null;
   const submit = async (option: Choice) => {
     if (disabled || inFlight.current || (option.requireReason && !reason.trim())) return;
+    const note = decisionNote(item, option.id, draftText);
+    // The server rejects a longer note, so say why before sending instead of failing vaguely after.
+    if (note && note.length > DECISION_NOTE_MAX_LENGTH) {
+      setExpanded(true);
+      setError(
+        gt`This note is too long to send with your answer. Shorten it, or send it as a message first.`,
+      );
+      return;
+    }
     inFlight.current = true;
     setStatus("saving");
     setError(null);
@@ -120,11 +162,13 @@ function DecisionRequest({
         id,
         revision,
         optionId: option.id,
+        ...(note ? { note } : {}),
         ...(option.requireReason ? { reason: reason.trim() } : {}),
       },
     });
     inFlight.current = false;
     if (result._tag === "Success") {
+      if (note) onNoteSubmitted?.(draftText);
       setStatus("saved");
       return;
     }
@@ -145,6 +189,19 @@ function DecisionRequest({
       setError(null);
     } else void submit(option);
   };
+  const primaryId = plan ? "work" : review ? "finish" : null;
+  const primary = summary.options.find((option) => option.id === primaryId);
+  const hasPrimary = primary !== undefined && status !== "saved";
+  useImperativeHandle(handleRef, () => ({
+    hasPrimary: () => hasPrimary,
+    submitPrimary: (options) => {
+      if (!primary || !hasPrimary) return false;
+      if (options?.repeat) return true;
+      if (!disabled && !confirm) choose(primary);
+      else if (blocked) setExpanded(true);
+      return true;
+    },
+  }));
   if (status === "saved") return null;
   return (
     <ComposerBanner.Attachment>
@@ -251,8 +308,8 @@ function DecisionRequest({
                     variant={option.recommended || plan ? "default" : "outline"}
                     className={full ? "flex-none" : "max-w-[40%]"}
                     ref={option.recommended || plan ? recommended : undefined}
-                    aria-label={option.label}
-                    title={option.label}
+                    aria-label={label}
+                    title={label}
                     disabled={disabled}
                     onClick={() => choose(option)}
                   >

@@ -524,15 +524,45 @@ export const make = Effect.fn("GraphActions.make")(function* (
         break;
       }
       case "promote":
-        result = yield* post("activate", input.slot ? { active_slot: input.slot } : {});
-        if (result.status !== "active" || (input.slot && result.active_slot !== input.slot))
+      case "cram": {
+        const slot = input.action === "promote" ? input.slot : undefined;
+        if (
+          current.status === "done" ||
+          current.triage_state === "parked" ||
+          current.kind === "incident" ||
+          current.kind === "errand"
+        )
           return yield* conflict();
-        break;
+        const activated = yield* post("activate", slot ? { active_slot: slot } : {}).pipe(
+          Effect.catchIf(
+            (error) => error.status === 409 && error.code === "active_slot_cap_reached",
+            () => Effect.succeed(null),
+          ),
+        );
+        if (
+          activated &&
+          (activated.id !== nodeId ||
+            activated.status !== "active" ||
+            (slot && activated.active_slot !== slot))
+        )
+          return yield* conflict();
+        if (activated && input.action === "promote") {
+          yield* sql`DELETE FROM focus_overrides WHERE node_id=${nodeId}`;
+        } else {
+          const threadId = primaryTaskThread(activated ?? current, environmentId);
+          const mode = input.action === "cram" ? "cram" : "queue_top";
+          yield* sql`INSERT INTO focus_overrides(node_id,thread_id,mode,updated_at)
+            VALUES(${nodeId},${threadId},${mode},${yield* nowIso})
+            ON CONFLICT(node_id) DO UPDATE SET thread_id=excluded.thread_id,mode=excluded.mode,updated_at=excluded.updated_at`;
+        }
+        return { environmentId, nodeId };
+      }
       case "park":
       case "unpark": {
         const state = action === "park" ? "parked" : "placed";
         result = yield* patch(nodeId, { ...expected, triage_state: state });
         if (result.triage_state !== state) return yield* conflict();
+        if (state === "parked") yield* sql`DELETE FROM focus_overrides WHERE node_id=${nodeId}`;
         break;
       }
       case "done":
@@ -552,6 +582,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
         }
         result = yield* post("done", input.settlement ? { notify_requester: false } : {});
         if (result.status !== "done") return yield* conflict();
+        yield* sql`DELETE FROM focus_overrides WHERE node_id=${nodeId}`;
         break;
       case "save_prompt": {
         const prompt = input.starterPrompt?.trim() || null;

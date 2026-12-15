@@ -785,6 +785,7 @@ export function HomeScreen(props: HomeScreenProps) {
         pinned={item.item.pinned}
         receded={item.item.receded}
         focusWaiting={item.item.focusWaiting}
+        taskPriority={item.item.taskPriority}
         highPriority={item.item.highPriority === true}
         wokeAt={item.item.wokeAt}
         snoozePresetMinute={item.snoozePresetMinute}

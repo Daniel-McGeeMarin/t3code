@@ -30,6 +30,7 @@ import {
   PlayIcon,
   PlusIcon,
   XIcon,
+  ZapIcon,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useProjects } from "../../state/entities";
@@ -586,8 +587,16 @@ export function TaskInspector({
   const done = taskBand(node) === "completed";
   const parked = node.triageState === "parked";
   const leverage = leverageLabel(node, index, m);
-  const act = (action: "accept_prereqs" | "promote" | "park" | "unpark" | "done") =>
+  const act = (action: "accept_prereqs" | "promote" | "cram" | "park" | "unpark" | "done") =>
     void commands.submit({ ...graphSubject(environmentId, node), action });
+  // Shown to every viewer, since a read-only one has no buttons to read the state from.
+  const slotStatus = done
+    ? null
+    : node.cram
+      ? gt`Crammed into Now`
+      : node.queueTopAt && !node.activeSlot
+        ? gt`Queued next`
+        : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Move keyboard focus into each newly opened inspector without moving the graph viewport.
   useLayoutEffect(() => {
     closeButton.current?.focus({ preventScroll: true });
@@ -648,6 +657,11 @@ export function TaskInspector({
           ) : null}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <Phase node={node} />
+            {slotStatus ? (
+              <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-2xs font-medium text-foreground">
+                {slotStatus}
+              </span>
+            ) : null}
             {leverage ? <span>{leverage}</span> : null}
             {node.project ? <span className="truncate">{node.project}</span> : null}
             {done && node.doneAt ? (
@@ -771,28 +785,46 @@ export function TaskInspector({
         ) : null}
       </div>
       {!readOnly && !done ? (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-t border-border/75 px-3 py-3">
-          {!parked && !node.activeSlot && node.kind !== "errand" ? (
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => act("promote")}>
-              <ArrowUpIcon />
-              <T>Promote to Now</T>
-            </Button>
+        <div className="flex shrink-0 flex-wrap items-center gap-1 border-t border-border/75 px-3 py-3">
+          {!parked &&
+          !node.activeSlot &&
+          !node.cram &&
+          node.kind !== "errand" &&
+          node.kind !== "incident" ? (
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || !!node.queueTopAt}
+                onClick={() => act("promote")}
+              >
+                <ArrowUpIcon />
+                <T>Queue next</T>
+              </Button>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => act("cram")}>
+                <ZapIcon />
+                <T>Cram into Now</T>
+              </Button>
+            </>
           ) : null}
-          {node.kind !== "incident" ? (
-            <Button
-              size="sm"
-              variant="ghost-muted"
-              disabled={busy}
-              onClick={() => act(parked ? "unpark" : "park")}
-            >
-              {parked ? <ArrowDownToLineIcon /> : <Clock3Icon />}
-              {parked ? gt`Unpark` : gt`Park / Snooze`}
+          {/* Kept whole, so a narrow inspector wraps the pair onto its own row. */}
+          <div className="ms-auto flex items-center gap-1">
+            {node.kind !== "incident" ? (
+              <Button
+                size="sm"
+                variant="ghost-muted"
+                disabled={busy}
+                onClick={() => act(parked ? "unpark" : "park")}
+              >
+                {parked ? <ArrowDownToLineIcon /> : <Clock3Icon />}
+                {parked ? gt`Unpark` : gt`Park / Snooze`}
+              </Button>
+            ) : null}
+            <Button size="sm" disabled={busy} onClick={() => act("done")}>
+              <CheckIcon />
+              <T>Mark done</T>
             </Button>
-          ) : null}
-          <Button size="sm" disabled={busy} onClick={() => act("done")}>
-            <CheckIcon />
-            <T>Mark done</T>
-          </Button>
+          </div>
         </div>
       ) : null}
     </aside>

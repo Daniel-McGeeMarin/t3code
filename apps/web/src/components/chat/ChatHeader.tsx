@@ -16,8 +16,9 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { threadActions } from "@t3tools/client-runtime/state/focus";
+import { focusPriority, taskPriorityTag, threadActions } from "@t3tools/client-runtime/state/focus";
 import { ThreadGraphButton } from "./ThreadGraphButton";
+import { TaskPriorityPill } from "../graph/TaskPriorityPill";
 import { focusEnvironment } from "../../state/focus";
 import { ChevronDownIcon } from "lucide-react";
 import {
@@ -114,6 +115,11 @@ export const ChatHeader = memo(function ChatHeader({
   const taskId = useAtomValue(focusEnvironment.servers, (servers) => {
     const { current, task } = threadActions(servers, activeThreadRef, null);
     return current ? undefined : task?.nodeId;
+  });
+  // Here with or without an open decision, so the pill has one home for every linked task.
+  const taskPriority = useAtomValue(focusEnvironment.servers, (servers) => {
+    const { task } = threadActions(servers, activeThreadRef, null);
+    return task ? taskPriorityTag(focusPriority(task.priority), task.errand) : undefined;
   });
   const canOperateThread = useEnvironmentScope(
     activeThreadEnvironmentId,
@@ -437,6 +443,9 @@ export const ChatHeader = memo(function ChatHeader({
               <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
             </SharedTooltipTrigger>
           )}
+          {renamingTitle === null && isServerThread ? (
+            <TaskPriorityPill tag={taskPriority} />
+          ) : null}
           {renamingTitle === null && isServerThread && taskId ? (
             <ThreadGraphButton nodeId={taskId} />
           ) : null}

@@ -14,6 +14,7 @@ import * as NodeUtil from "node:util";
 export class FactoryError extends Schema.TaggedError<FactoryError>()("FactoryError", {
   message: Schema.String,
   status: Schema.Number,
+  code: Schema.optionalKey(Schema.String),
   cause: Schema.optional(Schema.Defect()),
 }) {}
 export const invalid = (message: string) => new FactoryError({ message, status: 400 });

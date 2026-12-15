@@ -376,6 +376,14 @@ describe("orchestrator MCP toolkit", () => {
               Effect.provideService(McpSchema.McpServerClient, client),
             );
 
+        for (const checkAfter of ["tomorrow", "2028-02-30T08:30:00Z", "2028-02-29T08:30:00"])
+          expect(
+            yield* Effect.flip(
+              invoke("t3_thread_stage", { stage: "waiting", waitingOn: "CI", checkAfter }),
+            ),
+          ).toMatchObject({
+            message: expect.stringContaining("checkAfter"),
+          });
         for (const invalid of [
           { stage: "waiting", waitingOn: " " },
           { stage: "review", verdict: "Done" },
@@ -393,11 +401,13 @@ describe("orchestrator MCP toolkit", () => {
         const stage = yield* invoke("t3_thread_stage", {
           stage: "waiting",
           waitingOn: " CI results ",
+          checkAfter: "2028-02-29T08:30:00-08:00",
         });
         expect(stage.structuredContent).toMatchObject({
           threadId: parentThreadId,
           stage: "waiting",
           waitingOn: "CI results",
+          checkAfter: "2028-02-29T08:30:00-08:00",
           runId: expect.any(String),
         });
         const packet = {
@@ -410,7 +420,12 @@ describe("orchestrator MCP toolkit", () => {
           ...packet,
           threadId: parentThreadId,
         });
-        yield* invoke("t3_thread_stage", { stage: "working" });
+        const resumed = yield* invoke("t3_thread_stage", {
+          stage: "working",
+          checkAfter: "2028-03-01T00:00:00Z",
+        });
+        expect(resumed.structuredContent).toMatchObject({ stage: "working" });
+        expect(resumed.structuredContent).not.toHaveProperty("checkAfter");
         const note = yield* invoke("t3_ledger_note", {
           kind: "decision",
           text: "Review the reported outcome.",

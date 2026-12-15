@@ -110,6 +110,37 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     );
   });
 
+  const focusOverrides = Effect.fn("FactoryGraph.focusOverrides")(function* (
+    items: readonly Todo[],
+  ) {
+    const overrides = new Map<string, { queueTopAt?: string; cram?: true }>();
+    const rows = yield* sql<{
+      node_id: string;
+      thread_id: string | null;
+      mode: "queue_top" | "cram";
+      updated_at: string;
+    }>`
+      SELECT node_id,thread_id,mode,updated_at FROM focus_overrides`;
+    if (!rows.length) return overrides;
+    const indexed = new Map(items.map((t) => [t.id, t]));
+    for (const row of rows) {
+      const task = indexed.get(row.node_id);
+      if (!task || task.status === "done" || task.triage_state === "parked") {
+        yield* sql`DELETE FROM focus_overrides WHERE node_id=${row.node_id} AND updated_at=${row.updated_at}`;
+        continue;
+      }
+      const threadId = primaryTaskThread(task, environmentId);
+      if (threadId !== row.thread_id)
+        yield* sql`UPDATE focus_overrides SET thread_id=${threadId}
+          WHERE node_id=${row.node_id} AND updated_at=${row.updated_at}`;
+      overrides.set(
+        row.node_id,
+        row.mode === "cram" ? { cram: true } : { queueTopAt: row.updated_at },
+      );
+    }
+    return overrides;
+  });
+
   const read = Effect.fn("FactoryGraph.read")(function* (
     board: FactoryOpsStrip,
     handoffs: number,
@@ -117,7 +148,9 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   ) {
     const data = yield* snapshot;
     const now = yield* nowIso;
-    const ids = [...new Set(tasks(data).flatMap(localIds))];
+    const items = tasks(data);
+    const overrides = yield* focusOverrides(items);
+    const ids = [...new Set(items.flatMap(localIds))];
     const rows = ids.length
       ? yield* sql<LocalThread>`
       SELECT t.thread_id id,p.title project,t.updated_at updatedAt,
@@ -141,6 +174,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       board.sources.checkin.status === "fresh" && slots.used === used && slots.cap === cap;
     return {
       ...view,
+      nodes: view.nodes.map((node) => ({ ...node, ...overrides.get(node.id) })),
       primaryOwner: yield* io.primaryOwner,
       environmentId,
       updatedAt: now,
@@ -160,7 +194,9 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     const linked = new Map<string, Todo>();
     const links = new Map<string, NonNullable<FactoryOpsStrip["taskLinks"]>[number]>();
     if (data._tag === "Some") {
-      for (const t of tasks(data.value)) {
+      const items = tasks(data.value);
+      const overrides = yield* focusOverrides(items);
+      for (const t of items) {
         if (t.owner && t.owner !== primaryOwner) continue;
         if (t.source_key?.startsWith("incident-wave2:"))
           fixes.set(t.source_key.slice("incident-wave2:".length), t.id);
@@ -175,6 +211,9 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
             threadId: ThreadId.make(id),
             nodeId: t.id,
             priority: t.effective_priority ?? t.priority ?? "p2",
+            unlocksCount: t.unlocks_count ?? t.unlocks_ids?.length ?? 0,
+            coreLever: t.kind === "lever",
+            ...(id === primary ? overrides.get(t.id) : {}),
             ...(id === primary &&
             t.kind !== "incident" &&
             t.triage_state !== "parked" &&

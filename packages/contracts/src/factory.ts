@@ -1,5 +1,11 @@
 import * as Schema from "effect/Schema";
-import { EnvironmentId, ProjectId, ThreadId } from "./baseSchemas.ts";
+import {
+  EnvironmentId,
+  IsoDateTimeWithOffset,
+  ProjectId,
+  ThreadId,
+  TrimmedString,
+} from "./baseSchemas.ts";
 
 export const LedgerKind = Schema.Literals([
   "charter",
@@ -234,6 +240,7 @@ export type ThreadStage = typeof ThreadStage.Type;
 const stageText = Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2000)));
 export const ThreadStageInput = Schema.Struct({
   stage: ThreadStage,
+  checkAfter: Schema.optionalKey(IsoDateTimeWithOffset),
   waitingOn: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(240))),
   verdict: stageText,
   whatChanged: stageText,
@@ -284,6 +291,10 @@ const slotUsage = {
   cap: Schema.NullOr(Schema.Int),
   incidentBorrowed: Schema.optionalKey(Schema.Int),
 };
+const focusOverrides = {
+  queueTopAt: Schema.optionalKey(Schema.String),
+  cram: Schema.optionalKey(Schema.Boolean),
+};
 export const FactoryOpsStrip = Schema.Struct({
   stages: Schema.optionalKey(Schema.Array(FocusStage)),
   planActions: Schema.optionalKey(Schema.Array(FocusItem)),
@@ -298,6 +309,9 @@ export const FactoryOpsStrip = Schema.Struct({
         nodeId: Schema.String,
         errand: Schema.optionalKey(Schema.Boolean),
         priority: Schema.optionalKey(Schema.String),
+        unlocksCount: Schema.optional(Schema.Int),
+        coreLever: Schema.optional(Schema.Boolean),
+        ...focusOverrides,
         planReady: Schema.optionalKey(Schema.Boolean),
         settlement: Schema.optionalKey(
           Schema.Struct({ landmark: Schema.String, revision: Schema.Int }),
@@ -341,6 +355,7 @@ export const FactoryGraphNode = Schema.Struct({
   mode,
   effectivePriority: Schema.String,
   activeSlot: Schema.NullOr(mainSlot),
+  ...focusOverrides,
   unlocksCount: Schema.Int,
   unlocksIds: Schema.Array(Schema.String),
   blockedBy: Schema.Array(Schema.String),
@@ -448,7 +463,7 @@ export const FactoryGraphAction = Schema.Union([
   }),
   Schema.Struct({
     ...subject,
-    action: Schema.Literals(["park", "unpark", "accept_prereqs"]),
+    action: Schema.Literals(["park", "unpark", "accept_prereqs", "cram"]),
   }),
   Schema.Struct({
     ...subject,
@@ -501,11 +516,13 @@ export const FactoryGraphActionResult = Schema.Struct({
 });
 export type FactoryGraphActionResult = typeof FactoryGraphActionResult.Type;
 
+export const DECISION_NOTE_MAX_LENGTH = 12_000;
 export const FactoryOpsAction = Schema.Struct({
   ...target,
   id: Schema.NonEmptyString,
   revision: Schema.NonEmptyString,
   optionId: Schema.NonEmptyString,
+  note: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(DECISION_NOTE_MAX_LENGTH))),
   reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2000))),
 });
 export type FactoryOpsAction = typeof FactoryOpsAction.Type;

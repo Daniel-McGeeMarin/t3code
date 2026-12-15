@@ -1,7 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
-import { threadActions, focusTime } from "@t3tools/client-runtime/state/focus";
+import {
+  threadActions,
+  focusPriority,
+  focusTime,
+  taskPriorityTag,
+} from "@t3tools/client-runtime/state/focus";
 import { TaskMarkdown } from "./TaskMarkdown";
+import { TaskPriorityPill } from "./TaskPriorityPill";
 import { useThreadDecision } from "./useThreadDecision";
 import type { FocusItem, ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
@@ -14,13 +20,21 @@ import { Button } from "../../components/ui/Button";
 import { cn } from "../../lib/cn";
 import { focusEnvironment } from "../../state/focus";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  getComposerDraftSnapshot,
+  setComposerDraftText,
+  useComposerDraft,
+} from "../../state/use-composer-drafts";
 
 export function ThreadTaskActions({
   thread,
   canOperate,
+  draftKey,
 }: {
   thread: ScopedThreadRef;
   canOperate: boolean;
+  /** The composer draft a plan or review answer takes as its note; null when the composer holds something else. */
+  draftKey: string | null;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -30,22 +44,26 @@ export function ThreadTaskActions({
   const [showBrief, setShowBrief] = useState(true);
   if (!task && !current && !watch?.brief) return null;
   const graph = task ? (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={gt`Open in Graph`}
-      className="min-h-[44px] min-w-[44px] max-w-full flex-row items-center justify-center gap-1.5 rounded-full px-2.5 active:bg-card"
-      onPress={() =>
-        navigation.navigate("TaskGraph", {
-          environmentId: thread.environmentId,
-          nodeId: task.nodeId,
-        })
-      }
-    >
-      <SymbolView name="arrow.triangle.branch" size={18} tintColorClassName="accent-primary" />
-      {!current ? (
-        <Text className="shrink text-sm font-t3-medium text-primary-text">{gt`Open in Graph`}</Text>
-      ) : null}
-    </Pressable>
+    // One row, so the pill stays beside the button wherever the bar puts the pair.
+    <View className="max-w-full flex-row items-center">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Open in Graph`}
+        className="min-h-[44px] min-w-[44px] max-w-full flex-row items-center justify-center gap-1.5 rounded-full px-2.5 active:bg-card"
+        onPress={() =>
+          navigation.navigate("TaskGraph", {
+            environmentId: thread.environmentId,
+            nodeId: task.nodeId,
+          })
+        }
+      >
+        <SymbolView name="arrow.triangle.branch" size={18} tintColorClassName="accent-primary" />
+        {!current ? (
+          <Text className="shrink text-sm font-t3-medium text-primary-text">{gt`Open in Graph`}</Text>
+        ) : null}
+      </Pressable>
+      <TaskPriorityPill tag={taskPriorityTag(focusPriority(task.priority), task.errand)} />
+    </View>
   ) : null;
   return (
     <View className="items-start rounded-3xl bg-secondary/70 px-1">
@@ -77,6 +95,7 @@ export function ThreadTaskActions({
           item={current.item}
           incident={incident}
           enabled={canOperate && current.fresh}
+          draftKey={draftKey}
           graph={graph}
           next={
             pages.length > 1 ? (
@@ -109,17 +128,20 @@ function Decision({
   item,
   incident,
   enabled,
+  draftKey,
   graph,
   next,
 }: {
   item: FocusItem;
   incident: FocusItem | undefined;
   enabled: boolean;
+  draftKey: string | null;
   graph: ReactNode;
   next: ReactNode;
 }) {
   const gt = useGT();
   const answer = useAtomCommand(focusEnvironment.answer, { reportFailure: false });
+  const draftText = useComposerDraft(draftKey).text;
   const {
     title,
     description,
@@ -137,8 +159,21 @@ function Decision({
     choose,
     confirm,
     cancel,
-  } = useThreadDecision(item, enabled, (input) =>
-    answer({ environmentId: item.environmentId, input }),
+  } = useThreadDecision(
+    item,
+    enabled,
+    (input) => answer({ environmentId: item.environmentId, input }),
+    draftKey === null
+      ? undefined
+      : {
+          text: draftText,
+          // Only the exact text that was sent goes, so anything typed while it was sending stays.
+          onSubmitted: (submitted) => {
+            if (getComposerDraftSnapshot(draftKey).text === submitted) {
+              setComposerDraftText(draftKey, "");
+            }
+          },
+        },
   );
   if (state === "saved") return graph;
   // Several answers get a row of their own, so every label stays whole on a narrow phone.
@@ -149,7 +184,7 @@ function Decision({
       <Pressable
         key={option.id}
         accessibilityRole="button"
-        accessibilityLabel={option.label}
+        accessibilityLabel={label}
         disabled={disabled}
         accessibilityState={{ disabled }}
         className={cn(

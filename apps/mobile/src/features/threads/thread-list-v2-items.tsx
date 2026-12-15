@@ -111,6 +111,8 @@ import {
   type ThreadListV2Status,
 } from "./threadListV2";
 import { QueuedMessageIcon } from "./queued-message-icon";
+import type { TaskPriorityTag } from "@t3tools/client-runtime/state/focus";
+import { TaskPriorityPill } from "./TaskPriorityPill";
 import { shouldFadeThreadRow } from "./thread-row-emphasis";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
 import {
@@ -1111,6 +1113,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly receded?: boolean | undefined;
   /** The thread waits on something outside it, so a finished turn is not Done. */
   readonly focusWaiting?: boolean | undefined;
+  /** The linked task's priority, shown on Focus rows. */
+  readonly taskPriority?: TaskPriorityTag | undefined;
   readonly snoozePresetMinute: string | undefined;
   readonly resolvedSnoozePresets: ReadonlyArray<SnoozePreset> | undefined;
   readonly project: EnvironmentProject | null;
@@ -1955,7 +1959,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
   const hasTopTrailing = Boolean(
-    props.hasQueuedMessages || pinnedRow || highPriorityRow || hostPressure,
+    props.hasQueuedMessages || pinnedRow || highPriorityRow || hostPressure || props.taskPriority,
   );
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
@@ -2024,6 +2028,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 weight="semibold"
               />
             ) : null}
+            <TaskPriorityPill tag={props.taskPriority} />
             {hostPressure ? (
               <ThreadHostPressureIcon
                 note={hostPressure}

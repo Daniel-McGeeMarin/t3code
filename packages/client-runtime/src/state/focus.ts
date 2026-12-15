@@ -83,7 +83,26 @@ export function supportsFocus(
     : servers.some((s) => s.environmentId === environmentId);
 }
 
+const priorities = ["p0", "p1", "p2", "p3"] as const;
+type FocusPriority = (typeof priorities)[number];
+export function focusPriority(value?: string) {
+  const normalized = value?.toLowerCase();
+  return priorities.find((priority) => priority === normalized);
+}
+
+export type TaskPriorityTag = FocusPriority | "errand";
+
+/** An errand label takes the place of routine priorities, but never hides urgency. */
+export function taskPriorityTag(
+  priority: FocusPriority | undefined,
+  errand: boolean | undefined,
+): TaskPriorityTag | undefined {
+  return priority === "p0" || priority === "p1" ? priority : errand ? "errand" : priority;
+}
+
 export interface FocusRow {
+  readonly priority?: FocusPriority;
+  readonly errand?: boolean;
   readonly rank: number;
   readonly thread: EnvironmentThreadShell;
   readonly deadlineAt: string | null;
@@ -230,7 +249,11 @@ export function threadActions(
       ? (board.incidents.find(linked) ?? board.customerWatchHistory?.find(linked))
       : undefined;
   const requests = pendingDecisions(servers, environmentId, threadId);
-  const pages = requests.filter(({ item }) => item.options.length > 0);
+  const clearOnly = (item: FocusItem) =>
+    item.kind === "needs_human" && item.options.every((option) => option.id === "clear");
+  const pages = requests
+    .filter(({ item }) => item.options.length > 0)
+    .sort((a, b) => Number(clearOnly(a.item)) - Number(clearOnly(b.item)));
   const index = Math.max(
     0,
     pages.findIndex(({ item }) => item.id === selected),
@@ -243,9 +266,16 @@ export function threadActions(
   return { task, pages, index, current, incident, watch };
 }
 
-export function decisionSummary(item: FocusItem, resolve: M = mFallback) {
+export function decisionNote(item: FocusItem, optionId: string, draftText: string) {
+  const acceptsNote =
+    (item.kind === "send_to_work" && optionId === "work") ||
+    (item.kind === "review_budget" && (optionId === "finish" || optionId === "continue"));
+  return acceptsNote ? draftText.trim() || undefined : undefined;
+}
+
+export function decisionSummary(item: FocusItem, resolve: M = mFallback, hasDraft = false) {
   if (item.kind === "send_to_work") {
-    const label = resolve(msg("Send to work"));
+    const label = hasDraft ? resolve(msg("Send & start work")) : resolve(msg("Send to work"));
     const options = item.options.map((option) => ({ ...option, label }));
     return {
       title: resolve(msg("Plan")),
@@ -258,9 +288,13 @@ export function decisionSummary(item: FocusItem, resolve: M = mFallback) {
     const options = item.options.flatMap((option) => {
       const label =
         option.id === "finish"
-          ? resolve(msg("Ship & settle"))
+          ? hasDraft
+            ? resolve(msg("Send & ship"))
+            : resolve(msg("Ship & settle"))
           : option.id === "continue"
-            ? resolve(msg("Another round"))
+            ? hasDraft
+              ? resolve(msg("Send & replan"))
+              : resolve(msg("Another round"))
             : option.id === "park"
               ? resolve(msg("Park"))
               : null;
@@ -470,6 +504,29 @@ function shelfStatus(
   return "live";
 }
 
+interface Attention {
+  row: FocusRow;
+  lane: "now" | "review";
+  pin: number | undefined;
+  cram: boolean;
+  queueTopAt: string;
+  priority: number;
+  unlocks: number;
+  lever: boolean;
+  started: boolean;
+}
+
+function compareImportance(a: Attention, b: Attention) {
+  return (
+    b.queueTopAt.localeCompare(a.queueTopAt) ||
+    a.priority - b.priority ||
+    b.unlocks - a.unlocks ||
+    Number(b.lever) - Number(a.lever) ||
+    a.row.rank - b.row.rank ||
+    b.row.thread.updatedAt.localeCompare(a.row.thread.updatedAt)
+  );
+}
+
 export function selectFocus(input: {
   readonly servers: readonly FocusServer[];
   readonly threads: readonly EnvironmentThreadShell[];
@@ -525,8 +582,11 @@ export function selectFocus(input: {
         (!i.environmentId || i.environmentId === environmentId)
       )
         incidents.add(scopedThreadKey({ environmentId, threadId: i.threadId }));
-    for (const t of board.taskLinks ?? [])
-      tasks.set(scopedThreadKey({ environmentId, threadId: t.threadId }), t);
+    for (const t of board.taskLinks ?? []) {
+      const key = scopedThreadKey({ environmentId, threadId: t.threadId });
+      tasks.set(key, t);
+      if (t.cram || t.queueTopAt) admit(key, "now");
+    }
     for (const row of board.stages ?? []) {
       const key = scopedThreadKey({ environmentId, threadId: row.threadId });
       if (admit(key, row.stage === "plan" ? "now" : row.stage === "review" ? "review" : "working"))
@@ -597,8 +657,7 @@ export function selectFocus(input: {
     waiting: [],
     working: [],
   };
-  const attention: { row: FocusRow; lane: "now" | "review"; priority: number; started: boolean }[] =
-    [];
+  const attention: Attention[] = [];
   for (const [key, thread] of listed) {
     if (!permitted(thread) || incidents.has(key)) continue;
     const wall = walls.get(key);
@@ -612,10 +671,13 @@ export function selectFocus(input: {
     const wait = waits.get(key);
     const run = thread.latestRun;
     const task = tasks.get(key);
+    const priority = focusPriority(task?.priority);
     const errand = task ? task.errand : thread.source.tags?.includes("errand");
     const cached = reviews.get(key);
     const record = stages.get(key);
     const stage = record?.stage;
+    const workflow = thread.id.startsWith("workflow:") || !!thread.workflowRun;
+    if (workflow && !stage && !task && !slot && wait?.source !== "checkin" && !human) continue;
     const plan = stage === "plan" || (!stage && planning.has(key));
     const requested = reviewRequests.has(key);
     const background =
@@ -638,7 +700,7 @@ export function selectFocus(input: {
       thread.hasActionableProposedPlan ||
       (!plan &&
         (task?.phase === "ready_for_review" ||
-          (!stage && overview && hasChangeSummary(overview.whatChanged))));
+          (!stage && !workflow && overview && hasChangeSummary(overview.whatChanged))));
     const authored = Date.parse(thread.latestUserAuthoredMessageAt ?? "");
     const steering =
       now >= authored && now - authored < QUICK_TURN_MS && !thread.blockedOnThreadWait;
@@ -648,7 +710,11 @@ export function selectFocus(input: {
     const commitment =
       plan ||
       (!errand &&
-        (!!slot || !!thread.pinnedAt || high || steering || (!active && task?.planReady)));
+        (!!slot ||
+          !!thread.pinnedAt ||
+          high ||
+          steering ||
+          (!active && (task?.planReady || task?.cram || task?.queueTopAt))));
     const lane = human
       ? "blocked"
       : background || (active && !quickPlan)
@@ -678,8 +744,11 @@ export function selectFocus(input: {
     const row: FocusRow = {
       thread,
       rank,
+      ...(priority ? { priority } : {}),
+      ...(errand ? { errand } : {}),
       receded: state.status !== "live",
-      deadlineAt: wall?.deadlineAt ?? wait?.deadlineAt ?? slot?.deadlineAt ?? null,
+      deadlineAt:
+        wall?.deadlineAt ?? record?.checkAfter ?? wait?.deadlineAt ?? slot?.deadlineAt ?? null,
       ...(wall ? { wall: wall.kind } : {}),
       ...(stage ? { stage } : {}),
       ...(lane === "working" && (wait || stage === "waiting") ? { externalWait: true } : {}),
@@ -688,45 +757,47 @@ export function selectFocus(input: {
     };
     if (lane === "blocked" || lane === "working") rows[lane].push(row);
     else {
-      const priority = ["p0", "p1", "p2", "p3"].indexOf(task?.priority?.toLowerCase() ?? "");
       attention.push({
         row,
         lane,
-        priority: priority < 0 ? Infinity : priority,
+        pin: slot?.activeSlot,
+        cram: task?.cram ?? false,
+        queueTopAt: task?.queueTopAt ?? "",
+        priority: priority ? priorities.indexOf(priority) : priorities.length,
+        unlocks: task?.unlocksCount ?? 0,
+        lever: task?.coreLever ?? false,
         started: active || plan,
       });
     }
   }
   rows.blocked.sort((a, b) => a.rank - b.rank);
   const extraBlocked = rows.blocked.splice(2);
-  // Reserve pins only after removing blocked, parked and settled threads.
-  // A review returning to Plan keeps its place among already started tasks.
-  attention.sort((a, b) => a.priority - b.priority || a.row.rank - b.row.rank);
-  const occupied = new Map<number, (typeof attention)[number]>();
-  const queue = [];
+  attention.sort(compareImportance);
+  // Existing reservations survive a queue boost. Overflow drains before another vacancy opens.
+  const occupied = new Map<number, Attention>();
+  const queue: Attention[] = [];
+  const crammed: Attention[] = [];
   for (const item of attention) {
-    const pin = slots.get(keyOf(item.row.thread))?.activeSlot;
-    if (pin && !occupied.has(pin)) occupied.set(pin, item);
+    if (item.pin && !occupied.has(item.pin)) occupied.set(item.pin, item);
+    else if (item.cram) crammed.push(item);
     else queue.push(item);
   }
+  const admitted = occupied.size + crammed.length;
+  const vacancies = Math.max(0, MAX_ATTENTION_SLOTS - admitted);
+  const filling = [...crammed, ...queue.slice(0, vacancies)];
   let next = 0;
-  for (let slot = 1; slot <= MAX_ATTENTION_SLOTS; slot++) {
-    const item = occupied.get(slot) ?? queue[next++];
+  for (let slot = 1; slot <= Math.max(MAX_ATTENTION_SLOTS, admitted); slot++) {
+    const item = occupied.get(slot) ?? filling[next++];
     if (item) rows[item.lane].push({ ...item.row, slot });
   }
-  for (const { lane, row, started } of queue.slice(next)) {
-    if (lane === "review") rows.waiting.push(row);
+  for (const { lane, row, started, queueTopAt } of queue.slice(vacancies)) {
+    if (lane === "review" || queueTopAt) rows.waiting.push(row);
     else if (started) rows.working.push({ ...row, rank: 8 });
   }
-  rows.working.sort((a, b) => (a.deadlineAt ?? "~").localeCompare(b.deadlineAt ?? "~"));
+  const deadline = (row: FocusRow) => (row.deadlineAt ? Date.parse(row.deadlineAt) : Infinity);
+  rows.working.sort((a, b) => deadline(a) - deadline(b));
   const asOf = servers.flatMap((s) => (s.board ? [s.board.updatedAt] : [])).sort()[0] ?? null;
-  const over = servers.reduce((total, s) => {
-    const cap = s.board?.activeSlots.cap;
-    const count = [...rows.now, ...rows.review].filter(
-      (r) => r.thread.environmentId === s.environmentId && slots.has(keyOf(r.thread)),
-    ).length;
-    return total + (cap == null ? 0 : Math.max(0, count - cap));
-  }, 0);
+  const over = Math.max(0, admitted - MAX_ATTENTION_SLOTS);
   const shelf = (lane: FocusLane): FocusShelf => ({
     rows: rows[lane],
     status: shelfStatus(servers, lane, missing.has(lane)),

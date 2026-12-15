@@ -22,12 +22,14 @@ import {
   focusRowLabel,
   focusWaitingReason,
   selectFocus,
+  taskPriorityTag,
   visibleFocusRows,
   type FocusExpansion,
   type FocusLane,
   type FocusRow,
   type FocusServer,
   type FocusView,
+  type TaskPriorityTag,
 } from "@t3tools/client-runtime/state/focus";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { resolveThreadProviderStack } from "@t3tools/client-runtime/state/models";
@@ -368,6 +370,8 @@ export interface ThreadListV2Item {
   readonly receded?: boolean;
   /** The thread waits on something outside it, so a finished turn is not Done. */
   readonly focusWaiting?: boolean;
+  /** The linked task's priority, shown on Focus rows. */
+  readonly taskPriority?: TaskPriorityTag | undefined;
   readonly countdown?: string | null;
   readonly outline?: ThreadGroupRow | undefined;
   readonly thread: EnvironmentThreadShell;
@@ -501,6 +505,7 @@ export function threadListV2ListItemsAreEqual(
         previous.item.thread === item.item.thread &&
         previous.item.receded === item.item.receded &&
         (previous.item.focusWaiting === true) === (item.item.focusWaiting === true) &&
+        previous.item.taskPriority === item.item.taskPriority &&
         groupRowsEqual(previous.item.outline, item.item.outline) &&
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
@@ -919,6 +924,7 @@ export function buildThreadListV2Items(input: {
             isLast: index === rows.length - 1,
             receded,
             focusWaiting,
+            taskPriority: taskPriorityTag(row.priority, row.errand),
             countdown:
               (row.slot ? null : focusCountdown(deadlineAt, now, input.resolve)?.text) ??
               (focusWaiting ? null : focusRowLabel(row, input.resolve)),

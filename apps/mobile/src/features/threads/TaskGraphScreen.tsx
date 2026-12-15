@@ -1215,8 +1215,16 @@ function NativeInspector({
   const phase = taskPhase(node);
   const done = phase === "completed";
   const parked = node.triageState === "parked";
-  const act = (action: "accept_prereqs" | "park" | "unpark" | "promote" | "done") =>
+  const act = (action: "accept_prereqs" | "park" | "unpark" | "promote" | "cram" | "done") =>
     void actions.submit({ ...subject, action });
+  // Shown to every viewer, since a read-only one has no buttons to read the state from.
+  const slotStatus = done
+    ? null
+    : node.cram
+      ? gt`Crammed into Now`
+      : node.queueTopAt && !node.activeSlot
+        ? gt`Queued next`
+        : null;
   const start = async () => {
     const result = await actions.submit({
       ...subject,
@@ -1291,28 +1299,38 @@ function NativeInspector({
     ) : null;
   const lifecycle =
     !done && !readOnly ? (
-      <View className="flex-row gap-2">
-        {node.activeSlot || parked || node.kind === "errand" ? null : (
-          <BarButton
-            disabled={disabled}
-            label={gt`Promote to Now`}
-            onPress={() => act("promote")}
-          />
+      <>
+        {/* A row of their own, so four labels never share one phone-width row. */}
+        {node.activeSlot ||
+        node.cram ||
+        parked ||
+        node.kind === "errand" ||
+        node.kind === "incident" ? null : (
+          <View className="flex-row gap-2">
+            <BarButton
+              disabled={disabled || !!node.queueTopAt}
+              label={gt`Queue next`}
+              onPress={() => act("promote")}
+            />
+            <BarButton disabled={disabled} label={gt`Cram into Now`} onPress={() => act("cram")} />
+          </View>
         )}
-        {node.kind !== "incident" ? (
+        <View className="flex-row gap-2">
+          {node.kind !== "incident" ? (
+            <BarButton
+              label={parked ? gt`Unpark` : gt`Park / Snooze`}
+              disabled={disabled}
+              onPress={() => act(parked ? "unpark" : "park")}
+            />
+          ) : null}
           <BarButton
-            label={parked ? gt`Unpark` : gt`Park / Snooze`}
+            label={gt`Mark done`}
+            tone={canStart ? "secondary" : "primary"}
             disabled={disabled}
-            onPress={() => act(parked ? "unpark" : "park")}
+            onPress={() => act("done")}
           />
-        ) : null}
-        <BarButton
-          label={gt`Mark done`}
-          tone={canStart ? "secondary" : "primary"}
-          disabled={disabled}
-          onPress={() => act("done")}
-        />
-      </View>
+        </View>
+      </>
     ) : null;
   return (
     <Body
@@ -1355,6 +1373,11 @@ function NativeInspector({
             .filter(Boolean)
             .join("  ·  ")}
         </Text>
+        {slotStatus ? (
+          <Text className="self-start rounded-full bg-secondary px-2 py-0.5 text-xs font-t3-medium text-foreground">
+            {slotStatus}
+          </Text>
+        ) : null}
       </View>
       {owner && !actions.readOnly ? (
         workspace

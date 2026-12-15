@@ -186,6 +186,8 @@ export const make = Effect.gen(function* () {
           ]
         : [],
     );
+    // Workflow steps also finish with summaries. Only explicit packets or linked review
+    // requests make them human review candidates.
     const completed = yield* sql<{
       id: string;
       runId: string | null;
@@ -202,7 +204,9 @@ export const make = Effect.gen(function* () {
       WHERE NOT EXISTS (SELECT 1 FROM thread_stages s WHERE s.thread_id=t.thread_id)
         AND t.archived_at IS NULL AND t.deleted_at IS NULL AND json_extract(t.payload_json,'$.settledOverride') IS NOT 'settled'
         AND json_extract(t.payload_json,'$.settledAt') IS NULL AND
-        (r.status='completed' OR (r.run_id IS NULL AND t.thread_id IN (SELECT value FROM json_each(${encodeJson(requested)}))))
+        (r.status='completed' OR r.run_id IS NULL) AND
+        ((r.status='completed' AND t.thread_id NOT GLOB 'workflow:*' AND json_extract(t.payload_json,'$.workflowRun') IS NULL)
+          OR t.thread_id IN (SELECT value FROM json_each(${encodeJson(requested)})))
       ORDER BY r.completed_at DESC`;
     const next = new Map<string, { key: string; value: FocusOverview }>();
     const needed = new Map<string, string>();

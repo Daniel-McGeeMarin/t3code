@@ -1,4 +1,5 @@
 import {
+  IsoDateTimeWithOffset,
   ThreadId,
   hasChangeSummary,
   type FocusStage,
@@ -6,17 +7,18 @@ import {
   type ThreadStageInput,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
 
 const rules = {
-  plan: "Align briefly with the human on scope, tradeoffs and verification. Do not implement until the human chooses Send to work.",
+  plan: 'Align briefly with the human on scope, tradeoffs and verification. Wait for approval before implementing. Once they choose Send to work or clearly authorize execution in chat (for example, "1 + 2" or "go"), call t3_thread_stage(stage:"working") and execute end-to-end. For clarifying questions or open choices, stay in plan.',
   working:
-    'Execute the agreed work autonomously end-to-end, including remote tests and internal review. For an external trigger, deploy, CI or teammate call t3_thread_stage(stage:"waiting", waitingOn:"specific reason"). Only when genuinely ready for human review call t3_thread_stage(stage:"review", verdict, whatChanged, verified, risk, decisionNeeded). Include a verdict, a concrete change summary and a risk or decision.',
+    'Execute the agreed work autonomously end-to-end, including remote tests and internal review. For an external trigger, deploy, CI or teammate call t3_thread_stage(stage:"waiting", waitingOn:"specific reason"). For scheduled waits include checkAfter as an ISO 8601 timestamp with a time zone. Only when genuinely ready for human review call t3_thread_stage(stage:"review", verdict, whatChanged, verified, risk, decisionNeeded). Include a verdict, a concrete change summary and a risk or decision.',
   waiting:
-    'Stay quiet until the external condition resolves. Do not interrupt the human. When it resolves call t3_thread_stage(stage:"working") and resume the work.',
+    'Stay quiet until the external condition resolves. For scheduled waits you can set checkAfter to an ISO 8601 timestamp with a time zone. Do not interrupt the human. When it resolves call t3_thread_stage(stage:"working") and resume the work.',
   review:
-    "The review packet is presented. Wait for the human to choose Ship & settle, Another round or Park.",
+    "The review packet is presented. Wait for the human to choose Ship & settle, Another round or Park. Answer clarifying questions concisely in chat and stay in review. Do not edit code in response to a question. Wait for Another round to revise the work.",
   shipping:
     "Complete the authorized merge or deploy and verify the result. Split post-merge customer or flag rollouts into a fresh Check-In follow-up using hub todos add-followup. Submit the final report and settle this thread with t3_thread_organize when successful.",
 } satisfies Record<ThreadStage, string>;
@@ -28,6 +30,7 @@ interface Row {
   thread_id: string;
   stage: ThreadStage;
   waiting_on: string | null;
+  check_after: string | null;
   verdict: string | null;
   what_changed: string | null;
   verified: string | null;
@@ -44,6 +47,7 @@ function record(row: Row): FocusStage {
     runId: row.run_id,
     updatedAt: row.updated_at,
     ...(row.waiting_on ? { waitingOn: row.waiting_on } : {}),
+    ...(row.check_after ? { checkAfter: row.check_after } : {}),
     ...(row.verdict ? { verdict: row.verdict } : {}),
     ...(row.what_changed ? { whatChanged: row.what_changed } : {}),
     ...(row.verified ? { verified: row.verified } : {}),
@@ -51,6 +55,8 @@ function record(row: Row): FocusStage {
     ...(row.decision_needed ? { decisionNeeded: row.decision_needed } : {}),
   };
 }
+
+const isTimestamp = Schema.is(IsoDateTimeWithOffset);
 
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -96,6 +102,9 @@ export const make = Effect.gen(function* () {
     const { stage } = input;
     const review = stage === "review";
     const waitingOn = stage === "waiting" ? input.waitingOn?.trim() : undefined;
+    if (input.checkAfter !== undefined && !isTimestamp(input.checkAfter))
+      return yield* invalid("checkAfter requires an ISO 8601 timestamp with a time zone.");
+    const checkAfter = stage === "waiting" ? (input.checkAfter ?? null) : null;
     if (stage === "waiting" && !waitingOn)
       return yield* invalid("Waiting requires a short waitingOn reason.");
     if (
@@ -109,9 +118,9 @@ export const make = Effect.gen(function* () {
       );
     const field = (value?: string) => (review && value?.trim()) || null;
     const [saved] = yield* sql<Row>`INSERT INTO thread_stages
-      (thread_id,stage,waiting_on,verdict,what_changed,verified,risk,decision_needed,run_id,updated_at)
-      VALUES(${threadId},${stage},${waitingOn ?? null},${field(input.verdict)},${field(input.whatChanged)},${field(input.verified)},${field(input.risk)},${field(input.decisionNeeded)},${runId},${at ?? (yield* nowIso)})
-      ON CONFLICT(thread_id) DO UPDATE SET stage=excluded.stage,waiting_on=excluded.waiting_on,
+      (thread_id,stage,waiting_on,check_after,verdict,what_changed,verified,risk,decision_needed,run_id,updated_at)
+      VALUES(${threadId},${stage},${waitingOn ?? null},${checkAfter},${field(input.verdict)},${field(input.whatChanged)},${field(input.verified)},${field(input.risk)},${field(input.decisionNeeded)},${runId},${at ?? (yield* nowIso)})
+      ON CONFLICT(thread_id) DO UPDATE SET stage=excluded.stage,waiting_on=excluded.waiting_on,check_after=excluded.check_after,
       verdict=excluded.verdict,what_changed=excluded.what_changed,verified=excluded.verified,risk=excluded.risk,
       decision_needed=excluded.decision_needed,run_id=excluded.run_id,updated_at=excluded.updated_at RETURNING *`;
     return record(saved!);

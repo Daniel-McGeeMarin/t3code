@@ -2,6 +2,7 @@ import {
   focusCountdown,
   focusRowLabel,
   focusWaitingReason,
+  taskPriorityTag,
   type FocusLane,
   type FocusRow,
 } from "@t3tools/client-runtime/state/focus";
@@ -3918,6 +3919,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           }
                           focusWaiting={focusWaiting}
                           focusWall={Boolean(focusRow?.row.wall)}
+                          taskPriority={
+                            focusRow
+                              ? taskPriorityTag(focusRow.row.priority, focusRow.row.errand)
+                              : undefined
+                          }
                           countdown={
                             focusRow && (focusRow.lane === "working" || focusRow.lane === "blocked")
                               ? focusCountdown(focusRow.row.deadlineAt, focus.now, messages)

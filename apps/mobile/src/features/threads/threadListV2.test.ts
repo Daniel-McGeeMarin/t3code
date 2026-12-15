@@ -85,6 +85,17 @@ it("uses Focus's scoped shelves, normal thread rows and a collapsed Working coun
         environmentId,
         updatedAt: NOW,
         incidents: [],
+        taskLinks: [
+          { nodeId: "feedback", threadId: child.id, priority: "p1", phase: null, mode: "probe" },
+          {
+            nodeId: "checks",
+            threadId: waiting.id,
+            priority: "p3",
+            errand: true,
+            phase: null,
+            mode: "ship",
+          },
+        ],
         stages: [
           {
             threadId: waiting.id,
@@ -162,6 +173,7 @@ it("uses Focus's scoped shelves, normal thread rows and a collapsed Working coun
     "focus-review",
     "focus-working",
   ]);
+  expect(rows(false)[1]).toMatchObject({ item: { thread: child, taskPriority: "p1" } });
   const reviews = Array.from({ length: 12 }, (_, i) =>
     makeThread({
       id: ThreadId.make("task-" + i),
@@ -187,7 +199,7 @@ it("uses Focus's scoped shelves, normal thread rows and a collapsed Working coun
   });
   expect(rows(true).at(-2)).toMatchObject({
     type: "v2-thread",
-    item: { thread: waiting, focusWaiting: true },
+    item: { thread: waiting, focusWaiting: true, taskPriority: "errand" },
     timeLabel: "in 3h",
   });
 });

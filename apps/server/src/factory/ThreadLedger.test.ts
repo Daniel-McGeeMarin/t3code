@@ -181,26 +181,29 @@ it.effect("review rounds are serialized and receipt replays cost nothing", () =>
     expect(results.filter((r) => r === "reserved")).toHaveLength(2);
     expect(yield* reviews.reserve("root", "a")).toBe("replay");
     const sql = yield* SqlClient.SqlClient;
-    const [decision] = yield* sql<{
+    const [pending] = yield* sql<{
       token: string;
     }>`SELECT token FROM review_decisions WHERE thread_id='root'`;
-    const target = { type: "review" as const, token: decision!.token };
+    const target = { type: "review" as const, token: pending!.token };
     const refused = ThreadLedger.invalid("Pending reply");
+    const decision = { threadId: ThreadId.make("root"), optionId: "continue" };
     expect(
       yield* Effect.flip(
-        reviews.decide("root", "finish", target, "closeout", Effect.fail(refused)),
+        reviews.decide({ ...decision, optionId: "finish" }, target, "closeout", () =>
+          Effect.fail(refused),
+        ),
       ),
     ).toBe(refused);
     const stages = yield* ThreadStages.make;
     expect(yield* stages.current("root")).toBeUndefined();
-    yield* reviews.decide("root", "continue", target, "plan", Effect.void);
+    yield* reviews.decide(decision, target, "plan", () => Effect.void);
     expect((yield* stages.current("root"))?.stage).toBe("plan");
     expect(yield* reviews.reserve("root", "a")).toBe("replay");
     expect(yield* reviews.reserve("root", "c")).toBe("reserved");
     expect(yield* reviews.reserve("root", "d")).toBe("reserved");
     expect(yield* reviews.reserve("root", "e")).toBe("exhausted");
     expect(
-      yield* Effect.flip(reviews.decide("root", "continue", target, "plan", Effect.void)),
+      yield* Effect.flip(reviews.decide(decision, target, "plan", () => Effect.void)),
     ).toMatchObject({ status: 409 });
     yield* reviews.release("root", "a");
     expect(yield* reviews.reserve("root", "e")).toBe("exhausted");
@@ -358,11 +361,17 @@ it.effect(
       expect((yield* call("ops-action", { ...action, revision: "old" }, "operate")).status).toBe(
         409,
       );
-      expect((yield* call("ops-action", action, "operate")).status).toBe(200);
+      expect(
+        (yield* call("ops-action", { ...action, note: "x".repeat(12001) }, "operate")).status,
+      ).toBe(400);
+      expect(
+        (yield* call("ops-action", { ...action, note: "  Verify the report.  " }, "operate"))
+          .status,
+      ).toBe(200);
       expect((yield* call("ops-action", action, "operate")).status).toBe(409);
       const shipping = yield* threads.getThreadProjection(ThreadId.make("finish"));
       expect(shipping.thread.settledOverride).toBeNull();
-      expect(shipping.messages.at(-1)?.text).toContain("Ship & settle");
+      expect(shipping.messages.at(-1)?.text).toContain("Verify the report.\n\nShip & settle");
       for (const choice of ["continue", "park"]) {
         yield* create(choice);
         for (const key of ["a", "b", "c"]) yield* reviews.reserve(choice, key);
@@ -509,7 +518,10 @@ it.effect(
           expect(projection.runs.at(-1)?.status).toBe("completed");
           return (yield* Ref.get(turns)).at(-1)?.text;
         });
-        expect(yield* send("Discuss")).toContain('stage="plan"');
+        const plan = yield* send("Discuss");
+        expect(plan).toContain('stage="plan"');
+        expect(plan).toContain('t3_thread_stage(stage:"working")');
+        expect(plan).toContain("stay in plan");
         yield* stages.set(threadId, { stage: "working" });
         expect(yield* send("Proceed")).toContain('t3_thread_stage(stage:"review"');
         yield* stages.set(threadId, { stage: "waiting", waitingOn: "CI" });
@@ -520,7 +532,10 @@ it.effect(
           whatChanged: "Fixed the cache key",
           risk: "Cold start",
         });
-        expect(yield* send("Review")).toContain("Wait for the human");
+        const review = yield* send("Review");
+        expect(review).toContain("Wait for the human");
+        expect(review).toContain("stay in review");
+        expect(review).toContain("Do not edit code");
         yield* stages.set(threadId, { stage: "shipping" });
         expect(yield* send("Ship")).toContain("hub todos add-followup");
         expect(

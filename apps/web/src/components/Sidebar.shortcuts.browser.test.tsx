@@ -1,11 +1,11 @@
 import * as DateTime from "effect/DateTime";
 import { createMemoryHistory } from "@tanstack/react-router";
-import { AuthStandardClientScopes, AuthOrchestrationReadScope } from "@t3tools/contracts";
+import { AuthStandardClientScopes, AuthOrchestrationReadScope, ThreadId } from "@t3tools/contracts";
 import { DEFAULT_KEYBINDINGS, compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 // The thread route loads ChatView lazily; its first transform would eat the test's timeout.
@@ -13,6 +13,7 @@ import "~/components/ChatView";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import {
+  dispatchedCommands,
   ENVIRONMENT_ID,
   PROJECT_ID,
   installFakeEnvironment,
@@ -35,7 +36,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentSession } from "../state/session";
 import { focusEnvironment } from "../state/focus";
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
-import { readComposerDraftPrompt } from "../composerDraftStore";
+import { readComposerDraftPrompt, useComposerDraftStore } from "../composerDraftStore";
 import { graphApi, graphTask } from "../../test/graphFixture";
 import { openFocus } from "../../test/openFocus";
 import "~/index.css";
@@ -435,6 +436,165 @@ it.each(reviewOptions)(
     await expect.poll(() => screen.container.querySelector("[data-pending-decision]")).toBeNull();
   },
 );
+
+it.each([
+  { id: "work", label: "Send & start work", input: "click" },
+  { id: "continue", label: "Send & replan", input: "click" },
+  { id: "finish", label: "Send & ship", input: "click" },
+  { id: "work", label: "Send & start work", input: "Control" },
+  { id: "finish", label: "Send & ship", input: "Meta" },
+  { id: "continue", label: "Send & replan", input: "edit" },
+  { id: "finish", label: "Send & ship", input: "Enter" },
+  { id: "work", label: "Send & start work", input: "failure" },
+  { id: "park", label: "Park", input: "click" },
+])("handles a composer draft for $id using $input", async ({ id, label, input }) => {
+  // A pending command in the fake driver holds all subsequent sends to its thread.
+  const threadId = ThreadId.make(`composer-${id}-${input}`);
+  const fixtures = [
+    {
+      ...threadWithHistory(threadId, 1),
+      title: threads[0]!.title,
+      updatedAt: threads[0]!.updatedAt,
+    },
+    ...threads.slice(1),
+  ];
+  using _platform = vi
+    .spyOn(navigator, "platform", "get")
+    .mockReturnValue(input === "Meta" ? "MacIntel" : "Linux x86_64");
+  using _draft = {
+    [Symbol.dispose]: () =>
+      useComposerDraftStore.getState().setPrompt({ environmentId, threadId }, ""),
+  };
+  const plan = id === "work";
+  const item = {
+    ...choice,
+    threadId,
+    source: "threads" as const,
+    incidentId: null,
+    id: "stage-" + id,
+    kind: plan ? ("send_to_work" as const) : ("review_budget" as const),
+    options: plan
+      ? [{ id: "work", label: "Send to work", recommended: true, requireReason: false }]
+      : reviewOptions,
+  };
+  const responses: unknown[] = [];
+  const release = Promise.withResolvers<void>();
+  await using screen = await openFocus(
+    286,
+    {
+      acceptCommands: true,
+      focusApi: async (request) => {
+        if (new URL(request.url).pathname === "/api/factory/ops-action") {
+          responses.push(await request.json());
+          if (input === "edit") await release.promise;
+          return input === "failure"
+            ? Response.json({ error: "Unable to save." }, { status: 400 })
+            : Response.json({ threadId, environmentId });
+        }
+        return Response.json({
+          ...data(),
+          needsYou: [],
+          taskLinks: [
+            {
+              threadId,
+              nodeId: "release",
+              mode: "ship",
+              phase: plan ? "idle" : "ready_for_review",
+              priority: plan ? "p0" : "p1",
+            },
+            {
+              threadId: threads[2]!.id,
+              nodeId: "startup",
+              mode: "ship",
+              phase: "idle",
+              priority: "p2",
+            },
+            {
+              threadId: threads[3]!.id,
+              nodeId: "spacing",
+              mode: "ship",
+              phase: "ready_for_review",
+              priority: "p3",
+              errand: true,
+            },
+            {
+              threadId: threads[4]!.id,
+              nodeId: "build",
+              mode: "ship",
+              phase: "idle",
+              priority: "p3",
+            },
+          ],
+          planActions: plan ? [item] : [],
+          reviewActions: plan ? [] : [item],
+          stages: [
+            { threadId, stage: plan ? "plan" : "review", runId: null, updatedAt: focusTime },
+          ],
+        });
+      },
+    },
+    fixtures,
+    threadId,
+  );
+  refresh();
+  await expect.element(button(plan ? "Send to work" : "Ship & settle")).toBeEnabled();
+  const priority = plan ? "p0" : "p1";
+  const pill = `[data-task-priority="${priority}"]`;
+  await expect.poll(() => screen.container.querySelectorAll(pill).length).toBe(2);
+  const sidebar = page.elementLocator(
+    screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!,
+  );
+  await expect.element(sidebar.getByText(priority.toUpperCase(), { exact: true })).toBeVisible();
+  await expect.element(sidebar.getByText("P2", { exact: true })).toBeVisible();
+  await expect.element(sidebar.getByText("P3", { exact: true })).toBeVisible();
+  await expect.element(sidebar.getByText("Errand", { exact: true })).toBeVisible();
+  const editor = page.getByTestId("composer-editor");
+  const text = plan ? "Include the mobile checks." : "Verify the release notes first.";
+  await editor.click();
+  await cdp().send("Input.insertText", { text });
+  const draft = () => readComposerDraftPrompt({ environmentId, threadId });
+  if (input === "Control" || input === "Meta") {
+    await userEvent.keyboard(`{${input}>}{Enter}{/${input}}`);
+  } else if (input === "Enter") {
+    await expect.poll(draft).toBe(text);
+    await expect.element(button(label)).toBeEnabled();
+    await userEvent.keyboard("{Enter}");
+    await expect
+      .poll(() => dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch"))
+      .toMatchObject([{ threadId, text }]);
+    expect(responses).toEqual([]);
+    return;
+  } else {
+    await expect.element(button(label)).toBeEnabled();
+    await button(label).click();
+  }
+  await expect
+    .poll(() => responses)
+    .toEqual([
+      {
+        environmentId,
+        threadId,
+        id: item.id,
+        revision: item.revision,
+        optionId: id,
+        ...(id === "park" ? {} : { note: text }),
+      },
+    ]);
+  expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toEqual([]);
+  if (input === "edit") {
+    await editor.click();
+    await cdp().send("Input.insertText", { text: " Also check mobile." });
+    await expect.poll(draft).toContain("Also check mobile.");
+    release.resolve();
+  }
+  if (input === "failure") {
+    await expect.element(page.getByText("Unable to save.")).toBeVisible();
+  } else {
+    await expect.poll(() => screen.container.querySelector("[data-pending-decision]")).toBeNull();
+  }
+  if (input === "edit") expect(draft()).toContain("Also check mobile.");
+  else await expect.poll(draft).toBe(input === "failure" || id === "park" ? text : "");
+});
 
 it("sends a plan to work once and shows waiting reasons outside Now", async () => {
   const plan = {
@@ -1010,7 +1170,8 @@ it("keeps a direct external blocker visible and limits the inspector to a bump a
   for (const name of [
     "Mark done",
     "Park / Snooze",
-    "Promote to Now",
+    "Queue next",
+    "Cram into Now",
     "Edit links",
     "Submit report",
     "Add follow-up",
@@ -1039,6 +1200,46 @@ it("keeps a direct external blocker visible and limits the inspector to a bump a
     action: "discuss",
     requestId: expect.any(String),
   });
+});
+
+it("queues a task and can still cram it when all Check-In slots are occupied", async () => {
+  const { focusApi, state } = graphApi();
+  state.graph = { ...state.graph, activeSlots: { used: 4, cap: 4 } };
+  await using _screen = await openFocus(268, {
+    focusApi: async (request) => {
+      const response = await focusApi(request);
+      if (new URL(request.url).pathname.endsWith("/graph/action")) {
+        const crammed = state.actions.at(-1)?.action === "cram";
+        state.graph = {
+          ...state.graph,
+          nodes: state.graph.nodes.map((node) =>
+            node.id === "coverage"
+              ? { ...node, ...(crammed ? { cram: true } : { queueTopAt: focusTime }) }
+              : node,
+          ),
+        };
+      }
+      return response;
+    },
+  });
+  await openGraph();
+  await button("Recovery drills").click();
+  await expect.element(button("Cram into Now")).toBeEnabled();
+  await button("Queue next").click();
+  await expect.element(page.getByText("Queued next", { exact: true })).toBeVisible();
+  await expect.element(button("Queue next")).toBeDisabled();
+  await button("Cram into Now").click();
+  await expect.element(page.getByText("Crammed into Now", { exact: true })).toBeVisible();
+  await expect.element(button("Queue next")).not.toBeInTheDocument();
+  await expect.element(button("Cram into Now")).not.toBeInTheDocument();
+  expect(state.actions).toEqual(
+    ["promote", "cram"].map((action) => ({
+      environmentId,
+      nodeId: "coverage",
+      action,
+      expectedRevision: 3,
+    })),
+  );
 });
 
 it("edits personal priorities against the current revision and refreshes the graph", async () => {

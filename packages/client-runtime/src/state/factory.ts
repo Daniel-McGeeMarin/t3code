@@ -169,6 +169,8 @@ export function createFocusEnvironmentAtoms<R, E>(
       const needed = new Set(
         [...needsYou, ...activeSlots.items, ...(reviews ?? [])].map((item) => item.threadId),
       );
+      for (const task of server.board.taskLinks ?? [])
+        if (task.cram || task.queueTopAt) needed.add(task.threadId);
       for (const incident of incidents)
         if (
           incident.threadId &&
