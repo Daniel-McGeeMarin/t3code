@@ -2,7 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { list, primaryTaskThread, taskLinks } from "./GraphSource.ts";
+import { list, primaryTaskThread, taskLinks, threadLandmark } from "./GraphSource.ts";
 import { digest } from "./BoardProjection.ts";
 import { decode, type SourceIO } from "./SourceIO.ts";
 import { decodeFields, invalid } from "./ThreadLedger.ts";
@@ -66,6 +66,7 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
     title: string,
     description: string,
     kind: "task" | "errand",
+    landmark?: string,
   ) {
     const key = "t3-thread:" + threadId;
     // The graph only includes recent completions. Older links still own their threads.
@@ -83,6 +84,7 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
       prior?.id ??
       (yield* create(threadId, key, {
         title,
+        ...(landmark ? { landmark } : {}),
         description,
         triage_state: "intake",
         t3_status: "ready",
@@ -99,6 +101,37 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
         status: "ready",
       })
       .pipe(Effect.flatMap(receipt));
+    yield* sql`INSERT OR IGNORE INTO thread_checkin_links(thread_id,phase) VALUES(${threadId},'idle')`;
+  });
+  const syncNames = Effect.fn("CheckInDeliveries.syncNames")(function* () {
+    const rows = yield* sql<{
+      thread_id: string;
+      title: string;
+    }>`DELETE FROM factory_pending_renames RETURNING thread_id,title`;
+    if (!rows.length) return;
+    const names = new Map(rows.map((r) => [r.thread_id, threadLandmark(r.title)]));
+    const owner = yield* io.primaryOwner;
+    const { todos } = yield* io
+      .todo("GET", "?owner=" + encodeURIComponent(owner) + "&status=all")
+      .pipe(Effect.flatMap(list));
+    for (const t of todos) {
+      if (t.owner !== owner || t.status === "done" || typeof t.revision !== "number") continue;
+      const id = primaryTaskThread(t, environmentId);
+      if (!id) continue;
+      const landmark = names.get(id);
+      if (!landmark || t.landmark?.trim() === landmark) continue;
+      const [thread] = yield* sql<{
+        title: string;
+      }>`SELECT title FROM orchestration_v2_projection_threads
+        WHERE thread_id=${id} AND deleted_at IS NULL AND archived_at IS NULL`;
+      if (!thread || threadLandmark(thread.title) !== landmark) continue;
+      yield* io
+        .todo("PATCH", "/" + encodeURIComponent(t.id), { expected_revision: t.revision, landmark })
+        .pipe(
+          Effect.flatMap(receipt),
+          Effect.catch(() => Effect.logDebug("Task title sync skipped")),
+        );
+    }
   });
   const exportOpen = Effect.fn("CheckInDeliveries.exportOpen")(function* (row: {
     thread_id: string;
@@ -173,5 +206,5 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
         return yield* invalid("Check-In did not confirm completion.");
     }
   });
-  return { enroll, exportOpen, register, finish, finishLinked };
+  return { enroll, syncNames, exportOpen, register, finish, finishLinked };
 });

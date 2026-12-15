@@ -122,7 +122,9 @@ export const local = Effect.gen(function* () {
   }>`
     SELECT t.thread_id AS threadId, t.title, d.token, d.choice IS 'finish' retry
       FROM review_decisions d JOIN orchestration_v2_projection_threads t ON d.thread_id=t.thread_id
-      WHERE (d.choice IS NULL OR (d.choice='finish' AND EXISTS (
+      LEFT JOIN thread_stages s ON s.thread_id=d.thread_id
+      WHERE (s.stage IS NULL OR s.stage NOT IN ('working','waiting'))
+        AND (d.choice IS NULL OR (d.choice='finish' AND EXISTS (
         SELECT 1 FROM orchestration_v2_projection_messages m JOIN orchestration_v2_projection_runs r ON r.run_id=m.run_id
           WHERE m.message_id=d.token AND m.thread_id=t.thread_id AND r.completed_at IS NOT NULL
             AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id))))

@@ -22,6 +22,7 @@ import {
   type LocalThread,
   type Todo,
 } from "./GraphSource.ts";
+import * as ThreadStages from "./ThreadStages.ts";
 import * as ReviewBriefs from "./ReviewBriefs.ts";
 import { decode, type SourceIO } from "./SourceIO.ts";
 import { encodeJson, FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
@@ -47,6 +48,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const briefs = yield* ReviewBriefs.make;
+  const stageStore = yield* ThreadStages.make;
   const lock = yield* Semaphore.make(1);
   const [snapshot, clear] = yield* Effect.cachedInvalidateWithTTL(load(io), "15 seconds");
   const apply = yield* GraphActions.make(
@@ -150,6 +152,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       sources: { ...board.sources, checkin: { status: "fresh", asOf: data.generated_at ?? now } },
     } satisfies FactoryGraphResponse;
   });
+  let previousSnapshot: Effect.Success<typeof snapshot> | undefined;
   const readLinks = Effect.fn("FactoryGraph.readLinks")(function* () {
     const data = yield* snapshot.pipe(Effect.option);
     const primaryOwner = yield* io.primaryOwner.pipe(Effect.orElseSucceed(() => null));
@@ -193,6 +196,21 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         }
       }
     }
+    if (data._tag === "Some" && primaryOwner && data.value !== previousSnapshot) {
+      const keys = encodeJson(
+        [...links.values()]
+          .filter((t) => t.phase !== "completed")
+          .map((t) => [t.threadId, t.phase ?? "idle"]),
+      );
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`DELETE FROM thread_checkin_links WHERE thread_id NOT IN (SELECT json_extract(value,'$[0]') FROM json_each(${keys}))`;
+          yield* sql`INSERT INTO thread_checkin_links(thread_id,phase) SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]')
+          FROM json_each(${keys}) WHERE true ON CONFLICT(thread_id) DO UPDATE SET phase=excluded.phase WHERE phase<>excluded.phase`;
+        }),
+      );
+      previousSnapshot = data.value;
+    }
     return { linked, taskLinks: [...links.values()], fixes };
   });
   let lastLinks: Effect.Success<ReturnType<typeof readLinks>> | undefined;
@@ -203,8 +221,9 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       taskLinks: [],
       fixes: new Map<string, string>(),
     };
-    const reviews = yield* briefs.summaries(linked, reports);
-    return { reviews, taskLinks, fixes };
+    const stages = yield* stageStore.list();
+    const reviews = yield* briefs.summaries(linked, reports, stages);
+    return { reviews, stages, taskLinks, fixes };
   });
   // Warm immutable report bodies in the worker, never on the client read path.
   const warm = Effect.fn("FactoryGraph.warm")(function* (board: FactoryOpsStrip) {

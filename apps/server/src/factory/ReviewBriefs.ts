@@ -1,5 +1,8 @@
 import {
   ThreadId,
+  hasChangeSummary,
+  isReportAcknowledgement,
+  type FocusStage,
   type EnvironmentId,
   type FactoryGraphReport,
   type FocusOverview,
@@ -21,9 +24,6 @@ interface Evidence {
 
 const trace =
   /^\s*(?:<\|(?:assistant|channel|start|message|end)\||(?:assistant\s+)?to=(?:functions|mcp__|tools|multi_tool_use|container)[.\w]*\b|(?:functions|tools)\.[\w_]+\s*(?:[({]|$)|\[(?:tool (?:call|result)|T3 Code:)|(?:tool_call|tool_result|function_call)\b|(?:Chunk identifier|Wall time|Process exited with code|Original token count):)/i;
-const acknowledgement =
-  /^\s*(?:copy(?: that)?|ack(?:nowledged)?|got it|understood|roger(?: that)?|sounds good|thanks|ok(?:ay)?)[.! ,—-]*$/i;
-
 export function cleanReport(value: string) {
   const lines: string[] = [];
   let skipTrace = false;
@@ -35,7 +35,7 @@ export function cleanReport(value: string) {
     if (skipTrace && /^(?:\s*[{}[\]"]|(?:analysis|commentary|final|json)\s*$)/i.test(line))
       continue;
     skipTrace = false;
-    if (!acknowledgement.test(line)) lines.push(line);
+    if (!isReportAcknowledgement(line)) lines.push(line);
   }
   return lines
     .join("\n")
@@ -80,7 +80,7 @@ function overview(e: Evidence, t?: Todo, report?: FactoryGraphReport): FocusOver
   const verified = field("verified");
   const close = field("close").replaceAll("**", "");
   const explicitClose = /^yes[.!]?$/i.test(close) ? true : /^no[.!]?$/i.test(close) ? false : null;
-  const extract = lines.find((l, i) => !sections[i] && l.length > 12 && !/^goal\b/i.test(l));
+
   return {
     threadId: ThreadId.make(e.threadId),
     runId: e.runId,
@@ -89,7 +89,7 @@ function overview(e: Evidence, t?: Todo, report?: FactoryGraphReport): FocusOver
       report?.summary ||
         t?.report_summary ||
         changed ||
-        extract ||
+        (t?.kind === "errand" ? answer : "") ||
         e.artifact ||
         t?.t3_summary ||
         "No change summary recorded.",
@@ -164,30 +164,43 @@ export const make = Effect.gen(function* () {
   const summaries = Effect.fn("ReviewBriefs.summaries")(function* (
     linked: ReadonlyMap<string, Todo>,
     reports: ReadonlyMap<string, FactoryGraphReport>,
+    stages: readonly FocusStage[],
   ) {
     const requested = [...linked]
       .filter(([, t]) => t.execution?.phase === "ready_for_review" || t.status === "review_pending")
       .map(([id]) => id);
+    const packets = stages.flatMap((s): FocusOverview[] =>
+      s.stage === "review"
+        ? [
+            {
+              threadId: s.threadId,
+              runId: s.runId,
+              goal: linked.get(s.threadId)?.title ?? "",
+              verdict: s.verdict!,
+              whatChanged: s.whatChanged!,
+              verifiedStatus: s.verified ?? "",
+              sharpestRisk: s.risk ?? "",
+              ...(s.decisionNeeded ? { decisionNeeded: s.decisionNeeded } : {}),
+              safeToClose: null,
+            },
+          ]
+        : [],
+    );
     const completed = yield* sql<{
       id: string;
       runId: string | null;
       updatedAt: string;
       ledger: number;
       transitions: number;
-      agent: number;
-      duration: number;
     }>`
       SELECT t.thread_id id,r.run_id runId,t.updated_at updatedAt,
         (SELECT max(l.seq) FROM thread_ledger l WHERE l.thread_id=t.thread_id) ledger,
-        (SELECT count(*) FROM ledger_transitions l WHERE l.thread_id=t.thread_id) transitions,
-        (json_extract(t.payload_json,'$.createdBy')='agent' OR json_extract(t.payload_json,'$.delegatedFrom') IS NOT NULL OR
-          json_extract(t.payload_json,'$.lineage.relationshipToParent')='subagent' OR
-          EXISTS(SELECT 1 FROM json_each(t.payload_json,'$.tags') WHERE value='errand')) agent,
-        (unixepoch(r.completed_at,'subsec') - unixepoch(coalesce(json_extract(r.payload_json,'$.startedAt'),r.requested_at),'subsec')) duration
+        (SELECT count(*) FROM ledger_transitions l WHERE l.thread_id=t.thread_id) transitions
       FROM orchestration_v2_projection_threads t
       LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=(
         SELECT last.run_id FROM orchestration_v2_projection_runs last WHERE last.thread_id=t.thread_id ORDER BY last.ordinal DESC LIMIT 1)
-      WHERE t.archived_at IS NULL AND t.deleted_at IS NULL AND json_extract(t.payload_json,'$.settledOverride') IS NOT 'settled'
+      WHERE NOT EXISTS (SELECT 1 FROM thread_stages s WHERE s.thread_id=t.thread_id)
+        AND t.archived_at IS NULL AND t.deleted_at IS NULL AND json_extract(t.payload_json,'$.settledOverride') IS NOT 'settled'
         AND json_extract(t.payload_json,'$.settledAt') IS NULL AND
         (r.status='completed' OR (r.run_id IS NULL AND t.thread_id IN (SELECT value FROM json_each(${encodeJson(requested)}))))
       ORDER BY r.completed_at DESC`;
@@ -195,15 +208,6 @@ export const make = Effect.gen(function* () {
     const needed = new Map<string, string>();
     for (const row of completed) {
       const t = linked.get(row.id);
-      if (
-        !row.agent &&
-        !(row.duration >= 120) &&
-        t?.kind !== "errand" &&
-        t?.mode !== "probe" &&
-        t?.status !== "review_pending" &&
-        t?.execution?.phase !== "ready_for_review"
-      )
-        continue;
       const key = encodeJson([
         row.runId,
         row.updatedAt,
@@ -227,7 +231,13 @@ export const make = Effect.gen(function* () {
       });
     }
     cache = next;
-    return [...next.values()].map((c) => c.value);
+    const pending = new Set(requested);
+    return [
+      ...packets,
+      ...[...next.values()]
+        .map((c) => c.value)
+        .filter((o) => pending.has(o.threadId) || hasChangeSummary(o.whatChanged)),
+    ];
   });
   const fallback = Effect.fn("ReviewBriefs.fallback")(function* (
     environmentId: EnvironmentId,

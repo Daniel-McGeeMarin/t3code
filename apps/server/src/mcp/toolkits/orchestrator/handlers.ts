@@ -27,6 +27,12 @@ const UNMATCHED_WAIT_CODES = {
 } as const;
 
 const handlers = {
+  t3_thread_stage: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      return yield* service.threadStage(yield* McpInvocationContext.McpInvocationContext, input);
+    }),
+  ),
   t3_ledger_note: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;

@@ -35,6 +35,16 @@ import * as Workflows from "../workflows/Workflows.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerHttp from "../http.ts";
 import * as ThreadLedger from "./ThreadLedger.ts";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+import * as ThreadStages from "./ThreadStages.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import { layerWithRegistry } from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import {
+  makeCapturingCodexAdapter,
+  type CapturedTurn,
+} from "../orchestration-v2/testkit/CapturingCodexAdapter.ts";
+import { layerFromAdapters } from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ReviewBudgetService from "./ReviewBudgetService.ts";
 import * as SplitTools from "./SplitTools.ts";
 import * as Queries from "./FactoryQueries.ts";
@@ -181,7 +191,10 @@ it.effect("review rounds are serialized and receipt replays cost nothing", () =>
         reviews.decide("root", "finish", target, "closeout", Effect.fail(refused)),
       ),
     ).toBe(refused);
+    const stages = yield* ThreadStages.make;
+    expect(yield* stages.current("root")).toBeUndefined();
     yield* reviews.decide("root", "continue", target, "plan", Effect.void);
+    expect((yield* stages.current("root"))?.stage).toBe("plan");
     expect(yield* reviews.reserve("root", "a")).toBe("replay");
     expect(yield* reviews.reserve("root", "c")).toBe("reserved");
     expect(yield* reviews.reserve("root", "d")).toBe("reserved");
@@ -411,7 +424,7 @@ it.effect(
           "operate",
         )).status,
       ).toBe(200);
-      expect((yield* currentBoard()).planning).toEqual(["finish"]);
+      expect((yield* currentBoard()).planning).toEqual(["continue", "finish"]);
     }).pipe(Effect.provide(layer)),
 );
 
@@ -436,4 +449,85 @@ it.effect(
       expect(yield* reviews.reserve("root", "g")).toBe("reserved");
       expect(yield* reviews.reserve("root", "h")).toBe("exhausted");
     }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "injects the current stage on each provider prompt without modifying the human transcript",
+  () =>
+    Effect.gen(function* () {
+      const turns = yield* Ref.make<readonly CapturedTurn[]>([]);
+      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "test" };
+      const agent = makeCapturingCodexAdapter(turns, { response: "Acknowledged.", modelSelection });
+      const layer = Layer.merge(
+        Sqlite.layerMemory,
+        layerWithRegistry({ name: "stage-contract" }, layerFromAdapters([agent]), {
+          databaseLayer: Sqlite.layerMemory,
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const engine = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("stage-thread");
+        const stages = yield* ThreadStages.make;
+        const sql = yield* SqlClient.SqlClient;
+        yield* engine.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("stage:create"),
+          threadId,
+          projectId: ProjectId.make("project"),
+          title: "Review report",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* sql`INSERT INTO thread_checkin_links(thread_id,phase) VALUES(${threadId},'idle')`;
+        const send = Effect.fnUntraced(function* (id: string) {
+          const sent = yield* engine.dispatch({
+            type: "message.dispatch",
+            threadId,
+            messageId: MessageId.make(id),
+            commandId: CommandId.make("send:" + id),
+            text: id,
+            createdBy: "user",
+            creationSource: "web",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* engine.streamStoredEventsFrom({ threadId, afterSequence: sent.sequence }).pipe(
+            Stream.filter(
+              (s) =>
+                s.event.type === "run.updated" &&
+                s.event.payload.userMessageId === id &&
+                (s.event.payload.status === "completed" || s.event.payload.status === "failed"),
+            ),
+            Stream.runHead,
+          );
+          const projection = yield* engine.getThreadProjection(threadId);
+          expect(projection.runs.at(-1)?.status).toBe("completed");
+          return (yield* Ref.get(turns)).at(-1)?.text;
+        });
+        expect(yield* send("Discuss")).toContain('stage="plan"');
+        yield* stages.set(threadId, { stage: "working" });
+        expect(yield* send("Proceed")).toContain('t3_thread_stage(stage:"review"');
+        yield* stages.set(threadId, { stage: "waiting", waitingOn: "CI" });
+        expect(yield* send("Status")).toContain("Stay quiet");
+        yield* stages.set(threadId, {
+          stage: "review",
+          verdict: "Ready",
+          whatChanged: "Fixed the cache key",
+          risk: "Cold start",
+        });
+        expect(yield* send("Review")).toContain("Wait for the human");
+        yield* stages.set(threadId, { stage: "shipping" });
+        expect(yield* send("Ship")).toContain("hub todos add-followup");
+        expect(
+          (yield* engine.getThreadProjection(threadId)).messages
+            .filter((m) => m.role === "user")
+            .map((m) => m.text),
+        ).toEqual(["Discuss", "Proceed", "Status", "Review", "Ship"]);
+      }).pipe(Effect.provide(layer));
+    }),
 );

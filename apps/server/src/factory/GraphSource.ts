@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { compact } from "./ThreadLedger.ts";
 import { record } from "./CheckInSource.ts";
 import { decode, type SourceIO } from "./SourceIO.ts";
 
@@ -101,6 +102,13 @@ export const load = Effect.fn("FactoryGraph.load")(function* (io: SourceIO) {
 });
 
 type Source = Effect.Success<ReturnType<typeof load>>;
+
+export function threadLandmark(title: string) {
+  const name = compact(title, 32).trim();
+  return !name || /^(?:new|untitled)(?: chat| thread| conversation)?$/i.test(name)
+    ? undefined
+    : name;
+}
 
 export function taskLinks(t: Todo) {
   const links = [];

@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { AuthStandardClientScopes, AuthOrchestrationReadScope } from "@t3tools/contracts";
 import { DEFAULT_KEYBINDINGS, compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
@@ -24,6 +25,7 @@ import {
   choice,
   data,
   historicalDecision,
+  focusTime,
   decisionData,
   threadId,
   threads,
@@ -362,6 +364,30 @@ it.each(reviewOptions)(
     await expect.element(page.getByTestId("composer-editor")).toBeVisible();
     board = {
       ...board,
+      stages: [
+        {
+          threadId,
+          stage: "review",
+          runId: null,
+          updatedAt: board.updatedAt,
+          verdict: "Ready to release",
+          whatChanged: "Verified the rollout",
+          decisionNeeded: "Ship now?",
+        },
+      ],
+      reviews: [
+        {
+          threadId,
+          runId: null,
+          verdict: "Ready to release",
+          whatChanged: "Verified the rollout",
+          decisionNeeded: "Ship now?",
+          goal: "Release",
+          verifiedStatus: "All checks passed.",
+          sharpestRisk: "Cold start",
+          safeToClose: null,
+        },
+      ],
       needsYou: [
         ...board.needsYou,
         {
@@ -379,18 +405,26 @@ it.each(reviewOptions)(
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
     await expect.element(button("Ship & settle")).toHaveTextContent("Ship & settle");
     await expect.element(button("Park")).toBeVisible();
-    await expect.element(button("Another round")).not.toBeInTheDocument();
+    await expect.element(button("Ready to release")).toBeVisible();
+    await expect.element(button("Another round")).toBeVisible();
+    (button("Ready to release").element() as HTMLButtonElement).focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByText("Ship now?", { exact: true })).toBeVisible();
+    expect(screen.container.querySelector("[data-review-brief] dd")?.textContent).toBe(
+      "Ready to release",
+    );
+    await userEvent.keyboard("{Enter}");
     await toggle.click();
     await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
     for (const { label } of reviewOptions)
       await expect.element(page.getByRole("button", { name: label, exact: true })).toBeEnabled();
     await toggle.click();
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-    await expect.element(button("Another round")).not.toBeInTheDocument();
+    await expect.element(button("Another round")).toBeVisible();
     await expect
       .element(page.getByRole("button", { name: "Next request" }))
       .not.toBeInTheDocument();
-    if (id === "continue") await toggle.click();
+
     await button(label).click();
     await expect
       .poll(() => responses)
@@ -401,6 +435,84 @@ it.each(reviewOptions)(
     await expect.poll(() => screen.container.querySelector("[data-pending-decision]")).toBeNull();
   },
 );
+
+it("sends a plan to work once and shows waiting reasons outside Now", async () => {
+  const plan = {
+    ...choice,
+    kind: "send_to_work" as const,
+    source: "threads" as const,
+    title: "Plan",
+    id: "plan:" + threadId,
+    incidentId: null,
+    options: [{ id: "work", label: "Send to work", recommended: true, requireReason: false }],
+  };
+  const base = data();
+  const replies: unknown[] = [];
+  const updatedAt = base.updatedAt;
+  const startedAt = DateTime.makeUnsafe(Date.parse(focusTime) - 25 * 60_000);
+  const fixtures = threads.map((t, i) =>
+    i === 4
+      ? {
+          ...t,
+          updatedAt: startedAt,
+          runs: t.runs.map((r) => ({
+            ...r,
+            status: "running" as const,
+            startedAt,
+            requestedAt: startedAt,
+            completedAt: null,
+          })),
+        }
+      : t,
+  );
+  await using screen = await openFocus(
+    310,
+    {
+      focusApi: async (request) => {
+        if (new URL(request.url).pathname === "/api/factory/ops-action") {
+          replies.push(await request.json());
+          return Response.json({ threadId, environmentId });
+        }
+        return Response.json({
+          ...base,
+          needsYou: [],
+          planActions: replies.length ? [] : [plan],
+          stages: [
+            { threadId, stage: replies.length ? "working" : "plan", updatedAt, runId: null },
+            {
+              threadId: threads[2]!.id,
+              stage: "waiting",
+              waitingOn: "CI checks",
+              updatedAt,
+              runId: null,
+            },
+            { threadId: threads[3]!.id, stage: "working", updatedAt, runId: null },
+          ],
+        });
+      },
+    },
+    fixtures,
+  );
+  refresh();
+  await expect.element(button("Send to work")).toBeEnabled();
+  await button("Send to work").click();
+  await expect
+    .poll(() => replies)
+    .toEqual([{ threadId, environmentId, id: plan.id, revision: plan.revision, optionId: "work" }]);
+  refresh();
+  await expect.element(button("Send to work")).not.toBeInTheDocument();
+  const working = page.getByRole("button", { name: /^Working/ }).first();
+  if (working.element().getAttribute("aria-expanded") === "false") await working.click();
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector("[data-waiting-on]")?.textContent).toContain("CI checks"),
+  );
+  const row = screen.container.querySelector("[data-waiting-on]")!.previousElementSibling!;
+  expect(row.textContent).toContain(threads[2]!.title);
+  expect(row.textContent).not.toContain("Done");
+  await expect
+    .element(page.getByRole("button", { name: /^Now/ }).first())
+    .toHaveTextContent("Now2");
+});
 
 const button = (name: string) => page.getByRole("button", { name, exact: true });
 const openGraph = async () => {

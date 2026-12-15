@@ -8,6 +8,7 @@ import { ChevronLeftIcon, ChevronRightIcon, MessageCircleQuestionIcon } from "lu
 import { useRef, useState } from "react";
 import { focusEnvironment } from "../../state/focus";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
 import { TaskMarkdown } from "../graph/TaskMarkdown";
@@ -95,7 +96,16 @@ function DecisionRequest({
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "changed">("idle");
   const [error, setError] = useState<string | null>(null);
   const review = item.kind === "review_budget";
+  // A plan has one answer and nothing to read, so it stays a single bar.
+  const plan = item.kind === "send_to_work";
+  const full = plan || summary.actions.length > 1;
+  const open = plan ? confirm !== null || error !== null : expanded;
   const disabled = !fresh || !canOperateThread || status !== "idle";
+  const blocked = !canOperateThread ? (
+    <T>You have read-only access</T>
+  ) : !fresh ? (
+    <T>Waiting for current data</T>
+  ) : null;
   const submit = async (option: Choice) => {
     if (disabled || inFlight.current || (option.requireReason && !reason.trim())) return;
     inFlight.current = true;
@@ -154,55 +164,56 @@ function DecisionRequest({
           }
         }}
       >
-        <Collapsible open={expanded} onOpenChange={setExpanded}>
-          <div className="flex min-w-0 items-center gap-1 px-1">
+        <Collapsible open={open} onOpenChange={setExpanded}>
+          {/* The answers come last, so a narrow composer wraps them whole onto their own row. */}
+          <div className={cn("flex min-w-0 items-center gap-1 px-1", full && "flex-wrap")}>
             {nodeId ? <ThreadGraphButton nodeId={nodeId} /> : null}
-            <CollapsibleTrigger
-              render={<ComposerBanner.Row render={<button type="button" />} />}
-              className="flex-1"
-              aria-label={summary.title}
-              title={summary.title}
-            >
-              <ComposerBanner.Icon>
-                <MessageCircleQuestionIcon className="size-3.5" />
-              </ComposerBanner.Icon>
-              <ComposerBanner.Content>
-                <span
-                  className={
-                    expanded ? "text-sm font-medium wrap-anywhere" : "truncate font-medium"
-                  }
-                  dir="auto"
-                >
-                  {summary.title}
-                </span>
-              </ComposerBanner.Content>
-              <ComposerBanner.Actions>
-                <ComposerBanner.ToggleIcon expanded={expanded} />
-              </ComposerBanner.Actions>
-            </CollapsibleTrigger>
-            {!expanded && !confirm
-              ? summary.actions.map(({ option, label }) => (
-                  <Button
-                    key={option.id}
-                    size="xs"
-                    variant={option.recommended ? "default" : "outline"}
+            {plan ? (
+              <ComposerBanner.Row className="min-w-16 flex-1">
+                <ComposerBanner.Icon>
+                  <MessageCircleQuestionIcon className="size-3.5" />
+                </ComposerBanner.Icon>
+                <ComposerBanner.Content>
+                  <span className="shrink-0 font-medium" dir="auto">
+                    {summary.title}
+                  </span>
+                  {blocked ? (
+                    <>
+                      <ComposerBanner.Separator />
+                      <span role="status" className="truncate text-muted-foreground">
+                        {blocked}
+                      </span>
+                    </>
+                  ) : null}
+                </ComposerBanner.Content>
+              </ComposerBanner.Row>
+            ) : (
+              <CollapsibleTrigger
+                render={<ComposerBanner.Row render={<button type="button" />} />}
+                className={cn("flex-1", full && "min-w-40")}
+                aria-label={summary.title}
+                title={summary.title}
+              >
+                <ComposerBanner.Icon>
+                  <MessageCircleQuestionIcon className="size-3.5" />
+                </ComposerBanner.Icon>
+                <ComposerBanner.Content>
+                  <span
                     className={
-                      count > 1 && !option.recommended
-                        ? "max-w-[40%] @max-[400px]:hidden"
-                        : "max-w-[40%]"
+                      expanded ? "text-sm font-medium wrap-anywhere" : "truncate font-medium"
                     }
-                    ref={option.recommended ? recommended : undefined}
-                    aria-label={option.label}
-                    title={option.label}
-                    disabled={disabled}
-                    onClick={() => choose(option)}
+                    dir="auto"
                   >
-                    <span className="truncate">{label}</span>
-                  </Button>
-                ))
-              : null}
+                    {summary.title}
+                  </span>
+                </ComposerBanner.Content>
+                <ComposerBanner.Actions>
+                  <ComposerBanner.ToggleIcon expanded={expanded} />
+                </ComposerBanner.Actions>
+              </CollapsibleTrigger>
+            )}
             {count > 1 ? (
-              <>
+              <span className="flex flex-none items-center gap-1">
                 <Button
                   size="icon-xs"
                   variant="ghost-muted"
@@ -225,7 +236,30 @@ function DecisionRequest({
                 >
                   <ChevronRightIcon />
                 </Button>
-              </>
+              </span>
+            ) : null}
+            {!confirm && (plan || !expanded) && summary.actions.length > 0 ? (
+              <div
+                className={
+                  full ? "ms-auto flex max-w-full flex-wrap justify-end gap-1" : "contents"
+                }
+              >
+                {summary.actions.map(({ option, label }) => (
+                  <Button
+                    key={option.id}
+                    size="xs"
+                    variant={option.recommended || plan ? "default" : "outline"}
+                    className={full ? "flex-none" : "max-w-[40%]"}
+                    ref={option.recommended || plan ? recommended : undefined}
+                    aria-label={option.label}
+                    title={option.label}
+                    disabled={disabled}
+                    onClick={() => choose(option)}
+                  >
+                    <span className="truncate">{label}</span>
+                  </Button>
+                ))}
+              </div>
             ) : null}
           </div>
           <CollapsiblePanel>
@@ -239,7 +273,7 @@ function DecisionRequest({
                 {item.deadlineAt ? (
                   <p className="text-muted-foreground">{focusTime(item.deadlineAt, true)}</p>
                 ) : null}
-                {review ? (
+                {plan ? null : review ? (
                   <p className="text-foreground/90">{summary.description}</p>
                 ) : item.recommendation ? (
                   <p className="whitespace-pre-line text-foreground/90">
@@ -251,7 +285,7 @@ function DecisionRequest({
                     <bdi>{item.recommendation}</bdi>
                   </p>
                 ) : null}
-                {!review && item.consequenceOfDelay ? (
+                {!review && !plan && item.consequenceOfDelay ? (
                   <p className="text-foreground/90">
                     <span className="me-2 font-medium text-muted-foreground">
                       <T>If this waits</T>
@@ -259,7 +293,7 @@ function DecisionRequest({
                     <bdi>{item.consequenceOfDelay}</bdi>
                   </p>
                 ) : null}
-                {item.options.length > 0 && !confirm ? (
+                {item.options.length > 0 && !confirm && !plan ? (
                   <div className="pt-1">
                     {!review ? (
                       <p className="mb-1 text-muted-foreground">
@@ -325,13 +359,7 @@ function DecisionRequest({
                   </div>
                 ) : null}
                 <div role="status" className="text-muted-foreground empty:hidden">
-                  {!canOperateThread ? (
-                    <T>You have read-only access</T>
-                  ) : !fresh ? (
-                    <T>Waiting for current data</T>
-                  ) : status === "saving" ? (
-                    <T>Submitting…</T>
-                  ) : null}
+                  {(plan ? null : blocked) ?? (status === "saving" ? <T>Submitting…</T> : null)}
                 </div>
                 {error ? (
                   <div role="alert" className="text-destructive">

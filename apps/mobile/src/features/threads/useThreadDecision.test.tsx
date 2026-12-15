@@ -24,13 +24,23 @@ const request: FocusItem = {
   ],
 };
 
-it.each(["finish", "continue", "park"])(
-  "starts collapsed and submits the mobile review action %s once",
+it.each(["finish", "continue", "park", "work"])(
+  "starts collapsed and submits the mobile stage action %s once",
   async (id) => {
+    const plan = id === "work";
+    const prompt: FocusItem = plan
+      ? {
+          ...request,
+          id: "plan",
+          title: "Plan",
+          kind: "send_to_work",
+          options: [{ id: "work", label: "Send to work", recommended: true, requireReason: false }],
+        }
+      : request;
     const answers: FactoryOpsAction[] = [];
     let panel!: ReturnType<typeof useThreadDecision>;
     function Harness({ enabled }: { enabled: boolean }) {
-      const current = useThreadDecision(request, enabled, async (input) => {
+      const current = useThreadDecision(prompt, enabled, async (input) => {
         answers.push(input);
         return AsyncResult.success(thread);
       });
@@ -43,21 +53,22 @@ it.each(["finish", "continue", "park"])(
     using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
     act(() => root.render(<Harness enabled={false} />));
     expect(panel.expanded).toBe(false);
-    expect(panel.quickActions.map((a) => a.label)).toEqual(["Ship & settle", "Park"]);
+    const labels = plan ? ["Send to work"] : ["Ship & settle", "Another round", "Park"];
+    expect(panel.quickActions.map((a) => a.label)).toEqual(labels);
     const option = panel.options.find((o) => o.id === id)!;
     await act(async () => {
       await panel.choose(option);
     });
     act(() => root.render(<Harness enabled />));
     act(panel.toggle);
-    expect(panel.expanded).toBe(true);
-    expect(panel.quickActions).toEqual([]);
-    expect(panel.options.map((o) => o.label)).toEqual(["Ship & settle", "Another round", "Park"]);
+    expect(panel.expanded).toBe(!plan);
+    expect(panel.quickActions.map((a) => a.label)).toEqual(plan ? labels : []);
+    expect(panel.options.map((o) => o.label)).toEqual(labels);
     expect(answers).toEqual([]);
     await act(async () => {
       await Promise.all([panel.choose(option), panel.choose(option)]);
     });
-    expect(answers).toEqual([{ ...thread, id: "review", revision: "rev", optionId: id }]);
+    expect(answers).toEqual([{ ...thread, id: prompt.id, revision: "rev", optionId: id }]);
     expect(panel.state).toBe("saved");
     expect(panel.quickActions).toEqual([]);
   },

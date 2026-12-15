@@ -2,6 +2,7 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import {
   defaultFocusExpansion,
+  focusRowLabel,
   focusTime,
   focusCountdown,
   selectCustomerWatch,
@@ -171,6 +172,7 @@ export function ThreadFocusShelf({
   pane: "screen" | "sidebar";
 }) {
   const gt = useGT();
+  const m = useMessages();
   const navigation = useNavigation();
   const status = useShelfStatus();
   const { kind, view, expanded } = item;
@@ -209,6 +211,18 @@ export function ThreadFocusShelf({
   if (kind === "watch") return <MobileWatch items={view.watch} actions={actions} />;
   if (kind === "brief")
     return item.brief ? <MobileBrief key={item.key} row={item.brief} actions={actions} /> : null;
+  if (kind === "waitingOn")
+    return item.brief ? (
+      <Text
+        numberOfLines={2}
+        className={cn(
+          "-mt-1 pb-2 text-xs text-foreground-muted",
+          pane === "sidebar" ? "px-3" : "px-5",
+        )}
+      >
+        {focusRowLabel(item.brief, m)}
+      </Text>
+    ) : null;
   if (kind === "extraBlocked")
     return (
       <Pressable
@@ -364,7 +378,9 @@ function MobileBrief({ row, actions }: { row: FocusRow; actions: MobileActions }
   const { overview, thread } = row;
   const safe = overview?.safeToClose ?? null;
   const readOnly = row.receded || !actions.canOperate(thread.environmentId);
-  const outcome = workflowOneLine(overview?.whatChanged || overview?.goal || "") || thread.title;
+  const outcome =
+    workflowOneLine(overview?.verdict || overview?.whatChanged || overview?.goal || "") ||
+    thread.title;
   const settle = readOnly ? null : (
     <Pressable
       accessibilityRole="button"
@@ -410,14 +426,26 @@ function MobileBrief({ row, actions }: { row: FocusRow; actions: MobileActions }
       </View>
       {expanded ? (
         <View className="gap-2 border-t border-border px-1.5 pt-2 pb-1">
+          {/* The packet reads in decision order. The goal is context, so it closes the list. */}
           {[
-            [gt`Goal`, overview?.goal ?? thread.title],
-            [gt`What changed`, overview?.whatChanged],
-            [gt`Verified`, overview?.verifiedStatus],
-            [gt`Sharpest risk`, overview?.sharpestRisk],
-          ].map(([label, body]) => (
+            ...(overview?.verdict ? [[gt`Verdict`, overview.verdict, true] as const] : []),
+            [gt`What changed`, overview?.whatChanged] as const,
+            [gt`Verified`, overview?.verifiedStatus] as const,
+            [gt`Sharpest risk`, overview?.sharpestRisk] as const,
+            ...(overview?.decisionNeeded
+              ? [[gt`Decision needed`, overview.decisionNeeded, true] as const]
+              : []),
+            [gt`Goal`, overview?.goal ?? thread.title] as const,
+          ].map(([label, body, lead]) => (
             <View key={label}>
-              <Text className="text-xs font-t3-medium text-foreground-muted">{label}</Text>
+              <Text
+                className={cn(
+                  "text-xs font-t3-medium",
+                  lead ? "text-foreground" : "text-foreground-muted",
+                )}
+              >
+                {label}
+              </Text>
               <TaskMarkdown text={body || gt`Not reported`} />
             </View>
           ))}

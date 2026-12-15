@@ -14344,5 +14344,10 @@
   "ca8c4658341b4daa": ["Marquer ", ["landmark"], " comme terminée dans Check-In ?"],
   "5ecf4ad2b003c0c6": "Laisser ouverte",
   "cc21a0738c669cc1": "Rechercher des tâches…",
-  "b2b12519d38db6ae": "En attente de place"
+  "b2b12519d38db6ae": "En attente de place",
+  "e7ffaf5bfaa0be17": ["En attente · ", ["reason"]],
+  "f9aa6dc62e2285c3": "Lancer le travail",
+  "f1e1dc74eb233c16": "Plan",
+  "72b4e0dcb665ec04": "Verdict",
+  "59cf03893b8a2e8b": "Décision requise"
 }

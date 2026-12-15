@@ -34,9 +34,11 @@ export const make = Effect.gen(function* () {
     sessionId?: string,
   ) {
     const { board, targets } = current;
-    const item = [...board.needsYou, ...(board.reviewActions ?? [])].find(
-      (r) => r.id === input.id && r.threadId === input.threadId,
-    );
+    const item = [
+      ...board.needsYou,
+      ...(board.reviewActions ?? []),
+      ...(board.planActions ?? []),
+    ].find((r) => r.id === input.id && r.threadId === input.threadId);
     const target = targets.get(input.id);
     const choice = item?.options.find((o) => o.id === input.optionId);
     if (
@@ -52,6 +54,7 @@ export const make = Effect.gen(function* () {
     const reason = input.reason?.trim();
     if (choice.requireReason && !reason) return yield* invalid("This choice needs a reason.");
     switch (target.type) {
+      case "work":
       case "review": {
         const common = {
           threadId: item.threadId,
@@ -64,9 +67,9 @@ export const make = Effect.gen(function* () {
               type: "thread.interaction-mode.set",
               interactionMode: "plan",
             });
-          if (choice.id === "finish") {
+          if (choice.id === "finish" || choice.id === "work") {
             const linked = board.taskLinks?.find((t) => t.threadId === item.threadId);
-            if (linked?.phase === "completed") {
+            if (choice.id === "finish" && linked?.phase === "completed") {
               yield* threads.settleThread({ ...common, byOwnAgent: false });
               return;
             }
@@ -82,7 +85,10 @@ export const make = Effect.gen(function* () {
               messageId: MessageId.make(common.commandId),
               createdBy: "agent",
               creationSource: "server",
-              text: "Ship & settle. Complete the agreed work, merge or deploy where authorized, verify the outcome and report it. If already shipped, verify it. On success call t3_thread_organize with action settle for this thread. If checks fail or approval is missing, keep the thread open and explain the blocker.",
+              text:
+                choice.id === "work"
+                  ? "Send to work. Execute the agreed plan autonomously end-to-end, including implementation, remote tests and internal review. Use t3_thread_stage for external waits and return a structured review packet when the work is ready for my decision."
+                  : "Ship & settle. Complete the agreed work, merge or deploy where authorized, verify the outcome and report it. If already shipped, verify it. On success call t3_thread_organize with action settle for this thread. If checks fail or approval is missing, keep the thread open and explain the blocker.",
               attachments: [],
               dispatchMode: { type: "queue_after_active" },
             });

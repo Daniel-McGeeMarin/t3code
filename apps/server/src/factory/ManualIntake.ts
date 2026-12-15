@@ -2,6 +2,7 @@ import type { OrchestrationV2Run } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import { threadLandmark } from "./GraphSource.ts";
 import type * as CheckInDeliveries from "./CheckInDeliveries.ts";
 import { compact, humanMessage } from "./ThreadLedger.ts";
 
@@ -57,7 +58,13 @@ export const make = Effect.fn("ManualIntake.make")(function* (
       if (linked.size >= 4096) linked.delete(linked.values().next().value!);
       linked.add(threadId);
       yield* deliveries
-        .enroll(threadId, title, description, first.errand ? "errand" : "task")
+        .enroll(
+          threadId,
+          title,
+          description,
+          first.errand ? "errand" : "task",
+          threadLandmark(first.title),
+        )
         .pipe(Effect.onError(() => Effect.sync(() => linked.delete(threadId))));
     },
     (effect) =>

@@ -14303,5 +14303,10 @@
   "ca8c4658341b4daa": ["¿Marcar ", ["landmark"], " como completada en Check-In?"],
   "5ecf4ad2b003c0c6": "Mantener abierta",
   "cc21a0738c669cc1": "Buscar tareas…",
-  "b2b12519d38db6ae": "En espera de un espacio"
+  "b2b12519d38db6ae": "En espera de un espacio",
+  "e7ffaf5bfaa0be17": ["En espera · ", ["reason"]],
+  "f9aa6dc62e2285c3": "Empezar a trabajar",
+  "f1e1dc74eb233c16": "Plan",
+  "72b4e0dcb665ec04": "Veredicto",
+  "59cf03893b8a2e8b": "Decisión necesaria"
 }

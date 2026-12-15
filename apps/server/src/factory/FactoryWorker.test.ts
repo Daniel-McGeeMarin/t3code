@@ -58,6 +58,17 @@ function harness(loseFirstReceipt = false) {
             stdout: JSON.stringify({ ok: true, todo: { id, status: "done", owner: "alice" } }),
           });
         }
+        if (args[4] === "PATCH") {
+          const patch = JSON.parse(stdin!);
+          requests.push({ path: args[5], ...patch });
+          return Effect.succeed({
+            ...successfulProcess,
+            stdout: JSON.stringify({
+              ok: true,
+              todo: { id: "original", owner: "alice", status: "active" },
+            }),
+          });
+        }
         const data = JSON.parse(stdin!) as { source_key: string };
         if (args[5]?.endsWith("/threads")) {
           tags.push(data);
@@ -131,7 +142,10 @@ it.effect(
         creationSource: "mobile",
         tags: ["other", "errand"],
       });
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE orchestration_v2_projection_threads SET title='New thread' WHERE thread_id=${run.threadId}`;
       yield* worker.enroll({ threadId: run.threadId });
+      expect(test.requests[0]).not.toHaveProperty("landmark");
       expect(test.requests).toMatchObject([
         {
           kind: "errand",
@@ -170,6 +184,7 @@ it.effect("admits real work once, ignoring a short Q&A and synthetic messages", 
         owner: "alice",
         source_key: "t3-thread:chat",
         title: "Plan work",
+        landmark: "Plan work",
         description: "Test\nthis\nLatest turn completed.",
         t3_thread_id: "chat",
         t3_environment_id: environmentId,
@@ -387,11 +402,54 @@ it.effect("completes only owned primary links, once, after the requested shipmen
       },
     );
     yield* sql`INSERT INTO review_decisions(thread_id,choice,updated_at,token) VALUES('ship','finish',${time},'decision')`;
+    yield* sql`INSERT INTO thread_stages(thread_id,stage,updated_at) VALUES('ship','shipping',${time})`;
     yield* worker.drain();
     expect(test.finished).toEqual([]);
     yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"settledOverride":"settled","settledAt":"2099-01-01"}'`;
     yield* worker.drain();
     yield* worker.drain();
     expect(test.finished).toEqual(["release"]);
+    expect(yield* sql`SELECT 1 FROM thread_stages WHERE thread_id='ship'`).toEqual([]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("coalesces real title changes, clips landmarks, and never echoes a Graph rename", () =>
+  Effect.gen(function* () {
+    const test = harness();
+    const worker = yield* test.worker;
+    const sql = yield* SqlClient.SqlClient;
+    yield* thread("primary");
+    const task = {
+      id: "original",
+      title: "Name",
+      status: "active",
+      revision: 3,
+      owner: "alice",
+      t3_thread_id: "primary",
+      t3_environment_id: environmentId,
+      landmark: "Task name",
+    };
+    test.existing.push(
+      task,
+      { ...task, id: "other", owner: "other" },
+      { ...task, id: "remote", t3_environment_id: "remote" },
+      {
+        ...task,
+        id: "past",
+        t3_thread_id: "new",
+        t3_threads: [{ thread_id: "primary", role: "related" }],
+      },
+    );
+    yield* sql`UPDATE orchestration_v2_projection_threads SET title='Task name'`;
+    yield* worker.drain();
+    expect(test.requests).toEqual([]);
+    yield* sql`UPDATE orchestration_v2_projection_threads SET title='Other name'`;
+    const title = "A long but descriptive task name for the release";
+    yield* sql`UPDATE orchestration_v2_projection_threads SET title=${title}`;
+    yield* worker.drain();
+    yield* worker.drain();
+    expect(test.requests).toEqual([
+      { path: "/original", landmark: title.slice(0, 32).trim(), expected_revision: 3 },
+    ]);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

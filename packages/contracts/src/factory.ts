@@ -117,6 +117,7 @@ export const FocusItem = Schema.Struct({
     "needs_human",
     "decision",
     "review_budget",
+    "send_to_work",
     "handoff",
     "indeterminate",
   ]),
@@ -228,10 +229,50 @@ const executionPhase = Schema.Literals([
   "ready_for_review",
   "completed",
 ]);
+export const ThreadStage = Schema.Literals(["plan", "working", "waiting", "review", "shipping"]);
+export type ThreadStage = typeof ThreadStage.Type;
+const stageText = Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2000)));
+export const ThreadStageInput = Schema.Struct({
+  stage: ThreadStage,
+  waitingOn: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(240))),
+  verdict: stageText,
+  whatChanged: stageText,
+  verified: stageText,
+  risk: stageText,
+  decisionNeeded: stageText,
+});
+export type ThreadStageInput = typeof ThreadStageInput.Type;
+export const FocusStage = Schema.Struct({
+  ...ThreadStageInput.fields,
+  threadId: ThreadId,
+  runId: nullable,
+  updatedAt: Schema.String,
+});
+export type FocusStage = typeof FocusStage.Type;
+
+const acknowledgement =
+  /^\s*(?:copy(?: that)?|ack(?:nowledged)?|got it|understood|roger(?: that)?|sounds good|thanks|done|ok(?:ay)?)[.! ,—-]*$/i;
+
+export function isReportAcknowledgement(line: string) {
+  return acknowledgement.test(line);
+}
+
+export function hasChangeSummary(text: string, source: "legacy" | "packet" = "legacy") {
+  const summary = text.trim();
+  return (
+    (source === "packet" || summary.length > 12) &&
+    !/^no change summary recorded[.]?$/i.test(summary) &&
+    !isReportAcknowledgement(summary) &&
+    /\p{L}/u.test(summary)
+  );
+}
+
 export const FocusOverview = Schema.Struct({
   threadId: ThreadId,
   runId: nullable,
   goal: Schema.String,
+  verdict: Schema.optionalKey(Schema.String),
+  decisionNeeded: Schema.optionalKey(Schema.String),
   whatChanged: Schema.String,
   verifiedStatus: Schema.String,
   sharpestRisk: Schema.String,
@@ -244,6 +285,8 @@ const slotUsage = {
   incidentBorrowed: Schema.optionalKey(Schema.Int),
 };
 export const FactoryOpsStrip = Schema.Struct({
+  stages: Schema.optionalKey(Schema.Array(FocusStage)),
+  planActions: Schema.optionalKey(Schema.Array(FocusItem)),
   reviews: Schema.optionalKey(Schema.Array(FocusOverview)),
   planning: Schema.optionalKey(Schema.Array(ThreadId)),
   shipping: Schema.optionalKey(Schema.Array(ThreadId)),
@@ -420,6 +463,11 @@ export const FactoryGraphAction = Schema.Union([
   }),
   Schema.Struct({ ...subject, action: Schema.Literal("priority"), priority }),
   Schema.Struct({ ...subject, action: Schema.Literal("bump") }),
+  Schema.Struct({
+    ...subject,
+    action: Schema.Literal("rename"),
+    landmark: Schema.NonEmptyString.check(Schema.isMaxLength(32)),
+  }),
   Schema.Struct({
     ...subject,
     action: Schema.Literal("discuss"),

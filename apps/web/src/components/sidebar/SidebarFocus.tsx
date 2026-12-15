@@ -15,6 +15,8 @@ import { useSidebar } from "../ui/sidebar";
 import { Link, useLocation, useRouter } from "@tanstack/react-router";
 import {
   focusLanes,
+  focusRowLabel,
+  focusWaitingReason,
   focusTime,
   focusCountdown,
   selectFocus,
@@ -27,6 +29,7 @@ import {
   type FocusShelf,
 } from "@t3tools/client-runtime/state/focus";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { workflowOneLine } from "@t3tools/client-runtime/workflows";
 import { useWatchActions } from "../../hooks/useWatchActions";
 import { T, useGT, useMessages } from "gt-react";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
@@ -170,6 +173,7 @@ export function FocusShelves({
   renderRow: (row: FocusRow, lane: FocusLane) => ReactNode;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const { view, expanded } = focus;
   if (!view) return null;
   if (view.empty)
@@ -241,6 +245,15 @@ export function FocusShelves({
                   {renderRow(row, lane)}
                   {lane === "review" || lane === "waiting" ? (
                     <ReviewBrief row={row} actions={actions} />
+                  ) : focusWaitingReason(row, lane) ? (
+                    <li
+                      data-thread-selection-safe
+                      data-waiting-on=""
+                      className="mx-1 -mt-0.5 mb-1 line-clamp-2 px-2.5 text-2xs/4 text-sidebar-muted-foreground wrap-anywhere"
+                      dir="auto"
+                    >
+                      {focusRowLabel(row, m)}
+                    </li>
                   ) : null}
                 </Fragment>
               ))
@@ -406,6 +419,7 @@ function ReviewBrief({ row, actions }: { row: FocusRow; actions: FocusActions })
   const ref = { environmentId: thread.environmentId, threadId: thread.id };
   const disabled = row.receded || !actions.canOperate(ref.environmentId);
   const safe = overview?.safeToClose ?? null;
+  const verdict = workflowOneLine(overview?.verdict ?? "");
   return (
     <li
       data-thread-selection-safe
@@ -425,13 +439,13 @@ function ReviewBrief({ row, actions }: { row: FocusRow; actions: FocusActions })
           onClick={() => setExpanded(!expanded)}
         >
           <ListChecksIcon className="hidden size-3.5 shrink-0 @3xs/brief:block" aria-hidden />
-          <span className="grow">
-            <T>Overview</T>
+          <span className="min-w-0 grow truncate" dir="auto">
+            {verdict && !expanded ? verdict : <T>Overview</T>}
           </span>
           {safe !== null ? (
             <span
               className={cn(
-                "text-right text-balance",
+                "shrink-0 text-right text-balance",
                 safe ? "text-success-foreground" : "text-status-attention",
               )}
             >
@@ -446,17 +460,22 @@ function ReviewBrief({ row, actions }: { row: FocusRow; actions: FocusActions })
         {expanded ? (
           <>
             <dl className="space-y-3 border-t border-sidebar-border/60 px-2.5 py-3 leading-relaxed text-sidebar-foreground">
+              {/* The packet reads in decision order. The goal is context, so it closes the list. */}
               {[
-                [gt`Goal`, overview?.goal ?? thread.title],
-                [gt`What changed`, overview?.whatChanged],
-                [gt`Verified`, overview?.verifiedStatus],
-                [gt`Sharpest risk`, overview?.sharpestRisk],
-              ].map(([label, value]) => (
+                ...(overview?.verdict ? [[gt`Verdict`, overview.verdict, true] as const] : []),
+                [gt`What changed`, overview?.whatChanged] as const,
+                [gt`Verified`, overview?.verifiedStatus] as const,
+                [gt`Sharpest risk`, overview?.sharpestRisk] as const,
+                ...(overview?.decisionNeeded
+                  ? [[gt`Decision needed`, overview.decisionNeeded, true] as const]
+                  : []),
+                [gt`Goal`, overview?.goal ?? thread.title] as const,
+              ].map(([label, value, lead]) => (
                 <div key={label}>
                   <dt className="mb-1 text-2xs font-medium text-sidebar-muted-foreground">
                     {label}
                   </dt>
-                  <dd className="min-w-0">
+                  <dd className={cn("min-w-0", lead && "font-medium")}>
                     {value ? (
                       <TaskMarkdown text={value} environmentId={thread.environmentId} compact />
                     ) : (

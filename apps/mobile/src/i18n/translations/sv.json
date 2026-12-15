@@ -14157,5 +14157,10 @@
   "ca8c4658341b4daa": ["Markera ", ["landmark"], " som klar i Check-In?"],
   "5ecf4ad2b003c0c6": "Lämna öppen",
   "cc21a0738c669cc1": "Sök uppgifter…",
-  "b2b12519d38db6ae": "Väntar på plats"
+  "b2b12519d38db6ae": "Väntar på plats",
+  "e7ffaf5bfaa0be17": ["Väntar · ", ["reason"]],
+  "f9aa6dc62e2285c3": "Starta arbetet",
+  "f1e1dc74eb233c16": "Plan",
+  "72b4e0dcb665ec04": "Slutsats",
+  "59cf03893b8a2e8b": "Beslut krävs"
 }

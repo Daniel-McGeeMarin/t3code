@@ -606,6 +606,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             snoozed={item.item.snoozed}
             pinned={item.item.pinned}
             receded={item.item.receded}
+            focusWaiting={item.item.focusWaiting}
             highPriority={item.item.highPriority === true}
             wokeAt={item.item.wokeAt}
             snoozePresetMinute={item.snoozePresetMinute}

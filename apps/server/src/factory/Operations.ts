@@ -186,37 +186,65 @@ export const make = Effect.gen(function* () {
         [mode === "local" ? load(mode) : refresh(mode), dependencyGraph.focus(mode)],
         { concurrency: 2 },
       );
+    const stages = new Map(details.stages.map((row) => [row.threadId, row]));
+    const planning = details.stages.filter((s) => s.stage === "plan").map((s) => s.threadId);
+    const plans = new Set(planning);
+    if (board.sources.checkin.status === "fresh") {
+      for (const task of details.taskLinks)
+        if (task.planReady && !task.errand && !stages.has(task.threadId)) plans.add(task.threadId);
+      for (const slot of board.activeSlots.items)
+        if (slot.lane === "now" && slot.source === "checkin" && !stages.has(slot.threadId))
+          plans.add(slot.threadId);
+    }
+    const candidates = encodeJson([...plans, ...details.reviews.map((r) => r.threadId)]);
     const threads = yield* sql<{
       id: string;
+      updatedAt: string;
+      runId: string | null;
+      status: string | null;
       choice: string | null;
       token: string | null;
-      updatedAt: string;
-    }>`SELECT t.thread_id id,d.choice,d.token,t.updated_at updatedAt FROM orchestration_v2_projection_threads t
+    }>`SELECT t.thread_id id,t.updated_at updatedAt,r.run_id runId,r.status,d.choice,d.token FROM orchestration_v2_projection_threads t
       LEFT JOIN review_decisions d ON d.thread_id=t.thread_id
-      WHERE t.thread_id IN (SELECT thread_id FROM review_decisions UNION ALL SELECT value FROM json_each(${encodeJson(details.reviews.map((r) => r.threadId))}))
+      LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=(SELECT run_id FROM orchestration_v2_projection_runs
+        WHERE thread_id=t.thread_id ORDER BY ordinal DESC LIMIT 1)
+      WHERE t.thread_id IN (SELECT value FROM json_each(${candidates}))
         AND t.deleted_at IS NULL AND t.archived_at IS NULL AND json_extract(t.payload_json,'$.settledOverride') IS NOT 'settled'
         AND json_extract(t.payload_json,'$.settledAt') IS NULL AND coalesce(json_extract(t.payload_json,'$.snoozedUntil'),'')<=${yield* nowIso}`;
-    const planning = threads.filter((r) => r.choice === "continue").map((r) => ThreadId.make(r.id));
-    const available = new Map(threads.filter((t) => !t.token).map((t) => [t.id, t.updatedAt]));
+    const reviewable = new Set(details.reviews.map((r) => r.threadId));
     const reviewActions: FocusItem[] = [];
-    for (const { threadId, runId } of details.reviews) {
-      const updatedAt = available.get(threadId);
-      if (!updatedAt) continue;
-      const id = "ready:" + threadId;
-      targets.set(id, { type: "review", runId, updatedAt });
-      reviewActions.push({
+    const planActions: FocusItem[] = [];
+    for (const row of threads) {
+      const threadId = ThreadId.make(row.id);
+      const { runId, updatedAt } = row;
+      const stage = stages.get(threadId);
+      const review = reviewable.has(threadId);
+      if (row.token && (review || row.choice !== "continue")) continue;
+      if (
+        !stage &&
+        !review &&
+        row.status &&
+        !["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(row.status)
+      )
+        continue;
+      const id = (review ? "ready:" : "plan:") + threadId;
+      const stageRevision = digest(stage);
+      targets.set(id, { type: review ? "review" : "work", runId, updatedAt, stageRevision });
+      (review ? reviewActions : planActions).push({
         id,
         threadId,
         environmentId,
-        kind: "review_budget",
-        source: "threads",
-        revision: digest(id, runId, updatedAt),
-        title: "Ready for review",
+        kind: review ? "review_budget" : "send_to_work",
+        source: stage || review ? "threads" : "checkin",
+        revision: digest(id, runId, updatedAt, stageRevision),
+        title: review ? "Ready for review" : "Plan",
         recommendation: "",
         consequenceOfDelay: "",
         incidentId: null,
         deadlineAt: null,
-        options: reviewChoices,
+        options: review
+          ? reviewChoices
+          : [{ id: "work", label: "Send to work", recommended: true, requireReason: false }],
       });
     }
     const fixByGeneration = new Map<string, string>();
@@ -237,7 +265,8 @@ export const make = Effect.gen(function* () {
         ...board,
         ...details,
         planning,
-        shipping: threads.filter((r) => r.choice === "finish").map((r) => ThreadId.make(r.id)),
+        shipping: details.stages.filter((s) => s.stage === "shipping").map((s) => s.threadId),
+        planActions,
         reviewActions,
         incidents: board.incidents.map(attachContext),
         customerWatchHistory: (board.customerWatchHistory ?? []).map(attachContext),

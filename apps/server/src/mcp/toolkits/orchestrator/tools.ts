@@ -1,5 +1,7 @@
 import {
   LedgerNoteInput,
+  ThreadStageInput,
+  FocusStage,
   ArtifactPublishInput,
   ArtifactAwaitInput,
   DetourInput,
@@ -411,6 +413,13 @@ const factoryTool = {
   dependencies,
 };
 const entryId = Schema.Struct({ entryId: Schema.String });
+const Stage = Tool.make("t3_thread_stage", {
+  ...factoryTool,
+  description:
+    "Set this thread’s current stage. Wait for the human to send a plan to work. Waiting requires a short waitingOn reason. Enter review only for a genuine decision with verdict, whatChanged, verified if available, and either risk or decisionNeeded. Shipping requires human authorization.",
+  parameters: ThreadStageInput,
+  success: FocusStage,
+}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 const LedgerNote = Tool.make("t3_ledger_note", {
   ...factoryTool,
   description:
@@ -447,6 +456,7 @@ const Spinoff = Tool.make("t3_spinoff", {
 }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 export const OrchestratorToolkit = Toolkit.make(
+  Stage,
   LedgerNote,
   Publish,
   Await,

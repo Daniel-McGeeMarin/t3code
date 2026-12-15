@@ -13,11 +13,13 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import { digest } from "./BoardProjection.ts";
+import * as ThreadStages from "./ThreadStages.ts";
 import {
   load,
   project as projectGraph,
@@ -151,6 +153,8 @@ export const make = Effect.fn("GraphActions.make")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const launch = yield* ThreadLaunchService.ThreadLaunchService;
+  const threads = yield* ThreadManagementService;
+  const stages = yield* ThreadStages.make;
   const defaults = yield* makeLaunchDefaults;
   const workflows = yield* Workflows.Workflows;
   const get = Effect.fn("GraphActions.get")(function* (id: string) {
@@ -217,7 +221,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
         .launch({
           ...launchOptions,
           commandId: CommandId.make("discuss:" + digest(environmentId, nodeId, input.requestId)),
-          title: current.title,
+          title: current.landmark?.trim() || current.title,
           initialMessage: { text, attachments: [], asErrand: true },
         })
         .pipe(
@@ -282,14 +286,18 @@ export const make = Effect.fn("GraphActions.make")(function* (
     if (prior) {
       threadId = ThreadId.make(prior.threadId);
     } else {
+      const id = ThreadId.make("task-" + digest(ref));
+      yield* stages.initialize(id, prompt ? "working" : "plan");
       const launched = yield* launch
         .launch({
           commandId: CommandId.make(ref),
           ...launchOptions,
-          title: task.title,
+          threadId: id,
+          title: task.landmark?.trim() || task.title,
           ...(prompt ? { initialMessage: { text: content, attachments: [] } } : {}),
         })
         .pipe(
+          Effect.onError(() => stages.discardUnlaunched(id).pipe(Effect.orDie)),
           Effect.mapError(
             (cause) =>
               new FactoryError({
@@ -427,6 +435,44 @@ export const make = Effect.fn("GraphActions.make")(function* (
       );
     let result: Todo;
     switch (input.action) {
+      case "rename": {
+        const landmark = input.landmark.trim();
+        if (!landmark) return yield* invalid("Enter a short task name.");
+        if (current.status === "done" || typeof current.revision !== "number")
+          return yield* conflict();
+        result =
+          current.landmark === landmark ? current : yield* patch(nodeId, { ...expected, landmark });
+        if (result.landmark !== landmark) return yield* conflict();
+        const id = primaryTaskThread(result, environmentId);
+        if (id) {
+          const threadId = ThreadId.make(id);
+          const [thread] = yield* sql<{
+            title: string;
+          }>`SELECT title FROM orchestration_v2_projection_threads WHERE thread_id=${id} AND deleted_at IS NULL`;
+          if (thread && thread.title !== landmark) {
+            yield* threads
+              .dispatch({
+                type: "thread.metadata.update",
+                threadId,
+                title: landmark,
+                commandId: CommandId.make(
+                  "factory:rename:" + digest(nodeId, id, result.revision, landmark),
+                ),
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new FactoryError({
+                      status: 409,
+                      cause,
+                      message: "Task renamed. Refresh and retry to sync the chat title.",
+                    }),
+                ),
+              );
+          }
+        }
+        break;
+      }
       case "priority":
       case "bump": {
         if (current.status === "done" || typeof current.revision !== "number")

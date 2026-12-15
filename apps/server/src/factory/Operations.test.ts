@@ -30,6 +30,7 @@ import * as Workflows from "../workflows/Workflows.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as Operations from "./Operations.ts";
 import { generationOf } from "./PagerSource.ts";
+import * as ThreadStages from "./ThreadStages.ts";
 import * as ThreadAlerts from "./ThreadAlerts.ts";
 import { nowIso } from "./ThreadLedger.ts";
 import {
@@ -132,7 +133,7 @@ const setup = Effect.gen(function* () {
         threadLaunchLayer((input) =>
           Effect.gen(function* () {
             launched.push(input);
-            const { threadId } = yield* thread("new" + launched.length).pipe(
+            const { threadId } = yield* thread(input.threadId ?? "new" + launched.length).pipe(
               Effect.provideService(SqlClient.SqlClient, sql),
               Effect.orDie,
             );
@@ -228,6 +229,7 @@ const setup = Effect.gen(function* () {
                 const b = {
                   id: "b",
                   title: "Second",
+                  landmark: "  Test plan  ",
                   project: options.project,
                   parent_todo_id: options.peers.length ? "parent" : null,
                   kind: "goal",
@@ -723,6 +725,144 @@ it.effect("clears a local alert while the background Pager read is still pending
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect(
+  "uses a durable review packet before legacy evidence and hands a fresh plan to work exactly once",
+  () =>
+    Effect.gen(function* () {
+      const { ops, manager, options, sql } = yield* setup;
+      const threadId = ThreadId.make("gate");
+      yield* manager.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:gate"),
+        threadId,
+        projectId: ProjectId.make("project"),
+        title: "Report",
+        modelSelection: globalModel,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      options.taskOverride = { t3_thread_id: threadId, revision: 3, owner: "alice" };
+      options.active = [
+        {
+          id: "a",
+          title: "Report",
+          kind: "task",
+          active_slot: 1,
+          status: "active",
+          t3_thread_id: threadId,
+        },
+      ];
+      const stages = yield* ThreadStages.make;
+      expect(yield* stages.instructions(threadId)).toBe("");
+      const before = yield* ops.strip();
+      expect(before.planActions).toHaveLength(1);
+      expect(yield* stages.instructions(threadId)).toContain('stage="plan"');
+      const packet = {
+        stage: "review",
+        verdict: "Ready for release",
+        whatChanged: "Rebuilt the cache",
+        verified: "Unit tests passed",
+        risk: "Cold starts",
+        decisionNeeded: "Release today?",
+      } as const;
+      yield* stages.set(threadId, packet);
+      const board = yield* ops.strip();
+      expect(board.stages).toMatchObject([{ ...packet, threadId }]);
+      expect(board.reviews).toMatchObject([
+        {
+          threadId,
+          verdict: packet.verdict,
+          whatChanged: packet.whatChanged,
+          verifiedStatus: packet.verified,
+          sharpestRisk: packet.risk,
+          decisionNeeded: packet.decisionNeeded,
+        },
+      ]);
+      expect(board.planActions).toEqual([]);
+      expect(yield* Effect.flip(ops.action(action(before.planActions[0]!, "work")))).toMatchObject({
+        status: 409,
+      });
+      yield* stages.set(threadId, { ...packet, whatChanged: "Updated the cache key" });
+      expect(
+        yield* Effect.flip(ops.action(action(board.reviewActions[0]!, "finish"))),
+      ).toMatchObject({ status: 409 });
+      yield* ops.action(action((yield* ops.strip()).reviewActions[0]!, "continue"));
+      const plan = yield* ops.strip();
+      expect(plan.stages[0]?.stage).toBe("plan");
+      const send = action(plan.planActions[0]!, "work");
+      yield* ops.action(send);
+      expect(yield* Effect.flip(ops.action(send))).toMatchObject({ status: 409 });
+      const projection = yield* manager.getThreadProjection(threadId);
+      expect(projection.thread.interactionMode).toBe("default");
+      expect(projection.messages.map((m) => m.text)).toEqual([
+        expect.stringContaining("Send to work"),
+      ]);
+      expect(yield* ops.strip()).toMatchObject({
+        planActions: [],
+        reviews: [],
+        stages: [{ stage: "working" }],
+      });
+      yield* stages.set(threadId, { stage: "waiting", waitingOn: " CI " });
+      expect(yield* (yield* ThreadStages.make).current(threadId)).toMatchObject({
+        stage: "waiting",
+        waitingOn: "CI",
+      });
+      yield* sql`UPDATE review_decisions SET choice=NULL WHERE thread_id=${threadId}`;
+      const waiting = yield* ops.strip();
+      expect(waiting).toMatchObject({ reviewActions: [], planActions: [] });
+      expect(waiting.needsYou.filter((r) => r.threadId === threadId)).toEqual([]);
+      yield* stages.set(threadId, packet);
+      yield* ops.action(action((yield* ops.strip()).reviewActions[0]!, "finish"));
+      expect((yield* stages.current(threadId))?.stage).toBe("shipping");
+      expect(yield* stages.instructions(threadId)).toContain("hub todos add-followup");
+      expect(
+        yield* sql`SELECT verdict,waiting_on FROM thread_stages WHERE thread_id=${threadId}`,
+      ).toEqual([{ verdict: null, waiting_on: null }]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("renames only the linked primary chat on Graph edits", () =>
+  Effect.gen(function* () {
+    const { ops, options, manager, sql } = yield* setup;
+    const threadId = ThreadId.make("primary");
+    yield* manager.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create:primary"),
+      threadId,
+      projectId: ProjectId.make("project"),
+      title: "Original",
+      modelSelection: globalModel,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    options.taskOverride = { t3_thread_id: threadId, revision: 3, owner: "alice" };
+    const input = {
+      environmentId,
+      nodeId: "a",
+      action: "rename",
+      landmark: "Cache builds",
+      expectedRevision: 3,
+    } as const;
+    yield* ops.graphAction(input);
+    expect((yield* manager.getThreadProjection(threadId)).thread.title).toBe("Cache builds");
+    expect(options.patches).toEqual([{ landmark: "Cache builds", expected_revision: 3 }]);
+    expect(
+      yield* sql`SELECT title FROM factory_pending_renames WHERE thread_id=${threadId}`,
+    ).toEqual([{ title: "Cache builds" }]);
+    options.taskOverride = { ...options.taskOverride, t3_environment_id: "remote" };
+    yield* ops.graphAction({ ...input, landmark: "Remote name" });
+    expect((yield* manager.getThreadProjection(threadId)).thread.title).toBe("Cache builds");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect.each(["ready", "review"] as const)(
   "uses local evidence for %s decisions even with expired Check-In data",
   (kind) =>
@@ -1181,10 +1321,17 @@ it.effect(
       const results = yield* Effect.all([ops.graphAction(start), ops.graphAction(start)], {
         concurrency: 2,
       });
-      expect(results.map((r) => r.threadId)).toEqual(["new1", "new1"]);
+      expect(results.map((r) => r.threadId)).toEqual([
+        launched[0]!.threadId,
+        launched[0]!.threadId,
+      ]);
+      expect((yield* (yield* ThreadStages.make).current(launched[0]!.threadId!))?.stage).toBe(
+        "working",
+      );
       expect(writes).toEqual(["POST /b/start", "POST /b/start", "PATCH /b", "PATCH /b"]);
       expect(launched).toHaveLength(1);
       expect(launched[0]).toMatchObject({
+        title: "Test plan",
         projectId: "project",
         modelSelection: globalModel,
         runtimeMode: "full-access",
@@ -1192,7 +1339,7 @@ it.effect(
       });
       expect(options.execution).toMatchObject({
         phase: "working",
-        thread_id: "new1",
+        thread_id: launched[0]!.threadId,
         environment_id: environmentId,
       });
     }).pipe(Effect.provide(Sqlite.layerMemory)),
@@ -1256,7 +1403,7 @@ it.effect("loads context as an unsent draft and never launches over an existing 
       threadId: "root",
     });
     const result = yield* ops.graphAction({ action: "start", environmentId, nodeId: "b" });
-    expect(result).toMatchObject({ threadId: "new1", draft: "Queued work\n\n" });
+    expect(result).toMatchObject({ threadId: launched[0]!.threadId, draft: "Queued work\n\n" });
     expect(launched).toHaveLength(1);
     expect(launched[0]?.initialMessage).toBeUndefined();
   }).pipe(Effect.provide(Sqlite.layerMemory)),
@@ -1421,14 +1568,7 @@ it.effect(
         yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
         VALUES(${id},'root',${run},1,'assistant_message','completed',${time},${JSON.stringify({ messageId: id, phase })})`;
       }
-      expect((yield* ops.strip()).reviews).toMatchObject([
-        {
-          runId: "latest",
-          verifiedStatus: "Verification not recorded.",
-          whatChanged: "No change summary recorded.",
-          safeToClose: null,
-        },
-      ]);
+      expect(yield* ops.strip()).toMatchObject({ reviews: [], reviewActions: [] });
       yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at=${time} WHERE thread_id='root'`;
       expect((yield* ops.graphReport("a")).body).toContain("Earlier run passed.");
     }).pipe(Effect.provide(Sqlite.layerMemory)),
@@ -1765,6 +1905,7 @@ it.effect(
       });
       const chat = yield* ops.graphAction({ ...task, action: "discuss", requestId: "talk" });
       expect(chat.threadId).toBe("new1");
+      expect(launched[0]!.title).toBe("Build cache");
       expect(launched[0]).toMatchObject({
         modelSelection: globalModel,
         runtimeMode: "full-access",

@@ -1,10 +1,13 @@
 import type {
   LedgerNoteInput,
+  ThreadStageInput,
+  FocusStage,
   ArtifactPublishInput,
   ArtifactAwaitInput,
   FactorySplitResult,
 } from "@t3tools/contracts";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as ThreadStages from "../factory/ThreadStages.ts";
 import * as SplitTools from "../factory/SplitTools.ts";
 import * as ReviewBudgetService from "../factory/ReviewBudgetService.ts";
 import { FactoryError } from "../factory/ThreadLedger.ts";
@@ -220,6 +223,10 @@ type TerminalTaskStatus = Extract<
 >;
 
 export interface OrchestratorMcpServiceShape {
+  readonly threadStage: (
+    scope: McpInvocationScope,
+    input: ThreadStageInput,
+  ) => Effect.Effect<FocusStage, OrchestratorMcpFailure>;
   readonly ledgerNote: (
     scope: McpInvocationScope,
     input: LedgerNoteInput,
@@ -2711,6 +2718,9 @@ const make = Effect.gen(function* () {
   });
 
   const db = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const stages = Option.isSome(db)
+    ? yield* ThreadStages.make.pipe(Effect.provideService(SqlClient.SqlClient, db.value))
+    : undefined;
   const factory = Option.isSome(db)
     ? yield* SplitTools.make.pipe(Effect.provideService(SqlClient.SqlClient, db.value))
     : undefined;
@@ -2741,6 +2751,14 @@ const make = Effect.gen(function* () {
     return result === "reserved" ? reviews.release(id, key).pipe(Effect.ignore) : Effect.void;
   });
   const service: OrchestratorMcpServiceShape = OrchestratorMcpService.of({
+    threadStage: Effect.fn("OrchestratorMcpService.threadStage")(function* (caller, input) {
+      const { scope, parent } = yield* loadThreadCaller(caller, "t3_thread_stage");
+      if (!stages) return yield* failure("orchestration_error", "Stage storage unavailable.");
+      const run = ThreadManagementService.latestActiveRun(parent) ?? parent.runs.at(-1);
+      return yield* stages
+        .set(scope.thread.threadId, input, run?.id)
+        .pipe(Effect.mapError(factoryFailure));
+    }),
     ledgerNote: Effect.fn("OrchestratorMcpService.ledgerNote")(function* (caller, input) {
       const { scope } = yield* loadThreadCaller(caller, "t3_ledger_note");
       if (!factory) return yield* factoryFailure(null);

@@ -1,0 +1,149 @@
+import {
+  ThreadId,
+  hasChangeSummary,
+  type FocusStage,
+  type ThreadStage,
+  type ThreadStageInput,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+import { FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
+
+const rules = {
+  plan: "Align briefly with the human on scope, tradeoffs and verification. Do not implement until the human chooses Send to work.",
+  working:
+    'Execute the agreed work autonomously end-to-end, including remote tests and internal review. For an external trigger, deploy, CI or teammate call t3_thread_stage(stage:"waiting", waitingOn:"specific reason"). Only when genuinely ready for human review call t3_thread_stage(stage:"review", verdict, whatChanged, verified, risk, decisionNeeded). Include a verdict, a concrete change summary and a risk or decision.',
+  waiting:
+    'Stay quiet until the external condition resolves. Do not interrupt the human. When it resolves call t3_thread_stage(stage:"working") and resume the work.',
+  review:
+    "The review packet is presented. Wait for the human to choose Ship & settle, Another round or Park.",
+  shipping:
+    "Complete the authorized merge or deploy and verify the result. Split post-merge customer or flag rollouts into a fresh Check-In follow-up using hub todos add-followup. Submit the final report and settle this thread with t3_thread_organize when successful.",
+} satisfies Record<ThreadStage, string>;
+
+export const changed = () =>
+  new FactoryError({ status: 409, message: "This stage changed. Refresh before taking action." });
+
+interface Row {
+  thread_id: string;
+  stage: ThreadStage;
+  waiting_on: string | null;
+  verdict: string | null;
+  what_changed: string | null;
+  verified: string | null;
+  risk: string | null;
+  decision_needed: string | null;
+  run_id: string | null;
+  updated_at: string;
+}
+
+function record(row: Row): FocusStage {
+  return {
+    threadId: ThreadId.make(row.thread_id),
+    stage: row.stage,
+    runId: row.run_id,
+    updatedAt: row.updated_at,
+    ...(row.waiting_on ? { waitingOn: row.waiting_on } : {}),
+    ...(row.verdict ? { verdict: row.verdict } : {}),
+    ...(row.what_changed ? { whatChanged: row.what_changed } : {}),
+    ...(row.verified ? { verified: row.verified } : {}),
+    ...(row.risk ? { risk: row.risk } : {}),
+    ...(row.decision_needed ? { decisionNeeded: row.decision_needed } : {}),
+  };
+}
+
+export const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  // A task with a starter prompt may reach the provider before launch returns.
+  // Never regress a stage the agent already advanced if the launch is replayed.
+  const initialize = Effect.fn("ThreadStages.initialize")(function* (
+    threadId: ThreadId,
+    stage: "plan" | "working",
+  ) {
+    yield* sql`INSERT OR IGNORE INTO thread_stages(thread_id,stage,updated_at)
+        VALUES(${threadId},${stage},${yield* nowIso})`;
+  });
+  const discardUnlaunched = (threadId: ThreadId) =>
+    sql`DELETE FROM thread_stages WHERE thread_id=${threadId} AND NOT EXISTS
+        (SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id=${threadId})`;
+  const current = Effect.fn("ThreadStages.current")(function* (threadId: string) {
+    const [row] = yield* sql<Row>`SELECT * FROM thread_stages WHERE thread_id=${threadId}`;
+    return row ? record(row) : undefined;
+  });
+  const list = Effect.fn("ThreadStages.list")(function* () {
+    const rows =
+      yield* sql<Row>`SELECT s.* FROM thread_stages s JOIN orchestration_v2_projection_threads t
+      ON t.thread_id=s.thread_id WHERE t.archived_at IS NULL AND t.deleted_at IS NULL
+      AND json_extract(t.payload_json,'$.settledOverride') IS NOT 'settled' AND json_extract(t.payload_json,'$.settledAt') IS NULL`;
+    return rows.map(record);
+  });
+  const instructions = Effect.fn("ThreadStages.instructions")(function* (threadId: string) {
+    const [row] = yield* sql<{
+      stage: ThreadStage;
+    }>`SELECT stage FROM thread_stages WHERE thread_id=${threadId}
+      UNION ALL SELECT CASE phase WHEN 'ready_for_review' THEN 'review' WHEN 'idle' THEN 'plan' ELSE 'working' END
+      FROM thread_checkin_links WHERE thread_id=${threadId} LIMIT 1`;
+    return row
+      ? `<t3_thread_stage stage="${row.stage}">\n${rules[row.stage]}\n</t3_thread_stage>`
+      : "";
+  });
+  const write = Effect.fn("ThreadStages.write")(function* (
+    threadId: string,
+    input: ThreadStageInput,
+    runId: string | null,
+    at?: string,
+  ) {
+    const { stage } = input;
+    const review = stage === "review";
+    const waitingOn = stage === "waiting" ? input.waitingOn?.trim() : undefined;
+    if (stage === "waiting" && !waitingOn)
+      return yield* invalid("Waiting requires a short waitingOn reason.");
+    if (
+      review &&
+      (!input.verdict?.trim() ||
+        !hasChangeSummary(input.whatChanged ?? "", "packet") ||
+        !(input.risk?.trim() || input.decisionNeeded?.trim()))
+    )
+      return yield* invalid(
+        "Review requires verdict, a concrete whatChanged summary, and either risk or decisionNeeded.",
+      );
+    const field = (value?: string) => (review && value?.trim()) || null;
+    const [saved] = yield* sql<Row>`INSERT INTO thread_stages
+      (thread_id,stage,waiting_on,verdict,what_changed,verified,risk,decision_needed,run_id,updated_at)
+      VALUES(${threadId},${stage},${waitingOn ?? null},${field(input.verdict)},${field(input.whatChanged)},${field(input.verified)},${field(input.risk)},${field(input.decisionNeeded)},${runId},${at ?? (yield* nowIso)})
+      ON CONFLICT(thread_id) DO UPDATE SET stage=excluded.stage,waiting_on=excluded.waiting_on,
+      verdict=excluded.verdict,what_changed=excluded.what_changed,verified=excluded.verified,risk=excluded.risk,
+      decision_needed=excluded.decision_needed,run_id=excluded.run_id,updated_at=excluded.updated_at RETURNING *`;
+    return record(saved!);
+  });
+  const set = Effect.fn("ThreadStages.set")(function* (
+    threadId: ThreadId,
+    input: ThreadStageInput,
+    runId: string | null = null,
+  ) {
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const stage = yield* write(threadId, input, runId);
+        // A new packet owns its own revision, even when a review-budget prompt came first.
+        if (input.stage === "review")
+          yield* sql`DELETE FROM review_decisions WHERE thread_id=${threadId}`;
+        return stage;
+      }),
+    );
+  });
+  const restore = Effect.fn("ThreadStages.restore")(function* (
+    claim: FocusStage,
+    before: FocusStage | undefined,
+  ) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const removed =
+          yield* sql`DELETE FROM thread_stages WHERE thread_id=${claim.threadId} AND stage=${claim.stage}
+        AND updated_at=${claim.updatedAt} RETURNING thread_id`;
+        if (removed.length && before)
+          yield* write(before.threadId, before, before.runId, before.updatedAt);
+      }),
+    );
+  });
+  return { initialize, discardUnlaunched, current, list, instructions, write, set, restore };
+});

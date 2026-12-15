@@ -23774,5 +23774,10 @@
   "a881f20ee1d07f09": "Marquer comme terminée",
   "cc21a0738c669cc1": "Rechercher des tâches…",
   "7396d44bd1e6a2d7": "Effacer la recherche",
-  "b2b12519d38db6ae": "En attente de place"
+  "b2b12519d38db6ae": "En attente de place",
+  "e7ffaf5bfaa0be17": ["En attente · ", ["reason"]],
+  "f9aa6dc62e2285c3": "Lancer le travail",
+  "f1e1dc74eb233c16": "Plan",
+  "72b4e0dcb665ec04": "Verdict",
+  "59cf03893b8a2e8b": "Décision requise"
 }

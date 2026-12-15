@@ -14337,5 +14337,10 @@
   "ca8c4658341b4daa": [["landmark"], " in Check-In als erledigt markieren?"],
   "5ecf4ad2b003c0c6": "Offen lassen",
   "cc21a0738c669cc1": "Aufgaben suchen…",
-  "b2b12519d38db6ae": "Warten auf einen Platz"
+  "b2b12519d38db6ae": "Warten auf einen Platz",
+  "e7ffaf5bfaa0be17": ["Wartet · ", ["reason"]],
+  "f9aa6dc62e2285c3": "Arbeit starten",
+  "f1e1dc74eb233c16": "Plan",
+  "72b4e0dcb665ec04": "Fazit",
+  "59cf03893b8a2e8b": "Entscheidung nötig"
 }

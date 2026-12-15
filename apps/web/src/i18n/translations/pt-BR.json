@@ -23675,5 +23675,10 @@
   "a881f20ee1d07f09": "Marcar como concluída",
   "cc21a0738c669cc1": "Buscar tarefas…",
   "7396d44bd1e6a2d7": "Limpar pesquisa",
-  "b2b12519d38db6ae": "Aguardando uma vaga"
+  "b2b12519d38db6ae": "Aguardando uma vaga",
+  "e7ffaf5bfaa0be17": ["Aguardando · ", ["reason"]],
+  "f9aa6dc62e2285c3": "Iniciar trabalho",
+  "f1e1dc74eb233c16": "Plano",
+  "72b4e0dcb665ec04": "Veredito",
+  "59cf03893b8a2e8b": "Decisão necessária"
 }

@@ -15,6 +15,7 @@ import { previewThreads } from "../threadRowPreviewThreads.ts";
 import { readFocusServer, FocusRequestError } from "./factory.ts";
 import {
   selectFocus,
+  focusRowLabel,
   supportsFocus,
   focusCountdown,
   createFocusInterruptTracker,
@@ -276,7 +277,7 @@ describe("Focus", () => {
       ]),
     ).toEqual([]);
   });
-  it("keeps recent errands in Working until review, before and after triage", () => {
+  it("keeps active errands in Working and requires evidence for review after completion", () => {
     const active = {
       ...shell("manual"),
       latestUserAuthoredMessageAt: now,
@@ -310,7 +311,7 @@ describe("Focus", () => {
     }));
     expect(
       selectFocus({ servers, threads: completed, now }).shelves.review.rows.map((r) => r.thread.id),
-    ).toEqual(["manual", "triaged"]);
+    ).toEqual([]);
   });
   it("shares four slots across plans and reviews and promotes the next review on release", () => {
     const pins = [2, 4].map((activeSlot) => ({
@@ -397,6 +398,106 @@ describe("Focus", () => {
     expect(after.shelves.review.rows.map((r) => r.slot)).toEqual([1, 2, 4]);
     expect(after.shelves.waiting.rows).toHaveLength(3);
   });
+  it("frees pinned slots on long turns and keeps explicit work off the attention shelves after completion", () => {
+    const old = DateTime.formatIso(DateTime.makeUnsafe(Date.parse(now) - 25 * 60_000));
+    const active = {
+      ...shell("active"),
+      runtime: sample.runtime,
+      latestUserAuthoredMessageAt: old,
+      pinnedAt: old,
+    };
+    const stage = (name: "waiting" | "working" | "shipping" | "review" | "plan") => ({
+      threadId: ThreadId.make(name),
+      stage: name,
+      runId: null,
+      updatedAt: now,
+    });
+    const packet = {
+      ...stage("review"),
+      verdict: "Ready to ship",
+      whatChanged: "Rebuilt the cache",
+      risk: "Cold starts",
+    };
+    const overview = {
+      ...packet,
+      goal: "Build cache",
+      safeToClose: null,
+      verifiedStatus: "Passed",
+      sharpestRisk: packet.risk,
+    };
+    const stages = [
+      stage("working"),
+      { ...stage("waiting"), waitingOn: "CI checks" },
+      stage("shipping"),
+      stage("plan"),
+      packet,
+    ];
+    const slots = [active, ...stages.slice(0, 3).map((s) => shell(s.threadId))].map((t, i) => ({
+      ...item(t.id, "decision"),
+      source: "checkin" as const,
+      lane: "now" as const,
+      activeSlot: i + 1,
+    }));
+    const servers = [
+      live({
+        ...board(),
+        stages,
+        activeSlots: { items: slots, used: 4, cap: 4 },
+        taskLinks: stages.slice(0, 3).map((s) => ({
+          threadId: s.threadId,
+          nodeId: s.threadId,
+          mode: "probe" as const,
+          phase: "ready_for_review" as const,
+        })),
+        reviews: [overview],
+      }),
+    ];
+    const plan = { ...active, id: ThreadId.make("plan"), latestUserAuthoredMessageAt: now };
+    const threads = [
+      active,
+      plan,
+      shell("working"),
+      { ...shell("waiting"), hasActionableProposedPlan: true },
+      shell("shipping"),
+      shell("review"),
+    ];
+    const { shelves } = selectFocus({ servers, threads, now });
+    expect(shelves.now.rows.map((r) => r.thread.id)).toEqual(["plan"]);
+    expect(shelves.working.rows.map((r) => r.thread.id)).toEqual([
+      "active",
+      "working",
+      "waiting",
+      "shipping",
+    ]);
+    expect(focusRowLabel(shelves.working.rows[1]!)).toBe("Working");
+    expect(focusRowLabel(shelves.working.rows[2]!)).toBe("Waiting · CI checks");
+    const longPlan = {
+      ...plan,
+      latestRun: {
+        runId: RunId.make("long-plan"),
+        startedAt: old,
+        requestedAt: old,
+        completedAt: null,
+        status: "running" as const,
+        assistantMessageId: null,
+      },
+    };
+    expect(
+      selectFocus({ servers, threads: [longPlan], now }).shelves.working.rows[0]?.thread.id,
+    ).toBe("plan");
+    expect(shelves.review.rows.map((r) => r.overview)).toEqual([overview]);
+    const later = selectFocus({
+      servers,
+      threads: [
+        { ...plan, latestUserAuthoredMessageAt: old },
+        { ...shell("working"), hasPendingApprovals: true },
+      ],
+      now,
+    });
+    expect(later.shelves.now.rows).toEqual([]);
+    expect(later.shelves.blocked.rows[0]?.thread.id).toBe("working");
+    expect(later.shelves.working.rows[0]?.thread.id).toBe("plan");
+  });
   it("uses four priority slots and keeps quiet agents in collapsed Working", () => {
     const slots = Array.from({ length: 4 }, (_, i) => ({
       ...item("slot" + i, "decision"),
@@ -416,7 +517,7 @@ describe("Focus", () => {
     expect(visibleFocusRows(view, "working", defaultFocusExpansion)).toEqual([]);
     expect(
       selectFocus({ servers: [live()], threads, now }).shelves.now.rows.map((r) => r.thread.id),
-    ).toEqual(["extra", "steering"]);
+    ).toEqual(["steering"]);
   });
   it("puts a fresh plan in Now ahead of an old brief and queues it when four slots are taken", () => {
     const task = shell("plan");
@@ -449,7 +550,7 @@ describe("Focus", () => {
     expect(full.shelves.now.rows).toHaveLength(4);
     expect(full.shelves.working.rows[0]?.thread.id).toBe(task.id);
   });
-  it("only brings completed deep work, review-first tasks, agent completions and pending reviews back for review", () => {
+  it("requires a current, substantive overview or an explicit review signal regardless of duration and author", () => {
     const finished = (id: string, seconds: number) => ({
       ...shell(id),
       latestRun: {
@@ -474,7 +575,7 @@ describe("Focus", () => {
     ];
     const brief = {
       goal: "Release",
-      whatChanged: "Built",
+      whatChanged: "Built and verified the new release package.",
       verifiedStatus: "Green",
       sharpestRisk: "Nothing recorded",
       safeToClose: null,
@@ -484,7 +585,17 @@ describe("Focus", () => {
     const servers = [
       live({
         ...board(),
-        reviews: [brief, { ...brief, threadId: ThreadId.make("fast"), runId: "old" }],
+        reviews: [
+          brief,
+          { ...brief, threadId: ThreadId.make("fast"), runId: "old" },
+          {
+            ...brief,
+            threadId: ThreadId.make("slow"),
+            runId: "slow",
+            whatChanged: "No change summary recorded.",
+          },
+          { ...brief, threadId: ThreadId.make("child"), runId: "child", whatChanged: "Copy that." },
+        ],
         taskLinks: [
           { threadId: probe.id, nodeId: "1", mode: "probe", phase: null },
           { threadId: pending.id, nodeId: "2", mode: "ship", phase: "ready_for_review" },
@@ -492,13 +603,8 @@ describe("Focus", () => {
       }),
     ];
     const view = selectFocus({ servers, threads, now });
-    expect(view.shelves.review.rows.map((r) => r.thread.id)).toEqual([
-      "slow",
-      "probe",
-      "pending",
-      "child",
-    ]);
-    expect(view.shelves.review.rows[1]?.overview).toEqual(brief);
+    expect(view.shelves.review.rows.map((r) => r.thread.id)).toEqual(["probe", "pending"]);
+    expect(view.shelves.review.rows[0]?.overview).toEqual(brief);
   });
   it("opens a direct child request in its real thread while respecting project and machine scope", () => {
     const child = shell("child");

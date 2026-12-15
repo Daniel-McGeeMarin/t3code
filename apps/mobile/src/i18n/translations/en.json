@@ -14076,5 +14076,10 @@
   "ca8c4658341b4daa": ["Mark ", ["landmark"], " done in Check-In?"],
   "5ecf4ad2b003c0c6": "Keep open",
   "cc21a0738c669cc1": "Search tasks…",
-  "b2b12519d38db6ae": "Waiting for slot"
+  "b2b12519d38db6ae": "Waiting for slot",
+  "e7ffaf5bfaa0be17": ["Waiting · ", ["reason"]],
+  "f9aa6dc62e2285c3": "Send to work",
+  "f1e1dc74eb233c16": "Plan",
+  "72b4e0dcb665ec04": "Verdict",
+  "59cf03893b8a2e8b": "Decision needed"
 }

@@ -71,6 +71,7 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
     effect.pipe(Effect.catch(() => Effect.logWarning("Factory delivery pending")));
   const drain = Effect.fn("FactoryWorker.drain")(function* () {
     const now = yield* ThreadLedger.nowIso;
+    yield* report(deliveries.syncNames());
     // Snooze is only a presentation state. The durable wait is still delivered when a
     // pending approval or queued user message prevents the parent from being snoozed.
     const toPark = yield* sql<{

@@ -85,6 +85,15 @@ it("uses Focus's scoped shelves, normal thread rows and a collapsed Working coun
         environmentId,
         updatedAt: NOW,
         incidents: [],
+        stages: [
+          {
+            threadId: waiting.id,
+            stage: "waiting",
+            waitingOn: "CI results",
+            updatedAt: NOW,
+            runId: null,
+          },
+        ],
         needsYou: [
           {
             id: "child-ask",
@@ -172,8 +181,13 @@ it("uses Focus's scoped shelves, normal thread rows and a collapsed Working coun
     expanded.filter((i) => i.type === "v2-thread" && i.timeLabel?.startsWith("Slot ")),
   ).toHaveLength(4);
   expect(rows(true).at(-1)).toMatchObject({
+    type: "v2-focus",
+    kind: "waitingOn",
+    brief: { waitingOn: "CI results" },
+  });
+  expect(rows(true).at(-2)).toMatchObject({
     type: "v2-thread",
-    item: { thread: waiting },
+    item: { thread: waiting, focusWaiting: true },
     timeLabel: "in 3h",
   });
 });

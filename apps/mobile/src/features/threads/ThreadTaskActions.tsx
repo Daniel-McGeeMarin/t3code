@@ -124,6 +124,7 @@ function Decision({
     title,
     description,
     options,
+    plan,
     expanded,
     toggle,
     quickActions,
@@ -140,57 +141,76 @@ function Decision({
     answer({ environmentId: item.environmentId, input }),
   );
   if (state === "saved") return graph;
+  // Several answers get a row of their own, so every label stays whole on a narrow phone.
+  const stacked = quickActions.length > 1;
+  const actions = quickActions.map(({ option, label }) => {
+    const primary = option.recommended || plan;
+    return (
+      <Pressable
+        key={option.id}
+        accessibilityRole="button"
+        accessibilityLabel={option.label}
+        disabled={disabled}
+        accessibilityState={{ disabled }}
+        className={cn(
+          "min-h-[44px] min-w-[44px] justify-center rounded-full active:opacity-60 disabled:opacity-50",
+          stacked ? "grow px-3" : plan ? "px-3.5" : "max-w-[40%] shrink px-2.5",
+          primary ? "bg-primary" : "bg-card",
+        )}
+        onPress={() => void choose(option)}
+      >
+        <Text
+          {...(stacked || plan ? {} : { numberOfLines: 2 })}
+          className={cn(
+            "text-center text-[13px] font-t3-medium",
+            primary ? "text-primary-foreground" : "text-foreground",
+          )}
+        >
+          {label}
+        </Text>
+      </Pressable>
+    );
+  });
   return (
     <>
       <View className="min-h-[44px] flex-row items-center gap-1 self-stretch">
         {graph}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={title}
-          accessibilityState={{ expanded }}
-          className="min-h-[44px] min-w-[44px] flex-1 flex-row items-center justify-center gap-1 active:opacity-60"
-          onPress={toggle}
-        >
+        {plan ? (
           <Text
-            numberOfLines={expanded ? 2 : 1}
-            className="min-w-0 shrink text-sm font-t3-medium text-foreground"
+            numberOfLines={1}
+            className="min-w-0 flex-1 px-2.5 text-sm font-t3-medium text-foreground"
           >
             {title}
           </Text>
-          <View className="size-7 items-center justify-center rounded-full bg-card">
-            <SymbolView
-              name={expanded ? "chevron.down" : "chevron.up"}
-              size={16}
-              tintColorClassName="accent-foreground"
-            />
-          </View>
-        </Pressable>
-        {quickActions.map(({ option, label }) => (
+        ) : (
           <Pressable
-            key={option.id}
             accessibilityRole="button"
-            accessibilityLabel={option.label}
-            disabled={disabled}
-            accessibilityState={{ disabled }}
-            className={cn(
-              "min-h-[44px] min-w-[44px] max-w-[40%] shrink justify-center rounded-full px-2.5 active:opacity-60 disabled:opacity-50",
-              option.recommended ? "bg-primary" : "bg-card",
-            )}
-            onPress={() => void choose(option)}
+            accessibilityLabel={title}
+            accessibilityState={{ expanded }}
+            className="min-h-[44px] min-w-[44px] flex-1 flex-row items-center justify-center gap-1 active:opacity-60"
+            onPress={toggle}
           >
             <Text
-              numberOfLines={2}
-              className={cn(
-                "text-center text-[13px] font-t3-medium",
-                option.recommended ? "text-primary-foreground" : "text-foreground",
-              )}
+              numberOfLines={expanded ? 2 : 1}
+              className="min-w-0 shrink text-sm font-t3-medium text-foreground"
             >
-              {label}
+              {title}
             </Text>
+            <View className="size-7 items-center justify-center rounded-full bg-card">
+              <SymbolView
+                name={expanded ? "chevron.down" : "chevron.up"}
+                size={16}
+                tintColorClassName="accent-foreground"
+              />
+            </View>
           </Pressable>
-        ))}
+        )}
         {next}
+        {stacked ? null : actions}
       </View>
+      {stacked ? (
+        <View className="flex-row flex-wrap gap-1.5 self-stretch px-1 pb-1">{actions}</View>
+      ) : null}
       {expanded ? (
         <Animated.View entering={FadeIn.duration(140)} className="gap-2 self-stretch px-2 pb-2">
           {/* Only the reading scrolls, so the answers stay under the thumb. */}
@@ -204,9 +224,11 @@ function Decision({
                   {focusTime(item.deadlineAt, true)}
                 </Text>
               ) : null}
-              <Text className="text-[13px] leading-[18px] text-foreground-muted">
-                {description}
-              </Text>
+              {description ? (
+                <Text className="text-[13px] leading-[18px] text-foreground-muted">
+                  {description}
+                </Text>
+              ) : null}
               {item.kind !== "review_budget" && item.consequenceOfDelay ? (
                 <View className="gap-0.5">
                   <Text className="text-xs font-t3-medium text-foreground">{gt`If this waits`}</Text>
@@ -247,7 +269,7 @@ function Decision({
                 </View>
               </View>
             </>
-          ) : (
+          ) : plan ? null : (
             <View className="flex-row flex-wrap gap-2">
               {options.map((option) => (
                 <View key={option.id} className="min-w-[40%] flex-1">

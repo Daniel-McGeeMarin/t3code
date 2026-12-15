@@ -18,6 +18,8 @@ export function useThreadDecision(
   const gt = useGT();
   const m = useMessages();
   const summary = decisionSummary(item, m);
+  // A plan has one answer and nothing to read, so it never expands.
+  const plan = item.kind === "send_to_work";
   const [expanded, setExpanded] = useState(false);
   const [choice, setChoice] = useState<DecisionOption | null>(null);
   const [reason, setReason] = useState("");
@@ -61,9 +63,10 @@ export function useThreadDecision(
     title: summary.title,
     options: summary.options,
     description: summary.description,
-    expanded,
+    plan,
+    expanded: plan ? choice !== null || error !== null : expanded,
     toggle: () => setExpanded(!expanded),
-    quickActions: expanded || choice || state === "saved" ? [] : summary.actions,
+    quickActions: choice || state === "saved" || (expanded && !plan) ? [] : summary.actions,
     choice,
     reason,
     setReason,

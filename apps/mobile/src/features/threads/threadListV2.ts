@@ -20,6 +20,7 @@ import {
   focusLanes,
   focusCountdown,
   focusRowLabel,
+  focusWaitingReason,
   selectFocus,
   visibleFocusRows,
   type FocusExpansion,
@@ -365,6 +366,8 @@ export function getThreadListV2OrderedSection(input: {
 
 export interface ThreadListV2Item {
   readonly receded?: boolean;
+  /** The thread waits on something outside it, so a finished turn is not Done. */
+  readonly focusWaiting?: boolean;
   readonly countdown?: string | null;
   readonly outline?: ThreadGroupRow | undefined;
   readonly thread: EnvironmentThreadShell;
@@ -446,7 +449,8 @@ export interface ThreadListV2SettledShelfListItem {
 export interface FocusListItem {
   readonly type: "v2-focus";
   readonly key: string;
-  readonly kind: FocusLane | "empty" | "actions" | "watch" | "brief" | "extraBlocked";
+  readonly kind: FocusLane | "empty" | "actions" | "watch" | "brief" | "waitingOn" | "extraBlocked";
+  /** The row a brief or a waiting reason describes. */
   readonly brief?: FocusRow;
   readonly view: FocusView;
   readonly expanded: FocusExpansion;
@@ -496,6 +500,7 @@ export function threadListV2ListItemsAreEqual(
         previous.key === item.key &&
         previous.item.thread === item.item.thread &&
         previous.item.receded === item.item.receded &&
+        (previous.item.focusWaiting === true) === (item.item.focusWaiting === true) &&
         groupRowsEqual(previous.item.outline, item.item.outline) &&
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
@@ -657,6 +662,9 @@ export function buildThreadListV2ListItems(input: {
         result.push(item);
         if (lane === "review" || lane === "waiting")
           result.push({ ...row("brief"), key: "brief-" + item.key, brief: entry });
+        // A reason is too long for a row's time slot, so it gets a quiet line under the row.
+        else if (focusWaitingReason(entry, lane))
+          result.push({ ...row("waitingOn"), key: "waiting-" + item.key, brief: entry });
       }
       if (lane === "blocked" && expanded.blocked && view.extraBlocked.length)
         result.push(row("extraBlocked"));
@@ -900,6 +908,7 @@ export function buildThreadListV2Items(input: {
         const rows = visibleFocusRows(view, lane, expanded);
         return rows.map((row, index): ThreadListV2Item => {
           const { thread, receded, deadlineAt } = row;
+          const focusWaiting = Boolean(focusWaitingReason(row, lane));
           return {
             thread,
             variant: "card",
@@ -909,9 +918,10 @@ export function buildThreadListV2Items(input: {
             wokeAt: resolveThreadListV2WokeAt(thread, { now }),
             isLast: index === rows.length - 1,
             receded,
+            focusWaiting,
             countdown:
               (row.slot ? null : focusCountdown(deadlineAt, now, input.resolve)?.text) ??
-              focusRowLabel(row, input.resolve),
+              (focusWaiting ? null : focusRowLabel(row, input.resolve)),
           };
         });
       }),

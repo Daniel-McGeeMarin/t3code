@@ -1109,6 +1109,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly snoozeWakeLabelText?: string;
   readonly timeLabel: string;
   readonly receded?: boolean | undefined;
+  /** The thread waits on something outside it, so a finished turn is not Done. */
+  readonly focusWaiting?: boolean | undefined;
   readonly snoozePresetMinute: string | undefined;
   readonly resolvedSnoozePresets: ReadonlyArray<SnoozePreset> | undefined;
   readonly project: EnvironmentProject | null;
@@ -1252,7 +1254,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const statusEntry = threadRowStatusLabel(status, {
     goalActive: thread.goal?.status === "active",
     // A completion read from rows that are still checking in can be old news.
-    unread: isUnread && !syncing,
+    unread: isUnread && !syncing && props.focusWaiting !== true,
   });
   const statusLabel = statusEntry && {
     ...statusEntry,

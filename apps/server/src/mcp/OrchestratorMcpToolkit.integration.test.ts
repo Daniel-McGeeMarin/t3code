@@ -376,6 +376,41 @@ describe("orchestrator MCP toolkit", () => {
               Effect.provideService(McpSchema.McpServerClient, client),
             );
 
+        for (const invalid of [
+          { stage: "waiting", waitingOn: " " },
+          { stage: "review", verdict: "Done" },
+          { stage: "review", verdict: "Ready", whatChanged: "Copy that.", risk: "None" },
+          {
+            stage: "review",
+            verdict: "Ready",
+            whatChanged: "No change summary recorded.",
+            decisionNeeded: "Ship?",
+          },
+          { stage: "review", verdict: "Ready", whatChanged: "   ", risk: "Cold cache" },
+          { stage: "review", verdict: "Ready", whatChanged: "Rebuilt cache" },
+        ])
+          expect((yield* invoke("t3_thread_stage", invalid)).isError).toBe(true);
+        const stage = yield* invoke("t3_thread_stage", {
+          stage: "waiting",
+          waitingOn: " CI results ",
+        });
+        expect(stage.structuredContent).toMatchObject({
+          threadId: parentThreadId,
+          stage: "waiting",
+          waitingOn: "CI results",
+          runId: expect.any(String),
+        });
+        const packet = {
+          stage: "review",
+          verdict: "Ready",
+          whatChanged: "Rebuilt cache",
+          decisionNeeded: "Ship?",
+        };
+        expect((yield* invoke("t3_thread_stage", packet)).structuredContent).toMatchObject({
+          ...packet,
+          threadId: parentThreadId,
+        });
+        yield* invoke("t3_thread_stage", { stage: "working" });
         const note = yield* invoke("t3_ledger_note", {
           kind: "decision",
           text: "Review the reported outcome.",

@@ -1,6 +1,7 @@
 import {
   focusCountdown,
   focusRowLabel,
+  focusWaitingReason,
   type FocusLane,
   type FocusRow,
 } from "@t3tools/client-runtime/state/focus";
@@ -3886,6 +3887,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       const isCard =
                         section === "active" || section === "pinned" || section === "working";
                       const outline = focusRow ? undefined : outlines.get(threadKey);
+                      // The reason has a line of its own under the row.
+                      const focusWaiting = Boolean(
+                        focusRow && focusWaitingReason(focusRow.row, focusRow.lane),
+                      );
                       const rowVariant = outline
                         ? "outline"
                         : folderRow
@@ -3908,7 +3913,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           }
                           thread={thread}
                           receded={focusRow?.row.receded}
-                          focusLabel={focusRow ? focusRowLabel(focusRow.row, messages) : null}
+                          focusLabel={
+                            focusRow && !focusWaiting ? focusRowLabel(focusRow.row, messages) : null
+                          }
+                          focusWaiting={focusWaiting}
                           focusWall={Boolean(focusRow?.row.wall)}
                           countdown={
                             focusRow && (focusRow.lane === "working" || focusRow.lane === "blocked")
