@@ -26,6 +26,7 @@ import {
   focusCountdown,
   isFocusThreadRow,
   PERSONAL_TASK_PREVIEW_COUNT,
+  preferredGraphEnvironment,
   selectFocus,
   selectPersonalTasks,
   supportsFocus,
@@ -50,9 +51,11 @@ import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "re
 
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { useFocusPreference, toggleSidebarFocus } from "../../hooks/useFocusPreference";
+import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { registerCommands } from "../../shortcuts/dispatcher";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { focusEnvironment } from "../../state/focus";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
@@ -69,6 +72,13 @@ export function useSidebarFocus(input: {
   readonly searching: boolean;
 }) {
   const servers = useAtomValue(focusEnvironment.servers);
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const loadBalancingEnabled = useClientSettings((s) => s.loadBalancingEnabled);
+  const loadBalancingWeights = useClientSettings((s) => s.loadBalancingWeights);
+  const preferredEnvironmentId = preferredGraphEnvironment(servers, primaryEnvironmentId, {
+    loadBalancingEnabled,
+    loadBalancingWeights,
+  });
   const router = useRouter();
   const graph = useLocation({ select: (location) => location.pathname === "/graph" });
   const { isMobile, setOpenMobile } = useSidebar();
@@ -95,10 +105,10 @@ export function useSidebarFocus(input: {
       },
     });
   }, [available, graph, isMobile, router, setOpenMobile]);
-  const view = active ? selectFocus({ ...input, servers }) : null;
+  const view = active ? selectFocus({ ...input, servers, preferredEnvironmentId }) : null;
   // The Chats tab lists ready personal tasks and goals above its threads.
   const chats = available && !selected && !input.searching;
-  const personalTasks = chats ? selectPersonalTasks({ servers }) : [];
+  const personalTasks = chats ? selectPersonalTasks({ servers, preferredEnvironmentId }) : [];
   const [tasksExpanded, setTasksExpanded] = useState(true);
   const [allTasksShown, setAllTasksShown] = useState(false);
   // Thread rows only: a task waiting to start has no thread to select or reorder.

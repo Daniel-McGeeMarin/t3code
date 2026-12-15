@@ -158,7 +158,7 @@ export function isFocusThreadRow(row: FocusRow): row is FocusThreadRow {
 
 export function focusRowKey(row: FocusRow) {
   return row.kind === "task"
-    ? `task:${row.environmentId}:${row.nodeId}`
+    ? `task:${row.nodeId}`
     : scopedThreadKey({ environmentId: row.thread.environmentId, threadId: row.thread.id });
 }
 
@@ -644,31 +644,53 @@ export function selectChatThreads<
   );
 }
 
+function sharedTaskServerRank(server: FocusServer) {
+  if (server.status === "live" && server.board?.sources.checkin.status === "fresh") return 0;
+  if (server.status === "live") return 1;
+  return 2;
+}
+
+/** Shared Check-In tasks appear on every connected machine. Pick one authoritative host per nodeId. */
+function orderServersForSharedTasks(
+  servers: readonly FocusServer[],
+  preferredEnvironmentId?: EnvironmentId | null,
+) {
+  return [...servers].sort(
+    (a, b) =>
+      sharedTaskServerRank(a) - sharedTaskServerRank(b) ||
+      Number(b.environmentId === preferredEnvironmentId) -
+        Number(a.environmentId === preferredEnvironmentId) ||
+      (b.board?.updatedAt ?? "").localeCompare(a.board?.updatedAt ?? ""),
+  );
+}
+
 /** How many ready personal tasks the Chats list shows before "Show more". */
 export const PERSONAL_TASK_PREVIEW_COUNT = 5;
 
 export function selectPersonalTasks(input: {
   readonly servers: readonly FocusServer[];
   readonly environmentId?: EnvironmentId | null;
+  readonly preferredEnvironmentId?: EnvironmentId | null;
 }): readonly FocusTaskRow[] {
   const servers = input.environmentId
     ? input.servers.filter((s) => s.environmentId === input.environmentId)
     : input.servers;
-  const linkedNodeKeys = new Set<string>();
-  for (const s of servers) {
+  // Check-In node IDs are globally shared across connected environments, so any
+  // linked thread on any server claims the task and suppresses Start everywhere.
+  const linkedNodeIds = new Set<string>();
+  for (const s of input.servers) {
     const { board, environmentId } = s;
     if (!board || board.environmentId !== environmentId) continue;
-    for (const link of board.taskLinks ?? []) linkedNodeKeys.add(`${environmentId}:${link.nodeId}`);
+    for (const link of board.taskLinks ?? []) linkedNodeIds.add(link.nodeId);
   }
   const seen = new Set<string>();
   const rows: FocusTaskRow[] = [];
-  for (const s of servers) {
+  for (const s of orderServersForSharedTasks(servers, input.preferredEnvironmentId)) {
     const { board, environmentId } = s;
     if (!board || board.environmentId !== environmentId) continue;
     for (const task of board.personalTasks ?? []) {
-      const nodeKey = `${environmentId}:${task.nodeId}`;
-      if (linkedNodeKeys.has(nodeKey) || seen.has(nodeKey)) continue;
-      seen.add(nodeKey);
+      if (linkedNodeIds.has(task.nodeId) || seen.has(task.nodeId)) continue;
+      seen.add(task.nodeId);
       const priority = focusPriority(task.priority);
       rows.push({
         kind: "task",
@@ -720,6 +742,7 @@ export function selectFocus(input: {
   readonly scopedProjectKeys?: ReadonlySet<string> | null;
   readonly highPriorityThreadKeys?: ReadonlySet<string> | undefined;
   readonly environmentId?: EnvironmentId | null;
+  readonly preferredEnvironmentId?: EnvironmentId | null;
   readonly now: string;
 }): FocusView {
   const servers = input.environmentId
@@ -740,7 +763,12 @@ export function selectFocus(input: {
   const stages = new Map<string, FocusStage>();
   const planning = new Set<string>();
   const tasks = new Map<string, NonNullable<FactoryOpsStrip["taskLinks"]>[number]>();
-  const linkedNodeKeys = new Set<string>();
+  const linkedNodeIds = new Set<string>();
+  for (const s of input.servers) {
+    const { board, environmentId } = s;
+    if (!board || board.environmentId !== environmentId) continue;
+    for (const t of board.taskLinks ?? []) linkedNodeIds.add(t.nodeId);
+  }
   const shipping = new Set<string>();
   const reviewRequests = new Set<string>();
   const factoryThreadKeys = new Set<string>();
@@ -781,7 +809,7 @@ export function selectFocus(input: {
     for (const t of board.taskLinks ?? []) {
       const key = scopedThreadKey({ environmentId, threadId: t.threadId });
       tasks.set(key, t);
-      linkedNodeKeys.add(`${environmentId}:${t.nodeId}`);
+      linkedNodeIds.add(t.nodeId);
       if (t.crammedAt || t.queueTopAt) admit(key, "now");
     }
     for (const row of board.stages ?? []) {
@@ -975,14 +1003,13 @@ export function selectFocus(input: {
   }
   if (!input.scopedProjectKeys) {
     const seenTasks = new Set<string>();
-    for (const s of servers) {
+    for (const s of orderServersForSharedTasks(servers, input.preferredEnvironmentId)) {
       const { board, environmentId } = s;
       if (!board || board.environmentId !== environmentId) continue;
       for (const task of board.readyTasks ?? []) {
         if (task.domain === "personal") continue;
-        const nodeKey = `${environmentId}:${task.nodeId}`;
-        if (linkedNodeKeys.has(nodeKey) || seenTasks.has(nodeKey)) continue;
-        seenTasks.add(nodeKey);
+        if (linkedNodeIds.has(task.nodeId) || seenTasks.has(task.nodeId)) continue;
+        seenTasks.add(task.nodeId);
         const priority = focusPriority(task.priority);
         const row: FocusTaskRow = {
           kind: "task",

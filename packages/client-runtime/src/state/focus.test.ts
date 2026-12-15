@@ -1083,4 +1083,106 @@ describe("Focus", () => {
       ["p-low", "task"],
     ]);
   });
+
+  it("deduplicates shared Check-In readyTasks and personalTasks across connected environments and suppresses cross-env linked tasks", () => {
+    const sharedFactoryTask = (env: EnvironmentId) => ({
+      environmentId: env,
+      nodeId: "shared-factory",
+      title: "Shared factory task",
+      domain: "factory" as const,
+      kind: "task" as const,
+      priority: "p1",
+      unlocksCount: 1,
+      mode: "ship" as const,
+      starterReady: true,
+      project: "core",
+      deadlineAt: null,
+      updatedAt: now,
+      revision: 1,
+    });
+    const startedFactoryTask = (env: EnvironmentId) => ({
+      ...sharedFactoryTask(env),
+      nodeId: "already-linked",
+      title: "Already started on host B",
+    });
+    const sharedPersonalTask = (env: EnvironmentId) => ({
+      environmentId: env,
+      nodeId: "shared-personal",
+      title: "Shared personal errand",
+      domain: "personal" as const,
+      kind: "task" as const,
+      priority: "p2",
+      unlocksCount: 0,
+      mode: "probe" as const,
+      starterReady: false,
+      project: null,
+      deadlineAt: null,
+      updatedAt: now,
+      revision: 1,
+    });
+    const startedPersonalTask = (env: EnvironmentId) => ({
+      ...sharedPersonalTask(env),
+      nodeId: "linked-personal",
+      title: "Linked personal errand",
+    });
+    const hostA = live({
+      ...board(a),
+      readyTasks: [sharedFactoryTask(a), startedFactoryTask(a)],
+      personalTasks: [sharedPersonalTask(a), startedPersonalTask(a)],
+    });
+    const hostB = live({
+      ...board(b),
+      taskLinks: [
+        {
+          threadId: ThreadId.make("running-factory"),
+          nodeId: "already-linked",
+          mode: "ship",
+          phase: "idle",
+        },
+        {
+          threadId: ThreadId.make("running-personal"),
+          nodeId: "linked-personal",
+          mode: "probe",
+          phase: "idle",
+        },
+      ],
+      readyTasks: [sharedFactoryTask(b)],
+      personalTasks: [sharedPersonalTask(b)],
+    });
+    const runningFactory = shell("running-factory", b, true);
+    const view = selectFocus({
+      servers: [hostA, hostB],
+      threads: [runningFactory],
+      preferredEnvironmentId: b,
+      now,
+    });
+    expect(view.shelves.now.rows).toHaveLength(1);
+    const nowRow = view.shelves.now.rows[0];
+    expect(nowRow?.kind).toBe("task");
+    if (nowRow?.kind === "task") {
+      expect(nowRow.nodeId).toBe("shared-factory");
+      expect(nowRow.environmentId).toBe(b);
+      expect(focusRowKey(nowRow)).toBe("task:shared-factory");
+    }
+
+    const personal = selectPersonalTasks({
+      servers: [hostA, hostB],
+      preferredEnvironmentId: b,
+    });
+    expect(personal.map((t) => [t.nodeId, t.environmentId])).toEqual([["shared-personal", b]]);
+
+    // A live fresh server still beats a preferred server whose board is stale.
+    const staleB: FocusServer = { ...hostB, status: "stale" };
+    const staleFallback = selectFocus({
+      servers: [staleB, hostA],
+      threads: [runningFactory],
+      preferredEnvironmentId: b,
+      now,
+    });
+    const fallbackRow = staleFallback.shelves.now.rows[0];
+    expect(fallbackRow?.kind).toBe("task");
+    if (fallbackRow?.kind === "task") {
+      expect(fallbackRow.environmentId).toBe(a);
+    }
+  });
 });
