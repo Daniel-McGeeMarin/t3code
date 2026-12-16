@@ -9,6 +9,10 @@ import { act, render, stubGlobal } from "../../../test/render";
 const state = vi.hoisted(() => ({
   projects: [] as EnvironmentProject[],
   routeParams: {} as Record<string, string>,
+  location: {
+    pathname: "/",
+    state: { __TSR_index: 3, graphOrigin: undefined as number | undefined },
+  },
   preview: vi.fn(),
   openLink: vi.fn(async () => undefined),
   navigate: vi.fn(async (): Promise<void> => undefined),
@@ -26,7 +30,7 @@ vi.mock(import("@tanstack/react-router"), async (original) => ({
   useRouter: (() => ({
     navigate: state.navigate,
     subscribe: () => () => undefined,
-    state: { matches: [{ params: state.routeParams }] },
+    state: { matches: [{ params: state.routeParams }], location: state.location },
   })) as never,
 }));
 vi.mock(import("../../state/environments"), async (original) => ({
@@ -147,6 +151,7 @@ function setup() {
   state.localEnvironmentDisabled = false;
   state.projects = [];
   state.routeParams = {};
+  state.location = { pathname: "/", state: { __TSR_index: 3, graphOrigin: undefined } };
   state.preview
     .mockReset()
     .mockResolvedValue(AsyncResult.success({ sources: [{ kind: "commit", headRef: sha }] }));
@@ -182,6 +187,33 @@ async function mount(...urls: string[]) {
   );
   return stack.move();
 }
+
+it("opens a graph link at launch and replaces the selection without losing the way back", async () => {
+  setup();
+  const selected = Promise.withResolvers<void>();
+  state.navigate
+    .mockImplementationOnce(async () => {
+      state.location.pathname = "/graph";
+      state.location.state = { __TSR_index: 4, graphOrigin: 3 };
+    })
+    .mockImplementationOnce(async () => selected.resolve());
+  await using _coordinator = await mount("t3code://graph", "t3code://graph?env=remote&node=task-1");
+  await selected.promise;
+  expect(state.navigate).toHaveBeenNthCalledWith(1, {
+    to: "/graph",
+    search: {},
+    replace: false,
+    state: { graphOrigin: 3 },
+  });
+  expect(state.navigate).toHaveBeenNthCalledWith(2, {
+    to: "/graph",
+    search: { env: "remote", node: "task-1" },
+    replace: true,
+    state: { __TSR_index: 4, graphOrigin: 3 },
+  });
+  expect(state.openScratchProject).not.toHaveBeenCalled();
+  expect(state.openLink).not.toHaveBeenCalled();
+});
 
 it("holds a launch PR link until project discovery settles, then opens the PR view", async () => {
   setup();

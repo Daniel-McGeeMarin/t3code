@@ -6,6 +6,7 @@ import {
   parseNewThreadLink,
   parseThreadLinkPrompt,
   promptLinkAppPath,
+  readGraphAppLink,
   promptLinkDeepLink,
   promptLinkRepositoryName,
   type PromptLinkSourceControl,
@@ -107,6 +108,28 @@ describe("thread links", () => {
     });
     expect(parseThreadLinkPrompt("?panel=diff")).toEqual({ ok: true, value: null });
     expect(withoutPromptLinkParams("?prompt=x&panel=diff")).toBe("?panel=diff");
+  });
+});
+
+describe("native graph links", () => {
+  it("accepts only a graph destination and optional environment and task identifiers", () => {
+    expect(readGraphAppLink("t3code://graph")).toEqual({});
+    expect(readGraphAppLink("t3code-dev://graph/?env=env-1&node=task%3A42")).toEqual({
+      env: "env-1",
+      node: "task:42",
+    });
+    for (const url of [
+      "https://graph",
+      "t3code://graph/other",
+      "t3code://user@graph",
+      "t3code://graph?prompt=go",
+      "t3code://graph?node=a&node=b",
+      "t3code://graph?env=",
+      "t3code://graph?node=a%26prompt=go",
+      "t3code://graph?node=a#extra",
+      "t3code://threads/env-1/thread-1",
+    ])
+      expect(readGraphAppLink(url)).toBeNull();
   });
 });
 

@@ -233,6 +233,29 @@ export function buildNewThreadLink(input: {
 const APP_SCHEME = /^t3code(?:-[a-z]+)?:$/;
 const THREAD_PATH = /^\/([^/]+)\/([^/]+)\/?$/;
 
+/** Native navigation only. Never interpret a task selection as a command or prompt. */
+export function readGraphAppLink(value: string): { env?: string; node?: string } | null {
+  const url = parseUrl(value);
+  if (
+    !url ||
+    !APP_SCHEME.test(url.protocol) ||
+    url.host !== "graph" ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    (url.pathname !== "" && url.pathname !== "/")
+  )
+    return null;
+
+  const selection: { env?: string; node?: string } = {};
+  for (const [key, id] of url.searchParams) {
+    if ((key !== "env" && key !== "node") || selection[key] || !/^[\w.:-]{1,200}$/.test(id))
+      return null;
+    selection[key] = id;
+  }
+  return selection;
+}
+
 export function promptLinkAppPath(
   value: string,
   hostedAppUrl: string = DEFAULT_HOSTED_APP_URL,
