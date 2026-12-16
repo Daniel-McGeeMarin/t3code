@@ -60,6 +60,7 @@ interface ThreadDetailsPanelProps extends Pick<
   ComponentProps<typeof ThreadDetailsCard>,
   "anchor" | "handle"
 > {
+  regenerateButton?: ReactNode;
   forceNewWorktree?: boolean;
   environmentId: EnvironmentId;
   threadId: ThreadId;
@@ -330,7 +331,12 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         return (
           <>
             <div className="group/details-items">
-              {!props.draftId ? <ThreadDetailsFactoryCard threadRef={activeThreadRef} /> : null}
+              {!props.draftId ? (
+                <ThreadDetailsFactoryCard
+                  threadRef={activeThreadRef}
+                  regenerateButton={props.regenerateButton}
+                />
+              ) : null}
               <ThreadDetailsBlocks order={order} blocks={blocks} density={density} />
 
               {/* Shown only when no section above has content, so an emptied card can be refilled. */}

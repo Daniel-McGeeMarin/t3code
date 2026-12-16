@@ -234,12 +234,14 @@ function AssistantMessageMeta({
 }) {
   const ctx = use(TimelineRowCtx);
   const m = useMessages();
+  const regenerate = ctx.regenerateMessageId === message.id ? ctx.regenerateButton : null;
 
   return (
     <div
       className={cn(
         "flex items-center gap-2 text-xs tabular-nums transition-opacity duration-200",
-        alwaysVisible
+        regenerate && "flex-wrap",
+        alwaysVisible || regenerate
           ? "opacity-100"
           : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
         className,
@@ -259,6 +261,7 @@ function AssistantMessageMeta({
       {!message.streaming && projectedItem ? (
         <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
       ) : null}
+      {regenerate}
       {!copyStreaming && message.text?.trim() && (
         <ReadAloudButton id={`${ctx.routeThreadKey}:${message.id}`} text={message.text} />
       )}

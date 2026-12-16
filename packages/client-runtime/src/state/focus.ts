@@ -244,12 +244,48 @@ export function findTaskLink(
   return fallback;
 }
 
+/** Only idle, automatically launched task chats offer a fresh run. */
+export function factoryRegeneration(
+  servers: readonly FocusServer[],
+  thread: EnvironmentThreadShell | null,
+) {
+  if (
+    !thread ||
+    threadRuntimeIsActive(thread.runtime) ||
+    thread.source.activeRunId != null ||
+    (!thread.id.startsWith("workflow:") && thread.source.creationSource !== "server")
+  )
+    return null;
+  const match = findTaskLink(servers, { environmentId: thread.environmentId, threadId: thread.id });
+  if (
+    !match ||
+    match.link.primary === false ||
+    match.link.domain === "personal" ||
+    match.link.phase === "completed"
+  )
+    return null;
+  const environmentId = match.server.environmentId;
+  return {
+    environmentId,
+    input: { environmentId, action: "regenerate", nodeId: match.link.nodeId, threadId: thread.id },
+  } as const;
+}
+
+function linkedRosterKey(
+  thread: Pick<EnvironmentThreadShell, "id" | "environmentId">,
+  link?: BoardTaskLink,
+) {
+  return link && link.primary !== false
+    ? taskRosterKey(link.nodeId)
+    : `thread:${thread.environmentId}:${thread.id}`;
+}
+
 export function threadRosterKey(
   thread: Pick<EnvironmentThreadShell, "id" | "environmentId">,
   servers: readonly FocusServer[],
 ) {
   const match = findTaskLink(servers, { environmentId: thread.environmentId, threadId: thread.id });
-  return match ? taskRosterKey(match.link.nodeId) : `thread:${thread.environmentId}:${thread.id}`;
+  return linkedRosterKey(thread, match?.link);
 }
 
 export function focusRosterKey(row: FocusRow) {
@@ -1391,9 +1427,7 @@ export function selectFocus(input: {
   for (const [key, thread] of listed) {
     if (!permitted(thread) || incidents.has(key)) continue;
     const task = tasks.get(key);
-    const rosterKey = task
-      ? taskRosterKey(task.nodeId)
-      : `thread:${thread.environmentId}:${thread.id}`;
+    const rosterKey = linkedRosterKey(thread, task);
     const explicitlyLocked = lockedKeys.has(rosterKey);
     const status = resolveThreadListStatus(thread);
     const autonomous = hasBackgroundWork(thread);

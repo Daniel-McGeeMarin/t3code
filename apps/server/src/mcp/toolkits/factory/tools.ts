@@ -29,7 +29,7 @@ const nullable = Schema.NullOr(Schema.String);
 const task = Tool.make("t3_factory_task", {
   ...shared,
   description:
-    "List Factory or personal tasks by domain, status or parentTaskId. Create or adopt subtasks with parentTaskId and title or childTaskIds. Link taskId to this or another thread, park, unpark or complete. Completion unlocks the lineup slot by default.",
+    "List Factory or personal tasks by domain, status or parentTaskId. Create/adopt subtasks with parentTaskId and title/childTaskIds. Link, park or unpark by taskId. Complete defaults to this thread’s linked task, posts any reportBody, marks it done, removes it from Lineup unless unlockFromLineup is false and finishes this chat.",
   parameters: TaskInput,
   success: Schema.Struct({
     tasks: Schema.optionalKey(

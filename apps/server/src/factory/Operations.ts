@@ -1,4 +1,5 @@
 import {
+  type ScopedThreadRef,
   canDismissIncident,
   incidentVerdict,
   isIncidentClosed,
@@ -23,6 +24,8 @@ import { entries, type Feed, type Feeds, projectBoard } from "./BoardProjection.
 import * as CheckIn from "./CheckInSource.ts";
 import * as Commands from "./Commands.ts";
 import * as Graph from "./Graph.ts";
+import * as GraphSource from "./GraphSource.ts";
+import { ProcessRunner } from "../processRunner.ts";
 import * as Pager from "./PagerSource.ts";
 import * as PipelineHealth from "./PipelineHealth.ts";
 import * as SourceIO from "./SourceIO.ts";
@@ -116,6 +119,34 @@ function incidentBrief(incident: FocusIncident, requests: readonly FocusItem[]) 
     ].join("\n"),
   ].join("\n\n");
 }
+
+// The thread toolkit can also run without Check-In. Only a live, matching link
+// can prevent an ordinary settle, including on a forwarded request.
+export const makeOpenFactoryLookup = Effect.gen(function* () {
+  const runner = yield* Effect.serviceOption(ProcessRunner);
+  const io =
+    runner._tag === "Some"
+      ? yield* SourceIO.make.pipe(Effect.provideService(ProcessRunner, runner.value))
+      : undefined;
+  return ({ threadId, environmentId }: ScopedThreadRef) =>
+    io
+      ? GraphSource.load(io).pipe(
+          Effect.map(({ nodes }) =>
+            nodes.some(
+              (task) =>
+                task.domain === "factory" &&
+                task.status !== "done" &&
+                GraphSource.taskLinks(task).some(
+                  (link) =>
+                    link.thread_id === threadId &&
+                    (!link.environment_id || link.environment_id === environmentId),
+                ),
+            ),
+          ),
+          Effect.orElseSucceed(() => false),
+        )
+      : Effect.succeed(false);
+});
 
 export const make = Effect.gen(function* () {
   const environmentId = yield* (yield* ServerEnvironmentIdentity).getEnvironmentId;

@@ -1,7 +1,10 @@
+// oxlint-disable t3code/no-untranslated-copy -- Factory regeneration uses shared English fork copy.
+import { useState } from "react";
 import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import {
+  factoryRegeneration,
   findTaskLink,
   focusPriority,
   rosterHasOpenSlot,
@@ -39,6 +42,8 @@ import {
 } from "../layout/AdaptiveWorkspaceLayout";
 import type { ThreadInspectorMode } from "./thread-inspector-navigation";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
+import { environmentThreadShells } from "../../state/threads";
+import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useFactoryLineup } from "./useFactoryRoster";
 import {
   threadTerminalMenu,
@@ -195,7 +200,15 @@ function FactoryThreadBar(props: {
     focusEnvironment.servers,
     (servers) => !finished && settlementTask(servers, environmentId, threadId) !== null,
   );
-  const markDone = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+  const graphAction = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+  const openThread = useOpenLinkedThread();
+  const shell = useAtomValue(
+    environmentThreadShells.quietThreadShellAtom({ environmentId, threadId }),
+  );
+  const regeneration = useAtomValue(focusEnvironment.servers, (servers) =>
+    factoryRegeneration(servers, shell),
+  );
+  const [regenerating, setRegenerating] = useState(false);
   const key = taskRosterKey(props.nodeId);
   const inLineup = lineup.roster.keys.has(key);
   const open = rosterHasOpenSlot(lineup.roster);
@@ -232,6 +245,30 @@ function FactoryThreadBar(props: {
               onPress: () => lineup.add(key),
             },
       );
+    if (regeneration)
+      actions.push({
+        accessibilityLabel: "Regenerate",
+        icon: "arrow.clockwise",
+        disabled: !props.canOperate || regenerating,
+        loading: regenerating,
+        onPress: async () => {
+          if (regenerating) return;
+          setRegenerating(true);
+          try {
+            const result = await graphAction(regeneration);
+            if (result._tag === "Success" && result.value.threadId) {
+              openThread({
+                environmentId: result.value.environmentId,
+                threadId: result.value.threadId,
+              });
+            } else {
+              Dialog.alert("Couldn’t regenerate the task chat. Check the latest graph.");
+            }
+          } finally {
+            setRegenerating(false);
+          }
+        },
+      });
     actions.push({
       accessibilityLabel: gt`Mark done`,
       label: gt({ context: "verb, finish this Factory chat" })`Done`,
@@ -250,7 +287,7 @@ function FactoryThreadBar(props: {
           message: gt`This finishes the task in Check-In.`,
           confirmText: gt`Mark done`,
           onConfirm: () =>
-            void markDone({
+            void graphAction({
               environmentId: settlement.doneInput.environmentId,
               input: settlement.doneInput,
             }).then((result) => {

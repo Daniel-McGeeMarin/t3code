@@ -416,7 +416,7 @@ const entryId = Schema.Struct({ entryId: Schema.String });
 const Stage = Tool.make("t3_thread_stage", {
   ...factoryTool,
   description:
-    "Set this Factory thread’s stage. Plan waits for approval before working. Waiting requires waitingOn (optional waitingOnKind/waitingOnRef and ISO checkAfter). Working runs fast tests, opens a PR with structured thread/task/lineage footer, comments /merge, and settles immediately without managing deploys or rollouts. Review requires verdict, whatChanged, and risk or decisionNeeded.\nUse t3_factory_lineup for roster and queue changes.\nUse t3_factory_task to list, link, adopt or complete tasks.",
+    'Set Factory stage. Plan awaits approval. Waiting needs waitingOn (optional waitingOnKind, waitingOnRef, ISO checkAfter). Working runs fast tests, opens a PR with thread/task/lineage footer, comments /merge, then calls t3_factory_task(action:"complete", summary:"...") immediately. Skip rollout. Review needs verdict, whatChanged and risk or decisionNeeded. Use t3_factory_lineup for roster and queue.',
   parameters: ThreadStageInput,
   success: FocusStage,
 }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);

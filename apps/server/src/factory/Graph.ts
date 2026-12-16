@@ -222,6 +222,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
           links.set(mapKey, {
             ...(linkEnv !== environmentId ? { environmentId: linkEnv } : {}),
             ...(settlement ? { settlement } : {}),
+            ...(primary && primary !== id ? { primary: false } : {}),
             threadId: ThreadId.make(id),
             nodeId: t.id,
             domain,

@@ -266,6 +266,7 @@ interface MessagesTimelineProps {
   ) => boolean;
   getShortcutContext?: (target?: EventTarget | null) => ShortcutMatchContext;
   onAskAssistantTextInSideChat?: (citation: AssistantCitation) => boolean;
+  regenerateButton?: ReactNode;
   onReplyToResponse?: TimelineRowSharedState["onReplyToResponse"];
   isWorking: boolean;
   /** The thread is catching up from a cached copy, whose working state may be stale. */
@@ -407,6 +408,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onCiteAssistantText,
   getShortcutContext,
   onAskAssistantTextInSideChat,
+  regenerateButton,
   onReplyToResponse,
   isWorking,
   syncing = false,
@@ -1348,7 +1350,19 @@ const ConversationTimeline = memo(function ConversationTimeline({
       .filter(isVisiblePendingApproval)
       .map((approval) => [approval.requestId, approval]),
   );
+  const regenerateRow =
+    regenerateButton && !isWorking && !syncing
+      ? rows.findLast(
+          (row) =>
+            (row.kind === "assistant-meta" || (row.kind === "message" && row.showAssistantMeta)) &&
+            !row.message.streaming &&
+            (!row.projectedItem || row.projectedItem.item.status === "completed"),
+        )
+      : undefined;
   const sharedState: TimelineRowSharedState = {
+    regenerateButton,
+    regenerateMessageId:
+      regenerateRow && "message" in regenerateRow ? regenerateRow.message.id : undefined,
     pendingApprovals: pendingApprovalsByRequestId,
     respondingRequestIds,
     canOperateThread,

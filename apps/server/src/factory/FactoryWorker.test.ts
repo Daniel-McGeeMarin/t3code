@@ -166,7 +166,9 @@ it.effect(
       expect(yield* stages.instructions(run.threadId)).toContain('stage="working"');
       yield* worker.enroll({ threadId: run.threadId });
       expect(yield* stages.instructions(run.threadId)).toContain('stage="working"');
-      expect(yield* stages.instructions(run.threadId)).toContain('action:"settle"');
+      expect(yield* stages.instructions(run.threadId)).toContain(
+        't3_factory_task(action:"complete", summary:',
+      );
       expect(test.requests[0]).not.toHaveProperty("landmark");
       expect(test.requests).toMatchObject([
         {

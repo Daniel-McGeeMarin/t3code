@@ -492,6 +492,8 @@ export const FactoryOpsStrip = Schema.Struct({
         coreLever: Schema.optional(Schema.Boolean),
         ...focusPlacement,
         planReady: Schema.optionalKey(Schema.Boolean),
+        /** False when a different chat is the active task thread. */
+        primary: Schema.optionalKey(Schema.Boolean),
         settlement: Schema.optionalKey(
           Schema.Struct({ landmark: Schema.String, revision: Schema.Int }),
         ),
@@ -651,6 +653,11 @@ export const FactoryGraphAction = Schema.Union([
     ...subject,
     action: Schema.Literal("done"),
     settlement: Schema.optionalKey(Schema.Struct({ threadId: ThreadId, errand: Schema.Boolean })),
+  }),
+  Schema.Struct({
+    ...subject,
+    action: Schema.Literal("regenerate"),
+    threadId: Schema.optionalKey(ThreadId),
   }),
   Schema.Struct({
     ...subject,

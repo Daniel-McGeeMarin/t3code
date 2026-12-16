@@ -21,6 +21,7 @@ import { previewThreads } from "../threadRowPreviewThreads.ts";
 import { matchesGraphAction, readFocusServer, FocusRequestError } from "./factory.ts";
 import {
   addToRoster,
+  factoryRegeneration,
   pinToQueueTop,
   unpinFromQueue,
   reorderQueuePinned,
@@ -157,6 +158,75 @@ const live = (data = board()): FocusServer => ({
 });
 
 describe("Focus", () => {
+  it("offers regeneration only for idle automatically started open Factory chats", () => {
+    const chat = shell("chat");
+    const automatic = {
+      ...chat,
+      source: { ...chat.source, creationSource: "server" as const, activeRunId: null },
+    };
+    const link = {
+      environmentId: a,
+      threadId: chat.id,
+      nodeId: "task",
+      mode: "ship",
+      domain: "factory",
+      phase: "working",
+    } as const;
+    const servers = [live({ ...board(b), taskLinks: [link] })];
+    const request = factoryRegeneration(servers, automatic);
+    expect(request).toEqual({
+      environmentId: b,
+      input: { action: "regenerate", environmentId: b, nodeId: "task", threadId: chat.id },
+    });
+    expect(matchesGraphAction(request!.input, { environmentId: b, nodeId: "task" })).toBe(false);
+    expect(factoryRegeneration([], automatic)).toBeNull();
+    const manual = {
+      ...chat,
+      source: { ...chat.source, creationSource: "web" as const, activeRunId: null },
+    };
+    expect(factoryRegeneration(servers, manual)).toBeNull();
+    const workflow = { ...manual, id: ThreadId.make("workflow:step") };
+    expect(
+      factoryRegeneration(
+        [live({ ...board(), taskLinks: [{ ...link, threadId: workflow.id }] })],
+        workflow,
+      ),
+    ).not.toBeNull();
+    expect(
+      factoryRegeneration(servers, {
+        ...automatic,
+        source: { ...automatic.source, activeRunId: RunId.make("active") },
+      }),
+    ).toBeNull();
+    for (const change of [
+      { domain: "personal" },
+      { phase: "completed" },
+      { primary: false },
+    ] as const) {
+      expect(
+        factoryRegeneration([live({ ...board(), taskLinks: [{ ...link, ...change }] })], automatic),
+      ).toBeNull();
+    }
+  });
+
+  it("keeps a pinned task on its replacement when the settled chat still has a link", () => {
+    const current = shell("new");
+    const prior = { ...shell("old"), settledAt: now, settledOverride: "settled" as const };
+    const link = { nodeId: "task", domain: "factory", mode: "ship", phase: "working" } as const;
+    const taskLinks = [
+      { ...link, threadId: current.id },
+      { ...link, threadId: prior.id, primary: false },
+    ];
+    const view = selectFocus({
+      servers: [live({ ...board(), taskLinks })],
+      roster: lockedRoster("node:task"),
+      threads: [current, prior],
+      now,
+    });
+    expect(view.shelves.now.rows.map(rowId)).toEqual(["new"]);
+    expect(view.shelves.waiting.rows).toEqual([]);
+  });
+
   it("uses the preferred ready, personal and linked task labels while the graph loads", () => {
     const row = {
       environmentId: b,

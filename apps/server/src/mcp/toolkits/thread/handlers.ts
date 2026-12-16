@@ -14,6 +14,7 @@ import * as Schema from "effect/Schema";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
+import { makeOpenFactoryLookup } from "../../../factory/Operations.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
@@ -193,7 +194,9 @@ const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
-export const layer = McpToolAccess.toLayer(ThreadToolkit, {
+const handlers = (
+  hasOpenFactoryTask: Effect.Success<typeof makeOpenFactoryLookup>,
+): McpToolAccess.Handlers<typeof ThreadToolkit.tools> => ({
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {
       const scheduler = yield* ScheduledTasks.ScheduledTaskService;
@@ -501,9 +504,20 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   t3_thread_organize: writesThread((input) =>
     Effect.gen(function* () {
-      const { threads, projection, caller } = yield* readThread(input.threadId);
+      const { threads, projection, caller, scope } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
       if (input.action === "settle") {
+        if (
+          yield* hasOpenFactoryTask({
+            threadId: common.threadId,
+            environmentId: scope.environmentId,
+          })
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              'Factory tasks do not use settle. Call t3_factory_task(action:"complete", summary:"...") to mark the task done and leave Lineup, or t3_factory_lineup(action:"remove") to remove it from Lineup without completing.',
+          });
         return yield* threads
           .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
           .pipe(Effect.mapError(dispatchFailure));
@@ -571,3 +585,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     }),
   ),
 });
+
+export const layer = McpToolAccess.toLayer(
+  ThreadToolkit,
+  Effect.map(makeOpenFactoryLookup, handlers),
+);

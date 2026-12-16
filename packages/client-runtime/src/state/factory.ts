@@ -135,7 +135,8 @@ export function matchesGraphAction(input: FactoryGraphAction, result: FactoryGra
   if ("title" in input) return !!result.nodeId;
   return (
     result.nodeId === input.nodeId &&
-    ((input.action !== "start" && input.action !== "discuss") || !!result.threadId)
+    ((input.action !== "start" && input.action !== "discuss" && input.action !== "regenerate") ||
+      !!result.threadId)
   );
 }
 

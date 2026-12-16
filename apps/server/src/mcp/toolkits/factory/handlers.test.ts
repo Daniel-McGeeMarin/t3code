@@ -20,7 +20,8 @@ import { ServerSettingsService } from "../../../serverSettings.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
-import { liveThreadsLayer } from "../../McpToolAccess.testkit.ts";
+import { OrchestratorCommandRejectedError } from "../../../orchestration-v2/Orchestrator.ts";
+import { makeLiveThreadsLayer } from "../../McpToolAccess.testkit.ts";
 import * as FactoryHandlers from "./handlers.ts";
 import { FactoryToolkit } from "./tools.ts";
 
@@ -38,8 +39,9 @@ const client = McpSchema.McpServerClient.of({
   getClient: Effect.die("unused"),
 });
 
-const harness = () => {
+const harness = (rejectSettlement = false) => {
   const writes: Array<{ path: string; body: unknown }> = [];
+  const settlements: unknown[] = [];
   const tasks = new Map<string, Record<string, unknown>>();
   for (const id of ["first", "middle", "last", "next", "personal", "blocked"]) {
     tasks.set(id, {
@@ -92,7 +94,18 @@ const harness = () => {
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provideMerge(
       Layer.mergeAll(
-        liveThreadsLayer,
+        makeLiveThreadsLayer({
+          settleThread: (input) =>
+            Effect.gen(function* () {
+              settlements.push(input);
+              if (rejectSettlement)
+                return yield* new OrchestratorCommandRejectedError({
+                  commandId: input.commandId,
+                  commandType: "thread.settle",
+                });
+              return { settlesWhenTurnEnds: true } as const;
+            }),
+        }),
         runner,
         FileSystem.layerNoop({}),
         Path.layer,
@@ -129,8 +142,46 @@ const harness = () => {
     call("t3_factory_lineup", { action, ...params });
   const task = (action: string, params: object = {}) =>
     call("t3_factory_task", { action, ...params });
-  return { layer, writes, lineup, task, call };
+  return { layer, writes, lineup, task, call, tasks, settlements };
 };
+
+it.effect("completes the caller’s linked task before releasing both locks and settling", () => {
+  const { layer, task, lineup, writes, tasks, settlements } = harness();
+  return Effect.gen(function* () {
+    yield* lineup("add", { taskId: "middle" });
+    yield* lineup("add", { key: "thread:lab:caller" });
+    yield* lineup("add", { taskId: "first" });
+    expect((yield* task("complete", { taskId: "blocked" })).isError).toBe(true);
+    expect(settlements).toEqual([]);
+    expect(
+      (yield* task("complete", { summary: "Verified", reportBody: "Checks passed." }))
+        .structuredContent,
+    ).toMatchObject({
+      taskId: "middle",
+      status: "done",
+      factoryRoster: { locked: ["node:first"] },
+    });
+    expect(writes.slice(-2).map(({ path }) => path)).toEqual(["/middle/report", "/middle/done"]);
+    expect(settlements).toMatchObject([{ threadId: caller, byOwnAgent: true }]);
+    tasks.delete("middle");
+    expect((yield* task("complete")).isError).toBe(true);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("keeps the confirmed completion when settling fails, even with a retained lock", () => {
+  const { layer, lineup, task, settlements } = harness(true);
+  return Effect.gen(function* () {
+    yield* lineup("add", { taskId: "middle" });
+    expect((yield* task("complete", { unlockFromLineup: false })).structuredContent).toMatchObject({
+      taskId: "middle",
+      status: "done",
+    });
+    expect(settlements).toHaveLength(1);
+    expect((yield* lineup("read")).structuredContent).toMatchObject({
+      factoryRoster: { locked: ["node:middle"] },
+    });
+  }).pipe(Effect.provide(layer));
+});
 
 it.effect("finds native tools by roster, queue and task vocabulary", () => {
   const { layer, call } = harness();

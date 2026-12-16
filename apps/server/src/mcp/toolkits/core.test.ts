@@ -1,3 +1,5 @@
+import { ProcessRunner } from "../../processRunner.ts";
+import { successfulProcess } from "../../factory/factory.testkit.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -331,6 +333,75 @@ it.effect("captures send_to_user results for providers that drop MCP outputs", (
     ),
   ),
 );
+
+it.effect("blocks settle only for a locally linked open Factory task", () => {
+  const target = ThreadId.make("workflow:step");
+  const task = {
+    id: "task",
+    title: "Review",
+    domain: "factory",
+    status: "active",
+    t3_thread_id: target,
+  };
+  let nodes: object[] | null = [task];
+  const settled: ThreadId[] = [];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const settle = server
+      .callTool({
+        name: "t3_thread_organize",
+        arguments: { action: "settle", threadId: target },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(declaredFailure(yield* settle)).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("t3_factory_task"),
+    });
+    expect(settled).toEqual([]);
+    for (nodes of [
+      [],
+      [{ ...task, domain: "personal" }],
+      [{ ...task, status: "done" }],
+      [{ ...task, t3_environment_id: "elsewhere" }],
+      null,
+    ]) {
+      expect((yield* settle).structuredContent).toMatchObject({ sequence: 1 });
+    }
+    expect(settled).toEqual(Array(5).fill(target));
+  }).pipe(
+    Effect.provide(
+      layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(
+          Layer.succeed(ProcessRunner, {
+            run: () =>
+              Effect.sync(() => ({
+                ...successfulProcess,
+                stdout: JSON.stringify({ ok: true, nodes, edges: [] }),
+              })),
+          }),
+        ),
+        Layer.provide(
+          McpToolAccessTestkit.makeLiveThreadsLayer({
+            getProjectThreadRecords: ({ threadId: id }) =>
+              Effect.succeed(
+                McpToolAccessTestkit.idleThreadProjection(McpToolAccessTestkit.liveThreadShell(id)),
+              ),
+            settleThread: ({ threadId: id }) =>
+              Effect.sync(() => {
+                settled.push(id);
+                return { sequence: 1 };
+              }),
+          }),
+        ),
+      ),
+    ),
+  );
+});
 
 it.effect("rejects an unknown organize target instead of archiving the calling thread", () => {
   const dispatched: Array<unknown> = [];

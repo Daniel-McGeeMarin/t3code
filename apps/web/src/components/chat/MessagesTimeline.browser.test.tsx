@@ -911,6 +911,27 @@ describe("MessagesTimeline messages", () => {
     expect((globalThis as { __t3Xss?: number }).__t3Xss).toBeUndefined();
   });
 
+  it("places regeneration on the latest reply only and hides it during work", async () => {
+    setup();
+    const props = {
+      ...baseProps(),
+      regenerateButton: <button type="button" data-regenerate="" />,
+      timelineEntries: [
+        message("First reply", { role: "assistant", runId: RunId.make("first") }, "first"),
+        message("Follow up", {}, "user"),
+        message("Last reply", { role: "assistant", runId: RunId.make("last") }, "last"),
+      ],
+    };
+    await using screen = await renderElement(<MessagesTimeline {...props} />);
+    const buttons = () => screen.container.querySelectorAll("[data-regenerate]");
+    expect(buttons()).toHaveLength(1);
+    expect(buttons()[0]?.closest("[data-message-id]")?.getAttribute("data-message-id")).toBe(
+      "last",
+    );
+    await screen.rerender(<MessagesTimeline {...props} isWorking />);
+    expect(buttons()).toHaveLength(0);
+  });
+
   it("renders sanitized raw HTML in assistant messages", async () => {
     await using screen = await renderTimeline([
       message(

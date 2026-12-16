@@ -1676,7 +1676,7 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
 export const layerTools = Layer.mergeAll(
   layerPreviewToolkit,
   layerOrchestratorToolkit,
-  layerThreadToolkit,
+  layerThreadToolkit.pipe(Layer.provide(ProcessRunner.layer)),
   layerPriorityToolkit,
   layerWorkflowToolkit,
   layerAttachmentToolkit,

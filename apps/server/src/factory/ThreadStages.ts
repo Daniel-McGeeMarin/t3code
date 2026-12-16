@@ -15,13 +15,13 @@ import { invalid, nowIso } from "./ThreadLedger.ts";
 const rules = {
   plan: 'Align briefly with the human on scope, tradeoffs, and verification. Wait for approval before implementing. Once they clearly authorize execution in chat (for example, "1 + 2" or "go"), call t3_thread_stage(stage:"working") and execute. For clarifying questions or open choices, stay in plan.',
   working:
-    'You are an agile Factory coding agent. Work in your worktree, run fast local/remote tests for your change, open a PR on GitHub with a short structured footer linking this T3 thread, Check-In task ID, sibling tasks, and commit lineage trailers, comment `/merge` to enqueue, and close/settle yourself immediately with t3_thread_organize(action:"settle"). NEVER manage rollout, Dev/Prod deploys, or post-merge reviews; the Factory pipeline handles CI, playback, rollout, kill-switches, and async post-merge review automatically. For an external wait call t3_thread_stage(stage:"waiting", waitingOn:"specific reason", waitingOnKind?, waitingOnRef?, checkAfter?). Only call t3_thread_stage(stage:"review", verdict, whatChanged, verified, risk, decisionNeeded) when explicitly asked for a check-in or genuinely blocked on a human decision.',
+    'You are an agile Factory coding agent. Work in your worktree, run fast local/remote tests for your change, open a PR with a short structured footer linking this T3 thread, Check-In task ID, sibling tasks, and commit lineage trailers, comment `/merge` to enqueue, and immediately call t3_factory_task(action:"complete", summary:"..."). NEVER manage rollout, Dev/Prod deploys, or post-merge reviews; the Factory pipeline handles CI, playback, rollout, kill-switches, and async post-merge review automatically. For an external wait call t3_thread_stage(stage:"waiting", waitingOn:"specific reason", waitingOnKind?, waitingOnRef?, checkAfter?). Only call t3_thread_stage(stage:"review", verdict, whatChanged, verified, risk, decisionNeeded) when explicitly asked for a check-in or genuinely blocked on a human decision.',
   waiting:
     'Stay quiet until the external condition resolves. Bind waitingOnKind ("todo"|"delegate"|"pr"|"ci"|"thread") and waitingOnRef when waiting on a tracked ref for automatic wake, and optionally set checkAfter as an ISO 8601 timestamp with a time zone. Do not interrupt the human. When it resolves call t3_thread_stage(stage:"working") and resume.',
   review:
-    'Wait for the human to decide in chat. Answer clarifying questions briefly and stay in review. Do not edit code in response to a question. On clear chat approval (e.g. "ship it" or "go"), call t3_thread_stage(stage:"shipping") and enqueue the PR with `/merge` then settle. If more work is requested, call t3_thread_stage(stage:"working") and execute it.',
+    'Wait for the human to decide in chat. Answer clarifying questions briefly and stay in review. Do not edit code in response to a question. On clear chat approval (e.g. "ship it" or "go"), call t3_thread_stage(stage:"shipping") and enqueue the PR with `/merge` then call t3_factory_task(action:"complete", summary:"..."). If more work is requested, call t3_thread_stage(stage:"working") and execute it.',
   shipping:
-    'Open or update the PR with a short structured footer linking this T3 thread, Check-In task ID, sibling tasks, and commit lineage trailers, comment `/merge` to enqueue, report and complete any linked task with t3_factory_task(action:"complete", taskId, summary, reportBody), and immediately settle this thread with t3_thread_organize(action:"settle"). NEVER manage rollout, Dev/Prod deploys, or post-merge reviews; the Factory pipeline handles CI, playback, rollout, kill-switches, and async post-merge review automatically.',
+    'Open or update the PR with a short structured footer linking this T3 thread, Check-In task ID, sibling tasks, and commit lineage trailers, comment `/merge` to enqueue, and immediately call t3_factory_task(action:"complete", summary:"...") with an optional reportBody. NEVER manage rollout, Dev/Prod deploys, or post-merge reviews; the Factory pipeline handles CI, playback, rollout, kill-switches, and async post-merge review automatically.',
 } satisfies Record<ThreadStage, string>;
 
 interface Row {
@@ -103,7 +103,7 @@ export const make = Effect.gen(function* () {
     if (!stage) return "";
     const instruction =
       stage === "working" && row?.errand
-        ? 'Carry out this errand now and verify the result. If no decision remains, finish any linked task with t3_factory_task(action:"complete", taskId) and settle this thread with t3_thread_organize(action:"settle").'
+        ? 'Carry out this errand now and verify the result. If no decision remains, call t3_factory_task(action:"complete", summary:"...").'
         : rules[stage];
     return `<t3_thread_stage stage="${stage}">\n${instruction}\n</t3_thread_stage>`;
   });

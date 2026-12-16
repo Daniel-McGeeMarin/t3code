@@ -7,6 +7,8 @@ import {
   ProviderInstanceId,
   ThreadId,
   taskDomain,
+  resolveProjectProviderInstanceEnabled,
+  type ServerSettings,
   type FactoryGraphAction,
   type FactoryGraphActionResult,
 } from "@t3tools/contracts";
@@ -134,6 +136,38 @@ function parentCoordination(
   ].join("\n");
 }
 
+const factoryModels = {
+  ship: {
+    instanceId: ProviderInstanceId.make("codex"),
+    model: "gpt-6.3-astra",
+    options: [
+      { id: "reasoningEffort", value: "high" },
+      { id: "serviceTier", value: "default" },
+    ],
+  },
+  probe: {
+    instanceId: ProviderInstanceId.make("antigravity"),
+    model: "gemini-4-neon",
+    options: [{ id: "thought_level", value: "high" }],
+  },
+} satisfies Record<"ship" | "probe", ModelSelection>;
+
+function taskModel(
+  task: Todo,
+  settings: ServerSettings,
+  projectId: ProjectId,
+  fallback: ModelSelection,
+) {
+  if (taskDomain(task) !== "factory" || (task.mode !== "ship" && task.mode !== "probe"))
+    return fallback;
+  const selection = factoryModels[task.mode];
+  const { instanceId } = selection;
+  return settings.providerInstances[instanceId]?.driver === String(instanceId) &&
+    resolveProjectProviderInstanceEnabled(settings, projectId, instanceId)
+    ? selection
+    : fallback;
+}
+
 // Resolve launch policy at click time. A previous chat's per-thread choices are never defaults.
 const makeLaunchDefaults = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -141,6 +175,7 @@ const makeLaunchDefaults = Effect.gen(function* () {
   const settings = yield* ServerSettingsService;
   return Effect.fn("GraphActions.launchDefaults")(function* (task: {
     workspace: string;
+    previousThreadId: string | undefined;
     projectId: ProjectId | undefined;
   }) {
     const scratch = folders.ensureScratchProject.pipe(
@@ -157,6 +192,8 @@ const makeLaunchDefaults = Effect.gen(function* () {
         AND (${selected} IS NULL OR p.project_id=${selected})
       ORDER BY (${workspace} <> '' AND (lower(p.title)=lower(${workspace}) OR p.workspace_root=${workspace} OR
         lower(substr(p.workspace_root,-length(${workspace})-1))=lower('/'||${workspace}))) DESC,
+        (p.project_id=(SELECT project_id FROM orchestration_v2_projection_threads
+          WHERE thread_id=${task.previousThreadId ?? null} AND deleted_at IS NULL)) DESC,
         p.created_at,p.project_id LIMIT 1`;
     if (task.projectId && !project)
       return yield* invalid("The selected workspace is no longer available.");
@@ -172,7 +209,7 @@ const makeLaunchDefaults = Effect.gen(function* () {
     const defaults = resolveProjectSettings(current, projectId, {
       defaultModelSelection: Option.getOrNull(decodeModel(project?.model)),
     }).settings;
-    return {
+    const launchOptions = {
       projectId,
       titleRenamed: true,
       modelSelection: defaults.defaultModelSelection ??
@@ -186,6 +223,7 @@ const makeLaunchDefaults = Effect.gen(function* () {
       createdBy: "user",
       creationSource: "server",
     } as const;
+    return { launchOptions, settings: current };
   });
 });
 
@@ -291,66 +329,11 @@ export const make = Effect.fn("GraphActions.make")(function* (
     }
   });
 
-  const start = Effect.fn("GraphActions.start")(function* (
-    input: Extract<FactoryGraphAction, { action: "start" | "discuss" }>,
+  const reserveStart = Effect.fn("GraphActions.reserveStart")(function* (
+    input: Extract<FactoryGraphAction, { action: "start" }>,
     current: Todo,
   ) {
     const { nodeId, environmentId } = input;
-    const linked = input.action === "start" && taskLinks(current)[0];
-    if (
-      input.action === "start" &&
-      input.resumeThreadId &&
-      (!linked ||
-        linked.thread_id !== input.resumeThreadId ||
-        current.status === "done" ||
-        (input.expectedRevision !== undefined && current.revision !== input.expectedRevision))
-    )
-      return yield* conflict();
-    if (linked) {
-      if (linked.environment_id && linked.environment_id !== environmentId)
-        return yield* new FactoryError({
-          status: 409,
-          message: "Open the linked chat on its original server.",
-        });
-      const threadId = ThreadId.make(linked.thread_id);
-      if (current.triage_state === "parked") yield* setParked(current, false);
-      yield* wakeLinkedThread(nodeId, threadId);
-      return { nodeId, environmentId, threadId };
-    }
-    const launchOptions = yield* defaults({
-      workspace: current.project?.trim() || "",
-      projectId: input.projectId,
-    });
-    if (input.action === "discuss") {
-      const blocked = yield* downstream(current, environmentId);
-      const text = [
-        "Check the status of this teammate’s task and draft a short follow-up for me. Leave the task and its ownership unchanged. Do not send the draft.",
-        encodeJson({
-          title: current.title,
-          owner: current.owner,
-          status: current.status,
-          description: current.description || current.notes || current.detail || "",
-          blocks: blocked.map(({ title, priority }) => ({ title, priority })),
-        }),
-      ].join("\n\n");
-      const result = yield* launch
-        .launch({
-          ...launchOptions,
-          commandId: CommandId.make("discuss:" + digest(environmentId, nodeId, input.requestId)),
-          title: current.landmark?.trim() || current.title,
-          initialMessage: { text, attachments: [], asErrand: true },
-        })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new FactoryError({ status: 503, cause, message: "Could not start the discussion." }),
-          ),
-        );
-      return { environmentId, nodeId, threadId: result.threadId };
-    }
-    if (current.status === "done" || current.triage_state === "parked")
-      return yield* new FactoryError({ status: 409, message: "This task is no longer active." });
-
     // Check-In elects one environment. The durable T3 command receipt then owns the
     // thread and its first message, even if the final Check-In patch is interrupted.
     const existing = current.execution;
@@ -382,12 +365,98 @@ export const make = Effect.fn("GraphActions.make")(function* (
       task.status === "done"
     )
       return yield* conflict();
+    return task;
+  });
+
+  const start = Effect.fn("GraphActions.start")(function* (
+    input: Extract<FactoryGraphAction, { action: "start" | "discuss" | "regenerate" }>,
+    current: Todo,
+  ) {
+    const { nodeId, environmentId } = input;
+    const linked = input.action === "start" && taskLinks(current)[0];
+    if (
+      input.action === "start" &&
+      input.resumeThreadId &&
+      (!linked ||
+        linked.thread_id !== input.resumeThreadId ||
+        current.status === "done" ||
+        (input.expectedRevision !== undefined && current.revision !== input.expectedRevision))
+    )
+      return yield* conflict();
+    if (linked) {
+      if (linked.environment_id && linked.environment_id !== environmentId)
+        return yield* new FactoryError({
+          status: 409,
+          message: "Open the linked chat on its original server.",
+        });
+      const threadId = ThreadId.make(linked.thread_id);
+      if (current.triage_state === "parked") yield* setParked(current, false);
+      yield* wakeLinkedThread(nodeId, threadId);
+      return { nodeId, environmentId, threadId };
+    }
+    if (
+      input.action !== "discuss" &&
+      (current.status === "done" || current.triage_state === "parked")
+    )
+      return yield* new FactoryError({ status: 409, message: "This task is no longer active." });
+
+    const regenerate = input.action === "regenerate";
+    const previous = regenerate ? taskLinks(current)[0] : undefined;
+    if (
+      regenerate &&
+      ((input.threadId && previous?.thread_id !== input.threadId) ||
+        (previous?.environment_id && previous.environment_id !== environmentId) ||
+        (current.execution &&
+          (!current.execution.attempt_id || current.execution.environment_id !== environmentId)))
+    )
+      return yield* conflict();
+    const { launchOptions, settings } = yield* defaults({
+      previousThreadId: previous?.thread_id,
+      workspace: current.project?.trim() || "",
+      projectId: input.action === "regenerate" ? undefined : input.projectId,
+    });
+    if (input.action === "discuss") {
+      const blocked = yield* downstream(current, environmentId);
+      const text = [
+        "Check the status of this teammate’s task and draft a short follow-up for me. Leave the task and its ownership unchanged. Do not send the draft.",
+        encodeJson({
+          title: current.title,
+          owner: current.owner,
+          status: current.status,
+          description: current.description || current.notes || current.detail || "",
+          blocks: blocked.map(({ title, priority }) => ({ title, priority })),
+        }),
+      ].join("\n\n");
+      const result = yield* launch
+        .launch({
+          ...launchOptions,
+          commandId: CommandId.make("discuss:" + digest(environmentId, nodeId, input.requestId)),
+          title: current.landmark?.trim() || current.title,
+          initialMessage: { text, attachments: [], asErrand: true },
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new FactoryError({ status: 503, cause, message: "Could not start the discussion." }),
+          ),
+        );
+      return { environmentId, nodeId, threadId: result.threadId };
+    }
+    const task = regenerate ? current : yield* reserveStart(input, current);
     const prompt = (
-      input.starterPrompt === undefined ? task.starter_prompt : input.starterPrompt
+      regenerate || input.starterPrompt === undefined ? task.starter_prompt : input.starterPrompt
     )?.trim();
     const context = task.context_packet?.trim() || task.description?.trim() || task.notes?.trim();
     const graph = yield* snapshot;
     const content = [
+      ...(regenerate
+        ? [
+            "Regenerated from latest task state and current repository HEAD. Verify assumptions against current code rather than prior runs.",
+            task.landmark?.trim() || task.title,
+            task.depends_on?.length ? "Depends on: " + task.depends_on.join(", ") : "",
+            task.blocks?.length ? "Blocks: " + task.blocks.join(", ") : "",
+          ]
+        : []),
       parentCoordination(
         task,
         graph,
@@ -395,13 +464,15 @@ export const make = Effect.fn("GraphActions.make")(function* (
         environmentId,
       ),
       prompt,
-      context || (!prompt ? task.title : ""),
+      context || (!prompt && !regenerate ? task.title : ""),
       task.acceptance?.trim(),
       coordination(task, graph),
     ]
       .filter(Boolean)
       .join("\n\n");
-    const ref = "start:" + digest(environmentId, nodeId, attempt);
+    const ref = regenerate
+      ? "regenerate:" + digest(environmentId, nodeId, previous?.thread_id, task.mode, content)
+      : "start:" + digest(environmentId, nodeId, task.execution?.attempt_id);
     const [prior] = yield* sql<{
       threadId: string;
     }>`SELECT thread_id threadId FROM factory_launches WHERE ref=${ref}`;
@@ -411,17 +482,36 @@ export const make = Effect.fn("GraphActions.make")(function* (
     } else {
       const id = ThreadId.make("task-" + digest(ref));
       const isFactoryTask = taskDomain(task) === "factory";
-      const initialStage = task.mode === "ship" || prompt ? "working" : "plan";
+      const plan = regenerate ? task.mode === "probe" : task.mode !== "ship" && !prompt;
+      const initialStage = plan ? "plan" : "working";
+      const workspaceStrategy =
+        regenerate && isFactoryTask && task.mode === "ship"
+          ? yield* launch.resolveClientWorkspaceStrategy({
+              projectId: launchOptions.projectId,
+              workspaceStrategy: {
+                type: "worktree",
+                baseRef: "origin/main",
+                startFromOrigin: true,
+              },
+            })
+          : launchOptions.workspaceStrategy;
       if (isFactoryTask) yield* stages.initialize(id, initialStage);
       const launched = yield* launch
         .launch({
           commandId: CommandId.make(ref),
           ...launchOptions,
+          workspaceStrategy,
+          modelSelection: taskModel(
+            task,
+            settings,
+            launchOptions.projectId,
+            launchOptions.modelSelection,
+          ),
           isFactory: isFactoryTask,
           interactionMode: isFactoryTask && initialStage === "plan" ? "plan" : "default",
           threadId: id,
           title: task.landmark?.trim() || task.title,
-          ...(prompt ? { initialMessage: { text: content, attachments: [] } } : {}),
+          ...(regenerate || prompt ? { initialMessage: { text: content, attachments: [] } } : {}),
         })
         .pipe(
           Effect.onError(() =>
@@ -432,33 +522,96 @@ export const make = Effect.fn("GraphActions.make")(function* (
               new FactoryError({
                 status: 503,
                 cause,
-                message: "Could not start the agent. Retry Start to resume this task.",
+                message: regenerate
+                  ? "Could not regenerate the task chat."
+                  : "Could not start the agent. Retry Start to resume this task.",
               }),
           ),
         );
       threadId = launched.threadId;
       yield* sql`INSERT OR IGNORE INTO factory_launches(ref,thread_id) VALUES(${ref},${threadId})`;
     }
+    const working = regenerate ? task.mode === "ship" : !!prompt;
+    const status = working ? "working" : "ready";
+    let linkedTask = task;
+    if (regenerate) {
+      const { todo } = yield* io
+        .todo("POST", "/" + nodeId + "/threads", {
+          ...currentRevision(task),
+          thread_id: threadId,
+          environment_id: environmentId,
+          role: working ? "primary" : "prep",
+          status,
+        })
+        .pipe(Effect.flatMap(receipt));
+      if (
+        todo.id !== nodeId ||
+        todo.status === "done" ||
+        todo.triage_state === "parked" ||
+        todo.execution?.attempt_id !== task.execution?.attempt_id ||
+        (previous &&
+          taskLinks(todo)[0]?.thread_id !== previous.thread_id &&
+          taskLinks(todo)[0]?.thread_id !== threadId) ||
+        !taskLinks(todo).some(
+          (link) => link.thread_id === threadId && link.environment_id === environmentId,
+        )
+      )
+        return yield* conflict();
+      linkedTask = todo;
+    }
+    // Check-In only accepts an execution update against an existing reservation.
+    // Workflow-created tasks can have a primary link without a reservation.
+    const attempt = task.execution?.attempt_id;
     const saved = yield* patch(nodeId, {
-      ...currentRevision(task),
-      starter_prompt: prompt || null,
-      execution: {
-        attempt_id: attempt,
-        environment_id: environmentId,
-        thread_id: threadId,
-        phase: prompt ? "working" : "idle",
-      },
+      ...currentRevision(linkedTask),
+      ...(regenerate
+        ? {
+            t3_thread_url:
+              linkedTask.t3_threads?.find((link) => link.thread_id === threadId)?.url ?? null,
+          }
+        : { starter_prompt: prompt || null }),
+      ...(attempt
+        ? {
+            execution: {
+              attempt_id: attempt,
+              environment_id: environmentId,
+              thread_id: threadId,
+              phase: working ? "working" : "idle",
+            },
+          }
+        : {}),
       t3_thread_id: threadId,
       t3_environment_id: environmentId,
-      t3_status: prompt ? "working" : "ready",
+      t3_status: status,
     });
     if (
-      saved.execution?.thread_id !== threadId ||
-      saved.execution.attempt_id !== attempt ||
-      saved.execution.environment_id !== environmentId
+      primaryTaskThread(saved, environmentId) !== threadId ||
+      (attempt &&
+        (saved.execution?.thread_id !== threadId ||
+          saved.execution.attempt_id !== attempt ||
+          saved.execution.environment_id !== environmentId))
     )
       return yield* conflict();
-    return { environmentId, nodeId, threadId, ...(!prompt ? { draft: content + "\n\n" } : {}) };
+    if (previous && previous.thread_id !== threadId) {
+      yield* Effect.gen(function* () {
+        const [open] = yield* sql`SELECT 1 FROM orchestration_v2_projection_threads
+          WHERE thread_id=${previous.thread_id} AND deleted_at IS NULL AND archived_at IS NULL
+          AND json_extract(payload_json,'$.settledOverride') IS NOT 'settled'
+          AND json_extract(payload_json,'$.settledAt') IS NULL`;
+        if (open)
+          yield* threads.settleThread({
+            commandId: CommandId.make(ref + ":settle"),
+            threadId: ThreadId.make(previous.thread_id),
+            byOwnAgent: false,
+          });
+      }).pipe(Effect.ignoreCause({ log: true }));
+    }
+    return {
+      environmentId,
+      nodeId,
+      threadId,
+      ...(!regenerate && !prompt ? { draft: content + "\n\n" } : {}),
+    };
   });
 
   const sendToParent = Effect.fn("GraphActions.sendToParent")(function* (
@@ -626,6 +779,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
     if (action === "start") return yield* start(input, current);
     if (input.expectedRevision !== undefined && current.revision !== input.expectedRevision)
       return yield* conflict();
+    if (action === "regenerate") return yield* start(input, current);
     if (action === "discuss") {
       if (!external) return yield* invalid("Choose a teammate’s task.");
       return yield* start(input, current);

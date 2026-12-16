@@ -2,6 +2,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  factoryRegeneration,
   findTaskLink,
   focusPriority,
   rosterHasOpenSlot,
@@ -9,7 +10,14 @@ import {
   taskRosterKey,
 } from "@t3tools/client-runtime/state/focus";
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { CheckIcon, GitForkIcon, PlusIcon, XIcon } from "lucide-react";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { useState, type ReactNode } from "react";
+import { CheckIcon, GitForkIcon, PlusIcon, RefreshCwIcon, XIcon } from "lucide-react";
 
 import { factoryRosterLabels, useFactoryLineup } from "../../hooks/useFactoryRoster";
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
@@ -17,10 +25,59 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { TaskPriorityPill } from "../graph/TaskPriorityPill";
 import { Button } from "../ui/button";
+import { toastManager } from "../ui/toast";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
+/** The footer and details card share a single pending action. */
+export function useFactoryRegenerateButton(thread: EnvironmentThreadShell | null) {
+  const navigate = useNavigate();
+  const command = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+  const request = useAtomValue(focusEnvironment.servers, (servers) =>
+    factoryRegeneration(servers, thread),
+  );
+  const [busy, setBusy] = useState(false);
+  if (!request) return null;
+  const regenerate = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await command(request);
+      if (result._tag === "Success" && result.value.threadId) {
+        await navigate({
+          to: "/$environmentId/$threadId",
+          params: { environmentId: result.value.environmentId, threadId: result.value.threadId },
+        });
+        return;
+      }
+      if (result._tag === "Failure" && isAtomCommandInterrupted(result)) return;
+      const failure = result._tag === "Failure" ? squashAtomCommandFailure(result) : null;
+      toastManager.add({
+        type: "error",
+        title: "Couldn’t regenerate the task chat",
+        description: isFocusRequestError(failure)
+          ? failure.message
+          : "Check the latest graph before trying again.",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Button type="button" size="xs" variant="outline" disabled={busy} onClick={regenerate}>
+      <RefreshCwIcon className={busy ? "size-3 animate-spin" : "size-3"} />
+      <span>Regenerate</span>
+    </Button>
+  );
+}
+
 /** Compact Factory task controls placed at the top of the right-hand thread details card. */
-export function ThreadDetailsFactoryCard({ threadRef }: { threadRef: ScopedThreadRef }) {
+export function ThreadDetailsFactoryCard({
+  threadRef,
+  regenerateButton,
+}: {
+  threadRef: ScopedThreadRef;
+  regenerateButton?: ReactNode;
+}) {
   const navigate = useNavigate();
   const servers = useAtomValue(focusEnvironment.servers);
   const preferredGraphEnv = useAtomValue(defaultGraphEnvironmentAtom);
@@ -134,6 +191,7 @@ export function ThreadDetailsFactoryCard({ threadRef }: { threadRef: ScopedThrea
             }
           />
         ) : null}
+        {regenerateButton}
         <Button type="button" size="xs" variant="ghost-muted" onClick={openInGraph}>
           <GitForkIcon className="size-3" />
           <span>Graph</span>

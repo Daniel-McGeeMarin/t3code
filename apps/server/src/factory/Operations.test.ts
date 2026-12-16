@@ -5,6 +5,7 @@ import {
   MessageId,
   ProjectId,
   ProviderInstanceId,
+  ProviderDriverKind,
   RunId,
   FactoryOpsStrip,
   FactoryGraphResponse,
@@ -75,6 +76,7 @@ const setup = Effect.gen(function* () {
     taskPriority: "p3",
     notes: "Retain prior context.",
     patches: [] as object[],
+    threadLinks: [] as object[],
     revision: 7,
     sweep: undefined as string | undefined,
     detectorsOk: true,
@@ -120,11 +122,14 @@ const setup = Effect.gen(function* () {
     pipelineHealth: null as object | null,
   };
   const management = yield* Layer.build(threadManagementLayer);
+  const settings = yield* Layer.build(
+    ServerSettingsService.layerTest({ defaultModelSelection: globalModel }),
+  );
   const ops = yield* Operations.make.pipe(
     Effect.provide(
       Layer.mergeAll(
         Layer.succeedContext(management),
-        ServerSettingsService.layerTest({ defaultModelSelection: globalModel }),
+        Layer.succeedContext(settings),
         Layer.succeed(ServerEnvironmentIdentity, {
           getEnvironmentId: Effect.succeed(environmentId),
         }),
@@ -335,6 +340,16 @@ const setup = Effect.gen(function* () {
                     },
                   });
                 }
+                if (path === "/a/threads" || path === "/b/threads") {
+                  options.threadLinks.push(payload);
+                  return respond({
+                    todo: {
+                      ...(path === "/a/threads" ? a : b),
+                      t3_threads: [payload],
+                      revision: 8,
+                    },
+                  });
+                }
                 if (path === "/a/report") {
                   options.report = { ...payload };
                   return respond({ todo: { ...a, report_ref: "ref" } });
@@ -477,7 +492,8 @@ const setup = Effect.gen(function* () {
     ),
   );
   const manager = yield* ThreadManagementService.pipe(Effect.provide(management));
-  return { ops, options, launched, answers, writes, external, sql, manager };
+  const config = yield* ServerSettingsService.pipe(Effect.provide(settings));
+  return { ops, options, launched, answers, writes, external, sql, manager, config };
 });
 
 it.effect(
@@ -1585,6 +1601,7 @@ it.effect("offers Check-In completion only for an open owned primary link on thi
     expect(nodes.find((n) => n.id === "related")).not.toHaveProperty("threadStage");
     const board = yield* ops.strip();
     expect(isBoard(board)).toBe(true);
+    expect(board.taskLinks?.find((link) => link.threadId === "related")?.primary).toBe(false);
     expect(board.taskLinks?.filter((t) => t.settlement)).toMatchObject([
       { threadId: "current", nodeId: "owned", settlement: { landmark: "Launch", revision: 4 } },
       {
@@ -1711,6 +1728,152 @@ it.effect(
         environment_id: environmentId,
       });
     }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect.each([
+  { enabled: true, domain: "factory", model: "gpt-6.3-astra" },
+  { enabled: false, domain: "factory", model: globalModel.model },
+  { enabled: true, domain: "personal", model: globalModel.model },
+])(
+  "starts $domain work with $model when the provider is enabled=$enabled",
+  ({ enabled, domain, model }) =>
+    Effect.gen(function* () {
+      const { ops, options, launched, config } = yield* setup;
+      yield* config.updateSettings({
+        providerInstances: {
+          [globalModel.instanceId]: {
+            driver: ProviderDriverKind.make("codex"),
+            config: {},
+            enabled,
+          },
+        },
+      });
+      options.peers = [
+        {
+          id: "fresh",
+          title: "Review",
+          domain,
+          mode: "ship",
+          revision: 3,
+          status: "ready",
+          starter_prompt: "Check changes",
+        },
+      ];
+      yield* ops.graphAction({ environmentId, nodeId: "fresh", action: "start" });
+      expect(launched[0]?.modelSelection.model).toBe(model);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect.each(["ship", "probe"] as const)(
+  "regenerates a %s task from live data and replaces its chat",
+  (mode) =>
+    Effect.gen(function* () {
+      const { ops, options, launched, config, manager, threadId, stages } = yield* decisionThread;
+      const ship = mode === "ship";
+      const provider = ship ? "codex" : "antigravity";
+      yield* config.updateSettings({
+        providerInstances: {
+          [ProviderInstanceId.make(provider)]: {
+            driver: ProviderDriverKind.make(provider),
+            config: {},
+            enabled: true,
+          },
+        },
+      });
+      const execution = {
+        attempt_id: "reserved",
+        environment_id: environmentId,
+        thread_id: threadId,
+        phase: "working",
+      };
+      options.taskOverride = {
+        mode,
+        t3_thread_id: threadId,
+        ...(ship ? { execution } : {}),
+        revision: 7,
+        context_packet: "Current context",
+        starter_prompt: "Fresh instructions",
+        acceptance: "Verify results",
+        depends_on: ["prerequisite"],
+        blocks: ["downstream"],
+      };
+      const input = { action: "regenerate", nodeId: "a", threadId, environmentId } as const;
+      const result = yield* ops.graphAction(input);
+      expect(result.threadId).not.toBe(threadId);
+      expect(launched).toHaveLength(1);
+      expect(launched[0]).toMatchObject({
+        threadId: result.threadId,
+        title: "Build cache",
+        isFactory: true,
+        interactionMode: ship ? "default" : "plan",
+        workspaceStrategy: ship
+          ? { type: "worktree", baseRef: "origin/main", startFromOrigin: true }
+          : { type: "root" },
+        modelSelection: {
+          instanceId: provider,
+          model: ship ? "gpt-6.3-astra" : "gemini-4-neon",
+          options: ship
+            ? [
+                { id: "reasoningEffort", value: "high" },
+                { id: "serviceTier", value: "default" },
+              ]
+            : [{ id: "thought_level", value: "high" }],
+        },
+      });
+      for (const text of [
+        "Regenerated from latest task state",
+        "Current context",
+        "Fresh instructions",
+        "Verify results",
+        "prerequisite",
+        "downstream",
+      ])
+        expect(launched[0]?.initialMessage?.text).toContain(text);
+      expect((yield* stages.current(result.threadId!))?.stage).toBe(ship ? "working" : "plan");
+      expect(options.threadLinks).toMatchObject([
+        {
+          thread_id: result.threadId,
+          role: ship ? "primary" : "prep",
+          status: ship ? "working" : "ready",
+        },
+      ]);
+      expect(options.patches).toMatchObject([
+        {
+          expected_revision: 8,
+          t3_thread_id: result.threadId,
+          ...(ship ? { execution: { ...execution, thread_id: result.threadId } } : {}),
+        },
+      ]);
+      if (!ship) expect(options.patches[0]).not.toHaveProperty("execution");
+      expect((yield* manager.getThreadProjection(threadId)).thread.settledOverride).toBe("settled");
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("rejects stale, inactive or mismatched regeneration requests before launch", () =>
+  Effect.gen(function* () {
+    const { ops, options, launched, writes } = yield* setup;
+    for (const override of [
+      { status: "done" },
+      { triage_state: "parked" },
+      { t3_thread_id: "changed" },
+      { revision: 4 },
+    ]) {
+      options.taskOverride = { revision: 3, ...override };
+      expect(
+        yield* Effect.flip(
+          ops.graphAction({
+            action: "regenerate",
+            nodeId: "a",
+            environmentId,
+            threadId: ThreadId.make("root"),
+            expectedRevision: 3,
+          }),
+        ),
+      ).toMatchObject({ status: 409 });
+    }
+    expect(launched).toEqual([]);
+    expect(writes).toEqual([]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect("adds only linked parents, siblings and direct children to the starter", () =>
@@ -2462,8 +2625,18 @@ it.effect(
         status: 409,
         message: "Responder is still starting up — try again in a second.",
       });
+      const legacy = yield* thread("workflow:legacy");
+      yield* store.stepThread("private", "diagnose-novel-1", legacy.threadId, environmentId, "old");
+      expect(yield* ops.graphAction(chat)).toMatchObject({ threadId: legacy.threadId });
+
       const { threadId } = yield* thread("workflow:current");
-      yield* store.stepThread("private", "diagnose-novel-1", threadId, environmentId, "turn");
+      yield* store.stepStarted("private", "command-0", "agent");
+      yield* store.stepThread("private", "command-0", threadId, environmentId, "turn");
+      const other = yield* thread("workflow:other");
+      for (const step of ["stage1-classify", "repair-0", "fix-0", "root-cause-pr"]) {
+        yield* store.stepStarted("private", step, "agent");
+        yield* store.stepThread("private", step, other.threadId, environmentId, "other");
+      }
       const board = yield* ops.strip();
       const results = yield* Effect.all([ops.graphAction(chat), ops.graphAction(chat)], {
         concurrency: 2,

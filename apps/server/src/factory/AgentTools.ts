@@ -1,4 +1,5 @@
 import {
+  CommandId,
   EnvironmentId,
   FactoryRosterSettings,
   FocusTask,
@@ -17,9 +18,10 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as Operations from "./Operations.ts";
-import { compact, FactoryError, invalid } from "./ThreadLedger.ts";
+import { compact, FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
 
 const isFactoryError = Schema.is(FactoryError);
 const taskId = Schema.NonEmptyString.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/));
@@ -121,6 +123,18 @@ export const make = Effect.gen(function* () {
   const ops = yield* Operations.make;
   const settings = yield* ServerSettingsService;
   const environmentId = yield* (yield* ServerEnvironmentIdentity).getEnvironmentId;
+  const threads = yield* ThreadManagementService;
+  const linkedTaskId = (thread: ThreadId) =>
+    ops.taskLinks.pipe(
+      Effect.map(
+        (links) =>
+          links.find(
+            (link) =>
+              link.threadId === thread &&
+              (!link.environmentId || link.environmentId === environmentId),
+          )?.nodeId,
+      ),
+    );
   const resolve = Effect.fn("Factory.resolveKey")(function* (
     id?: string,
     thread?: ThreadId,
@@ -129,10 +143,8 @@ export const make = Effect.gen(function* () {
     if (id) return nodeKey(id);
     if (key) return key;
     if (!thread) return yield* invalid("Specify a task, thread or roster key.");
-    const link = (yield* ops.taskLinks).find(
-      (l) => l.threadId === thread && (!l.environmentId || l.environmentId === environmentId),
-    );
-    return link ? nodeKey(link.nodeId) : `thread:${environmentId}:${thread}`;
+    const linked = yield* linkedTaskId(thread);
+    return linked ? nodeKey(linked) : `thread:${environmentId}:${thread}`;
   });
   const update = Effect.fn("Factory.updateRoster")(function* (
     change: (current: FactoryRosterSettings) => FactoryRosterSettings | string,
@@ -169,7 +181,7 @@ export const make = Effect.gen(function* () {
     caller: ThreadId,
     input: typeof TaskInput.Type,
   ) {
-    const { action, taskId: nodeId, parentTaskId, domain, status } = input;
+    const { action, parentTaskId, domain, status } = input;
     if (input.environmentId && input.environmentId !== environmentId)
       return yield* invalid("Run this tool on the thread’s own server.");
     if (action === "list") {
@@ -240,7 +252,14 @@ export const make = Effect.gen(function* () {
       });
       return { taskId: created.nodeId!, parentTaskId };
     }
-    if (!nodeId) return yield* invalid("Provide taskId.");
+    const nodeId =
+      input.taskId ?? (action === "complete" ? yield* linkedTaskId(caller) : undefined);
+    if (!nodeId)
+      return yield* invalid(
+        action === "complete"
+          ? "Specify taskId or run from a task-linked thread."
+          : "Provide taskId.",
+      );
     const target = { environmentId, nodeId };
     if (action === "complete") {
       const { summary, reportBody } = input;
@@ -260,21 +279,33 @@ export const make = Effect.gen(function* () {
           action: "done",
           ...(summary ? { completionNote: summary } : {}),
         });
-        if (input.unlockFromLineup === false) return { taskId: nodeId, status: "done" };
-        const result = yield* update((roster) =>
-          roster.locked.includes(nodeKey(nodeId))
-            ? { ...roster, locked: roster.locked.filter((key) => key !== nodeKey(nodeId)) }
-            : roster,
-        ).pipe(
-          Effect.mapError(
-            (cause) =>
-              new FactoryError({
-                cause,
-                status: 503,
-                message: "Task completed, but lineup unlock failed. Retry complete to unlock it.",
-              }),
-          ),
-        );
+        const settle = Effect.gen(function* () {
+          yield* threads.settleThread({
+            commandId: CommandId.make(`factory:complete:${nodeId}:${caller}:${yield* nowIso}`),
+            threadId: caller,
+            byOwnAgent: true,
+          });
+        }).pipe(Effect.ignoreCause({ log: true }));
+        const unlock =
+          input.unlockFromLineup === false
+            ? Effect.succeed({})
+            : update((roster) => {
+                const locked = roster.locked.filter(
+                  (key) => key !== nodeKey(nodeId) && key !== `thread:${environmentId}:${caller}`,
+                );
+                return locked.length === roster.locked.length ? roster : { ...roster, locked };
+              }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new FactoryError({
+                      cause,
+                      status: 503,
+                      message:
+                        "Task completed, but lineup unlock failed. Retry complete to unlock it.",
+                    }),
+                ),
+              );
+        const result = yield* unlock.pipe(Effect.ensuring(settle));
         return { taskId: nodeId, status: "done", ...result };
       });
       return yield* withRosterLock(Effect.uninterruptible(complete));
