@@ -1,5 +1,6 @@
 import { incidentVerdict } from "@t3tools/contracts";
 import type {
+  DegradedDetector,
   EnvironmentId,
   FactoryOpsStrip,
   FocusFreshness,
@@ -58,6 +59,7 @@ export interface Feed {
   readonly capacity?: { used: number; cap: number; incidentBorrowed?: number };
   readonly asOf?: string | null;
   readonly status?: FocusFreshness;
+  readonly degradedDetectors?: ReadonlyArray<DegradedDetector>;
 }
 export type Feeds = Record<FocusSource, Feed>;
 export type Entry = Candidate & {
@@ -170,6 +172,9 @@ export function projectBoard(
   const status = (source: FocusSource) => ({
     status: feeds[source].status ?? "fresh",
     asOf: feeds[source].asOf === undefined ? updatedAt : feeds[source].asOf,
+    ...(feeds[source].degradedDetectors?.length
+      ? { degradedDetectors: feeds[source].degradedDetectors }
+      : {}),
   });
   const health = {
     pager: status("pager"),

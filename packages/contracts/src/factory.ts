@@ -100,9 +100,15 @@ export const FocusSource = Schema.Literals([
 export type FocusSource = typeof FocusSource.Type;
 export const FocusFreshness = Schema.Literals(["fresh", "stale", "offline", "unauthorized"]);
 export type FocusFreshness = typeof FocusFreshness.Type;
+export const DegradedDetector = Schema.Struct({
+  name: Schema.NonEmptyString,
+  detail: Schema.optionalKey(Schema.String),
+});
+export type DegradedDetector = typeof DegradedDetector.Type;
 const sourceStatus = Schema.Struct({
   status: FocusFreshness,
   asOf: Schema.NullOr(Schema.String),
+  degradedDetectors: Schema.optionalKey(Schema.Array(DegradedDetector)),
 });
 const target = { environmentId: EnvironmentId, threadId: ThreadId };
 const nullable = Schema.NullOr(Schema.String);

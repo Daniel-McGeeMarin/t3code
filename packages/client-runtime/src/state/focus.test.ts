@@ -30,6 +30,7 @@ import {
   resizeRoster,
   rosterHasOpenSlot,
   selectChatThreads,
+  selectDegradedPagerDetectors,
   selectFocus,
   taskRosterKey,
   threadRosterKey,
@@ -500,6 +501,29 @@ describe("Focus", () => {
       live({ ...source, incidents: [{ ...incident, activeAlarms: 1, state: "OPEN" }] }),
     ];
     expect(selectCustomerWatch(open)[0]?.tone).toBe("amber");
+  });
+  it("keeps Customer Watch live and surfaces degraded detectors without marking rows Last known", () => {
+    const source = board(a, [item("incident", "incident")]);
+    const degradedBoard = {
+      ...source,
+      sources: {
+        ...source.sources,
+        pager: {
+          ...source.sources.pager,
+          status: "fresh" as const,
+          degradedDetectors: [
+            { name: "ours", detail: "1 log read failure(s): acme/unreadable job 9001 (HTTP 404)" },
+          ],
+        },
+      },
+    };
+    const servers = [live(degradedBoard)];
+    const active = selectCustomerWatch(servers);
+    expect(active).toHaveLength(1);
+    expect(active[0]?.stale).toBe(false);
+    expect(selectDegradedPagerDetectors(servers)).toEqual([
+      { name: "ours", detail: "1 log read failure(s): acme/unreadable job 9001 (HTTP 404)" },
+    ]);
   });
   it("reports safe and escalated transitions once across refreshes and replicas, never from stale snapshots", () => {
     const changes = createWatchTransitionTracker();
