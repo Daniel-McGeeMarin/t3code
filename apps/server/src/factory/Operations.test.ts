@@ -2787,6 +2787,82 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("keeps War Room explanations intact and clips only at whole words", () =>
+  Effect.gen(function* () {
+    const { ops, options } = yield* setup;
+    const row = {
+      fencing_token: "opaque",
+      fault_class: "Queue",
+      phase: "closed",
+      opened_at: -120,
+      closed_at: -60,
+      alarms: [],
+      ledger: [],
+    };
+    const note = "The queue recovered. ".repeat(32) + "No ongoing CI impact.";
+    const long = "Resolved ".repeat(112);
+    options.incidents = [
+      { ...row, id: 2, incident_key: "note", note, impact: "One job waited." },
+      {
+        ...row,
+        id: 3,
+        incident_key: "receipt",
+        bottom_line: { root_cause: note },
+        note: "Earlier update",
+        impact: "One job waited. ".repeat(20).trim(),
+      },
+      { ...row, id: 4, incident_key: "long", root_cause: long, impact: long },
+    ];
+    const board = yield* ops.strip();
+    const history = new Map(board.customerWatchHistory?.map((i) => [i.id, i]));
+    expect(history.get("note")?.rootCause).toBe(note);
+    expect(history.get("receipt")).toMatchObject({
+      rootCause: note,
+      impact: "One job waited. ".repeat(20).trim(),
+    });
+    expect(history.get("long")).toMatchObject({
+      rootCause: "Resolved ".repeat(111).trim() + "…",
+      impact: "Resolved ".repeat(66).trim() + "…",
+    });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("explains raw War Room detectors without rewriting job names or reported impact", () =>
+  Effect.gen(function* () {
+    const { ops, options } = yield* setup;
+    const context = "example_org/platform job_envelope · ";
+    const line = context + "block layers (group): depdisk_block: attach_skipped (no_segments)";
+    const row = {
+      fencing_token: "opaque",
+      fault_class: "track3_block_layers",
+      phase: "active_fire",
+      opened_at: -60,
+      closed_at: null,
+      alarms: [],
+      ledger: [],
+      observations: [{ payload: { line } }],
+    };
+    options.incidents = [
+      { ...row, id: 2, incident_key: "cache", note: "Investigating" },
+      { ...row, id: 3, incident_key: "reported", impact: "The job_envelope job finished." },
+      {
+        ...row,
+        id: 4,
+        incident_key: "upload",
+        observations: [{ payload: { line: "depdisk_block: upload_failed cache:npm (timeout)" } }],
+      },
+    ];
+    const board = yield* ops.strip();
+    const live = new Map(board.incidents.map((i) => [i.id, i]));
+    expect(live.get("cache")?.impact).toBe(
+      context + "Dependency cache was not attached because no usable cache segments were found.",
+    );
+    expect(live.get("cache")?.rootCause).toBeUndefined();
+    expect(live.get("reported")?.impact).toBe("The job_envelope job finished.");
+    expect(live.get("upload")?.impact).toBe("Dependency cache upload failed cache:npm (timeout)");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("keeps observations, unfired rows and proactive signals out of the War Room", () =>
   Effect.gen(function* () {
     const { ops, options } = yield* setup;

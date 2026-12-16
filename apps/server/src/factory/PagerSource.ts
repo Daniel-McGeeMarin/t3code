@@ -213,6 +213,40 @@ export const generationOf = (key: string, generation: string | number) =>
 const label = (value: unknown, length = 72) =>
   typeof value === "string" ? compact(value, length) : "";
 
+function prose(value: unknown, limit = 1000) {
+  const text = label(value, limit + 1);
+  const chars = Array.from(text);
+  if (chars.length <= limit) return text;
+  const boundary = chars.lastIndexOf(" ", limit - 1);
+  return chars.slice(0, Math.max(0, boundary)).join("") + "…";
+}
+
+const impactText = (value: unknown) => prose(value, 600);
+
+function detectorLine(value: unknown) {
+  if (typeof value !== "string") return "";
+  const line = value.trim();
+  // Everything before the separator is a repo and job name, even if it looks like a code.
+  const separator = line.lastIndexOf(" · ");
+  const start = separator < 0 ? 0 : separator + 3;
+  const context = line.slice(0, start);
+  const message = line.slice(start);
+  const cache = /^(?:block layers \([^)]+\)|track3_block_layers|depdisk_block)(?::\s*|$)/;
+  if (!cache.test(message))
+    return context + message.replace(/^job_envelope(?=:|$)/, "Job took longer than expected");
+  const reason = message.replace(cache, "").replace(/^depdisk_block:\s*/, "");
+  const description = reason
+    .replace(
+      /^attach_skipped \(no_segments\)/,
+      "was not attached because no usable cache segments were found.",
+    )
+    .replace(/^attach_skipped\b/, "was not attached")
+    .replace(/^upload_failed\b/, "upload failed")
+    .replace(/^pack_failed\b/, "packaging failed");
+  const prefix = description === reason && reason ? "Dependency cache: " : "Dependency cache ";
+  return context + prefix + description;
+}
+
 function pagerDecision(value: unknown): FocusIncident["decision"] {
   const data = Option.getOrUndefined(readDecision(value));
   const note = label(data?.note, 4000);
@@ -311,10 +345,6 @@ export const read = Effect.fn("PagerSource.read")(function* (
       "Customer";
     const workflow = label(payload?.case?.workflow).split("/").at(-1);
     const title = customerName + " · " + (workflow || faultLabel(i.fault_class));
-    const impact =
-      [i.impact, payload?.impact, payload?.sees, payload?.line, alarm?.line, i.note]
-        .map((v) => label(v, 240))
-        .find(Boolean) ?? "";
     // The response box owns the lifecycle: its phase, close outcome and waiting
     // flag are read as given. Nothing here second-guesses an open fire.
     const phase = Option.getOrUndefined(
@@ -476,11 +506,19 @@ export const read = Effect.fn("PagerSource.read")(function* (
       : typeof jobs === "number" && Number.isInteger(jobs) && jobs >= 0
         ? jobs
         : new Set(i.alarms.map((a) => label(a.job)).filter(Boolean)).size || null;
+    const impact =
+      impactText(i.impact) ||
+      impactText(payload?.impact) ||
+      impactText(payload?.sees) ||
+      impactText(detectorLine(payload?.line)) ||
+      impactText(detectorLine(alarm?.line)) ||
+      impactText(i.note);
+    // Until mitigation or closure the note is a status update, not a diagnosis.
+    const resolved = phase
+      ? phase === "closed" || phase === "mitigated"
+      : closed || ["PROVED", "FIX_OPEN", "FIX_VERIFIED"].includes(state);
     const rootCause =
-      label(read("root_cause"), 240) ||
-      label(i.root_cause, 240) ||
-      // Before a cause is proved, the note is a status line, not a diagnosis.
-      (["PROVED", "FIX_OPEN", "FIX_VERIFIED"].includes(i.state ?? "") ? label(i.note, 240) : "");
+      prose(read("root_cause")) || prose(i.root_cause) || (resolved ? prose(i.note) : "");
     const change =
       [read("pr_url"), i.pr_url, record?.wave2_change_ref, i.wave2_change_ref]
         .map((v) => label(v, 200))
