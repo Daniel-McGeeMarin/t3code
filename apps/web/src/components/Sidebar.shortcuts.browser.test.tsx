@@ -956,16 +956,21 @@ it("renders diagrams and keeps untrusted markup inert in a context packet", asyn
   );
 });
 
-it("collapses a hotpatch-only watch by default and keeps the count visible", async () => {
+it("collapses a mitigated-only War Room by default and keeps live rows while a detector is blind", async () => {
   const { focusApi, state } = graphApi();
   state.board = {
     ...state.board,
     incidents: state.board.incidents.filter((incident) => incident.hotpatch?.active),
+    sources: {
+      ...state.board.sources,
+      pager: { ...state.board.sources.pager, detectors: { total: 7, degraded: ["ours"] } },
+    },
   };
   await using screen = await openFocus(208, { focusApi });
   refresh();
-  const watch = page.getByRole("button", { name: "Customer Watch 1 hotpatched", exact: true });
+  const watch = page.getByRole("button", { name: /^War Room 1 mitigated/ });
   await expect.element(watch).toHaveAttribute("aria-expanded", "false");
+  await expect.element(watch.getByText("1 detector degraded")).toBeVisible();
   expect(screen.container.querySelector("[data-watch]")).toBeNull();
   using _preference = {
     [Symbol.dispose]: () => window.localStorage.removeItem("t3code:customerWatchCollapsed"),
@@ -975,6 +980,110 @@ it("collapses a hotpatch-only watch by default and keeps the count visible", asy
   await vi.waitFor(() =>
     expect(screen.container.querySelector('[data-watch="green"]')).not.toBeNull(),
   );
+  // One blind detector is a coverage warning. The incident itself stays live.
+  const row = screen.container.querySelector<HTMLElement>('[data-watch="green"]')!;
+  expect(row.dataset.warRoomPhase).toBe("mitigated");
+  expect(row.textContent).not.toContain("Last known");
+});
+
+it("pins a decision, the bottom line and an undo to a fire and answers in one tap", async () => {
+  const { focusApi, state } = graphApi();
+  const answers: Array<Record<string, unknown>> = [];
+  const api = async (request: Request) => {
+    if (!new URL(request.url).pathname.endsWith("/ops-action")) return focusApi(request);
+    const answer = (await request.json()) as Record<string, unknown>;
+    answers.push(answer);
+    return Response.json({ environmentId, threadId: answer.threadId });
+  };
+  const fire = state.board.incidents[0]!;
+  const request = { ...choice, threadId: fire.threadId!, incidentId: fire.id };
+  state.board = {
+    ...state.board,
+    needsYou: [
+      request,
+      {
+        ...request,
+        source: "pager",
+        kind: "incident",
+        id: "mitigation:4",
+        title: "host drain · hst_one",
+        options: [{ id: "undo", label: "Undo drain", recommended: false, requireReason: true }],
+      },
+    ],
+    incidents: [
+      {
+        ...fire,
+        needsDecision: true,
+        activeAlarms: 2,
+        bottomLine: {
+          customers: ["Acme", "Globex"],
+          affectedJobs: 14,
+          startedAt: "2026-12-14T15:38:00.000Z",
+          endedAt: "2026-12-14T15:42:12.000Z",
+        },
+        rootCause: "Shared database port",
+        fix: {
+          label: "PR #812",
+          url: "https://github.com/example/repo/pull/812",
+          status: "queued",
+        },
+        hotpatch: { id: "4", active: true, summary: "host drain · hst_one" },
+        mitigations: [
+          {
+            id: "4",
+            summary: "host drain · hst_one",
+            status: "applied",
+            revertible: true,
+            expiresAt: null,
+          },
+        ],
+        mergedIncidents: [
+          { id: "dup-1", generation: "dup-1", title: "Acme · Retry storm", startedAt: focusTime },
+          { id: "dup-2", generation: "dup-2", title: "Acme · Slow checkout", startedAt: focusTime },
+        ],
+      },
+    ],
+  };
+  await using screen = await openFocus(268, { focusApi: api });
+  refresh();
+  const card = page.getByRole("article", { name: "Sync conflict" });
+  await expect.element(card).toBeVisible();
+  const text = () => card.element().textContent ?? "";
+  expect(card.element().querySelector("[data-war-room-status]")?.textContent).toBe(
+    "Needs decision",
+  );
+  expect(text()).toContain("Acme, Globex · 14 jobs");
+  expect(text()).toContain("07:38–07:42 PT · 4m 12s");
+  expect(text()).toContain("Shared database port");
+  await expect.element(card.getByRole("link", { name: /PR #812/ })).toBeVisible();
+  expect(text()).toContain("In merge queue");
+  await card.getByRole("button", { name: "+2 merged incidents" }).click();
+  await expect.element(card.getByText("Acme · Retry storm")).toBeVisible();
+  const decision = card.getByRole("region", { name: "Decision needed" });
+  await expect.element(decision.getByText("Continue the rollout?")).toBeVisible();
+  await expect
+    .element(decision.getByRole("button", { name: "Option 2: Continue now" }))
+    .toBeVisible();
+  using _clock = afterSidebarShift();
+  // An undo asks why before it reverts a containment.
+  await card.getByRole("button", { name: "Undo host drain · hst_one" }).click();
+  expect(answers).toEqual([]);
+  await card.getByRole("textbox").fill("Recovered");
+  await card.getByRole("button", { name: "Confirm undo" }).click();
+  await vi.waitFor(() => expect(answers).toHaveLength(1));
+  expect(answers[0]).toMatchObject({ id: "mitigation:4", optionId: "undo", reason: "Recovered" });
+  await decision.getByRole("button", { name: "Option 1: Hold rollout (recommended)" }).click();
+  await vi.waitFor(() => expect(answers).toHaveLength(2));
+  expect(answers[1]).toEqual({
+    environmentId,
+    threadId: fire.threadId,
+    id: choice.id,
+    revision: choice.revision,
+    optionId: "hold",
+  });
+  await expect.element(card.getByText("Answer sent. The responder is continuing.")).toBeVisible();
+  for (const part of screen.container.querySelectorAll<HTMLElement>("[data-watch]"))
+    expect(part.scrollWidth).toBeLessThanOrEqual(part.clientWidth + 1);
 });
 
 it("keeps all shelves, watch, and a cached review accessible at the narrowest sidebar width", async () => {
@@ -986,7 +1095,7 @@ it("keeps all shelves, watch, and a cached review accessible at the narrowest si
     .toHaveAttribute("aria-expanded", "false");
   refresh();
   await vi.waitFor(() => expect(screen.container.querySelectorAll("[data-watch]")).toHaveLength(3));
-  const watch = page.getByRole("button", { name: /Customer Watch.*1 emergency/ });
+  const watch = page.getByRole("button", { name: /War Room.*1 needs decision/ });
   await expect.element(watch).toHaveAttribute("aria-expanded", "true");
   using _preference = {
     [Symbol.dispose]: () => window.localStorage.removeItem("t3code:customerWatchCollapsed"),
@@ -998,11 +1107,11 @@ it("keeps all shelves, watch, and a cached review accessible at the narrowest si
   await expect.element(watch).not.toBeInTheDocument();
   await userEvent.keyboard("{Alt>}a{/Alt}");
   await expect.element(watch).toHaveAttribute("aria-expanded", "false");
-  await expect.element(watch.getByText("1 diagnosing")).toBeVisible();
-  await expect.element(watch.getByText("1 hotpatched")).toBeVisible();
+  await expect.element(watch.getByText("1 active fire")).toBeVisible();
+  await expect.element(watch.getByText("1 mitigated")).toBeVisible();
   expect(watch.element().scrollWidth).toBeLessThanOrEqual(watch.element().clientWidth + 1);
   expect(screen.container.querySelector("[data-watch]")).toBeNull();
-  await expect.element(page.getByRole("link", { name: "Customer Watch history" })).toBeVisible();
+  await expect.element(page.getByRole("link", { name: "Open the War Room" })).toBeVisible();
   state.board = {
     ...state.board,
     incidents: state.board.incidents.map((i) =>
@@ -1051,10 +1160,15 @@ it("keeps all shelves, watch, and a cached review accessible at the narrowest si
   appAtomRegistry.refresh(focusEnvironment.board(environmentId));
   await expect.element(page.getByText("Northwind mitigated", { exact: true })).toBeVisible();
   appAtomRegistry.refresh(focusEnvironment.board(environmentId));
+  // The contained incident stays on guard beside the mitigated one until it closes.
   await vi.waitFor(() =>
-    expect(screen.container.querySelectorAll('[data-watch="green"]')).toHaveLength(1),
+    expect(
+      [...screen.container.querySelectorAll<HTMLElement>('[data-watch="green"]')].map(
+        (row) => row.dataset.warRoomPhase,
+      ),
+    ).toEqual(["on_guard", "mitigated"]),
   );
-  await page.getByRole("button", { name: /Sync conflict.*Needs you/ }).click();
+  await page.getByRole("button", { name: /Sync conflict.*Needs decision/ }).click();
   await vi.waitFor(() =>
     expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[3]!.id}`),
   );
@@ -1072,7 +1186,7 @@ it("starts a missing escalation chat only on a deliberate click", async () => {
   state.board = { ...state.board, incidents: [unlinked] };
   await using screen = await openFocus(268, { focusApi });
   refresh();
-  const red = page.getByRole("button", { name: /Northwind · Checkout delay.*Needs you/ });
+  const red = page.getByRole("button", { name: /Northwind · Checkout delay.*Needs decision/ });
   await expect.element(red).toBeVisible();
   expect(state.actions).toEqual([]);
   await red.click();
@@ -1097,12 +1211,12 @@ it("keeps quiet incidents in history and opens a cleared notification at the mat
   };
   state.board = { ...state.board, incidents: [], customerWatchHistory: [closed] };
   await using screen = await openFocus(294, { focusApi });
-  await expect.element(button("Customer Watch")).toBeVisible();
+  await expect.element(button("War Room")).toBeVisible();
   await expect.element(lineupHeader()).toBeVisible();
   refresh();
   await vi.waitFor(() => expect(screen.container.querySelector("[data-watch]")).toBeNull());
-  await button("Customer Watch").click();
-  await expect.element(page.getByRole("heading", { name: "Customer Watch" })).toBeVisible();
+  await button("War Room").click();
+  await expect.element(page.getByRole("heading", { name: "War Room" })).toBeVisible();
   await expect.element(page.getByText("No active incidents")).toBeVisible();
   await expect.element(page.getByText("Three builds", { exact: true })).toBeVisible();
   expect(page.getByText("Three builds", { exact: true }).element().tagName).toBe("STRONG");
@@ -1127,7 +1241,9 @@ it("keeps quiet incidents in history and opens a cleared notification at the mat
   refresh();
   await expect.element(button("Open fix in Graph")).toBeVisible();
   await expect.element(button("Dismiss (false alarm)")).toBeVisible();
-  await expect.element(page.getByRole("button", { name: /Acme · Hotpatch active/ })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: /Acme · Artifact uploads.*Mitigated/ }))
+    .toBeVisible();
   await expect.element(page.getByText("Two uploads", { exact: true })).toBeVisible();
   using _notifications = {
     [Symbol.dispose]: startThreadNotifications(appAtomRegistry, screen.router),

@@ -72,11 +72,11 @@ function incidentBrief(incident: FocusIncident, requests: readonly FocusItem[]) 
       )
     : verdict === "needs_human"
       ? canDismiss
-        ? "Confirm whether the impact is ongoing. If it is, request mitigation here. If the alert is incorrect, mark it as a false alarm in Customer Watch."
+        ? "Confirm whether the impact is ongoing. If it is, request mitigation here. If the alert is incorrect, mark it as a false alarm in the War Room."
         : "Confirm whether the impact is ongoing and decide whether to continue the current mitigation or request a change."
       : closed
         ? "None. This incident is closed."
-        : "None right now. Monitor Customer Watch for a change.";
+        : "None right now. Monitor the War Room for a change.";
   const patch = incident.hotpatch;
   const expiry = patch?.expiresAt ? Date.parse(patch.expiresAt) : NaN;
   const hotpatch = patch?.active
@@ -257,7 +257,7 @@ export const make = Effect.gen(function* () {
     )
       return yield* new FactoryError({
         status: 409,
-        message: "The incident changed. Refresh Customer Watch.",
+        message: "The incident changed. Refresh the War Room.",
       });
     if (input.action === "dismiss_incident") {
       const dismiss = dismissals?.get(incident.generation);

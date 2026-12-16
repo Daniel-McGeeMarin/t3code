@@ -185,7 +185,7 @@ export function startThreadNotifications(
     setNotificationBadge(0);
   };
 
-  // A Factory chat outside the lineup never chimes, toasts or notifies. Customer Watch is not gated.
+  // A Factory chat outside the lineup never chimes, toasts or notifies. The War Room is not gated.
   const mutedByRoster = (
     thread: Pick<EnvironmentThreadShell, "id" | "environmentId" | "isFactory">,
   ) => {

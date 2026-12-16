@@ -759,10 +759,12 @@ export function buildThreadListV2ListItems(input: {
       recent,
     });
     const recentCount = view.settled.length;
-    if (view.empty && !recentCount) return [row("empty")];
+    if (view.empty && !recentCount && !view.watchHealth) return [row("empty")];
     const result: ThreadListV2ListItem[] = view.empty
-      ? [row("empty")]
-      : view.watch.length
+      ? view.watchHealth
+        ? [row("watch"), row("empty")]
+        : [row("empty")]
+      : view.watch.length || view.watchHealth
         ? [row("watch")]
         : [];
     let index = 0;

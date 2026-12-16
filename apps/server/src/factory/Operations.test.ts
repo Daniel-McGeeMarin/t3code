@@ -8,6 +8,7 @@ import {
   RunId,
   FactoryOpsStrip,
   FactoryGraphResponse,
+  incidentPhase,
   ThreadId,
   type FocusItem,
   type WorkflowQuestion,
@@ -74,9 +75,7 @@ const setup = Effect.gen(function* () {
     revision: 7,
     sweep: undefined as string | undefined,
     detectorsOk: true,
-    detectors: undefined as
-      | Record<string, { ok: boolean; attempted_at?: string; succeeded_at?: string; detail?: string }>
-      | undefined,
+    detectors: undefined as Record<string, unknown> | undefined,
     checkinExit: 0,
     undoExit: 0,
     pagerExit: 0,
@@ -400,7 +399,7 @@ const setup = Effect.gen(function* () {
                   last_completed_sweep: options.sweep ?? now,
                   db_at: now,
                   detectors_ok: options.detectorsOk,
-                  ...(options.detectors ? { detectors: options.detectors } : {}),
+                  detectors: options.detectors,
                 });
               if (args.at(-1)?.endsWith("/ack")) {
                 writes.push(args.at(-1)!);
@@ -663,7 +662,7 @@ it.effect(
 );
 
 it.effect(
-  "retains an incident but disallows a response when a healthy-looking sweep is old or incomplete",
+  "disallows a response to an old sweep and keeps responding while one detector is blind",
   () =>
     Effect.gen(function* () {
       const { ops, options, writes } = yield* setup;
@@ -678,52 +677,22 @@ it.effect(
       expect(old.sources.pager.status).toBe("stale");
       expect(old.needsYou).toHaveLength(0);
       expect(yield* Effect.flip(ops.action(undo))).toMatchObject({ status: 409 });
+      expect(writes).toEqual([]);
       options.sweep = undefined;
       options.detectorsOk = false;
-      expect(yield* Effect.flip(ops.action(undo))).toMatchObject({ status: 409 });
-      expect(writes).toEqual([]);
-    }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect(
-  "keeps live alarms fresh and clears closed ones when only one pager detector is degraded",
-  () =>
-    Effect.gen(function* () {
-      const { ops, options } = yield* setup;
-      options.detectorsOk = false;
-      options.detectors = {
-        ours: {
-          ok: false,
-          detail: "1 log read failure(s): acme/unreadable job 9001 (HTTP 404: Not Found)",
-        },
-        pickup: { ok: true },
-        router_stuck: { ok: true },
-      };
-      const liveBoard = yield* ops.strip();
-      expect(liveBoard.sources.pager.status).toBe("fresh");
-      expect(liveBoard.sources.pager.degradedDetectors).toEqual([
-        {
-          name: "ours",
-          detail: "1 log read failure(s): acme/unreadable job 9001 (HTTP 404: Not Found)",
-        },
-      ]);
-      expect(liveBoard.incidents).toHaveLength(1);
-      // Closing the incident clears it from live incidents even while `ours` remains degraded.
-      options.state = "CLOSED";
+      options.detectors = { ours: { ok: false }, pickup: { ok: true }, mq: "degraded" };
+      const blind = yield* ops.strip();
+      expect(blind.sources.pager).toMatchObject({
+        status: "fresh",
+        detectors: { total: 3, degraded: ["ours", "mq"] },
+      });
+      expect(blind.needsYou.map((i) => i.id)).toContain("mitigation:4");
+      options.detectors = undefined;
       yield* TestClock.adjust("31 seconds");
-      const clearedBoard = yield* ops.strip();
-      expect(clearedBoard.sources.pager.status).toBe("fresh");
-      expect(clearedBoard.incidents).toEqual([]);
-      expect(clearedBoard.customerWatchHistory).toHaveLength(1);
-      // If EVERY detector fails, the whole pager feed is marked stale.
-      options.detectors = {
-        ours: { ok: false, detail: "log service down" },
-        pickup: { ok: false, detail: "github unavailable" },
-      };
-      yield* TestClock.adjust("31 seconds");
-      const allDown = yield* ops.strip();
-      expect(allDown.sources.pager.status).toBe("stale");
-      expect(allDown.sources.pager.degradedDetectors).toHaveLength(2);
+      expect((yield* ops.strip()).sources.pager.detectors).toEqual({
+        total: 1,
+        degraded: ["unreported"],
+      });
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
@@ -2299,15 +2268,107 @@ it.effect(
           ops.graphAction({ ...dismiss, generation: generationOf("one", "owner"), evidenceRev: 7 }),
         ),
       ).toMatchObject({ status: 409 });
-      options.detectorsOk = false;
-      expect(yield* Effect.flip(ops.graphAction(dismiss))).toMatchObject({ status: 409 });
       expect(writes).toEqual([]);
-      options.detectorsOk = true;
+      // A blind detector narrows coverage. It never blocks a fenced acknowledgement.
+      options.detectorsOk = false;
       yield* ops.graphAction(dismiss);
       expect(writes).toEqual(["incidents/sample/ack"]);
       expect(options.patches).toMatchObject([
         { state: "NOT_OURS", outcome: "false_alarm", reviewed_rev: 3, fencing_token: "private" },
       ]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "reads the response phase, bottom line and merged duplicates, and survives a malformed detail",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options } = yield* setup;
+      const row = { fencing_token: "opaque", evidence_rev: 1, fault_class: "Queue", ledger: [] };
+      options.incidents = [
+        {
+          ...row,
+          id: 10,
+          incident_key: "lead",
+          state: "CONTAINED",
+          phase: "on_guard",
+          opened_at: 60,
+          closed_at: null,
+          alarms: [
+            { alarm_id: "x", job: "build", cleared_at: 250 },
+            { alarm_id: "y", job: "build", cleared_at: 240 },
+          ],
+          bottom_line: {
+            affected_customers: ["Acme", "customer: Globex", "acme"],
+            affected_jobs: 14,
+            outage_started_at: 0,
+            mitigated_at: 252,
+            root_cause: "Shared database port",
+            pr_url: "https://github.com/example/repo/pull/812",
+            pr_status: "queued",
+          },
+        },
+        {
+          ...row,
+          id: 11,
+          incident_key: "duplicate",
+          state: "OPEN",
+          merged_into: "lead",
+          opened_at: 30,
+          closed_at: null,
+          alarms: [],
+          bottom_line: "not an object",
+          root_cause: 7,
+        },
+        {
+          ...row,
+          id: 12,
+          incident_key: "orphan",
+          state: "active_fire",
+          merged_into: "missing",
+          opened_at: 30,
+          closed_at: null,
+          alarms: [{ alarm_id: "z", job: "lint" }],
+        },
+      ];
+      const board = yield* ops.strip();
+      expect(board.sources.pager.status).toBe("fresh");
+      expect(board.incidents.map((i) => i.id).toSorted()).toEqual(["lead", "one", "orphan"]);
+      const lead = board.incidents.find((i) => i.id === "lead")!;
+      expect(lead).toMatchObject({
+        phase: "on_guard",
+        verdict: "mitigated",
+        bottomLine: {
+          customers: ["Acme", "Globex"],
+          affectedJobs: 14,
+          startedAt: "1970-01-01T00:00:00.000Z",
+          endedAt: "1970-01-01T00:04:12.000Z",
+        },
+        rootCause: "Shared database port",
+        fix: {
+          label: "PR #812",
+          url: "https://github.com/example/repo/pull/812",
+          status: "queued",
+        },
+        mergedIncidents: [{ id: "duplicate", generation: generationOf("duplicate", "opaque") }],
+      });
+      expect(incidentPhase(lead)).toBe("on_guard");
+      const orphan = board.incidents.find((i) => i.id === "orphan")!;
+      expect(orphan).toMatchObject({
+        phase: "active_fire",
+        bottomLine: { affectedJobs: 1, endedAt: null },
+      });
+      expect(orphan.mergedIncidents).toBeUndefined();
+      // The legacy pager names no phase. Its state and running mitigation decide it.
+      const legacy = board.incidents.find((i) => i.id === "one")!;
+      expect(legacy.phase).toBeUndefined();
+      expect(legacy.bottomLine).toEqual({
+        customers: ["Test"],
+        affectedJobs: null,
+        startedAt: "1970-01-01T00:00:00.000Z",
+        endedAt: null,
+      });
+      expect(incidentPhase(legacy)).toBe("on_guard");
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 

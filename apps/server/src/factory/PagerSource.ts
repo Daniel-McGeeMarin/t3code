@@ -1,7 +1,8 @@
-import { EnvironmentId, ThreadId, type FocusIncident } from "@t3tools/contracts";
+import { EnvironmentId, IncidentPhase, ThreadId, type FocusIncident } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { compact } from "./ThreadLedger.ts";
 import { digest, type Candidate, type Feed } from "./BoardProjection.ts";
@@ -10,6 +11,9 @@ import { decode, isCurrent, type SourceIO } from "./SourceIO.ts";
 const optionalText = Schema.optional(Schema.NullOr(Schema.String));
 const time = Schema.Union([Schema.Number, Schema.String]);
 const id = Schema.Union([Schema.NonEmptyString, Schema.Int]);
+// Response-detail fields are read one at a time below. A malformed detail
+// costs that detail, never the whole incident feed.
+const detail = Schema.optional(Schema.Unknown);
 const mitigation = Schema.Struct({
   id,
   action_kind: Schema.NonEmptyString,
@@ -25,11 +29,14 @@ const mitigation = Schema.Struct({
   ]),
   fencing_token: Schema.NonEmptyString,
   expires_at: Schema.optional(Schema.NullOr(time)),
+  created_at: detail,
+  wave2_change_ref: detail,
   confidence: optionalText,
   wave2_todo_id: optionalText,
 });
 const observation = Schema.Struct({
   alarm_id: Schema.optional(Schema.NullOr(id)),
+  customer: detail,
   payload: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
@@ -80,9 +87,17 @@ const response = decode(
         thread_id: optionalText,
         environment_id: optionalText,
         impact: optionalText,
+        phase: detail,
+        bottom_line: detail,
+        root_cause: detail,
+        pr_url: detail,
+        pr_status: detail,
+        wave2_change_ref: detail,
+        merged_into: detail,
         alarms: Schema.Array(
           Schema.Struct({
             alarm_id: id,
+            job: detail,
             ack_json: optionalText,
             cleared_at: Schema.optional(Schema.NullOr(time)),
           }),
@@ -92,12 +107,6 @@ const response = decode(
     ),
   }),
 );
-const detectorHealth = Schema.Struct({
-  ok: Schema.Boolean,
-  attempted_at: Schema.optional(Schema.NullOr(time)),
-  succeeded_at: Schema.optional(Schema.NullOr(time)),
-  detail: optionalText,
-});
 const freshness = decode(
   "Pager",
   Schema.Struct({
@@ -105,11 +114,46 @@ const freshness = decode(
     last_completed_sweep: Schema.NullOr(time),
     db_at: Schema.optional(Schema.NullOr(time)),
     detectors_ok: Schema.optional(Schema.Boolean),
-    detectors: Schema.optional(Schema.Record(Schema.String, detectorHealth)),
+    detectors: detail,
   }),
 );
 const iso = (v: number | string) =>
   typeof v === "number" ? DateTime.formatIso(DateTime.makeUnsafe(v * 1000)) : v;
+const readPhase = Schema.decodeUnknownOption(IncidentPhase);
+type Draft = { -readonly [K in keyof FocusIncident]: FocusIncident[K] };
+const maxNamedCustomers = 12;
+
+/** An epoch in seconds or an ISO timestamp, or nothing when it is neither. */
+function instant(value: unknown) {
+  if (typeof value === "number") return Number.isFinite(value) ? iso(value) : undefined;
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : undefined;
+}
+
+function detectorHealthy(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") return /^(?:ok|healthy|fresh)$/i.test(value);
+  if (!Predicate.isObject(value)) return undefined;
+  if ("ok" in value) return detectorHealthy(value.ok);
+  return "status" in value ? detectorHealthy(value.status) : undefined;
+}
+
+/**
+ * A blind detector narrows what the pager can see. It never ages the
+ * incidents the pager already reports, so it is coverage, not staleness.
+ */
+function detectorCoverage(health: { detectors_ok?: boolean | undefined; detectors?: unknown }) {
+  const degraded: string[] = [];
+  let total = 0;
+  if (Predicate.isObject(health.detectors))
+    for (const [name, value] of Object.entries(health.detectors)) {
+      const healthy = detectorHealthy(value);
+      if (healthy === undefined) continue;
+      total++;
+      if (!healthy) degraded.push(label(name, 48));
+    }
+  if (health.detectors_ok === false && !degraded.length) degraded.push("unreported");
+  return { total: Math.max(total, degraded.length), degraded };
+}
 const mitigationPrefix = "mitigation:";
 export const isPagerAction = (id: string) => id.startsWith(mitigationPrefix);
 
@@ -153,26 +197,13 @@ export const read = Effect.fn("PagerSource.read")(function* (
   const generationBySource = new Map<string, string>();
   const incidentThreadIds = new Map<string, string[]>();
   const asOf = health.last_completed_sweep === null ? null : iso(health.last_completed_sweep);
-  const detectorEntries = health.detectors ? Object.entries(health.detectors) : [];
-  const degradedDetectors = detectorEntries
-    .filter(([, d]) => !d.ok)
-    .map(([name, d]) => ({
-      name,
-      ...(d.detail ? { detail: compact(d.detail, 240) } : {}),
-    }));
-  // A single degraded detector leaves live alarms and clears from healthy detectors
-  // authoritative. Only treat the whole pager feed as stale when the sweep/DB is
-  // stale, every reported detector failed, or detectors_ok is false with no
-  // per-detector breakdown proving any healthy detector succeeded.
-  const allDetectorsFailed =
-    detectorEntries.length > 0 && degradedDetectors.length === detectorEntries.length;
-  const detectorsFresh =
-    health.detectors_ok !== false || (detectorEntries.length > 0 && !allDetectorsFailed);
-  let fresh =
+  const fresh =
     health.ok &&
-    detectorsFresh &&
     isCurrent(now, asOf) &&
     (health.db_at === undefined || (health.db_at !== null && isCurrent(now, iso(health.db_at))));
+  const parents = new Map<string, string>();
+  const byGeneration = new Map<string, Draft>();
+  const generationByRef = new Map<string, string>();
   for (const i of pager.incidents) {
     const key = i.incident_key;
     // Check-In keys are always derived from the ownership token. A pager
@@ -206,8 +237,20 @@ export const read = Effect.fn("PagerSource.read")(function* (
       [i.impact, payload?.impact, payload?.sees, payload?.line, alarm?.line, i.note]
         .map((v) => label(v, 240))
         .find(Boolean) || "Impact not yet reported.";
-    const closed = i.closed_at !== null || ["CLOSED", "CLEARED", "NOT_OURS"].includes(i.state);
-    const open = !closed && (i.state === "OPEN" || i.state === "ESCALATED");
+    // The response box names its phase outright, either beside or in place of a legacy state.
+    const phase = Option.getOrUndefined(
+      readPhase(typeof i.phase === "string" ? i.phase.toLowerCase() : i.state.toLowerCase()),
+    );
+    const closed =
+      i.closed_at !== null ||
+      phase === "closed" ||
+      ["CLOSED", "CLEARED", "NOT_OURS"].includes(i.state);
+    const open =
+      !closed &&
+      (i.state === "OPEN" ||
+        i.state === "ESCALATED" ||
+        phase === "active_fire" ||
+        phase === "on_guard");
     if (
       open &&
       i.state === "ESCALATED" &&
@@ -223,7 +266,7 @@ export const read = Effect.fn("PagerSource.read")(function* (
             reviewed_rev: i.evidence_rev,
             state: "NOT_OURS",
             outcome: "false_alarm",
-            note: "Marked as a false alarm in Customer Watch.",
+            note: "Marked as a false alarm in the War Room.",
           })
           .pipe(Effect.flatMap(confirmed), Effect.asVoid),
       );
@@ -301,16 +344,82 @@ export const read = Effect.fn("PagerSource.read")(function* (
     // An escalation can outlive its last alarm. Preserve a running mitigation
     // until expiry, then date history from the evidence, never the poll time.
     const cleared = !closed && i.state === "ESCALATED" && !active.size && !live.length;
+    const lastClear = i.alarms
+      .flatMap((a) => (a.cleared_at == null ? [] : [iso(a.cleared_at)]))
+      .sort()
+      .at(-1);
     const closedAt = cleared
-      ? (i.alarms
-          .flatMap((a) => (a.cleared_at == null ? [] : [iso(a.cleared_at)]))
-          .sort()
-          .at(-1) ?? updatedAt)
+      ? (lastClear ?? updatedAt)
       : i.closed_at === null
-        ? null
+        ? phase === "closed"
+          ? updatedAt
+          : null
         : iso(i.closed_at);
-    if (!closed && !cleared && i.evidence_rev === undefined) fresh = false;
-    incidents.push({
+    const line = Predicate.isObject(i.bottom_line) ? i.bottom_line : {};
+    const read = (name: string) => (name in line ? line[name as keyof typeof line] : undefined);
+    const startedAt = instant(read("outage_started_at")) ?? iso(i.opened_at);
+    const span = read("duration_s");
+    const ongoing =
+      !closed &&
+      !cleared &&
+      (phase
+        ? phase === "active_fire"
+        : !live.length && ["OPEN", "OWNED", "ESCALATED"].includes(i.state));
+    // The end of an outage is evidence, never the poll time: the recorded
+    // mitigation, then the last alarm to clear, then the first containment.
+    const endedAt = ongoing
+      ? undefined
+      : (instant(read("mitigated_at")) ??
+        (typeof span === "number" && Number.isFinite(span) && span >= 0
+          ? DateTime.formatIso(DateTime.makeUnsafe(Date.parse(startedAt) + span * 1000))
+          : undefined) ??
+        (i.alarms.length > 0 && !active.size ? lastClear : undefined) ??
+        i.ledger
+          .flatMap((m) =>
+            m.fencing_token === i.fencing_token &&
+            (m.status === "applied" || m.status === "verified")
+              ? [instant(m.created_at)]
+              : [],
+          )
+          .filter((at) => at !== undefined)
+          .sort()[0] ??
+        closedAt ??
+        undefined);
+    const named = read("affected_customers");
+    const customers = new Map<string, string>();
+    for (const name of Array.isArray(named)
+      ? named.map(customer)
+      : observations.map((o) => customer(o.payload?.who) || customer(o.customer)))
+      if (name && !customers.has(name.toLowerCase())) customers.set(name.toLowerCase(), name);
+    if (!customers.size && customerName !== "Customer")
+      customers.set(customerName.toLowerCase(), customerName);
+    const jobs = read("affected_jobs");
+    const affectedJobs = Array.isArray(jobs)
+      ? jobs.length
+      : typeof jobs === "number" && Number.isInteger(jobs) && jobs >= 0
+        ? jobs
+        : new Set(i.alarms.map((a) => label(a.job)).filter(Boolean)).size || null;
+    const rootCause =
+      label(read("root_cause"), 240) ||
+      label(i.root_cause, 240) ||
+      // Before a cause is proved, the note is a status line, not a diagnosis.
+      (["PROVED", "FIX_OPEN", "FIX_VERIFIED"].includes(i.state) ? label(i.note, 240) : "");
+    const change =
+      [read("pr_url"), i.pr_url, record?.wave2_change_ref, i.wave2_change_ref]
+        .map((v) => label(v, 200))
+        .find(Boolean) ?? "";
+    // Only a pull request address becomes a link. Any other reference is shown as text.
+    const pull = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)(?:[/?#].*)?$/.exec(change);
+    const fixStatus =
+      label(read("pr_status"), 40) ||
+      label(i.pr_status, 40) ||
+      (i.state === "FIX_VERIFIED" ? "verified" : i.state === "FIX_OPEN" ? "open" : "");
+    const lead =
+      typeof i.merged_into === "number" ? String(i.merged_into) : label(i.merged_into, 200);
+    if (lead && lead !== key && lead !== String(i.id)) parents.set(generation, lead);
+    generationByRef.set(String(i.id), generation);
+    generationByRef.set(key, generation);
+    const incident: Draft = {
       id: key,
       activeAlarms: active.size,
       generation,
@@ -328,6 +437,7 @@ export const read = Effect.fn("PagerSource.read")(function* (
       ...(patch
         ? {
             hotpatch: {
+              id: patch.id,
               active: live.length > 0,
               summary: patch.summary + (live.length > 1 ? " +" + (live.length - 1) : ""),
               ...(confidence ? { confidence: label(confidence) } : {}),
@@ -337,21 +447,57 @@ export const read = Effect.fn("PagerSource.read")(function* (
           }
         : {}),
       state: cleared ? "CLEARED" : i.state,
+      ...(phase && !cleared ? { phase } : {}),
+      bottomLine: {
+        customers: [...customers.values()].slice(0, maxNamedCustomers),
+        affectedJobs,
+        startedAt,
+        endedAt: endedAt !== undefined && endedAt >= startedAt ? endedAt : null,
+      },
+      ...(rootCause ? { rootCause } : {}),
+      ...(change
+        ? {
+            fix: {
+              label: pull ? "PR #" + pull[1] : change,
+              ...(pull ? { url: change } : {}),
+              ...(fixStatus ? { status: fixStatus } : {}),
+            },
+          }
+        : {}),
       ...(i.priority ? { priority: i.priority } : {}),
       startedAt: iso(i.opened_at),
       closedAt,
       evidenceRev: i.evidence_rev ?? null,
       mitigations,
-    });
+    };
+    byGeneration.set(generation, incident);
+    incidents.push(incident);
+  }
+  // A merged duplicate lives on its lead. A duplicate whose lead is missing stays visible.
+  const hidden = new Set<string>();
+  for (const [generation, parent] of parents) {
+    let lead = generationByRef.get(parent);
+    for (let hops = 0; lead && parents.has(lead) && hops < 8; hops++)
+      lead = generationByRef.get(parents.get(lead)!);
+    const target = lead && lead !== generation && !parents.has(lead) && byGeneration.get(lead);
+    const child = byGeneration.get(generation);
+    if (!target || !child) continue;
+    hidden.add(generation);
+    target.mergedIncidents = [
+      ...(target.mergedIncidents ?? []),
+      { id: child.id, generation, title: child.title, startedAt: child.startedAt },
+    ];
+    dismissals.delete(generation);
+    incidentThreadIds.delete(generation);
   }
   return {
-    rows,
-    incidents,
+    rows: hidden.size ? rows.filter((row) => !hidden.has(row.generation ?? "")) : rows,
+    incidents: hidden.size ? incidents.filter((i) => !hidden.has(i.generation)) : incidents,
     generationBySource,
     incidentThreadIds,
     dismissals,
     status: fresh ? "fresh" : "stale",
     asOf,
-    ...(degradedDetectors.length ? { degradedDetectors } : {}),
+    detectors: detectorCoverage(health),
   } satisfies Feed;
 });

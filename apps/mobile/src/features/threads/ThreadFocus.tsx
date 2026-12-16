@@ -4,10 +4,10 @@ import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
   customerWatchSummary,
   defaultFocusExpansion,
+  groupWatchByPhase,
   focusBadgeLabel,
   focusRowLabel,
   focusTime,
-  focusCountdown,
   rosterHasOpenSlot,
   selectCustomerWatch,
   supportsFocus,
@@ -18,6 +18,7 @@ import {
   type FocusTaskRow,
   type FocusThreadRow,
   type CustomerWatchItem,
+  type WatchHealth,
 } from "@t3tools/client-runtime/state/focus";
 import {
   isAtomCommandInterrupted,
@@ -49,11 +50,11 @@ import {
   setComposerDraftText,
 } from "../../state/use-composer-drafts";
 import { useFactoryRoster } from "./useFactoryRoster";
-import { useIncidentActions } from "./useIncidentActions";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { openSettings } from "../settings/settings-navigation";
 import { TaskMarkdown } from "./TaskMarkdown";
+import { WarRoomCard, WarRoomGroupLabel, WarRoomHealthPill, WarRoomRow } from "./WarRoom";
 import { TaskPriorityPill } from "./TaskPriorityPill";
 import { ThreadShelfButton } from "./thread-list-v2-items";
 import {
@@ -73,6 +74,8 @@ interface QueuePin {
   readonly revision?: number | string | null;
 }
 
+/** Mitigated incidents can wait for days. The list shows a few, the War Room shows all. */
+const MITIGATED_PREVIEW_COUNT = 3;
 const noThreads = Atom.make<readonly never[]>([]);
 export function useThreadFocus(
   searchQuery: string,
@@ -201,7 +204,7 @@ export function ThreadFocusSwitch({
       />
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={gt`Customer Watch`}
+        accessibilityLabel={gt`War Room`}
         className="size-[44px] items-center justify-center rounded-full active:bg-secondary"
         onPress={() => navigation.navigate("CustomerWatch")}
       >
@@ -311,7 +314,8 @@ export function ThreadFocusShelf({
         ) : null}
       </View>
     );
-  if (kind === "watch") return <MobileWatch items={view.watch} actions={actions} />;
+  if (kind === "watch")
+    return <MobileWatch items={view.watch} health={view.watchHealth} actions={actions} />;
   if (kind === "brief")
     return item.brief ? (
       <MobileBrief
@@ -513,15 +517,17 @@ interface MobileActions {
 
 function MobileWatch({
   items,
+  health,
   actions,
 }: {
   items: readonly CustomerWatchItem[];
+  health: WatchHealth | null;
   actions: MobileActions;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
-  const chat = useIncidentActions();
   const summary = customerWatchSummary(items);
+  const groups = groupWatchByPhase(items);
   const preferences = useAtomValue(mobilePreferencesAtom);
   const save = useAtomCommand(saveMobilePreferences);
   const preference = AsyncResult.isSuccess(preferences)
@@ -534,7 +540,7 @@ function MobileWatch({
   const expanded = preference
     ? !preference.collapsed ||
       emergencies.some((generation) => !preference.acknowledged.includes(generation))
-    : summary.hasEmergency || summary.diagnosing > 0;
+    : summary.hasEmergency || summary.activeFire > 0;
   const toggle = () =>
     void save({
       transform: (current) => ({
@@ -547,26 +553,12 @@ function MobileWatch({
       }),
     });
   const now = new Date(useNowMinuteMs()).toISOString();
-  const m = useMessages();
-  const [details, setDetails] = useState<string | null>(null);
-  const open = (item: CustomerWatchItem) => {
-    const { incident, thread, stale, tone } = item;
-    const environmentId = chat.environmentFor(item);
-    const nodeId = incident.hotpatch?.wave2TodoId;
-    if (tone === "green" && nodeId)
-      navigation.navigate("TaskGraph", { environmentId, nodeId, explicit: true });
-    else if (tone !== "green" && thread) actions.onOpen(thread);
-    else if (tone === "green" || stale || !actions.canOperate(environmentId))
-      setDetails(details === incident.generation ? null : incident.generation);
-    else void chat.start(item, actions.onOpen);
-  };
+  const hiddenMitigated = Math.max(0, groups.mitigated.length - MITIGATED_PREVIEW_COUNT);
   return (
     <View
       className={cn(
-        "mx-2 mb-1 pb-1",
-        summary.hasEmergency
-          ? "rounded-xl border border-danger-foreground/60 bg-danger shadow-md shadow-danger-foreground/35"
-          : "border-b border-border",
+        // Urgency belongs to the card that needs a decision, never to the whole section.
+        "mx-2 mb-1 border-b border-border pb-1",
       )}
     >
       <View className="flex-row items-start">
@@ -582,26 +574,28 @@ function MobileWatch({
               size={12}
               tintColorClassName="accent-foreground-muted"
             />
-            <Text className="shrink text-sm font-t3-medium text-foreground">{gt`Customer Watch`}</Text>
-            <Text className="flex-1 text-xs tabular-nums text-foreground-muted">
-              {summary.total}
-            </Text>
+            <Text className="flex-1 text-sm font-t3-medium text-foreground">{gt`War Room`}</Text>
           </View>
-          <View className="flex-row flex-wrap gap-1">
-            {summary.emergency > 0 ? (
-              <Text className="overflow-hidden rounded-full bg-danger-foreground/15 px-1.5 text-[11px] font-t3-medium tabular-nums text-danger-foreground">{gt`${{ count: summary.emergency }} emergency`}</Text>
+          {/* The groups below carry the counts while the section is open. */}
+          <View className={expanded ? "hidden" : "flex-row flex-wrap gap-1"}>
+            {summary.needsDecision > 0 ? (
+              <Text className="overflow-hidden rounded-full bg-danger-foreground px-1.5 text-[11px] font-t3-bold tabular-nums text-screen">{gt`${{ count: summary.needsDecision }} needs decision`}</Text>
             ) : null}
-            {summary.diagnosing > 0 ? (
-              <Text className="overflow-hidden rounded-full bg-warning px-1.5 text-[11px] font-t3-medium tabular-nums text-warning-foreground">{gt`${{ count: summary.diagnosing }} diagnosing`}</Text>
+            {summary.activeFire > 0 ? (
+              <Text className="overflow-hidden rounded-full bg-danger-foreground/15 px-1.5 text-[11px] font-t3-medium tabular-nums text-danger-foreground">{gt`${{ count: summary.activeFire }} active fire`}</Text>
             ) : null}
-            {summary.hotpatched > 0 ? (
-              <Text className="overflow-hidden rounded-full bg-adaptive-emerald-700-300/15 px-1.5 text-[11px] font-t3-medium tabular-nums text-adaptive-emerald-700-300">{gt`${{ count: summary.hotpatched }} hotpatched`}</Text>
+            {summary.onGuard > 0 ? (
+              <Text className="overflow-hidden rounded-full bg-adaptive-sky-500-a25-400-a25 px-1.5 text-[11px] font-t3-medium tabular-nums text-adaptive-sky-600-400">{gt`${{ count: summary.onGuard }} on guard`}</Text>
+            ) : null}
+            {summary.mitigated > 0 ? (
+              <Text className="overflow-hidden rounded-full bg-adaptive-emerald-700-300/15 px-1.5 text-[11px] font-t3-medium tabular-nums text-adaptive-emerald-700-300">{gt`${{ count: summary.mitigated }} mitigated`}</Text>
             ) : null}
           </View>
+          {health ? <WarRoomHealthPill health={health} /> : null}
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt`Customer Watch history`}
+          accessibilityLabel={gt`Open the War Room`}
           className="size-[44px] items-center justify-center rounded-lg active:bg-secondary"
           onPress={() => navigation.navigate("CustomerWatch")}
         >
@@ -612,62 +606,42 @@ function MobileWatch({
           />
         </Pressable>
       </View>
-      {expanded &&
-        items.map((item) => {
-          const { incident, tone, stale } = item;
-          const customer = incident.customerName ?? incident.title;
-          const expiry = focusCountdown(incident.hotpatch?.expiresAt ?? null, now, m);
-          return (
-            <Pressable
-              accessibilityRole="button"
-              key={incident.generation}
-              className="min-h-[44px] justify-center rounded-lg px-2 py-1 active:bg-secondary"
-              onPress={() => open(item)}
-            >
-              {tone === "green" ? (
-                <Text className="text-xs text-adaptive-emerald-700-300" numberOfLines={2}>
-                  {expiry && !expiry.late
-                    ? gt`${{ customer }} · Hotpatch active (expires ${{ duration: expiry.text }})`
-                    : gt`${{ customer }} · Hotpatch active`}
-                </Text>
-              ) : (
-                <>
-                  <Text className="text-sm font-t3-medium text-foreground" numberOfLines={2}>
-                    {incident.title}
-                  </Text>
-                  <View className="flex-row items-center">
-                    <ConnectionStatusDot
-                      state={tone === "red" ? "error" : "connecting"}
-                      size={6}
-                      pulse={tone === "amber"}
+      {expanded
+        ? (["active_fire", "on_guard", "mitigated"] as const).map((phase) => {
+            const group = groups[phase];
+            if (!group.length) return null;
+            const listed = phase === "mitigated" ? group.slice(0, MITIGATED_PREVIEW_COUNT) : group;
+            return (
+              <View key={phase} className="mt-1 gap-1 px-1">
+                <View className="px-1">
+                  <WarRoomGroupLabel phase={phase} count={group.length} />
+                </View>
+                {listed.map((item) =>
+                  // A fire or a pending decision gets the whole card. The rest stay one row.
+                  phase === "active_fire" || item.tone === "red" ? (
+                    <WarRoomCard
+                      key={item.incident.generation}
+                      item={item}
+                      now={now}
+                      onOpen={actions.onOpen}
                     />
-                    <Text
-                      className={
-                        tone === "red"
-                          ? "text-xs text-danger-foreground"
-                          : "text-xs text-warning-foreground"
-                      }
-                    >
-                      {tone === "red" ? gt`Needs you` : gt`Diagnosing`}
-                      {stale ? gt` · Last known` : null}
-                    </Text>
-                  </View>
-                </>
-              )}
-              {details === incident.generation ? (
-                <TaskMarkdown
-                  text={incident.hotpatch?.summary || incident.impact || incident.whatBroke}
-                />
-              ) : null}
-              {chat.failure?.generation === incident.generation ? (
-                <Text
-                  accessibilityLiveRegion="polite"
-                  className="text-xs text-danger-foreground"
-                >{gt`Couldn’t open incident chat`}</Text>
-              ) : null}
-            </Pressable>
-          );
-        })}
+                  ) : (
+                    <WarRoomRow key={item.incident.generation} item={item} now={now} />
+                  ),
+                )}
+                {phase === "mitigated" && hiddenMitigated > 0 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    className="min-h-[44px] justify-center px-2 active:opacity-70"
+                    onPress={() => navigation.navigate("CustomerWatch")}
+                  >
+                    <Text className="text-xs text-foreground-muted">{gt`${{ count: hiddenMitigated }} more in the War Room`}</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            );
+          })
+        : null}
     </View>
   );
 }

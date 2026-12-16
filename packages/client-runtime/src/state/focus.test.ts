@@ -23,6 +23,11 @@ import {
   unpinFromQueue,
   reorderQueuePinned,
   customerWatchSummary,
+  findWatchItem,
+  groupWatchByPhase,
+  selectWatchHealth,
+  watchBottomLine,
+  watchHealthLabel,
   lineupAttentionState,
   fillEmptyRosterSlots,
   isThreadMutedByRoster,
@@ -462,25 +467,30 @@ describe("Focus", () => {
       threads: notices.map((n) => ({ ...shell(n.id), pinnedAt: now })),
       now,
     });
-    expect(view.watch.map((i) => i.tone)).toEqual(["red", "amber", "amber", "green"]);
+    // A pending decision leads, then the response order: fire, guard, mitigated.
+    expect(view.watch.map((i) => [i.incident.state, i.phase, i.tone])).toEqual([
+      ["ESCALATED", "active_fire", "red"],
+      ["OPEN", "active_fire", "amber"],
+      ["OWNED", "active_fire", "amber"],
+      ["CONTAINED", "on_guard", "green"],
+      ["PROVED", "on_guard", "green"],
+      ["FIX_VERIFIED", "mitigated", "green"],
+    ]);
+    expect(view.watch.every((i) => i.decision === null && i.undo === null)).toBe(true);
     expect(customerWatchSummary(view.watch)).toEqual({
-      emergency: 1,
-      diagnosing: 2,
-      hotpatched: 1,
-      total: 4,
+      needsDecision: 1,
+      activeFire: 2,
+      onGuard: 2,
+      mitigated: 1,
+      total: 6,
       hasEmergency: true,
     });
-    expect(customerWatchSummary([{ ...view.watch[3]!, tone: "amber" }])).toEqual({
-      emergency: 0,
-      diagnosing: 1,
-      hotpatched: 1,
-      total: 1,
-      hasEmergency: false,
-    });
+    expect(groupWatchByPhase(view.watch).on_guard).toHaveLength(2);
     expect(customerWatchSummary([])).toEqual({
-      emergency: 0,
-      diagnosing: 0,
-      hotpatched: 0,
+      needsDecision: 0,
+      activeFire: 0,
+      onGuard: 0,
+      mitigated: 0,
       total: 0,
       hasEmergency: false,
     });
@@ -490,7 +500,7 @@ describe("Focus", () => {
     expect(view.shelves.blocked.rows).toEqual([]);
     expect(selectCustomerWatch([{ ...servers[0]!, status: "unauthorized" }])).toEqual([]);
   });
-  it("keeps cleared alarms and non-escalated workflow requests out of the red strip", () => {
+  it("keeps cleared alarms out of the red strip and pins a responder's question to its incident", () => {
     const notice = { ...item("issue", "incident"), source: "workflows" as const };
     const source = board(a, [notice]);
     const incident = {
@@ -506,7 +516,120 @@ describe("Focus", () => {
     const open = [
       live({ ...source, incidents: [{ ...incident, activeAlarms: 1, state: "OPEN" }] }),
     ];
-    expect(selectCustomerWatch(open)[0]?.tone).toBe("amber");
+    expect(selectCustomerWatch(open)[0]).toMatchObject({
+      tone: "red",
+      verdict: "needs_human",
+      phase: "active_fire",
+      decision: { id: notice.id },
+    });
+    // A stale snapshot shows the incident and offers no answer.
+    expect(selectCustomerWatch([{ ...open[0]!, status: "stale" }])[0]).toMatchObject({
+      stale: true,
+      decision: null,
+    });
+  });
+  it("keeps incidents live and names the blind detector when coverage is degraded", () => {
+    const source = board(a, [item("incident", "incident")]);
+    const incident = {
+      ...source.incidents[0]!,
+      state: "on_guard",
+      phase: "on_guard" as const,
+      hotpatch: { id: "4", active: true, summary: "host drain · hst_one" },
+      mitigations: [
+        {
+          id: "4",
+          summary: "host drain · hst_one",
+          status: "applied" as const,
+          revertible: true,
+          expiresAt: null,
+        },
+      ],
+      mergedIncidents: [{ id: "dup", generation: "dup", title: "Duplicate", startedAt: now }],
+    };
+    const undo = { ...item("mitigation:4", "incident"), incidentId: incident.id };
+    const degraded = live({
+      ...source,
+      needsYou: [undo],
+      incidents: [incident],
+      sources: {
+        ...source.sources,
+        pager: { ...fresh, detectors: { total: 7, degraded: ["ours"] } },
+      },
+    });
+    const [watched] = selectCustomerWatch([degraded]);
+    expect(watched).toMatchObject({
+      stale: false,
+      phase: "on_guard",
+      tone: "green",
+      decision: null,
+      undo: { id: "mitigation:4" },
+    });
+    expect(selectWatchHealth([degraded])).toEqual({ degraded: ["ours"], total: 7 });
+    expect(watchHealthLabel({ degraded: ["ours"], total: 7 })).toBe("1 detector degraded");
+    expect(selectWatchHealth([live(source)])).toBeNull();
+    expect(selectWatchHealth([{ ...degraded, status: "stale" }])).toBeNull();
+    expect(selectFocus({ servers: [degraded], threads: [], now }).watchHealth).toEqual({
+      degraded: ["ours"],
+      total: 7,
+    });
+    // A link to a merged duplicate lands on the incident that absorbed it.
+    expect(findWatchItem([watched!], "dup")).toBe(watched);
+    expect(findWatchItem([watched!], "missing")).toBeUndefined();
+  });
+  it("states who was affected and how long the outage lasted in Pacific time", () => {
+    const incident = board(a, [item("incident", "incident")]).incidents[0]!;
+    const line = (bottomLine: NonNullable<typeof incident.bottomLine>, phase = "mitigated") =>
+      watchBottomLine(
+        { incident: { ...incident, bottomLine }, phase: phase as "mitigated" | "active_fire" },
+        "2026-12-16T15:45:30.000Z",
+      );
+    expect(
+      line({
+        customers: ["Acme", "Globex"],
+        affectedJobs: 14,
+        startedAt: "2026-12-16T15:38:00.000Z",
+        endedAt: "2026-12-16T15:42:12.000Z",
+      }),
+    ).toEqual({
+      who: "Acme, Globex",
+      jobs: "14 jobs",
+      window: "07:38–07:42 PT",
+      duration: "4m 12s",
+      ongoing: false,
+    });
+    expect(
+      line(
+        {
+          customers: ["A", "B", "C", "D", "E"],
+          affectedJobs: 1,
+          startedAt: "2026-12-16T15:38:00.000Z",
+          endedAt: null,
+        },
+        "active_fire",
+      ),
+    ).toEqual({
+      who: "A, B, C and 2 more",
+      jobs: "1 job",
+      window: "Since 07:38 PT",
+      duration: "7m",
+      ongoing: true,
+    });
+    expect(
+      line({
+        customers: [],
+        affectedJobs: null,
+        startedAt: "2026-12-15T07:58:00.000Z",
+        endedAt: "2026-12-15T09:02:00.000Z",
+      }),
+    ).toMatchObject({
+      who: "Customer not identified",
+      jobs: null,
+      window: "Dec 14 23:58–Dec 15 01:02 PT",
+      duration: "1h 4m",
+    });
+    expect(
+      line({ customers: ["Acme"], affectedJobs: null, startedAt: now, endedAt: null }),
+    ).toMatchObject({ duration: null, ongoing: false });
   });
   it("keeps Customer Watch live and surfaces degraded detectors without marking rows Last known", () => {
     const source = board(a, [item("incident", "incident")]);

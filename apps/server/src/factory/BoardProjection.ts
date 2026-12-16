@@ -1,6 +1,5 @@
-import { incidentVerdict } from "@t3tools/contracts";
+import { incidentVerdict, isIncidentClosed } from "@t3tools/contracts";
 import type {
-  DegradedDetector,
   EnvironmentId,
   FactoryOpsStrip,
   FocusFreshness,
@@ -58,7 +57,7 @@ export interface Feed {
   readonly capacity?: { used: number; cap: number; incidentBorrowed?: number };
   readonly asOf?: string | null;
   readonly status?: FocusFreshness;
-  readonly degradedDetectors?: ReadonlyArray<DegradedDetector>;
+  readonly detectors?: { readonly total: number; readonly degraded: readonly string[] };
 }
 export type Feeds = Record<FocusSource, Feed>;
 export type Entry = Candidate & {
@@ -69,8 +68,17 @@ export type Entry = Candidate & {
 };
 const sources = ["pager", "checkin", "handoffs", "outgoing", "workflows", "threads"] as const;
 
-function isLiveIncident(item: FocusIncident) {
-  return item.closedAt === null && !["CLOSED", "CLEARED", "NOT_OURS"].includes(item.state);
+const isLiveIncident = (item: FocusIncident) => !isIncidentClosed(item);
+
+/** Only an incident still being fought or watched accepts a guarded response. */
+function acceptsResponse(incident: FocusIncident) {
+  return (
+    incident.evidenceRev !== null &&
+    (incident.state === "OPEN" ||
+      incident.state === "ESCALATED" ||
+      incident.phase === "active_fire" ||
+      incident.phase === "on_guard")
+  );
 }
 
 export function entries(feeds: Feeds, environmentId: EnvironmentId): Entry[] {
@@ -129,7 +137,7 @@ export function entries(feeds: Feeds, environmentId: EnvironmentId): Entry[] {
             (row.incidentKey !== undefined && incident.id !== row.incidentKey) ||
             (row.generation !== undefined && row.generation !== incident.generation) ||
             (row.evidenceRev !== undefined && row.evidenceRev !== incident.evidenceRev) ||
-            (incident.state !== "OPEN" && incident.state !== "ESCALATED")));
+            !acceptsResponse(incident)));
       if (
         incident &&
         guarded &&
@@ -168,13 +176,16 @@ export function projectBoard(
   const nodeByGeneration = new Map<string, string>();
   const decisions = new Set<string>();
   const targets = new Map<string, Target>();
-  const status = (source: FocusSource) => ({
-    status: feeds[source].status ?? "fresh",
-    asOf: feeds[source].asOf === undefined ? updatedAt : feeds[source].asOf,
-    ...(feeds[source].degradedDetectors?.length
-      ? { degradedDetectors: feeds[source].degradedDetectors }
-      : {}),
-  });
+  const status = (source: FocusSource) => {
+    const { detectors } = feeds[source];
+    return {
+      status: feeds[source].status ?? "fresh",
+      asOf: feeds[source].asOf === undefined ? updatedAt : feeds[source].asOf,
+      ...(detectors
+        ? { detectors: { total: detectors.total, degraded: [...detectors.degraded] } }
+        : {}),
+    };
+  };
   const health = {
     pager: status("pager"),
     checkin: status("checkin"),

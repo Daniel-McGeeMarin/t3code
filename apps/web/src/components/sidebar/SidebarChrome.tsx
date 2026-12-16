@@ -333,7 +333,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
                   ) : null}
                 </>
               }
-              label={gt`Customer Watch`}
+              label={gt`War Room`}
               onClick={() => {
                 closeMobileSidebar();
                 void navigate({ to: "/customer-watch", search: {} });

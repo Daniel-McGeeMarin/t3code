@@ -100,7 +100,7 @@ function WatchBrief({ brief, initiallyOpen }: { brief: string; initiallyOpen: bo
           size={13}
           tintColorClassName="accent-foreground-muted"
         />
-        <Text className="text-sm font-t3-medium text-foreground">{gt`Customer Watch`}</Text>
+        <Text className="text-sm font-t3-medium text-foreground">{gt`War Room`}</Text>
       </Pressable>
       {open ? (
         <ScrollView className="max-h-40" nestedScrollEnabled>

@@ -1,0 +1,637 @@
+import { useNavigation } from "@react-navigation/native";
+import {
+  focusCountdown,
+  focusTime,
+  watchBottomLine,
+  watchFixStatusLabel,
+  watchHealthLabel,
+  watchPhaseLabel,
+  watchStatusLabel,
+  type CustomerWatchItem,
+  type WatchHealth,
+} from "@t3tools/client-runtime/state/focus";
+import {
+  AuthOrchestrationOperateScope,
+  type FocusItem,
+  type IncidentPhase,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
+import { useGT, useMessages } from "gt-react-native";
+import { useState, type ReactNode } from "react";
+import { Pressable, View } from "react-native";
+import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { cn } from "../../lib/cn";
+import { tryOpenWebLink } from "../../lib/openExternalUrl";
+import { focusEnvironment } from "../../state/focus";
+import { useEnvironmentScope } from "../../state/session";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { TaskMarkdown } from "./TaskMarkdown";
+import { useIncidentActions } from "./useIncidentActions";
+import { useThreadDecision } from "./useThreadDecision";
+
+const phaseSymbols: Record<IncidentPhase, AppSymbolName> = {
+  active_fire: "flame",
+  on_guard: "eye",
+  mitigated: "checkmark.circle",
+  closed: "archivebox",
+};
+const phaseText: Record<IncidentPhase, string> = {
+  active_fire: "text-danger-foreground",
+  on_guard: "text-adaptive-sky-600-400",
+  mitigated: "text-adaptive-emerald-700-300",
+  closed: "text-foreground-muted",
+};
+const phaseTint: Record<IncidentPhase, string> = {
+  active_fire: "accent-danger-foreground",
+  on_guard: "accent-adaptive-sky-600-400",
+  mitigated: "accent-adaptive-emerald-700-300",
+  closed: "accent-foreground-muted",
+};
+
+export function WarRoomGroupLabel({ phase, count }: { phase: IncidentPhase; count: number }) {
+  const m = useMessages();
+  return (
+    <View className="flex-row items-center gap-1.5">
+      <SymbolView name={phaseSymbols[phase]} size={12} tintColorClassName={phaseTint[phase]} />
+      <Text
+        accessibilityRole="header"
+        className={cn("shrink text-[11px] font-t3-bold uppercase", phaseText[phase])}
+      >
+        {watchPhaseLabel(phase, m)}
+      </Text>
+      <Text className="text-[11px] text-foreground-muted" style={{ fontVariant: ["tabular-nums"] }}>
+        {count}
+      </Text>
+    </View>
+  );
+}
+
+/** Only a pending decision is loud. Every other status is a tinted pill. */
+export function WarRoomStatusPill({ item }: { item: CustomerWatchItem }) {
+  const m = useMessages();
+  const urgent = item.verdict === "needs_human";
+  return (
+    <Text
+      className={cn(
+        "overflow-hidden rounded-full px-1.5 text-[11px] font-t3-bold uppercase",
+        urgent
+          ? "bg-danger-foreground text-screen"
+          : item.phase === "active_fire"
+            ? "bg-danger-foreground/15 text-danger-foreground"
+            : item.phase === "on_guard"
+              ? "bg-adaptive-sky-500-a25-400-a25 text-adaptive-sky-600-400"
+              : item.phase === "mitigated"
+                ? "bg-adaptive-emerald-700-300/15 text-adaptive-emerald-700-300"
+                : "bg-secondary text-foreground-muted",
+      )}
+    >
+      {watchStatusLabel(item, m)}
+    </Text>
+  );
+}
+
+export function WarRoomHealthPill({ health }: { health: WatchHealth }) {
+  const gt = useGT();
+  const m = useMessages();
+  const blind = health.total > 0 && health.degraded.length >= health.total;
+  const names = health.degraded.map((name) => name.replaceAll("_", " ")).join(", ");
+  return (
+    <View
+      accessible
+      accessibilityLabel={gt`Incident status is still live. Degraded: ${{ names }}`}
+      className={cn(
+        "flex-row items-center gap-1 self-start rounded-full px-1.5",
+        blind ? "bg-danger-foreground/15" : "bg-warning",
+      )}
+    >
+      <SymbolView
+        name="exclamationmark.triangle"
+        size={11}
+        tintColorClassName={blind ? "accent-danger-foreground" : "accent-warning-foreground"}
+      />
+      <Text
+        className={cn(
+          "text-[11px] font-t3-medium",
+          blind ? "text-danger-foreground" : "text-warning-foreground",
+        )}
+        style={{ fontVariant: ["tabular-nums"] }}
+      >
+        {watchHealthLabel(health, m)}
+      </Text>
+    </View>
+  );
+}
+
+function Fact({
+  symbol,
+  label,
+  children,
+}: {
+  symbol: AppSymbolName;
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <View accessible accessibilityLabel={label} className="flex-row items-start gap-2">
+      <View className="pt-0.5">
+        <SymbolView name={symbol} size={13} tintColorClassName="accent-foreground-muted" />
+      </View>
+      <View className="min-w-0 flex-1">{children}</View>
+    </View>
+  );
+}
+
+function ReasonForm({
+  label,
+  confirmLabel,
+  decision,
+}: {
+  label: string;
+  confirmLabel: string;
+  decision: ReturnType<typeof useThreadDecision>;
+}) {
+  const gt = useGT();
+  return (
+    <View className="gap-2">
+      <AppTextInput
+        className="max-h-24 min-h-[44px] rounded-xl border border-border px-3 py-2 text-sm text-foreground"
+        multiline
+        accessibilityLabel={label}
+        editable={!decision.disabled}
+        placeholder={label}
+        value={decision.reason}
+        onChangeText={decision.setReason}
+      />
+      <View className="flex-row gap-2">
+        <View className="min-w-0 flex-1">
+          <Button
+            label={gt`Cancel`}
+            tone="text"
+            size="compact"
+            fullWidth
+            disabled={decision.state === "saving"}
+            onPress={decision.cancel}
+          />
+        </View>
+        <View className="min-w-0 flex-1">
+          <Button
+            label={confirmLabel}
+            tone="primary"
+            size="compact"
+            fullWidth
+            disabled={decision.disabled || !decision.reason.trim()}
+            onPress={() => void decision.confirm()}
+          />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+/** The request pinned to the top of a card: the question, then one tap per answer. */
+function DecisionCard({ item, onOpenChat }: { item: FocusItem; onOpenChat: () => void }) {
+  const gt = useGT();
+  const canOperate = useEnvironmentScope(item.environmentId, AuthOrchestrationOperateScope);
+  const answer = useAtomCommand(focusEnvironment.answer, { reportFailure: false });
+  const decision = useThreadDecision(item, canOperate, (input) =>
+    answer({ environmentId: item.environmentId, input }),
+  );
+  // A raised hand carries a reason and no choices. Its answer is a conversation.
+  const alert = item.kind === "needs_human";
+  const recommended = item.options.find((option) => option.recommended);
+  const detail = alert ? item.recommendation || item.title : item.recommendation;
+  if (decision.state === "saved")
+    return (
+      <Text accessibilityLiveRegion="polite" className="text-xs text-foreground-muted">
+        {gt`Answer sent. The responder is continuing.`}
+      </Text>
+    );
+  return (
+    <View
+      accessibilityLabel={gt`Decision needed`}
+      className="gap-2 rounded-xl border border-danger-foreground/45 bg-danger-foreground/10 p-2.5"
+    >
+      {alert ? null : <Text className="text-sm font-t3-bold text-foreground">{item.title}</Text>}
+      {detail && detail !== recommended?.label ? (
+        <Text className="text-[13px] leading-[18px] text-foreground">{detail}</Text>
+      ) : null}
+      {alert ? (
+        <Button
+          label={gt`Open chat`}
+          icon="bubble.left"
+          tone="primary"
+          size="compact"
+          onPress={onOpenChat}
+        />
+      ) : decision.choice ? (
+        <ReasonForm
+          label={gt`Reason for choosing ${{ choice: decision.choice.label }}`}
+          confirmLabel={gt`Confirm`}
+          decision={decision}
+        />
+      ) : (
+        <View className="gap-1.5">
+          {item.options.map((option, index) => (
+            <Pressable
+              key={option.id}
+              accessibilityRole="button"
+              accessibilityLabel={
+                option.recommended
+                  ? gt`Option ${{ number: index + 1 }}: ${{ label: option.label }} (recommended)`
+                  : gt`Option ${{ number: index + 1 }}: ${{ label: option.label }}`
+              }
+              accessibilityState={{ disabled: decision.disabled }}
+              disabled={decision.disabled}
+              className={cn(
+                "min-h-[44px] flex-row items-center gap-2 rounded-xl px-3 py-2 active:opacity-70 disabled:opacity-50",
+                option.recommended ? "bg-primary" : "border border-border bg-card",
+              )}
+              onPress={() => void decision.choose(option)}
+            >
+              <Text
+                className={cn(
+                  "text-sm font-t3-bold",
+                  option.recommended ? "text-primary-foreground" : "text-foreground-muted",
+                )}
+                style={{ fontVariant: ["tabular-nums"] }}
+              >
+                {index + 1}
+              </Text>
+              <Text
+                className={cn(
+                  "min-w-0 flex-1 text-sm font-t3-medium",
+                  option.recommended ? "text-primary-foreground" : "text-foreground",
+                )}
+              >
+                {option.label}
+              </Text>
+              {option.recommended ? (
+                <Text className="text-[11px] font-t3-bold uppercase text-primary-foreground">
+                  {gt`Pick`}
+                </Text>
+              ) : null}
+            </Pressable>
+          ))}
+        </View>
+      )}
+      {!canOperate && !alert ? (
+        <Text className="text-xs text-foreground-muted">{gt`You have read-only access`}</Text>
+      ) : null}
+      {decision.error ? (
+        <Text accessibilityLiveRegion="polite" className="text-xs text-danger-foreground">
+          {decision.error}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function UndoControl({ item }: { item: FocusItem }) {
+  const gt = useGT();
+  const canOperate = useEnvironmentScope(item.environmentId, AuthOrchestrationOperateScope);
+  const answer = useAtomCommand(focusEnvironment.answer, { reportFailure: false });
+  const decision = useThreadDecision(item, canOperate, (input) =>
+    answer({ environmentId: item.environmentId, input }),
+  );
+  const option = item.options[0];
+  if (!option) return null;
+  if (decision.state === "saved")
+    return (
+      <Text accessibilityLiveRegion="polite" className="text-xs text-foreground-muted">
+        {gt`Undo sent`}
+      </Text>
+    );
+  return (
+    <View className="gap-2">
+      {decision.choice ? (
+        <ReasonForm
+          label={gt`Why is it safe to undo ${{ change: item.title }}?`}
+          confirmLabel={gt`Confirm undo`}
+          decision={decision}
+        />
+      ) : (
+        <Button
+          label={gt`Undo`}
+          accessibilityLabel={gt`Undo ${{ change: item.title }}`}
+          icon="arrow.uturn.backward"
+          size="compact"
+          disabled={decision.disabled}
+          onPress={() => void decision.choose(option)}
+        />
+      )}
+      {decision.error ? (
+        <Text accessibilityLiveRegion="polite" className="text-xs text-danger-foreground">
+          {decision.error}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function MergedIncidents({ item }: { item: CustomerWatchItem }) {
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  const merged = item.incident.mergedIncidents ?? [];
+  if (!merged.length) return null;
+  const count = merged.length;
+  return (
+    <View className="gap-1">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        hitSlop={12}
+        className="self-start rounded-full bg-secondary px-2 py-0.5 active:opacity-70"
+        onPress={() => setOpen(!open)}
+      >
+        <Text className="text-[11px] font-t3-medium text-foreground-muted">
+          {count === 1 ? gt`+1 merged incident` : gt`+${{ count }} merged incidents`}
+        </Text>
+      </Pressable>
+      {open
+        ? merged.map((child) => (
+            <Text key={child.generation} className="text-xs text-foreground-muted">
+              {child.title}
+              {" · "}
+              {focusTime(child.startedAt, true)}
+            </Text>
+          ))
+        : null}
+    </View>
+  );
+}
+
+/**
+ * One incident, in the order a reader needs it: whether it needs them, who
+ * was affected and for how long, what is holding it, and what fixes it.
+ */
+export function WarRoomCard({
+  item,
+  now,
+  onOpen,
+}: {
+  item: CustomerWatchItem;
+  now: string;
+  onOpen: (ref: ScopedThreadRef) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const navigation = useNavigation();
+  const actions = useIncidentActions();
+  const [confirmDismiss, setConfirmDismiss] = useState(false);
+  const { incident, verdict, phase, stale, thread, decision, undo } = item;
+  const environmentId = actions.environmentFor(item);
+  const canStart = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canOperate = useEnvironmentScope(item.environmentId, AuthOrchestrationOperateScope);
+  const urgent = verdict === "needs_human";
+  const canChat = !!thread || (canStart && !stale);
+  const canDismiss =
+    canOperate &&
+    !stale &&
+    urgent &&
+    incident.state === "ESCALATED" &&
+    incident.evidenceRev !== null &&
+    !incident.closedAt &&
+    incident.mitigations.every((m) => m.status === "failed" || m.status === "reverted");
+  const chat = () => (thread ? onOpen(thread) : void actions.start(item, onOpen));
+  const line = watchBottomLine(item, now, m);
+  const patch = incident.hotpatch;
+  const expiry = patch?.active ? focusCountdown(patch.expiresAt ?? null, now, m) : null;
+  const fix = incident.fix;
+  const fixNodeId = patch?.wave2TodoId;
+  const impact = incident.impact || incident.whatBroke;
+  return (
+    <View
+      className={cn(
+        "gap-2.5 rounded-2xl border bg-card p-3",
+        urgent ? "border-danger-foreground/55" : "border-border",
+        stale && "opacity-75",
+      )}
+    >
+      <View className="gap-1">
+        <View className="flex-row flex-wrap items-center gap-2">
+          <WarRoomStatusPill item={item} />
+          {stale ? (
+            <Text className="text-[11px] text-foreground-muted">{gt`Last known`}</Text>
+          ) : null}
+          <Text
+            className="ml-auto text-[11px] text-foreground-muted"
+            style={{ fontVariant: ["tabular-nums"] }}
+          >
+            {focusTime(incident.closedAt ?? incident.updatedAt ?? incident.startedAt, true)}
+          </Text>
+        </View>
+        <Text className="text-sm font-t3-bold text-foreground">{incident.title}</Text>
+      </View>
+      {decision ? (
+        <DecisionCard key={decision.revision} item={decision} onOpenChat={chat} />
+      ) : urgent ? (
+        <Text className="rounded-xl border border-danger-foreground/45 bg-danger-foreground/10 p-2.5 text-[13px] leading-[18px] text-foreground">
+          {gt`Confirm whether the impact is ongoing, then continue the mitigation or request a change in chat.`}
+        </Text>
+      ) : null}
+      <View className="gap-1.5">
+        <Fact symbol="person.2" label={gt`Affected`}>
+          <Text className="text-[13px] text-foreground">
+            <Text className="font-t3-medium">{line.who}</Text>
+            {line.jobs ? " · " + line.jobs : null}
+          </Text>
+        </Fact>
+        <Fact symbol="timer" label={gt`Outage`}>
+          <Text className="text-[13px] text-foreground" style={{ fontVariant: ["tabular-nums"] }}>
+            {line.window}
+            {line.duration ? (
+              <Text className={cn("font-t3-bold", line.ongoing && "text-danger-foreground")}>
+                {" · " + line.duration}
+              </Text>
+            ) : null}
+          </Text>
+        </Fact>
+        <Fact symbol="checkmark.shield" label={gt`Containment`}>
+          {patch ? (
+            <View className="gap-1.5">
+              <Text
+                className={cn(
+                  "text-[13px]",
+                  patch.active ? "text-foreground" : "text-foreground-muted",
+                )}
+              >
+                {patch.summary}
+                {" · "}
+                <Text
+                  className={expiry?.late ? "text-danger-foreground" : "text-foreground-muted"}
+                  style={{ fontVariant: ["tabular-nums"] }}
+                >
+                  {!patch.active
+                    ? gt`No longer active`
+                    : !expiry
+                      ? gt`No expiry set`
+                      : expiry.late
+                        ? gt`Expiry passed`
+                        : gt`Expires ${{ duration: expiry.text }}`}
+                </Text>
+              </Text>
+              {undo ? <UndoControl key={undo.revision} item={undo} /> : null}
+            </View>
+          ) : (
+            <Text className="text-[13px] text-foreground-muted">{gt`No containment in place`}</Text>
+          )}
+        </Fact>
+        <Fact symbol="magnifyingglass" label={gt`Root cause`}>
+          <View className="gap-1.5">
+            <Text
+              className={cn(
+                "text-[13px]",
+                incident.rootCause ? "text-foreground" : "text-foreground-muted",
+              )}
+            >
+              {incident.rootCause ??
+                (phase === "active_fire" ? gt`Investigating` : gt`Not recorded yet`)}
+            </Text>
+            {fix ? (
+              <Pressable
+                accessibilityRole={fix.url ? "link" : "text"}
+                disabled={!fix.url}
+                hitSlop={10}
+                className="flex-row items-center gap-1.5 self-start active:opacity-70"
+                onPress={() => (fix.url ? void tryOpenWebLink(fix.url, "pull-request") : undefined)}
+              >
+                <SymbolView
+                  name="arrow.triangle.branch"
+                  size={12}
+                  tintColorClassName="accent-foreground"
+                />
+                <Text
+                  className={cn(
+                    "text-[13px] font-t3-medium text-foreground",
+                    fix.url && "underline",
+                  )}
+                >
+                  {fix.label}
+                </Text>
+                {fix.status ? (
+                  <Text className="overflow-hidden rounded-full bg-adaptive-emerald-700-300/15 px-1.5 text-[11px] font-t3-medium text-adaptive-emerald-700-300">
+                    {watchFixStatusLabel(fix.status, m)}
+                  </Text>
+                ) : null}
+              </Pressable>
+            ) : null}
+            <MergedIncidents item={item} />
+          </View>
+        </Fact>
+      </View>
+      {impact ? <TaskMarkdown text={impact} /> : null}
+      {actions.failure?.generation === incident.generation ? (
+        <Text accessibilityLiveRegion="polite" className="text-xs text-danger-foreground">
+          {actions.failure.action === "dismiss_incident"
+            ? gt`Couldn’t dismiss incident`
+            : gt`Couldn’t open incident chat`}
+        </Text>
+      ) : null}
+      <View className="flex-row flex-wrap gap-2">
+        <Button
+          label={gt`Open chat`}
+          icon="bubble.left"
+          size="compact"
+          loading={actions.busy === "incident_chat"}
+          disabled={!!actions.busy || !canChat}
+          onPress={chat}
+        />
+        {fixNodeId ? (
+          <Button
+            label={gt`Open fix in Graph`}
+            size="compact"
+            tone="text"
+            onPress={() =>
+              navigation.navigate("TaskGraph", { environmentId, nodeId: fixNodeId, explicit: true })
+            }
+          />
+        ) : null}
+        {canDismiss ? (
+          confirmDismiss ? (
+            <>
+              <Button
+                label={gt`Cancel`}
+                size="compact"
+                tone="text"
+                disabled={!!actions.busy}
+                onPress={() => setConfirmDismiss(false)}
+              />
+              <Button
+                label={gt`Confirm false alarm`}
+                tone="primary"
+                size="compact"
+                disabled={!!actions.busy}
+                onPress={() => {
+                  setConfirmDismiss(false);
+                  void actions.dismiss(item);
+                }}
+              />
+            </>
+          ) : (
+            <Button
+              label={gt`Dismiss (false alarm)`}
+              size="compact"
+              tone="text"
+              disabled={!!actions.busy}
+              loading={actions.busy === "dismiss_incident"}
+              onPress={() => setConfirmDismiss(true)}
+            />
+          )
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+/** A watched or mitigated incident in the thread list: three quiet lines, one tap for the card. */
+export function WarRoomRow({ item, now }: { item: CustomerWatchItem; now: string }) {
+  const gt = useGT();
+  const m = useMessages();
+  const navigation = useNavigation();
+  const { incident, phase, stale } = item;
+  const line = watchBottomLine(item, now, m);
+  const patch = incident.hotpatch;
+  const expiry = patch?.active ? focusCountdown(patch.expiresAt ?? null, now, m) : null;
+  const fix = incident.fix;
+  const detail =
+    phase === "mitigated" && fix
+      ? fix.status
+        ? fix.label + " · " + watchFixStatusLabel(fix.status, m)
+        : fix.label
+      : patch?.active
+        ? expiry && !expiry.late
+          ? gt`${{ summary: patch.summary }} · expires ${{ duration: expiry.text }}`
+          : patch.summary
+        : (incident.rootCause ?? gt`Root cause not recorded yet`);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={gt`${{ title: incident.title }} · ${{ status: watchStatusLabel(item, m) }}`}
+      className={cn(
+        "min-h-[44px] justify-center gap-0.5 rounded-lg px-2 py-1.5 active:bg-secondary",
+        stale && "opacity-75",
+      )}
+      onPress={() => navigation.navigate("CustomerWatch")}
+    >
+      <View className="flex-row items-center gap-2">
+        <Text className="min-w-0 flex-1 text-sm font-t3-medium text-foreground" numberOfLines={1}>
+          {incident.title}
+        </Text>
+        <WarRoomStatusPill item={item} />
+      </View>
+      <Text
+        className="text-xs text-foreground-muted"
+        numberOfLines={1}
+        style={{ fontVariant: ["tabular-nums"] }}
+      >
+        {line.who + " · " + (line.duration ?? line.window)}
+      </Text>
+      <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+        {detail}
+        {stale ? gt` · Last known` : null}
+      </Text>
+    </Pressable>
+  );
+}

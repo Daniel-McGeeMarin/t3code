@@ -9,12 +9,10 @@ import { arrayMove } from "@dnd-kit/sortable";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ResolvedKeybindingsConfig, ScopedThreadRef } from "@t3tools/contracts";
 import {
-  CircleAlertIcon,
   CircleDashedIcon,
   ArrowUpRightIcon,
   ChevronDownIcon,
   Clock3Icon,
-  ShieldCheckIcon,
   ListChecksIcon,
   CheckIcon,
   PlusIcon,
@@ -30,13 +28,13 @@ import { Link, useLocation, useRouter } from "@tanstack/react-router";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
   customerWatchSummary,
+  groupWatchByPhase,
   focusBadgeLabel,
   focusLanes,
   focusRowKey,
   focusRowLabel,
   focusWaitingReason,
   focusTime,
-  focusCountdown,
   isFocusThreadRow,
   PERSONAL_TASK_PREVIEW_COUNT,
   rosterHasOpenSlot,
@@ -47,6 +45,7 @@ import {
   visibleFocusRows,
   defaultFocusExpansion,
   type CustomerWatchItem,
+  type WatchHealth,
   type FocusLane,
   type FocusRow,
   type FocusShelf,
@@ -63,7 +62,6 @@ import {
   THREAD_LIST_SETTLED_PAGE_COUNT,
 } from "@t3tools/client-runtime/state/thread-list";
 import { workflowOneLine } from "@t3tools/client-runtime/workflows";
-import { useWatchActions } from "../../hooks/useWatchActions";
 import { T, useGT, useMessages } from "gt-react";
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
@@ -91,6 +89,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { shortcutLabelForCommand } from "../../keybindings";
+import { WarRoomCard, WarRoomGroupLabel, WarRoomHealthPill, WarRoomRow } from "../watch/WarRoom";
 import { JumpHintBadge } from "./SidebarThreadRow";
 import { RosterStepper } from "./RosterStepper";
 
@@ -462,8 +461,13 @@ export function FocusShelves({
   return (
     <>
       {emptyState}
-      {view.watch.length ? (
-        <CustomerWatch watch={view.watch} now={focus.now} onOpen={actions.onOpen} />
+      {view.watch.length || view.watchHealth ? (
+        <CustomerWatch
+          watch={view.watch}
+          health={view.watchHealth}
+          now={focus.now}
+          onOpen={actions.onOpen}
+        />
       ) : null}
       {(view.empty ? [] : focusLanes).map((lane) => {
         const shelf = view.shelves[lane];
@@ -922,18 +926,23 @@ const watchPreference = Schema.NullOr(
     acknowledged: Schema.Array(Schema.String),
   }),
 );
+/** Mitigated incidents can wait for days. The sidebar lists a few, the War Room lists all. */
+const SIDEBAR_MITIGATED_LIMIT = 3;
 
 function CustomerWatch({
   watch,
+  health,
   now,
   onOpen,
 }: {
   watch: readonly CustomerWatchItem[];
+  health: WatchHealth | null;
   now: string;
   onOpen: FocusActions["onOpen"];
 }) {
   const gt = useGT();
   const summary = customerWatchSummary(watch);
+  const groups = groupWatchByPhase(watch);
   const [preference, setPreference] = useLocalStorage(
     "t3code:customerWatchCollapsed",
     null,
@@ -945,17 +954,17 @@ function CustomerWatch({
   const expanded = preference
     ? !preference.collapsed ||
       emergencies.some((generation) => !preference.acknowledged.includes(generation))
-    : summary.hasEmergency || summary.diagnosing > 0;
+    : summary.hasEmergency || summary.activeFire > 0;
+  const hiddenMitigated = Math.max(0, groups.mitigated.length - SIDEBAR_MITIGATED_LIMIT);
   return (
     <li
       data-thread-selection-safe
       className={cn(
         "mx-1 mb-1.5 pb-1",
-        summary.hasEmergency
-          ? "rounded-lg border border-destructive/60 bg-destructive/10 shadow-lg shadow-destructive/35"
-          : "border-b border-sidebar-border/70",
+        // Urgency belongs to the card that needs a decision, never to the whole section.
+        "border-b border-sidebar-border/70",
       )}
-      aria-label={gt`Customer Watch`}
+      aria-label={gt`War Room`}
     >
       <div className="relative">
         <button
@@ -974,104 +983,75 @@ function CustomerWatch({
               aria-hidden
               className={cn("size-3 shrink-0", !expanded && "-rotate-90")}
             />
-            <T>Customer Watch</T>
+            <T>War Room</T>
           </span>
-          <span className="flex flex-wrap gap-1 text-2xs/4 tabular-nums">
-            {summary.emergency > 0 ? (
-              <span className="rounded-full bg-status-critical/15 px-1.5 text-status-critical">{gt`${{ count: summary.emergency }} emergency`}</span>
+          {/* The groups below carry the counts while the section is open. */}
+          <span className={expanded ? "sr-only" : "flex flex-wrap gap-1 text-2xs/4 tabular-nums"}>
+            {summary.needsDecision > 0 ? (
+              <span className="rounded-full bg-destructive px-1.5 font-semibold text-white">{gt`${{ count: summary.needsDecision }} needs decision`}</span>
             ) : null}
-            {summary.diagnosing > 0 ? (
-              <span className="rounded-full bg-status-attention/15 px-1.5 text-status-attention">{gt`${{ count: summary.diagnosing }} diagnosing`}</span>
+            {summary.activeFire > 0 ? (
+              <span className="rounded-full bg-status-critical/15 px-1.5 text-status-critical">{gt`${{ count: summary.activeFire }} active fire`}</span>
             ) : null}
-            {summary.hotpatched > 0 ? (
-              <span className="rounded-full bg-success/15 px-1.5 text-success-foreground">{gt`${{ count: summary.hotpatched }} hotpatched`}</span>
+            {summary.onGuard > 0 ? (
+              <span className="rounded-full bg-info/12 px-1.5 text-info-foreground">{gt`${{ count: summary.onGuard }} on guard`}</span>
+            ) : null}
+            {summary.mitigated > 0 ? (
+              <span className="rounded-full bg-success/15 px-1.5 text-success-foreground">{gt`${{ count: summary.mitigated }} mitigated`}</span>
             ) : null}
           </span>
+          {health ? (
+            <span className="flex">
+              <WarRoomHealthPill health={health} />
+            </span>
+          ) : null}
         </button>
         <Link
           to="/customer-watch"
           search={{}}
-          aria-label={gt`Customer Watch history`}
-          title={gt`Customer Watch history`}
+          aria-label={gt`Open the War Room`}
+          title={gt`Open the War Room`}
           className="absolute end-0 top-0 flex size-7 items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <ArrowUpRightIcon aria-hidden className="size-3.5" />
         </Link>
       </div>
-      {expanded &&
-        watch.map((item) => (
-          <WatchRow key={item.incident.generation} item={item} now={now} onOpen={onOpen} />
-        ))}
+      {expanded
+        ? (["active_fire", "on_guard", "mitigated"] as const).map((phase) => {
+            const items = groups[phase];
+            if (!items.length) return null;
+            const listed = phase === "mitigated" ? items.slice(0, SIDEBAR_MITIGATED_LIMIT) : items;
+            return (
+              <section key={phase} data-war-room-group={phase} className="mt-1 space-y-1">
+                <WarRoomGroupLabel phase={phase} count={items.length} className="px-1.5" />
+                {listed.map((item) =>
+                  // A fire or a pending decision gets the whole card. The rest stay one row.
+                  phase === "active_fire" || item.tone === "red" ? (
+                    <WarRoomCard
+                      key={item.incident.generation}
+                      item={item}
+                      now={now}
+                      density="sidebar"
+                      onOpen={onOpen}
+                    />
+                  ) : (
+                    <WarRoomRow key={item.incident.generation} item={item} now={now} />
+                  ),
+                )}
+                {phase === "mitigated" && hiddenMitigated > 0 ? (
+                  <Link
+                    to="/customer-watch"
+                    search={{}}
+                    className="block rounded-md px-1.5 py-1 text-2xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    {gt`${{ count: hiddenMitigated }} more in the War Room`}
+                  </Link>
+                ) : null}
+              </section>
+            );
+          })
+        : null}
     </li>
-  );
-}
-
-function WatchRow({
-  item,
-  now,
-  onOpen,
-}: {
-  item: CustomerWatchItem;
-  now: string;
-  onOpen: FocusActions["onOpen"];
-}) {
-  const gt = useGT();
-  const m = useMessages();
-  const actions = useWatchActions(item, onOpen);
-  const { tone, incident, stale } = item;
-  const expiry = focusCountdown(incident.hotpatch?.expiresAt ?? null, now, m);
-  const customer = incident.customerName ?? incident.title;
-  const label =
-    expiry && !expiry.late
-      ? gt`${{ customer }} · Hotpatch active (expires ${{ duration: expiry.text }})`
-      : gt`${{ customer }} · Hotpatch active`;
-  return (
-    <button
-      type="button"
-      data-watch={tone}
-      disabled={actions.busy}
-      className={cn(
-        "flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-xs hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        tone === "red" && "bg-status-critical/10",
-        stale && "opacity-70",
-      )}
-      onClick={tone === "green" ? actions.fix : actions.chat}
-    >
-      {tone === "green" ? (
-        <>
-          <ShieldCheckIcon aria-hidden className="size-3.5 shrink-0 text-success-foreground" />
-          <span className="line-clamp-2 min-w-0 text-sidebar-muted-foreground wrap-anywhere">
-            {label}
-          </span>
-        </>
-      ) : (
-        <>
-          {tone === "red" ? (
-            <CircleAlertIcon aria-hidden className="size-3.5 shrink-0 text-status-critical" />
-          ) : (
-            <span
-              aria-hidden
-              className="mx-1 size-1.5 shrink-0 rounded-full bg-status-attention motion-safe:animate-status-pulse"
-              style={{ animationIterationCount: 3 }}
-            />
-          )}
-          <span className="min-w-0 flex-1">
-            <span className="block truncate font-medium" dir="auto">
-              {incident.title}
-            </span>
-            <span
-              className={cn(
-                "mt-0.5 block text-2xs font-medium",
-                tone === "red" ? "text-status-critical" : "text-status-attention",
-              )}
-            >
-              {tone === "red" ? gt`Needs you` : gt`Diagnosing`}
-              {stale ? gt` · Last known` : null}
-            </span>
-          </span>
-        </>
-      )}
-    </button>
   );
 }
 

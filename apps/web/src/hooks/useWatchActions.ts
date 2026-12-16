@@ -79,7 +79,7 @@ export function useWatchActions(item: CustomerWatchItem, onOpen?: (ref: ScopedTh
             : gt`Couldn’t dismiss incident`,
         description: isFocusRequestError(failure)
           ? failure.message
-          : gt`Refresh Customer Watch and try again.`,
+          : gt`Refresh the War Room and try again.`,
       });
     }
   };

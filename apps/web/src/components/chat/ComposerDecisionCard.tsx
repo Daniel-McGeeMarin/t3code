@@ -88,7 +88,7 @@ export function ComposerDecisionCard({
               }
               className="px-3 py-1.5"
             >
-              <summary className="cursor-pointer text-xs font-medium">{gt`Customer Watch`}</summary>
+              <summary className="cursor-pointer text-xs font-medium">{gt`War Room`}</summary>
               <ComposerBanner.Scroll className="max-h-[min(15rem,30dvh)]">
                 <TaskMarkdown text={watch.brief} environmentId={threadRef.environmentId} compact />
               </ComposerBanner.Scroll>

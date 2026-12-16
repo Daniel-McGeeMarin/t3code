@@ -100,15 +100,16 @@ export const FocusSource = Schema.Literals([
 export type FocusSource = typeof FocusSource.Type;
 export const FocusFreshness = Schema.Literals(["fresh", "stale", "offline", "unauthorized"]);
 export type FocusFreshness = typeof FocusFreshness.Type;
-export const DegradedDetector = Schema.Struct({
-  name: Schema.NonEmptyString,
-  detail: Schema.optionalKey(Schema.String),
-});
-export type DegradedDetector = typeof DegradedDetector.Type;
 const sourceStatus = Schema.Struct({
   status: FocusFreshness,
   asOf: Schema.NullOr(Schema.String),
-  degradedDetectors: Schema.optionalKey(Schema.Array(DegradedDetector)),
+  /**
+   * Coverage is separate from currency. A source can report current data
+   * while one of its detectors is blind.
+   */
+  detectors: Schema.optionalKey(
+    Schema.Struct({ total: Schema.Int, degraded: Schema.Array(Schema.String) }),
+  ),
 });
 const target = { environmentId: EnvironmentId, threadId: ThreadId };
 const nullable = Schema.NullOr(Schema.String);
@@ -151,15 +152,48 @@ const verdict = Schema.Literals([
   "needs_human",
   "resolved",
 ]);
+export const IncidentPhase = Schema.Literals(["active_fire", "on_guard", "mitigated", "closed"]);
+export type IncidentPhase = typeof IncidentPhase.Type;
 export const FocusIncident = Schema.Struct({
   customerName: Schema.optionalKey(Schema.String),
   verdict: Schema.optionalKey(verdict),
+  /** Present only when the pager reports a phase itself. `incidentPhase` covers the rest. */
+  phase: Schema.optionalKey(IncidentPhase),
+  bottomLine: Schema.optionalKey(
+    Schema.Struct({
+      customers: Schema.Array(Schema.String),
+      affectedJobs: Schema.NullOr(Schema.Int),
+      startedAt: Schema.String,
+      /** Null while the outage is ongoing or its end was never recorded. */
+      endedAt: Schema.NullOr(Schema.String),
+    }),
+  ),
+  rootCause: Schema.optionalKey(Schema.String),
+  fix: Schema.optionalKey(
+    Schema.Struct({
+      label: Schema.String,
+      url: Schema.optionalKey(Schema.String),
+      status: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  /** Duplicates the pager merged into this incident. They are never listed on their own. */
+  mergedIncidents: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.NonEmptyString,
+        generation: Schema.NonEmptyString,
+        title: Schema.String,
+        startedAt: Schema.String,
+      }),
+    ),
+  ),
   activeAlarms: Schema.optionalKey(Schema.Int),
   brief: Schema.optionalKey(Schema.String),
   impact: Schema.optionalKey(Schema.String),
   updatedAt: Schema.optionalKey(Schema.String),
   hotpatch: Schema.optionalKey(
     Schema.Struct({
+      id: Schema.optionalKey(Schema.String),
       active: Schema.Boolean,
       summary: Schema.String,
       confidence: Schema.optionalKey(Schema.String),
@@ -200,27 +234,58 @@ export const FocusIncident = Schema.Struct({
 });
 export type FocusIncident = typeof FocusIncident.Type;
 
-export function incidentVerdict(
-  incident: Pick<
-    FocusIncident,
-    "state" | "closedAt" | "needsDecision" | "hotpatch" | "activeAlarms"
-  >,
-): typeof verdict.Type {
+const closedStates = ["CLOSED", "CLEARED", "NOT_OURS"];
+type IncidentStatus = Pick<
+  FocusIncident,
+  "state" | "closedAt" | "needsDecision" | "hotpatch" | "activeAlarms" | "phase"
+>;
+
+export function isIncidentClosed(incident: Pick<FocusIncident, "state" | "closedAt" | "phase">) {
+  return (
+    incident.closedAt !== null ||
+    incident.phase === "closed" ||
+    closedStates.includes(incident.state)
+  );
+}
+
+export function incidentVerdict(incident: IncidentStatus): typeof verdict.Type {
   if (incident.state === "NOT_OURS") return "false_alarm";
-  if (incident.closedAt || incident.state === "CLOSED" || incident.state === "CLEARED")
-    return "resolved";
+  if (isIncidentClosed(incident)) return "resolved";
   if (incident.state === "ESCALATED") {
     if (incident.activeAlarms === undefined || incident.activeAlarms > 0) return "needs_human";
-    return incident.hotpatch?.active ? "mitigated" : "resolved";
+    // An escalation whose alarms all cleared is over once nothing is holding it.
+    if (!incident.hotpatch?.active) return "resolved";
   }
-  // Older servers did not distinguish pager alarms from linked workflow decisions.
-  if (incident.activeAlarms === undefined && incident.needsDecision) return "needs_human";
+  // A request bound to an open incident needs a person, whatever the pager state.
+  if (incident.needsDecision) return "needs_human";
   if (
     incident.hotpatch?.active ||
+    incident.phase === "on_guard" ||
+    incident.phase === "mitigated" ||
     ["CONTAINED", "PROVED", "FIX_OPEN", "FIX_VERIFIED"].includes(incident.state)
   )
     return "mitigated";
   return "diagnosing";
+}
+
+const statePhase: Record<string, IncidentPhase> = {
+  OPEN: "active_fire",
+  OWNED: "active_fire",
+  ESCALATED: "active_fire",
+  CONTAINED: "on_guard",
+  PROVED: "on_guard",
+  FIX_OPEN: "mitigated",
+  FIX_VERIFIED: "mitigated",
+};
+
+/** Where an incident sits in the response. The pager's own phase wins over its legacy state. */
+export function incidentPhase(incident: IncidentStatus): IncidentPhase {
+  const outcome = incidentVerdict(incident);
+  if (outcome === "resolved" || outcome === "false_alarm") return "closed";
+  if (incident.phase) return incident.phase;
+  const phase = statePhase[incident.state] ?? "active_fire";
+  // A running mitigation with nothing waiting on a person is being watched, not fought.
+  return phase === "active_fire" && outcome === "mitigated" ? "on_guard" : phase;
 }
 export const FocusSlot = Schema.Struct({
   ...target,
