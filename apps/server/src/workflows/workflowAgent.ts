@@ -33,7 +33,7 @@ import * as WorkflowStore from "./WorkflowStore.ts";
 /** A thread an agent step ran in, to hand to a later step that should continue it. */
 export interface AgentThread {
   readonly threadId: string;
-  /** The linked environment it is in. Absent for this one. */
+  /** The owning environment. Older local turns can omit it. */
   readonly environment?: string | undefined;
 }
 

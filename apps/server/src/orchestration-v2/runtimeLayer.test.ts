@@ -4144,6 +4144,32 @@ const layerWorkflowAgentThreads = WorkflowAgentThreads.layer.pipe(
 );
 
 it.layer(layerSharedApplicationDataPlaneTest)("workflow agent replies", (it) => {
+  it.effect("returns the owning environment when a workflow launches a local agent", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const projectId = ProjectId.make("workflow-owner");
+      yield* projects.create({
+        commandId: CommandId.make("workflow-owner:project"),
+        projectId,
+        title: "Workflow owner",
+        workspaceRoot: "/tmp/workflow-owner",
+      });
+      const agents = yield* WorkflowAgents;
+      const turn = yield* agents.start({
+        key: "run/diagnose/0",
+        origin: { runId: "run", workflow: "triage", step: "diagnose" },
+        title: "Diagnose",
+        prompt: "Investigate.",
+        outputSchema: undefined,
+        model: modelSelection,
+        project: projectId,
+        environment: undefined,
+        thread: undefined,
+      });
+      assert.equal(turn.environment, "runtime-layer-test");
+    }).pipe(Effect.provide(layerWorkflowAgentThreads)),
+  );
+
   it.effect("collects a step's reply without reading the rest of its thread", () =>
     Effect.gen(function* () {
       const projects = yield* ProjectService.ProjectService;
@@ -4357,6 +4383,7 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent replies", (it) => 
           issue: { project: projectId, url: "https://github.com/acme/app/issues/7" },
         });
         assert.equal(turn.threadId, threadId);
+        assert.equal(turn.environment, "runtime-layer-test");
         yield* Deferred.await(reading);
         yield* TestClock.adjust("30 seconds");
         yield* Deferred.await(gaveUp);

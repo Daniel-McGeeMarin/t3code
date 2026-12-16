@@ -39,7 +39,7 @@ export interface AgentLaunch {
 export const AgentTurn = Schema.Struct({
   threadId: Schema.String,
   turnId: Schema.String,
-  /** The linked environment the thread is in. Absent for this one. */
+  /** The owning environment. Older local turns can omit it. */
   environment: Schema.optional(Schema.String),
   /** When the step's first turn started, which its time limit counts from. */
   startedAt: Schema.optional(Schema.Number),

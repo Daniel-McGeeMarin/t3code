@@ -126,6 +126,19 @@ export function readFocusServer(
   return { environmentId, status: board ? "live" : "loading", board };
 }
 
+export function matchesGraphAction(input: FactoryGraphAction, result: FactoryGraphActionResult) {
+  // The requesting replica can return an existing chat owned by a different environment.
+  if (input.action === "incident_chat") return result.nodeId === null && !!result.threadId;
+  if (result.environmentId !== input.environmentId) return false;
+  if (input.action === "triage") return !!result.runId;
+  if ("generation" in input) return result.nodeId === null;
+  if ("title" in input) return !!result.nodeId;
+  return (
+    result.nodeId === input.nodeId &&
+    ((input.action !== "start" && input.action !== "discuss") || !!result.threadId)
+  );
+}
+
 export function createFocusEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | HttpClient.HttpClient | R, E>,
   configs: Atom.Atom<ReadonlyMap<EnvironmentId, ServerConfig>>,
@@ -281,18 +294,7 @@ export function createFocusEnvironmentAtoms<R, E>(
           );
         return requestFocus("graph/action", FactoryGraphActionResult, input).pipe(
           Effect.filterOrFail(
-            (result) =>
-              result.environmentId === environmentId &&
-              (input.action === "triage"
-                ? !!result.runId
-                : "generation" in input
-                  ? result.nodeId === null &&
-                    (input.action !== "incident_chat" || !!result.threadId)
-                  : "title" in input
-                    ? !!result.nodeId
-                    : result.nodeId === input.nodeId &&
-                      ((input.action !== "start" && input.action !== "discuss") ||
-                        !!result.threadId)),
+            (result) => matchesGraphAction(input, result),
             () =>
               new FocusRequestError({
                 status: 409,

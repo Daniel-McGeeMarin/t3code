@@ -204,7 +204,7 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.mapError(failed("Could not send to the thread")));
         yield* showIssue(input.issue, threadId);
-        return { threadId, turnId: sent.run.id };
+        return { threadId, turnId: sent.run.id, environment: here };
       }
 
       if (input.project === undefined) {
@@ -259,7 +259,7 @@ const make = Effect.gen(function* () {
         });
       }
       yield* showIssue(input.issue, launched.threadId);
-      return { threadId: launched.threadId, turnId: run.id };
+      return { threadId: launched.threadId, turnId: run.id, environment: here };
     }),
     result: Effect.fn("WorkflowAgentThreads.result")(function* (turn, options) {
       const environment = elsewhere(turn.environment);

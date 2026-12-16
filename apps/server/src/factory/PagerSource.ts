@@ -63,6 +63,10 @@ const observation = Schema.Struct({
     ),
   ),
 });
+const decisionFields = Schema.Struct({ note: detail, options: detail, deep_link: detail });
+const readDecision = Schema.decodeUnknownOption(
+  Schema.Union([decisionFields, Schema.fromJsonString(decisionFields)]),
+);
 const readChat = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ thread_id: Schema.NonEmptyString })),
 );
@@ -105,6 +109,7 @@ const response = decode(
         phase: detail,
         close_outcome: detail,
         waiting_for_human: detail,
+        decision: detail,
         fire_at: detail,
         bottom_line: detail,
         root_cause: detail,
@@ -207,6 +212,17 @@ export const generationOf = (key: string, generation: string | number) =>
 const label = (value: unknown, length = 72) =>
   typeof value === "string" ? compact(value, length) : "";
 
+function pagerDecision(value: unknown): FocusIncident["decision"] {
+  const data = Option.getOrUndefined(readDecision(value));
+  const note = label(data?.note, 4000);
+  if (!note) return undefined;
+  const options = Array.isArray(data?.options)
+    ? data.options.map((option) => label(option, 480)).filter(Boolean)
+    : [];
+  const deepLink = label(data?.deep_link, 1024);
+  return { note, options, ...(deepLink ? { deepLink } : {}) };
+}
+
 function customer(value: unknown) {
   const name = label(value).replace(/^(?:customer|host|service|installation|tenant)[:\s]+/i, "");
   return /^(?:\d+|ten_[\da-f]+|[\da-f]{12,}|run_anomaly)$/i.test(name) ? "" : name;
@@ -242,10 +258,7 @@ export const read = Effect.fn("PagerSource.read")(function* (
     string,
     Effect.Effect<void, import("./ThreadLedger.ts").FactoryError>
   >();
-  const silences = new Map<
-    string,
-    Effect.Effect<void, import("./ThreadLedger.ts").FactoryError>
-  >();
+  const silences = new Map<string, Effect.Effect<void, import("./ThreadLedger.ts").FactoryError>>();
   const generationBySource = new Map<string, string>();
   const incidentThreadIds = new Map<string, string[]>();
   const asOf = health.last_completed_sweep === null ? null : iso(health.last_completed_sweep);
@@ -269,7 +282,10 @@ export const read = Effect.fn("PagerSource.read")(function* (
       const ack = readChat(a.ack_json);
       return Option.isSome(ack) ? [ack.value.thread_id] : [];
     });
-    if (i.thread_id && !i.environment_id) chats.unshift(i.thread_id);
+    const environment = i.environment_id?.trim();
+    const environmentId =
+      environment && environment !== "local" ? EnvironmentId.make(environment) : undefined;
+    if (i.thread_id && !environmentId) chats.unshift(i.thread_id);
     if (chats.length) incidentThreadIds.set(generation, chats);
     const alarm = i.alarms.map((a) => alarms.get(String(a.alarm_id))).find((a) => a !== undefined);
     const active = new Set(i.alarms.filter((a) => a.cleared_at == null).map((a) => a.alarm_id));
@@ -320,18 +336,21 @@ export const read = Effect.fn("PagerSource.read")(function* (
             : waitingForHuman
               ? "ESCALATED"
               : "OPEN");
+    const decision =
+      !closed && (waitingForHuman ?? state === "ESCALATED") ? pagerDecision(i.decision) : undefined;
     const mitigations = i.ledger.map((m) => {
       const ledgerId = String(m.id);
       const pending = pendingUndos.has(ledgerId) && m.status !== "reverted";
       const summary = m.action_kind.replaceAll("_", " ") + " · " + m.target;
+      const drain = m.action_kind === "host_drain" && /^hst_[a-zA-Z0-9_-]+$/.test(m.target);
+      const killFeature = m.action_kind === "flag_revert" && /^kill:\S+$/.test(m.target);
       const revertible =
         open &&
         !pending &&
         i.evidence_rev !== undefined &&
         i.fencing_token === m.fencing_token &&
         (m.status === "applied" || m.status === "verified") &&
-        m.action_kind === "host_drain" &&
-        /^hst_[a-zA-Z0-9_-]+$/.test(m.target) &&
+        (drain || killFeature) &&
         /^\d+$/.test(ledgerId);
       if (revertible && i.evidence_rev !== undefined)
         rows.push({
@@ -342,8 +361,17 @@ export const read = Effect.fn("PagerSource.read")(function* (
           raisedAt: iso(i.opened_at),
           title: summary,
           recommendation: "Keep this change in place until recovery is verified.",
-          consequenceOfDelay: "This host remains out of rotation.",
-          options: [{ id: "undo", label: "Undo drain", recommended: false, requireReason: true }],
+          consequenceOfDelay: drain
+            ? "This host remains out of rotation."
+            : "This feature stays disabled.",
+          options: [
+            {
+              id: "undo",
+              label: drain ? "Undo drain" : "Restore feature",
+              recommended: false,
+              requireReason: true,
+            },
+          ],
           target: {
             type: "undo",
             ledgerId,
@@ -464,12 +492,10 @@ export const read = Effect.fn("PagerSource.read")(function* (
       activeAlarms: active.size,
       generation,
       title,
-      ...(i.thread_id && i.environment_id
-        ? {
-            threadId: ThreadId.make(i.thread_id),
-            environmentId: EnvironmentId.make(i.environment_id),
-          }
+      ...(i.thread_id && environmentId
+        ? { threadId: ThreadId.make(i.thread_id), environmentId }
         : {}),
+      ...(decision ? { decision } : {}),
       customerName,
       updatedAt,
       // An unreported impact is omitted, so a client never shows a placeholder for it.
@@ -527,8 +553,7 @@ export const read = Effect.fn("PagerSource.read")(function* (
           })
           .pipe(Effect.flatMap(confirmed), Effect.asVoid),
       );
-    if (!closed)
-      silences.set(generation, silence(io, key, i.generation ?? i.fencing_token));
+    if (!closed) silences.set(generation, silence(io, key, i.generation ?? i.fencing_token));
     byGeneration.set(generation, incident);
     incidents.push(incident);
   }

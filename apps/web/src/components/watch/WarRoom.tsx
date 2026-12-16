@@ -698,7 +698,7 @@ function Levers({ item, now }: { item: CustomerWatchItem; now: string }) {
       {levers.map((lever) => {
         const holding = open && leverHolding(lever);
         const expiry = holding ? focusCountdown(lever.expiresAt, now, m) : null;
-        const undo = lever.revertible && item.undo?.id === "mitigation:" + lever.id;
+        const undo = item.undos.find((action) => action.id === "mitigation:" + lever.id);
         return (
           <li
             key={lever.id}
@@ -728,7 +728,7 @@ function Levers({ item, now }: { item: CustomerWatchItem; now: string }) {
                 {expiry.late ? gt`Expiry passed` : gt`Expires ${{ duration: expiry.text }}`}
               </span>
             ) : null}
-            {undo && item.undo ? <UndoControl key={item.undo.revision} item={item.undo} /> : null}
+            {undo ? <UndoControl key={undo.revision} item={undo} /> : null}
           </li>
         );
       })}
@@ -892,6 +892,20 @@ export function WarRoomWorkbench({
                 </div>
               ))}
             </dl>
+          ) : null}
+          {incident.decision ? (
+            <Section label={gt`Decision needed`} name="decision">
+              <div className="max-w-[72ch] space-y-2 wrap-anywhere" dir="auto">
+                <p>{incident.decision.note}</p>
+                {incident.decision.options.length ? (
+                  <ol className="list-decimal space-y-1 ps-5">
+                    {incident.decision.options.map((option, index) => (
+                      <li key={index}>{option}</li>
+                    ))}
+                  </ol>
+                ) : null}
+              </div>
+            </Section>
           ) : null}
           {decision ? (
             <div className="border-t border-border py-4">

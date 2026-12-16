@@ -115,6 +115,7 @@ const setup = Effect.gen(function* () {
     link: "root" as string | null,
     owner: String(environmentId),
     status: "applied",
+    mitigation: { action_kind: "host_drain", target: "hst_test" },
     pipelineHealth: null as object | null,
   };
   const management = yield* Layer.build(threadManagementLayer);
@@ -448,8 +449,7 @@ const setup = Effect.gen(function* () {
                         ledger: [
                           {
                             id: 4,
-                            action_kind: "host_drain",
-                            target: "hst_test",
+                            ...options.mitigation,
                             status: options.status,
                             fencing_token: "owner",
                             inverse_cmd: "ignored",
@@ -1257,6 +1257,22 @@ it.effect("authorizes the typed undo once and records success only after executi
       confirmed_at: expect.any(String),
     });
   }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "restores a confirmed kill-feature override through the same fenced undo as a drain",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options, writes } = yield* setup;
+      options.mitigation = { action_kind: "flag_revert", target: "kill:global:global:cache" };
+      options.status = "verified";
+      const board = yield* ops.strip();
+      expect(board.incidents[0]?.mitigations[0]).toMatchObject({ revertible: true });
+      const undo = board.needsYou.find((item) => item.id === "mitigation:4")!;
+      expect(undo.options).toMatchObject([{ label: "Restore feature", requireReason: true }]);
+      yield* ops.action(action(undo, "undo", "Recovered"));
+      expect(writes).toEqual(["revert 4", "ledger/4/revert"]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect("keeps an uncertain undo visible and refuses a second execution", () =>
@@ -2278,16 +2294,11 @@ it.effect(
           evidenceRev: 5,
         });
       // A running mitigation holds a dismissal back, and a closed incident has none left.
-      for (const key of ["quiet", "dismissed", "fixed"])
+      for (const key of ["protected", "quiet", "dismissed", "fixed"])
         expect(yield* Effect.flip(dismiss(key))).toMatchObject({ status: 409 });
       expect(writes).toEqual([]);
-      // A fire with no alarm left, and one waiting on a person over a live mitigation.
-      for (const key of ["drain", "reopened", "protected"]) yield* dismiss(key);
-      expect(writes).toEqual([
-        "incidents/drain/close",
-        "incidents/reopened/close",
-        "incidents/protected/close",
-      ]);
+      for (const key of ["drain", "reopened"]) yield* dismiss(key);
+      expect(writes).toEqual(["incidents/drain/close", "incidents/reopened/close"]);
       yield* ops.graphAction({
         action: "incident_chat",
         environmentId,
@@ -2308,6 +2319,63 @@ it.effect(
         hotpatch: { active: false },
         closedAt: null,
       });
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "resolves legacy local chats and preserves remote ownership and pending pager guidance",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options, launched } = yield* setup;
+      const decision = {
+        note: "Should we drain the host?",
+        options: ["Drain it", "Keep watching"],
+        deep_link: "t3code://threads/remote/root",
+      };
+      const environments = ["local", "  ", "", " remote "];
+      options.incidents = environments.map((environment_id, index) => ({
+        id: index + 2,
+        incident_key: "fire-" + index,
+        phase: "active_fire",
+        waiting_for_human: index !== 2,
+        decision: [decision, JSON.stringify(decision), decision, "{bad json"][index],
+        thread_id: "root",
+        environment_id,
+        evidence_rev: 3,
+        fencing_token: "private",
+        fault_class: "queue_delay",
+        opened_at: 0,
+        closed_at: null,
+        alarms: [],
+        ledger: [],
+      }));
+      const board = yield* ops.strip();
+      expect(isBoard(board)).toBe(true);
+      for (const index of environments.keys()) {
+        const generation = generationOf("fire-" + index, "private");
+        const incident = board.incidents.find((entry) => entry.generation === generation);
+        if (index < 2) {
+          expect(incident?.decision).toEqual({
+            note: decision.note,
+            options: decision.options,
+            deepLink: decision.deep_link,
+          });
+          expect(incident?.brief).toContain(decision.note);
+          expect(incident?.brief).toContain("Keep watching");
+        } else expect(incident?.decision).toBeUndefined();
+        expect(
+          yield* ops.graphAction({
+            action: "incident_chat",
+            environmentId,
+            generation,
+            evidenceRev: 3,
+          }),
+        ).toMatchObject({
+          threadId: "root",
+          environmentId: index === 3 ? "remote" : environmentId,
+        });
+      }
+      expect(launched).toEqual([]);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 

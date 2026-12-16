@@ -381,7 +381,7 @@ export function WarRoomCard({
   const navigation = useNavigation();
   const actions = useIncidentActions();
   const [confirmDismiss, setConfirmDismiss] = useState(false);
-  const { incident, verdict, phase, stale, thread, decision, undo } = item;
+  const { incident, verdict, phase, stale, thread, decision, undos } = item;
   const environmentId = actions.environmentFor(item);
   const canStart = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperate = useEnvironmentScope(item.environmentId, AuthOrchestrationOperateScope);
@@ -418,9 +418,17 @@ export function WarRoomCard({
         </View>
         <Text className="text-sm font-t3-bold text-foreground">{incident.title}</Text>
       </View>
+      {incident.decision ? (
+        <Text className="rounded-xl border border-danger-foreground/45 bg-danger-foreground/10 p-2.5 text-[13px] leading-[18px] text-foreground">
+          {[
+            incident.decision.note,
+            ...incident.decision.options.map((option, index) => `${index + 1}. ${option}`),
+          ].join("\n")}
+        </Text>
+      ) : null}
       {decision ? (
         <DecisionCard key={decision.revision} item={decision} onOpenChat={chat} />
-      ) : urgent ? (
+      ) : urgent && !incident.decision ? (
         <Text className="rounded-xl border border-danger-foreground/45 bg-danger-foreground/10 p-2.5 text-[13px] leading-[18px] text-foreground">
           {gt`Confirm whether the impact is ongoing, then continue the mitigation or request a change in chat.`}
         </Text>
@@ -466,7 +474,14 @@ export function WarRoomCard({
                         : gt`Expires ${{ duration: expiry.text }}`}
                 </Text>
               </Text>
-              {undo ? <UndoControl key={undo.revision} item={undo} /> : null}
+              {undos.map((undo) => (
+                <View key={undo.revision} className="gap-1">
+                  {undos.length > 1 || undo.id !== "mitigation:" + patch.id ? (
+                    <Text className="text-xs text-foreground">{undo.title}</Text>
+                  ) : null}
+                  <UndoControl item={undo} />
+                </View>
+              ))}
             </View>
           ) : (
             <Text className="text-[13px] text-foreground-muted">{gt`No containment in place`}</Text>

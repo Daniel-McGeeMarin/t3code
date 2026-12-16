@@ -171,6 +171,14 @@ export const FocusIncident = Schema.Struct({
   closeOutcome: Schema.optionalKey(IncidentCloseOutcome),
   /** The pager's own word that the response waits on a person. Absent from a pager that predates it. */
   waitingForHuman: Schema.optionalKey(Schema.Boolean),
+  /** Pager guidance. Only a workflow question supplies executable choices. */
+  decision: Schema.optionalKey(
+    Schema.Struct({
+      note: Schema.NonEmptyString,
+      options: Schema.Array(Schema.NonEmptyString),
+      deepLink: Schema.optionalKey(Schema.NonEmptyString),
+    }),
+  ),
   bottomLine: Schema.optionalKey(
     Schema.Struct({
       customers: Schema.Array(Schema.String),
@@ -309,12 +317,7 @@ export function incidentPhase(incident: IncidentStatus): IncidentPhase {
   return phase === "active_fire" && outcome === "mitigated" ? "on_guard" : phase;
 }
 
-/**
- * A person can overrule any open fire as a false alarm. A mitigation still in
- * play holds that back, unless the response is itself waiting on that person.
- * The server and every client ask this one question, so the button never
- * offers what the pager route would refuse.
- */
+/** Closing a fire must never strand a live or pending override, even during escalation. */
 export function canDismissIncident(
   incident: IncidentStatus & Pick<FocusIncident, "evidenceRev" | "mitigations">,
 ) {
@@ -322,10 +325,9 @@ export function canDismissIncident(
   return (
     incident.evidenceRev !== null &&
     (phase === "active_fire" || phase === "on_guard") &&
-    ((incident.waitingForHuman ?? incident.state === "ESCALATED") ||
-      incident.mitigations.every(
-        (m) => m.status === "failed" || m.status === "reverted" || m.status === "expired",
-      ))
+    incident.mitigations.every(
+      (m) => m.status === "failed" || m.status === "reverted" || m.status === "expired",
+    )
   );
 }
 export const FocusSlot = Schema.Struct({

@@ -86,7 +86,8 @@ export function useWatchActions(item: CustomerWatchItem, onOpen?: (ref: ScopedTh
     setBusy(null);
     if (result._tag === "Success") {
       if (action === "silence_incident") setSilenced(true);
-      else if (result.value.threadId) open({ environmentId, threadId: result.value.threadId });
+      else if (result.value.threadId)
+        open({ environmentId: result.value.environmentId, threadId: result.value.threadId });
     } else if (!isAtomCommandInterrupted(result)) {
       const failure = squashAtomCommandFailure(result);
       toastManager.add({
@@ -121,7 +122,7 @@ export function useWatchActions(item: CustomerWatchItem, onOpen?: (ref: ScopedTh
     history,
     fix,
     chat: () => (thread ? open(thread) : canChat ? void submit("incident_chat") : history()),
-    /** Any open fire can be overruled as a false alarm, by the rule the server applies. */
+    /** Use the same mitigation guard as the server. */
     canDismiss: canDismiss && !item.stale && canDismissIncident(incident),
     dismiss: () => void submit("dismiss_incident"),
     /** Only an incident that can still be ringing someone offers to go quiet. */

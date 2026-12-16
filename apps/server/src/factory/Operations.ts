@@ -64,19 +64,24 @@ function incidentBrief(incident: FocusIncident, requests: readonly FocusItem[]) 
           (item.kind === "needs_human" && item.threadId === incident.threadId)),
     );
   const canDismiss = canDismissIncident(incident);
-  const action = decision
-    ? evidence(
-        decision.kind === "needs_human"
-          ? decision.recommendation.trim() || decision.title
-          : decision.title,
-      )
-    : verdict === "needs_human"
-      ? canDismiss
-        ? "Confirm whether the impact is ongoing. If it is, request mitigation here. If the alert is incorrect, mark it as a false alarm in the War Room."
-        : "Confirm whether the impact is ongoing and decide whether to continue the current mitigation or request a change."
-      : closed
-        ? "None. This incident is closed."
-        : "None right now. Monitor the War Room for a change.";
+  const action = incident.decision
+    ? [
+        evidence(incident.decision.note),
+        ...incident.decision.options.map((option) => "- " + evidence(option)),
+      ].join("\n")
+    : decision
+      ? evidence(
+          decision.kind === "needs_human"
+            ? decision.recommendation.trim() || decision.title
+            : decision.title,
+        )
+      : verdict === "needs_human"
+        ? canDismiss
+          ? "Confirm whether the impact is ongoing. If it is, request mitigation here. If the alert is incorrect, mark it as a false alarm in the War Room."
+          : "Confirm whether the impact is ongoing and decide whether to continue the current mitigation or request a change."
+        : closed
+          ? "None. This incident is closed."
+          : "None right now. Monitor the War Room for a change.";
   const patch = incident.hotpatch;
   const expiry = patch?.expiresAt ? Date.parse(patch.expiresAt) : NaN;
   const hotpatch = patch?.active

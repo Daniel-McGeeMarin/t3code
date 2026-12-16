@@ -18,7 +18,7 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { createTaskLinkAtoms } from "./taskLinks.ts";
 import { describe, expect, it } from "vite-plus/test";
 import { previewThreads } from "../threadRowPreviewThreads.ts";
-import { readFocusServer, FocusRequestError } from "./factory.ts";
+import { matchesGraphAction, readFocusServer, FocusRequestError } from "./factory.ts";
 import {
   addToRoster,
   pinToQueueTop,
@@ -480,7 +480,7 @@ describe("Focus", () => {
       ["PROVED", "on_guard", "green"],
       ["FIX_VERIFIED", "mitigated", "green"],
     ]);
-    expect(view.watch.every((i) => i.decision === null && i.undo === null)).toBe(true);
+    expect(view.watch.every((i) => i.decision === null && i.undos.length === 0)).toBe(true);
     expect(customerWatchSummary(view.watch)).toEqual({
       needsDecision: 1,
       activeFire: 2,
@@ -536,26 +536,23 @@ describe("Focus", () => {
     expect(history("fixed")).toBe("resolved");
     // One rule decides the dismiss button on every client and the route on the server.
     const running = { id: "4", summary: "drain", revertible: true, expiresAt: null };
-    const holds = (status: FocusIncident["mitigations"][number]["status"]) =>
-      canDismissIncident({
-        ...fire,
-        waitingForHuman: false,
-        mitigations: [{ ...running, status }],
-      });
-    expect(canDismissIncident({ ...fire, waitingForHuman: false })).toBe(true);
-    expect(canDismissIncident({ ...fire, waitingForHuman: false, phase: "on_guard" })).toBe(true);
-    expect((["intent", "applied", "verified", "unknown"] as const).map(holds)).toEqual(
-      Array(4).fill(false),
-    );
-    expect((["failed", "reverted", "expired"] as const).map(holds)).toEqual(Array(3).fill(true));
-    // A response waiting on a person can be overruled over a running mitigation.
-    expect(
-      canDismissIncident({
-        ...fire,
-        waitingForHuman: true,
-        mitigations: [{ ...running, status: "verified" }],
-      }),
-    ).toBe(true);
+    for (const waitingForHuman of [true, false]) {
+      const holds = (status: FocusIncident["mitigations"][number]["status"]) =>
+        canDismissIncident({
+          ...fire,
+          waitingForHuman,
+          mitigations: [
+            { ...running, status: "reverted" },
+            { ...running, id: "5", status },
+          ],
+        });
+      expect(canDismissIncident({ ...fire, waitingForHuman })).toBe(true);
+      expect(canDismissIncident({ ...fire, waitingForHuman, phase: "on_guard" })).toBe(true);
+      expect((["intent", "applied", "verified", "unknown"] as const).map(holds)).toEqual(
+        Array(4).fill(false),
+      );
+      expect((["failed", "reverted", "expired"] as const).map(holds)).toEqual(Array(3).fill(true));
+    }
     expect(canDismissIncident({ ...fire, phase: "mitigated" })).toBe(false);
     expect(canDismissIncident({ ...closed, closeOutcome: "fixed" })).toBe(false);
     expect(canDismissIncident({ ...fire, evidenceRev: null })).toBe(false);
@@ -573,6 +570,20 @@ describe("Focus", () => {
       stale: true,
       decision: null,
     });
+  });
+  it("accepts a different server only for an incident chat with a thread and no task", () => {
+    const chat = {
+      action: "incident_chat",
+      environmentId: a,
+      generation: "fire",
+      evidenceRev: 3,
+    } as const;
+    const result = { environmentId: b, nodeId: null, threadId: ThreadId.make("diagnosis") };
+    expect(matchesGraphAction(chat, result)).toBe(true);
+    expect(matchesGraphAction(chat, { ...result, nodeId: "other" })).toBe(false);
+    expect(matchesGraphAction(chat, { environmentId: b, nodeId: null })).toBe(false);
+    expect(matchesGraphAction({ ...chat, action: "dismiss_incident" }, result)).toBe(false);
+    expect(matchesGraphAction({ ...chat, action: "silence_incident" }, result)).toBe(false);
   });
   it("keeps incidents live and names the blind detector when coverage is degraded", () => {
     const source = board(a, [item("incident", "incident")]);
@@ -595,8 +606,20 @@ describe("Focus", () => {
     const undo = { ...item("mitigation:4", "incident"), incidentId: incident.id };
     const degraded = live({
       ...source,
-      needsYou: [undo],
-      incidents: [incident],
+      needsYou: [undo, { ...undo, id: "mitigation:5" }],
+      incidents: [
+        {
+          ...incident,
+          mitigations: [
+            ...incident.mitigations,
+            {
+              ...incident.mitigations[0]!,
+              id: "5",
+              summary: "flag revert · kill:global:global:cache",
+            },
+          ],
+        },
+      ],
       sources: {
         ...source.sources,
         pager: { ...fresh, detectors: { total: 7, degraded: ["ours"] } },
@@ -608,7 +631,7 @@ describe("Focus", () => {
       phase: "on_guard",
       tone: "green",
       decision: null,
-      undo: { id: "mitigation:4" },
+      undos: [{ id: "mitigation:4" }, { id: "mitigation:5" }],
     });
     expect(selectWatchHealth([degraded])).toEqual({ degraded: ["ours"], total: 7 });
     expect(watchHealthLabel({ degraded: ["ours"], total: 7 })).toBe("1 detector degraded");

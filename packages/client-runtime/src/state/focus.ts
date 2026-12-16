@@ -412,8 +412,8 @@ export interface CustomerWatchItem {
   readonly phase: IncidentPhase;
   /** A fresh request on this incident that waits for a person's judgment. */
   readonly decision: FocusItem | null;
-  /** The ledger's undo request for a containment that is still in place. */
-  readonly undo: FocusItem | null;
+  /** Each confirmed change has its own independently authorized Undo. */
+  readonly undos: readonly FocusItem[];
   /** Only these live machines can start a chat against the displayed evidence. */
   readonly replicas: readonly EnvironmentId[];
   readonly environmentId: EnvironmentId;
@@ -933,8 +933,6 @@ export function selectCustomerWatchHistory(servers: readonly FocusServer[]) {
       const phase = closed
         ? "closed"
         : incidentPhase({ ...incident, needsDecision: verdict === "needs_human" });
-      const revertible = closed ? undefined : incident.mitigations.find((m) => m.revertible);
-      const undo = (revertible && undos.get(undoPrefix + revertible.id)) ?? null;
       const tone = verdict === "needs_human" ? "red" : verdict === "diagnosing" ? "amber" : "green";
       const updatedAt = incident.closedAt ?? incident.updatedAt ?? incident.startedAt;
       // An open incident stays listed until it closes. Only closed history ages out.
@@ -976,7 +974,13 @@ export function selectCustomerWatchHistory(servers: readonly FocusServer[]) {
         verdict,
         phase,
         decision: stale ? null : (ask ?? null),
-        undo: stale ? null : undo,
+        undos:
+          stale || closed
+            ? []
+            : incident.mitigations.flatMap((m) => {
+                const undo = m.revertible && undos.get(undoPrefix + m.id);
+                return undo && undo.incidentId === incident.id ? [undo] : [];
+              }),
       });
     }
   }
