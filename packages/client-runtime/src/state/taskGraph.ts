@@ -231,6 +231,7 @@ const clusterDefaults: Readonly<Record<string, ClusterTone>> = {
   revenue: "teal",
   // The delivery pipeline shares the amber of its sidebar bar.
   pipeline: "amber",
+  "customer incidents": "rose",
 };
 /** The same cluster name always gets the same tone, on every client and in every session. */
 export function clusterTone(project: string | null | undefined): ClusterTone | null {
@@ -512,6 +513,15 @@ export function linkedFactoryLabel(
  * between a merged change and production. It is always on the cluster bar, even when empty.
  */
 export const pipelineCluster = "Pipeline";
+export const customerIncidentsCluster = "Customer Incidents";
+const pinnedFactoryClusters = [pipelineCluster, customerIncidentsCluster];
+
+export function inCustomerIncidents(node: Pick<Task, "project" | "domain" | "kind">) {
+  return (
+    taskDomain(node) === "factory" &&
+    clusterKey(node.project) === clusterKey(customerIncidentsCluster)
+  );
+}
 export function inPipeline(node: Pick<Task, "project" | "domain" | "kind">) {
   return taskDomain(node) === "factory" && clusterKey(node.project) === clusterKey(pipelineCluster);
 }
@@ -529,12 +539,11 @@ export interface FactoryCluster {
   readonly count: number;
 }
 /**
- * Open Factory `project` clusters among the tasks the other filters show, largest first.
- * Pipeline always leads, with a count of 0 when nothing in it is open.
+ * Pinned Factory clusters always lead, even when empty. The remaining open clusters
+ * follow by size under the other filters.
  */
 export function factoryClusters(index: GraphIndex, filter: GraphFilter): readonly FactoryCluster[] {
   const scope: GraphFilter = { ...filter, domainScope: "factory", cluster: null };
-  const pipeline = clusterKey(pipelineCluster);
   const clusters = new Map<string, { name: string; count: number }>();
   for (const node of index.tasks.values()) {
     const name = node.project?.trim();
@@ -543,10 +552,14 @@ export function factoryClusters(index: GraphIndex, filter: GraphFilter): readonl
     if (cluster) cluster.count++;
     else clusters.set(clusterKey(name), { name, count: 1 });
   }
-  const pinned = { name: pipelineCluster, count: clusters.get(pipeline)?.count ?? 0 };
-  clusters.delete(pipeline);
+  const pinned = pinnedFactoryClusters.map((name) => {
+    const key = clusterKey(name);
+    const count = clusters.get(key)?.count ?? 0;
+    clusters.delete(key);
+    return { name, count };
+  });
   return [
-    pinned,
+    ...pinned,
     ...[...clusters.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
   ];
 }

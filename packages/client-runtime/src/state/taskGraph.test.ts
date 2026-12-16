@@ -8,6 +8,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   clusterTone,
   clusterTones,
+  customerIncidentsCluster,
   directionalTaskChain,
   nestedSubtasks,
   openBlockers,
@@ -24,6 +25,7 @@ import {
   defaultGraphZoom,
   domainCounts,
   factoryClusters,
+  inCustomerIncidents,
   inPipeline,
   graphLayout,
   graphSubject,
@@ -335,6 +337,7 @@ describe("Task graph", () => {
       ["Billing", "teal"],
       ["revenue", "teal"],
       ["Pipeline", "amber"],
+      ["Customer Incidents", "rose"],
     ] as const)
       expect(clusterTone(name)).toBe(tone);
     expect(clusterTone(null)).toBeNull();
@@ -747,10 +750,12 @@ describe("Task graph", () => {
     });
     it("lists open Factory clusters by size then name, excluding completed tasks and blank projects", () => {
       const index = graphIndex(worlds());
-      // Pipeline is on the bar before any task is filed in it.
-      const pipeline = { name: "Pipeline", count: 0 };
+      const pinned = [
+        { name: "Pipeline", count: 0 },
+        { name: "Customer Incidents", count: 0 },
+      ];
       const all = [
-        pipeline,
+        ...pinned,
         { name: "merge queue", count: 2 },
         { name: "Core", count: 1 },
         { name: "R&D", count: 1 },
@@ -760,13 +765,38 @@ describe("Task graph", () => {
       // The list is the same from the Personal tab, and a personal task's project is no cluster.
       expect(factoryClusters(index, personal)).toEqual(all);
       expect(factoryClusters(index, { ...initialGraphFilter, includeParked: false })).toEqual(
-        all.slice(0, 3),
+        all.slice(0, 4),
       );
       expect(factoryClusters(index, { ...initialGraphFilter, query: "queue-2" })).toEqual([
-        pipeline,
+        ...pinned,
         { name: "Merge Queue", count: 1 },
       ]);
-      expect(factoryClusters(graphIndex(graph()), initialGraphFilter)).toEqual([pipeline]);
+      expect(factoryClusters(graphIndex(graph()), initialGraphFilter)).toEqual(pinned);
+    });
+    it("groups Factory incident follow-ups under one pin after Pipeline", () => {
+      const data: FactoryGraphResponse = {
+        ...graph(),
+        nodes: [
+          task("follow-up", { domain: "factory", project: "Customer Incidents" }),
+          task("fix", { project: " customer INCIDENTS " }),
+          task("note", { domain: "personal", project: "Customer Incidents" }),
+          task("gate", { project: "Pipeline" }),
+        ],
+        edges: [],
+      };
+      const index = graphIndex(data);
+      expect(factoryClusters(index, initialGraphFilter)).toEqual([
+        { name: "Pipeline", count: 1 },
+        { name: "Customer Incidents", count: 2 },
+      ]);
+      expect([...index.tasks.values()].filter(inCustomerIncidents).map((t) => t.id)).toEqual([
+        "follow-up",
+        "fix",
+      ]);
+      expect(ids(data, { ...initialGraphFilter, cluster: customerIncidentsCluster })).toEqual([
+        "fix",
+        "follow-up",
+      ]);
     });
     it("pins Pipeline ahead of larger clusters and marks only its open P0 and Blocking tasks", () => {
       const data: FactoryGraphResponse = {
@@ -790,6 +820,7 @@ describe("Task graph", () => {
       const index = graphIndex(data);
       expect(factoryClusters(index, initialGraphFilter)).toEqual([
         { name: "Pipeline", count: 3 },
+        { name: "Customer Incidents", count: 0 },
         { name: "Core", count: 3 },
       ]);
       const marked = [...index.tasks.values()].filter(pipelineBlocking).map((t) => t.id);
