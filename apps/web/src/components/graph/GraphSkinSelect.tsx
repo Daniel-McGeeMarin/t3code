@@ -4,6 +4,7 @@ import { GRAPH_SKIN_IDS, isGraphSkinId, type GraphSkinId } from "./graphSkin";
 
 const SKIN_LABELS: Record<GraphSkinId, string> = {
   original: "Original",
+  originalPlus: "Original+",
   fable: "Fable",
   astra: "Astra",
 };

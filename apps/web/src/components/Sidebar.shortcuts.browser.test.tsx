@@ -1,9 +1,10 @@
+import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { AuthStandardClientScopes, AuthOrchestrationReadScope, ThreadId } from "@t3tools/contracts";
 import { DEFAULT_KEYBINDINGS, compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { DEFAULT_SERVER_SETTINGS, DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
@@ -14,6 +15,7 @@ import "~/components/ChatView";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import {
+  answerRpc,
   dispatchedCommands,
   ENVIRONMENT_ID,
   PROJECT_ID,
@@ -176,7 +178,60 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
   await expect.element(needs).toBeVisible();
 });
 
-it("opens settled Factory chats below the clean state and keeps collapsed rows out of navigation", async () => {
+it.each(["Unlock from roster", "Unlock & settle"])(
+  "keeps a completed lock visible until %s",
+  async (action) => {
+    // An unanswered command in an earlier scenario holds later commands on the same thread.
+    const subject = threadWithHistory(
+      action === "Unlock & settle" ? "finish-settle" : "finish-unlock",
+      1,
+    );
+    const threadId = subject.id;
+    const saves: unknown[] = [];
+    using _save = answerRpc("server.updateSettings", (input: { patch: unknown }) => {
+      saves.push(input.patch);
+      return Effect.succeed(DEFAULT_SERVER_SETTINGS);
+    });
+    const board = data();
+    await using screen = await openFocus(
+      268,
+      {
+        acceptCommands: true,
+        settings: {
+          factoryRoster: { size: 1, locked: ["node:release"], benched: [], emptySlots: 0 },
+        },
+        focusApi: () =>
+          Response.json({
+            ...board,
+            needsYou: [],
+            activeSlots: { ...board.activeSlots, items: [] },
+            taskLinks: [
+              { threadId, nodeId: "release", mode: "ship", domain: "factory", phase: "completed" },
+            ],
+          }),
+      },
+      [subject],
+      threadId,
+    );
+    refresh();
+    await expect.element(page.getByText("Task done", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Task is finished", { exact: true })).toBeVisible();
+    await expect.element(button("Unlock & settle")).toBeEnabled();
+    await button(action).click();
+    await expect.element(button("Unlock from roster")).not.toBeInTheDocument();
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threadId}`);
+    await vi.waitFor(() =>
+      expect(saves).toMatchObject([{ factoryRoster: { locked: [], emptySlots: 1 } }]),
+    );
+    const settlements = () =>
+      dispatchedCommands().filter((command) => command.type === "thread.settle");
+    if (action === "Unlock & settle")
+      await vi.waitFor(() => expect(settlements()).toMatchObject([{ threadId }]));
+    else expect(settlements()).toEqual([]);
+  },
+);
+
+it("opens recently completed Factory chats below the clean state and keeps collapsed rows out of navigation", async () => {
   const history = Array.from({ length: 11 }, (_, index) => ({
     ...threadWithHistory("past-" + index, 1),
     title: "Past release " + index,
@@ -193,7 +248,18 @@ it("opens settled Factory chats below the clean state and keeps collapsed rows o
     268,
     {
       focusApi: () =>
-        Response.json({ ...board, needsYou: [], activeSlots: { ...board.activeSlots, items } }),
+        Response.json({
+          ...board,
+          needsYou: [],
+          activeSlots: { ...board.activeSlots, items },
+          taskLinks: history.map(({ id }) => ({
+            threadId: id,
+            nodeId: id,
+            mode: "ship",
+            domain: "factory",
+            phase: "completed",
+          })),
+        }),
     },
     [threads[0]!, ...history],
   );
@@ -201,9 +267,9 @@ it("opens settled Factory chats below the clean state and keeps collapsed rows o
   const sidebar = page.elementLocator(
     screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!,
   );
-  const shelf = sidebar.getByRole("button", { name: /^Settled/ });
+  const shelf = sidebar.getByRole("button", { name: /^Recently done/ });
   await expect.element(sidebar.getByText(/Factory is clean/)).toBeVisible();
-  await expect.element(shelf).toHaveTextContent("Settled(11)");
+  await expect.element(shelf).toHaveTextContent("Recently done(11)");
   await expect.element(shelf).toHaveAttribute("aria-expanded", "false");
   const rows = sidebar.getByRole("button", { name: /Past release/ });
   await expect.element(rows).not.toBeInTheDocument();
@@ -289,11 +355,11 @@ it("uses the visible Focus order for keyboard navigation, linked threads and dec
   await expect.element(page.getByText("Dec 14, 2:23 AM PT", { exact: true })).toBeVisible();
   await hit.click();
   await onThread(0);
-  // A waiting member keeps its slot, so its countdown shows without opening the bench.
+  // A waiting member keeps its slot, so its countdown shows without opening the queue.
   await expect.element(page.getByText("in 3h", { exact: true })).toBeVisible();
   await expect.element(page.getByText("Collect release notes", { exact: true })).toBeVisible();
   await expect
-    .element(page.getByRole("button", { name: /^Bench/ }).first())
+    .element(page.getByRole("button", { name: /^Queue/ }).first())
     .toHaveAttribute("aria-expanded", "false");
 });
 
@@ -749,7 +815,65 @@ const openGraph = async () => {
   await expect.element(button("Shared build cache")).toBeVisible();
 };
 
-it("keeps four lineup members visible and exposes the other nine in Up next on demand", async () => {
+it("allows only pinned queue rows to swap positions and lets any row fill an open slot", async () => {
+  const board = data();
+  const readyTasks = ["first", "second", "third", "fourth"].map((nodeId) => ({
+    environmentId,
+    nodeId,
+    title: nodeId,
+    priority: "p2",
+    unlocksCount: 0,
+    mode: "ship",
+    starterReady: true,
+    project: null,
+    deadlineAt: null,
+    updatedAt: focusTime,
+    revision: 1,
+  }));
+  await using screen = await openFocus(302, {
+    settings: {
+      factoryRoster: {
+        size: 1,
+        emptySlots: 1,
+        locked: [],
+        benched: [],
+        queuePinned: ["node:first", "node:second"],
+      },
+    },
+    focusApi: () =>
+      Response.json({
+        ...board,
+        needsYou: [],
+        activeSlots: { ...board.activeSlots, items: [] },
+        readyTasks,
+      }),
+  });
+  refresh();
+  const queue = page.getByRole("button", { name: /^Queue.*\(4\)/ });
+  await queue.click();
+  const task = (name: string) =>
+    page.elementLocator(
+      screen.container.querySelector<HTMLElement>(
+        `[data-focus-task="${name}"] [data-sidebar-row]`,
+      )!,
+    );
+  const order = () =>
+    Array.from(
+      screen.container.querySelectorAll<HTMLElement>("[data-queue-pinned] [data-focus-task]"),
+      (row) => row.dataset.focusTask,
+    );
+  await vi.waitFor(() => expect(order()).toEqual(["first", "second", "third", "fourth"]));
+  using _clock = afterSidebarShift();
+  await userEvent.dragAndDrop(task("fourth"), task("first"));
+  expect(order()).toEqual(["first", "second", "third", "fourth"]);
+  await userEvent.dragAndDrop(task("second"), task("first"));
+  await vi.waitFor(() => expect(order()).toEqual(["second", "first", "third", "fourth"]));
+  await userEvent.dragAndDrop(task("fourth"), lineupHeader());
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup1/1");
+  expect(order()).toEqual(["second", "first", "third"]);
+});
+
+it("keeps four lineup members visible and exposes the other nine in Queue on demand", async () => {
   const { focusApi, state } = graphApi();
   const reviews = [
     "Verify notifications",
@@ -775,7 +899,7 @@ it("keeps four lineup members visible and exposes the other nine in Up next on d
   };
   await using screen = await openFocus(302, { focusApi }, [...threads.slice(0, 3), ...reviews]);
   refresh();
-  const waiting = page.getByRole("button", { name: /Up next.*\(9\)/ });
+  const waiting = page.getByRole("button", { name: /Queue.*\(9\)/ });
   await expect.element(waiting).toHaveAttribute("aria-expanded", "false");
   const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
   await expect.element(lineupHeader()).toHaveTextContent("Lineup4/4");
@@ -790,6 +914,16 @@ it("keeps four lineup members visible and exposes the other nine in Up next on d
   await waiting.click();
   await expect.element(waiting).toHaveAttribute("aria-expanded", "true");
   await vi.waitFor(() => expect(sidebar.querySelectorAll("[data-review-brief]")).toHaveLength(10));
+  const pin = page.getByRole("button", { name: "Pin to top of queue" });
+  await expect.element(pin).toHaveLength(9);
+  await pin.last().click();
+  const unpin = page.getByRole("button", { name: "Unpin from queue" });
+  await expect.element(unpin).toHaveLength(1);
+  expect(sidebar.querySelector("[data-queue-pinned]")?.getAttribute("data-queue-pinned")).toBe(
+    "true",
+  );
+  await unpin.click();
+  await expect.element(pin).toHaveLength(9);
   (waiting.element() as HTMLButtonElement).focus();
   await userEvent.keyboard("{Enter}");
   await expect.element(waiting).toHaveAttribute("aria-expanded", "false");
@@ -879,9 +1013,10 @@ it("opens a task-only graph with Alt+G, traces both directions, filters and retu
   const skinSelect = page.getByRole("combobox", { name: "Graph skin" });
   await expect.element(skinSelect).toHaveTextContent("Original");
   await skinSelect.click();
-  await expect.element(page.getByRole("option", { name: "Original" })).toBeVisible();
-  await expect.element(page.getByRole("option", { name: "Fable" })).toBeVisible();
-  await expect.element(page.getByRole("option", { name: "Astra" })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: "Original", exact: true })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: "Original+", exact: true })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: "Fable", exact: true })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: "Astra", exact: true })).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await button("Include parked").click();
   await expect.element(button("Archive migration")).not.toBeInTheDocument();
@@ -1071,6 +1206,10 @@ it("collapses a hotpatch-only watch by default and keeps the count visible", asy
   const watch = page.getByRole("button", { name: "Customer Watch 1 hotpatched", exact: true });
   await expect.element(watch).toHaveAttribute("aria-expanded", "false");
   expect(screen.container.querySelector("[data-watch]")).toBeNull();
+  using _preference = {
+    [Symbol.dispose]: () => window.localStorage.removeItem("t3code:customerWatchCollapsed"),
+  };
+  using _clock = afterSidebarShift();
   await watch.click();
   await vi.waitFor(() =>
     expect(screen.container.querySelector('[data-watch="green"]')).not.toBeNull(),
@@ -1082,20 +1221,35 @@ it("keeps all shelves, watch, and a cached review accessible at the narrowest si
   await using screen = await openFocus(208, { focusApi });
   await expect.element(lineupHeader()).toBeVisible();
   await expect
-    .element(page.getByRole("button", { name: /^Bench/ }).first())
+    .element(page.getByRole("button", { name: /^Queue/ }).first())
     .toHaveAttribute("aria-expanded", "false");
   refresh();
   await vi.waitFor(() => expect(screen.container.querySelectorAll("[data-watch]")).toHaveLength(3));
   const watch = page.getByRole("button", { name: /Customer Watch.*1 emergency/ });
   await expect.element(watch).toHaveAttribute("aria-expanded", "true");
+  using _preference = {
+    [Symbol.dispose]: () => window.localStorage.removeItem("t3code:customerWatchCollapsed"),
+  };
+  using _clock = afterSidebarShift();
   await watch.click();
+  await expect.element(watch).toHaveAttribute("aria-expanded", "false");
+  await userEvent.keyboard("{Alt>}a{/Alt}");
+  await expect.element(watch).not.toBeInTheDocument();
+  await userEvent.keyboard("{Alt>}a{/Alt}");
   await expect.element(watch).toHaveAttribute("aria-expanded", "false");
   await expect.element(watch.getByText("1 diagnosing")).toBeVisible();
   await expect.element(watch.getByText("1 hotpatched")).toBeVisible();
   expect(watch.element().scrollWidth).toBeLessThanOrEqual(watch.element().clientWidth + 1);
   expect(screen.container.querySelector("[data-watch]")).toBeNull();
   await expect.element(page.getByRole("link", { name: "Customer Watch history" })).toBeVisible();
-  await watch.click();
+  state.board = {
+    ...state.board,
+    incidents: state.board.incidents.map((i) =>
+      i.id === "sync" ? { ...i, generation: "second" } : i,
+    ),
+  };
+  refresh();
+  await expect.element(watch).toHaveAttribute("aria-expanded", "true");
   const overview = page.getByRole("button", { name: /Overview.*Safe to close/ });
   await expect.element(overview).toHaveAttribute("aria-expanded", "false");
   (overview.element() as HTMLButtonElement).focus();
@@ -1139,7 +1293,6 @@ it("keeps all shelves, watch, and a cached review accessible at the narrowest si
   await vi.waitFor(() =>
     expect(screen.container.querySelectorAll('[data-watch="green"]')).toHaveLength(1),
   );
-  using _clock = afterSidebarShift();
   await page.getByRole("button", { name: /Sync conflict.*Needs you/ }).click();
   await vi.waitFor(() =>
     expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[3]!.id}`),
@@ -1465,6 +1618,8 @@ it("keeps a direct external blocker visible and limits the inspector to a bump a
     "Mark done",
     "Park / Snooze",
     "Queue next",
+    "Pin to top of queue",
+    "Unpin from queue",
     "Cram into Now",
     "Add to lineup",
     "Remove from lineup",
@@ -1547,11 +1702,19 @@ it("queues a Factory task and offers the lineup in place of cram", async () => {
   expect(
     screen.container.querySelector('[data-task-card="coverage"] [data-in-lineup]'),
   ).not.toBeNull();
-  await button("Queue next").click();
-  await expect.element(page.getByText("Queued next", { exact: true }).first()).toBeVisible();
-  await expect.element(button("Queued next")).toBeDisabled();
+  const inspectorAction = (name: string) => drawer.getByRole("button", { name, exact: true });
+  await inspectorAction("Remove from lineup").click();
+  await inspectorAction("Pin to top of queue").click();
+  await inspectorAction("Unpin from queue").click();
+  await expect.element(inspectorAction("Pin to top of queue")).toBeEnabled();
+  expect(state.actions).toEqual([]);
+  await inspectorAction("Add to lineup").click();
+  await inspectorAction("Queue next").click();
+  await inspectorAction("Unpin from queue").click();
+  await vi.waitFor(() => expect(state.actions).toHaveLength(2));
   expect(state.actions).toEqual([
     { environmentId, nodeId: "coverage", action: "promote", expectedRevision: 3 },
+    { environmentId, nodeId: "coverage", action: "clear_queue", expectedRevision: 3 },
   ]);
 });
 

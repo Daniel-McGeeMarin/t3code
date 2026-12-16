@@ -1,18 +1,23 @@
+import { taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
+  domainCounts,
+  factoryClusters,
   landmark,
   linkedFactoryProgress,
+  nestedSubtasks,
   openBlockers,
   taskBand,
   taskPhase,
   taskPriorities,
   taskStarted,
   visibleTask,
+  type FactoryCluster,
   type GraphFilter,
   type GraphIndex,
   type Task,
   type TaskNesting,
 } from "@t3tools/client-runtime/state/task-graph";
-import { taskDomain, type FactoryGraphResponse } from "@t3tools/contracts";
+import { taskDomain, type FactoryGraphResponse, type TaskDomain } from "@t3tools/contracts";
 
 /** The six things a task can be telling its owner, plus two that only differ in urgency. */
 export type Signal =
@@ -77,24 +82,7 @@ export function taskSignal(node: Task, blockers: number): TaskSignal {
   }
 }
 
-export const needsYou = (signal: Signal) => signal === "needs" || signal === "failed";
-
-/** The tally a glance should answer, in the order it is read. */
-export const tallyKeys = ["needs", "working", "blocked", "ready", "parked", "done"] as const;
-export type TallyKey = (typeof tallyKeys)[number];
-export const tallyLabel: Record<TallyKey, string> = {
-  needs: "Need you",
-  working: "Working",
-  blocked: "Blocked",
-  ready: "Ready",
-  parked: "Parked",
-  done: "Done",
-};
-export function tallyKey(signal: Signal): TallyKey {
-  if (signal === "failed") return "needs";
-  if (signal === "idle") return "ready";
-  return signal;
-}
+const needsYou = (signal: Signal) => signal === "needs" || signal === "failed";
 
 const signalRank: Record<Signal, number> = {
   failed: 0,
@@ -106,118 +94,76 @@ const signalRank: Record<Signal, number> = {
   parked: 6,
   done: 7,
 };
+export const priorityOf = (node: Task) => node.effectivePriority.toLowerCase();
 const priorityRank = (node: Task) => {
-  const at = taskPriorities.findIndex((p) => p === node.effectivePriority.toLowerCase());
+  const at = taskPriorities.findIndex((p) => p === priorityOf(node));
   return at < 0 ? taskPriorities.length : at;
 };
 
-/** Cuts at a word boundary, so a long title never ends in the middle of a word. */
-export function clip(text: string, max: number) {
-  const clean = text.replace(/\s+/g, " ").trim();
-  if (clean.length <= max) return clean;
-  const cut = clean.slice(0, max + 1);
-  const at = cut.lastIndexOf(" ");
-  const head = at > max * 0.6 ? cut.slice(0, at) : clean.slice(0, max);
-  return head.replace(/[\s,;:.\-–—(/]+$/, "") + "…";
-}
-export const tileTitle = (node: Task, max = 56) => clip(landmark(node), max);
-
-// A track is drawn on a fixed grid, so its connectors need no DOM measurement.
-export const trackGapX = 46;
-export const trackGapY = 10;
-/** Room on the left of a track for the stub that leads in from finished work. */
-export const stubWidth = 38;
-export const rowHeight = 26;
-/** A tile lists at most this many nested rows, then one row that counts the rest. */
-export const rowLimit = 5;
-const rowsBlock = (count: number, header = 0) =>
-  count ? 9 + header + (Math.min(count, rowLimit) + (count > rowLimit ? 1 : 0)) * rowHeight : 0;
+// A tree is drawn on a fixed grid, so its connectors need no DOM measurement and no resize pass.
+export const cardWidth = 216;
+/** A card without nested rows: meta line, one or two title lines and the status line. */
+const cardBase = (lines: 1 | 2) => (lines === 1 ? 91 : 110);
+/**
+ * A short title takes one line. The card clamps to the same count, so its height is known
+ * without measuring text: a wide title that guessed short ends in an ellipsis.
+ */
+const titleLines = (task: Task): 1 | 2 => (landmark(task).trim().length > 22 ? 2 : 1);
+const rowHeight = 24;
+/** A card lists at most this many nested rows, then one row that counts the rest. */
+export const rowLimit = 4;
 /** The header line above the Factory work a personal goal waits on. */
 export const linkedHeader = 20;
+const gapX = 16;
+/** Room between two layers for the connectors and their arrowheads. */
+const gapY = 38;
+/** The width a link takes when it passes a layer on its way to a deeper one. */
+const laneWidth = 14;
+/** The finished work a root was built on sits in a short row above it. */
+export const pastHeight = 26;
+const pastInset = 22;
+const pastGap = 20;
 
-/** A tile is as tall as its title needs: one line or two. */
-export const tileBase = (lines: 1 | 2) => (lines === 1 ? 82 : 101);
+const rowsBlock = (count: number, header = 0) =>
+  count ? 9 + header + (Math.min(count, rowLimit) + (count > rowLimit ? 1 : 0)) * rowHeight : 0;
 
-const narrowGlyph = /[iljtfrI.,:;'|!()[\] ]/;
-const wideGlyph = /[mwMW@%]/;
-/** Estimates rendered width without touching the DOM. Errs slightly wide. */
-export function textWidth(text: string, size: number) {
-  let em = 0;
-  for (const glyph of text)
-    em += narrowGlyph.test(glyph)
-      ? 0.31
-      : wideGlyph.test(glyph)
-        ? 0.86
-        : /[A-Z]/.test(glyph)
-          ? 0.67
-          : /[0-9]/.test(glyph)
-            ? 0.62
-            : glyph.charCodeAt(0) > 0x2e80
-              ? 1
-              : 0.565;
-  return em * size * 1.02;
-}
-/** Shortens to whole words that fit the width, so nothing is cut in the middle of a word. */
-export function fitText(text: string, px: number, size: number) {
-  const clean = text.replace(/\s+/g, " ").trim();
-  if (textWidth(clean, size) <= px) return clean;
-  const words = clean.split(" ");
-  while (words.length > 1) {
-    words.pop();
-    const candidate = words.join(" ").replace(/[\s,;:.\-–—(/]+$/, "") + "…";
-    if (textWidth(candidate, size) <= px) return candidate;
-  }
-  return clip(clean, Math.max(4, Math.floor(px / (size * 0.6))));
-}
-/** The title a tile shows and the lines it takes. CSS clamps to the same count either way. */
-export function titleFit(node: Task, width: number): { text: string; lines: 1 | 2 } {
-  const marked = node.kind === "lever" || node.kind === "goal" || node.kind === "incident";
-  const room = width - 22 - (marked ? 18 : 0);
-  const full = landmark(node).replace(/\s+/g, " ").trim();
-  if (textWidth(full, 14) <= room) return { text: full, lines: 1 };
-  return { text: clip(full, Math.floor((room * 2) / 8.2) - 3), lines: 2 };
-}
-
-export interface Station {
+export interface TreeCard {
   readonly task: Task;
-  readonly col: number;
+  /** How many open tasks deep it sits. Zero can run now. */
+  readonly layer: number;
   readonly x: number;
   readonly y: number;
-  readonly width: number;
   readonly height: number;
-  readonly title: string;
   readonly lines: 1 | 2;
   readonly subtasks: readonly Task[];
 }
-export interface Route {
-  readonly key: string;
+export interface TreeLink {
   readonly from: string;
   readonly to: string;
   readonly path: string;
-  readonly start: { readonly x: number; readonly y: number };
-  readonly end: { readonly x: number; readonly y: number };
+  /** The arrowhead, drawn where the link meets the task it unlocks. */
+  readonly tip: string;
 }
-/** Finished work a station was built on, drawn as a short cleared lead-in. */
-export interface Stub {
+/** Finished prerequisites of a root, drawn above it as one cleared chip. */
+export interface TreePast {
   readonly to: string;
   readonly tasks: readonly Task[];
-  readonly keys: readonly string[];
   readonly x: number;
-  readonly y: number;
+  readonly width: number;
+  readonly path: string;
+  readonly tip: string;
 }
-export interface Track {
+export interface Tree {
   readonly id: string;
-  readonly stations: readonly Station[];
-  readonly routes: readonly Route[];
-  readonly stubs: readonly Stub[];
+  readonly cards: readonly TreeCard[];
+  readonly links: readonly TreeLink[];
+  readonly past: readonly TreePast[];
   readonly width: number;
   readonly height: number;
-  readonly columns: number;
-  /** Open tasks in the chain, and how many of them still wait on another. */
-  readonly open: number;
-  readonly waiting: number;
+  /** The most urgent priority among its tasks. */
+  readonly priority: string;
 }
-export interface LedgerGroup {
+export interface TaskGroup {
   readonly key: string;
   readonly name: string;
   /** A Factory cluster name, which carries a tone. Null for a Personal group. */
@@ -225,44 +171,42 @@ export interface LedgerGroup {
   readonly tasks: readonly Task[];
 }
 export interface Board {
-  readonly tracks: readonly Track[];
-  readonly groups: readonly LedgerGroup[];
+  readonly trees: readonly Tree[];
+  readonly groups: readonly TaskGroup[];
+  /** Oldest first, so the newest sits nearest the open work below it. */
   readonly completed: readonly Task[];
   readonly parked: readonly Task[];
   /** Every task on screen, nested subtasks included. */
   readonly signals: ReadonlyMap<string, TaskSignal>;
   /** Tasks that need their owner, most urgent first. */
   readonly attention: readonly Task[];
-  readonly tally: Record<TallyKey, number>;
   /** Top-level tasks on screen. Zero means the filters hide everything. */
   readonly count: number;
-  readonly tileWidth: number;
 }
 
-interface Chain {
+type Link = readonly [from: string, to: string];
+type Order = (a: Task, b: Task) => number;
+
+interface Cell {
   readonly id: string;
-  readonly members: readonly Task[];
-  /** Columns of tasks, left to right. Every link points to a later column. */
-  readonly columns: readonly (readonly Task[])[];
-  readonly edges: readonly (readonly [string, string])[];
-  readonly col: ReadonlyMap<string, number>;
-  /** Finished prerequisites of each member. */
-  readonly proved: ReadonlyMap<string, readonly Task[]>;
+  /** Null for the lane a long link takes through a layer. */
+  readonly task: Task | null;
+  readonly width: number;
+  center: number;
 }
 
-/** Orders a connected group of open tasks into columns. Nothing here depends on pixel sizes. */
-function arrange(
-  id: string,
-  members: readonly Task[],
-  links: readonly (readonly [string, string])[],
-  proved: ReadonlyMap<string, readonly Task[]>,
-  order: (a: Task, b: Task) => number,
-): Chain {
-  const ids = new Set(members.map((task) => task.id));
-  const inside = links.filter(([from, to]) => ids.has(from) && ids.has(to));
+const tipAt = (x: number, y: number) => `M ${x - 4} ${y - 6} L ${x} ${y - 1} L ${x + 4} ${y - 6}`;
+const curve = (x1: number, y1: number, x2: number, y2: number) => {
+  const bend = Math.round((y2 - y1) / 2);
+  return `C ${x1} ${y1 + bend}, ${x2} ${y2 - bend}, ${x2} ${y2}`;
+};
+const mean = (values: readonly number[]) =>
+  values.reduce((sum, value) => sum + value, 0) / values.length;
+
+/** Drops a link that a longer path already implies. The inspector still lists it. */
+function essentialLinks(links: readonly Link[]) {
   const next = new Map<string, string[]>();
-  for (const [from, to] of inside) (next.get(from) ?? next.set(from, []).get(from)!).push(to);
-  // Drop a link that a longer path already implies. The inspector still lists it.
+  for (const [from, to] of links) (next.get(from) ?? next.set(from, []).get(from)!).push(to);
   const implied = (from: string, to: string) => {
     const seen = new Set<string>([from]);
     const queue = [from];
@@ -277,165 +221,198 @@ function arrange(
       }
     return false;
   };
-  const edges = inside.filter(([from, to]) => !implied(from, to));
-  const before = new Map<string, string[]>();
+  return links.filter(([from, to]) => !implied(from, to));
+}
+
+/** Longest path from a root decides the layer, so every link points down. */
+function layerOf(members: readonly Task[], edges: readonly Link[]) {
+  const before = new Map<string, number>(members.map((task) => [task.id, 0]));
   const after = new Map<string, string[]>();
   for (const [from, to] of edges) {
-    (before.get(to) ?? before.set(to, []).get(to)!).push(from);
+    before.set(to, before.get(to)! + 1);
     (after.get(from) ?? after.set(from, []).get(from)!).push(to);
   }
-  // Longest path from a source decides the column, so every link points right.
-  const col = new Map<string, number>();
-  const degree = new Map(members.map((task) => [task.id, before.get(task.id)?.length ?? 0]));
-  let frontier = members.filter((task) => degree.get(task.id) === 0).map((task) => task.id);
-  for (const source of frontier) col.set(source, 0);
+  const layer = new Map<string, number>();
+  let frontier = members.filter((task) => before.get(task.id) === 0).map((task) => task.id);
+  for (const root of frontier) layer.set(root, 0);
   while (frontier.length) {
     const following: string[] = [];
     for (const current of frontier)
       for (const target of after.get(current) ?? []) {
-        col.set(target, Math.max(col.get(target) ?? 0, col.get(current)! + 1));
-        const remaining = degree.get(target)! - 1;
-        degree.set(target, remaining);
+        layer.set(target, Math.max(layer.get(target) ?? 0, layer.get(current)! + 1));
+        const remaining = before.get(target)! - 1;
+        before.set(target, remaining);
         if (remaining === 0) following.push(target);
       }
     frontier = following;
   }
-  // A cycle from an older server has no source. Its tasks still get a column.
-  const last = Math.max(0, ...col.values());
-  for (const task of members) if (!col.has(task.id)) col.set(task.id, last + 1);
-  const columns: Task[][] = [];
-  for (const task of members) (columns[col.get(task.id)!] ??= []).push(task);
-  const slot = new Map<string, number>();
-  for (const [at, column] of columns.entries()) {
-    const mean = (task: Task) => {
-      const sources = (before.get(task.id) ?? []).map((from) => slot.get(from) ?? 0.5);
-      return sources.length ? sources.reduce((sum, value) => sum + value, 0) / sources.length : 0.5;
-    };
-    column.sort((a, b) => (at === 0 ? 0 : mean(a) - mean(b)) || order(a, b));
-    for (const [row, task] of column.entries()) slot.set(task.id, (row + 0.5) / column.length);
-  }
-  return { id, members, columns, edges, col, proved };
+  // A cycle from an older server has no root. Its tasks still get a layer.
+  const last = Math.max(0, ...layer.values());
+  for (const task of members) if (!layer.has(task.id)) layer.set(task.id, last + 1);
+  return layer;
 }
 
-function drawTrack(chain: Chain, { tileWidth, nesting, index }: LayoutInput): Track {
-  const { columns, edges, col, proved } = chain;
-  const fit = new Map(chain.members.map((task) => [task.id, titleFit(task, tileWidth)]));
+/**
+ * Lays one connected group of open tasks out top-down: what can run now on the first row,
+ * what it unlocks beneath. Siblings are ordered so links do not cross, and each task sits
+ * under the middle of what it waits on.
+ */
+function drawTree(
+  id: string,
+  members: readonly Task[],
+  links: readonly Link[],
+  proved: ReadonlyMap<string, readonly Task[]>,
+  order: Order,
+  { nesting, index }: { nesting: TaskNesting; index: GraphIndex },
+): Tree {
+  const ids = new Set(members.map((task) => task.id));
+  const edges = essentialLinks(links.filter(([from, to]) => ids.has(from) && ids.has(to)));
+  const layer = layerOf(members, edges);
+
+  const layers: Cell[][] = [];
+  for (const task of members.toSorted(order))
+    (layers[layer.get(task.id)!] ??= []).push({
+      id: task.id,
+      task,
+      width: cardWidth,
+      center: 0,
+    });
+  const ups = new Map<string, string[]>();
+  const downs = new Map<string, string[]>();
+  const join = (from: string, to: string) => {
+    (downs.get(from) ?? downs.set(from, []).get(from)!).push(to);
+    (ups.get(to) ?? ups.set(to, []).get(to)!).push(from);
+  };
+  // A link that skips a layer gets a narrow lane in it, so it never runs under a card.
+  const lanes = new Map<Link, string[]>();
+  for (const edge of edges) {
+    const [from, to] = edge;
+    const through: string[] = [];
+    let previous = from;
+    for (let at = layer.get(from)! + 1; at < layer.get(to)!; at++) {
+      const lane = `${from}\n${to}\n${at}`;
+      (layers[at] ??= []).push({ id: lane, task: null, width: laneWidth, center: 0 });
+      through.push(lane);
+      join(previous, lane);
+      previous = lane;
+    }
+    lanes.set(edge, through);
+    join(previous, to);
+  }
+
+  const cells = new Map<string, Cell>();
+  for (const row of layers) for (const cell of row) cells.set(cell.id, cell);
+  const place = (row: Cell[], towards: ReadonlyMap<string, string[]>, keep: boolean) => {
+    const wanted = new Map(
+      row.map((cell, at) => {
+        const anchors = (towards.get(cell.id) ?? []).map((other) => cells.get(other)!.center);
+        return [cell.id, anchors.length ? mean(anchors) : keep ? cell.center : at * 1e-3];
+      }),
+    );
+    row.sort((a, b) => wanted.get(a.id)! - wanted.get(b.id)!);
+    let edge = -Infinity;
+    for (const cell of row) {
+      cell.center = Math.max(wanted.get(cell.id)!, edge + gapX + cell.width / 2);
+      edge = cell.center + cell.width / 2;
+    }
+    // Packing only pushes right. Sharing the push out keeps a parent over the middle of its children.
+    const drift = mean(row.map((cell) => cell.center - wanted.get(cell.id)!));
+    for (const cell of row) cell.center -= drift;
+  };
+  let left = 0;
+  for (const cell of layers[0] ?? []) {
+    cell.center = left + cell.width / 2;
+    left += cell.width + gapX;
+  }
+  for (let at = 1; at < layers.length; at++) place(layers[at]!, ups, false);
+  for (let at = layers.length - 2; at >= 0; at--) place(layers[at]!, downs, true);
+  for (let at = 1; at < layers.length; at++) place(layers[at]!, ups, true);
+  const min = Math.min(...[...cells.values()].map((cell) => cell.center - cell.width / 2));
+  for (const cell of cells.values()) cell.center = Math.round(cell.center - min);
+
   const heightOf = (task: Task) =>
-    tileBase(fit.get(task.id)!.lines) +
+    cardBase(titleLines(task)) +
     rowsBlock(nesting.subtasks.get(task.id)?.length ?? 0) +
     rowsBlock(linkedFactoryProgress(task, index)?.total ?? 0, linkedHeader);
-  const columnHeight = (column: readonly Task[]) =>
-    column.reduce((sum, task) => sum + heightOf(task), 0) + (column.length - 1) * trackGapY;
-  const inner = Math.max(...columns.map(columnHeight));
-  const skips = edges.filter(([from, to]) => col.get(to)! - col.get(from)! > 1);
-  const lift = skips.length ? 12 + skips.length * 7 : 0;
-  const lead = proved.size ? stubWidth : 0;
-  const stations = new Map<string, Station>();
-  for (const [at, column] of columns.entries()) {
-    let y = lift + Math.round((inner - columnHeight(column)) / 2);
-    for (const task of column) {
-      const height = heightOf(task);
-      stations.set(task.id, {
-        task,
-        col: at,
-        x: lead + at * (tileWidth + trackGapX),
-        y,
-        width: tileWidth,
-        height,
-        title: fit.get(task.id)!.text,
-        lines: fit.get(task.id)!.lines,
-        subtasks: nesting.subtasks.get(task.id) ?? [],
-      });
-      y += height + trackGapY;
-    }
+  const cards = new Map<string, TreeCard>();
+  const rows: { y: number; height: number }[] = [];
+  // Only a root has room above it for the finished work it was built on.
+  const built = (layers[0] ?? []).some((cell) => proved.has(cell.id));
+  let y = built ? pastHeight + pastGap : 0;
+  for (const [at, row] of layers.entries()) {
+    const height = Math.max(0, ...row.map((cell) => (cell.task ? heightOf(cell.task) : 0)));
+    rows[at] = { y, height };
+    for (const cell of row)
+      if (cell.task)
+        cards.set(cell.id, {
+          task: cell.task,
+          layer: at,
+          x: cell.center - cardWidth / 2,
+          y,
+          height: heightOf(cell.task),
+          lines: titleLines(cell.task),
+          subtasks: nesting.subtasks.get(cell.id) ?? [],
+        });
+    y += height + gapY;
   }
-  const anchor = (station: Station) => station.y + tileBase(station.lines) / 2;
-  let skipped = 0;
-  const routes = edges.map(([from, to]): Route => {
-    const a = stations.get(from)!;
-    const b = stations.get(to)!;
-    const start = { x: a.x + a.width, y: anchor(a) };
-    const end = { x: b.x, y: anchor(b) };
-    const bend = trackGapX / 2;
-    let path = `M ${start.x} ${start.y} C ${start.x + bend} ${start.y}, ${end.x - bend} ${end.y}, ${end.x} ${end.y}`;
-    if (b.col - a.col > 1) {
-      // A link that jumps a column travels above the tiles, never under one.
-      const top = lift - 10 - skipped++ * 7;
-      path = `M ${start.x} ${start.y} C ${start.x + bend} ${start.y}, ${start.x + bend} ${top}, ${start.x + trackGapX} ${top} L ${end.x - trackGapX} ${top} C ${end.x - bend} ${top}, ${end.x - bend} ${end.y}, ${end.x} ${end.y}`;
+
+  const drawn = edges.map((edge): TreeLink => {
+    const [from, to] = edge;
+    const a = cards.get(from)!;
+    const b = cards.get(to)!;
+    let at = { x: a.x + cardWidth / 2, y: a.y + a.height };
+    let path = `M ${at.x} ${at.y}`;
+    for (const [step, lane] of lanes.get(edge)!.entries()) {
+      const x = cells.get(lane)!.center;
+      const row = rows[a.layer + 1 + step]!;
+      path += ` ${curve(at.x, at.y, x, row.y)} L ${x} ${row.y + row.height}`;
+      at = { x, y: row.y + row.height };
     }
-    return { key: JSON.stringify([from, to]), from, to, path, start, end };
-  });
-  const stubs = [...proved].map(([to, tasks]): Stub => {
-    const station = stations.get(to)!;
+    const end = { x: b.x + cardWidth / 2, y: b.y };
     return {
+      from,
       to,
-      tasks,
-      keys: tasks.map((task) => JSON.stringify([task.id, to])),
-      x: station.x,
-      y: anchor(station),
+      path: `${path} ${curve(at.x, at.y, end.x, end.y - 1)}`,
+      tip: tipAt(end.x, end.y),
     };
   });
+  const past = [...proved].flatMap(([to, tasks]): TreePast[] => {
+    const card = cards.get(to);
+    // A deeper task lists its finished work in the inspector.
+    if (!card || card.layer !== 0) return [];
+    const x = card.x + cardWidth / 2;
+    return [
+      {
+        to,
+        tasks,
+        x: card.x + pastInset,
+        width: cardWidth - pastInset * 2,
+        path: `M ${x} ${pastHeight} L ${x} ${card.y - 1}`,
+        tip: tipAt(x, card.y),
+      },
+    ];
+  });
+  const placed = [...cards.values()];
   return {
-    id: chain.id,
-    stations: [...stations.values()],
-    routes,
-    stubs,
-    width: lead + columns.length * tileWidth + (columns.length - 1) * trackGapX,
-    height: lift + inner,
-    columns: columns.length,
-    open: chain.members.length,
-    waiting: chain.members.filter((task) => openBlockers(task, index, nesting).length > 0).length,
+    id,
+    cards: placed,
+    links: drawn,
+    past,
+    width: Math.max(...[...cells.values()].map((cell) => cell.center + cell.width / 2)),
+    height: y - gapY,
+    priority: taskPriorities[Math.min(...members.map(priorityRank))] ?? "p3",
   };
 }
 
-interface LayoutInput {
-  readonly tileWidth: number;
-  readonly nesting: TaskNesting;
-  readonly index: GraphIndex;
-}
-
-/** The narrowest tile that still holds a status, a title and a chat button. */
-const minTile = 184;
-const maxTile = 248;
-/** The ledger sits beside the chains when it can keep at least this much room. */
-const ledgerRoom = (boardWidth: number) => (boardWidth >= 1320 ? 380 : 236);
-const zoneGap = 26;
-/** Padding and border of a track. */
-const trackChrome = 22;
-
 /**
- * One tile width for every chain: the widest that lets the longest chain fit, beside the
- * ledger when the board is wide enough for both and across the whole board when it is not.
+ * Sorts every visible task into the one place it is drawn: a dependency tree laid out
+ * top-down, a row under its cluster, the completed shelf above or the parked shelf below.
  */
-function fitTiles(chains: readonly Chain[], boardWidth: number, ledger: boolean) {
-  if (!chains.length) return maxTile;
-  const fit = (room: number) =>
-    Math.min(
-      ...chains.map((chain) =>
-        Math.floor(
-          (room -
-            trackChrome -
-            (chain.proved.size ? stubWidth : 0) -
-            (chain.columns.length - 1) * trackGapX) /
-            chain.columns.length,
-        ),
-      ),
-    );
-  const beside = ledger ? fit(boardWidth - zoneGap - ledgerRoom(boardWidth)) : 0;
-  const width = beside >= 204 ? beside : fit(boardWidth);
-  return Math.max(minTile, Math.min(maxTile, width));
-}
-
-/**
- * Sorts every visible task into the one place it is drawn: a dependency chain laid out
- * left to right, a ledger row beside its cluster, the finished shelf or the parked shelf.
- */
-export function buildBoard(
+function buildBoard(
   data: FactoryGraphResponse,
   index: GraphIndex,
   nesting: TaskNesting,
   filter: GraphFilter,
-  boardWidth: number,
 ): Board {
   const signals = new Map<string, TaskSignal>();
   const cards: Task[] = [];
@@ -445,9 +422,10 @@ export function buildBoard(
     if (!nesting.host.has(node.id)) cards.push(node);
   }
   const leverage = new Map(data.leverageRanking.map((id, at) => [id, at]));
-  const order = (a: Task, b: Task) =>
-    signalRank[signals.get(a.id)!.signal] - signalRank[signals.get(b.id)!.signal] ||
+  // Priority leads everywhere, so a P0 is never below the fold of its own list.
+  const order: Order = (a, b) =>
     priorityRank(a) - priorityRank(b) ||
+    signalRank[signals.get(a.id)!.signal] - signalRank[signals.get(b.id)!.signal] ||
     b.unlocksCount - a.unlocksCount ||
     (leverage.get(a.id) ?? Infinity) - (leverage.get(b.id) ?? Infinity) ||
     landmark(a).localeCompare(landmark(b));
@@ -455,7 +433,7 @@ export function buildBoard(
   const open = cards.filter((task) => taskBand(task) !== "completed");
   const openIds = new Set(open.map((task) => task.id));
 
-  // Chains are the connected groups of unfinished work. A finished task never joins two chains.
+  // Trees are the connected groups of unfinished work. A finished task never joins two trees.
   const root = new Map<string, string>();
   const find = (id: string): string => {
     let at = id;
@@ -464,7 +442,7 @@ export function buildBoard(
     return at;
   };
   for (const task of open) root.set(task.id, task.id);
-  const links: (readonly [string, string])[] = [];
+  const links: Link[] = [];
   const seen = new Set<string>();
   for (const edge of nesting.graph.edges) {
     // A retirement replaces a task. It does not gate it.
@@ -481,41 +459,40 @@ export function buildBoard(
     const key = find(task.id);
     (components.get(key) ?? components.set(key, []).get(key)!).push(task);
   }
-  const chains: Chain[] = [];
+  const chained: { id: string; members: Task[]; proved: Map<string, Task[]> }[] = [];
   const loose: Task[] = [];
   const parked: Task[] = [];
-  for (const [key, members] of components) {
+  for (const [id, members] of components) {
     const alive = members.filter((task) => taskBand(task) !== "parked");
     if (members.length < 2 || !alive.length) {
       for (const task of members) (taskBand(task) === "parked" ? parked : loose).push(task);
       continue;
     }
-    // The finished work a chain was built on leads into it as a cleared stub.
-    const inChain = new Set(members.map((task) => task.id));
+    const inTree = new Set(members.map((task) => task.id));
     const proved = new Map<string, Task[]>();
     for (const [from, to] of links)
-      if (inChain.has(to) && !openIds.has(from))
+      if (inTree.has(to) && !openIds.has(from))
         (proved.get(to) ?? proved.set(to, []).get(to)!).push(byId.get(from)!);
-    chains.push(arrange(key, members, links, proved, order));
+    chained.push({ id, members, proved });
   }
-  const tileWidth = fitTiles(chains, boardWidth, loose.length > 0);
-  const tracks = chains.map((chain) => drawTrack(chain, { tileWidth, nesting, index }));
-  const trackWeight = (track: Track) => {
-    return {
-      unlocks: Math.max(0, ...track.stations.map((station) => station.task.unlocksCount)),
-      priority: Math.min(...track.stations.map((station) => priorityRank(station.task))),
-    };
-  };
-  tracks.sort((a, b) => {
-    const left = trackWeight(a);
-    const right = trackWeight(b);
-    return (
-      right.unlocks - left.unlocks ||
-      left.priority - right.priority ||
-      b.open - a.open ||
-      a.id.localeCompare(b.id)
-    );
+  const weight = (tree: { members: readonly Task[] }) => ({
+    priority: Math.min(...tree.members.map(priorityRank)),
+    urgent: Math.min(...tree.members.map((task) => signalRank[signals.get(task.id)!.signal])),
+    unlocks: Math.max(0, ...tree.members.map((task) => task.unlocksCount)),
   });
+  const trees = chained
+    .toSorted((a, b) => {
+      const left = weight(a);
+      const right = weight(b);
+      return (
+        left.priority - right.priority ||
+        left.urgent - right.urgent ||
+        right.unlocks - left.unlocks ||
+        b.members.length - a.members.length ||
+        a.id.localeCompare(b.id)
+      );
+    })
+    .map((tree) => drawTree(tree.id, tree.members, links, tree.proved, order, { nesting, index }));
 
   const groups = new Map<string, { name: string; cluster: string | null; tasks: Task[] }>();
   const personalGroup = (task: Task) =>
@@ -528,40 +505,116 @@ export function buildBoard(
     (groups.get(key) ?? groups.set(key, { name, cluster, tasks: [] }).get(key)!).tasks.push(task);
   }
   const personalOrder = ["goals", "tasks", "errands"];
+  const best = (group: { tasks: readonly Task[] }) => Math.min(...group.tasks.map(priorityRank));
   const ledger = [...groups.entries()]
-    .map(([key, group]): LedgerGroup => ({ key, ...group, tasks: group.tasks.sort(order) }))
-    .sort((a, b) =>
+    .map(([key, group]): TaskGroup => ({ key, ...group, tasks: group.tasks.toSorted(order) }))
+    .toSorted((a, b) =>
       filter.domainScope === "personal"
         ? personalOrder.indexOf(a.key) - personalOrder.indexOf(b.key)
-        : Number(!a.cluster) - Number(!b.cluster) ||
+        : best(a) - best(b) ||
+          Number(!a.cluster) - Number(!b.cluster) ||
           b.tasks.length - a.tasks.length ||
           a.name.localeCompare(b.name),
     );
 
-  const tally: Record<TallyKey, number> = {
-    needs: 0,
-    working: 0,
-    blocked: 0,
-    ready: 0,
-    parked: 0,
-    done: 0,
-  };
-  for (const task of cards) tally[tallyKey(signals.get(task.id)!.signal)]++;
-  const attention = [...signals.entries()]
-    .filter(([, value]) => needsYou(value.signal))
-    .map(([id]) => index.tasks.get(id)!)
-    .sort(order);
   return {
-    tracks,
+    trees,
     groups: ledger,
     completed: cards
       .filter((task) => taskBand(task) === "completed")
-      .sort((a, b) => (b.doneAt ?? b.updatedAt).localeCompare(a.doneAt ?? a.updatedAt)),
-    parked: parked.sort(order),
+      .toSorted((a, b) => (a.doneAt ?? a.updatedAt).localeCompare(b.doneAt ?? b.updatedAt)),
+    parked: parked.toSorted(order),
     signals,
-    attention,
-    tally,
+    attention: [...signals.entries()]
+      .filter(([, value]) => needsYou(value.signal))
+      .map(([id]) => index.tasks.get(id)!)
+      .toSorted(order),
     count: cards.length,
-    tileWidth,
   };
+}
+
+/** Everything the skin derives from one graph under one filter. */
+export interface GraphModel {
+  readonly index: GraphIndex;
+  readonly nesting: TaskNesting;
+  readonly board: Board;
+  readonly counts: Record<TaskDomain, number>;
+  readonly clusters: readonly FactoryCluster[];
+}
+const models = new WeakMap<FactoryGraphResponse, WeakMap<GraphFilter, GraphModel>>();
+const indexes = new WeakMap<FactoryGraphResponse, GraphIndex>();
+
+/**
+ * The layout is built once per graph and filter, and nothing in it depends on the window,
+ * the pointer or the selection. The page hands over a newly built index on every selection
+ * though the graph is the same, so the first index of a graph is the one every later render
+ * uses: a stable index is what lets the cards skip those renders.
+ */
+export function graphModel(
+  data: FactoryGraphResponse,
+  latest: GraphIndex,
+  filter: GraphFilter,
+): GraphModel {
+  const index = indexes.get(data) ?? latest;
+  indexes.set(data, index);
+  const byFilter = models.get(data) ?? new WeakMap<GraphFilter, GraphModel>();
+  models.set(data, byFilter);
+  const cached = byFilter.get(filter);
+  if (cached) return cached;
+  const nesting = nestedSubtasks(index, filter);
+  const model: GraphModel = {
+    index,
+    nesting,
+    board: buildBoard(data, index, nesting, filter),
+    counts: domainCounts(index, filter),
+    clusters: filter.domainScope === "factory" ? factoryClusters(index, filter) : [],
+  };
+  byFilter.set(filter, model);
+  return model;
+}
+
+export interface LineupSeats {
+  /** The slot each lineup member holds, counted from one. */
+  readonly slots: ReadonlyMap<string, number>;
+  /** Tasks that can take a lineup slot with one click. Empty for a read-only viewer. */
+  readonly joinable: ReadonlySet<string>;
+}
+const seated = new WeakMap<GraphIndex, { readonly key: string; readonly seats: LineupSeats }>();
+
+/**
+ * Who holds a lineup slot and who may take one, from the roster's keys alone.
+ * The roster object is rebuilt whenever any chat changes, and its keys rarely do.
+ */
+export function lineupSeats(
+  index: GraphIndex,
+  keys: readonly string[],
+  offKeys: readonly string[],
+  readOnly: boolean,
+): LineupSeats {
+  const key = JSON.stringify([keys, offKeys, readOnly]);
+  const cached = seated.get(index);
+  if (cached?.key === key) return cached.seats;
+  const off = new Set(offKeys);
+  const slots = new Map<string, number>();
+  const joinable = new Set<string>();
+  for (const task of index.tasks.values()) {
+    const member = taskRosterKey(task.id);
+    const slot = keys.indexOf(member) + 1;
+    if (slot) slots.set(task.id, slot);
+    const band = taskBand(task);
+    if (
+      !readOnly &&
+      !slot &&
+      taskDomain(task) === "factory" &&
+      band !== "completed" &&
+      task.kind !== "errand" &&
+      task.kind !== "incident" &&
+      task.owner === index.primaryOwner &&
+      (off.has(member) || band === "parked")
+    )
+      joinable.add(task.id);
+  }
+  const seats = { slots, joinable };
+  seated.set(index, { key, seats });
+  return seats;
 }

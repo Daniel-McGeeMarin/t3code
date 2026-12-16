@@ -1,7 +1,6 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fable graph skin uses English copy.
 import { focusTime, rosterHasOpenSlot, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
-  clusterTone,
   graphSubject,
   landmark,
   leverageLabel,
@@ -62,10 +61,11 @@ import {
   type Creation,
   type GraphCommands,
 } from "../GraphControls";
+import { ClusterDot } from "../GraphCanvas";
 import { TaskMarkdown } from "../TaskMarkdown";
 import css from "./fable.module.css";
 import { taskSignal } from "./model";
-import { KindMark, SignalChip, SignalMark } from "./Tile";
+import { KindMark, SignalChip, SignalMark } from "./Card";
 
 function Section({
   label,
@@ -137,8 +137,11 @@ function Report({ node, commands }: { node: Task; commands: GraphCommands }) {
         ) : null}
         {report?.safeToClose != null ? (
           <p
-            className="mt-2 text-xs font-semibold"
-            style={{ color: report.safeToClose ? "var(--fb-done)" : "var(--fb-needs-text)" }}
+            className={
+              report.safeToClose
+                ? "mt-2 text-xs font-semibold text-success-foreground"
+                : "mt-2 text-xs font-semibold text-warning-foreground"
+            }
           >
             {report.safeToClose ? "Safe to close" : "Follow-up needed"}
           </p>
@@ -348,10 +351,7 @@ function AgentBrief({
             />
           )}
           {obsolete ? (
-            <div
-              className="mt-1 flex items-center justify-between gap-1 text-xs"
-              style={{ color: "var(--fb-needs-text)" }}
-            >
+            <div className="mt-1 flex items-center justify-between gap-1 text-xs text-warning-foreground">
               This task changed while you were editing.
               <Button size="xs" variant="ghost" onClick={() => setEdit(null)}>
                 Reload prompt
@@ -424,7 +424,7 @@ function TaskLink({
         aria-label={label ?? `${task.title}. ${value.label}`}
         onClick={() => onPick(task.id)}
       >
-        <span className={css.rowMark} data-signal={value.signal}>
+        <span className={css.subMark} data-signal={value.signal}>
           <SignalMark
             signal={value.signal}
             waiting={value.signal === "blocked" && value.blockers === 0}
@@ -793,16 +793,14 @@ export function Inspector({
           {owner ? (
             <span className="font-semibold text-foreground">{`Owned by ${owner}`}</span>
           ) : null}
-          {slotStatus ? <span className={css.slotPill}>{slotStatus}</span> : null}
-          <span>{node.priority.toUpperCase()}</span>
+          {slotStatus ? <span className={css.slot}>{slotStatus}</span> : null}
+          <span className={css.priority} data-priority={node.priority.toLowerCase()}>
+            {node.priority.toUpperCase()}
+          </span>
           {back ? <span>{taskKindLabel(node.kind)}</span> : null}
           {cluster && domain === "factory" ? (
             <span className={css.fact}>
-              <span
-                aria-hidden
-                className={css.toneDot}
-                data-tone={clusterTone(cluster) ?? undefined}
-              />
+              <ClusterDot name={cluster} />
               <bdi className="truncate">{cluster}</bdi>
             </span>
           ) : null}
@@ -897,7 +895,7 @@ export function Inspector({
         ) : null}
         {node.proposedPrereqs.length ? (
           <section className={css.box} data-tone="warn">
-            <h3 className="text-xs font-semibold" style={{ color: "var(--fb-needs-text)" }}>
+            <h3 className="text-xs font-semibold text-warning-foreground">
               Proposed prerequisites
             </h3>
             <ul className="mt-1.5 space-y-1">
@@ -937,9 +935,12 @@ export function Inspector({
             data-linked-factory=""
             aside={
               <span
-                className="font-semibold"
+                className={
+                  factory.done === factory.total
+                    ? "font-semibold text-success-foreground"
+                    : "font-semibold"
+                }
                 data-factory-progress={factory.done === factory.total ? "ready" : "waiting"}
-                style={factory.done === factory.total ? { color: "var(--fb-done)" } : undefined}
               >
                 {factory.done === factory.total
                   ? "Factory ready"

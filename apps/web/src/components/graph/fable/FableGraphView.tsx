@@ -1,41 +1,56 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fable graph skin uses English copy.
 import { rosterHasOpenSlot, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
-  directionalTaskChain,
-  domainCounts,
-  factoryClusters,
   initialGraphFilter,
-  nestedSubtasks,
   revealFilter,
   taskBand,
   visibleTask,
   type GraphFilter,
   type Task,
 } from "@t3tools/client-runtime/state/task-graph";
-import { taskDomain, type TaskDomain } from "@t3tools/contracts";
+import type { FactoryGraphAction, ScopedThreadRef, TaskDomain } from "@t3tools/contracts";
 import { useRouter } from "@tanstack/react-router";
 import { XIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
-import { observeResize } from "../../../lib/observeResize";
-import { TaskDialog, type Creation } from "../GraphControls";
+import { useStableCallback } from "../../../hooks/useStableCallback";
+import { TaskDialog, type Creation, type GraphCommands } from "../GraphControls";
 import type { GraphSkinProps } from "../graphSkin";
 import { toggleTaskGraph } from "../navigation";
-import { BoardView, Tally, type Trace } from "./Board";
-import { Deck } from "./Deck";
+import { BoardView } from "./Board";
+import type { CardContext } from "./Card";
 import css from "./fable.module.css";
 import { Inspector } from "./Inspector";
-import { buildBoard, tallyKey, type TallyKey } from "./model";
-import type { Spot, TileContext, TileLineup } from "./Tile";
+import { LineupStrip } from "./Lineup";
+import { graphModel, lineupSeats } from "./model";
 import { TopBar } from "./TopBar";
+import { paintTrace, tracedCard } from "./trace";
+
+const noSlots: ReadonlyMap<string, number> = new Map();
+
+const kept = new WeakMap<object, Map<string, object>>();
+/**
+ * Hands back the previous object while every field is identical. The compiler rebuilds these
+ * literals whenever the selection changes, and a card that receives a new one renders again,
+ * so the identity is held here, per view, instead of being left to inference.
+ */
+function keep<T extends object>(owner: object, slot: string, next: T): T {
+  const slots = kept.get(owner) ?? new Map<string, object>();
+  kept.set(owner, slots);
+  const last = slots.get(slot) as T | undefined;
+  const keys = Object.keys(next) as (keyof T)[];
+  if (last && keys.every((key) => last[key] === next[key])) return last;
+  slots.set(slot, next);
+  return next;
+}
 
 /**
- * The Fable graph skin: a transit map of the work.
- * What needs you and the lineup sit on a deck above the board. Dependency chains are drawn
- * as left-to-right tracks, and work with nothing in its way is a ledger grouped by cluster.
+ * The Fable graph skin: the work as dependency trees that read top-down like time does.
+ * Finished work sits above, each tree runs from what can start now down to what it unlocks,
+ * and independent work is grouped by cluster beneath.
  */
 export function FableGraphView({
   data,
-  index,
+  index: latestIndex,
   selected,
   readOnly,
   commands,
@@ -52,12 +67,11 @@ export function FableGraphView({
   const [creation, setCreation] = useState<Creation | null>(null);
   // An empty lineup slot is waiting for a task. Tasks that can take it say "Lock in".
   const [picking, setPicking] = useState(false);
-  const [hover, setHover] = useState<string | null>(null);
-  const [focus, setFocus] = useState<TallyKey | null>(null);
   // The tasks a jump from the inspector passed through, for its Back control.
   const [trail, setTrail] = useState<readonly string[]>([]);
-  const [width, setWidth] = useState(1200);
-  const scroller = useRef<HTMLDivElement>(null);
+  const main = useRef<HTMLDivElement>(null);
+  const hovered = useRef<string | null>(null);
+  const { index, nesting, board, counts, clusters } = graphModel(data, latestIndex, filter);
 
   const node = selected ? index.tasks.get(selected) : undefined;
   // Selecting a task from the other world, such as a linked Factory prerequisite, switches tabs.
@@ -76,10 +90,6 @@ export function FableGraphView({
     if (task) reveal(task);
     onPick(id);
   };
-  const pick = (id: string) => {
-    setTrail([]);
-    select(id);
-  };
   const jump = (id: string) => {
     if (selected && id !== selected) setTrail([...trail, selected]);
     select(id);
@@ -92,12 +102,8 @@ export function FableGraphView({
     }
   };
 
-  const nesting = nestedSubtasks(index, filter);
-  const board = buildBoard(data, index, nesting, filter, width);
-  const counts = domainCounts(index, filter);
   const domain = filter.domainScope;
   const other: TaskDomain = domain === "factory" ? "personal" : "factory";
-  const clusters = domain === "factory" ? factoryClusters(index, filter) : [];
   const filtered =
     !!filter.query?.trim() ||
     filter.coreOnly ||
@@ -105,114 +111,60 @@ export function FableGraphView({
     (domain === "factory" && !!filter.cluster);
 
   const lineupOpen = rosterHasOpenSlot(lineup.roster);
-  const slots = [...lineup.roster.keys];
-  const slotOf = (id: string) => slots.indexOf(taskRosterKey(id)) + 1 || null;
-  const lineupOf = (task: Task): TileLineup | null => {
-    const band = taskBand(task);
-    if (
-      taskDomain(task) !== "factory" ||
-      band === "completed" ||
-      task.kind === "errand" ||
-      task.kind === "incident" ||
-      task.owner !== data.primaryOwner
-    )
-      return null;
-    const key = taskRosterKey(task.id);
-    const state = lineup.roster.keys.has(key)
-      ? "in"
-      : lineup.roster.offKeys.has(key) || band === "parked"
-        ? "off"
-        : null;
-    if (!state) return null;
-    return {
-      state,
-      open: lineupOpen,
-      picking: picking && lineupOpen,
-      ...(readOnly
-        ? {}
-        : {
-            toggle: () => {
-              if (state === "in") lineup.remove(key);
-              else {
-                lineup.add(key);
-                if (band === "parked") {
-                  void commands.submit({
-                    environmentId: data.environmentId,
-                    nodeId: task.id,
-                    ...(typeof task.revision === "number"
-                      ? { expectedRevision: task.revision }
-                      : {}),
-                    action: "unpark",
-                  });
-                }
-                setPicking(false);
-              }
-            },
-          }),
-    };
-  };
+  const seats = lineupSeats(index, [...lineup.roster.keys], [...lineup.roster.offKeys], readOnly);
 
-  // Tracing follows the pointer, and falls back to the selected task. A subtask traces its card.
-  const card = (id: string | null) => (id ? (nesting.host.get(id) ?? id) : null);
-  const selectedCard = card(board.signals.has(selected ?? "") ? selected : null);
-  const target = card(hover) ?? selectedCard;
-  const chain = directionalTaskChain(nesting.graph, target);
-  const traced = chain.upstreamNodes.size + chain.downstreamNodes.size > 0;
-  const traceTask = target ? index.tasks.get(target) : undefined;
-  const live = (ids: ReadonlySet<string>) =>
-    [...ids].filter((id) => {
-      const task = index.tasks.get(id);
-      return task && taskBand(task) !== "completed";
-    }).length;
-  const trace: Trace | null = traceTask
-    ? {
-        task: traceTask,
-        upstream: live(chain.upstreamNodes),
-        downstream: live(chain.downstreamNodes),
-        edges: new Set([...chain.upstreamEdges, ...chain.downstreamEdges]),
-      }
-    : null;
-  const spot = (raw: string): Spot => {
-    const id = nesting.host.get(raw) ?? raw;
-    if (target && traced) {
-      if (id === target) return "focus";
-      if (chain.upstreamNodes.has(id)) return "up";
-      if (chain.downstreamNodes.has(id)) return "down";
-      return "dim";
+  // Handlers that reach every card keep one identity, so a selection never re-renders the board.
+  const pick = useStableCallback((id: string) => {
+    setTrail([]);
+    select(id);
+  });
+  const openChat = useStableCallback((ref: ScopedThreadRef, draft?: string) =>
+    onOpenChat(ref, draft),
+  );
+  const submit = useStableCallback((input: FactoryGraphAction) => commands.submit(input));
+  const join = useStableCallback((task: Task) => {
+    lineup.add(taskRosterKey(task.id));
+    if (taskBand(task) === "parked") {
+      void commands.submit({
+        environmentId: data.environmentId,
+        nodeId: task.id,
+        ...(typeof task.revision === "number" ? { expectedRevision: task.revision } : {}),
+        action: "unpark",
+      });
     }
-    if (focus && !hover) {
-      const signal = board.signals.get(id);
-      return signal && tallyKey(signal.signal) === focus ? null : "dim";
-    }
-    return null;
-  };
-
-  const context: TileContext = {
+    setPicking(false);
+  });
+  const context = keep<CardContext>(pick, "context", {
     index,
-    commands,
+    commands: keep<GraphCommands>(pick, "commands", {
+      environmentId: commands.environmentId,
+      readOnly: commands.readOnly,
+      busy: commands.busy,
+      submit,
+    }),
     signals: board.signals,
     subtasks: nesting.subtasks,
-    selected,
-    spot,
-    slotOf: (id) => (domain === "factory" ? slotOf(id) : null),
-    lineupOf,
+    slots: domain === "factory" ? seats.slots : noSlots,
+    joinable: seats.joinable,
+    lineupOpen,
+    picking,
     onPick: pick,
-    onHover: setHover,
-    onOpenChat,
-  };
+    onJoin: join,
+    onOpenChat: openChat,
+  });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measure the board, including the room given back by closing the inspector, so chain tiles fit it.
+  // A subtask traces the card that shows it.
+  const selectedCard =
+    selected && board.signals.has(selected) ? (nesting.host.get(selected) ?? selected) : null;
+  const trace = (id: string | null) => paintTrace(main.current, nesting.graph, id ?? selectedCard);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The trace is painted on DOM attributes outside React, so every commit that may add or replace cards repaints it.
   useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    const update = () => setWidth(el.clientWidth - 40);
-    update();
-    return observeResize(el, update);
-  }, []);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Bring a task selected from a link, the deck or the inspector into view on the board.
+    paintTrace(main.current, nesting.graph, hovered.current ?? selectedCard);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Bring a task selected from a link, the lineup or the inspector into view on the board.
   useLayoutEffect(() => {
     if (!selectedCard) return;
-    scroller.current
+    main.current
       ?.querySelector(`[data-task-card="${CSS.escape(selectedCard)}"]`)
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [selectedCard]);
@@ -224,16 +176,20 @@ export function FableGraphView({
     } else onPick();
   };
   const backTask = trail.length ? (index.tasks.get(trail[trail.length - 1]!) ?? null) : null;
+  const nextAttention = () => {
+    const ids = board.attention.map((task) => task.id);
+    const next = ids[(ids.indexOf(selected ?? "") + 1) % ids.length];
+    if (next) pick(next);
+  };
 
   return (
     <div
       className={css.root}
       data-fable-graph=""
-      data-trace={traced ? (hover ? "hover" : "pinned") : undefined}
+      data-picking={picking && lineupOpen ? "" : undefined}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented) return;
         if (picking) setPicking(false);
-        else if (focus) setFocus(null);
         else if (selected) closeInspector("escape");
         else return;
         event.preventDefault();
@@ -255,39 +211,38 @@ export function FableGraphView({
         onClose={onClose}
       />
       <div className={css.stage}>
-        <div className={css.main}>
-          <Deck
-            board={board}
-            nesting={nesting}
+        <div
+          ref={main}
+          className={css.main}
+          onPointerOver={(event) => {
+            if (event.pointerType === "touch") return;
+            const id = tracedCard(event.target);
+            if (id === hovered.current) return;
+            hovered.current = id;
+            trace(id);
+          }}
+          onPointerLeave={() => {
+            if (hovered.current === null) return;
+            hovered.current = null;
+            trace(null);
+          }}
+        >
+          <LineupStrip
             context={context}
             lineup={lineup}
+            attention={board.attention.length}
+            selected={selected}
             showLineup={domain === "factory"}
             readOnly={readOnly}
-            picking={picking && lineupOpen}
             onPicking={setPicking}
+            onNextAttention={nextAttention}
           />
-          {picking && lineupOpen ? (
-            <div className={css.pickBanner} role="status">
-              <span>
-                Pick a task for the open slot. Every task that can take it now says <b>Lock in</b>.
-              </span>
-              <button
-                type="button"
-                className={css.act}
-                data-tone="quiet"
-                style={{ marginLeft: "auto" }}
-                onClick={() => setPicking(false)}
-              >
-                Cancel
-              </button>
-            </div>
-          ) : null}
-          <Tally board={board} focus={focus} onFocus={setFocus} trace={trace} />
-          <div ref={scroller} className={css.scroll} data-fable-board="">
+          <div className={css.scroll} data-fable-board="">
             <BoardView
               board={board}
               context={context}
-              trace={traced ? trace : null}
+              nesting={nesting}
+              selected={selected}
               domain={domain}
               filtered={filtered}
               otherCount={counts[other]}

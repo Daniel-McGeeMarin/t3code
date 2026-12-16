@@ -363,6 +363,10 @@ import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
+import { taskRosterKey } from "@t3tools/client-runtime/state/focus";
+import { factoryRosterLabels, useFactoryRosterSettings } from "../hooks/useFactoryRoster";
+import { useThreadActions } from "../hooks/useThreadActions";
+import { focusEnvironment } from "../state/focus";
 import { ChatHeader } from "./chat/ChatHeader";
 import { useSideChat } from "./chat/useSideChat";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
@@ -579,6 +583,64 @@ function createPromptHistoryReader(input: {
           : null,
     };
   };
+}
+
+function FinishedTaskBar({ thread, canOperate }: { thread: ScopedThreadRef; canOperate: boolean }) {
+  const servers = useAtomValue(focusEnvironment.servers);
+  const roster = useFactoryRosterSettings();
+  const board = servers.find((server) => server.environmentId === thread.environmentId)?.board;
+  const link =
+    board?.environmentId === thread.environmentId
+      ? board.taskLinks?.find((task) => task.threadId === thread.threadId)
+      : undefined;
+  if (!link || link.domain === "personal" || link.phase !== "completed") return null;
+  const key = taskRosterKey(link.nodeId);
+  if (!roster.settings.locked.includes(key)) return null;
+  return (
+    <FinishedTaskActions
+      thread={thread}
+      canOperate={canOperate}
+      unlock={(after) => roster.remove(key, after)}
+    />
+  );
+}
+
+function FinishedTaskActions({
+  thread,
+  canOperate,
+  unlock,
+}: {
+  thread: ScopedThreadRef;
+  canOperate: boolean;
+  unlock: (after?: () => void) => void;
+}) {
+  const gt = useGT();
+  const { settleThread } = useThreadActions();
+  const settle = async () => {
+    const result = await settleThread(thread);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result))
+      toastManager.add({ type: "error", title: gt`Failed to settle thread` });
+  };
+  const action =
+    "rounded-md px-2 py-1 font-medium hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50";
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border/60 bg-success/5 px-3 py-1 text-xs">
+      <span className="me-auto font-medium text-success-foreground">
+        {factoryRosterLabels.finished}
+      </span>
+      <button type="button" className={action} onClick={() => unlock()}>
+        {factoryRosterLabels.unlock}
+      </button>
+      <button
+        type="button"
+        className={action}
+        disabled={!canOperate}
+        onClick={() => unlock(() => void settle())}
+      >
+        {factoryRosterLabels.unlockAndSettle}
+      </button>
+    </div>
+  );
 }
 
 export default function ChatView(props: ChatViewProps) {
@@ -4061,6 +4123,9 @@ export default function ChatView(props: ChatViewProps) {
           </header>
         )}
 
+        {activeThreadRef && isServerThread && !embedded ? (
+          <FinishedTaskBar thread={activeThreadRef} canOperate={canOperateThread} />
+        ) : null}
         <div className="relative flex min-h-0 min-w-0 flex-1">
           <ThreadFindCanvas
             findOptions={{

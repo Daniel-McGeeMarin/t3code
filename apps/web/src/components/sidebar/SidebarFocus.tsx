@@ -1,3 +1,11 @@
+import {
+  pointerWithin,
+  useDraggable,
+  useDroppable,
+  type CollisionDetection,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import { arrayMove } from "@dnd-kit/sortable";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import {
@@ -10,6 +18,7 @@ import {
   ListChecksIcon,
   CheckIcon,
   PlusIcon,
+  PinIcon,
   WorkflowIcon,
   XIcon,
 } from "lucide-react";
@@ -59,7 +68,13 @@ import { T, useGT, useMessages } from "gt-react";
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
-import { useFactoryRosterSettings } from "../../hooks/useFactoryRoster";
+import * as Schema from "effect/Schema";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
+import {
+  factoryRosterLabels,
+  queuePinLabel,
+  useFactoryRosterSettings,
+} from "../../hooks/useFactoryRoster";
 import { useFocusPreference, toggleSidebarFocus } from "../../hooks/useFocusPreference";
 import { cn } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -68,6 +83,7 @@ import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { RosterStepper } from "./RosterStepper";
@@ -124,7 +140,7 @@ export function useSidebarFocus(input: {
   const personalTasks = chats ? selectPersonalTasks({ servers, preferredEnvironmentId }) : [];
   const [tasksExpanded, setTasksExpanded] = useState(true);
   const [allTasksShown, setAllTasksShown] = useState(false);
-  // Thread rows only: a task waiting to start has no thread to select or reorder.
+  // Thread navigation skips tasks that have no chat yet.
   const rows = view
     ? focusLanes.flatMap((lane) =>
         visibleFocusRows(view, lane, expanded)
@@ -165,6 +181,42 @@ export function useSidebarFocus(input: {
       action === "add" ? lineup.add(key) : lineup.remove(key),
     resizeRoster: (delta: 1 | -1) => lineup.resize(delta, view?.roster ?? null),
     fillRoster: lineup.fill,
+    toggleQueuePin: (row: FocusRow) => {
+      if (!row.queuePinned) return lineup.pinToQueue(row.rosterKey);
+      const environmentId = row.kind === "task" ? row.environmentId : row.thread.environmentId;
+      void lineup.unpinFromQueue(
+        row.rosterKey,
+        row.queueTopAt
+          ? {
+              environmentId,
+              ...(row.kind === "task" && typeof row.revision === "number"
+                ? { expectedRevision: row.revision }
+                : {}),
+            }
+          : undefined,
+      );
+    },
+    dropQueueRow: (event: DragEndEvent) => {
+      if (!view) return;
+      const queue = view.shelves.waiting.rows;
+      const source = queue.find((row) => focusRowKey(row) === event.active.id);
+      const target = event.collisions?.[0]?.id ?? event.over?.id;
+      if (!source || target === undefined) return;
+      if (target === "lineup") {
+        if (rosterHasOpenSlot(view.roster)) lineup.add(source.rosterKey);
+        return;
+      }
+      if (target === "queue") {
+        lineup.pinToQueue(source.rosterKey);
+        return;
+      }
+      if (!source.queuePinned) return;
+      const pins = queue.filter((row) => row.queuePinned);
+      const from = pins.indexOf(source);
+      const to = pins.findIndex((row) => focusRowKey(row) === target);
+      if (to >= 0 && from !== to)
+        lineup.reorderQueuePinned(arrayMove(pins, from, to).map((row) => row.rosterKey));
+    },
     toggle: (lane: FocusLane | "extraBlocked") =>
       setExpanded((current) => ({ ...current, [lane]: !current[lane] })),
   };
@@ -227,6 +279,76 @@ function ConnectSignIn() {
   );
 }
 
+// Factory drops change roster settings only. Ignore the native chat sort targets underneath.
+export const queueCollisions: CollisionDetection = (args) =>
+  pointerWithin({
+    ...args,
+    droppableContainers: args.droppableContainers.filter(
+      ({ data }) =>
+        data.current?.queueTarget && (!data.current.pinned || args.active.data.current?.pinned),
+    ),
+  });
+
+function QueueRow({
+  row,
+  focus,
+  enabled,
+  children,
+}: {
+  row: FocusRow;
+  focus: SidebarFocus;
+  enabled: boolean;
+  children: ReactNode;
+}) {
+  const id = focusRowKey(row);
+  const pinned = !!row.queuePinned;
+  const drag = useDraggable({ id, data: { queue: true, pinned }, disabled: !enabled });
+  const drop = useDroppable({
+    id,
+    data: { queueTarget: true, pinned },
+    disabled: !enabled || !pinned,
+  });
+  const label = queuePinLabel(pinned);
+  return (
+    <li
+      ref={(node) => {
+        drag.setNodeRef(node);
+        drop.setNodeRef(node);
+      }}
+      {...drag.listeners}
+      data-queue-pinned={pinned}
+      className={cn(
+        "group/queue flex items-center rounded-md",
+        drag.isDragging && "opacity-50",
+        drop.isOver && !drag.isDragging && "ring-1 ring-inset ring-ring",
+      )}
+    >
+      <SharedTooltipTrigger
+        label={label}
+        render={
+          <button
+            type="button"
+            data-thread-selection-safe
+            aria-label={label}
+            disabled={!enabled}
+            className={cn(
+              "inline-flex size-6 shrink-0 touch-none items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              !pinned &&
+                "opacity-0 group-focus-within/queue:opacity-100 group-hover/queue:opacity-100 pointer-coarse:opacity-100",
+            )}
+            onClick={() => focus.toggleQueuePin(row)}
+          />
+        }
+      >
+        <PinIcon aria-hidden className={cn("size-3.5", pinned && "fill-current")} />
+      </SharedTooltipTrigger>
+      <ul role="presentation" className="min-w-0 flex-1">
+        {children}
+      </ul>
+    </li>
+  );
+}
+
 export function FocusShelves({
   focus,
   renderRow,
@@ -240,6 +362,12 @@ export function FocusShelves({
   const gt = useGT();
   const m = useMessages();
   const { view, expanded } = focus;
+  const lineupDrop = useDroppable({
+    id: "lineup",
+    data: { queueTarget: true },
+    disabled: !view || !rosterHasOpenSlot(view.roster),
+  });
+  const queueDrop = useDroppable({ id: "queue", data: { queueTarget: true } });
   if (!view) return null;
   const emptyState = view.empty ? (
     <li
@@ -262,8 +390,8 @@ export function FocusShelves({
   const labels = {
     blocked: gt`Blocked`,
     now: gt`Lineup`,
-    waiting: gt`Up next`,
-    working: gt`Bench`,
+    waiting: gt`Queue`,
+    working: gt`Bench`, // Legacy lane, hidden in the unified sidebar.
   } satisfies Record<FocusLane, string>;
   return (
     <>
@@ -273,13 +401,17 @@ export function FocusShelves({
       ) : null}
       {(view.empty ? [] : focusLanes).map((lane) => {
         const shelf = view.shelves[lane];
-        if (lane === "waiting" && !shelf.rows.length) return null;
+        if (lane === "working") return null;
         const pending = shelf.status === "loading";
-        return (
+        const content = (
           <Fragment key={lane}>
             <li
+              ref={lane === "waiting" ? queueDrop.setNodeRef : undefined}
               data-thread-selection-safe
-              className="mx-0.5 mt-1 flex items-center gap-0.5 first:mt-0"
+              className={cn(
+                "mx-0.5 mt-1 flex items-center gap-0.5",
+                lane === "waiting" && queueDrop.isOver && "rounded-md ring-1 ring-inset ring-ring",
+              )}
             >
               <div className="min-w-0 flex-1">
                 <CollapsibleSectionHeader
@@ -326,34 +458,57 @@ export function FocusShelves({
                 <span className="h-2 w-3/5 rounded bg-sidebar-foreground/10" />
               </li>
             ) : (
-              visibleFocusRows(view, lane, expanded).map((row) =>
-                row.kind === "task" ? (
-                  <FocusTask
+              visibleFocusRows(view, lane, expanded).map((row) => {
+                const content =
+                  row.kind === "task" ? (
+                    <FocusTask
+                      key={focusRowKey(row)}
+                      row={row}
+                      parent={"shelf:focus-" + lane}
+                      actions={actions}
+                      rosterAction={focus.rosterActionFor(row)}
+                      onRosterAction={focus.changeRoster}
+                    />
+                  ) : (
+                    <Fragment key={focusRowKey(row)}>
+                      {renderRow(row, lane)}
+                      {row.taskCompleted ? (
+                        <li
+                          data-thread-selection-safe
+                          className="mx-2 -mt-0.5 mb-1 flex items-center gap-1 text-2xs font-medium text-success-foreground"
+                        >
+                          <CheckIcon aria-hidden className="size-3" />
+                          {factoryRosterLabels.done}
+                        </li>
+                      ) : (lane === "now" || lane === "waiting") && row.badgeKind === "review" ? (
+                        <ReviewBrief row={row} actions={actions} />
+                      ) : focusWaitingReason(row, lane) ? (
+                        <li
+                          data-thread-selection-safe
+                          data-waiting-on=""
+                          className="mx-1 -mt-0.5 mb-1 line-clamp-2 px-2.5 text-2xs/4 text-sidebar-muted-foreground wrap-anywhere"
+                          dir="auto"
+                        >
+                          {focusRowLabel(row, m)}
+                        </li>
+                      ) : null}
+                    </Fragment>
+                  );
+                return lane === "waiting" ? (
+                  <QueueRow
                     key={focusRowKey(row)}
                     row={row}
-                    parent={"shelf:focus-" + lane}
-                    actions={actions}
-                    rosterAction={focus.rosterActionFor(row)}
-                    onRosterAction={focus.changeRoster}
-                  />
+                    focus={focus}
+                    enabled={actions.canOperate(
+                      row.kind === "task" ? row.environmentId : row.thread.environmentId,
+                    )}
+                  >
+                    {content}
+                  </QueueRow>
                 ) : (
-                  <Fragment key={focusRowKey(row)}>
-                    {renderRow(row, lane)}
-                    {(lane === "now" || lane === "waiting") && row.badgeKind === "review" ? (
-                      <ReviewBrief row={row} actions={actions} />
-                    ) : focusWaitingReason(row, lane) ? (
-                      <li
-                        data-thread-selection-safe
-                        data-waiting-on=""
-                        className="mx-1 -mt-0.5 mb-1 line-clamp-2 px-2.5 text-2xs/4 text-sidebar-muted-foreground wrap-anywhere"
-                        dir="auto"
-                      >
-                        {focusRowLabel(row, m)}
-                      </li>
-                    ) : null}
-                  </Fragment>
-                ),
-              )
+                  content
+                );
+              })
             )}
             {lane === "now" && expanded.now && !pending
               ? Array.from({ length: view.roster.emptySlots }, (_, slot) => (
@@ -374,11 +529,16 @@ export function FocusShelves({
                         <T>Empty slot</T>
                       </span>
                     </button>
-                    {view.shelves.waiting.rows.length ? (
+                    {view.shelves.waiting.rows.some(
+                      (row) => !view.roster.benchedKeys.has(row.rosterKey),
+                    ) ? (
                       <button
                         type="button"
                         className={cn(actionStyle, "text-sidebar-muted-foreground")}
-                        aria-label={gt`Fill empty slots from Up next`}
+                        aria-label={gt`Fill empty slots from Up next`.replace(
+                          gt`Up next`,
+                          labels.waiting,
+                        )}
                         onClick={focus.fillRoster}
                       >
                         <T>Fill</T>
@@ -402,6 +562,21 @@ export function FocusShelves({
               </li>
             ) : null}
           </Fragment>
+        );
+        if (lane !== "now") return content;
+        return (
+          <li
+            key={lane}
+            ref={lineupDrop.setNodeRef}
+            className={cn(
+              "list-none",
+              lineupDrop.isOver && "rounded-md ring-1 ring-inset ring-ring",
+            )}
+          >
+            <ul role="presentation" className="flex flex-col gap-px">
+              {content}
+            </ul>
+          </li>
         );
       })}
       {view.retry.length || view.signIn.length ? (
@@ -455,7 +630,7 @@ function FactorySettled({
           onClick={() => show(expanded ? 0 : THREAD_LIST_SETTLED_INITIAL_COUNT, count)}
           accessory={<span className="shrink-0 font-normal tabular-nums">({count})</span>}
         >
-          {gt({ context: "sidebar section" })`Settled`}
+          {factoryRosterLabels.recent}
         </CollapsibleSectionHeader>
       </li>
       {visibleSettled.map(renderRow)}
@@ -675,6 +850,13 @@ export function ChatsTasks({ focus, ...actions }: TaskActions & { focus: Sidebar
   );
 }
 
+const watchPreference = Schema.NullOr(
+  Schema.Struct({
+    collapsed: Schema.Boolean,
+    acknowledged: Schema.Array(Schema.String),
+  }),
+);
+
 function CustomerWatch({
   watch,
   now,
@@ -686,8 +868,18 @@ function CustomerWatch({
 }) {
   const gt = useGT();
   const summary = customerWatchSummary(watch);
-  const [open, setOpen] = useState<boolean | null>(null);
-  const expanded = open ?? (summary.hasEmergency || summary.diagnosing > 0);
+  const [preference, setPreference] = useLocalStorage(
+    "t3code:customerWatchCollapsed",
+    null,
+    watchPreference,
+  );
+  const emergencies = watch
+    .filter((item) => item.tone === "red")
+    .map((item) => item.incident.generation);
+  const expanded = preference
+    ? !preference.collapsed ||
+      emergencies.some((generation) => !preference.acknowledged.includes(generation))
+    : summary.hasEmergency || summary.diagnosing > 0;
   return (
     <li
       data-thread-selection-safe
@@ -703,7 +895,12 @@ function CustomerWatch({
         <button
           type="button"
           aria-expanded={expanded}
-          onClick={() => setOpen(!expanded)}
+          onClick={() =>
+            setPreference({
+              collapsed: expanded,
+              acknowledged: [...new Set([...(preference?.acknowledged ?? []), ...emergencies])],
+            })
+          }
           className="flex w-full flex-col gap-1 rounded-md px-1.5 py-1.5 text-left text-xs font-medium text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <span className="flex w-full items-center gap-1.5 pe-7">

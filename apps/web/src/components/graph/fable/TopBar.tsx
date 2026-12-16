@@ -1,6 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fable graph skin uses English copy.
 import {
-  clusterTone,
   taskDomainLabel,
   type FactoryCluster,
   type GraphFilter,
@@ -18,17 +17,17 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { isElectron } from "../../../env";
-import { cn, randomUUID } from "../../../lib/utils";
+import { randomUUID } from "../../../lib/utils";
 import { Button } from "../../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { Switch } from "../../ui/switch";
 import { Toggle, ToggleGroup } from "../../ui/toggle-group";
 import { WorkspacePageHeader } from "../../WorkspacePageHeader";
+import { ClusterDot } from "../GraphCanvas";
 import { GraphSearch, type GraphCommands } from "../GraphControls";
 import type { GraphSkinId } from "../graphSkin";
 import { GraphSkinSelect } from "../GraphSkinSelect";
-import css from "./fable.module.css";
 
 const domains = ["factory", "personal"] as const satisfies readonly TaskDomain[];
 const allClusters = "\u0000all";
@@ -74,8 +73,7 @@ function Intake({
         {data.intakeCount ? (
           <span
             aria-hidden
-            className="rounded-full px-1.5 text-xs font-bold tabular-nums"
-            style={{ background: "var(--fb-needs)", color: "var(--fb-needs-ink)" }}
+            className="rounded-full bg-warning/15 px-1.5 text-xs font-semibold text-warning-foreground tabular-nums"
           >
             {data.intakeCount}
           </span>
@@ -193,15 +191,10 @@ export function TopBar({
     <WorkspacePageHeader
       electron={isElectron}
       data-graph-toolbar=""
-      className={cn("@container/bar gap-2", css.bar)}
+      className="@container/bar gap-2 border-b border-border/70"
     >
       <h1 className="sr-only">Graph</h1>
-      <div
-        className={cn(
-          "flex min-w-0 shrink items-center gap-1.5 overflow-x-auto [scrollbar-width:none]",
-          css.noDrag,
-        )}
-      >
+      <div className="flex min-w-0 shrink items-center gap-1.5 overflow-x-auto [-webkit-app-region:no-drag] [scrollbar-width:none]">
         <ToggleGroup
           className="mr-0.5 shrink-0"
           size="sm"
@@ -242,13 +235,7 @@ export function TopBar({
             >
               <SelectValue>
                 <span className="flex min-w-0 items-center gap-1.5">
-                  {cluster ? (
-                    <span
-                      aria-hidden
-                      className={css.toneDot}
-                      data-tone={clusterTone(cluster) ?? undefined}
-                    />
-                  ) : null}
+                  {cluster ? <ClusterDot name={cluster} /> : null}
                   <bdi className="truncate">{cluster ?? "All clusters"}</bdi>
                 </span>
               </SelectValue>
@@ -258,6 +245,7 @@ export function TopBar({
               {clusters.map(({ name, count }) => (
                 <SelectItem key={name.toLowerCase()} value={name}>
                   <span className="flex min-w-0 items-center gap-2">
+                    <ClusterDot name={name} />
                     <bdi className="max-w-48 truncate">{name}</bdi>
                     <span className="text-xs text-muted-foreground tabular-nums">{count}</span>
                   </span>
@@ -306,7 +294,7 @@ export function TopBar({
       </div>
       {/* The gap between the two groups stays draggable in the desktop app. */}
       <span className="min-w-2 flex-1" />
-      <div className={cn("flex shrink-0 items-center gap-1", css.noDrag)}>
+      <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
         {commands.busy ? (
           <LoaderCircleIcon
             aria-label="Saving…"

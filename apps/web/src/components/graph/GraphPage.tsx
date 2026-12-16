@@ -14,6 +14,7 @@ import {
   taskDomainLabel,
   visibleTask,
   type GraphFilter,
+  type GraphIndex,
   type Task,
 } from "@t3tools/client-runtime/state/task-graph";
 import {
@@ -60,6 +61,7 @@ import { ClusterDot, GraphCanvas, type CardLineup } from "./GraphCanvas";
 import { LineupTray } from "./LineupTray";
 import { AstraGraphView } from "./astra/AstraGraphView";
 import { FableGraphView } from "./fable/FableGraphView";
+import { OriginalPlusGraphView } from "./originalPlus/OriginalPlusGraphView";
 import { GraphSearch, TaskDialog, type Creation, type GraphCommands } from "./GraphControls";
 import { GraphSkinSelect } from "./GraphSkinSelect";
 import {
@@ -319,6 +321,16 @@ function GraphSession({
   );
 }
 
+const graphIndexCache = new WeakMap<FactoryGraphResponse, GraphIndex>();
+
+function memoGraphIndex(data: FactoryGraphResponse): GraphIndex {
+  const cached = graphIndexCache.get(data);
+  if (cached) return cached;
+  const built = graphIndex(data);
+  graphIndexCache.set(data, built);
+  return built;
+}
+
 function LoadedGraph({
   data,
   selected,
@@ -349,8 +361,7 @@ function LoadedGraph({
   };
   // An empty lineup slot is waiting for a card. Cards that can take it say "Lock in".
   const [picking, setPicking] = useState(false);
-  const index = graphIndex(data);
-  const nesting = nestedSubtasks(index, filter);
+  const index = memoGraphIndex(data);
   const node = selected ? index.tasks.get(selected) : undefined;
   // Selecting a task from the other world, such as a linked Factory prerequisite, switches tabs.
   const reveal = (task: Task, current: GraphFilter) => {
@@ -392,7 +403,7 @@ function LoadedGraph({
       });
     else void router.navigate({ to: "/" });
   };
-  if (skin === "fable" || skin === "astra") {
+  if (skin === "originalPlus" || skin === "fable" || skin === "astra") {
     const props: GraphSkinProps = {
       data,
       index,
@@ -407,8 +418,10 @@ function LoadedGraph({
       skin,
       onSelectSkin: selectSkin,
     };
+    if (skin === "originalPlus") return <OriginalPlusGraphView {...props} />;
     return skin === "fable" ? <FableGraphView {...props} /> : <AstraGraphView {...props} />;
   }
+  const nesting = nestedSubtasks(index, filter);
   const changeFilter = (next: GraphFilter) => {
     setFilter(next);
     if (node && !visibleTask(node, index, next)) onPick();

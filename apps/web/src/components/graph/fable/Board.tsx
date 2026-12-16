@@ -1,239 +1,180 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fable graph skin uses English copy.
-import { clusterTone, landmark, type Task } from "@t3tools/client-runtime/state/task-graph";
+import { landmark, type Task, type TaskNesting } from "@t3tools/client-runtime/state/task-graph";
 import type { TaskDomain } from "@t3tools/contracts";
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ZapIcon } from "lucide-react";
-import { useState } from "react";
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { memo, useState, type ReactNode } from "react";
+import { ClusterDot } from "../GraphCanvas";
+import { DoneRow, TaskRow, TreeCardView, type CardContext } from "./Card";
 import css from "./fable.module.css";
-import {
-  stubWidth,
-  tallyKeys,
-  tallyLabel,
-  type Board as BoardModel,
-  type Signal,
-  type TallyKey,
-  type Track,
-} from "./model";
-import { DoneRow, SignalMark, Strip, Tile, type TileContext } from "./Tile";
+import { pastHeight, type Board as BoardModel, type Tree } from "./model";
 
-const tallySignal: Record<TallyKey, Signal> = {
-  needs: "needs",
-  working: "working",
-  blocked: "blocked",
-  ready: "ready",
-  parked: "parked",
-  done: "done",
-};
+/** The selected task as one surface sees it: itself, a row inside it, or nothing. */
+const within = (id: string, selected: string | null, nesting: TaskNesting) =>
+  selected !== null && (selected === id || nesting.host.get(selected) === id) ? selected : null;
 
-export interface Trace {
-  readonly task: Task;
-  readonly upstream: number;
-  readonly downstream: number;
-  /** Links on the traced chain, keyed like a route. */
-  readonly edges: ReadonlySet<string>;
-}
+/** The connectors of a tree. They never change with the selection, so they render once. */
+const TreeLinks = memo(function TreeLinks({ tree }: { tree: Tree }) {
+  return (
+    <svg aria-hidden className={css.links} width={tree.width} height={tree.height}>
+      {tree.past.map((past) => (
+        <g
+          key={past.to}
+          className={css.link}
+          data-cleared=""
+          data-link-from={past.tasks[0]!.id}
+          data-link-to={past.to}
+        >
+          <path d={past.path} />
+          <path d={past.tip} />
+        </g>
+      ))}
+      {tree.links.map((link) => (
+        <g
+          key={link.from + "\n" + link.to}
+          className={css.link}
+          data-link-from={link.from}
+          data-link-to={link.to}
+        >
+          <path d={link.path} />
+          <path d={link.tip} />
+        </g>
+      ))}
+    </svg>
+  );
+});
 
-/** Status counts that double as the color key and as one-click spotlights. */
-export function Tally({
-  board,
-  focus,
-  onFocus,
-  trace,
+function TreeView({
+  tree,
+  context,
+  nesting,
+  selected,
 }: {
-  board: BoardModel;
-  focus: TallyKey | null;
-  onFocus: (key: TallyKey | null) => void;
-  trace: Trace | null;
+  tree: Tree;
+  context: CardContext;
+  nesting: TaskNesting;
+  selected: string | null;
 }) {
   return (
-    <div className={css.tally} data-fable-tally="">
-      <div role="group" aria-label="Spotlight a status" className="contents">
-        {tallyKeys.map((key) => (
+    <li className={css.tree} data-fable-tree={tree.id} data-priority={tree.priority}>
+      <div className={css.treeInner} style={{ width: tree.width, height: tree.height }}>
+        <TreeLinks tree={tree} />
+        {tree.past.map((past) => (
           <button
-            key={key}
+            key={past.to}
             type="button"
-            className={css.tallyItem}
-            data-signal={tallySignal[key]}
-            data-zero={board.tally[key] ? undefined : ""}
-            aria-pressed={focus === key}
-            onClick={() => onFocus(focus === key ? null : key)}
+            className={css.past}
+            data-fable-past={past.to}
+            data-trace-node={past.tasks[0]!.id}
+            style={{ left: past.x, width: past.width, height: pastHeight }}
+            aria-label={`Finished first: ${past.tasks.map((task) => landmark(task)).join(", ")}. Open it.`}
+            onClick={() => context.onPick(past.tasks[0]!.id)}
           >
-            <SignalMark signal={tallySignal[key]} />
-            <b>{board.tally[key]}</b>
-            {tallyLabel[key]}
+            <CheckIcon aria-hidden />
+            <span dir="auto">{landmark(past.tasks[0]!)}</span>
+            {past.tasks.length > 1 ? <b>{`+${past.tasks.length - 1}`}</b> : null}
           </button>
         ))}
-      </div>
-      <div className={css.traceNote} aria-live="polite">
-        {trace ? (
-          <>
-            <span>Tracing</span>
-            <b dir="auto">{landmark(trace.task)}</b>
-            <span>
-              {[
-                trace.upstream ? `waits on ${trace.upstream}` : "nothing in its way",
-                trace.downstream ? `unlocks ${trace.downstream}` : "unlocks nothing yet",
-              ].join(" · ")}
-            </span>
-          </>
-        ) : (
-          <>
-            <span className={css.legendKey}>
-              <ZapIcon aria-hidden fill="currentColor" style={{ color: "var(--fb-needs-text)" }} />
-              Core lever
-            </span>
-            <span className={css.legendKey}>
-              <i aria-hidden className={css.legendLine} data-cleared="" />
-              Cleared by finished work
-            </span>
-            <span className={css.legendKey}>
-              <i aria-hidden className={css.legendLine} />
-              Unlocks next
-            </span>
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function TrackView({
-  track,
-  context,
-  trace,
-}: {
-  track: Track;
-  context: TileContext;
-  trace: Trace | null;
-}) {
-  return (
-    <li className={css.track} data-fable-track={track.id}>
-      <div className={css.trackInner} style={{ width: track.width, height: track.height }}>
-        <svg aria-hidden className={css.routes} width={track.width} height={track.height}>
-          {track.stubs.map((stub) => {
-            const lit = trace
-              ? stub.keys.some((key) => trace.edges.has(key))
-                ? "on"
-                : "off"
-              : undefined;
-            return (
-              <path
-                key={stub.to}
-                className={css.route}
-                data-cleared=""
-                data-trace={lit}
-                d={`M ${stub.x - stubWidth + 22} ${stub.y} L ${stub.x - 1} ${stub.y} M ${stub.x - 7} ${stub.y - 5} L ${stub.x - 1} ${stub.y} L ${stub.x - 7} ${stub.y + 5}`}
-              />
-            );
-          })}
-          {track.routes.map((route) => {
-            const lit = trace ? (trace.edges.has(route.key) ? "on" : "off") : undefined;
-            return (
-              <g key={route.key} data-route={route.key}>
-                <path className={css.route} d={route.path} data-trace={lit} />
-                {lit === "on" ? <path className={css.flow} d={route.path} /> : null}
-                <circle
-                  className={css.routeEnd}
-                  cx={route.start.x}
-                  cy={route.start.y}
-                  r={3.5}
-                  data-trace={lit}
-                />
-                <path
-                  className={css.route}
-                  d={`M ${route.end.x - 7} ${route.end.y - 5} L ${route.end.x - 1} ${route.end.y} L ${route.end.x - 7} ${route.end.y + 5}`}
-                  data-trace={lit}
-                />
-              </g>
-            );
-          })}
-        </svg>
-        {track.stubs.map((stub) => {
-          const names = stub.tasks.map((task) => landmark(task)).join(", ");
-          return (
-            <button
-              key={stub.to}
-              type="button"
-              className={css.stub}
-              data-fable-stub={stub.to}
-              style={{ left: stub.x - stubWidth, top: stub.y - 11 }}
-              aria-label={`Cleared prerequisite: ${names}. Open it.`}
-              onPointerEnter={() => context.onHover(stub.to)}
-              onPointerLeave={() => context.onHover(null)}
-              onClick={() => context.onPick(stub.tasks[0]!.id)}
-            >
-              <CheckIcon aria-hidden />
-              {stub.tasks.length > 1 ? <span>{stub.tasks.length}</span> : null}
-            </button>
-          );
-        })}
-        {track.stations.map((station) => (
-          <Tile key={station.task.id} station={station} context={context} />
+        {tree.cards.map((card) => (
+          <TreeCardView
+            key={card.task.id}
+            card={card}
+            context={context}
+            selected={within(card.task.id, selected, nesting)}
+          />
         ))}
       </div>
     </li>
   );
 }
 
+function Section({
+  name,
+  label,
+  count,
+  hint,
+  action,
+  children,
+}: {
+  name: string;
+  label: string;
+  count: number;
+  hint?: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className={css.zone} data-fable-section={name}>
+      <div className={css.zoneHead}>
+        <h2>{label}</h2>
+        <span>{count}</span>
+        {hint ? <span className={css.zoneHint}>{hint}</span> : null}
+        <i aria-hidden />
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** A list that shows its nearest rows and opens to the rest. */
 function Shelf({
+  name,
   label,
   hint,
   tasks,
-  context,
   limit,
-  time = false,
-  name,
+  from,
+  render,
 }: {
+  name: string;
   label: string;
   hint: string;
   tasks: readonly Task[];
-  context: TileContext;
   /** Rows shown before the shelf is opened. */
   limit: number;
-  time?: boolean;
-  name: string;
+  /** Which end stays in view while closed: the newest of the past, or the first of the rest. */
+  from: "end" | "start";
+  render: (task: Task) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   if (!tasks.length) return null;
-  const shown = open ? tasks : tasks.slice(0, limit);
+  const shown = open ? tasks : from === "end" ? tasks.slice(-limit) : tasks.slice(0, limit);
   const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
   return (
-    <section className={css.shelf} data-fable-shelf={name}>
-      <div className={css.zoneHead}>
-        <h2>{label}</h2>
-        <span>{`${tasks.length} · ${hint}`}</span>
-        {tasks.length > limit ? (
+    <Section
+      name={name}
+      label={label}
+      count={tasks.length}
+      hint={hint}
+      action={
+        tasks.length > limit ? (
           <button
             type="button"
             className={css.act}
             data-tone="quiet"
-            style={{ marginLeft: "auto", alignSelf: "center" }}
             aria-expanded={open}
             onClick={() => setOpen(!open)}
           >
             <Chevron aria-hidden />
             {open ? "Show fewer" : `Show all ${tasks.length}`}
           </button>
-        ) : null}
-      </div>
-      {shown.length ? (
-        <div className={css.shelfGrid} data-wide={time ? "" : undefined}>
-          {shown.map((task) =>
-            time ? (
-              <DoneRow key={task.id} task={task} context={context} />
-            ) : (
-              <Strip key={task.id} task={task} context={context} />
-            ),
-          )}
-        </div>
-      ) : null}
-    </section>
+        ) : null
+      }
+    >
+      <div className={css.rows}>{shown.map(render)}</div>
+    </Section>
   );
 }
 
+/**
+ * The board reads top-down like time does: finished work above, the dependency trees and
+ * the independent work in the middle, parked work at the bottom.
+ */
 export function BoardView({
   board,
   context,
-  trace,
+  nesting,
+  selected,
   domain,
   filtered,
   otherCount,
@@ -241,8 +182,9 @@ export function BoardView({
   onShowDomain,
 }: {
   board: BoardModel;
-  context: TileContext;
-  trace: Trace | null;
+  context: CardContext;
+  nesting: TaskNesting;
+  selected: string | null;
   domain: TaskDomain;
   /** A search or filter is narrowing the board. */
   filtered: boolean;
@@ -280,70 +222,82 @@ export function BoardView({
       </div>
     );
   const loose = board.groups.reduce((sum, group) => sum + group.tasks.length, 0);
+  const row = (task: Task) => (
+    <TaskRow
+      key={task.id}
+      task={task}
+      context={context}
+      selected={within(task.id, selected, nesting)}
+    />
+  );
   return (
     <>
-      <div className={css.zones}>
-        {board.tracks.length ? (
-          <section className={css.zone} data-zone="chains">
-            <div className={css.zoneHead}>
-              <h2>Dependency chains</h2>
-              <span>{`${board.tracks.length} · left unlocks right · most leverage first`}</span>
-            </div>
-            <ol className={css.tracks}>
-              {board.tracks.map((track) => (
-                <TrackView key={track.id} track={track} context={context} trace={trace} />
-              ))}
-            </ol>
-          </section>
-        ) : null}
-        {board.groups.length ? (
-          <section className={css.zone} data-zone="ledger">
-            <div className={css.zoneHead}>
-              <h2>{board.tracks.length ? "Independent" : "Open work"}</h2>
-              <span>{`${loose} · nothing in the way`}</span>
-            </div>
-            <div className={css.ledger}>
-              {board.groups.map((group) => (
-                <section key={group.key} className={css.group} data-fable-group={group.key}>
-                  <h3 className={css.groupHead}>
-                    {group.cluster ? (
-                      <span
-                        aria-hidden
-                        className={css.toneDot}
-                        data-tone={clusterTone(group.cluster) ?? undefined}
-                      />
-                    ) : null}
-                    <bdi>{group.name}</bdi>
-                    <span>{group.tasks.length}</span>
-                  </h3>
-                  {group.tasks.map((task) => (
-                    <Strip key={task.id} task={task} context={context} />
-                  ))}
-                </section>
-              ))}
-            </div>
-          </section>
-        ) : null}
-      </div>
-      <div className={css.shelves}>
-        <Shelf
-          name="completed"
-          label="Recently completed"
-          hint="proved and shipped"
-          tasks={board.completed}
-          context={context}
-          limit={6}
-          time
-        />
-        <Shelf
-          name="parked"
-          label="Parked"
-          hint="shelved until you bring it back"
-          tasks={board.parked}
-          context={context}
-          limit={3}
-        />
-      </div>
+      <Shelf
+        name="completed"
+        label="Completed"
+        hint="newest last"
+        tasks={board.completed}
+        limit={6}
+        from="end"
+        render={(task) => (
+          <DoneRow
+            key={task.id}
+            task={task}
+            context={context}
+            selected={within(task.id, selected, nesting)}
+          />
+        )}
+      />
+      {board.trees.length ? (
+        <Section
+          name="trees"
+          label="Dependency trees"
+          count={board.trees.length}
+          hint="top unlocks bottom · highest priority first"
+        >
+          <ol className={css.trees}>
+            {board.trees.map((tree) => (
+              <TreeView
+                key={tree.id}
+                tree={tree}
+                context={context}
+                nesting={nesting}
+                selected={selected}
+              />
+            ))}
+          </ol>
+        </Section>
+      ) : null}
+      {board.groups.length ? (
+        <Section
+          name="independent"
+          label={board.trees.length ? "Independent" : "Open work"}
+          count={loose}
+          hint="nothing in the way"
+        >
+          <div className={css.groups}>
+            {board.groups.map((group) => (
+              <section key={group.key} className={css.group} data-fable-group={group.key}>
+                <h3 className={css.groupHead}>
+                  {group.cluster ? <ClusterDot name={group.cluster} className="size-2" /> : null}
+                  <bdi>{group.name}</bdi>
+                  <span>{group.tasks.length}</span>
+                </h3>
+                {group.tasks.map(row)}
+              </section>
+            ))}
+          </div>
+        </Section>
+      ) : null}
+      <Shelf
+        name="parked"
+        label="Parked"
+        hint="shelved until you bring it back"
+        tasks={board.parked}
+        limit={6}
+        from="start"
+        render={row}
+      />
     </>
   );
 }

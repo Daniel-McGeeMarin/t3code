@@ -181,6 +181,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           locked: [],
           benched: [],
           emptySlots: 0,
+          queuePinned: [],
         });
         const saved = yield* decodeServerSettingsJson(
           yield* fs.readFileString(config.settingsPath),
@@ -190,6 +191,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           locked: [],
           benched: [],
           emptySlots: 0,
+          queuePinned: [],
         });
       }),
     ).pipe(Effect.provide(layerServerSettings())),

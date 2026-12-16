@@ -34,13 +34,15 @@ import {
   FileTextIcon,
   MessageSquareIcon,
   PlayIcon,
+  PinIcon,
+  PinOffIcon,
   PlusIcon,
   XIcon,
   ZapIcon,
   ZapOffIcon,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { useFactoryLineup } from "../../hooks/useFactoryRoster";
+import { queuePinLabel, type useFactoryLineup } from "../../hooks/useFactoryRoster";
 import { useProjects } from "../../state/entities";
 import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentQuery } from "../../state/query";
@@ -628,6 +630,7 @@ export function TaskInspector({
   // Shown to every viewer, since a read-only one has no buttons to read the state from.
   // The lineup covers live Factory work. A personal task keeps its own cram.
   const rosterKey = taskRosterKey(node.id);
+  const queuePinned = queued || !!lineup.settings.queuePinned?.includes(rosterKey);
   const inLineup = domain === "factory" && lineup.roster.keys.has(rosterKey);
   const offLineup =
     domain === "factory" &&
@@ -1019,15 +1022,36 @@ export function TaskInspector({
                         : gt`Lineup full (${{ filled: lineup.roster.filled }}/${{ size: lineup.roster.size }})`}
                     </Button>
                   ) : null}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy || queued}
-                    onClick={() => act("promote")}
-                  >
-                    <ArrowUpIcon />
-                    {queued ? gt`Queued next` : gt`Queue next`}
-                  </Button>
+                  {domain === "factory" && (!inLineup || queuePinned) ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => {
+                        if (queuePinned)
+                          void lineup.unpinFromQueue(
+                            rosterKey,
+                            queued ? graphSubject(environmentId, node) : undefined,
+                          );
+                        else if (offLineup) lineup.pinToQueue(rosterKey);
+                        // The board caps ready tasks. Surface a task outside that window first.
+                        else act("promote");
+                      }}
+                    >
+                      {queuePinned ? <PinOffIcon /> : <PinIcon />}
+                      {queuePinLabel(queuePinned)}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy || queued}
+                      onClick={() => act("promote")}
+                    >
+                      <ArrowUpIcon />
+                      {queued ? gt`Queued next` : gt`Queue next`}
+                    </Button>
+                  )}
                 </>
               ) : null}
               {node.kind !== "incident" ? (

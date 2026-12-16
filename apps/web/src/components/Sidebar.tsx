@@ -8,7 +8,13 @@ import {
   type FocusLane,
   type FocusThreadRow,
 } from "@t3tools/client-runtime/state/focus";
-import { ChatsTasks, FocusShelves, FocusSwitch, useSidebarFocus } from "./sidebar/SidebarFocus";
+import {
+  ChatsTasks,
+  FocusShelves,
+  FocusSwitch,
+  queueCollisions,
+  useSidebarFocus,
+} from "./sidebar/SidebarFocus";
 import { useFocusPreference } from "../hooks/useFocusPreference";
 import { focusEnvironment } from "../state/focus";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -2351,6 +2357,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const handleThreadDragStart = (event: DragStartEvent) => {
     const activeKey = String(event.active.id);
     contextDragKeyRef.current = activeKey;
+    if (event.active.data.current?.queue) return;
     // A group moves within its section only, so its drag shows no section labels.
     const draggedGroup = groupOutlines.has(activeKey);
     const activeSection =
@@ -2726,6 +2733,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           activationY: dragActivationY ?? null,
         });
   const handleThreadDragEnd = (event: DragEndEvent) => {
+    if (event.active.data.current?.queue) return focus.dropQueueRow(event);
     if (projectFolders !== null) return;
     // dnd-kit publishes `over` in an effect, one commit behind the measured collisions.
     const overId = event.collisions?.[0]?.id ?? event.over?.id;
@@ -3885,7 +3893,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             <DndContext
               sensors={dndSensors}
               autoScroll={isContextDrag ? false : SIDEBAR_AUTO_SCROLL}
-              collisionDetection={dndCollisionDetection}
+              collisionDetection={(args) =>
+                args.active.data.current?.queue
+                  ? queueCollisions(args)
+                  : dndCollisionDetection(args)
+              }
               modifiers={dndModifiers}
               onDragStart={handleThreadDragStart}
               onDragOver={handleThreadDragOver}
@@ -3952,10 +3964,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       return (
                         <MemoSortableThreadRow
                           key={threadKey}
-                          sortableId={threadKey}
+                          sortableId={
+                            focusRow?.lane === "waiting" ? "queue-chat:" + threadKey : threadKey
+                          }
                           contextDrag={isContextDrag}
                           sortableDisabled={
-                            (focus.view !== null && !focusRow) ||
+                            (focus.view !== null && (!focusRow || focusRow.lane === "waiting")) ||
                             renamingThreadKey === threadKey ||
                             (!draggableThreadKeys.has(threadKey) &&
                               !(focusRow && operableEnvironments.has(thread.environmentId))) ||
@@ -3964,7 +3978,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           thread={thread}
                           receded={focusRow?.row.receded}
                           focusLabel={
-                            focusRow && !focusWaiting ? focusRowLabel(focusRow.row, messages) : null
+                            focusRow && !focusWaiting && !focusRow.row.taskCompleted
+                              ? focusRowLabel(focusRow.row, messages)
+                              : null
                           }
                           focusWaiting={focusWaiting}
                           focusMuted={focusRow ? !focusRow.row.inRoster : undefined}
@@ -4094,7 +4110,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       return (
                         <FocusShelves
                           focus={focus}
-                          renderSettled={(thread) => renderThreadRow(thread, "settled")}
+                          renderSettled={(thread) =>
+                            renderThreadRow(
+                              thread,
+                              thread.settledAt || thread.settledOverride === "settled"
+                                ? "settled"
+                                : "active",
+                              "shelf:settled",
+                            )
+                          }
                           onOpen={navigateToThread}
                           onStartTask={startTask}
                           canOperate={(id) => operableEnvironments.has(id)}

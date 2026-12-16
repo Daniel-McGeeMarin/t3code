@@ -114,6 +114,7 @@ export function taskPriorityTag(
 
 export interface FocusThreadRow {
   readonly kind: "thread";
+  readonly taskCompleted?: boolean;
   readonly lineupState?: LineupAttentionState;
   readonly badgeKind?: FocusBadgeKind;
   readonly priority?: FocusPriority;
@@ -128,6 +129,7 @@ export interface FocusThreadRow {
   readonly wall?: FocusItem["kind"];
   readonly slot?: number;
   readonly queueTopAt?: string;
+  readonly queuePinned?: boolean;
   readonly externalWait?: boolean;
   readonly waitingOn?: string;
   readonly stage?: FocusStage["stage"];
@@ -149,6 +151,7 @@ export interface FocusTaskRow {
   readonly coreLever?: boolean;
   readonly crammedAt?: string;
   readonly queueTopAt?: string;
+  readonly queuePinned?: boolean;
   readonly mode: "probe" | "ship";
   readonly starterReady: boolean;
   readonly project: string | null;
@@ -228,6 +231,30 @@ const without = (keys: readonly string[], key: string) => keys.filter((k) => k !
 const withKey = (keys: readonly string[], key: string) =>
   [...without(keys, key), key].slice(-ROSTER_KEY_LIMIT);
 
+export function pinToQueueTop(settings: FactoryRosterSettings, key: string): FactoryRosterSettings {
+  return {
+    ...settings,
+    queuePinned: [key, ...without(settings.queuePinned ?? [], key)].slice(0, ROSTER_KEY_LIMIT),
+  };
+}
+
+export function unpinFromQueue(
+  settings: FactoryRosterSettings,
+  key: string,
+): FactoryRosterSettings {
+  return { ...settings, queuePinned: without(settings.queuePinned ?? [], key) };
+}
+
+/** The visible pins can include Check-In promotions. Preserve pins outside the current scope. */
+export function reorderQueuePinned(
+  settings: FactoryRosterSettings,
+  orderedKeys: readonly string[],
+): FactoryRosterSettings {
+  const pins = new Set(orderedKeys);
+  for (const key of settings.queuePinned ?? []) pins.add(key);
+  return { ...settings, queuePinned: [...pins].slice(0, ROSTER_KEY_LIMIT) };
+}
+
 /** A manual removal leaves its slot open. Only shipped or settled work is replaced automatically. */
 export function removeFromRoster(
   roster: FactoryRosterSettings,
@@ -246,6 +273,7 @@ export function addToRoster(roster: FactoryRosterSettings, key: string): Factory
     ...roster,
     locked: roster.locked.includes(key) ? roster.locked : withKey(roster.locked, key),
     benched: without(roster.benched, key),
+    queuePinned: without(roster.queuePinned ?? [], key),
     emptySlots: Math.max(0, roster.emptySlots - 1),
   };
 }
@@ -283,8 +311,7 @@ export function isThreadMutedByRoster(
 }
 
 export function focusWaitingReason(row: FocusRow, lane: FocusLane) {
-  // A lineup member keeps its slot while it waits, so the reason shows there as on the bench.
-  return row.kind === "thread" && (lane === "working" || lane === "now") && !row.wall
+  return row.kind === "thread" && lane !== "blocked" && !row.wall && !row.taskCompleted
     ? row.waitingOn
     : undefined;
 }
@@ -712,7 +739,7 @@ export function createWatchTransitionTracker() {
 const dependsOn: Record<FocusLane, readonly FocusSource[]> = {
   blocked: ["threads", "workflows", "pager"],
   now: ["threads", "checkin"],
-  waiting: ["threads", "checkin"],
+  waiting: ["threads", "checkin", "outgoing"],
   working: ["checkin", "outgoing", "threads"],
 };
 function shelfStatus(
@@ -785,7 +812,6 @@ function dealRoster(candidates: readonly RosterCandidate[], settings: FactoryRos
   return {
     members,
     off,
-    benched,
     roster: {
       size,
       filled: members.length,
@@ -1012,7 +1038,11 @@ export function selectFocus(input: {
       const key = scopedThreadKey({ environmentId, threadId: t.threadId });
       tasks.set(key, t);
       linkedNodeIds.add(t.nodeId);
-      if (t.queueTopAt || (t.domain === "factory" && t.phase !== "completed")) admit(key, "now");
+      // Completed links may only be present in the older, settled shell pages.
+      if (t.phase === "completed") {
+        const thread = known.get(key);
+        if (thread && permitted(thread)) listed.set(key, thread);
+      } else if (t.queueTopAt || t.domain === "factory") admit(key, "now");
     }
     for (const row of board.stages ?? []) {
       const key = scopedThreadKey({ environmentId, threadId: row.threadId });
@@ -1088,14 +1118,17 @@ export function selectFocus(input: {
       ? taskRosterKey(task.nodeId)
       : `thread:${thread.environmentId}:${thread.id}`;
     const explicitlyLocked = lockedKeys.has(rosterKey);
+    const taskCompleted = task?.phase === "completed" && task.domain !== "personal";
+    if (taskCompleted && !explicitlyLocked) {
+      if (threadInScope(thread)) settled.push(thread);
+      continue;
+    }
     const wall = walls.get(key);
     const explicit = wall?.kind === "needs_human";
     const status = resolveThreadListStatus(thread);
     const human = !!wall || status === "approval" || status === "input" || status === "request";
-    if (!human && !explicitlyLocked && (thread.settledOverride === "settled" || thread.settledAt)) {
-      if (threadInScope(thread)) settled.push(thread);
+    if (!human && !explicitlyLocked && (thread.settledOverride === "settled" || thread.settledAt))
       continue;
-    }
     if (!explicit && !explicitlyLocked && effectiveSnoozed(thread, { now: input.now })) continue;
     const state = byEnvironment.get(thread.environmentId)!;
     const slot = slots.get(key);
@@ -1176,6 +1209,7 @@ export function selectFocus(input: {
             : 5;
     const row: FocusThreadRow = {
       kind: "thread",
+      ...(taskCompleted ? { taskCompleted: true } : {}),
       ...(badgeKind ? { badgeKind } : {}),
       thread,
       rank,
@@ -1250,7 +1284,10 @@ export function selectFocus(input: {
     }
   }
   const dealt = dealRoster(candidates, rosterSettings);
-  settled.sort((a, b) => (b.settledAt ?? b.updatedAt).localeCompare(a.settledAt ?? a.updatedAt));
+  // Task links carry phase but no completion timestamp. Prefer settlement or the last finished run.
+  const finishedAt = (thread: EnvironmentThreadShell) =>
+    Date.parse(thread.settledAt ?? thread.latestRun?.completedAt ?? thread.updatedAt);
+  settled.sort((a, b) => finishedAt(b) - finishedAt(a));
   // Attention gate: only a lineup member reaches Blocked or the lineup itself.
   const blocked: FocusThreadRow[] = [];
   const lineup: FocusRow[] = [];
@@ -1258,6 +1295,11 @@ export function selectFocus(input: {
     const row = { ...member.row, inRoster: true, slot: index + 1 };
     if (!inScope(row)) return;
     if (row.kind === "thread") {
+      if (row.taskCompleted) {
+        delete row.badgeKind;
+        lineup.push(row);
+        return;
+      }
       const key = scopedThreadKey({
         environmentId: row.thread.environmentId,
         threadId: row.thread.id,
@@ -1282,19 +1324,22 @@ export function selectFocus(input: {
   });
   blocked.sort((a, b) => a.rank - b.rank);
   const extraBlocked = blocked.splice(2);
-  // Off the lineup, queued reviews, plans and starts wait to be dealt in. The rest sit on the bench.
-  const queued = dealt.off
-    .filter((c) => c.state === "now" && !dealt.benched.has(c.row.rosterKey))
-    .sort(compareImportance);
-  const bench = dealt.off.filter((c) => !queued.includes(c)).map((c) => c.row);
-  const deadline = (row: FocusRow) => (row.deadlineAt ? Date.parse(row.deadlineAt) : Infinity);
-  bench.sort((a, b) => deadline(a) - deadline(b));
+  // Queue order never displaces a current member. Check-In promotions lead the automatic order.
+  const pins = new Map(rosterSettings.queuePinned?.map((key, index) => [key, index]));
+  const pinRank = (row: FocusRow) => pins.get(row.rosterKey) ?? pins.size;
+  const queue = dealt.off
+    .filter(({ row }) => inScope(row))
+    .sort((a, b) => pinRank(a.row) - pinRank(b.row) || compareImportance(a, b))
+    .map(({ row }) =>
+      pins.has(row.rosterKey) || row.queueTopAt ? { ...row, queuePinned: true } : row,
+    );
   const rows: Record<FocusLane, readonly FocusRow[]> = {
     blocked,
     now: lineup,
-    waiting: queued.map((c) => c.row).filter(inScope),
-    working: bench.filter(inScope),
+    waiting: queue,
+    working: [],
   };
+  if (missing.has("working")) missing.add("waiting");
   const asOf = servers.flatMap((s) => (s.board ? [s.board.updatedAt] : [])).sort()[0] ?? null;
   const shelf = (lane: FocusLane): FocusShelf => ({
     rows: rows[lane],

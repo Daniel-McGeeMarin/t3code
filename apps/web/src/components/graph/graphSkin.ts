@@ -3,9 +3,14 @@ import type { FactoryGraphResponse, ScopedThreadRef } from "@t3tools/contracts";
 import type { useFactoryLineup } from "../../hooks/useFactoryRoster";
 import type { GraphCommands } from "./GraphControls";
 
-export type GraphSkinId = "original" | "fable" | "astra";
+export type GraphSkinId = "original" | "originalPlus" | "fable" | "astra";
 
-export const GRAPH_SKIN_IDS: readonly GraphSkinId[] = ["original", "fable", "astra"];
+export const GRAPH_SKIN_IDS: readonly GraphSkinId[] = [
+  "original",
+  "originalPlus",
+  "fable",
+  "astra",
+];
 
 export interface GraphSkinProps {
   readonly data: FactoryGraphResponse;
@@ -25,7 +30,7 @@ export interface GraphSkinProps {
 const GRAPH_SKIN_STORAGE_KEY = "t3code:graphSkin";
 
 export function isGraphSkinId(value: unknown): value is GraphSkinId {
-  return value === "original" || value === "fable" || value === "astra";
+  return value === "original" || value === "originalPlus" || value === "fable" || value === "astra";
 }
 
 export function readStoredGraphSkin(): GraphSkinId {

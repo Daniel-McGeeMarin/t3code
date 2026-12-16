@@ -142,6 +142,11 @@ export const FactoryRosterSettings = Schema.Struct({
   ),
   locked: Schema.Array(Schema.String),
   benched: Schema.Array(Schema.String),
+  // Legacy callers may still write a whole roster without pins. Normalize on read.
+  queuePinned: Schema.Array(Schema.String).pipe(
+    Schema.optionalKey,
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
+  ),
   emptySlots: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: MAX_FACTORY_ROSTER_SIZE })),
 });
 export type FactoryRosterSettings = typeof FactoryRosterSettings.Type;
@@ -149,6 +154,7 @@ export const DEFAULT_FACTORY_ROSTER_SETTINGS: FactoryRosterSettings = {
   size: 4,
   locked: [],
   benched: [],
+  queuePinned: [],
   emptySlots: 0,
 };
 
