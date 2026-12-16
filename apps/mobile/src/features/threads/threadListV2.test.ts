@@ -177,8 +177,17 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     "v2-thread:environment-1:ask",
     "focus-now",
     "v2-thread:environment-1:wait",
-    "waiting-v2-thread:environment-1:wait",
   ]);
+  // Nothing floats between cards: every row is a shelf header or a thread's own card.
+  expect(rows(false).map((i) => (i.type === "v2-focus" ? i.kind : i.type))).toEqual([
+    "blocked",
+    "v2-thread",
+    "v2-thread",
+    "now",
+    "v2-thread",
+  ]);
+  // A blocked row says what it needs on its badge, so it carries no footer.
+  expect(rows(false)[1]).toMatchObject({ item: { focusFooter: undefined } });
   expect(rows(false)[1]).toMatchObject({
     item: {
       rosterAction: "remove",
@@ -202,12 +211,19 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
   // The queue is the last shelf: everything outside the lineup waits there.
   expect(collapsed.at(-1)?.key).toBe("focus-waiting");
   // Three members already hold slots, so one review joins the lineup and eleven queue up.
-  expect(collapsed.filter((i) => i.key.startsWith("brief-"))).toHaveLength(1);
+  const briefs = (items: typeof collapsed) =>
+    items.flatMap((i) =>
+      i.type === "v2-thread" && i.item.focusFooter?.kind === "brief" ? [i.item] : [],
+    );
+  expect(briefs(collapsed)).toHaveLength(1);
+  // The overview belongs to the card of the chat it reviews.
+  expect(briefs(collapsed)[0]?.focusFooter?.row.thread).toBe(briefs(collapsed)[0]?.thread);
   expect(
     collapsed.filter((i) => i.type === "v2-thread" && i.item.focusBadgeKind === "review"),
   ).toHaveLength(1);
   const expanded = rows(false, reviews, true);
-  expect(expanded.filter((i) => i.key.startsWith("brief-"))).toHaveLength(12);
+  expect(briefs(expanded)).toHaveLength(12);
+  expect(expanded.every((i) => i.type === "v2-thread" || i.type === "v2-focus")).toBe(true);
   const queued = expanded.filter(
     (i) => i.type === "v2-thread" && i.item.focusBadgeKind === "review",
   );
@@ -217,16 +233,27 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     "remove",
     ...Array.from({ length: 11 }, () => undefined),
   ]);
+  // The waiting reason rides inside the waiting chat's card, as its footer.
   expect(rows(true).at(-1)).toMatchObject({
-    type: "v2-focus",
-    kind: "waitingOn",
-    brief: { waitingOn: "CI results" },
-  });
-  expect(rows(true).at(-2)).toMatchObject({
     type: "v2-thread",
-    item: { thread: waiting, focusWaiting: true, taskPriority: "errand" },
+    item: {
+      thread: waiting,
+      focusWaiting: true,
+      taskPriority: "errand",
+      focusFooter: { kind: "waitingOn", row: { thread: waiting, waitingOn: "CI results" } },
+    },
     timeLabel: "in 3h",
   });
+  // A rebuilt row is a new object, but a footer that reads the same does not redraw its card.
+  const [first, second] = [rows(true).at(-1)!, rows(true).at(-1)!];
+  expect(first).not.toBe(second);
+  expect(threadListV2ListItemsAreEqual(first, second)).toBe(true);
+  expect(
+    threadListV2ListItemsAreEqual(first, {
+      ...second,
+      ...(second.type === "v2-thread" ? { item: { ...second.item, focusFooter: undefined } } : {}),
+    }),
+  ).toBe(false);
 });
 
 it("holds a finished lineup member until it is unlocked, then lists it under Recently done", () => {

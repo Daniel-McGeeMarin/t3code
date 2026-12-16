@@ -14,6 +14,14 @@ export function isAppModalPage(pathname: string) {
   );
 }
 
+/**
+ * Full-pane workspace pages that keep the active chat mounted (hidden & inert)
+ * in the background so switching between Graph and a chat is instantaneous.
+ */
+export function isPersistentWorkspacePage(pathname: string) {
+  return pathname === "/graph" || pathname === "/graph/";
+}
+
 export function isSidebarUtilityPage(pathname: string) {
   return (
     pathname.startsWith("/projects/") ||

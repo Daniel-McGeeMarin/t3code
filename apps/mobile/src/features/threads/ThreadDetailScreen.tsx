@@ -234,6 +234,7 @@ import {
 } from "./ThreadComposer";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
 import { ThreadFeed, type ThreadFeedHistoryControls } from "./ThreadFeed";
+import type { ThreadFeedReplyTop } from "./thread-feed-reply-top";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
 import { useThreadTurnSubagents } from "./ThreadAgentsSheet";
 import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
@@ -631,6 +632,7 @@ function ThreadDetailBody(
   };
   const [anchorMessageId, setAnchorMessageId] = useState<MessageId | null>(null);
   const [isAtEnd, setIsAtEnd] = useState(true);
+  const [replyTop, setReplyTop] = useState<ThreadFeedReplyTop | null>(null);
   const [sendingWithKeyboard, setSendingWithKeyboard] = useState(false);
   if (sendingWithKeyboard && !isKeyboardVisible) setSendingWithKeyboard(false);
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
@@ -1031,8 +1033,12 @@ function ThreadDetailBody(
     return null;
   })();
   const showWorkingControl = floatingStatus !== null;
+  const showTopOfReply =
+    !props.draftMode && contentPresentationKind === "ready" && replyTop !== null;
+  // Each of these draws in the capsule over the feed's last lines, so the feed makes room for it.
   const showFloatingStatus =
     showWorkingControl ||
+    showTopOfReply ||
     queuedCount > 0 ||
     agentsSegment !== null ||
     devicePreviewCount > 0 ||
@@ -1586,6 +1592,22 @@ function ThreadDetailBody(
     });
   };
 
+  // The jump leaves the end by a list command, which releases end following: the reply's first
+  // lines stay put while the rest streams in below, and "Scroll to end" takes the reader back.
+  const handleScrollToReplyTop = () => {
+    const list = listRef.current;
+    const index = replyTop ? list?.getState().indexByKey(replyTop.rowId) : undefined;
+    if (!list || !replyTop || index === undefined) return;
+    void Haptics.selectionAsync();
+    list.cancelScroll();
+    void list.scrollToIndex({
+      index,
+      viewPosition: 0,
+      viewOffset: replyTop.viewOffset,
+      animated: !reduceMotion,
+    });
+  };
+
   const showScrollToEndButton = !props.draftMode && contentPresentationKind === "ready" && !isAtEnd;
   const { themeAppearance } = useAppearancePreferences();
   const isDarkMode = themeAppearance === "dark";
@@ -1757,6 +1779,7 @@ function ThreadDetailBody(
                     usesAutomaticContentInsets={props.usesAutomaticContentInsets}
                     onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
                     onIsAtEndChange={setIsAtEnd}
+                    onReplyTopChange={setReplyTop}
                     skills={selectedProviderSkills}
                     onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
                     onAttachPreviewFile={
@@ -1871,6 +1894,8 @@ function ThreadDetailBody(
                     }
                     showScrollToEnd={showScrollToEndButton}
                     onScrollToEnd={handleScrollToEnd}
+                    showTopOfReply={showTopOfReply}
+                    onTopOfReply={handleScrollToReplyTop}
                     agents={agentsSegment}
                     onOpenAgents={() => {
                       Keyboard.dismiss();

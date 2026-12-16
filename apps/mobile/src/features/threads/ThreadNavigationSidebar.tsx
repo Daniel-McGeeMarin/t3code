@@ -620,6 +620,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             rosterAction={item.item.rosterAction}
             onRosterAction={focus.changeRoster}
             factory={item.item.factory}
+            focusFooter={item.item.focusFooter}
             onQueuePin={focus.pinQueueRow}
             highPriority={item.item.highPriority === true}
             wokeAt={item.item.wokeAt}
@@ -727,8 +728,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             pane="sidebar"
             canOperate={(id) => rowPermissionsByEnvironmentId.get(id)?.canOperateThread ?? false}
             onOpen={props.onOpenThread}
-            onSettle={settleThread}
-            onSnooze={snoozeThread}
           />
         );
       case "v2-working-shelf":

@@ -195,6 +195,16 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     () => ({ visit, show: !visit.followEnd }),
   );
   const showScrollToBottom = pill.visit === visit ? pill.show : !visit.followEnd;
+  const [replyTopPill, setReplyTopPill] = useState<{
+    readonly visit: TimelineFollowVisit;
+    readonly show: boolean;
+  }>(() => ({ visit, show: false }));
+  const showJumpToReplyTop = replyTopPill.visit === visit ? replyTopPill.show : false;
+  const onLatestReplyTopOffscreenChange = (offscreen: boolean) =>
+    setReplyTopPill((current) =>
+      current.visit === visit && current.show === offscreen ? current : { visit, show: offscreen },
+    );
+  const onLatestReplyTopOffscreenChangeStable = useStableCallback(onLatestReplyTopOffscreenChange);
   // Called on every streamed chunk while following; an unchanged pill must
   // bail out instead of re-rendering ChatView.
   const setShowScrollToBottom = (show: boolean) =>
@@ -331,6 +341,29 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     });
   };
   const scrollToEndStable = useStableCallback(scrollToEnd);
+  const scrollToLatestReplyTop = () => {
+    const list = legendListRef.current;
+    if (!list) return;
+    const rows = list.getState().data as ReadonlyArray<MessagesTimelineRow> | undefined;
+    if (!rows) return;
+    let index = -1;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row?.kind === "message" && row.message.role === "assistant") {
+        index = i;
+        break;
+      }
+    }
+    if (index < 0) return;
+    viewportRef.current?.navigate({ releasesFollow: true });
+    void list.scrollToIndex({
+      index,
+      animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+      viewPosition: 0,
+      viewOffset: CHAT_TIMELINE_ANCHOR_OFFSET,
+    });
+  };
+  const scrollToLatestReplyTopStable = useStableCallback(scrollToLatestReplyTop);
   // The list does not follow footer layout, so the resting composer cannot scroll it. Growth
   // above the composer (a new notice) would cover the last rows instead.
   const followedInsetRef = useRef(composerTimelineInset);
@@ -535,15 +568,18 @@ export function useTimelineFollow(input: TimelineFollowInput) {
 
   return {
     showScrollToBottom,
+    showJumpToReplyTop,
     timelineLiveFollowEnabled,
     onComposerPageScrollKeyDownStable,
     onComposerPageScrollKeyUpStable,
     onComposerPageScrollReleaseStable,
     scrollToEnd: scrollToEndStable,
+    scrollToLatestReplyTop: scrollToLatestReplyTopStable,
     onTimelineAnchorReadyStable,
     onTimelineAnchorSizeChangedStable,
     onTimelineFooterGrowStable,
     onIsAtEndChangeStable,
+    onLatestReplyTopOffscreenChangeStable,
     anchorNewTurn,
     attachTimelineViewport,
     attachComposerOverlay: followStore.attachComposerOverlay,

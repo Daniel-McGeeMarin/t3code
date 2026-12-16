@@ -5,6 +5,7 @@ import { useState } from "react";
 import {
   getAppModalReturnThreadTarget,
   isAppModalPage,
+  isPersistentWorkspacePage,
 } from "../components/sidebar/mainAppLocation";
 import type { ThreadRouteTarget } from "../threadRoutes";
 import { useThreadRouteTarget } from "./useThreadRouteTarget";
@@ -14,18 +15,32 @@ function threadRouteTargetKey(target: ThreadRouteTarget | null) {
   return target.kind === "server" ? scopedThreadKey(target.threadRef) : target.draftId;
 }
 
-/** Settings and Usage render over the thread that opened them; that thread stays the shown one. */
+/**
+ * Settings, Usage, and Graph keep the active thread mounted in the background so
+ * returning to a chat does not unmount and remount ChatView.
+ */
 export function useShownThreadRouteTarget() {
   const routeTarget = useThreadRouteTarget();
   // Read matches, not location, so this agrees with the params useThreadRouteTarget reads.
   const modalOpen = useMatches({
     select: (matches) => matches.some((match) => isAppModalPage(match.pathname)),
   });
+  const workspaceOverlayOpen = useMatches({
+    select: (matches) => matches.some((match) => isPersistentWorkspacePage(match.pathname)),
+  });
+  const overlayOpen = modalOpen || workspaceOverlayOpen;
   const [backgroundTarget, setBackgroundTarget] = useState(() =>
-    modalOpen ? getAppModalReturnThreadTarget() : routeTarget,
+    overlayOpen ? getAppModalReturnThreadTarget() : routeTarget,
   );
-  if (!modalOpen && threadRouteTargetKey(backgroundTarget) !== threadRouteTargetKey(routeTarget)) {
+  if (
+    !overlayOpen &&
+    threadRouteTargetKey(backgroundTarget) !== threadRouteTargetKey(routeTarget)
+  ) {
     setBackgroundTarget(routeTarget);
   }
-  return { shownTarget: modalOpen ? backgroundTarget : routeTarget, modalOpen };
+  return {
+    shownTarget: overlayOpen ? backgroundTarget : routeTarget,
+    modalOpen,
+    workspaceOverlayOpen,
+  };
 }

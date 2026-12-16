@@ -1,4 +1,4 @@
-import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
@@ -6,7 +6,6 @@ import {
   defaultFocusExpansion,
   groupWatchByPhase,
   focusBadgeLabel,
-  focusRowLabel,
   focusTime,
   rosterHasOpenSlot,
   selectCustomerWatch,
@@ -16,7 +15,6 @@ import {
   type FocusMode,
   type FocusShelf,
   type FocusTaskRow,
-  type FocusThreadRow,
   type CustomerWatchItem,
   type WatchHealth,
 } from "@t3tools/client-runtime/state/focus";
@@ -33,7 +31,6 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { steadyFocusThreadShellsAtom } from "../../state/threads";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
 import { useGT, useMessages } from "gt-react-native";
-import { workflowOneLine } from "@t3tools/client-runtime/workflows";
 import { useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -53,7 +50,6 @@ import { useFactoryRoster } from "./useFactoryRoster";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { openSettings } from "../settings/settings-navigation";
-import { TaskMarkdown } from "./TaskMarkdown";
 import { WarRoomCard, WarRoomGroupLabel, WarRoomHealthPill, WarRoomRow } from "./WarRoom";
 import { TaskPriorityPill } from "./TaskPriorityPill";
 import { ThreadShelfButton } from "./thread-list-v2-items";
@@ -77,6 +73,8 @@ interface QueuePin {
 /** Mitigated incidents can wait for days. The list shows a few, the War Room shows all. */
 const MITIGATED_PREVIEW_COUNT = 3;
 const noThreads = Atom.make<readonly never[]>([]);
+/** The tab just tapped. Its saved preference lands a few async steps later; the list does not wait. */
+const tappedFocusModeAtom = Atom.make<FocusMode | null>(null);
 export function useThreadFocus(
   searchQuery: string,
   openThreadKey: string | null,
@@ -92,15 +90,29 @@ export function useThreadFocus(
   const [recentLimit, setRecentLimit] = useState(FACTORY_RECENT_PAGE_COUNT);
   const recentExpanded =
     AsyncResult.isSuccess(preferences) && preferences.value.factoryRecentExpanded === true;
-  const available = supportsFocus(servers, environmentId) && searchQuery.trim() === "";
+  const supported = supportsFocus(servers, environmentId);
+  const available = supported && searchQuery.trim() === "";
+  const tapped = useAtomValue(tappedFocusModeAtom);
+  const setTapped = useAtomSet(tappedFocusModeAtom);
   const selected =
-    AsyncResult.isSuccess(preferences) && preferences.value.threadListFocus === false
+    tapped ??
+    (AsyncResult.isSuccess(preferences) && preferences.value.threadListFocus === false
       ? "all"
-      : "focus";
+      : "focus");
   const active = available && selected === "focus";
-  useAtomMount(active ? focusEnvironment.mountRows : focusEnvironment.inactive);
+  const graphEnvironmentId = environmentId ?? preferred;
+  // The Factory's data outlives its tab. Chats and a search keep the lineup's threads loaded and
+  // its rows computed, so coming back draws the list at once instead of loading it again.
+  useAtomMount(supported ? focusEnvironment.mountRows : focusEnvironment.inactive);
+  useAtomMount(supported ? steadyFocusThreadShellsAtom : noThreads);
+  // The Graph tab reads this query. Kept fresh here, it opens on data instead of a spinner.
+  useAtomMount(
+    supported && graphEnvironmentId
+      ? focusEnvironment.graph({ environmentId: graphEnvironmentId })
+      : focusEnvironment.inactive,
+  );
   const allThreads = useAtomValue(active ? steadyFocusThreadShellsAtom : noThreads);
-  const lineup = useFactoryRoster(environmentId ?? preferred);
+  const lineup = useFactoryRoster(graphEnvironmentId);
   const ancestor = useSidebarRowThreadKey(openThreadKey);
   const direct =
     active &&
@@ -123,7 +135,7 @@ export function useThreadFocus(
   };
   return {
     available,
-    environmentId: environmentId ?? preferred,
+    environmentId: graphEnvironmentId,
     explicit: environmentId !== null,
     selected,
     selectedThreadKey: direct ? openThreadKey : ancestor,
@@ -160,8 +172,10 @@ export function useThreadFocus(
     chats: available && selected === "all" ? { servers, tasksExpanded, allTasksShown } : undefined,
     toggleTasks: () => setTasksExpanded((previous) => !previous),
     toggleAllTasks: () => setAllTasksShown((previous) => !previous),
-    select: (value: FocusMode) =>
-      void save({ transform: () => ({ threadListFocus: value === "focus" }) }),
+    select: (value: FocusMode) => {
+      setTapped(value);
+      void save({ transform: () => ({ threadListFocus: value === "focus" }) });
+    },
     toggle: (lane: FocusLane | "extraBlocked") =>
       setExpanded((previous) => ({ ...previous, [lane]: !previous[lane] })),
   } as const;
@@ -257,7 +271,6 @@ export function ThreadFocusShelf({
   pane: "screen" | "sidebar";
 }) {
   const gt = useGT();
-  const m = useMessages();
   const navigation = useNavigation();
   const status = useShelfStatus();
   const { kind, view, expanded } = item;
@@ -316,20 +329,6 @@ export function ThreadFocusShelf({
     );
   if (kind === "watch")
     return <MobileWatch items={view.watch} health={view.watchHealth} actions={actions} />;
-  if (kind === "brief")
-    return item.brief ? (
-      <MobileBrief
-        key={item.key}
-        row={item.brief}
-        actions={actions}
-        // A member the user locked in keeps its slot after its chat settles, so release it too.
-        onUnlock={
-          item.brief.inRoster && focus.lineup.settings.locked.includes(item.brief.rosterKey)
-            ? focus.lineup.remove
-            : undefined
-        }
-      />
-    ) : null;
   if (kind === "task")
     return item.task ? (
       <MobileTask
@@ -397,18 +396,6 @@ export function ThreadFocusShelf({
       </Pressable>
     );
   }
-  if (kind === "waitingOn")
-    return item.brief ? (
-      <Text
-        numberOfLines={2}
-        className={cn(
-          "-mt-1 pb-2 text-xs text-foreground-muted",
-          pane === "sidebar" ? "px-3" : "px-5",
-        )}
-      >
-        {focusRowLabel(item.brief, m)}
-      </Text>
-    ) : null;
   if (kind === "extraBlocked")
     return (
       <Pressable
@@ -510,8 +497,6 @@ export function ThreadFocusShelf({
 
 interface MobileActions {
   onOpen: OpenThread;
-  onSettle: (thread: EnvironmentThreadShell) => Promise<boolean>;
-  onSnooze: (thread: EnvironmentThreadShell, until: string) => void;
   canOperate: (id: EnvironmentId) => boolean;
 }
 
@@ -701,9 +686,6 @@ export function RosterStepper({
   );
 }
 
-const briefAction =
-  "min-h-[44px] min-w-[44px] items-center justify-center rounded-full px-3 py-1 active:opacity-70";
-
 /** Ready personal tasks and goals above the Chats list. Start opens each as a normal chat. */
 export function PersonalTasksShelf({
   item,
@@ -745,7 +727,7 @@ export function PersonalTasksShelf({
   );
 }
 
-type TaskActions = Pick<MobileActions, "onOpen" | "canOperate">;
+type TaskActions = MobileActions;
 
 /** A ready task with no chat yet. The title opens it in the graph. Start creates its chat. */
 function MobileTask({
@@ -892,129 +874,6 @@ function MobileTask({
         <Text accessibilityLiveRegion="polite" className="pb-2 text-xs text-danger-foreground">
           {failure}
         </Text>
-      ) : null}
-    </View>
-  );
-}
-
-function MobileBrief({
-  row,
-  actions,
-  onUnlock,
-}: {
-  row: FocusThreadRow;
-  actions: MobileActions;
-  onUnlock?: ((key: string) => void) | undefined;
-}) {
-  const gt = useGT();
-  const [expanded, setExpanded] = useState(false);
-  const { overview, thread } = row;
-  const safe = overview?.safeToClose ?? null;
-  const readOnly = row.receded || !actions.canOperate(thread.environmentId);
-  const outcome =
-    workflowOneLine(overview?.verdict || overview?.whatChanged || overview?.goal || "") ||
-    thread.title;
-  const settle = readOnly ? null : (
-    <Pressable
-      accessibilityRole="button"
-      className={cn(briefAction, "bg-primary", expanded ? "flex-1" : "max-w-[50%]")}
-      onPress={() =>
-        void actions.onSettle(thread).then((settled) => {
-          if (settled) onUnlock?.(row.rosterKey);
-        })
-      }
-    >
-      <Text className="text-center text-sm font-t3-medium text-primary-foreground">
-        {gt({ context: "button: approve the review and finish this Factory chat" })`Approve & done`}
-      </Text>
-    </Pressable>
-  );
-  return (
-    <View className="mx-3 mb-2 rounded-2xl bg-secondary/60 px-1.5 py-1">
-      <View className="flex-row items-center gap-2">
-        <Pressable
-          accessibilityRole="button"
-          accessibilityHint={gt`Details`}
-          accessibilityState={{ expanded }}
-          className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 rounded-xl py-1 pr-1 pl-1.5 active:bg-secondary"
-          onPress={() => setExpanded(!expanded)}
-        >
-          <SymbolView
-            name={expanded ? "chevron.up" : "chevron.down"}
-            size={16}
-            tintColorClassName="accent-foreground-muted"
-          />
-          <Text numberOfLines={expanded ? 1 : 2} className="min-w-0 flex-1 text-xs text-foreground">
-            {safe === null ? null : (
-              <Text
-                className={cn(
-                  "font-t3-medium",
-                  safe ? "text-adaptive-emerald-700-300" : "text-warning-foreground",
-                )}
-              >
-                {safe ? gt`Safe to close` : gt`Check risk`}
-                {" · "}
-              </Text>
-            )}
-            {expanded ? gt`Overview` : outcome}
-          </Text>
-        </Pressable>
-        {expanded ? null : settle}
-      </View>
-      {expanded ? (
-        <View className="gap-2 border-t border-border px-1.5 pt-2 pb-1">
-          {/* The packet reads in decision order. The goal is context, so it closes the list. */}
-          {[
-            ...(overview?.verdict ? [[gt`Verdict`, overview.verdict, true] as const] : []),
-            [gt`What changed`, overview?.whatChanged] as const,
-            [gt`Verified`, overview?.verifiedStatus] as const,
-            [gt`Sharpest risk`, overview?.sharpestRisk] as const,
-            ...(overview?.decisionNeeded
-              ? [[gt`Decision needed`, overview.decisionNeeded, true] as const]
-              : []),
-            [gt`Goal`, overview?.goal ?? thread.title] as const,
-          ].map(([label, body, lead]) => (
-            <View key={label}>
-              <Text
-                className={cn(
-                  "text-xs font-t3-medium",
-                  lead ? "text-foreground" : "text-foreground-muted",
-                )}
-              >
-                {label}
-              </Text>
-              <TaskMarkdown text={body || gt`Not reported`} />
-            </View>
-          ))}
-          <View className="flex-row items-center gap-2 pt-1">
-            {settle}
-            <Pressable
-              accessibilityRole="button"
-              className={cn(briefAction, "flex-1 bg-card")}
-              onPress={() =>
-                actions.onOpen({ environmentId: thread.environmentId, threadId: thread.id })
-              }
-            >
-              <Text className="text-center text-sm font-t3-medium text-foreground">
-                {gt`Open chat`}
-              </Text>
-            </Pressable>
-            {!readOnly ? (
-              <Pressable
-                accessibilityRole="button"
-                className={cn(briefAction, "flex-1 bg-card")}
-                accessibilityLabel={gt`Snooze for one hour`}
-                onPress={() =>
-                  actions.onSnooze(thread, new Date(Date.now() + 3600000).toISOString())
-                }
-              >
-                <Text className="text-center text-sm font-t3-medium text-foreground">
-                  {gt`Snooze`}
-                </Text>
-              </Pressable>
-            ) : null}
-          </View>
-        </View>
       ) : null}
     </View>
   );

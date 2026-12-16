@@ -713,6 +713,8 @@ type SidebarThreadRowProps = {
   taskCompleted?: boolean | undefined;
   /** Factory-world Done/Unlock action replacing Chat-world Settle. */
   onFactoryDone?: (() => void) | undefined;
+  /** Optional footer rendered inside the card container (e.g., review Overview or waiting reason). */
+  cardFooter?: ReactNode;
   /** The one-click lineup control this row offers, with the roster key it acts on. */
   rosterAction?: "add" | "remove" | undefined;
   rosterKey?: string | undefined;
@@ -2305,7 +2307,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {pinIndicator}
               {priorityIndicator}
               <FocusBadgePill kind={props.focusBadgeKind} inLineup={!!lineupState} />
-              {!lineupState ? <TaskPriorityPill tag={props.taskPriority} /> : null}
+              {props.taskCompleted ? (
+                <span
+                  data-task-done=""
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-success-foreground/15 px-1.5 py-px text-2xs/4 font-medium text-success-foreground"
+                >
+                  <CheckIcon aria-hidden className="size-2.5" />
+                  {factoryRosterLabels.done}
+                </span>
+              ) : !lineupState ? (
+                <TaskPriorityPill tag={props.taskPriority} />
+              ) : null}
               {hostPressureIcon}
               {renderLine("top", topTokens.slice(leadingTopTokens))}
             </div>
@@ -2474,6 +2486,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           )}
           {metaLine}
         </div>
+        {props.cardFooter ? (
+          <div
+            data-thread-selection-safe
+            onClick={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+            className="relative z-10 border-t border-sidebar-border/45 px-(--sidebar-row-content-inset) py-1"
+          >
+            {props.cardFooter}
+          </div>
+        ) : null}
       </ThreadHoverCardTrigger>
     </li>
   );

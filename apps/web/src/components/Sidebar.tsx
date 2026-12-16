@@ -3947,7 +3947,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       section: SidebarSection,
                       // The tree row of the project folder this row sits in.
                       folderRow?: string,
-                      focusRow?: { row: FocusThreadRow; lane: FocusLane },
+                      focusRow?: { row: FocusThreadRow; lane: FocusLane; cardFooter?: ReactNode },
                     ) => {
                       const threadKey = scopedThreadKey(
                         scopeThreadRef(thread.environmentId, thread.id),
@@ -3998,6 +3998,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               ? () => focus.completeRow(focusRow.row, attemptSettleStable)
                               : undefined
                           }
+                          cardFooter={focusRow?.cardFooter}
                           rosterKey={focusRow?.row.rosterKey}
                           rosterAction={focusRow ? focus.rosterActionFor(focusRow.row) : undefined}
                           onRosterAction={focus.changeRoster}
@@ -4144,12 +4145,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               snoozedUntil: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
                             })
                           }
-                          renderRow={(row, lane) =>
+                          renderRow={(row, lane, cardFooter) =>
                             renderThreadRow(
                               row.thread,
                               sectionByThreadKey.get(threadShellKey(row.thread)) ?? "active",
                               undefined,
-                              { row, lane },
+                              { row, lane, cardFooter },
                             )
                           }
                         />

@@ -7,6 +7,7 @@ import {
   THREAD_LIST_V2_FOLDER_ROW_CONTENT_CLASS_NAME,
   THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
   THREAD_LIST_V2_ROW_DIVIDERS,
+  THREAD_LIST_V2_ROW_FOOTER_CLASS_NAME,
   THREAD_LIST_V2_SIDEBAR_FOLDER_ROW_CONTENT_CLASS_NAME,
   selectedThreadRowColors,
   getThreadListV2NewBranchMenuTitle,
@@ -110,11 +111,14 @@ import {
   threadListV2RowAccessibilityLabel,
   type FactoryRosterAction,
   type FactoryRowState,
+  type ThreadListV2FocusFooter,
   type ThreadListV2Status,
 } from "./threadListV2";
+import { ThreadFocusFooter, useFocusBriefSummary } from "./ThreadFocusFooter";
 import { QueuedMessageIcon } from "./queued-message-icon";
 import {
   focusBadgeLabel,
+  focusRowLabel,
   type FocusBadgeKind,
   type LineupAttentionState,
   type TaskPriorityTag,
@@ -1135,6 +1139,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly onRosterAction?: ((key: string, action: FactoryRosterAction) => void) | undefined;
   /** Set on Factory rows. They trade the Chats list's pin, priority and settle for lineup controls. */
   readonly factory?: FactoryRowState | undefined;
+  /** A review's overview or a waiting reason, drawn at the foot of the card. */
+  readonly focusFooter?: ThreadListV2FocusFooter | undefined;
   /** Pins a queued Factory row to the top of the queue, or unpins it. */
   readonly onQueuePin?:
     | ((thread: EnvironmentThreadShell, key: string, factory: FactoryRowState) => void)
@@ -1358,9 +1364,22 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       ? baseAccessibilityLabel
       : `${baseAccessibilityLabel}, ${hostPressure.title}`;
   // The group heading is drawn inside its first row, so that row announces it.
-  const rowAccessibilityLabel = props.outline?.heading
+  const headedAccessibilityLabel = props.outline?.heading
     ? `${props.outline.heading}, ${threadAccessibilityLabel}`
     : threadAccessibilityLabel;
+  const { focusFooter } = props;
+  const briefSummary = useFocusBriefSummary(focusFooter);
+  // The footer is drawn inside the row, so the row reads it out as well.
+  const footerAccessibilityLabel = briefSummary
+    ? [briefSummary.status, briefSummary.outcome === thread.title ? null : briefSummary.outcome]
+        .filter(Boolean)
+        .join(", ")
+    : focusFooter
+      ? focusRowLabel(focusFooter.row, m)
+      : null;
+  const rowAccessibilityLabel = footerAccessibilityLabel
+    ? `${headedAccessibilityLabel}, ${footerAccessibilityLabel}`
+    : headedAccessibilityLabel;
 
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const markThreadUnread = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
@@ -2362,6 +2381,15 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   );
 
   const selectionHint = multiSelected ? gt`Deselects this thread.` : gt`Selects this thread.`;
+  const footerReadOnly = props.receded === true || !canOperateThread;
+  const approveLabel = gt({
+    context: "button: approve the review and finish this Factory chat",
+  })`Approve & done`;
+  // VoiceOver cannot focus the footer's buttons either, so the row offers the approval itself.
+  const cardAccessibilityActions =
+    focusFooter?.kind === "brief" && !footerReadOnly && !props.preview
+      ? [...rowAccessibilityActions, { name: "approveReview", label: approveLabel }]
+      : rowAccessibilityActions;
   const rowBackgroundClassName = rowAppearance.className;
   const cardStyle =
     multiSelected && !selected
@@ -2385,11 +2413,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         accessibilityLabel={rowAccessibilityLabel}
         accessibilityRole={selectionMode ? "checkbox" : "button"}
         accessibilityState={selectionMode ? { checked: multiSelected } : { selected }}
-        accessibilityActions={selectionMode ? undefined : rowAccessibilityActions}
+        accessibilityActions={selectionMode ? undefined : cardAccessibilityActions}
         onAccessibilityAction={
           selectionMode
             ? undefined
             : (event) => {
+                if (event.nativeEvent.actionName === "approveReview") void handleSettle();
                 if (event.nativeEvent.actionName === "openPullRequests") handleOpenPullRequests();
                 if (event.nativeEvent.actionName === "openIssues") handleOpenIssues();
                 if (event.nativeEvent.actionName === "dismissWoke") handleAcknowledgeWoke();
@@ -2436,6 +2465,33 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           ) : (
             <View className={THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME}>{selectableCardContent}</View>
           )}
+          {focusFooter ? (
+            // While selecting, a tap anywhere on the card picks it, the footer included.
+            <View pointerEvents={selectionMode ? "none" : "auto"}>
+              <ThreadFocusFooter
+                footer={focusFooter}
+                className={sidebarPane ? "mt-2" : THREAD_LIST_V2_ROW_FOOTER_CLASS_NAME}
+                tone={{
+                  text: selected
+                    ? selectedThreadRowColors.foregroundClassName
+                    : rowAppearance.foregroundClassName,
+                  muted: selected
+                    ? selectedThreadRowColors.mutedForegroundClassName
+                    : rowAppearance.mutedForegroundClassName,
+                  icon: rowControlTint,
+                  selected,
+                }}
+                readOnly={footerReadOnly}
+                approveLabel={approveLabel}
+                onApprove={() => void handleSettle()}
+                onOpen={() => {
+                  close();
+                  selectThread();
+                }}
+                onSnooze={handleSnooze}
+              />
+            </View>
+          ) : null}
           {!sidebarPane && THREAD_LIST_V2_ROW_DIVIDERS && props.showTrailingDivider !== false ? (
             <View className="ml-5 h-px bg-border-subtle" />
           ) : null}

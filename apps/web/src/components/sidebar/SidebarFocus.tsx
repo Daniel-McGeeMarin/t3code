@@ -116,7 +116,8 @@ export function useSidebarFocus(input: {
   const [selected, setSelected] = useFocusPreference();
   const available = supportsFocus(servers);
   const active = available && selected && !input.searching;
-  useAtomMount(active ? focusEnvironment.mountRows : focusEnvironment.inactive);
+  // Keep Factory rows mounted whenever Focus is available so switching Factory <-> Chats never refetches.
+  useAtomMount(available ? focusEnvironment.mountRows : focusEnvironment.inactive);
   // Keep the Task Graph warm in cache while Factory is available so Alt+E / Graph opens instantaneously.
   useAtomMount(
     available && preferredEnvironmentId
@@ -421,7 +422,7 @@ export function FocusShelves({
   ...actions
 }: FocusActions & {
   focus: SidebarFocus;
-  renderRow: (row: FocusThreadRow, lane: FocusLane) => ReactNode;
+  renderRow: (row: FocusThreadRow, lane: FocusLane, cardFooter?: ReactNode) => ReactNode;
   renderSettled: (thread: EnvironmentThreadShell) => ReactNode;
 }) {
   const gt = useGT();
@@ -541,27 +542,22 @@ export function FocusShelves({
                     />
                   ) : (
                     <Fragment key={focusRowKey(row)}>
-                      {renderRow(row, lane)}
-                      {row.taskCompleted ? (
-                        <li
-                          data-thread-selection-safe
-                          className="mx-2 -mt-0.5 mb-1 flex items-center gap-1 text-2xs font-medium text-success-foreground"
-                        >
-                          <CheckIcon aria-hidden className="size-3" />
-                          {factoryRosterLabels.done}
-                        </li>
-                      ) : (lane === "now" || lane === "waiting") && row.badgeKind === "review" ? (
-                        <ReviewBrief row={row} actions={actions} />
-                      ) : focusWaitingReason(row, lane) ? (
-                        <li
-                          data-thread-selection-safe
-                          data-waiting-on=""
-                          className="mx-1 -mt-0.5 mb-1 line-clamp-2 px-2.5 text-2xs/4 text-sidebar-muted-foreground wrap-anywhere"
-                          dir="auto"
-                        >
-                          {focusRowLabel(row, m)}
-                        </li>
-                      ) : null}
+                      {renderRow(
+                        row,
+                        lane,
+                        row.taskCompleted ? undefined : (lane === "now" || lane === "waiting") &&
+                          row.badgeKind === "review" ? (
+                          <ReviewBrief row={row} actions={actions} />
+                        ) : focusWaitingReason(row, lane) ? (
+                          <div
+                            data-waiting-on=""
+                            className="line-clamp-2 text-2xs/4 text-sidebar-muted-foreground wrap-anywhere"
+                            dir="auto"
+                          >
+                            {focusRowLabel(row, m)}
+                          </div>
+                        ) : undefined,
+                      )}
                     </Fragment>
                   );
                 return lane === "waiting" ? (
@@ -1065,19 +1061,10 @@ function ReviewBrief({ row, actions }: { row: FocusThreadRow; actions: FocusActi
   const safe = overview?.safeToClose ?? null;
   const verdict = workflowOneLine(overview?.verdict ?? "");
   return (
-    <li
-      data-thread-selection-safe
-      className="@container/brief mx-1 mb-1.5 min-w-0"
-      data-review-brief=""
-    >
-      <div
-        className={cn(
-          "rounded-lg border border-transparent text-xs",
-          expanded && "border-sidebar-border/80 bg-card/40",
-        )}
-      >
+    <div data-thread-selection-safe className="@container/brief min-w-0" data-review-brief="">
+      <div className="text-xs">
         <button
-          className="flex min-h-7 w-full items-center gap-1 rounded-md px-1.5 py-1 text-left text-2xs font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="flex min-h-6 w-full items-center gap-1 rounded-md px-0.5 py-0.5 text-left text-2xs font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           type="button"
           aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}
@@ -1163,6 +1150,6 @@ function ReviewBrief({ row, actions }: { row: FocusThreadRow; actions: FocusActi
           </>
         ) : null}
       </div>
-    </li>
+    </div>
   );
 }

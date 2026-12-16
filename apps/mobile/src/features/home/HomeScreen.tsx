@@ -739,8 +739,6 @@ export function HomeScreen(props: HomeScreenProps) {
           item={item}
           canOperate={(id) => rowPermissionsByEnvironmentId.get(id)?.canOperateThread ?? false}
           onOpen={props.onOpenThread}
-          onSettle={handleSettleThread}
-          onSnooze={handleSnoozeThread}
           focus={focus}
           pane={sidebarSurface ? "sidebar" : "screen"}
         />
@@ -808,6 +806,7 @@ export function HomeScreen(props: HomeScreenProps) {
         rosterAction={item.item.rosterAction}
         onRosterAction={focus.changeRoster}
         factory={item.item.factory}
+        focusFooter={item.item.focusFooter}
         onQueuePin={focus.pinQueueRow}
         highPriority={item.item.highPriority === true}
         wokeAt={item.item.wokeAt}

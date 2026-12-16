@@ -68,6 +68,9 @@ export function FloatingWorkingControl(props: {
   readonly browserPreview: { readonly count: number; readonly onPress: () => void } | null;
   readonly showScrollToEnd: boolean;
   readonly onScrollToEnd: () => void;
+  /** The start of the latest reply is scrolled out of view above. */
+  readonly showTopOfReply: boolean;
+  readonly onTopOfReply: () => void;
   readonly agents: SubagentPillSegment | null;
   readonly onOpenAgents: () => void;
   readonly queuedCount: number;
@@ -96,6 +99,8 @@ export function FloatingWorkingControl(props: {
   const [previewWidth, setPreviewWidth] = useState(0);
   const agents = props.agents;
   const hasAgents = agents !== null;
+  const hasTopOfReply = props.showTopOfReply;
+  const [topOfReplyWidth, setTopOfReplyWidth] = useState(0);
   // Only reserve the scroll button's slot while it is visible; otherwise match the composer's side inset.
   const reservedWidth = props.showScrollToEnd ? SCROLL_BUTTON_WIDTH + CONTROL_ROW_GAP + 24 : 24;
   const availableLabelWidth = Math.max(
@@ -105,7 +110,8 @@ export function FloatingWorkingControl(props: {
       (actions.length > 0 ? actionWidth : 0) -
       (hasQueue ? queueWidth : 0) -
       (hasAgents ? agentsWidth : 0) -
-      (hasPreview ? previewWidth : 0),
+      (hasPreview ? previewWidth : 0) -
+      (hasTopOfReply ? topOfReplyWidth : 0),
   );
   const labelWidth = Math.max(
     0,
@@ -142,7 +148,9 @@ export function FloatingWorkingControl(props: {
     capsuleWidth.set(first ? width : withTiming(width, CONTROL_TIMING));
   };
   const hasStatus = props.status !== null;
-  const hasCapsule = hasStatus || hasQueue || hasAgents || hasPreview;
+  // Beside other segments the jump keeps to its arrow, so a status never loses room to it.
+  const topOfReplyCompact = hasStatus || hasQueue || hasAgents || hasPreview;
+  const hasCapsule = topOfReplyCompact || hasTopOfReply;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the Reanimated capsule width value and measured width when the status goes away
   useEffect(() => {
     if (!hasStatus) {
@@ -179,7 +187,8 @@ export function FloatingWorkingControl(props: {
     actions.length > 0 ||
     hasQueue ||
     hasAgents ||
-    hasPreview;
+    hasPreview ||
+    hasTopOfReply;
   const statusContent =
     props.status !== null ? (
       <View
@@ -207,6 +216,29 @@ export function FloatingWorkingControl(props: {
 
   const capsuleContent = (
     <View className="flex-row items-center">
+      {hasTopOfReply ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Top of reply`}
+          onPress={props.onTopOfReply}
+          onLayout={(event) => setTopOfReplyWidth(settleWidth(event.nativeEvent.layout.width))}
+          className="h-11 flex-row items-center gap-1.5 px-4 active:opacity-70"
+        >
+          <SymbolView
+            name="arrow.up"
+            size={13}
+            tintColorClassName="accent-foreground"
+            type="monochrome"
+          />
+          {topOfReplyCompact ? (
+            <View className="absolute right-0 h-4 w-px bg-border" />
+          ) : (
+            <Text className="font-t3-medium text-xs text-foreground" numberOfLines={1}>
+              {gt`Top of reply`}
+            </Text>
+          )}
+        </Pressable>
+      ) : null}
       {statusContent}
       {extensionStatus !== null ? (
         <Pressable

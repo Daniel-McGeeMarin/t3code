@@ -2613,15 +2613,18 @@ export default function ChatView(props: ChatViewProps) {
 
   const {
     showScrollToBottom,
+    showJumpToReplyTop,
     timelineLiveFollowEnabled,
     onComposerPageScrollKeyDownStable,
     onComposerPageScrollKeyUpStable,
     onComposerPageScrollReleaseStable,
     scrollToEnd,
+    scrollToLatestReplyTop,
     onTimelineAnchorReadyStable,
     onTimelineAnchorSizeChangedStable,
     onTimelineFooterGrowStable,
     onIsAtEndChangeStable,
+    onLatestReplyTopOffscreenChangeStable,
     anchorNewTurn,
     attachTimelineViewport,
     attachComposerOverlay: attachFollowComposerOverlay,
@@ -2857,6 +2860,7 @@ export default function ChatView(props: ChatViewProps) {
     publishComposerOverlayHeightStable,
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The scroll-to-bottom button changes the overlay's height without resizing the observed node first.
     showScrollToBottom,
+    showJumpToReplyTop,
   ]);
   const readActiveThreadReferenceCopyTarget = useActiveCopyReferenceReader({
     panelRef: embedded ? null : activeThreadRef,
@@ -4277,6 +4281,7 @@ export default function ChatView(props: ChatViewProps) {
                   contentInsetEndAdjustment={composerTimelineInset}
                   liveFollowEnabled={timelineLiveFollowEnabled}
                   onIsAtEndChange={onIsAtEndChangeStable}
+                  onLatestReplyTopOffscreenChange={onLatestReplyTopOffscreenChangeStable}
                   onViewportAttach={attachTimelineViewport}
                   onFooterGrow={onTimelineFooterGrowStable}
                   hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
@@ -4288,11 +4293,14 @@ export default function ChatView(props: ChatViewProps) {
                 />
               </WorkspaceMutationIdContext>
 
-              {showScrollToBottom && !isThreadFindActive && (
+              {(showScrollToBottom || showJumpToReplyTop) && !isThreadFindActive && (
                 <ScrollToEndButton
                   bottom={scrollToEndClearance + 4}
                   summary={scrollToEndSummary}
+                  showScrollToEnd={showScrollToBottom}
+                  showJumpToReplyTop={showJumpToReplyTop}
                   onScrollToEnd={() => scrollToEnd(true)}
+                  onJumpToReplyTop={scrollToLatestReplyTop}
                 />
               )}
             </div>

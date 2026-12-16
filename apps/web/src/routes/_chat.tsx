@@ -11,20 +11,25 @@ import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 
 function ChatRouteLayout() {
   // Render both routes here so draft promotion keeps the same ChatView mounted.
-  const { shownTarget, modalOpen } = useShownThreadRouteTarget();
+  const { shownTarget, modalOpen, workspaceOverlayOpen } = useShownThreadRouteTarget();
+  const overlayOpen = modalOpen || workspaceOverlayOpen;
   return (
     <>
-      {shownTarget?.kind === "server" && !modalOpen ? (
+      {shownTarget?.kind === "server" && !overlayOpen ? (
         <ThreadLinkPrompt threadRef={shownTarget.threadRef} />
       ) : null}
       {shownTarget ? (
-        <ThreadRouteView target={shownTarget} background={modalOpen} />
+        <ThreadRouteView
+          target={shownTarget}
+          background={overlayOpen}
+          hidden={workspaceOverlayOpen}
+        />
       ) : modalOpen ? (
         <SidebarInset className="h-dvh" />
-      ) : (
+      ) : !workspaceOverlayOpen ? (
         <Outlet />
-      )}
-      {modalOpen ? <Outlet /> : null}
+      ) : null}
+      {overlayOpen ? <Outlet /> : null}
       <GlobalVoiceInputIndicator hidden={modalOpen} />
     </>
   );

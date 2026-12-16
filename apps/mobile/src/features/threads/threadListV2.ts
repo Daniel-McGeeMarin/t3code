@@ -386,6 +386,8 @@ export interface ThreadListV2Item {
   readonly rosterAction?: FactoryRosterAction | undefined;
   /** A Factory row: it trades the Chats list's pin, priority and settle for lineup controls. */
   readonly factory?: FactoryRowState | undefined;
+  /** What a Factory row adds under its lines, inside its own card. */
+  readonly focusFooter?: ThreadListV2FocusFooter | undefined;
   readonly countdown?: string | null;
   readonly outline?: ThreadGroupRow | undefined;
   readonly thread: EnvironmentThreadShell;
@@ -395,6 +397,30 @@ export interface ThreadListV2Item {
   readonly highPriority?: boolean;
   readonly wokeAt: string | null;
   readonly isLast: boolean;
+}
+
+/**
+ * A review's overview, or the reason a chat waits. A reason is too long for a row's time slot.
+ * It is part of the row, so the card that asks for a decision is the card that holds it.
+ */
+export interface ThreadListV2FocusFooter {
+  readonly kind: "brief" | "waitingOn";
+  readonly row: FocusThreadRow;
+}
+
+/** Rows are rebuilt on every clock tick, so compare what the footer shows, not the row object. */
+function focusFootersEqual(
+  a: ThreadListV2FocusFooter | undefined,
+  b: ThreadListV2FocusFooter | undefined,
+) {
+  return (
+    a === b ||
+    (a !== undefined &&
+      b !== undefined &&
+      a.kind === b.kind &&
+      a.row.overview === b.row.overview &&
+      a.row.waitingOn === b.row.waitingOn)
+  );
 }
 
 /** Join or leave the lineup, or release a finished member to Recently done. */
@@ -509,15 +535,11 @@ export interface FocusListItem {
     | "empty"
     | "actions"
     | "watch"
-    | "brief"
-    | "waitingOn"
     | "extraBlocked"
     | "emptySlot"
     | "task"
     | "recent"
     | "recentMore";
-  /** The row a brief or a waiting reason describes. */
-  readonly brief?: FocusThreadRow;
   /** A ready task with no chat yet, listed among the threads of its shelf. */
   readonly task?: FocusTaskRow;
   readonly view: FocusView;
@@ -606,6 +628,7 @@ export function threadListV2ListItemsAreEqual(
         previous.item.rosterKey === item.item.rosterKey &&
         previous.item.rosterAction === item.item.rosterAction &&
         factoryRowStatesEqual(previous.item.factory, item.item.factory) &&
+        focusFootersEqual(previous.item.focusFooter, item.item.focusFooter) &&
         groupRowsEqual(previous.item.outline, item.item.outline) &&
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
@@ -780,13 +803,7 @@ export function buildThreadListV2ListItems(input: {
           continue;
         }
         const item = threadItems[index++];
-        if (!item) continue;
-        result.push(item);
-        if ((lane === "now" || lane === "waiting") && entry.badgeKind === "review")
-          result.push({ ...row("brief"), key: "brief-" + item.key, brief: entry });
-        // A reason is too long for a row's time slot, so it gets a quiet line under the row.
-        else if (focusWaitingReason(entry, lane))
-          result.push({ ...row("waitingOn"), key: "waiting-" + item.key, brief: entry });
+        if (item) result.push(item);
       }
       if (lane === "now" && expanded.now && view.shelves.now.status !== "loading")
         for (let slot = 0; slot < view.roster.emptySlots; slot++)
@@ -1070,6 +1087,12 @@ export function buildThreadListV2Items(input: {
             const { thread, receded, deadlineAt } = row;
             const focusWaiting = Boolean(focusWaitingReason(row, lane));
             const taskDone = row.taskCompleted === true;
+            const focusFooter: ThreadListV2FocusFooter | undefined =
+              lane !== "blocked" && row.badgeKind === "review"
+                ? { kind: "brief", row }
+                : focusWaiting
+                  ? { kind: "waitingOn", row }
+                  : undefined;
             return {
               thread,
               variant: "card",
@@ -1099,6 +1122,7 @@ export function buildThreadListV2Items(input: {
                 queuePinned: !row.inRoster && row.queuePinned === true,
                 queuePromoted: !row.inRoster && Boolean(row.queueTopAt),
               },
+              focusFooter,
               countdown: taskDone
                 ? null
                 : ((row.badgeKind ? null : focusCountdown(deadlineAt, now, input.resolve)?.text) ??

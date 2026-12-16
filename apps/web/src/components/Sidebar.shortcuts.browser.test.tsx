@@ -548,9 +548,9 @@ it("shows a waiting member's reason in its slot", async () => {
   await vi.waitFor(() =>
     expect(screen.container.querySelector("[data-waiting-on]")?.textContent).toContain("CI checks"),
   );
-  const row = screen.container.querySelector("[data-waiting-on]")!.previousElementSibling!;
+  const row = screen.container.querySelector("[data-waiting-on]")!.closest("[data-sidebar-row]")!;
   expect(row.textContent).toContain(threads[2]!.title);
-  expect(row.querySelector('[data-lineup-state="agent_busy"]')).not.toBeNull();
+  expect(row.getAttribute("data-lineup-state")).toBe("agent_busy");
   expect(row.querySelector('[data-lineup-state="done"]')).toBeNull();
   expect(row.querySelector("[data-focus-badge]")).toBeNull();
   await expect.element(lineupHeader()).toHaveTextContent("Lineup7/12");

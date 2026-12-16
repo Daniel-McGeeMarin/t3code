@@ -14,6 +14,7 @@ import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundT
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
+import { cn } from "../lib/utils";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { useThreadPopout } from "../threadPopoutStore";
@@ -80,9 +81,12 @@ export function useThreadLoadFailure(
 export function ThreadRouteView({
   target,
   background = false,
+  hidden = false,
 }: {
   target: ThreadRouteTarget;
   background?: boolean;
+  /** Keeps ChatView mounted in memory without occupying layout space while Graph is shown. */
+  hidden?: boolean;
 }) {
   const navigate = useNavigate();
   // Matches still name the thread being left while a navigation away from it loads.
@@ -265,15 +269,16 @@ export function ThreadRouteView({
     );
   }
 
+  const inactive = background || hidden;
   return (
     <SidebarInset
-      className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh"
-      inert={background}
+      className={cn("h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh", hidden && "hidden")}
+      inert={inactive}
     >
-      <BackgroundThreadContext value={background}>
-        <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
+      <BackgroundThreadContext value={inactive}>
+        <HiddenThreadContext value={inactive}>{view}</HiddenThreadContext>
       </BackgroundThreadContext>
-      {background ? null : redirect}
+      {inactive ? null : redirect}
     </SidebarInset>
   );
 }

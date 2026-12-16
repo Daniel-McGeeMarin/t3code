@@ -354,6 +354,8 @@ interface MessagesTimelineProps {
   onAnchorSizeChanged: (messageId: MessageId, size: number) => void;
   contentInsetEndAdjustment: number;
   onIsAtEndChange: (isAtEnd: boolean) => void;
+  /** Fires when the latest assistant reply's top edge scrolls above (or back into) the viewport. */
+  onLatestReplyTopOffscreenChange?: (offscreen: boolean) => void;
   /** Disable while reading history to prevent LegendList re-pinning near the bottom. */
   liveFollowEnabled: boolean;
   /** Receives the list's viewport when it mounts; the returned cleanup runs when it goes away. */
@@ -469,6 +471,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onAnchorSizeChanged,
   contentInsetEndAdjustment: composerInsetEnd,
   onIsAtEndChange,
+  onLatestReplyTopOffscreenChange,
   liveFollowEnabled,
   onViewportAttach,
   onFooterGrow,
@@ -965,7 +968,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const refreshMinimap = useStableCallback(() => {
     const state = listRef.current?.getState?.();
     if (restoringThreadPosition || state?.data !== rows) return;
-    if (!state || minimapItems.length === 0) {
+    if (!state) {
       return;
     }
 
@@ -982,6 +985,24 @@ const ConversationTimeline = memo(function ConversationTimeline({
           viewport.getBoundingClientRect().top -
           firstBufferedRow.getBoundingClientRect().top
         : state.scroll;
+    if (onLatestReplyTopOffscreenChange) {
+      let latestAssistantIndex = -1;
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const row = rows[i];
+        if (row?.kind === "message" && row.message.role === "assistant") {
+          latestAssistantIndex = i;
+          break;
+        }
+      }
+      const latestTop =
+        latestAssistantIndex >= 0 ? state.positionAtIndex(latestAssistantIndex) : undefined;
+      onLatestReplyTopOffscreenChange(
+        latestTop !== undefined && scroll > latestTop + TIMELINE_MINIMAP_TARGET_OFFSET + 64,
+      );
+    }
+    if (minimapItems.length === 0) {
+      return;
+    }
     const visibleRange = resolveTimelineMinimapVisibleRange({ ...state, scroll });
     // Long threads share a strip between items; it is in view if any of them is.
     const stripsInView = new Map<HTMLSpanElement, boolean>();

@@ -406,6 +406,11 @@ import {
   THREAD_FEED_MAINTAIN_SCROLL_AT_END,
   THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD,
 } from "./threadFeedEndFollow";
+import {
+  latestReplyRowId,
+  resolveReplyTopJump,
+  type ThreadFeedReplyTop,
+} from "./thread-feed-reply-top";
 import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { perfProbe, type PerfProbe } from "../development/perf-probe-hooks";
 
@@ -513,6 +518,8 @@ export interface ThreadFeedProps {
   readonly usesAutomaticContentInsets?: boolean;
   readonly onHeaderMaterialVisibilityChange?: (visible: boolean) => void;
   readonly onIsAtEndChange?: (isAtEnd: boolean) => void;
+  /** The jump to the latest reply's start, while that start is scrolled above the reading area. */
+  readonly onReplyTopChange?: (replyTop: ThreadFeedReplyTop | null) => void;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
@@ -4261,6 +4268,31 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     workflowOpeningMessageId: workflowOpening?.messageId,
     setupAnchorIndex: props.worktreeSetup || props.preparingWorktree ? setupAnchorIndex : undefined,
   });
+  const replyRowId = latestReplyRowId(groupedFeed);
+  const reportedReplyTopRef = useRef<ThreadFeedReplyTop | null>(null);
+  const { onReplyTopChange } = props;
+  // Scroll events arrive every frame; only a change in the offer reaches the screen.
+  const reportReplyTop = () => {
+    const state = listRef.current?.getState();
+    if (!state) return;
+    const position = replyRowId === null ? undefined : state.positionByKey(replyRowId);
+    // Offered as soon as the list has placed its rows, while the feed is still hidden to land at
+    // its end, so the room the control takes is made before the first frame shows.
+    const next =
+      loadedListKey !== feedThreadKey
+        ? null
+        : resolveReplyTopJump({
+            rowId: replyRowId,
+            rowTop: position === undefined ? undefined : headerSizeRef.current + position,
+            scrollOffset: state.scroll,
+            topInset: anchorTopInset,
+            insetIsNative: usesNativeAutomaticInsets,
+          });
+    const previous = reportedReplyTopRef.current;
+    if (previous?.rowId === next?.rowId && previous?.viewOffset === next?.viewOffset) return;
+    reportedReplyTopRef.current = next;
+    onReplyTopChange?.(next);
+  };
   // The list reads its initial scroll once, so later rows cannot move a feed that opened at its end.
   const [resumeScroll] = useState(() =>
     resolveThreadWorkGroupInitialScroll(groupedFeed, props.resumePosition),
@@ -4444,6 +4476,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       nativeEvent.contentOffset.y + (usesNativeAutomaticInsets ? barInset : 0) > 6,
     );
     handleMetricsChange();
+    reportReplyTop();
     readAloudFeedScrolled();
     const dragOrigin = keyboardDismissDragOriginRef.current;
     if (
@@ -4463,6 +4496,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   };
   const handleTotalSizeChange = () => {
     handleMetricsChange();
+    reportReplyTop();
     scheduleHistoryAutoLoadSettle();
   };
   const handleHeaderSizeChange = (size: number) => {
@@ -4476,6 +4510,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     const state = listRef.current?.getState();
     if (!state) return;
     handleMetricsChange();
+    reportReplyTop();
     const stops = [
       state.listen("isAtEnd", handleMetricsChange),
       state.listen("isFollowingEnd", handleMetricsChange),
@@ -4486,7 +4521,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     return () => {
       for (const stop of stops) stop();
     };
-  }, [listRef, handleHeaderSizeChange, handleMetricsChange, handleTotalSizeChange]);
+  }, [listRef, handleHeaderSizeChange, handleMetricsChange, handleTotalSizeChange, reportReplyTop]);
   const historyHasMore = props.historyControls?.hasMoreHistory ?? false;
   const historyError = props.historyControls?.error ?? null;
   const historyLeadingItemId = props.feed[0]?.id ?? null;
