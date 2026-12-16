@@ -42,6 +42,7 @@ import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 import { readComposerDraftPrompt } from "../composerDraftStore";
 import { graphApi, graphTask } from "../../test/graphFixture";
 import { openFocus } from "../../test/openFocus";
+import { WarRoomAllClear, WarRoomCoveragePill } from "./watch/WarRoom";
 import "~/index.css";
 
 // The socket is the only fake layer.
@@ -1647,6 +1648,38 @@ it("starts a missing chat from the fire strip and shows the incident when that f
   ]);
 });
 
+it.each([
+  { coverage: null, heading: "Incident status is not verified", pill: null },
+  { coverage: { total: 0, degraded: [] }, heading: "Monitoring is blind", pill: "blind" },
+  {
+    coverage: { total: 2, degraded: ["mq", "ours"] },
+    heading: "Monitoring is blind",
+    pill: "blind",
+  },
+  { coverage: { total: 2, degraded: ["mq"] }, heading: "Monitoring is limited", pill: "degraded" },
+  {
+    coverage: { total: 2, degraded: [] },
+    heading: "All clear. Zero active fires.",
+    pill: "healthy",
+  },
+])("shows $heading for live War Room coverage $coverage", async ({ coverage, heading, pill }) => {
+  await using screen = await render(
+    <>
+      <WarRoomCoveragePill fresh loading={false} coverage={coverage} />
+      <WarRoomAllClear
+        fresh
+        loading={false}
+        coverage={coverage}
+        closed={0}
+        onInspectClosed={vi.fn()}
+      />
+    </>,
+  );
+  await expect.element(screen.getByRole("heading")).toHaveTextContent(heading);
+  const badge = screen.container.querySelector("[data-war-room-health]");
+  expect(badge?.getAttribute("data-war-room-health") ?? null).toBe(pill);
+});
+
 it("keeps quiet incidents in history and opens a cleared notification at the matching incident", async () => {
   const { focusApi, state } = graphApi();
   const [fire, queue, patch] = state.board.incidents;
@@ -1658,7 +1691,15 @@ it("keeps quiet incidents in history and opens a cleared notification at the mat
     evidenceRev: 2,
     impact: "**Three builds** waited for capacity. All completed successfully.",
   };
-  state.board = { ...state.board, incidents: [], customerWatchHistory: [closed] };
+  state.board = {
+    ...state.board,
+    incidents: [],
+    customerWatchHistory: [closed],
+    sources: {
+      ...state.board.sources,
+      pager: { ...state.board.sources.pager, detectors: { total: 2, degraded: [] } },
+    },
+  };
   await using screen = await openFocus(294, { focusApi });
   await expect.element(button("War Room")).toBeVisible();
   // The two pages are marks beside the two words: named for a screen reader, labeled on hover.

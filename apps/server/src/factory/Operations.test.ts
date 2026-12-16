@@ -787,17 +787,33 @@ it.effect(
       options.sweep = undefined;
       options.detectorsOk = false;
       options.detectors = { ours: { ok: false }, pickup: { ok: true }, mq: "degraded" };
-      const blind = yield* ops.strip();
-      expect(blind.sources.pager).toMatchObject({
+      const partial = yield* ops.strip();
+      expect(partial.sources.pager).toMatchObject({
         status: "fresh",
         detectors: { total: 3, degraded: ["ours", "mq"] },
       });
+      expect(partial.needsYou.map((i) => i.id)).toContain("mitigation:4");
+      options.detectors = { ours: "degraded", pickup: "degraded", mq: "degraded" };
+      yield* TestClock.adjust("31 seconds");
+      const blind = yield* ops.strip();
+      expect(blind.sources.pager).toMatchObject({
+        status: "fresh",
+        detectors: { total: 3, degraded: ["ours", "pickup", "mq"] },
+      });
+      expect(blind.incidents).toMatchObject([{ state: "OPEN", title: "Test · Queue" }]);
       expect(blind.needsYou.map((i) => i.id)).toContain("mitigation:4");
       options.detectors = undefined;
       yield* TestClock.adjust("31 seconds");
       expect((yield* ops.strip()).sources.pager.detectors).toEqual({
         total: 1,
         degraded: ["unreported"],
+      });
+      options.detectorsOk = true;
+      options.detectors = { ours: "ok", pickup: "ok", mq: "ok" };
+      yield* TestClock.adjust("31 seconds");
+      expect((yield* ops.strip()).sources.pager).toMatchObject({
+        status: "fresh",
+        detectors: { total: 3, degraded: [] },
       });
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
