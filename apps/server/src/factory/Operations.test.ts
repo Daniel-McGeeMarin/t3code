@@ -16,7 +16,9 @@ import {
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -113,6 +115,7 @@ const setup = Effect.gen(function* () {
     link: "root" as string | null,
     owner: String(environmentId),
     status: "applied",
+    pipelineHealth: null as object | null,
   };
   const management = yield* Layer.build(threadManagementLayer);
   const ops = yield* Operations.make.pipe(
@@ -149,6 +152,13 @@ const setup = Effect.gen(function* () {
             };
           }),
         ),
+        Path.layer,
+        FileSystem.layerNoop({
+          readFileString: (path) =>
+            options.pipelineHealth
+              ? Effect.succeed(JSON.stringify(options.pipelineHealth))
+              : FileSystem.makeNoop({}).readFileString(path),
+        }),
         Layer.succeed(ProcessRunner.ProcessRunner, {
           run: ({ command, args, env, stdin }) =>
             Effect.gen(function* () {
@@ -494,6 +504,35 @@ it.effect(
       expect((yield* ops.strip()).needsYou).toEqual([]);
       expect(launched).toEqual([]);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("carries pipeline health on the board only while it is degraded or stale", () =>
+  Effect.gen(function* () {
+    const { ops, options } = yield* setup;
+    const report = (items: readonly object[]) => ({
+      updated_at: "1970-01-01T00:00:00Z",
+      ok: items.length === 0,
+      degraded_count: items.length,
+      items,
+    });
+    expect(yield* ops.strip()).not.toHaveProperty("pipelineHealth");
+    options.pipelineHealth = report([]);
+    expect(yield* ops.strip()).not.toHaveProperty("pipelineHealth");
+    options.pipelineHealth = report([
+      { key: "dev_replay", title: "Dev replay failing", severity: "critical", summary: "8 runs" },
+    ]);
+    const degraded = yield* ops.strip();
+    expect(isBoard(degraded)).toBe(true);
+    expect(degraded.pipelineHealth).toMatchObject({
+      ok: false,
+      stale: false,
+      degradedCount: 1,
+      items: [{ key: "dev_replay", severity: "critical", actionUrl: null }],
+    });
+    options.pipelineHealth = report([]);
+    yield* TestClock.adjust("31 minutes");
+    expect((yield* ops.strip()).pipelineHealth).toMatchObject({ ok: true, stale: true, items: [] });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect("keeps passive notices, overflow and intake out of Focus without creating threads", () =>

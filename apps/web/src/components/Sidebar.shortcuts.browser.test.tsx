@@ -2,12 +2,12 @@ import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
-import { AuthStandardClientScopes, AuthOrchestrationReadScope, ThreadId } from "@t3tools/contracts";
+import { AuthStandardClientScopes, AuthOrchestrationReadScope } from "@t3tools/contracts";
 import { DEFAULT_KEYBINDINGS, compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import { DEFAULT_SERVER_SETTINGS, DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
-import { cdp, page, userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 // The thread route loads ChatView lazily; its first transform would eat the test's timeout.
@@ -39,7 +39,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentSession } from "../state/session";
 import { focusEnvironment } from "../state/focus";
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
-import { readComposerDraftPrompt, useComposerDraftStore } from "../composerDraftStore";
+import { readComposerDraftPrompt } from "../composerDraftStore";
 import { graphApi, graphTask } from "../../test/graphFixture";
 import { openFocus } from "../../test/openFocus";
 import { writeStoredGraphSkin } from "./graph/graphSkin";
@@ -999,6 +999,70 @@ it("keeps incidents out of the Factory list and names a blind detector in the Wa
   // The same shortcut returns to the chat the War Room was opened over.
   await userEvent.keyboard("{Alt>}r{/Alt}");
   await vi.waitFor(() => expect(screen.router.state.location.pathname).toBe(origin));
+});
+
+it("shows a degraded pipeline as one amber line, opens its findings and stays hidden until they change", async () => {
+  const { focusApi, state } = graphApi();
+  const finding = (key: string, title: string, actionUrl: string | null = null) => ({
+    key,
+    title,
+    severity: actionUrl ? ("critical" as const) : ("warn" as const),
+    summary: title + ", in one sentence.",
+    detail: "",
+    actionUrl,
+    since: "2026-12-14T10:00:00Z",
+  });
+  const review = finding("review", "Post-merge review lagging", "https://example.com/commit/abc");
+  const replay = finding("replay", "Dev replay failing");
+  const report = (updatedAt: string, items: readonly ReturnType<typeof finding>[]) => {
+    state.board = {
+      ...state.board,
+      pipelineHealth: {
+        ok: items.length === 0,
+        stale: items.length === 0,
+        degradedCount: items.length,
+        updatedAt,
+        items,
+      },
+    };
+    refresh();
+    return vi.waitFor(() =>
+      expect(
+        appAtomRegistry.get(focusEnvironment.servers)[0]?.board?.pipelineHealth?.updatedAt,
+      ).toBe(updatedAt),
+    );
+  };
+  await using screen = await openFocus(268, { focusApi });
+  using _dismissals = {
+    [Symbol.dispose]: () => window.localStorage.removeItem("t3code:pipeline-health-dismissals"),
+  };
+  await expect.element(lineupHeader()).toBeVisible();
+  const strip = () => screen.container.querySelector<HTMLElement>("[data-pipeline-health-strip]");
+  // A healthy pipeline takes no sidebar space.
+  expect(strip()).toBeNull();
+  await report("2026-12-14T10:21:00Z", [review, replay]);
+  await vi.waitFor(() =>
+    expect(strip()?.textContent).toBe(
+      "Pipeline degraded2Post-merge review lagging · Dev replay failing",
+    ),
+  );
+  expect(strip()!.scrollWidth).toBeLessThanOrEqual(strip()!.clientWidth + 1);
+  await page.getByRole("button", { name: /^Pipeline degraded/ }).click();
+  await expect.element(page.getByText("Dev replay failing, in one sentence.")).toBeVisible();
+  // Only a finding with evidence links out.
+  const links = page.getByRole("link", { name: "View details" });
+  await expect.element(links).toHaveAttribute("href", "https://example.com/commit/abc");
+  await button("Hide until this changes").click();
+  await vi.waitFor(() => expect(strip()).toBeNull());
+  // The checker reports again every run. The same problems stay hidden.
+  await report("2026-12-14T10:23:00Z", [review, replay]);
+  expect(strip()).toBeNull();
+  await report("2026-12-14T10:23:10Z", [review, replay, finding("nightly", "Nightly CI is red")]);
+  await vi.waitFor(() => expect(strip()?.textContent).toContain("Pipeline degraded3"));
+  // A checker that went silent says so, with the age of its last report.
+  await report("2026-12-14T09:38:00Z", []);
+  await vi.waitFor(() => expect(strip()?.dataset.pipelineHealthStrip).toBe("stale"));
+  expect(strip()!.textContent).toBe("Pipeline checks stopped45m ago");
 });
 
 it("shows a fire's decision, bottom line, undo and silence on the workbench and answers in one click", async () => {

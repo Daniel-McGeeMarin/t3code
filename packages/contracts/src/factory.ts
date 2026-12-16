@@ -402,6 +402,31 @@ export const FocusTask = Schema.Struct({
   revision: Schema.NullOr(Schema.Union([Schema.Int, Schema.String])),
 });
 export type FocusTask = typeof FocusTask.Type;
+export const PipelineHealthItem = Schema.Struct({
+  key: Schema.NonEmptyString,
+  title: Schema.String,
+  severity: Schema.Literals(["warn", "critical"]),
+  summary: Schema.String,
+  detail: Schema.String,
+  /** An http(s) link to the evidence, or null. */
+  actionUrl: nullable,
+  /** `updatedAt` of the first report that showed this problem at this severity. */
+  since: Schema.String,
+});
+export type PipelineHealthItem = typeof PipelineHealthItem.Type;
+/**
+ * The delivery pipeline between a merged change and production: merge queue,
+ * post-merge review, Dev replay and nightly CI. Never a customer incident.
+ */
+export const PipelineHealth = Schema.Struct({
+  ok: Schema.Boolean,
+  /** The checker stopped reporting, so `items` are its last known findings. */
+  stale: Schema.Boolean,
+  degradedCount: Schema.Int,
+  updatedAt: nullable,
+  items: Schema.Array(PipelineHealthItem),
+});
+export type PipelineHealth = typeof PipelineHealth.Type;
 export const FactoryOpsStrip = Schema.Struct({
   stages: Schema.optionalKey(Schema.Array(FocusStage)),
   factoryThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
@@ -436,6 +461,8 @@ export const FactoryOpsStrip = Schema.Struct({
   environmentId: EnvironmentId,
   incidents: Schema.Array(FocusIncident),
   customerWatchHistory: Schema.optionalKey(Schema.Array(FocusIncident)),
+  /** Sent only while the pipeline is degraded or its checker is stale. */
+  pipelineHealth: Schema.optionalKey(PipelineHealth),
   intakeCount: Schema.optionalKey(Schema.Int),
   needsYou: Schema.Array(FocusItem),
   activeSlots: Schema.Struct({

@@ -24,6 +24,7 @@ import * as CheckIn from "./CheckInSource.ts";
 import * as Commands from "./Commands.ts";
 import * as Graph from "./Graph.ts";
 import * as Pager from "./PagerSource.ts";
+import * as PipelineHealth from "./PipelineHealth.ts";
 import * as SourceIO from "./SourceIO.ts";
 import { compact, FactoryError, nowIso } from "./ThreadLedger.ts";
 import * as ThreadLinks from "./ThreadLinks.ts";
@@ -108,6 +109,7 @@ export const make = Effect.gen(function* () {
   const link = yield* ThreadLinks.make;
   const submit = yield* Commands.make;
   const dependencyGraph = yield* Graph.make(io, environmentId);
+  const pipeline = yield* PipelineHealth.make;
   const lock = yield* Semaphore.make(1);
   const threadFeed = WorkflowSource.local.pipe(Effect.provideService(SqlClient.SqlClient, sql));
   const pager = Effect.fnUntraced(function* (now: string) {
@@ -183,6 +185,7 @@ export const make = Effect.gen(function* () {
       [refresh("read"), dependencyGraph.focus()],
       { concurrency: 2 },
     );
+    const pipelineHealth = yield* pipeline.read(board.updatedAt);
     const fixByGeneration = new Map<string, string>();
     for (const [source, todoId] of fixes)
       fixByGeneration.set(generationBySource?.get(source) ?? source, todoId);
@@ -203,6 +206,7 @@ export const make = Effect.gen(function* () {
       shipping: details.stages.filter((s) => s.stage === "shipping").map((s) => s.threadId),
       incidents: board.incidents.map(attachContext),
       customerWatchHistory: (board.customerWatchHistory ?? []).map(attachContext),
+      ...(pipelineHealth.ok && !pipelineHealth.stale ? {} : { pipelineHealth }),
     };
   });
   const action = Effect.fn("Focus.action")(function* (input: FactoryOpsAction, sessionId?: string) {

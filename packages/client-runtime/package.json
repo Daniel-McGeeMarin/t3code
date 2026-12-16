@@ -193,6 +193,10 @@
       "types": "./src/hostPressureDismissals.ts",
       "default": "./src/hostPressureDismissals.ts"
     },
+    "./pipeline-health": {
+      "types": "./src/pipelineHealth.ts",
+      "default": "./src/pipelineHealth.ts"
+    },
     "./environment": {
       "types": "./src/environment/index.ts",
       "default": "./src/environment/index.ts"

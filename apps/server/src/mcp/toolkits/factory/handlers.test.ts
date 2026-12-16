@@ -1,7 +1,9 @@
 import { expect, it } from "@effect/vitest";
 import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { McpSchema, McpServer } from "effect/ai";
@@ -92,6 +94,8 @@ const harness = () => {
       Layer.mergeAll(
         liveThreadsLayer,
         runner,
+        FileSystem.layerNoop({}),
+        Path.layer,
         Sqlite.layerMemory,
         ServerSettingsService.layerTest(),
         Workflows.layerDisabled,
