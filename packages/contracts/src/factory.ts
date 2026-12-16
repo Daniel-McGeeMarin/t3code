@@ -344,6 +344,7 @@ export const FactoryOpsStrip = Schema.Struct({
   taskLinks: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
+        environmentId: Schema.optionalKey(EnvironmentId),
         threadId: ThreadId,
         nodeId: Schema.String,
         domain: Schema.optionalKey(TaskDomain),

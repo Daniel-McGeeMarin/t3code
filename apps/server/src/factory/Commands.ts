@@ -71,7 +71,11 @@ export const make = Effect.gen(function* () {
               return;
             }
             if (choice.id === "finish" && !note) {
-              const linked = board.taskLinks?.find((t) => t.threadId === item.threadId);
+              const linked = board.taskLinks?.find(
+                (t) =>
+                  (!t.environmentId || t.environmentId === environmentId) &&
+                  t.threadId === item.threadId,
+              );
               if (linked?.phase === "completed") {
                 yield* threads.settleThread({ ...common, byOwnAgent: false });
                 return;

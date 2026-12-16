@@ -1,7 +1,7 @@
 import {
+  EnvironmentId,
   ThreadId,
   taskDomain,
-  type EnvironmentId,
   type FactoryGraphAction,
   type FactoryGraphNode,
   type FactoryGraphReport,
@@ -201,15 +201,25 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         if (t.source_key?.startsWith("incident-wave2:"))
           fixes.set(t.source_key.slice("incident-wave2:".length), t.id);
         const allLinks = taskLinks(t);
-        const primary = primaryTaskThread(t, environmentId);
         const active = t.status !== "done" && t.triage_state !== "parked";
         const domain = taskDomain(t);
-        for (const id of new Set(localIds(t))) {
-          const settlement = id === primary && settlementTask(t, primaryOwner);
+        const seenLinks = new Set<string>();
+        for (const raw of allLinks) {
+          const linkEnv = raw.environment_id
+            ? EnvironmentId.make(raw.environment_id)
+            : environmentId;
+          const id = raw.thread_id;
+          const mapKey = `${linkEnv}\0${id}`;
+          if (seenLinks.has(mapKey)) continue;
+          seenLinks.add(mapKey);
+          const primary = primaryTaskThread(t, linkEnv);
+          const settlement =
+            linkEnv === environmentId && id === primary && settlementTask(t, primaryOwner);
           // An older related chat must never mask an open primary task.
-          if (linked.has(id) && (!settlement || links.get(id)?.settlement)) continue;
-          linked.set(id, t);
-          links.set(id, {
+          if (links.has(mapKey) && (!settlement || links.get(mapKey)?.settlement)) continue;
+          if (linkEnv === environmentId) linked.set(id, t);
+          links.set(mapKey, {
+            ...(linkEnv !== environmentId ? { environmentId: linkEnv } : {}),
             ...(settlement ? { settlement } : {}),
             threadId: ThreadId.make(id),
             nodeId: t.id,
@@ -345,7 +355,10 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     const factoryIdSet = new Set<ThreadId>(factoryRows.map((row) => ThreadId.make(row.thread_id)));
     const unpromotedFactoryIds: ThreadId[] = [];
     for (const link of taskLinks) {
-      if (link.domain === "factory") {
+      if (
+        link.domain === "factory" &&
+        (!link.environmentId || link.environmentId === environmentId)
+      ) {
         if (!factoryIdSet.has(link.threadId)) unpromotedFactoryIds.push(link.threadId);
         factoryIdSet.add(link.threadId);
       }

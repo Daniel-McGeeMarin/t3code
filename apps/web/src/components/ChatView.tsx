@@ -363,7 +363,7 @@ import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
-import { taskRosterKey } from "@t3tools/client-runtime/state/focus";
+import { findTaskLink, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import { factoryRosterLabels, useFactoryRosterSettings } from "../hooks/useFactoryRoster";
 import { useThreadActions } from "../hooks/useThreadActions";
 import { focusEnvironment } from "../state/focus";
@@ -588,11 +588,7 @@ function createPromptHistoryReader(input: {
 function FinishedTaskBar({ thread, canOperate }: { thread: ScopedThreadRef; canOperate: boolean }) {
   const servers = useAtomValue(focusEnvironment.servers);
   const roster = useFactoryRosterSettings();
-  const board = servers.find((server) => server.environmentId === thread.environmentId)?.board;
-  const link =
-    board?.environmentId === thread.environmentId
-      ? board.taskLinks?.find((task) => task.threadId === thread.threadId)
-      : undefined;
+  const link = findTaskLink(servers, thread)?.link;
   if (!link || link.domain === "personal" || link.phase !== "completed") return null;
   const key = taskRosterKey(link.nodeId);
   if (!roster.settings.locked.includes(key)) return null;

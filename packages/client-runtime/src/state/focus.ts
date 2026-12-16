@@ -211,16 +211,43 @@ export function taskRosterKey(nodeId: string) {
   return `node:${nodeId}`;
 }
 
+type BoardTaskLink = NonNullable<FactoryOpsStrip["taskLinks"]>[number];
+
+export function taskLinkEnvironmentId(board: FactoryOpsStrip, link: BoardTaskLink): EnvironmentId {
+  return link.environmentId ?? board.environmentId;
+}
+
+export function findTaskLink(
+  servers: readonly FocusServer[],
+  thread: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId },
+  options?: { readonly requireFreshCheckIn?: boolean },
+): { readonly server: FocusServer; readonly link: BoardTaskLink } | null {
+  let fallback: { readonly server: FocusServer; readonly link: BoardTaskLink } | null = null;
+  for (const server of orderServersForSharedTasks(servers, thread.environmentId)) {
+    const { board } = server;
+    if (!board || board.environmentId !== server.environmentId) continue;
+    if (
+      options?.requireFreshCheckIn &&
+      (server.status !== "live" || board.sources.checkin.status !== "fresh")
+    )
+      continue;
+    const link = board.taskLinks?.find(
+      (t) =>
+        t.threadId === thread.threadId && taskLinkEnvironmentId(board, t) === thread.environmentId,
+    );
+    if (!link) continue;
+    if (server.environmentId === thread.environmentId) return { server, link };
+    fallback ??= { server, link };
+  }
+  return fallback;
+}
+
 export function threadRosterKey(
   thread: Pick<EnvironmentThreadShell, "id" | "environmentId">,
   servers: readonly FocusServer[],
 ) {
-  const board = servers.find((s) => s.environmentId === thread.environmentId)?.board;
-  const link =
-    board?.environmentId === thread.environmentId
-      ? board.taskLinks?.find((t) => t.threadId === thread.id)
-      : undefined;
-  return link ? taskRosterKey(link.nodeId) : `thread:${thread.environmentId}:${thread.id}`;
+  const match = findTaskLink(servers, { environmentId: thread.environmentId, threadId: thread.id });
+  return match ? taskRosterKey(match.link.nodeId) : `thread:${thread.environmentId}:${thread.id}`;
 }
 
 export function focusRosterKey(row: FocusRow) {
@@ -458,18 +485,12 @@ export function settlementTask(
   environmentId: EnvironmentId,
   threadId: ThreadId,
 ) {
-  const server = servers.find((s) => s.environmentId === environmentId);
-  if (
-    server?.status !== "live" ||
-    server.board?.environmentId !== environmentId ||
-    server.board.sources.checkin.status !== "fresh"
-  )
-    return null;
-  const link = server.board.taskLinks?.find((t) => t.threadId === threadId);
-  if (!link?.settlement) return null;
+  const match = findTaskLink(servers, { environmentId, threadId }, { requireFreshCheckIn: true });
+  const link = match?.link;
+  if (!match || !link?.settlement) return null;
   const errand = link.errand === true;
   const subject = {
-    environmentId,
+    environmentId: match.server.environmentId,
     nodeId: link.nodeId,
     expectedRevision: link.settlement.revision,
   };
@@ -491,7 +512,7 @@ export function threadActions(
   const { environmentId, threadId } = thread;
   const server = servers.find((s) => s.environmentId === environmentId);
   const board = server?.board;
-  const task = board?.taskLinks?.find((t) => t.threadId === threadId);
+  const task = findTaskLink(servers, thread)?.link;
   const linked = (i: FocusIncident) => i.threadId === threadId && i.environmentId === environmentId;
   const watch =
     server?.status === "live" && board?.sources.pager.status === "fresh"
@@ -829,14 +850,24 @@ export function isFactoryThread(
 ): boolean {
   if (thread.isFactory === true) return true;
   if (!servers) return false;
-  const server = servers.find((s) => s.environmentId === thread.environmentId);
-  const board = server?.board;
-  if (!board || board.environmentId !== thread.environmentId) return false;
-  return (
-    (board.factoryThreadIds?.includes(thread.id) ?? false) ||
-    (board.taskLinks?.some((link) => link.threadId === thread.id && link.domain === "factory") ??
-      false)
-  );
+  for (const { board, environmentId } of servers) {
+    if (!board || board.environmentId !== environmentId) continue;
+    if (
+      environmentId === thread.environmentId &&
+      (board.factoryThreadIds?.includes(thread.id) ?? false)
+    )
+      return true;
+    if (
+      board.taskLinks?.some(
+        (link) =>
+          link.domain === "factory" &&
+          link.threadId === thread.id &&
+          taskLinkEnvironmentId(board, link) === thread.environmentId,
+      )
+    )
+      return true;
+  }
+  return false;
 }
 
 /** The threads outside the Factory, as the Chats list shows them. */
@@ -851,7 +882,12 @@ export function selectChatThreads<
       factory.add(scopedThreadKey({ environmentId, threadId }));
     for (const link of board.taskLinks ?? [])
       if (link.domain === "factory")
-        factory.add(scopedThreadKey({ environmentId, threadId: link.threadId }));
+        factory.add(
+          scopedThreadKey({
+            environmentId: taskLinkEnvironmentId(board, link),
+            threadId: link.threadId,
+          }),
+        );
   }
   return threads.filter(
     (thread) =>
@@ -998,15 +1034,17 @@ export function selectFocus(input: {
       factoryThreadKeys.add(scopedThreadKey({ environmentId, threadId }));
     }
     for (const link of board.taskLinks ?? []) {
+      const linkEnv = taskLinkEnvironmentId(board, link);
+      if (input.environmentId && linkEnv !== input.environmentId) continue;
       if (link.domain === "factory") {
-        factoryThreadKeys.add(scopedThreadKey({ environmentId, threadId: link.threadId }));
+        factoryThreadKeys.add(scopedThreadKey({ environmentId: linkEnv, threadId: link.threadId }));
       }
     }
   }
   const permitted = (t: EnvironmentThreadShell) =>
     !t.archivedAt &&
     !t.deletedAt &&
-    byEnvironment.has(t.environmentId) &&
+    (!input.environmentId || t.environmentId === input.environmentId) &&
     (t.isFactory === true || factoryThreadKeys.has(keyOf(t)));
   // The lineup is dealt across every project, then the shelves show the scoped part of it.
   const threadInScope = (thread: EnvironmentThreadShell) =>
@@ -1035,14 +1073,19 @@ export function selectFocus(input: {
       )
         incidents.add(scopedThreadKey({ environmentId, threadId: i.threadId }));
     for (const t of board.taskLinks ?? []) {
-      const key = scopedThreadKey({ environmentId, threadId: t.threadId });
-      tasks.set(key, t);
+      const linkEnv = taskLinkEnvironmentId(board, t);
+      if (input.environmentId && linkEnv !== input.environmentId) continue;
+      const key = scopedThreadKey({ environmentId: linkEnv, threadId: t.threadId });
+      if (!tasks.has(key) || linkEnv === environmentId) tasks.set(key, t);
       linkedNodeIds.add(t.nodeId);
       // Completed links may only be present in the older, settled shell pages.
       if (t.phase === "completed") {
         const thread = known.get(key);
         if (thread && permitted(thread)) listed.set(key, thread);
-      } else if (t.queueTopAt || t.domain === "factory") admit(key, "now");
+      } else if (t.queueTopAt || t.domain === "factory") {
+        // Cross-machine threads may live on a computer not connected here; admit without false partial banners.
+        if (linkEnv === environmentId || known.has(key)) admit(key, "now");
+      }
     }
     for (const row of board.stages ?? []) {
       const key = scopedThreadKey({ environmentId, threadId: row.threadId });
@@ -1130,7 +1173,7 @@ export function selectFocus(input: {
     if (!human && !explicitlyLocked && (thread.settledOverride === "settled" || thread.settledAt))
       continue;
     if (!explicit && !explicitlyLocked && effectiveSnoozed(thread, { now: input.now })) continue;
-    const state = byEnvironment.get(thread.environmentId)!;
+    const state = byEnvironment.get(thread.environmentId);
     const slot = slots.get(key);
     const wait = waits.get(key);
     const run = thread.latestRun;
@@ -1217,7 +1260,7 @@ export function selectFocus(input: {
       inRoster: false,
       ...(priority ? { priority } : {}),
       ...(errand ? { errand } : {}),
-      receded: state.status !== "live",
+      receded: state ? state.status !== "live" : false,
       deadlineAt:
         wall?.deadlineAt ?? record?.checkAfter ?? wait?.deadlineAt ?? slot?.deadlineAt ?? null,
       ...(wall ? { wall: wall.kind } : {}),

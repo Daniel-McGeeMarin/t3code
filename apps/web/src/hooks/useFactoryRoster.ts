@@ -32,11 +32,13 @@ const lockedThreads = Atom.make((get) => {
     if (!board || board.environmentId !== environmentId) continue;
     const links = board.taskLinks?.filter((link) => locked.has(taskRosterKey(link.nodeId)));
     if (!links?.length) continue;
-    const shell = get(environmentSnapshotAtom(environmentId));
-    if (!shell) continue;
-    for (const { threadId } of links)
-      if (!shell.threads.some((thread) => thread.id === threadId))
-        get(threadFamilies.mountAtom(environmentId, threadId, "focus"));
+    for (const link of links) {
+      const targetEnv = link.environmentId ?? environmentId;
+      const shell = get(environmentSnapshotAtom(targetEnv));
+      if (!shell) continue;
+      if (!shell.threads.some((thread) => thread.id === link.threadId))
+        get(threadFamilies.mountAtom(targetEnv, link.threadId, "focus"));
+    }
   }
   return null;
 }).pipe(Atom.setIdleTTL(0));

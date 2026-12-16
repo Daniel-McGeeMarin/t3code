@@ -38,8 +38,10 @@ import {
   focusLanes,
   focusRowKey,
   focusRowLabel,
+  isFactoryThread,
   isFocusTaskRow,
   isFocusThreadRow,
+  settlementTask,
   taskPriorityTag,
   supportsFocus,
   focusCountdown,
@@ -1797,5 +1799,51 @@ describe("Focus", () => {
       "idle-linked",
       "f-unstarted",
     ]);
+  });
+
+  it("treats Factory threads living on another computer as first-class across Lineup, Queue, Chats, and settlement", () => {
+    const remoteThread = shell("remote-packing", b, false);
+    const remoteChat = shell("remote-chat", b, false);
+    const strip: FactoryOpsStrip = {
+      ...board(a),
+      factoryThreadIds: [],
+      taskLinks: [
+        {
+          environmentId: b,
+          threadId: remoteThread.id,
+          nodeId: "cross-machine-task",
+          domain: "factory",
+          mode: "ship",
+          phase: "idle",
+          priority: "p1",
+          settlement: { landmark: "Packing", revision: 4 },
+        },
+      ],
+    };
+    const servers: FocusServer[] = [{ environmentId: a, status: "live", board: strip }];
+
+    expect(isFactoryThread(remoteThread, servers)).toBe(true);
+    expect(isFactoryThread(remoteChat, servers)).toBe(false);
+    expect(selectChatThreads([remoteThread, remoteChat], servers)).toEqual([remoteChat]);
+    expect(threadRosterKey(remoteThread, servers)).toBe("node:cross-machine-task");
+    expect(settlementTask(servers, b, remoteThread.id)?.doneInput).toMatchObject({
+      environmentId: a,
+      nodeId: "cross-machine-task",
+    });
+
+    const view = selectFocus({
+      servers,
+      threads: [remoteThread, remoteChat],
+      allThreads: [remoteThread, remoteChat],
+      roster: {
+        size: 4,
+        locked: ["node:cross-machine-task"],
+        benched: [],
+        emptySlots: 0,
+      },
+      now,
+    });
+    expect(view.shelves.now.rows.map(rowId)).toEqual(["remote-packing"]);
+    expect(view.shelves.now.status).toBe("live");
   });
 });

@@ -163,28 +163,38 @@ export function createFocusEnvironmentAtoms<R, E>(
   // Cold shells omit older settled threads and idle children. Mount only
   // missing families, using the raw shell to avoid unmounting our own results.
   const mountRows = Atom.make((get) => {
+    const neededByEnv = new Map<EnvironmentId, Set<ThreadId>>();
+    const need = (env: EnvironmentId, id: ThreadId) => {
+      let set = neededByEnv.get(env);
+      if (!set) {
+        set = new Set();
+        neededByEnv.set(env, set);
+      }
+      set.add(id);
+    };
     for (const server of get(servers)) {
       if (!server.board) continue;
       const { needsYou, activeSlots, reviews, incidents } = server.board;
-      const needed = new Set(
-        [...needsYou, ...activeSlots.items, ...(reviews ?? [])].map((item) => item.threadId),
-      );
+      for (const item of [...needsYou, ...activeSlots.items, ...(reviews ?? [])])
+        need(server.environmentId, item.threadId);
       for (const task of server.board.taskLinks ?? [])
-        if (task.crammedAt || task.queueTopAt) needed.add(task.threadId);
+        if (task.crammedAt || task.queueTopAt || task.environmentId)
+          need(task.environmentId ?? server.environmentId, task.threadId);
       for (const incident of incidents)
         if (
           incident.threadId &&
           (!incident.environmentId || incident.environmentId === server.environmentId)
         )
-          needed.add(incident.threadId);
-      if (!needed.size) continue;
-      const shell = get(snapshot(server.environmentId));
+          need(server.environmentId, incident.threadId);
+    }
+    for (const [env, needed] of neededByEnv) {
+      const shell = get(snapshot(env));
       if (!shell) continue;
       for (const row of shell.threads) {
         needed.delete(row.id);
         if (needed.size === 0) break;
       }
-      for (const id of needed) get(mountFamily(server.environmentId, id, "focus"));
+      for (const id of needed) get(mountFamily(env, id, "focus"));
     }
     return null;
   }).pipe(Atom.setIdleTTL(0), Atom.withLabel("focus:missing-threads"));
