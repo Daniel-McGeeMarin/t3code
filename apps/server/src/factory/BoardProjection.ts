@@ -51,6 +51,10 @@ export interface Feed {
     string,
     import("effect/Effect").Effect<void, import("./ThreadLedger.ts").FactoryError>
   >;
+  readonly silences?: ReadonlyMap<
+    string,
+    import("effect/Effect").Effect<void, import("./ThreadLedger.ts").FactoryError>
+  >;
   readonly generationBySource?: ReadonlyMap<string, string>;
   readonly incidentThreadIds?: ReadonlyMap<string, readonly string[]>;
   readonly intakeCount?: number;

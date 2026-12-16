@@ -174,6 +174,7 @@ export const make = Effect.gen(function* () {
       ...projectBoard(environmentId, current, rows, links, at),
       workflows: current.workflows.rows,
       dismissals: current.pager.dismissals,
+      silences: current.pager.silences,
       generationBySource: current.pager.generationBySource,
     };
   });
@@ -249,19 +250,21 @@ export const make = Effect.gen(function* () {
     FactoryGraphActionResult,
     FactoryError | import("effect/sql/SqlError").SqlError
   > {
-    const { board, dismissals } = yield* refresh("submit");
+    const { board, dismissals, silences } = yield* refresh("submit");
     const incident = [...board.incidents, ...(board.customerWatchHistory ?? [])].find(
       (i) => i.generation === input.generation,
     );
-    // Silencing quiets a siren and changes no incident state, so a newer
-    // revision or a blind detector never holds it back.
+    // Silencing quiets a siren on an OPEN incident generation only — never let a
+    // historical card silence a newer generation of the same key.
     if (input.action === "silence_incident") {
-      if (!incident)
+      const openIncident = board.incidents.find((i) => i.generation === input.generation);
+      const silenceAction = openIncident ? silences?.get(openIncident.generation) : undefined;
+      if (!openIncident || !silenceAction)
         return yield* new FactoryError({
           status: 409,
-          message: "The incident changed. Refresh the War Room.",
+          message: "Only an open incident generation can be silenced. Refresh the War Room.",
         });
-      yield* Pager.silence(io, incident.id);
+      yield* silenceAction;
       return { environmentId, nodeId: null };
     }
     if (

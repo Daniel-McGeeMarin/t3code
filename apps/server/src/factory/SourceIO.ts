@@ -44,7 +44,7 @@ try:
         req=urllib.request.Request(url+"/v1/"+sys.argv[2],data=sys.stdin.buffer.read() or None,headers=headers)
         with urllib.request.urlopen(req,timeout=5) as res: print(res.read().decode())
 except urllib.error.HTTPError as ex:
-    if sys.argv[1]=="hub" and ex.code==409:
+    if ex.code in (400, 404, 409):
         with contextlib.suppress(ValueError, OSError, EOFError):
             raw=ex.read()
             body=json.loads(gzip.decompress(raw) if ex.headers.get("Content-Encoding")=="gzip" else raw)
@@ -75,28 +75,29 @@ export const make = Effect.gen(function* () {
     ) {
       const unauthorized =
         result.code === 77 || /\b(?:401|403|unauthorized|forbidden)\b/i.test(result.stderr);
-      if (args[3] === "hub") {
+      if (args[3] === "hub" || args[3] === "pager") {
+        const label = args[3] === "hub" ? "Check-In" : "Pager";
+        const raw = result.stdout.trim();
+        const parsed = decodeConflictPayload(raw);
+        const code = parsed._tag === "Some" ? (parsed.value.code ?? "") : raw;
+        const detail = parsed._tag === "Some" ? (parsed.value.error ?? "").trim() : "";
         if (result.code === 64)
           return yield* new FactoryError({
             status: 400,
-            message: "Check-In rejected the requested change.",
+            message: detail ? `${label} rejected the request: ${detail}` : `${label} rejected the requested change.`,
           });
         if (result.code === 66)
           return yield* new FactoryError({
             status: 404,
-            message: "Check-In could not find this item or action.",
+            message: detail ? `${label}: ${detail}` : `${label} could not find this item or action.`,
           });
         if (result.code === 75) {
-          const raw = result.stdout.trim();
-          const parsed = decodeConflictPayload(raw);
-          const code = parsed._tag === "Some" ? (parsed.value.code ?? "") : raw;
-          const detail = parsed._tag === "Some" ? (parsed.value.error ?? "").trim() : "";
           const message =
             code === "revision_conflict"
               ? "This task was updated elsewhere and refreshed to the latest version. Try again."
               : detail
-                ? `Check-In conflict: ${detail}`
-                : "Check-In reported a conflict. Refresh and check blockers and slot capacity.";
+                ? `${label} conflict: ${detail}`
+                : `${label} reported a conflict. Refresh and try again.`;
           return yield* new FactoryError({
             status: 409,
             code,

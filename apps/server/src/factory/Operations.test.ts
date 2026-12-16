@@ -2396,7 +2396,10 @@ it.effect(
       const silence = { ...chat, action: "silence_incident", evidenceRev: 2 } as const;
       expect(yield* ops.graphAction(silence)).toEqual({ environmentId, nodeId: null });
       expect(writes.at(-1)).toBe("incidents/sample/silence");
-      expect(options.patches.at(-1)).toEqual({ reason: "silenced_in_t3_war_room" });
+      expect(options.patches.at(-1)).toEqual({
+        reason: "silenced_in_t3_war_room",
+        generation: expect.anything(),
+      });
       expect(
         yield* Effect.flip(ops.graphAction({ ...silence, generation: generationOf("gone", "x") })),
       ).toMatchObject({ status: 409 });

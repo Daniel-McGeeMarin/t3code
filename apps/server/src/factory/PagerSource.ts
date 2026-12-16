@@ -71,7 +71,14 @@ const response = decode(
   "Pager",
   Schema.Struct({
     ok: Schema.Literal(true),
-    alarms: Schema.Array(Schema.Struct({ incident_id: id, who: optionalText, line: optionalText })),
+    alarms: Schema.Array(
+      Schema.Struct({
+        incident_id: Schema.optional(id),
+        key: Schema.optional(id),
+        who: optionalText,
+        line: optionalText,
+      }),
+    ),
     incidents: Schema.Array(
       Schema.Struct({
         id,
@@ -184,11 +191,12 @@ function isObservation(row: { phase?: unknown; fire_at?: unknown; fault_class: s
   );
 }
 
-/** Quiets the outage siren for one incident. The response box makes it idempotent. */
-export const silence = (io: SourceIO, incidentKey: string) =>
+/** Quiets the outage siren for one incident generation. The response box makes it idempotent. */
+export const silence = (io: SourceIO, incidentKey: string, generation?: string | number) =>
   io
     .pager("incidents/" + encodeURIComponent(incidentKey) + "/silence", {
       reason: "silenced_in_t3_war_room",
+      ...(generation === undefined ? {} : { generation }),
     })
     .pipe(Effect.flatMap(confirmed), Effect.asVoid);
 export const isPagerAction = (id: string) => id.startsWith(mitigationPrefix);
@@ -223,10 +231,18 @@ export const read = Effect.fn("PagerSource.read")(function* (
     ],
     { concurrency: 2 },
   );
-  const alarms = new Map(pager.alarms.map((alarm) => [String(alarm.incident_id), alarm]));
+  const alarms = new Map(
+    pager.alarms
+      .map((alarm) => [String(alarm.incident_id ?? alarm.key ?? ""), alarm] as const)
+      .filter(([k]) => Boolean(k)),
+  );
   const rows: Candidate[] = [];
   const incidents: FocusIncident[] = [];
   const dismissals = new Map<
+    string,
+    Effect.Effect<void, import("./ThreadLedger.ts").FactoryError>
+  >();
+  const silences = new Map<
     string,
     Effect.Effect<void, import("./ThreadLedger.ts").FactoryError>
   >();
@@ -511,6 +527,8 @@ export const read = Effect.fn("PagerSource.read")(function* (
           })
           .pipe(Effect.flatMap(confirmed), Effect.asVoid),
       );
+    if (!closed)
+      silences.set(generation, silence(io, key, i.generation ?? i.fencing_token));
     byGeneration.set(generation, incident);
     incidents.push(incident);
   }
@@ -529,6 +547,7 @@ export const read = Effect.fn("PagerSource.read")(function* (
       { id: child.id, generation, title: child.title, startedAt: child.startedAt },
     ];
     dismissals.delete(generation);
+    silences.delete(generation);
     incidentThreadIds.delete(generation);
   }
   return {
@@ -537,6 +556,7 @@ export const read = Effect.fn("PagerSource.read")(function* (
     generationBySource,
     incidentThreadIds,
     dismissals,
+    silences,
     status: fresh ? "fresh" : "stale",
     asOf,
     detectors: detectorCoverage(health),
