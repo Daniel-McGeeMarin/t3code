@@ -22,8 +22,9 @@ export const make = Effect.gen(function* () {
           ON run.workflow = 'incident' AND run.idempotency_key = fire.value
         JOIN workflow_steps AS step ON step.rowid = (
           SELECT rowid FROM workflow_steps
-          WHERE run_id = run.run_id AND kind = 'agent' AND name GLOB 'diagnose-*'
-            AND thread_id GLOB 'workflow:*'
+          WHERE run_id = run.run_id AND kind = 'agent' AND thread_id GLOB 'workflow:*'
+            AND name NOT GLOB 'stage1-*' AND name NOT GLOB 'repair-*'
+            AND name NOT GLOB 'fix-*' AND name NOT GLOB 'root-cause-pr*'
           ORDER BY started_at DESC, rowid DESC LIMIT 1
         )
         JOIN orchestration_v2_projection_threads t ON t.thread_id = step.thread_id

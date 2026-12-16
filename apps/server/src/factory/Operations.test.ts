@@ -2563,9 +2563,9 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect(
-  "opens only the current responder during its first turn and dismisses at the reviewed revision",
-  () =>
+it.effect.each(["command-0", "diagnose-novel-1"])(
+  "opens only the current responder during %s and dismisses at the reviewed revision",
+  (responder) =>
     Effect.gen(function* () {
       const { ops, options, launched, writes, sql } = yield* setup;
       const store = yield* WorkflowStore.make;
@@ -2618,20 +2618,15 @@ it.effect(
       );
       yield* start("private");
       yield* store.runTags("private", ["incident", "sample", "phase:active-fire"]);
-      yield* store.stepStarted("private", "diagnose-novel-1", "agent");
+      yield* store.stepStarted("private", responder, "agent");
       const ref = "incident:" + generation;
       yield* sql`INSERT INTO factory_launches(ref, thread_id) VALUES(${ref}, 'root')`;
       expect(yield* Effect.flip(ops.graphAction(chat))).toMatchObject({
         status: 409,
         message: "Responder is still starting up — try again in a second.",
       });
-      const legacy = yield* thread("workflow:legacy");
-      yield* store.stepThread("private", "diagnose-novel-1", legacy.threadId, environmentId, "old");
-      expect(yield* ops.graphAction(chat)).toMatchObject({ threadId: legacy.threadId });
-
       const { threadId } = yield* thread("workflow:current");
-      yield* store.stepStarted("private", "command-0", "agent");
-      yield* store.stepThread("private", "command-0", threadId, environmentId, "turn");
+      yield* store.stepThread("private", responder, threadId, environmentId, "turn");
       const other = yield* thread("workflow:other");
       for (const step of ["stage1-classify", "repair-0", "fix-0", "root-cause-pr"]) {
         yield* store.stepStarted("private", step, "agent");
