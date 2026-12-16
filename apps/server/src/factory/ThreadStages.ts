@@ -10,22 +10,19 @@ import {
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
+import { invalid, nowIso } from "./ThreadLedger.ts";
 
 const rules = {
-  plan: 'Align briefly with the human on scope, tradeoffs, and verification. Wait for approval before implementing. Once they choose Send to work or clearly authorize execution in chat (for example, "1 + 2" or "go"), call t3_thread_stage(stage:"working") and execute. For clarifying questions or open choices, stay in plan.',
+  plan: 'Align briefly with the human on scope, tradeoffs, and verification. Wait for approval before implementing. Once they clearly authorize execution in chat (for example, "1 + 2" or "go"), call t3_thread_stage(stage:"working") and execute. For clarifying questions or open choices, stay in plan.',
   working:
-    'You are an agile Factory coding agent. Work in your worktree on Graphide code, run fast local/remote tests for your change, open a PR on GitHub with a short structured footer linking this T3 thread, Check-In task ID, sibling tasks, and commit lineage trailers, comment `/merge` to enqueue on `graphide-mq`, and close/settle yourself immediately with t3_thread_organize(action:"settle"). NEVER manage rollout, Dev/Prod deploys, or post-merge reviews; the Factory pipeline handles CI, playback, rollout, kill-switches, and async post-merge review automatically. For an external wait call t3_thread_stage(stage:"waiting", waitingOn:"specific reason", waitingOnKind?, waitingOnRef?, checkAfter?). Only call t3_thread_stage(stage:"review", verdict, whatChanged, verified, risk, decisionNeeded) when explicitly asked for a check-in or genuinely blocked on a human decision.',
+    'You are an agile Factory coding agent. Work in your worktree, run fast local/remote tests for your change, open a PR on GitHub with a short structured footer linking this T3 thread, Check-In task ID, sibling tasks, and commit lineage trailers, comment `/merge` to enqueue, and close/settle yourself immediately with t3_thread_organize(action:"settle"). NEVER manage rollout, Dev/Prod deploys, or post-merge reviews; the Factory pipeline handles CI, playback, rollout, kill-switches, and async post-merge review automatically. For an external wait call t3_thread_stage(stage:"waiting", waitingOn:"specific reason", waitingOnKind?, waitingOnRef?, checkAfter?). Only call t3_thread_stage(stage:"review", verdict, whatChanged, verified, risk, decisionNeeded) when explicitly asked for a check-in or genuinely blocked on a human decision.',
   waiting:
     'Stay quiet until the external condition resolves. Bind waitingOnKind ("todo"|"delegate"|"pr"|"ci"|"thread") and waitingOnRef when waiting on a tracked ref for automatic wake, and optionally set checkAfter as an ISO 8601 timestamp with a time zone. Do not interrupt the human. When it resolves call t3_thread_stage(stage:"working") and resume.',
   review:
-    'Wait for the human to choose Ship & settle, Send to work, Replan, or Park. Answer clarifying questions briefly and stay in review. Do not edit code in response to a question. On clear chat approval (e.g. "ship it" or "go"), call t3_thread_stage(stage:"shipping") and enqueue the PR on `graphide-mq` with `/merge` then settle. If more work is requested, call t3_thread_stage(stage:"working") and execute it.',
+    'Wait for the human to decide in chat. Answer clarifying questions briefly and stay in review. Do not edit code in response to a question. On clear chat approval (e.g. "ship it" or "go"), call t3_thread_stage(stage:"shipping") and enqueue the PR with `/merge` then settle. If more work is requested, call t3_thread_stage(stage:"working") and execute it.',
   shipping:
-    'Open or update the PR with a short structured footer linking this T3 thread, Check-In task ID, sibling tasks, and commit lineage trailers, comment `/merge` to enqueue on `graphide-mq`, post the task report with hub todos report and mark done with hub todos done if linked, and immediately settle this thread with t3_thread_organize(action:"settle"). NEVER manage rollout, Dev/Prod deploys, or post-merge reviews; the Factory pipeline handles CI, playback, rollout, kill-switches, and async post-merge review automatically.',
+    'Open or update the PR with a short structured footer linking this T3 thread, Check-In task ID, sibling tasks, and commit lineage trailers, comment `/merge` to enqueue, report and complete any linked task with t3_factory_task(action:"complete", taskId, summary, reportBody), and immediately settle this thread with t3_thread_organize(action:"settle"). NEVER manage rollout, Dev/Prod deploys, or post-merge reviews; the Factory pipeline handles CI, playback, rollout, kill-switches, and async post-merge review automatically.',
 } satisfies Record<ThreadStage, string>;
-
-export const changed = () =>
-  new FactoryError({ status: 409, message: "This stage changed. Refresh before taking action." });
 
 interface Row {
   thread_id: string;
@@ -106,7 +103,7 @@ export const make = Effect.gen(function* () {
     if (!stage) return "";
     const instruction =
       stage === "working" && row?.errand
-        ? 'Carry out this errand now and verify the result. If no decision remains, finish any linked task with hub todos done and settle this thread with t3_thread_organize(action:"settle").'
+        ? 'Carry out this errand now and verify the result. If no decision remains, finish any linked task with t3_factory_task(action:"complete", taskId) and settle this thread with t3_thread_organize(action:"settle").'
         : rules[stage];
     return `<t3_thread_stage stage="${stage}">\n${instruction}\n</t3_thread_stage>`;
   });
@@ -114,7 +111,6 @@ export const make = Effect.gen(function* () {
     threadId: string,
     input: ThreadStageInput,
     runId: string | null,
-    at?: string,
   ) {
     const { stage } = input;
     const review = stage === "review";
@@ -140,7 +136,7 @@ export const make = Effect.gen(function* () {
     const field = (value?: string) => (review && value?.trim()) || null;
     const [saved] = yield* sql<Row>`INSERT INTO thread_stages
       (thread_id,stage,waiting_on,waiting_on_kind,waiting_on_ref,check_after,verdict,what_changed,verified,risk,decision_needed,run_id,updated_at)
-      VALUES(${threadId},${stage},${waitingOn ?? null},${waitingOnKind},${waitingOnRef},${checkAfter},${field(input.verdict)},${field(input.whatChanged)},${field(input.verified)},${field(input.risk)},${field(input.decisionNeeded)},${runId},${at ?? (yield* nowIso)})
+      VALUES(${threadId},${stage},${waitingOn ?? null},${waitingOnKind},${waitingOnRef},${checkAfter},${field(input.verdict)},${field(input.whatChanged)},${field(input.verified)},${field(input.risk)},${field(input.decisionNeeded)},${runId},${yield* nowIso})
       ON CONFLICT(thread_id) DO UPDATE SET stage=excluded.stage,waiting_on=excluded.waiting_on,waiting_on_kind=excluded.waiting_on_kind,waiting_on_ref=excluded.waiting_on_ref,check_after=excluded.check_after,
       verdict=excluded.verdict,what_changed=excluded.what_changed,verified=excluded.verified,risk=excluded.risk,
       decision_needed=excluded.decision_needed,run_id=excluded.run_id,updated_at=excluded.updated_at RETURNING *`;
@@ -153,8 +149,7 @@ export const make = Effect.gen(function* () {
   ) {
     return yield* sql.withTransaction(
       Effect.gen(function* () {
-        // Only the turn that leaves review proves its prompt was a directive. Button
-        // decisions use write directly and may share the last question's run ID.
+        // Only the turn that leaves review proves its prompt was a directive.
         if (
           runId &&
           (input.stage === "shipping" || input.stage === "working" || input.stage === "plan")
@@ -163,27 +158,9 @@ export const make = Effect.gen(function* () {
             SELECT json_extract(r.payload_json,'$.userMessageId')
             FROM orchestration_v2_projection_runs r JOIN thread_stages s ON s.thread_id=r.thread_id
             WHERE r.run_id=${runId} AND r.thread_id=${threadId} AND s.stage='review')`;
-        const stage = yield* write(threadId, input, runId);
-        // A new packet owns its own revision, even when a review-budget prompt came first.
-        if (input.stage === "review")
-          yield* sql`DELETE FROM review_decisions WHERE thread_id=${threadId}`;
-        return stage;
+        return yield* write(threadId, input, runId);
       }),
     );
   });
-  const restore = Effect.fn("ThreadStages.restore")(function* (
-    claim: FocusStage,
-    before: FocusStage | undefined,
-  ) {
-    yield* sql.withTransaction(
-      Effect.gen(function* () {
-        const removed =
-          yield* sql`DELETE FROM thread_stages WHERE thread_id=${claim.threadId} AND stage=${claim.stage}
-        AND updated_at=${claim.updatedAt} RETURNING thread_id`;
-        if (removed.length && before)
-          yield* write(before.threadId, before, before.runId, before.updatedAt);
-      }),
-    );
-  });
-  return { initialize, discardUnlaunched, current, list, instructions, write, set, restore };
+  return { initialize, discardUnlaunched, current, list, instructions, set };
 });

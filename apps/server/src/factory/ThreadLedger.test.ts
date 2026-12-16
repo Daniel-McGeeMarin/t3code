@@ -1,4 +1,4 @@
-import { assert, it, expect } from "@effect/vitest";
+import { it, expect } from "@effect/vitest";
 import {
   AuthOrchestrationReadScope,
   CommandId,
@@ -12,7 +12,7 @@ import {
   FactoryOpsStrip,
   FactoryRecall,
 } from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
+import * as ThreadAlerts from "./ThreadAlerts.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -181,32 +181,10 @@ it.effect("review rounds are serialized and receipt replays cost nothing", () =>
     expect(results.filter((r) => r === "reserved")).toHaveLength(2);
     expect(yield* reviews.reserve("root", "a")).toBe("replay");
     const sql = yield* SqlClient.SqlClient;
-    const [pending] = yield* sql<{
-      token: string;
-    }>`SELECT token FROM review_decisions WHERE thread_id='root'`;
-    const target = { type: "review" as const, token: pending!.token };
-    const refused = ThreadLedger.invalid("Pending reply");
-    const decision = { threadId: ThreadId.make("root"), optionId: "continue" };
-    expect(
-      yield* Effect.flip(
-        reviews.decide({ ...decision, optionId: "finish" }, target, "closeout", () =>
-          Effect.fail(refused),
-        ),
-      ),
-    ).toBe(refused);
-    const stages = yield* ThreadStages.make;
-    expect(yield* stages.current("root")).toBeUndefined();
-    yield* reviews.decide(decision, target, "plan", () => Effect.void);
-    expect((yield* stages.current("root"))?.stage).toBe("plan");
-    expect(yield* reviews.reserve("root", "a")).toBe("replay");
-    expect(yield* reviews.reserve("root", "c")).toBe("reserved");
+    expect(yield* sql`SELECT 1 FROM review_decisions`).toEqual([]);
+    expect(yield* reviews.reserve("root", "d")).toBe("exhausted");
+    yield* reviews.release("root", "b");
     expect(yield* reviews.reserve("root", "d")).toBe("reserved");
-    expect(yield* reviews.reserve("root", "e")).toBe("exhausted");
-    expect(
-      yield* Effect.flip(reviews.decide(decision, target, "plan", () => Effect.void)),
-    ).toMatchObject({ status: 409 });
-    yield* reviews.release("root", "a");
-    expect(yield* reviews.reserve("root", "e")).toBe("exhausted");
     yield* reviews.release("root", "d");
     expect(yield* reviews.reserve("root", "e")).toBe("reserved");
   }).pipe(Effect.provide(Sqlite.layerMemory)),
@@ -256,7 +234,6 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const threads = yield* ThreadManagementService;
-      const sql = yield* SqlClient.SqlClient;
       const create = (id: string) =>
         threads.dispatch({
           type: "thread.create",
@@ -343,6 +320,7 @@ it.effect(
       const reviews = yield* ReviewBudgetService.make;
       yield* create("finish");
       for (const key of ["a", "b", "c"]) yield* reviews.reserve("finish", key);
+      yield* ThreadAlerts.update(ThreadId.make("finish"), "needs_human", "Confirm the release");
       const strip = yield* call("ops-strip");
       const board = yield* Effect.promise(() => strip.json()).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(FactoryOpsStrip)),
@@ -353,7 +331,7 @@ it.effect(
         threadId: item.threadId,
         id: item.id,
         revision: item.revision,
-        optionId: "finish",
+        optionId: "clear",
       };
       expect((yield* call("ops-action", action)).status).toBe(403);
       expect(
@@ -365,92 +343,9 @@ it.effect(
       expect(
         (yield* call("ops-action", { ...action, note: "x".repeat(12001) }, "operate")).status,
       ).toBe(400);
-      expect(
-        (yield* call("ops-action", { ...action, note: "  Verify the report.  " }, "operate"))
-          .status,
-      ).toBe(200);
+      expect(item.kind).toBe("needs_human");
+      expect((yield* call("ops-action", action, "operate")).status).toBe(200);
       expect((yield* call("ops-action", action, "operate")).status).toBe(409);
-      const shipping = yield* threads.getThreadProjection(ThreadId.make("finish"));
-      expect(shipping.thread.settledOverride).toBeNull();
-      expect(shipping.messages.at(-1)?.text).toContain("Verify the report.\n\nShip & settle");
-      for (const choice of ["continue", "work", "park"]) {
-        yield* create(choice);
-        for (const key of ["a", "b", "c"]) yield* reviews.reserve(choice, key);
-        const next = yield* call("ops-strip");
-        const prompt = (yield* Effect.promise(() => next.json()).pipe(
-          Effect.flatMap(Schema.decodeUnknownEffect(FactoryOpsStrip)),
-        )).needsYou[0]!;
-        expect(prompt.options.map((o) => o.id)).toEqual(["finish", "work", "continue", "park"]);
-        const answer = {
-          ...action,
-          threadId: prompt.threadId,
-          id: prompt.id,
-          revision: prompt.revision,
-          optionId: choice,
-        };
-        expect((yield* call("ops-action", answer, "operate")).status).toBe(200);
-        expect((yield* call("ops-action", answer, "operate")).status).toBe(409);
-        expect(yield* reviews.reserve(choice, "d")).toBe(
-          choice === "park" ? "exhausted" : "reserved",
-        );
-      }
-      const parked = (yield* threads.getThreadProjection(ThreadId.make("park"))).thread;
-      expect(DateTime.formatIso(parked.snoozedUntil!)).toBe("1970-01-02T00:00:00.000Z");
-      const continued = (yield* threads.getThreadProjection(ThreadId.make("continue"))).thread;
-      expect(continued.settledOverride).toBeNull();
-      expect(continued.snoozedUntil).toBeNull();
-      expect(continued.interactionMode).toBe("plan");
-      expect(yield* reviews.reserve("continue", "e")).toBe("reserved");
-      expect(yield* reviews.reserve("continue", "f")).toBe("exhausted");
-      yield* threads.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("fresh-input"),
-        messageId: MessageId.make("fresh-input"),
-        threadId: ThreadId.make("continue"),
-        createdBy: "user",
-        creationSource: "web",
-        text: "Try a different approach.",
-        attachments: [],
-        dispatchMode: { type: "queue_after_active" },
-      });
-      expect(yield* reviews.reserve("continue", "g")).toBe("reserved");
-      expect(yield* reviews.reserve("continue", "h")).toBe("reserved");
-      const currentBoard = () =>
-        call("ops-strip").pipe(
-          Effect.flatMap((res) => Effect.promise(() => res.json())),
-          Effect.flatMap(Schema.decodeUnknownEffect(FactoryOpsStrip)),
-        );
-      expect((yield* currentBoard()).needsYou).toEqual([]);
-      // Returning to plan during follow-up work must leave the plan actionable
-      // without granting another review cycle when execution resumes.
-      const workId = ThreadId.make("work");
-      yield* (yield* ThreadStages.make).set(workId, { stage: "plan" });
-      const plan = (yield* currentBoard()).planActions?.find((item) => item.threadId === workId);
-      assert.isDefined(plan);
-      const resume = {
-        ...action,
-        threadId: workId,
-        id: plan.id,
-        revision: plan.revision,
-        optionId: "work",
-      };
-      expect((yield* call("ops-action", resume, "operate")).status).toBe(200);
-      expect(yield* reviews.reserve(workId, "e")).toBe("reserved");
-      expect(yield* reviews.reserve(workId, "f")).toBe("exhausted");
-      // A final turn that cannot ship leaves the user in control.
-      yield* sql`UPDATE orchestration_v2_projection_runs SET status='failed',completed_at=${time} WHERE thread_id='finish'`;
-      const retry = (yield* currentBoard()).needsYou[0]!;
-      expect(retry.threadId).toEqual(action.threadId);
-      expect(retry.revision).not.toEqual(action.revision);
-      expect((yield* call("ops-action", action, "operate")).status).toBe(409);
-      expect(
-        (yield* call(
-          "ops-action",
-          { ...action, revision: retry.revision, optionId: "continue" },
-          "operate",
-        )).status,
-      ).toBe(200);
-      expect((yield* currentBoard()).planning).toEqual(["continue", "finish"]);
     }).pipe(Effect.provide(layer)),
 );
 
@@ -460,14 +355,11 @@ it.effect(
     Effect.gen(function* () {
       yield* thread("root");
       const reviews = yield* ReviewBudgetService.make;
-      const sql = yield* SqlClient.SqlClient;
       for (const key of ["a", "b", "c"]) yield* reviews.reserve("root", key);
       yield* message("bot", "Wake", "user", "agent");
       yield* message("agent", "Done", "assistant", "agent");
       expect(yield* reviews.reserve("root", "d")).toBe("exhausted");
-      expect(yield* sql`SELECT 1 FROM review_decisions`).toHaveLength(1);
       yield* message("human", "Try a new direction");
-      expect(yield* sql`SELECT 1 FROM review_decisions`).toHaveLength(0);
       expect(yield* reviews.reserve("root", "d")).toBe("reserved");
       expect(yield* reviews.reserve("root", "e")).toBe("reserved");
       yield* message("next", "Check one more thing");
@@ -543,7 +435,6 @@ it.effect(
         yield* stages.set(threadId, { stage: "working" });
         const working = yield* send("Proceed");
         expect(working).toContain('t3_thread_stage(stage:"review"');
-        expect(working).toContain("graphide-mq");
         expect(working).toContain("NEVER manage rollout");
         expect(working).toContain("waitingOnKind");
         yield* stages.set(threadId, {
@@ -575,11 +466,9 @@ it.effect(
         yield* stages.set(threadId, { stage: "shipping" }, approval.id);
         expect(yield* questions).toEqual([{ question_text: "What changed?" }]);
         const shipping = yield* send("Ship");
-        expect(shipping).toContain("graphide-mq");
         expect(shipping).toContain("NEVER manage rollout");
         expect(shipping).not.toContain("Prod Release Train");
-        expect(shipping).toContain("hub todos report");
-        expect(shipping).toContain("hub todos done");
+        expect(shipping).toContain('t3_factory_task(action:"complete"');
         expect(shipping).toContain('t3_thread_organize(action:"settle")');
         // Non-factory chats must NEVER receive <t3_thread_stage> instructions.
         const chatId = ThreadId.make("plain-chat");

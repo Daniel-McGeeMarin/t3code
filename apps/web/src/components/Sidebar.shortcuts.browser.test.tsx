@@ -463,284 +463,47 @@ it("guards read-only and stale decisions, requires a reason and sends only the s
   await expect.element(page.getByText("Partial", { exact: true })).toBeVisible();
 });
 
-const reviewOptions = [
-  { id: "finish", label: "Ship & settle" },
-  { id: "work", label: "Send to work" },
-  { id: "continue", label: "Replan" },
-  { id: "park", label: "Park" },
-].map((o, i) => ({ ...o, requireReason: false, recommended: i === 0 }));
-it.each(reviewOptions)(
-  "keeps the composer available and submits $label for the current review",
-  async ({ id, label }) => {
-    let board = {
-      ...data(),
-      needsYou: [
-        { ...choice, kind: "incident" as const, source: "pager" as const, options: [] },
-      ] as ReturnType<typeof data>["needsYou"],
-    };
-    const responses: unknown[] = [];
-    await using screen = await openFocus(268, {
-      ...roomy,
-      focusApi: async (request) => {
-        if (new URL(request.url).pathname === "/api/factory/ops-action") {
-          responses.push(await request.json());
-          return Response.json({ threadId, environmentId });
-        }
-        return Response.json(board);
-      },
-    });
-    // Each case reuses the environment id. Wait for this case's initial board.
-    refresh();
-    await expect.element(lineupHeader()).toHaveTextContent("Lineup6/12");
-    await expect.poll(() => screen.container.querySelector("[data-pending-decision]")).toBeNull();
-    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
-    board = {
-      ...board,
-      stages: [
-        {
-          threadId,
-          stage: "review",
-          runId: null,
-          updatedAt: board.updatedAt,
-          verdict: "Ready to release",
-          whatChanged: "Verified the rollout",
-          decisionNeeded: "Ship now?",
-        },
-      ],
-      reviews: [
-        {
-          threadId,
-          runId: null,
-          verdict: "Ready to release",
-          whatChanged: "Verified the rollout",
-          decisionNeeded: "Ship now?",
-          goal: "Release",
-          verifiedStatus: "All checks passed.",
-          sharpestRisk: "Cold start",
-          safeToClose: null,
-        },
-      ],
-      needsYou: [
-        ...board.needsYou,
-        {
-          ...choice,
-          kind: "review_budget",
-          title: "Ready for review",
-          source: "threads",
-          options: reviewOptions,
-          incidentId: null,
-        },
-      ],
-    };
-    refresh();
-    const toggle = page.getByRole("button", { name: "Ready for review", exact: true });
-    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-    await expect.element(button("Ship & settle")).toHaveTextContent("Ship & settle");
-    await expect.element(button("Park")).toBeVisible();
-    await expect.element(button("Ready to release")).toBeVisible();
-    await expect.element(button("Send to work")).toBeVisible();
-    await expect.element(button("Replan")).toBeVisible();
-    (button("Ready to release").element() as HTMLButtonElement).focus();
-    await userEvent.keyboard("{Enter}");
-    await expect.element(page.getByText("Ship now?", { exact: true })).toBeVisible();
-    expect(screen.container.querySelector("[data-review-brief] dd")?.textContent).toBe(
-      "Ready to release",
-    );
-    await userEvent.keyboard("{Enter}");
-    await toggle.click();
-    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
-    for (const { label } of reviewOptions)
-      await expect.element(page.getByRole("button", { name: label, exact: true })).toBeEnabled();
-    await toggle.click();
-    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-    await expect.element(button("Send to work")).toBeVisible();
-    await expect.element(button("Replan")).toBeVisible();
-    await expect
-      .element(page.getByRole("button", { name: "Next request" }))
-      .not.toBeInTheDocument();
-
-    await button(label).click();
-    await expect
-      .poll(() => responses)
-      .toEqual([
-        { environmentId, threadId, id: choice.id, revision: choice.revision, optionId: id },
-      ]);
-    // The refresh still returns the old revision. A successful response retires it immediately.
-    await expect.poll(() => screen.container.querySelector("[data-pending-decision]")).toBeNull();
-  },
-);
-
-it.each([
-  { stage: "plan", id: "work", label: "Send & start work", input: "click" },
-  { stage: "review", id: "work", label: "Send & work", input: "click" },
-  { stage: "review", id: "work", label: "Send & work", input: "failure" },
-  { stage: "review", id: "continue", label: "Send & replan", input: "click" },
-  { stage: "review", id: "finish", label: "Send & ship", input: "click" },
-  { stage: "plan", id: "work", label: "Send & start work", input: "Control" },
-  { stage: "review", id: "finish", label: "Send & ship", input: "Meta" },
-  { stage: "review", id: "continue", label: "Send & replan", input: "edit" },
-  { stage: "review", id: "finish", label: "Send & ship", input: "Enter" },
-  { stage: "plan", id: "work", label: "Send & start work", input: "failure" },
-  { stage: "review", id: "park", label: "Park", input: "click" },
-])("submits a $stage draft for $id via $input", async ({ stage, id, label, input }) => {
-  const plan = stage === "plan";
-  // A pending command in the fake driver holds all subsequent sends to its thread.
-  const threadId = ThreadId.make(`composer-${stage}-${id}-${input}`);
-  const fixtures = [
-    {
-      ...threadWithHistory(threadId, 1),
-      title: threads[0]!.title,
-      updatedAt: threads[0]!.updatedAt,
-    },
-    ...threads.slice(1),
-  ];
-  using _platform = vi
-    .spyOn(navigator, "platform", "get")
-    .mockReturnValue(input === "Meta" ? "MacIntel" : "Linux x86_64");
-  using _draft = {
-    [Symbol.dispose]: () =>
-      useComposerDraftStore.getState().setPrompt({ environmentId, threadId }, ""),
-  };
-  const item = {
-    ...choice,
-    threadId,
-    source: "threads" as const,
-    incidentId: null,
-    id: "stage-" + id,
-    kind: plan ? ("send_to_work" as const) : ("review_budget" as const),
-    options: plan
-      ? [{ id: "work", label: "Send to work", recommended: true, requireReason: false }]
-      : reviewOptions,
-  };
-  const responses: unknown[] = [];
-  const release = Promise.withResolvers<void>();
-  await using screen = await openFocus(
-    286,
-    {
-      acceptCommands: true,
-      focusApi: async (request) => {
-        if (new URL(request.url).pathname === "/api/factory/ops-action") {
-          responses.push(await request.json());
-          if (input === "edit") await release.promise;
-          return input === "failure"
-            ? Response.json({ error: "Unable to save." }, { status: 400 })
-            : Response.json({ threadId, environmentId });
-        }
-        return Response.json({
-          ...data(),
-          needsYou: [],
-          taskLinks: [
-            {
-              threadId,
-              nodeId: "release",
-              mode: "ship",
-              phase: plan ? "idle" : "ready_for_review",
-              priority: plan ? "p0" : "p1",
-            },
-            {
-              threadId: threads[2]!.id,
-              nodeId: "startup",
-              mode: "ship",
-              phase: "idle",
-              priority: "p2",
-            },
-            {
-              threadId: threads[3]!.id,
-              nodeId: "spacing",
-              mode: "ship",
-              phase: "ready_for_review",
-              priority: "p3",
-              errand: true,
-            },
-            {
-              threadId: threads[4]!.id,
-              nodeId: "build",
-              mode: "ship",
-              phase: "idle",
-              priority: "p3",
-            },
-          ],
-          planActions: plan ? [item] : [],
-          reviewActions: plan ? [] : [item],
-          stages: [
-            { threadId, stage: plan ? "plan" : "review", runId: null, updatedAt: focusTime },
-          ],
-        });
-      },
-    },
-    fixtures,
-    threadId,
-  );
-  refresh();
-  await expect.element(button(plan ? "Send to work" : "Ship & settle")).toBeEnabled();
-  const priority = plan ? "p0" : "p1";
-  const pill = `[data-task-priority="${priority}"]`;
-  await expect.poll(() => screen.container.querySelectorAll(pill).length).toBe(1);
-  const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
-  await vi.waitFor(() =>
-    expect(sidebar.querySelector('[data-lineup-state="your_turn"]')).not.toBeNull(),
-  );
-  expect(sidebar.querySelector("[data-lineup-state] [data-task-priority]")).toBeNull();
-  const editor = page.getByTestId("composer-editor");
-  const text = plan ? "Include the mobile checks." : "Verify the release notes first.";
-  await editor.click();
-  await cdp().send("Input.insertText", { text });
-  const draft = () => readComposerDraftPrompt({ environmentId, threadId });
-  if (input === "Control" || input === "Meta") {
-    await userEvent.keyboard(`{${input}>}{Enter}{/${input}}`);
-  } else if (input === "Enter") {
-    await expect.poll(draft).toBe(text);
-    await expect.element(button(label)).toBeEnabled();
-    await userEvent.keyboard("{Enter}");
-    await expect
-      .poll(() => dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch"))
-      .toMatchObject([{ threadId, text }]);
-    expect(responses).toEqual([]);
-    return;
-  } else {
-    await expect.element(button(label)).toBeEnabled();
-    await button(label).click();
-  }
-  await expect
-    .poll(() => responses)
-    .toEqual([
+it("suppresses retired plan and review composer bars while keeping the composer clean", async () => {
+  const reviewOptions = [
+    { id: "finish", label: "Ship & settle" },
+    { id: "work", label: "Send to work" },
+    { id: "continue", label: "Replan" },
+    { id: "park", label: "Park" },
+  ].map((o, i) => ({ ...o, requireReason: false, recommended: i === 0 }));
+  const board = {
+    ...data(),
+    needsYou: [
       {
-        environmentId,
-        threadId,
-        id: item.id,
-        revision: item.revision,
-        optionId: id,
-        ...(id === "park" ? {} : { note: text }),
+        ...choice,
+        kind: "review_budget" as const,
+        title: "Ready for review",
+        source: "threads" as const,
+        options: reviewOptions,
+        incidentId: null,
       },
-    ]);
-  expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toEqual([]);
-  if (input === "edit") {
-    await editor.click();
-    await cdp().send("Input.insertText", { text: " Also check mobile." });
-    await expect.poll(draft).toContain("Also check mobile.");
-    release.resolve();
-  }
-  if (input === "failure") {
-    await expect.element(page.getByText("Unable to save.")).toBeVisible();
-  } else {
-    await expect.poll(() => screen.container.querySelector("[data-pending-decision]")).toBeNull();
-  }
-  if (input === "edit") expect(draft()).toContain("Also check mobile.");
-  else await expect.poll(draft).toBe(input === "failure" || id === "park" ? text : "");
+      {
+        ...choice,
+        id: "plan:" + threadId,
+        kind: "send_to_work" as const,
+        title: "Plan",
+        source: "threads" as const,
+        options: [{ id: "work", label: "Send to work", recommended: true, requireReason: false }],
+        incidentId: null,
+      },
+    ],
+  };
+  await using screen = await openFocus(268, {
+    ...roomy,
+    focusApi: () => Response.json(board),
+  });
+  refresh();
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup7/12");
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await expect.poll(() => screen.container.querySelector("[data-pending-decision]")).toBeNull();
 });
 
-it("sends a plan to work once and shows a waiting member's reason in its slot", async () => {
-  const plan = {
-    ...choice,
-    kind: "send_to_work" as const,
-    source: "threads" as const,
-    title: "Plan",
-    id: "plan:" + threadId,
-    incidentId: null,
-    options: [{ id: "work", label: "Send to work", recommended: true, requireReason: false }],
-  };
+it("shows a waiting member's reason in its slot", async () => {
   const base = data();
-  const replies: unknown[] = [];
   const updatedAt = base.updatedAt;
   const startedAt = DateTime.makeUnsafe(Date.parse(focusTime) - 25 * 60_000);
   const fixtures = threads.map((t, i) =>
@@ -762,17 +525,12 @@ it("sends a plan to work once and shows a waiting member's reason in its slot", 
     310,
     {
       ...roomy,
-      focusApi: async (request) => {
-        if (new URL(request.url).pathname === "/api/factory/ops-action") {
-          replies.push(await request.json());
-          return Response.json({ threadId, environmentId });
-        }
-        return Response.json({
+      focusApi: () =>
+        Response.json({
           ...base,
           needsYou: [],
-          planActions: replies.length ? [] : [plan],
           stages: [
-            { threadId, stage: replies.length ? "working" : "plan", updatedAt, runId: null },
+            { threadId, stage: "working", updatedAt, runId: null },
             {
               threadId: threads[2]!.id,
               stage: "waiting",
@@ -782,26 +540,18 @@ it("sends a plan to work once and shows a waiting member's reason in its slot", 
             },
             { threadId: threads[3]!.id, stage: "working", updatedAt, runId: null },
           ],
-        });
-      },
+        }),
     },
     fixtures,
   );
   refresh();
-  await expect.element(button("Send to work")).toBeEnabled();
-  await button("Send to work").click();
-  await expect
-    .poll(() => replies)
-    .toEqual([{ threadId, environmentId, id: plan.id, revision: plan.revision, optionId: "work" }]);
-  refresh();
-  await expect.element(button("Send to work")).not.toBeInTheDocument();
   await vi.waitFor(() =>
     expect(screen.container.querySelector("[data-waiting-on]")?.textContent).toContain("CI checks"),
   );
   const row = screen.container.querySelector("[data-waiting-on]")!.previousElementSibling!;
   expect(row.textContent).toContain(threads[2]!.title);
-  expect(row.textContent).not.toContain("Done");
   expect(row.querySelector('[data-lineup-state="agent_busy"]')).not.toBeNull();
+  expect(row.querySelector('[data-lineup-state="done"]')).toBeNull();
   expect(row.querySelector("[data-focus-badge]")).toBeNull();
   await expect.element(lineupHeader()).toHaveTextContent("Lineup7/12");
 });

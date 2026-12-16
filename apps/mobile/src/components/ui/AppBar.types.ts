@@ -17,6 +17,18 @@ export interface AppBarAction {
   readonly iconScale?: number;
   /** Android: always in the overflow menu, never a toolbar button. */
   readonly overflowOnly?: boolean;
+  /**
+   * Text for a primary action, such as "Done". A labelled action never moves to the overflow menu.
+   * Android draws a pill of the icon and label; iOS draws the label as a text bar button.
+   */
+  readonly label?: string;
+  /**
+   * A short tag beside the icon, such as a priority. It keeps the action in the bar like a label.
+   * iOS draws the icon alone, so put the tag in `accessibilityLabel` too.
+   */
+  readonly badge?: string;
+  /** How a labelled or badged action reads: a call to act, or a state that already holds. */
+  readonly tone?: "neutral" | "accent" | "success";
   /** iOS: false shares one glass capsule with neighbouring items. Defaults to true. */
   readonly separateBackground?: boolean;
 }

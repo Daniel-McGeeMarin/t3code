@@ -35,6 +35,19 @@ import {
 import { decode, type SourceIO } from "./SourceIO.ts";
 import { compact, encodeJson, FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
 
+export type GraphAction =
+  | (Exclude<FactoryGraphAction, { generation: string }> & {
+      completionNote?: string;
+      reparent?: boolean;
+    })
+  | {
+      action: "link_thread";
+      nodeId: string;
+      environmentId: FactoryGraphAction["environmentId"];
+      threadId: ThreadId;
+      expectedRevision?: number;
+    };
+
 const decodeModel = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
 const reservation = decode(
   "Check-In reservation",
@@ -574,7 +587,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
   });
 
   return Effect.fn("GraphActions.apply")(function* (
-    input: Exclude<FactoryGraphAction, { generation: string }>,
+    input: GraphAction,
   ): Effect.fn.Return<
     FactoryGraphActionResult,
     FactoryError | import("effect/sql/SqlError").SqlError
@@ -618,7 +631,12 @@ export const make = Effect.fn("GraphActions.make")(function* (
       return yield* start(input, current);
     }
     if (action === "send_to_parent") return yield* sendToParent(input, current);
-    if ("title" in input) return yield* create(input);
+    if ("title" in input)
+      return yield* create(
+        input.action === "attach_child" && !input.domain
+          ? { ...input, domain: taskDomain(current) }
+          : input,
+      );
     const expected = currentRevision(current);
     const post = (verb: string, data: object = {}) =>
       io.todo("POST", "/" + nodeId + "/" + verb, { ...data, ...expected }).pipe(
@@ -627,6 +645,32 @@ export const make = Effect.fn("GraphActions.make")(function* (
       );
     let result: Todo;
     switch (input.action) {
+      case "link_thread": {
+        const { threadId } = input;
+        const [thread] = yield* sql`SELECT 1 FROM orchestration_v2_projection_threads
+          WHERE thread_id=${threadId} AND deleted_at IS NULL`;
+        if (!thread) return yield* invalid("Choose a thread on this server.");
+        result = yield* post("threads", {
+          thread_id: threadId,
+          environment_id: environmentId,
+          role:
+            primaryTaskThread(current, environmentId) === threadId || !taskLinks(current).length
+              ? "primary"
+              : "related",
+          status: "working",
+        });
+        if (
+          result.id !== nodeId ||
+          !taskLinks(result).some(
+            (link) => link.thread_id === threadId && link.environment_id === environmentId,
+          )
+        )
+          return yield* conflict();
+        if (taskDomain(result) === "factory")
+          yield* sql`UPDATE orchestration_v2_projection_threads SET is_factory=1
+            WHERE thread_id=${threadId} AND deleted_at IS NULL`;
+        return { environmentId, nodeId, threadId };
+      }
       case "rename": {
         const landmark = input.landmark.trim();
         if (!landmark) return yield* invalid("Enter a short task name.");
@@ -782,7 +826,11 @@ export const make = Effect.fn("GraphActions.make")(function* (
             WHERE thread_id=${threadId} AND deleted_at IS NULL AND json_extract(payload_json,'$.settledOverride')='settled'`;
           if (!settled) return yield* conflict();
         }
-        result = yield* post("done", input.settlement ? { notify_requester: false } : {});
+        if (current.status === "done") return { environmentId, nodeId };
+        result = yield* post("done", {
+          ...(input.settlement ? { notify_requester: false } : {}),
+          ...(input.completionNote ? { completion_note: input.completionNote } : {}),
+        });
         if (result.status !== "done") return yield* conflict();
         break;
       case "save_prompt": {
@@ -817,7 +865,10 @@ export const make = Effect.fn("GraphActions.make")(function* (
           return yield* invalid("Choose another task and a dependency type.");
         const link = action === "link";
         if (edgeKind === "parent") {
-          if ((!link || current.parent_todo_id) && current.parent_todo_id !== targetNodeId)
+          if (
+            (!link || (current.parent_todo_id && !input.reparent)) &&
+            current.parent_todo_id !== targetNodeId
+          )
             return yield* conflict();
           // Structural parent edits belong to the child. The attach-child
           // command also reclassifies it as a task and adds a blocking edge.

@@ -178,10 +178,16 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     "focus-now",
     "v2-thread:environment-1:wait",
     "waiting-v2-thread:environment-1:wait",
-    "focus-working",
   ]);
   expect(rows(false)[1]).toMatchObject({
-    item: { rosterAction: "remove", rosterKey: "node:feedback" },
+    item: {
+      rosterAction: "remove",
+      rosterKey: "node:feedback",
+      // Factory rows never carry the Chats list's pin or High Priority.
+      pinned: false,
+      highPriority: false,
+      factory: { shelf: "lineup", taskDone: false, queuePinned: false },
+    },
   });
   expect(rows(false)[1]).toMatchObject({ item: { thread: child, taskPriority: "p1" } });
   const reviews = Array.from({ length: 12 }, (_, i) =>
@@ -193,7 +199,8 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     }),
   );
   const collapsed = rows(false, reviews);
-  expect(collapsed.map((i) => i.key).slice(-2)).toEqual(["focus-waiting", "focus-working"]);
+  // The queue is the last shelf: everything outside the lineup waits there.
+  expect(collapsed.at(-1)?.key).toBe("focus-waiting");
   // Three members already hold slots, so one review joins the lineup and eleven queue up.
   expect(collapsed.filter((i) => i.key.startsWith("brief-"))).toHaveLength(1);
   expect(
@@ -210,15 +217,89 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     "remove",
     ...Array.from({ length: 11 }, () => undefined),
   ]);
-  expect(rows(true).at(-2)).toMatchObject({
+  expect(rows(true).at(-1)).toMatchObject({
     type: "v2-focus",
     kind: "waitingOn",
     brief: { waitingOn: "CI results" },
   });
-  expect(rows(true).at(-3)).toMatchObject({
+  expect(rows(true).at(-2)).toMatchObject({
     type: "v2-thread",
     item: { thread: waiting, focusWaiting: true, taskPriority: "errand" },
     timeLabel: "in 3h",
+  });
+});
+
+it("holds a finished lineup member until it is unlocked, then lists it under Recently done", () => {
+  const shipped = makeThread({ id: ThreadId.make("shipped"), title: "Shipped", isFactory: true });
+  const fresh = { status: "fresh", asOf: NOW } as const;
+  const servers = [
+    {
+      environmentId,
+      status: "live",
+      board: {
+        environmentId,
+        updatedAt: NOW,
+        incidents: [],
+        taskLinks: [
+          {
+            nodeId: "ship",
+            threadId: shipped.id,
+            priority: "p1",
+            phase: "completed",
+            mode: "ship",
+            domain: "factory",
+          },
+        ],
+        needsYou: [],
+        sources: {
+          threads: fresh,
+          workflows: fresh,
+          checkin: fresh,
+          pager: fresh,
+          outgoing: fresh,
+          handoffs: fresh,
+        },
+        activeSlots: { used: 0, cap: 4, items: [] },
+      },
+    },
+  ] as const;
+  const rows = (locked: string[], recentExpanded: boolean) => {
+    const layout = buildThreadListV2Items({
+      threads: [shipped],
+      environmentId: null,
+      now: NOW,
+      searchQuery: "",
+      focus: {
+        servers,
+        expanded: defaultFocusExpansion,
+        roster: { size: 4, locked, benched: [], emptySlots: 0 },
+        recent: { expanded: recentExpanded, limit: 8 },
+      },
+    });
+    return buildThreadListV2ListItems({
+      items: layout.items,
+      focus: layout.focus,
+      pendingTasks: [],
+    });
+  };
+  // Locked in: the row stays in the lineup, marked done, and offers Unlock.
+  expect(rows(["node:ship"], false)).toMatchObject([
+    { key: "focus-now" },
+    {
+      key: "v2-thread:environment-1:shipped",
+      item: {
+        variant: "card",
+        rosterAction: "unlock",
+        factory: { shelf: "lineup", taskDone: true, locked: true },
+      },
+    },
+  ]);
+  // Unlocked: the shelf is closed until asked for, then lists the chat as a slim row.
+  // With nothing live the Factory reads as clean, and its history still follows.
+  expect(rows([], false).map((i) => i.key)).toEqual(["focus-empty", "focus-recent"]);
+  expect(rows([], true).at(-1)).toMatchObject({
+    key: "v2-thread:environment-1:shipped",
+    item: { variant: "slim", factory: { shelf: "recent", taskDone: true } },
   });
 });
 

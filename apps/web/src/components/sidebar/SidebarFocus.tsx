@@ -7,7 +7,7 @@ import {
 } from "@dnd-kit/core";
 import { arrayMove } from "@dnd-kit/sortable";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ResolvedKeybindingsConfig, ScopedThreadRef } from "@t3tools/contracts";
 import {
   CircleAlertIcon,
   CircleDashedIcon,
@@ -90,6 +90,8 @@ import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { shortcutLabelForCommand } from "../../keybindings";
+import { JumpHintBadge } from "./SidebarThreadRow";
 import { RosterStepper } from "./RosterStepper";
 
 export function useSidebarFocus(input: {
@@ -116,6 +118,13 @@ export function useSidebarFocus(input: {
   const available = supportsFocus(servers);
   const active = available && selected && !input.searching;
   useAtomMount(active ? focusEnvironment.mountRows : focusEnvironment.inactive);
+  // Keep the Task Graph warm in cache while Factory is available so Alt+E / Graph opens instantaneously.
+  useAtomMount(
+    available && preferredEnvironmentId
+      ? focusEnvironment.graph({ environmentId: preferredEnvironmentId })
+      : focusEnvironment.inactive,
+  );
+  const graphAction = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
   const [expanded, setExpanded] = useState(defaultFocusExpansion);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the command exists only on a sidebar connected to a supporting server
   useEffect(() => {
@@ -195,6 +204,25 @@ export function useSidebarFocus(input: {
       row.inRoster ? "remove" : view && rosterHasOpenSlot(view.roster) ? "add" : undefined,
     changeRoster: (key: string, action: "add" | "remove") =>
       action === "add" ? lineup.add(key) : lineup.remove(key),
+    completeRow: (row: FocusThreadRow, fallbackSettle: (ref: ScopedThreadRef) => void) => {
+      if (row.taskCompleted) {
+        lineup.remove(row.rosterKey);
+        return;
+      }
+      if (row.rosterKey.startsWith("node:")) {
+        const targetEnv = preferredEnvironmentId ?? row.thread.environmentId;
+        const nodeId = row.rosterKey.slice("node:".length);
+        void graphAction({
+          environmentId: targetEnv,
+          input: { environmentId: targetEnv, nodeId, action: "done" },
+        }).then((result) => {
+          if (result._tag === "Success") lineup.remove(row.rosterKey);
+        });
+        return;
+      }
+      fallbackSettle({ environmentId: row.thread.environmentId, threadId: row.thread.id });
+      if (row.inRoster) lineup.remove(row.rosterKey);
+    },
     resizeRoster: (delta: 1 | -1) => lineup.resize(delta, view?.roster ?? null),
     fillRoster: lineup.fill,
     toggleQueuePin: (row: FocusRow) => {
@@ -239,9 +267,31 @@ export function useSidebarFocus(input: {
 }
 type SidebarFocus = ReturnType<typeof useSidebarFocus>;
 
-export function FocusSwitch({ focus }: { focus: SidebarFocus }) {
+export function FocusSwitch({
+  focus,
+  showJumpHints = false,
+  keybindings,
+}: {
+  focus: SidebarFocus;
+  showJumpHints?: boolean;
+  keybindings?: ResolvedKeybindingsConfig;
+}) {
   const gt = useGT();
   if (!focus.available) return null;
+  const hint = (command: "sidebar.factory" | "sidebar.chats" | "graph.toggle") =>
+    showJumpHints && keybindings ? shortcutLabelForCommand(keybindings, command) : null;
+  const factoryHint = hint("sidebar.factory");
+  const chatsHint = hint("sidebar.chats");
+  const graphHint = hint("graph.toggle");
+  const renderTab = (label: ReactNode, badge: string | null) =>
+    badge ? (
+      <span className="grid place-items-center [&>*]:col-start-1 [&>*]:row-start-1">
+        <span className="invisible">{label}</span>
+        <JumpHintBadge label={badge} />
+      </span>
+    ) : (
+      label
+    );
   return (
     <div className="mx-1 mt-1.5 mb-1" data-thread-selection-safe>
       <ToggleGroup
@@ -253,13 +303,13 @@ export function FocusSwitch({ focus }: { focus: SidebarFocus }) {
         }}
       >
         <Toggle className="flex-1" value="focus">
-          <T>Factory</T>
+          {renderTab(<T>Factory</T>, factoryHint)}
         </Toggle>
         <Toggle className="flex-1" value="all">
-          <T>Chats</T>
+          {renderTab(<T>Chats</T>, chatsHint)}
         </Toggle>
         <Toggle className="flex-1" value="graph">
-          <T>Graph</T>
+          {renderTab(<T>Graph</T>, graphHint)}
         </Toggle>
       </ToggleGroup>
     </div>

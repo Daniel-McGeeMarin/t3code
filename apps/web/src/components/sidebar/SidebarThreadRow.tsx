@@ -85,6 +85,7 @@ import type { MessageResolver } from "../../i18n/messages";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useUiStateStore } from "../../uiStateStore";
+import { factoryRosterLabels } from "../../hooks/useFactoryRoster";
 import { useIsThreadHighPriority } from "../../hooks/useThreadPriority";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -708,6 +709,10 @@ type SidebarThreadRowProps = {
   focusMuted?: boolean | undefined;
   /** Rendered inside the Factory world: suppress Chat-world Pin and High-Priority indicators. */
   factorySurface?: boolean | undefined;
+  /** Whether the linked Factory task is already marked done (button unlocks from Lineup). */
+  taskCompleted?: boolean | undefined;
+  /** Factory-world Done/Unlock action replacing Chat-world Settle. */
+  onFactoryDone?: (() => void) | undefined;
   /** The one-click lineup control this row offers, with the roster key it acts on. */
   rosterAction?: "add" | "remove" | undefined;
   rosterKey?: string | undefined;
@@ -1169,6 +1174,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     event.preventDefault();
     event.stopPropagation();
     onSettle(threadRef);
+  };
+  const handleFactoryDoneClick = (event: ReactMouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    props.onFactoryDone?.();
   };
   const handleActionPointerDown = (event: ReactPointerEvent) => {
     if (!event.isPrimary || event.button !== 0) return;
@@ -2165,7 +2175,32 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         environmentId={thread.environmentId}
                       />
                     ) : null}
-                    {props.settlementSupported ? (
+                    {factorySurface ? (
+                      props.onFactoryDone ? (
+                        <SharedTooltipTrigger
+                          side="right"
+                          render={
+                            <button
+                              type="button"
+                              aria-label={
+                                props.taskCompleted
+                                  ? factoryRosterLabels.unlockDoneTooltip
+                                  : factoryRosterLabels.markDoneTooltip
+                              }
+                              onClick={handleFactoryDoneClick}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-2 text-xs text-muted-foreground hover:text-foreground"
+                            />
+                          }
+                          label={
+                            props.taskCompleted
+                              ? factoryRosterLabels.unlockDoneTooltip
+                              : factoryRosterLabels.markDoneTooltip
+                          }
+                        >
+                          <CheckIcon className="size-3" />
+                        </SharedTooltipTrigger>
+                      ) : null
+                    ) : props.settlementSupported ? (
                       <SharedTooltipTrigger
                         side="right"
                         render={
@@ -2367,7 +2402,33 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         environmentId={thread.environmentId}
                       />
                     ) : null}
-                    {props.settlementSupported ? (
+                    {factorySurface ? (
+                      props.onFactoryDone ? (
+                        <SharedTooltipTrigger
+                          side="right"
+                          render={
+                            <button
+                              type="button"
+                              aria-label={
+                                props.taskCompleted
+                                  ? factoryRosterLabels.unlockDoneTooltip
+                                  : factoryRosterLabels.markDoneTooltip
+                              }
+                              onClick={handleFactoryDoneClick}
+                              className="-mr-1 inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground"
+                            />
+                          }
+                          label={
+                            props.taskCompleted
+                              ? factoryRosterLabels.unlockDoneTooltip
+                              : factoryRosterLabels.markDoneTooltip
+                          }
+                        >
+                          <CheckIcon className="size-3.5" />
+                          {factoryRosterLabels.markDone}
+                        </SharedTooltipTrigger>
+                      ) : null
+                    ) : props.settlementSupported ? (
                       <SharedTooltipTrigger
                         side="right"
                         render={

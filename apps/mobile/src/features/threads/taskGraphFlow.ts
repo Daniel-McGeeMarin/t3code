@@ -1,0 +1,268 @@
+/**
+ * The Task Graph as a timeline: Now by priority tier, then what waits downstream, with deadline
+ * urgency on every card. The same model the desktop graph draws, so both clients sort alike.
+ */
+import {
+  rosterHasOpenSlot,
+  taskRosterKey,
+  type FocusRoster,
+} from "@t3tools/client-runtime/state/focus";
+import {
+  domainCounts,
+  factoryClusters,
+  graphLayers,
+  landmark,
+  linkedFactoryProgress,
+  nestedSubtasks,
+  openBlockers,
+  taskBand,
+  taskPhase,
+  taskPreview,
+  teammate,
+  visibleTask,
+  type GraphFilter,
+  type GraphIndex,
+  type Task,
+  type TaskBand,
+  type TaskPhase,
+  type TaskNesting,
+} from "@t3tools/client-runtime/state/task-graph";
+import { taskDomain, type FactoryGraphResponse } from "@t3tools/contracts";
+
+export type Deadline = "overdue" | "due_soon" | "upcoming";
+export type FlowFilter = GraphFilter & { deadline?: Exclude<Deadline, "upcoming"> | null };
+const day = 86_400_000;
+
+export function deadlineKind(task: Task, now: number): Deadline | undefined {
+  if (!task.deadlineAt || taskBand(task) === "completed") return;
+  const delta = Date.parse(task.deadlineAt) - now;
+  if (!Number.isFinite(delta)) return;
+  return delta <= 0 ? "overdue" : delta <= day ? "due_soon" : "upcoming";
+}
+
+// A minute tick changes countdown text. Only crossing a 24h or due boundary changes layout.
+export function deadlineEpoch(index: GraphIndex, now: number) {
+  let epoch = Number.MIN_SAFE_INTEGER;
+  for (const task of index.tasks.values()) {
+    if (!task.deadlineAt || taskBand(task) === "completed") continue;
+    const at = Date.parse(task.deadlineAt);
+    if (at <= now) epoch = Math.max(epoch, at);
+    else if (at - day <= now) epoch = Math.max(epoch, at - day);
+  }
+  return epoch;
+}
+
+export interface Entry {
+  task: Task;
+  deadline: Deadline | undefined;
+  phase: TaskPhase;
+  blockers: string[];
+  owner: string | null;
+  level: number;
+}
+
+export interface Card extends Entry {
+  deadlineRank: number;
+  children: Entry[];
+  preview: string | null;
+  eligible: boolean;
+  factory: ReturnType<typeof linkedFactoryProgress>;
+  upstream: string[];
+  downstream: string[];
+}
+
+export interface Branch {
+  sources: Task[];
+  unknown: number;
+  cards: Card[];
+}
+
+export interface Section {
+  band: TaskBand;
+  count: number;
+  rows: { priority?: string; cards: Card[]; branches?: Branch[] }[];
+}
+
+/** Every open Factory task of the user's own can hold a lineup slot. Incidents and errands run beside it. */
+export function lineupCandidate(task: Task, primaryOwner: string | undefined) {
+  return (
+    taskDomain(task) === "factory" &&
+    task.owner === primaryOwner &&
+    task.kind !== "incident" &&
+    task.kind !== "errand" &&
+    task.triageState !== "intake" &&
+    taskBand(task) !== "completed"
+  );
+}
+
+export function lineupState(task: Task, roster: FocusRoster) {
+  const key = taskRosterKey(task.id);
+  if (roster.keys.has(key)) return "in";
+  return rosterHasOpenSlot(roster) ? "add" : "full";
+}
+
+function urgency(entry: Entry) {
+  if (
+    entry.phase === "failed" ||
+    entry.phase === "review" ||
+    entry.task.threadStage === "plan" ||
+    entry.task.threadStatus === "needs_human"
+  )
+    return 0;
+  if (entry.phase === "working" || entry.phase === "starting" || entry.phase === "proving")
+    return 1;
+  return 2;
+}
+
+// Share a fork only when every child has exactly the same prerequisites.
+// A join repeats the prerequisite names locally, so a long edge never crosses another tree.
+function branches(cards: Card[], index: GraphIndex, nesting: TaskNesting) {
+  const groups = new Map<string, Branch>();
+  const row: Branch[] = [];
+  for (const card of cards) {
+    const ids = [...card.blockers].sort();
+    const key = JSON.stringify(ids);
+    let branch = groups.get(key);
+    if (!branch || branch.cards.length === 4) {
+      const sources: Task[] = [];
+      for (const id of ids) {
+        const source = index.tasks.get(id);
+        if (source && taskDomain(source) === taskDomain(card.task)) sources.push(source);
+      }
+      const unknown = ids.filter((id) => !index.tasks.has(id)).length;
+      branch = { sources, unknown, cards: [] };
+      if (sources.length || unknown) groups.set(key, branch);
+      row.push(branch);
+    }
+    card.upstream = [...new Set(branch.sources.map(({ id }) => nesting.host.get(id) ?? id))];
+    branch.cards.push(card);
+  }
+  return row;
+}
+
+// The first task in each cluster sets its place in the priority tier. Keep the
+// original impact order within each cluster, including ties from graphLayers.
+function priorityRows(cards: Card[], groupProjects: boolean) {
+  const tiers = new Map<string, Map<string, Card[]>>();
+  for (const card of cards) {
+    const priority = card.task.effectivePriority.toLowerCase();
+    const project = groupProjects ? (card.task.project?.trim().toLowerCase() ?? "") : "";
+    const groups = tiers.get(priority) ?? new Map<string, Card[]>();
+    const group = groups.get(project) ?? [];
+    group.push(card);
+    groups.set(project, group);
+    tiers.set(priority, groups);
+  }
+  return Array.from(tiers, ([priority, groups]) => ({
+    priority,
+    cards: [...groups.values()].flat(),
+  }));
+}
+
+const deadlineRank = (kind: Deadline | undefined) =>
+  kind === "overdue" ? 0 : kind === "due_soon" ? 1 : 2;
+
+export function buildFlow(
+  data: FactoryGraphResponse,
+  index: GraphIndex,
+  filter: FlowFilter,
+  epoch: number,
+) {
+  const deadlineCounts = { overdue: 0, due_soon: 0 };
+  const deadlines = new Map<string, Deadline>();
+  for (const task of index.tasks.values()) {
+    const kind = deadlineKind(task, epoch);
+    if (!kind) continue;
+    deadlines.set(task.id, kind);
+    if (kind !== "upcoming" && visibleTask(task, index, filter)) deadlineCounts[kind]++;
+  }
+  // A matching subtask needs its own card even when its parent has no deadline.
+  const nesting: TaskNesting = filter.deadline
+    ? { host: new Map(), subtasks: new Map(), graph: index }
+    : nestedSubtasks(index, filter);
+  const layers = graphLayers(data, index, filter, nesting).map((layer) => {
+    if (!filter.deadline) return layer;
+    const rows = layer.rows
+      .map((row) => row.filter((task) => deadlines.get(task.id) === filter.deadline))
+      .filter((row) => row.length > 0);
+    return { band: layer.band, rows, count: rows.reduce((count, row) => count + row.length, 0) };
+  });
+  const entry = (task: Task, level = 0): Entry => {
+    const blockers = openBlockers(task, index, nesting);
+    return {
+      task,
+      deadline: deadlines.get(task.id),
+      level,
+      blockers,
+      phase: taskPhase(task, blockers.length > 0),
+      owner: teammate(task, index),
+    };
+  };
+  const cards = new Map<string, Card>();
+  const sections: Section[] = layers.map(({ band, count, rows }) => ({
+    band,
+    count,
+    rows: (band === "frontier" ? [rows.flat()] : rows).flatMap((row) => {
+      const line = row.map((task) => {
+        const levels = new Map<string, number>();
+        const children = (nesting.subtasks.get(task.id) ?? []).map((child) => {
+          const level = (levels.get(child.parentId ?? "") ?? 0) + 1;
+          levels.set(child.id, level);
+          return entry(child, level);
+        });
+        const preview =
+          band === "completed" ? null : task.description?.trim() ? taskPreview(task) : task.title;
+        const card: Card = {
+          ...entry(task),
+          deadlineRank: children.reduce(
+            (rank, child) => Math.min(rank, deadlineRank(child.deadline)),
+            deadlineRank(deadlines.get(task.id)),
+          ),
+          children,
+          preview:
+            preview && preview !== task.project && preview !== landmark(task) ? preview : null,
+          eligible: lineupCandidate(task, data.primaryOwner),
+          factory: linkedFactoryProgress(task, index),
+          upstream: [],
+          downstream: [],
+        };
+        return card;
+      });
+      if (band !== "completed") {
+        line.sort(
+          (a, b) =>
+            a.task.effectivePriority
+              .toLowerCase()
+              .localeCompare(b.task.effectivePriority.toLowerCase()) ||
+            a.deadlineRank - b.deadlineRank ||
+            b.task.unlocksCount - a.task.unlocksCount ||
+            urgency(a) - urgency(b),
+        );
+      }
+      for (const card of line) cards.set(card.task.id, card);
+      if (band === "frontier") return priorityRows(line, filter.domainScope === "factory");
+      return band === "blocked"
+        ? [{ cards: line, branches: branches(line, index, nesting) }]
+        : [{ cards: line }];
+    }),
+  }));
+  for (const card of cards.values()) {
+    for (const id of card.upstream) cards.get(id)?.downstream.push(card.task.id);
+  }
+  const candidates = data.nodes
+    .filter((task) => lineupCandidate(task, data.primaryOwner))
+    .sort((a, b) => a.effectivePriority.localeCompare(b.effectivePriority));
+  return {
+    sections: sections.filter((section) => section.count > 0),
+    deadlines,
+    deadlineCounts,
+    cards,
+    nesting,
+    candidates,
+    counts: domainCounts(index, filter),
+    clusters: filter.domainScope === "factory" ? factoryClusters(index, filter) : [],
+    intake: data.nodes.filter((task) => task.triageState === "intake"),
+  };
+}
+
+export type Flow = ReturnType<typeof buildFlow>;

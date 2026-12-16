@@ -619,6 +619,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             rosterKey={item.item.rosterKey}
             rosterAction={item.item.rosterAction}
             onRosterAction={focus.changeRoster}
+            factory={item.item.factory}
+            onQueuePin={focus.pinQueueRow}
             highPriority={item.item.highPriority === true}
             wokeAt={item.item.wokeAt}
             snoozePresetMinute={item.snoozePresetMinute}

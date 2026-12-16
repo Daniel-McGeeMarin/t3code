@@ -2,35 +2,18 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   StackActions,
   useNavigation,
-  useIsFocused,
   usePreventRemove,
   type StaticScreenProps,
 } from "@react-navigation/native";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
-import {
-  focusTime,
-  rosterHasOpenSlot,
-  selectFocus,
-  taskRosterKey,
-  type FocusRoster,
-} from "@t3tools/client-runtime/state/focus";
+import { focusTime, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
-  bandLabel,
-  clusterTone,
-  clusterToneColors,
-  connectorTileHeight,
-  directionalTaskChain,
-  domainCounts,
-  factoryClusters,
-  visibleConnectorTiles,
   graphIndex,
-  graphLayers,
-  graphLayout,
   graphResumeInput,
   graphSubject,
   initialGraphFilter,
@@ -44,61 +27,45 @@ import {
   parentChat,
   phaseLabel,
   revealFilter,
-  subtaskInset,
-  subtaskRowHeight,
   taskBand,
   teammate,
   taskPriorities,
   taskIcon,
-  taskCardLabel,
   taskDomainLabel,
   taskKindLabel,
   taskPhase,
-  taskPreview,
-  taskStarted,
   taskStatusLabel,
   type GraphIndex,
   type Task,
-  type GraphFilter,
   type TaskNesting,
-  type TaskPhase,
 } from "@t3tools/client-runtime/state/task-graph";
 import {
   AuthOrchestrationOperateScope,
   taskDomain,
   type EnvironmentId,
   type FactoryGraphAction,
-  type FactoryGraphActionResult,
-  type FactoryGraphResponse,
   type ProjectId,
-  type ScopedThreadRef,
   type TaskDomain,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState, type ReactNode } from "react";
-import { Pressable, StyleSheet, ScrollView, View, type TextInputInstance } from "react-native";
+import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Svg, { Path } from "react-native-svg";
-import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
-import { SearchField } from "../../components/ui/SearchField";
-import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
-import { useControlTheme } from "../../components/ui/useControlTheme";
+import { useNowMinuteMs } from "../../lib/clock";
 import { cn } from "../../lib/cn";
-import { useResolveClassNames } from "uniwind";
-import { RefreshControl } from "../../components/ui/RefreshControl";
 import { uuidv4 } from "../../lib/uuid";
 import { TaskMarkdown } from "./TaskMarkdown";
 import { useProjects } from "../../state/entities";
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
-import { steadyFocusThreadShellsAtom } from "../../state/threads";
-import { RosterStepper } from "./ThreadFocus";
-import { useFactoryRoster, type FactoryRosterControls } from "./useFactoryRoster";
+import { deadlineKind, lineupCandidate, lineupState, type FlowFilter } from "./taskGraphFlow";
+import { Chip, TaskGraphTimeline, type Creation, type GraphActions } from "./TaskGraphTimeline";
+import { useFactoryLineup } from "./useFactoryRoster";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -110,28 +77,12 @@ import {
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
-const colorOf = (style: ReturnType<typeof useResolveClassNames>) =>
-  String((StyleSheet.flatten(style) as Record<string, unknown>).color ?? "transparent");
-
 type GraphTarget = {
   readonly explicit?: boolean;
   readonly environmentId: EnvironmentId;
   readonly nodeId?: string;
 };
-type Creation =
-  | { kind: "create"; domain: TaskDomain }
-  | { kind: "attach_child" | "add_followup"; parent: Task; domain: TaskDomain };
-interface Actions {
-  readonly environmentId: EnvironmentId;
-  readonly disabled: boolean;
-  readonly readOnly: boolean;
-  readonly submit: (input: FactoryGraphAction) => Promise<FactoryGraphActionResult | null>;
-  readonly pick: (id: string | null) => void;
-  readonly create: (intent: Creation) => void;
-  readonly open: (ref: ScopedThreadRef, draft?: string) => void;
-  /** The Factory lineup as dealt across every chat and task, with its controls. */
-  readonly lineup: FactoryRosterControls & { readonly roster: FocusRoster };
-}
+type Actions = GraphActions;
 
 export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const gt = useGT();
@@ -152,9 +103,8 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ message: string; error: boolean } | null>(null);
   const [selected, setSelected] = useState<string | null>(nodeId ?? null);
-  const [anchor, setAnchor] = useState<string | null>(nodeId ?? null);
   const [creation, setCreation] = useState<Creation | null>(null);
-  const [filter, setFilter] = useState<GraphFilter>(initialGraphFilter);
+  const [filter, setFilter] = useState<FlowFilter>(initialGraphFilter);
   const [intake, setIntake] = useState(false);
   const openThread = useOpenLinkedThread();
   const data = query.data;
@@ -162,10 +112,14 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const task = selected ? index?.tasks.get(selected) : null;
   // Opening a task from Chats, or a linked Factory prerequisite, switches to the task's own tab.
   const [revealed, setRevealed] = useState<string | null>(null);
+  const nowMs = useNowMinuteMs();
   if (index && task && revealed !== task.id) {
     setRevealed(task.id);
     const next = revealFilter(task, index, filter);
-    if (next !== filter) setFilter(next);
+    // A deadline filter would hide a task opened from elsewhere, so it lifts for one that misses it.
+    if (filter.deadline && deadlineKind(task, nowMs) !== filter.deadline)
+      setFilter({ ...next, deadline: null });
+    else if (next !== filter) setFilter(next);
   }
   const readOnly =
     !canOperate || server?.status !== "live" || data?.sources.checkin.status !== "fresh";
@@ -176,28 +130,16 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
     else if (navigation.canGoBack()) navigation.goBack();
   };
   usePreventRemove(!!(creation || selected || intake), back);
-  const lineupControls = useFactoryRoster(environmentId);
-  const lineupThreads = useAtomValue(steadyFocusThreadShellsAtom);
-  // Only snooze wake-ups read the clock, and the thread list owns those.
-  const [lineupNow] = useState(() => new Date().toISOString());
-  const { roster } = selectFocus({
-    servers,
-    threads: lineupThreads,
-    roster: lineupControls.settings,
-    now: lineupNow,
-  });
+  const lineup = useFactoryLineup(environmentId);
   const actions: Actions = {
     environmentId,
-    lineup: { ...lineupControls, roster },
+    lineup,
     readOnly,
     disabled: busy || readOnly,
     pick: (id) => {
       setSelected(id);
       setFeedback(null);
-      if (id) {
-        setIntake(false);
-        setAnchor(id);
-      }
+      if (id) setIntake(false);
     },
     create: (intent) => {
       setCreation(intent);
@@ -325,8 +267,7 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
                   ))}
               </Body>
             ) : (
-              <NativeGraph
-                anchor={anchor}
+              <TaskGraphTimeline
                 data={data}
                 index={index}
                 actions={actions}
@@ -420,76 +361,6 @@ function FactoryProgress({
   );
 }
 
-const lockSymbol: AppSymbolName = { ios: "lock", android: "lock" };
-const livePhase = (phase: TaskPhase) =>
-  phase === "working" || phase === "starting" || phase === "proving";
-
-/** The color of a Factory cluster, the same on its filter chip and on every card in it. */
-function useClusterColor() {
-  const { colorScheme } = useControlTheme();
-  return (name: string | null | undefined) => {
-    const tone = clusterTone(name);
-    return tone ? clusterToneColors[tone][colorScheme === "dark" ? "dark" : "light"] : null;
-  };
-}
-
-/** One glyph and label per state, so a running chat never looks like a task nobody has started. */
-function StatusLine({
-  node,
-  blockers,
-  short = false,
-}: {
-  node: Task;
-  blockers: number;
-  short?: boolean;
-}) {
-  const m = useMessages();
-  const phase = taskPhase(node, blockers > 0);
-  const done = phase === "completed";
-  const unstarted = !done && !taskStarted(node, phase) && phase !== "blocked" && phase !== "parked";
-  const tint =
-    done || phase === "review"
-      ? "accent-adaptive-emerald-700-300"
-      : livePhase(phase)
-        ? "accent-primary"
-        : phase === "blocked"
-          ? "accent-adaptive-amber-700-300"
-          : "accent-foreground-muted";
-  const symbol: AppSymbolName = done
-    ? "checkmark"
-    : phase === "blocked"
-      ? lockSymbol
-      : phase === "parked"
-        ? "clock"
-        : unstarted
-          ? "circle.dashed"
-          : "circle.fill";
-  return (
-    <View className="min-w-0 shrink flex-row items-center gap-1.5">
-      {livePhase(phase) ? (
-        <AppActivityIndicator size="small" colorClassName="accent-primary" />
-      ) : (
-        <SymbolView
-          name={symbol}
-          size={symbol === "circle.fill" ? 8 : 12}
-          tintColorClassName={tint}
-        />
-      )}
-      <Text
-        numberOfLines={1}
-        className={cn(
-          "shrink text-xs font-t3-medium text-foreground-muted",
-          phase === "blocked" && "text-adaptive-amber-700-300",
-          livePhase(phase) && "text-primary-text",
-          (phase === "review" || done) && "text-adaptive-emerald-700-300",
-        )}
-      >
-        {taskStatusLabel(node, { phase, blockers, short }, m)}
-      </Text>
-    </View>
-  );
-}
-
 /** The two ways to begin a subtask whose parent already has a chat. */
 function ParentChatChoices({
   subtask,
@@ -547,729 +418,6 @@ function ParentChatChoices({
   );
 }
 
-function NativeGraph({
-  anchor,
-  data,
-  index,
-  actions,
-  filter,
-  onFilter,
-  onIntake,
-  onRefresh,
-  refreshing,
-  machines,
-  onMachine,
-}: {
-  anchor: string | null;
-  data: FactoryGraphResponse;
-  index: GraphIndex;
-  actions: Actions;
-  filter: GraphFilter;
-  onFilter: (f: GraphFilter) => void;
-  onIntake: () => void;
-  onRefresh: () => void;
-  refreshing: boolean;
-  machines: readonly { id: EnvironmentId; label: string }[];
-  onMachine: (id: EnvironmentId) => void;
-}) {
-  const gt = useGT();
-  const m = useMessages();
-  const insets = useSafeAreaInsets();
-  const foreground = colorOf(useResolveClassNames("text-foreground"));
-  const [size, setSize] = useState({ width: 0, height: 0 });
-  const [trace, setTrace] = useState<string | null>(null);
-  const [away, setAway] = useState(false);
-  const [topTile, setTopTile] = useState(0);
-  // The unstarted subtask whose two start choices are on screen.
-  const [choosing, setChoosing] = useState<string | null>(null);
-  const clusterColor = useClusterColor();
-  const upstream = colorOf(useResolveClassNames("text-adaptive-amber-700-300"));
-  const downstream = colorOf(useResolveClassNames("text-adaptive-emerald-600-400"));
-  const ref = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const positioned = useRef(false);
-  const search = useRef<TextInputInstance>(null);
-  const focused = useIsFocused();
-  useHardwareKeyboardCommand(focused ? ["graphSearch", "focusSearch"] : [], () =>
-    search.current?.focus(),
-  );
-  const query = filter.query ?? "";
-  const domains = ["factory", "personal"] as const satisfies readonly TaskDomain[];
-  const scope = filter.domainScope;
-  const other: TaskDomain = scope === "factory" ? "personal" : "factory";
-  const counts = domainCounts(index, filter);
-  const clusters = scope === "factory" ? factoryClusters(index, filter) : [];
-  const filtered =
-    !!query.trim() ||
-    filter.coreOnly ||
-    !filter.includeParked ||
-    (scope === "factory" && !!filter.cluster);
-  const label = gt`Search tasks…`;
-  const nesting = nestedSubtasks(index, filter);
-  const layout = graphLayout(graphLayers(data, index, filter, nesting), index, size.width, {
-    compact: true,
-    nesting,
-  });
-  const chain = directionalTaskChain(nesting.graph, trace);
-  const direction = (key: string) =>
-    chain.upstreamEdges.has(key) ? upstream : chain.downstreamEdges.has(key) ? downstream : null;
-  const tiles = visibleConnectorTiles(layout, size.height, topTile);
-  const hasNow = layout.bands.some((b) => b.band === "frontier" || b.band === "blocked");
-  const chosen = choosing ? index.tasks.get(choosing) : undefined;
-  const chosenParent = chosen && !actions.readOnly ? parentChat(chosen, index) : null;
-  const jump = () =>
-    ref.current?.scrollTo({ y: Math.max(0, layout.now - size.height * 0.22), animated: true });
-  return (
-    <View className="flex-1">
-      <View className="gap-1 px-3 pt-1 pb-1.5">
-        {machines.length > 1 ? (
-          <ChoiceRow
-            inline
-            label={gt`Server`}
-            choices={machines}
-            value={data.environmentId}
-            onSelect={onMachine}
-          />
-        ) : null}
-        <View className="flex-row flex-wrap items-center justify-between gap-2">
-          <Button
-            label={gt`Intake (${{ count: data.intakeCount }})`}
-            size="compact"
-            onPress={onIntake}
-          />
-          {filter.domainScope === "factory" ? (
-            <View className="min-w-[56px] flex-1 flex-row items-center justify-center gap-1">
-              <Text
-                numberOfLines={1}
-                className="shrink text-xs text-foreground-muted"
-                style={{ fontVariant: ["tabular-nums"] }}
-              >
-                {gt`Lineup ${{ filled: actions.lineup.roster.filled }}/${{ size: actions.lineup.roster.size }}`}
-              </Text>
-              {actions.readOnly ? null : (
-                <RosterStepper
-                  size={actions.lineup.roster.size}
-                  onResize={(delta) => actions.lineup.resize(delta, actions.lineup.roster)}
-                />
-              )}
-            </View>
-          ) : null}
-          {actions.readOnly ? (
-            <Text className="text-sm text-foreground-muted">{gt`Read only`}</Text>
-          ) : (
-            <Button
-              label={gt`New task`}
-              icon="plus"
-              size="compact"
-              tone="primary"
-              onPress={() => actions.create({ kind: "create", domain: filter.domainScope })}
-            />
-          )}
-        </View>
-        <SegmentedControl
-          role="tab"
-          options={domains.map((value) => ({
-            value,
-            label: taskDomainLabel(value, m) + "  " + counts[value],
-            accessibilityLabel: gt`${{ domain: taskDomainLabel(value, m) }}, ${{ count: counts[value] }} open`,
-          }))}
-          selected={scope}
-          onSelect={(domainScope) => {
-            if (domainScope === scope) return;
-            setTrace(null);
-            positioned.current = false;
-            onFilter({ ...filter, domainScope, cluster: null });
-          }}
-        />
-        <View className="flex-row">
-          <SearchField
-            inputRef={search}
-            autoFocus={false}
-            accessibilityLabel={label}
-            clearAccessibilityLabel={gt`Clear search`}
-            placeholder={label}
-            value={query}
-            onChangeText={(text) => {
-              setTrace(null);
-              onFilter({ ...filter, query: text });
-              if (text.trim()) ref.current?.scrollTo({ y: 0, animated: false });
-              else positioned.current = false;
-            }}
-          />
-        </View>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-        >
-          <View className="flex-row items-center gap-2">
-            <Chip
-              role="radio"
-              label={gt`All`}
-              checked={!filter.coreOnly}
-              onPress={() => onFilter({ ...filter, coreOnly: false })}
-            />
-            <Chip
-              role="radio"
-              label={gt`Core & goals`}
-              checked={filter.coreOnly}
-              onPress={() => onFilter({ ...filter, coreOnly: true })}
-            />
-            <View className="h-5 w-px bg-border" />
-            <Chip
-              role="checkbox"
-              label={gt`All owners`}
-              checked={filter.allOwners}
-              onPress={() => onFilter({ ...filter, allOwners: !filter.allOwners })}
-            />
-            <Chip
-              role="checkbox"
-              label={gt`Parked`}
-              checked={filter.includeParked}
-              onPress={() => onFilter({ ...filter, includeParked: !filter.includeParked })}
-            />
-            {clusters.length ? (
-              <>
-                <View className="h-5 w-px bg-border" />
-                {clusters.map(({ name, count }) => {
-                  const active = filter.cluster?.trim().toLowerCase() === name.toLowerCase();
-                  return (
-                    <Chip
-                      key={name.toLowerCase()}
-                      role="checkbox"
-                      dot={clusterColor(name)}
-                      label={name + "  " + count}
-                      accessibilityLabel={gt`Cluster ${{ name }}, ${{ count }} tasks`}
-                      checked={active}
-                      onPress={() => onFilter({ ...filter, cluster: active ? null : name })}
-                    />
-                  );
-                })}
-              </>
-            ) : null}
-          </View>
-        </ScrollView>
-      </View>
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        ref={ref}
-        className="flex-1"
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-        contentContainerStyle={{
-          paddingBottom: insets.bottom + 16,
-          paddingTop: query.trim()
-            ? Math.max(0, (size.height - layout.height - insets.bottom - 16) / 2)
-            : 0,
-        }}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
-        onLayout={(e) =>
-          setSize({ width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height })
-        }
-        onContentSizeChange={() => {
-          if (!positioned.current && size.width && layout.cards.size) {
-            positioned.current = true;
-            const previous = anchor ? layout.cards.get(anchor) : undefined;
-            if (previous)
-              ref.current?.scrollTo({
-                y: Math.max(0, previous.y + (previous.height - size.height) / 2),
-                animated: false,
-              });
-            else if (!query.trim()) jump();
-          }
-        }}
-        scrollEventThrottle={32}
-        onScroll={(e) => {
-          const y = e.nativeEvent.contentOffset.y;
-          setTopTile(Math.max(0, Math.floor(y / connectorTileHeight)));
-          setAway(layout.now + 64 < y || layout.now > y + size.height - 96);
-        }}
-      >
-        {!layout.cards.size ? (
-          <View className="items-center gap-3 p-5">
-            <Text className="text-center text-sm text-foreground-muted">
-              {filtered
-                ? gt`No tasks match these filters.`
-                : scope === "factory"
-                  ? gt`No Factory tasks here yet.`
-                  : gt`No Personal goals or tasks here yet.`}
-            </Text>
-            {filtered ? (
-              <Button
-                size="compact"
-                label={gt`Show all tasks`}
-                onPress={() => onFilter({ ...initialGraphFilter, domainScope: scope })}
-              />
-            ) : null}
-            {counts[other] ? (
-              <Button
-                size="compact"
-                label={
-                  other === "personal"
-                    ? gt`Show Personal (${{ count: counts.personal }})`
-                    : gt`Show Factory (${{ count: counts.factory }})`
-                }
-                onPress={() => onFilter({ ...filter, domainScope: other, cluster: null })}
-              />
-            ) : null}
-          </View>
-        ) : null}
-        {size.width > 0 ? (
-          <View style={{ height: layout.height, width: layout.width }}>
-            {tiles.map(({ top, height, connectors }) => (
-              <Svg
-                key={top}
-                width={size.width}
-                height={height}
-                viewBox={`0 ${top} ${size.width} ${height}`}
-                style={{ position: "absolute", top }}
-                pointerEvents="none"
-              >
-                {connectors.map((c) => {
-                  const lit = direction(c.key);
-                  const blocks = c.edge.kind === "blocks";
-                  return (
-                    <Path
-                      key={c.key}
-                      d={c.path}
-                      stroke={lit ?? foreground}
-                      strokeWidth={lit ? 2.25 : blocks ? 1.5 : 1.25}
-                      strokeDasharray={blocks ? undefined : "4 4"}
-                      opacity={lit ? 1 : trace ? 0.12 : blocks ? 0.45 : 0.25}
-                      fill="none"
-                    />
-                  );
-                })}
-                {connectors.map((c) => {
-                  const lit = direction(c.key);
-                  const { x, y } = c.end;
-                  const up = c.end.y >= c.start.y ? -1 : 1;
-                  // A solid head lands on the card that waits.
-                  return (
-                    <Path
-                      key={c.key}
-                      d={`M ${x - 4.5} ${y + up * 8.5} L ${x} ${y + up * 0.5} L ${x + 4.5} ${y + up * 8.5} Z`}
-                      fill={lit ?? foreground}
-                      opacity={lit ? 1 : trace ? 0.12 : 0.45}
-                    />
-                  );
-                })}
-              </Svg>
-            ))}
-            {layout.bands.map(({ band, count, y }) => (
-              <View
-                key={band}
-                style={{ top: y }}
-                className="absolute inset-x-5 h-10 flex-row items-center gap-2"
-              >
-                <SymbolView
-                  name={
-                    band === "completed"
-                      ? "checkmark.circle"
-                      : band === "frontier"
-                        ? "circle.dashed.inset.filled"
-                        : band === "blocked"
-                          ? lockSymbol
-                          : "clock"
-                  }
-                  size={15}
-                  tintColorClassName={
-                    band === "completed"
-                      ? "accent-adaptive-emerald-700-300"
-                      : band === "frontier"
-                        ? "accent-primary"
-                        : "accent-foreground-muted"
-                  }
-                />
-                <Text
-                  className={cn(
-                    "font-t3-medium text-sm text-foreground",
-                    band === "completed" && "text-adaptive-emerald-700-300",
-                    (band === "blocked" || band === "parked") && "text-foreground-muted",
-                  )}
-                >
-                  {bandLabel(band, m)}
-                </Text>
-                <Text className="text-xs text-foreground-muted">{count}</Text>
-              </View>
-            ))}
-            {[...layout.cards.values()].map(({ node, x, y, width, height, subtasks }) => {
-              const owner = teammate(node, index);
-              const done = taskBand(node) === "completed";
-              const blockers = openBlockers(node, index, nesting).length;
-              const phase = taskPhase(node, blockers > 0);
-              const locked = phase === "blocked" && blockers > 0;
-              const singleton = !index.incoming.has(node.id) && !index.outgoing.has(node.id);
-              const leverage = leverageLabel(node, index, m);
-              const factory = done ? null : linkedFactoryProgress(node, index);
-              const cluster = taskDomain(node) === "factory" ? node.project?.trim() : null;
-              const tone = clusterColor(cluster);
-              const lever = node.kind === "lever" && !done;
-              const goal = node.kind === "goal" && !done;
-              const spot = !trace
-                ? null
-                : node.id === trace
-                  ? "focus"
-                  : chain.upstreamNodes.has(node.id)
-                    ? "upstream"
-                    : chain.downstreamNodes.has(node.id)
-                      ? "downstream"
-                      : "dim";
-              const finished = subtasks.filter((t) => taskBand(t) === "completed").length;
-              return (
-                <View
-                  key={node.id}
-                  style={[
-                    { top: y, left: x, width, height },
-                    spot === "upstream"
-                      ? { borderColor: upstream }
-                      : spot === "downstream"
-                        ? { borderColor: downstream }
-                        : null,
-                  ]}
-                  className={cn(
-                    "absolute overflow-hidden rounded-2xl border border-border bg-card",
-                    lever && "border-foreground-muted",
-                    livePhase(phase) && "border-primary/50 bg-primary/5",
-                    done && "border-adaptive-emerald-700-300/40",
-                    locked && "bg-secondary/40",
-                    owner &&
-                      "border-dashed border-adaptive-amber-700-300/60 bg-adaptive-amber-700-300/10",
-                    spot === "focus" && "border-primary",
-                    spot === "dim" && "opacity-50",
-                  )}
-                >
-                  {tone ? (
-                    <View
-                      pointerEvents="none"
-                      className="absolute inset-y-0 left-0 w-[3px]"
-                      style={{ backgroundColor: tone }}
-                    />
-                  ) : null}
-                  {/* The card is one button underneath, so each subtask row stays its own control. */}
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={[
-                      node.title,
-                      done ? null : node.effectivePriority.toUpperCase(),
-                      cluster,
-                      taskStatusLabel(node, { phase, blockers }, m),
-                      factory ? linkedFactoryLabel(factory, m) : null,
-                      subtasks.length
-                        ? gt`${{ done: finished }} of ${{ total: subtasks.length }} subtasks done`
-                        : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                    accessibilityHint={gt`Hold to highlight dependencies.`}
-                    onPress={() => actions.pick(node.id)}
-                    onLongPress={() => setTrace(node.id)}
-                    onPressOut={() => setTrace(null)}
-                    style={StyleSheet.absoluteFill}
-                    className="active:bg-secondary"
-                  />
-                  <View pointerEvents="box-none" className="flex-1 py-2 pr-3 pl-3.5">
-                    <View pointerEvents="none" className="flex-1 justify-between">
-                      <View className="flex-row items-center gap-1.5">
-                        {lever || goal ? (
-                          <View
-                            className={cn(
-                              "size-5 items-center justify-center",
-                              lever ? "rounded-md bg-primary/15" : "rounded-full bg-secondary",
-                            )}
-                          >
-                            <SymbolView
-                              name={lever ? { ios: "bolt.fill", android: "bolt" } : "target"}
-                              size={13}
-                              tintColorClassName={lever ? "accent-primary" : "accent-foreground"}
-                            />
-                          </View>
-                        ) : (
-                          <SymbolView
-                            name={taskSymbols[taskIcon(node, singleton)]}
-                            size={15}
-                            tintColorClassName="accent-foreground-muted"
-                          />
-                        )}
-                        <Text
-                          numberOfLines={1}
-                          className={cn(
-                            "min-w-0 shrink text-xs text-foreground-muted",
-                            (lever || goal) && "font-t3-medium text-foreground",
-                          )}
-                        >
-                          {done
-                            ? focusTime(node.doneAt ?? node.updatedAt, true)
-                            : taskCardLabel(node, singleton, m)}
-                        </Text>
-                        {done ? null : (
-                          <Text
-                            className={cn(
-                              "text-xs text-foreground-muted",
-                              node.effectivePriority.toLowerCase() === "p0" &&
-                                "font-t3-medium text-foreground",
-                            )}
-                            style={{ fontVariant: ["tabular-nums"] }}
-                          >
-                            {node.effectivePriority.toUpperCase()}
-                          </Text>
-                        )}
-                        <View className="flex-1" />
-                        {done && (node.reportRef || node.reportSummary) ? (
-                          <Text
-                            numberOfLines={1}
-                            className="shrink text-xs text-adaptive-emerald-700-300"
-                          >{gt`Report`}</Text>
-                        ) : null}
-                        {owner ? <OwnerPill owner={owner} /> : null}
-                        {node.mode === "ship" ? (
-                          <Text
-                            numberOfLines={1}
-                            className="max-w-[40%] rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary-text"
-                          >{gt`Auto-ship`}</Text>
-                        ) : null}
-                        {!done && actions.lineup.roster.keys.has(taskRosterKey(node.id)) ? (
-                          <Text
-                            numberOfLines={1}
-                            className="max-w-[35%] rounded-full border border-adaptive-emerald-700-300/40 px-2 py-0.5 text-xs text-adaptive-emerald-700-300"
-                          >{gt`In lineup`}</Text>
-                        ) : null}
-                        {/* Only a task with a chat gets the chat mark. */}
-                        {!owner && node.threadId ? (
-                          <SymbolView
-                            name="bubble.left"
-                            size={14}
-                            tintColorClassName={
-                              phase === "review" || done
-                                ? "accent-adaptive-emerald-700-300"
-                                : livePhase(phase)
-                                  ? "accent-primary"
-                                  : "accent-foreground-muted"
-                            }
-                          />
-                        ) : null}
-                      </View>
-                      <Text
-                        numberOfLines={2}
-                        className={cn(
-                          "text-base leading-5 font-t3-bold text-foreground",
-                          locked && "text-foreground-muted",
-                        )}
-                      >
-                        {landmark(node)}
-                      </Text>
-                      {!done ? (
-                        <Text numberOfLines={2} className="text-xs text-foreground-muted">
-                          {taskPreview(node)}
-                        </Text>
-                      ) : null}
-                      <View className="flex-row items-center justify-between gap-1">
-                        <StatusLine node={node} blockers={blockers} />
-                        {factory ? (
-                          <FactoryProgress progress={factory} />
-                        ) : cluster && !(leverage && width < 244) ? (
-                          <Text
-                            numberOfLines={1}
-                            style={
-                              tone
-                                ? {
-                                    color: tone,
-                                    borderColor: tone + "55",
-                                    backgroundColor: tone + "1a",
-                                  }
-                                : undefined
-                            }
-                            className="ml-auto max-w-[40%] overflow-hidden rounded-full border border-border px-1.5 text-xs text-foreground-muted"
-                          >
-                            {cluster}
-                          </Text>
-                        ) : null}
-                        {leverage ? (
-                          <Text
-                            numberOfLines={1}
-                            className={cn(
-                              "max-w-[48%] text-xs text-foreground-muted",
-                              lever &&
-                                "overflow-hidden rounded-full bg-primary/15 px-2 py-0.5 font-t3-medium text-primary-text",
-                            )}
-                          >
-                            {width < 244 || factory || cluster
-                              ? gt`Unlocks ${{ count: node.unlocksCount }}`
-                              : leverage}
-                          </Text>
-                        ) : null}
-                      </View>
-                    </View>
-                    {subtasks.length ? (
-                      <View
-                        accessibilityLabel={gt`Subtasks of ${{ title: node.title }}`}
-                        style={{
-                          height: subtaskInset + subtasks.length * subtaskRowHeight(true) - 2,
-                          marginTop: 2,
-                        }}
-                        className="-mx-1.5 border-t border-border pt-1"
-                      >
-                        {subtasks.map((subtask) => {
-                          const waits = openBlockers(subtask, index, nesting).length;
-                          const offer = !actions.readOnly && parentChat(subtask, index);
-                          return (
-                            <Pressable
-                              key={subtask.id}
-                              accessibilityRole="button"
-                              accessibilityLabel={
-                                subtask.title +
-                                " · " +
-                                taskStatusLabel(
-                                  subtask,
-                                  {
-                                    phase: taskPhase(subtask, waits > 0),
-                                    blockers: waits,
-                                    short: true,
-                                  },
-                                  m,
-                                )
-                              }
-                              accessibilityHint={
-                                offer ? gt`Choose how to start this subtask.` : undefined
-                              }
-                              style={{ height: subtaskRowHeight(true) }}
-                              className="flex-row items-center gap-2 rounded-lg px-1.5 active:bg-secondary"
-                              onPress={() =>
-                                offer ? setChoosing(subtask.id) : actions.pick(subtask.id)
-                              }
-                            >
-                              <Text
-                                numberOfLines={1}
-                                className={cn(
-                                  "min-w-0 flex-1 text-sm text-foreground",
-                                  taskBand(subtask) === "completed" && "text-foreground-muted",
-                                )}
-                              >
-                                {landmark(subtask)}
-                              </Text>
-                              <StatusLine node={subtask} blockers={waits} short />
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-                    ) : null}
-                  </View>
-                  {factory && factory.total > 0 ? (
-                    <View
-                      pointerEvents="none"
-                      className="absolute inset-x-0 bottom-0 h-0.5 bg-secondary"
-                    >
-                      <View
-                        className="h-full bg-adaptive-emerald-600-400"
-                        style={{ width: `${(factory.done / factory.total) * 100}%` }}
-                      />
-                    </View>
-                  ) : null}
-                </View>
-              );
-            })}
-          </View>
-        ) : null}
-      </ScrollView>
-      {chosen && chosenParent ? (
-        <View className="absolute inset-0 justify-end" accessibilityViewIsModal>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Cancel`}
-            className="absolute inset-0 bg-adaptive-black-a15-a35"
-            onPress={() => setChoosing(null)}
-          />
-          <View
-            className="gap-3 rounded-t-3xl border-t border-border bg-card px-4 pt-4"
-            style={{ paddingBottom: insets.bottom + 16 }}
-          >
-            <View className="gap-0.5">
-              <Text numberOfLines={2} className="text-base font-t3-bold text-foreground">
-                {landmark(chosen)}
-              </Text>
-              <Text numberOfLines={1} className="text-xs text-foreground-muted">
-                {gt`${{ parent: landmark(chosenParent) }} already has a chat`}
-              </Text>
-            </View>
-            <ParentChatChoices
-              subtask={chosen}
-              parent={chosenParent}
-              actions={actions}
-              onDone={() => setChoosing(null)}
-            />
-            <Button
-              label={gt`Open details`}
-              fullWidth
-              onPress={() => {
-                setChoosing(null);
-                actions.pick(chosen.id);
-              }}
-            />
-          </View>
-        </View>
-      ) : null}
-      {hasNow && away && !chosen ? (
-        <View
-          className="absolute inset-x-0 items-center"
-          style={{ bottom: insets.bottom + 16 }}
-          pointerEvents="box-none"
-        >
-          <View>
-            <Button onPress={jump} size="compact" label={gt`Jump to Now`} />
-          </View>
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
-/** A 44dp pill that is one of a set (radio) or an independent filter (checkbox). */
-function Chip({
-  role,
-  label,
-  checked,
-  disabled = false,
-  accessibilityLabel,
-  dot,
-  onPress,
-}: {
-  role: "radio" | "checkbox";
-  /** A cluster's color, shown ahead of the label. */
-  dot?: string | null;
-  label: string;
-  accessibilityLabel?: string;
-  checked: boolean;
-  disabled?: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole={role}
-      accessibilityLabel={accessibilityLabel}
-      disabled={disabled}
-      accessibilityState={{ checked, disabled }}
-      className={cn(
-        "min-h-[44px] min-w-[44px] flex-row items-center justify-center gap-1.5 rounded-full bg-secondary px-3.5 active:opacity-60",
-        checked && "bg-primary/15",
-        disabled && "opacity-50",
-      )}
-      onPress={onPress}
-    >
-      {role === "checkbox" ? (
-        <SymbolView
-          name={checked ? "checkmark.circle.fill" : "circle"}
-          size={16}
-          tintColorClassName={checked ? "accent-primary" : "accent-foreground-muted"}
-        />
-      ) : null}
-      {dot ? <View className="size-2 rounded-full" style={{ backgroundColor: dot }} /> : null}
-      <Text
-        className={checked ? "text-sm font-t3-medium text-primary-text" : "text-sm text-foreground"}
-      >
-        {label}
-      </Text>
-    </Pressable>
-  );
-}
 function ChoiceRow<T extends string>({
   disabled = false,
   inline = false,
@@ -1786,9 +934,9 @@ function NativeInspector({
   // The lineup covers live Factory work. A personal task keeps its own cram.
   const { lineup } = actions;
   const rosterKey = taskRosterKey(node.id);
+  // Every open Factory task of the user's own can take a slot, queued or not.
+  const slot = lineupCandidate(node, index.primaryOwner) ? lineupState(node, lineup.roster) : null;
   const inLineup = domain === "factory" && lineup.roster.keys.has(rosterKey);
-  const offLineup = domain === "factory" && lineup.roster.offKeys.has(rosterKey);
-  const lineupOpen = rosterHasOpenSlot(lineup.roster);
   const slotStatus = done
     ? null
     : inLineup
@@ -1894,11 +1042,11 @@ function NativeInspector({
               />
             ) : inLineup ? (
               <BarButton label={gt`Remove from lineup`} onPress={() => lineup.remove(rosterKey)} />
-            ) : offLineup ? (
+            ) : slot ? (
               <BarButton
-                disabled={!lineupOpen}
+                disabled={slot === "full"}
                 label={
-                  lineupOpen
+                  slot === "add"
                     ? gt`Add to lineup`
                     : gt`Lineup full (${{ filled: lineup.roster.filled }}/${{ size: lineup.roster.size }})`
                 }
@@ -1910,11 +1058,18 @@ function NativeInspector({
         <View className="flex-row gap-2">
           {node.kind !== "incident" ? (
             <BarButton
-              label={parked ? gt`Unpark` : gt`Park / Snooze`}
+              label={parked ? gt`Unpark` : gt`Park`}
               disabled={disabled}
               onPress={() => act(parked ? "unpark" : "park")}
             />
           ) : null}
+          {parked || node.effectivePriority.toLowerCase() === "p0" ? null : (
+            <BarButton
+              label={gt`Bump priority`}
+              disabled={disabled}
+              onPress={() => void actions.submit({ ...subject, action: "bump" })}
+            />
+          )}
           <BarButton
             label={gt`Mark done`}
             tone={canStart ? "secondary" : "primary"}

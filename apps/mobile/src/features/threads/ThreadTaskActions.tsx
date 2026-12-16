@@ -1,13 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useNavigation } from "@react-navigation/native";
-import {
-  threadActions,
-  focusPriority,
-  focusTime,
-  taskPriorityTag,
-} from "@t3tools/client-runtime/state/focus";
+import { threadActions, focusTime } from "@t3tools/client-runtime/state/focus";
 import { TaskMarkdown } from "./TaskMarkdown";
-import { TaskPriorityPill } from "./TaskPriorityPill";
 import { useThreadDecision } from "./useThreadDecision";
 import type { FocusItem, ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
@@ -26,6 +19,10 @@ import {
   useComposerDraft,
 } from "../../state/use-composer-drafts";
 
+/**
+ * The bar above the composer. It appears only for a decision that waits on the user or for a
+ * Customer Watch brief; the task's Graph link lives in the thread header.
+ */
 export function ThreadTaskActions({
   thread,
   canOperate,
@@ -37,57 +34,23 @@ export function ThreadTaskActions({
   draftKey: string | null;
 }) {
   const gt = useGT();
-  const navigation = useNavigation();
   const servers = useAtomValue(focusEnvironment.servers);
   const [selected, setSelected] = useState<string | null>(null);
-  const { task, current, pages, index, incident, watch } = threadActions(servers, thread, selected);
-  const [showBrief, setShowBrief] = useState(true);
-  if (!task && !current && !watch?.brief) return null;
-  const graph = task ? (
-    // One row, so the pill stays beside the button wherever the bar puts the pair.
-    <View className="max-w-full flex-row items-center">
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={gt`Open in Graph`}
-        className="min-h-[44px] min-w-[44px] max-w-full flex-row items-center justify-center gap-1.5 rounded-full px-2.5 active:bg-card"
-        onPress={() =>
-          navigation.navigate("TaskGraph", {
-            environmentId: thread.environmentId,
-            nodeId: task.nodeId,
-          })
-        }
-      >
-        <SymbolView name="arrow.triangle.branch" size={18} tintColorClassName="accent-primary" />
-        {!current ? (
-          <Text className="shrink text-sm font-t3-medium text-primary-text">{gt`Open in Graph`}</Text>
-        ) : null}
-      </Pressable>
-      <TaskPriorityPill tag={taskPriorityTag(focusPriority(task.priority), task.errand)} />
-    </View>
-  ) : null;
+  const { current, pages, index, incident, watch } = threadActions(servers, thread, selected);
+  const brief = watch?.brief;
+  if (!current && !brief) return null;
   return (
     <View className="items-start rounded-3xl bg-secondary/70 px-1">
-      {watch?.brief ? (
-        <View className="self-stretch px-2">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded: showBrief }}
-            onPress={() => setShowBrief(!showBrief)}
-            className="min-h-[44px] flex-row items-center gap-2"
-          >
-            <SymbolView
-              name={showBrief ? "chevron.down" : "chevron.right"}
-              size={13}
-              tintColorClassName="accent-foreground-muted"
-            />
-            <Text className="text-sm font-t3-medium text-foreground">{gt`Customer Watch`}</Text>
-          </Pressable>
-          {showBrief ? (
-            <ScrollView className="max-h-40" nestedScrollEnabled>
-              <TaskMarkdown text={watch.brief} />
-            </ScrollView>
-          ) : null}
-        </View>
+      {watch && brief ? (
+        <WatchBrief
+          key={watch.generation}
+          brief={brief}
+          // A resolved incident keeps its brief one tap away, never open over the composer.
+          initiallyOpen={
+            (watch.verdict !== "resolved" && watch.verdict !== "false_alarm") ||
+            watch.hotpatch?.active === true
+          }
+        />
       ) : null}
       {current ? (
         <Decision
@@ -96,7 +59,6 @@ export function ThreadTaskActions({
           incident={incident}
           enabled={canOperate && current.fresh}
           draftKey={draftKey}
-          graph={graph}
           next={
             pages.length > 1 ? (
               <Pressable
@@ -117,9 +79,34 @@ export function ThreadTaskActions({
             ) : null
           }
         />
-      ) : (
-        graph
-      )}
+      ) : null}
+    </View>
+  );
+}
+
+function WatchBrief({ brief, initiallyOpen }: { brief: string; initiallyOpen: boolean }) {
+  const gt = useGT();
+  const [open, setOpen] = useState(initiallyOpen);
+  return (
+    <View className="self-stretch px-2">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen(!open)}
+        className="min-h-[44px] flex-row items-center gap-2"
+      >
+        <SymbolView
+          name={open ? "chevron.down" : "chevron.right"}
+          size={13}
+          tintColorClassName="accent-foreground-muted"
+        />
+        <Text className="text-sm font-t3-medium text-foreground">{gt`Customer Watch`}</Text>
+      </Pressable>
+      {open ? (
+        <ScrollView className="max-h-40" nestedScrollEnabled>
+          <TaskMarkdown text={brief} />
+        </ScrollView>
+      ) : null}
     </View>
   );
 }
@@ -129,14 +116,12 @@ function Decision({
   incident,
   enabled,
   draftKey,
-  graph,
   next,
 }: {
   item: FocusItem;
   incident: FocusItem | undefined;
   enabled: boolean;
   draftKey: string | null;
-  graph: ReactNode;
   next: ReactNode;
 }) {
   const gt = useGT();
@@ -175,7 +160,7 @@ function Decision({
           },
         },
   );
-  if (state === "saved") return graph;
+  if (state === "saved") return null;
   // Several answers share one row of their own. Each gives up width in step, and its label
   // shrinks to fit before it would clip, so a narrow phone still shows every label whole.
   const stacked = quickActions.length > 1;
@@ -214,7 +199,6 @@ function Decision({
   return (
     <>
       <View className="min-h-[44px] flex-row items-center gap-1 self-stretch">
-        {graph}
         {plan ? (
           <Text
             numberOfLines={1}

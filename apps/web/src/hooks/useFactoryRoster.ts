@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory roster labels stay in English.
 import {
   addToRoster,
   fillEmptyRosterSlots,
@@ -16,17 +17,32 @@ import { Atom } from "effect/reactivity";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { useMemo, useState } from "react";
 
-import { primaryServerSettingsAtom } from "../state/server";
+import { environmentServerConfigsAtom, primaryServerSettingsAtom } from "../state/server";
+import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { environmentSnapshotAtom } from "../state/shell";
 import { threadFamilies } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
-import { focusEnvironment } from "../state/focus";
+import { defaultGraphEnvironmentAtom, focusEnvironment } from "../state/focus";
 import { useQuietThreadShells } from "../state/entities";
-import { usePrimarySettings, useUpdatePrimarySettings } from "./useSettings";
+import { useUpdateEnvironmentSettings } from "./useSettings";
+
+/** Authoritative environment that owns the shared Factory Lineup (the active Check-In host, else primary). */
+export const factoryRosterEnvironmentAtom = Atom.make((get): EnvironmentId | null => {
+  const graphEnv = get(defaultGraphEnvironmentAtom);
+  if (graphEnv && get(environmentServerConfigsAtom).has(graphEnv)) return graphEnv;
+  return get(primaryEnvironmentIdAtom);
+}).pipe(Atom.withLabel("web-factory-roster-environment"));
+
+/** Shared Factory Lineup settings read from the authoritative Factory server so Desktop, Mobile, and agents stay in sync. */
+export const factoryRosterSettingsAtom = Atom.make((get): FactoryRosterSettings => {
+  const envId = get(factoryRosterEnvironmentAtom);
+  const config = envId ? get(environmentServerConfigsAtom).get(envId) : undefined;
+  return config?.settings.factoryRoster ?? get(primaryServerSettingsAtom).factoryRoster;
+}).pipe(Atom.withLabel("web-factory-roster-settings"));
 
 // A cold shell omits older settled chats. Fetch just the locked ones without opening history.
 const lockedThreads = Atom.make((get) => {
-  const locked = new Set(get(primaryServerSettingsAtom).factoryRoster.locked);
+  const locked = new Set(get(factoryRosterSettingsAtom).locked);
   if (!locked.size) return null;
   for (const { board, environmentId } of get(focusEnvironment.servers)) {
     if (!board || board.environmentId !== environmentId) continue;
@@ -46,6 +62,9 @@ const lockedThreads = Atom.make((get) => {
 // These fork-specific labels share one English source across the sidebar, graph and chat.
 export const factoryRosterLabels = {
   done: "Task done",
+  markDone: "Done",
+  markDoneTooltip: "Mark done and remove from lineup",
+  unlockDoneTooltip: "Remove finished task from lineup",
   recent: "Recently done",
   finished: "Task is finished",
   unlock: "Unlock from roster",
@@ -59,8 +78,9 @@ export const queuePinLabel = (pinned: boolean) =>
 export function useFactoryRosterSettings() {
   useAtomMount(lockedThreads);
   const graphAction = useAtomCommand(focusEnvironment.graphAction);
-  const saved = usePrimarySettings((settings) => settings.factoryRoster);
-  const update = useUpdatePrimarySettings();
+  const rosterEnvId = useAtomValue(factoryRosterEnvironmentAtom);
+  const saved = useAtomValue(factoryRosterSettingsAtom);
+  const update = useUpdateEnvironmentSettings(rosterEnvId);
   const [draft, setDraft] = useState<{
     readonly base: FactoryRosterSettings;
     readonly next: FactoryRosterSettings;

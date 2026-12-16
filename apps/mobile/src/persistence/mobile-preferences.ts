@@ -131,6 +131,12 @@ const ThreadProject = Schema.Struct({
 });
 const isThreadProject = Schema.is(ThreadProject);
 
+export interface FactoryWatchPreference {
+  readonly collapsed: boolean;
+  /** Incident generations already on screen when the card was collapsed. A new one reopens it. */
+  readonly acknowledged: readonly string[];
+}
+
 export interface Preferences {
   readonly readAloud?: ReadAloudSettings;
   readonly navigationTabOrder?: readonly string[];
@@ -198,6 +204,10 @@ export interface Preferences {
   readonly threadListSnoozedShelfExpanded?: boolean;
   readonly threadListWorkingShelfExpanded?: boolean;
   readonly threadListCollapsedProjectFolders?: readonly string[];
+  /** The Factory list's Recently done shelf. Closed until the user opens it. */
+  readonly factoryRecentExpanded?: boolean;
+  /** The Factory list's Customer Watch card, and the emergencies it was collapsed over. */
+  readonly factoryWatch?: FactoryWatchPreference;
   readonly threadListFilters?: ThreadListFilters;
   readonly threadSearchHistory?: ReadonlyArray<string>;
   readonly pullRequestListFilters?: PullRequestListPreferences;
@@ -304,6 +314,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadListSnoozedShelfExpanded?: boolean;
     threadListWorkingShelfExpanded?: boolean;
     threadListCollapsedProjectFolders?: readonly string[];
+    factoryRecentExpanded?: boolean;
+    factoryWatch?: FactoryWatchPreference;
     threadListFilters?: ThreadListFilters;
     threadSearchHistory?: ReadonlyArray<string>;
     pullRequestListFilters?: PullRequestListPreferences;
@@ -527,6 +539,21 @@ function sanitizePreferences(parsed: Preferences): Preferences {
       ),
     ];
   }
+  if (typeof parsed.factoryRecentExpanded === "boolean")
+    preferences.factoryRecentExpanded = parsed.factoryRecentExpanded;
+  const watch: unknown = parsed.factoryWatch;
+  if (
+    typeof watch === "object" &&
+    watch !== null &&
+    "collapsed" in watch &&
+    typeof watch.collapsed === "boolean" &&
+    "acknowledged" in watch &&
+    Array.isArray(watch.acknowledged)
+  )
+    preferences.factoryWatch = {
+      collapsed: watch.collapsed,
+      acknowledged: watch.acknowledged.filter((id): id is string => typeof id === "string"),
+    };
   if (isThreadListFilters(parsed.threadListFilters)) {
     preferences.threadListFilters = parsed.threadListFilters;
   }

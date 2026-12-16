@@ -5,7 +5,7 @@ import {
   isThreadMutedByRoster,
   selectFocus,
 } from "@t3tools/client-runtime/state/focus";
-import { primaryServerSettingsAtom } from "../state/server";
+import { factoryRosterSettingsAtom } from "../hooks/useFactoryRoster";
 import { focusEnvironment } from "../state/focus";
 import { msg } from "gt-react";
 import { m } from "../i18n/messages";
@@ -194,7 +194,7 @@ export function startThreadNotifications(
     const { roster } = selectFocus({
       servers,
       threads: registry.get(environmentThreadShells.quietThreadShellsAtom),
-      roster: registry.get(primaryServerSettingsAtom).factoryRoster,
+      roster: registry.get(factoryRosterSettingsAtom),
       now: new Date().toISOString(),
     });
     return isThreadMutedByRoster(thread, servers, roster.keys);

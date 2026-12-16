@@ -219,8 +219,8 @@ export function createFocusEnvironmentAtoms<R, E>(
   const graphVersion = Atom.family((_id: EnvironmentId) => Atom.make(0));
   const graphQuery = createEnvironmentQueryAtomFamily(runtime, {
     label: "focus:graph",
-    staleTimeMs: 5_000,
-    refreshIntervalMs: 15_000,
+    staleTimeMs: 30_000,
+    refreshIntervalMs: 30_000,
     refreshTrigger: ({ environmentId }) => graphVersion(environmentId),
     execute: ({
       environmentId,

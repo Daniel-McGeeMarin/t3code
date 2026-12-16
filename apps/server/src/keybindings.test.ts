@@ -125,6 +125,56 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     }).pipe(Effect.provide(layerKeybindings())),
   );
 
+  const oldGraph = { key: "alt+g", command: "graph.toggle", when: "!terminalFocus" } as const;
+  it.effect("moves the legacy graph shortcut in place once and respects a later rebind", () =>
+    Effect.gen(function* () {
+      const { keybindingsConfigPath: path } = yield* ServerConfig.ServerConfig;
+      const { syncDefaultKeybindingsOnStartup: sync } = yield* Keybindings.Keybindings;
+      const original = SharedKeybindings.DEFAULT_KEYBINDINGS.map((rule) =>
+        rule.command === "graph.toggle" ? oldGraph : rule,
+      );
+      yield* writeKeybindingsConfig(path, original);
+      yield* sync;
+      assert.deepEqual(yield* readKeybindingsConfig(path), SharedKeybindings.DEFAULT_KEYBINDINGS);
+      yield* writeKeybindingsConfig(path, original);
+      yield* sync;
+      assert.deepEqual(yield* readKeybindingsConfig(path), original);
+    }).pipe(Effect.provide(layerKeybindings())),
+  );
+
+  it.effect("retires Alt+G without duplicating an existing graph default", () =>
+    Effect.gen(function* () {
+      const { keybindingsConfigPath: path } = yield* ServerConfig.ServerConfig;
+      yield* writeKeybindingsConfig(path, [oldGraph, ...SharedKeybindings.DEFAULT_KEYBINDINGS]);
+      yield* (yield* Keybindings.Keybindings).syncDefaultKeybindingsOnStartup;
+      assert.deepEqual(yield* readKeybindingsConfig(path), SharedKeybindings.DEFAULT_KEYBINDINGS);
+    }).pipe(Effect.provide(layerKeybindings())),
+  );
+
+  it.effect("leaves a conflicting shortcut and customized graph bindings intact", () =>
+    Effect.gen(function* () {
+      const { keybindingsConfigPath: path } = yield* ServerConfig.ServerConfig;
+      const { syncDefaultKeybindingsOnStartup: sync } = yield* Keybindings.Keybindings;
+      const original = [oldGraph, { key: "Alt+E", command: "terminal.split" }] as const;
+      yield* writeKeybindingsConfig(path, original);
+      yield* sync;
+      assert.deepEqual((yield* readKeybindingsConfig(path)).slice(-2), [...original]);
+      yield* writeKeybindingsConfig(path, [oldGraph]);
+      yield* sync;
+      assert.deepEqual((yield* readKeybindingsConfig(path)).at(-1), oldGraph);
+    }).pipe(Effect.provide(layerKeybindings())),
+  );
+
+  it.effect("preserves a customized graph condition even when Alt+E is free", () =>
+    Effect.gen(function* () {
+      const { keybindingsConfigPath: path } = yield* ServerConfig.ServerConfig;
+      const custom = { ...oldGraph, when: "terminalOpen" };
+      yield* writeKeybindingsConfig(path, [custom]);
+      yield* (yield* Keybindings.Keybindings).syncDefaultKeybindingsOnStartup;
+      assert.deepEqual((yield* readKeybindingsConfig(path)).at(-1), custom);
+    }).pipe(Effect.provide(layerKeybindings())),
+  );
+
   it.effect("uses defaults in runtime when config is malformed without overriding file", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

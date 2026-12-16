@@ -105,6 +105,34 @@ function defaultKeybinding(command: KeybindingRule["command"], key: string): Key
   return rule;
 }
 
+const graphMigration = "graph.toggle:alt+e";
+const isLegacyGraph = Schema.is(
+  Schema.Struct({
+    key: Schema.Literal("alt+g"),
+    command: Schema.Literal("graph.toggle"),
+    when: Schema.Literal("!terminalFocus"),
+  }),
+);
+const hasKey = Schema.is(Schema.Struct({ key: Schema.String }));
+
+function migrateGraphShortcut(entries: readonly unknown[]) {
+  const index = entries.findIndex(isLegacyGraph);
+  if (index < 0) return entries;
+  const rule = defaultKeybinding("graph.toggle", "alt+e");
+  let alreadyBound = false;
+  for (const entry of entries) {
+    if (!hasKey(entry)) continue;
+    const shortcut = parseKeybindingShortcut(entry.key);
+    if (!shortcut || encodeShortcut(shortcut) !== rule.key) continue;
+    if (!hasCommandId(entry) || entry.command !== rule.command) return entries;
+    if (!("when" in entry) || entry.when !== rule.when) return entries;
+    alreadyBound = true;
+  }
+  return alreadyBound
+    ? entries.filter((entry) => !isLegacyGraph(entry))
+    : entries.with(index, rule);
+}
+
 const LATE_DEFAULT_KEYBINDINGS: ReadonlyArray<{
   readonly id: string;
   readonly alongside: KeybindingRule;
@@ -496,12 +524,14 @@ const make = Effect.gen(function* () {
       const pendingLateDefaults = LATE_DEFAULT_KEYBINDINGS.filter(
         (late) => !appliedMigrationIds.has(late.id),
       );
+      const migrateGraph = !appliedMigrationIds.has(graphMigration);
       const configExists = yield* readConfigExists;
       if (!configExists) {
         yield* writeConfigAtomically(DEFAULT_KEYBINDINGS);
-        if (pendingLateDefaults.length > 0) {
+        if (migrateGraph || pendingLateDefaults.length > 0) {
           yield* recordAppliedMigrations([
             ...appliedMigrationIds,
+            graphMigration,
             ...LATE_DEFAULT_KEYBINDINGS.map((late) => late.id),
           ]);
         }
@@ -595,15 +625,19 @@ const make = Effect.gen(function* () {
           commands: skippedDefaults.map((rule) => rule.command),
         });
       }
-      if (defaultsToAppend.length > 0) {
-        yield* writeConfigAtomically([...defaultsToAppend, ...runtimeConfig.entries]);
+      const entries = migrateGraph
+        ? migrateGraphShortcut(runtimeConfig.entries)
+        : runtimeConfig.entries;
+      if (defaultsToAppend.length > 0 || entries !== runtimeConfig.entries) {
+        yield* writeConfigAtomically([...defaultsToAppend, ...entries]);
       }
       const settledLateDefaults = pendingLateDefaults.filter(
         (late) => !skippedDefaults.includes(late.rule),
       );
-      if (settledLateDefaults.length > 0) {
+      if (migrateGraph || settledLateDefaults.length > 0) {
         yield* recordAppliedMigrations([
           ...appliedMigrationIds,
+          graphMigration,
           ...settledLateDefaults.map((late) => late.id),
         ]);
       }

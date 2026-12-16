@@ -252,6 +252,7 @@ import {
   sidebarThreadKeyAtY,
   useSnoozeWakeClock,
   threadShortcutContext,
+  useFocusSwitchHintsVisible,
   useThreadJumpHintsVisible,
   type SidebarListItem,
   type SidebarSection,
@@ -3660,6 +3661,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   ]);
 
   const showJumpHints = useThreadJumpHintsVisible(keybindings, routeThreadRef);
+  const showFocusSwitchHints = useFocusSwitchHintsVisible(keybindings, routeThreadRef);
   const draftJumpLabelById = showJumpHints
     ? new Map(
         listedDraftIds.flatMap((id) => {
@@ -3760,7 +3762,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
-            <FocusSwitch focus={focus} />
+            <FocusSwitch
+              focus={focus}
+              showJumpHints={showFocusSwitchHints}
+              keybindings={keybindings}
+            />
           </SidebarGroup>
         }
       >
@@ -3986,6 +3992,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           focusWaiting={focusWaiting}
                           focusMuted={focusRow ? !focusRow.row.inRoster : undefined}
                           factorySurface={focus.view !== null}
+                          taskCompleted={focusRow?.row.taskCompleted}
+                          onFactoryDone={
+                            focusRow
+                              ? () => focus.completeRow(focusRow.row, attemptSettleStable)
+                              : undefined
+                          }
                           rosterKey={focusRow?.row.rosterKey}
                           rosterAction={focusRow ? focus.rosterActionFor(focusRow.row) : undefined}
                           onRosterAction={focus.changeRoster}

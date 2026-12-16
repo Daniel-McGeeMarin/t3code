@@ -57,7 +57,10 @@ import { deadlineAfter, deadlineStore, type ClockStore } from "@t3tools/client-r
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { legacyProjectCwdPreferenceKey } from "../uiStateStore";
 import { isElectron } from "../env";
-import { shouldShowThreadJumpHintsForModifiers } from "../keybindings";
+import {
+  shouldShowCommandHintsForModifiers,
+  shouldShowThreadJumpHintsForModifiers,
+} from "../keybindings";
 import { isTerminalFocused, subscribeToTerminalFocusChanges } from "../lib/terminalFocus";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isModelPickerOpen, subscribeToModelPickerVisibility } from "../modelPickerVisibility";
@@ -81,7 +84,7 @@ export function shouldNavigateAfterThreadPark(input: {
   );
 }
 
-export const THREAD_JUMP_HINT_SHOW_DELAY_MS = 200;
+export const THREAD_JUMP_HINT_SHOW_DELAY_MS = 80;
 
 export function resolveSidebarRowAccessibility(input: {
   readonly title: string;
@@ -988,6 +991,28 @@ function subscribeToThreadJumpHintInputs(listener: () => void): () => void {
  * so a quick shortcut never flashes them, and hide as soon as it is released.
  * The snapshot is the visibility itself, so a quick shortcut never re-renders the caller.
  */
+const FOCUS_SWITCH_HINT_COMMANDS = ["sidebar.factory", "sidebar.chats", "graph.toggle"] as const;
+
+export function useFocusSwitchHintsVisible(
+  keybindings: ResolvedKeybindingsConfig,
+  routeThreadRef: ScopedThreadRef | null,
+): boolean {
+  return React.useSyncExternalStore(
+    subscribeToThreadJumpHintInputs,
+    () =>
+      threadJumpModifierHold.getSnapshot() &&
+      shouldShowCommandHintsForModifiers(
+        shortcutModifierStore.getSnapshot(),
+        keybindings,
+        FOCUS_SWITCH_HINT_COMMANDS,
+        {
+          platform: navigator.platform,
+          context: threadShortcutContext(routeThreadRef),
+        },
+      ),
+  );
+}
+
 export function useThreadJumpHintsVisible(
   keybindings: ResolvedKeybindingsConfig,
   routeThreadRef: ScopedThreadRef | null,

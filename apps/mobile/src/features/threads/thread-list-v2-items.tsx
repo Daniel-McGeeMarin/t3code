@@ -108,6 +108,8 @@ import {
   resolveThreadListV2SwipeActions,
   layoutThreadListV2RowMenuActions,
   threadListV2RowAccessibilityLabel,
+  type FactoryRosterAction,
+  type FactoryRowState,
   type ThreadListV2Status,
 } from "./threadListV2";
 import { QueuedMessageIcon } from "./queued-message-icon";
@@ -1105,6 +1107,9 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
   );
 });
 
+/** A 44pt target around a 24pt row control: tall, and only as wide as the gap to its neighbour. */
+const ROW_CONTROL_HIT_SLOP = { top: 12, bottom: 12, left: 6, right: 6 } as const;
+
 export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly outline?: ThreadGroupRow | undefined;
   readonly thread: EnvironmentThreadShell;
@@ -1126,8 +1131,14 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly lineupState?: LineupAttentionState | undefined;
   /** The one-tap lineup control a Factory row offers, with the roster key it acts on. */
   readonly rosterKey?: string | undefined;
-  readonly rosterAction?: "add" | "remove" | undefined;
-  readonly onRosterAction?: ((key: string, action: "add" | "remove") => void) | undefined;
+  readonly rosterAction?: FactoryRosterAction | undefined;
+  readonly onRosterAction?: ((key: string, action: FactoryRosterAction) => void) | undefined;
+  /** Set on Factory rows. They trade the Chats list's pin, priority and settle for lineup controls. */
+  readonly factory?: FactoryRowState | undefined;
+  /** Pins a queued Factory row to the top of the queue, or unpins it. */
+  readonly onQueuePin?:
+    | ((thread: EnvironmentThreadShell, key: string, factory: FactoryRowState) => void)
+    | undefined;
   readonly snoozePresetMinute: string | undefined;
   readonly resolvedSnoozePresets: ReadonlyArray<SnoozePreset> | undefined;
   readonly project: EnvironmentProject | null;
@@ -1214,9 +1225,17 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     onMoveThread,
     onStartMultiSelect,
     onToggleMultiSelect,
+    onRosterAction,
+    onQueuePin,
+    factory,
+    rosterKey,
   } = props;
   const snoozedRow = props.snoozed === true;
   const { lineupState } = props;
+  // A finished member holds its slot until the user unlocks it.
+  const lineupDone = factory?.shelf === "lineup" && factory.taskDone;
+  // Finishing a chat the user locked into the lineup also has to release its slot.
+  const unlockKey = factory?.shelf === "lineup" && factory.locked ? rosterKey : undefined;
   const pinnedRow = !lineupState && props.pinned === true;
   const selectionMode = props.selectionMode === true;
   const multiSelected = selectionMode && props.multiSelected === true;
@@ -1403,7 +1422,17 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     () => onRegenerateThreadTitle(thread),
     [onRegenerateThreadTitle, thread],
   );
-  const handleSettle = useCallback(() => onSettleThread(thread), [onSettleThread, thread]);
+  const handleSettle = useCallback(async () => {
+    const settled = await onSettleThread(thread);
+    if (settled && unlockKey) onRosterAction?.(unlockKey, "remove");
+    return settled;
+  }, [onRosterAction, onSettleThread, thread, unlockKey]);
+  const handleRosterAction = useCallback(() => {
+    if (rosterKey && props.rosterAction) onRosterAction?.(rosterKey, props.rosterAction);
+  }, [onRosterAction, props.rosterAction, rosterKey]);
+  const handleQueuePin = useCallback(() => {
+    if (rosterKey && factory) onQueuePin?.(thread, rosterKey, factory);
+  }, [factory, onQueuePin, rosterKey, thread]);
   const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false);
   // Recycling changes identity without remounting; clear local UI directly because equality may skip the render closure.
   const rowIdentity = `${thread.environmentId}:${thread.id}`;
@@ -1443,7 +1472,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const handleMoveDown = useCallback(() => onMoveThread?.(thread, "down"), [onMoveThread, thread]);
   const handleArchive = useCallback(() => onArchiveThread(thread), [onArchiveThread, thread]);
 
-  const canUnsettle = variant === "slim";
+  // A finished Factory chat is listed under Recently done whether or not it was settled.
+  const recentOpen =
+    factory?.shelf === "recent" && thread.settledOverride !== "settled" && !thread.settledAt;
+  const canUnsettle = variant === "slim" && !recentOpen;
   // The gate's only time-dependent edge is the queued-turn grace window, so its
   // expiry is known without a clock: evaluate at the message's own timestamp.
   // A gate held by runtime status has no expiry, and no clock tick opens it.
@@ -1454,7 +1486,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const snoozeGateNowMs = useNowAfter(snoozeGateExpiryMs === null ? null : snoozeGateExpiryMs + 1);
   const snoozeGateNow = new Date(snoozeGateNowMs).toISOString();
   const swipeActions = resolveThreadListV2SwipeActions({
-    variant,
+    variant: recentOpen ? "card" : variant,
     settlementSupported: props.settlementSupported,
     snoozeSupported: props.snoozeSupported,
     snoozable: canSnooze(thread, { now: snoozeGateNow }),
@@ -1505,32 +1537,74 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           : [],
     [gt, props.canMoveDown, props.canMoveUp, props.pinningSupported, props.reorderSupported],
   );
+  const rosterMenuAction = rosterKey && onRosterAction ? props.rosterAction : undefined;
+  const queuePinnable = factory?.shelf === "queue" && onQueuePin !== undefined;
+  const queuePinned = factory?.queuePinned === true;
+  const factoryRow = factory !== undefined;
   const pinMenuItems = useMemo<MenuAction[]>(
-    () => [
-      ...(props.pinningSupported
+    () =>
+      factoryRow
         ? [
-            thread.pinnedAt != null
-              ? {
-                  id: "unpin",
-                  title: gt({ context: "verb, thread action" })`Unpin`,
-                  image: "pin.slash",
-                }
-              : { id: "pin", title: gt({ context: "verb, thread action" })`Pin`, image: "pin" },
+            ...(rosterMenuAction
+              ? [
+                  {
+                    id: "roster",
+                    title:
+                      rosterMenuAction === "add"
+                        ? gt`Add to lineup`
+                        : rosterMenuAction === "unlock"
+                          ? gt`Unlock from lineup`
+                          : gt`Remove from lineup`,
+                    image: rosterMenuAction === "add" ? "plus" : "xmark",
+                  },
+                ]
+              : []),
+            ...(queuePinnable
+              ? [
+                  queuePinned
+                    ? { id: "queue-pin", title: gt`Unpin from queue`, image: "pin.slash" }
+                    : { id: "queue-pin", title: gt`Pin to top of queue`, image: "pin" },
+                ]
+              : []),
           ]
-        : []),
-      highPriorityRow
-        ? {
-            id: "priority-default",
-            title: gt`Normal priority`,
-            image: "arrow.up.circle",
-          }
-        : {
-            id: "priority-high",
-            title: gt`High priority`,
-            image: "arrow.up.circle",
-          },
+        : [
+            ...(props.pinningSupported
+              ? [
+                  thread.pinnedAt != null
+                    ? {
+                        id: "unpin",
+                        title: gt({ context: "verb, thread action" })`Unpin`,
+                        image: "pin.slash",
+                      }
+                    : {
+                        id: "pin",
+                        title: gt({ context: "verb, thread action" })`Pin`,
+                        image: "pin",
+                      },
+                ]
+              : []),
+            highPriorityRow
+              ? {
+                  id: "priority-default",
+                  title: gt`Normal priority`,
+                  image: "arrow.up.circle",
+                }
+              : {
+                  id: "priority-high",
+                  title: gt`High priority`,
+                  image: "arrow.up.circle",
+                },
+          ],
+    [
+      factoryRow,
+      gt,
+      highPriorityRow,
+      props.pinningSupported,
+      queuePinnable,
+      queuePinned,
+      rosterMenuAction,
+      thread.pinnedAt,
     ],
-    [gt, highPriorityRow, props.pinningSupported, thread.pinnedAt],
   );
   const autoSettleMenuItems = useMemo<MenuAction[]>(
     () =>
@@ -1653,6 +1727,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       { id: "copy-thread-id", title: gt`Copy thread ID`, image: "doc.on.doc" },
     ];
     const archiveAction = localized(LEGACY_MENU_ACTIONS[0]!);
+    // The Factory finishes work. "Settle" is the Chats list's word for the same swipe.
+    const settleAction: MenuAction = factoryRow
+      ? {
+          ...localized(CARD_MENU_ACTIONS[0]!),
+          title: gt({ context: "verb, finish this Factory chat" })`Done`,
+        }
+      : localized(CARD_MENU_ACTIONS[0]!);
     const shared = {
       secondary: secondaryMetaItems,
       handOff: handOffActions,
@@ -1703,7 +1784,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       {
         ...shared,
         direct: [
-          localized(CARD_MENU_ACTIONS[0]!),
+          settleAction,
           ...(swipeActions.secondary === "snooze"
             ? [
                 {
@@ -1732,6 +1813,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     onStartMultiSelect,
     thread.runtime,
     canUnsettle,
+    factoryRow,
     pinMenuItems,
     props.settlementSupported,
     reorderMenuItems,
@@ -1750,7 +1832,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         return;
       }
       if (nativeEvent.event === "new-thread-on-branch") onNewThreadOnBranch(thread);
-      if (nativeEvent.event === "settle") handleSettle();
+      if (nativeEvent.event === "settle") void handleSettle();
+      if (nativeEvent.event === "roster") handleRosterAction();
+      if (nativeEvent.event === "queue-pin") handleQueuePin();
       if (nativeEvent.event === "unsettle") handleUnsettle();
       if (nativeEvent.event === "unsnooze") handleUnsnooze();
       if (nativeEvent.event === "pin") handlePin();
@@ -1839,6 +1923,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       handleMoveDown,
       handleMoveUp,
       handlePin,
+      handleQueuePin,
+      handleRosterAction,
       handleSetPriority,
       handleSettle,
       handleSnooze,
@@ -1873,6 +1959,26 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         onPress: handleUnsnooze,
       };
     }
+    if (lineupDone && rosterMenuAction === "unlock") {
+      return {
+        accessibilityLabel: gt`Unlock ${{ title: thread.title }} from the lineup`,
+        icon: "checkmark.circle" as const,
+        label: gt({ context: "verb, releases a finished task from the Factory lineup" })`Unlock`,
+        swipeHint: gt`Opens the thread. Swipe left to unlock it from the lineup.`,
+        swipeSnoozeHint: gt`Opens the thread. Swipe left to unlock it from the lineup.`,
+        onPress: handleRosterAction,
+      };
+    }
+    if (factoryRow && swipeActions.primary === "settle") {
+      return {
+        accessibilityLabel: gt`Finish ${{ title: thread.title }}`,
+        icon: "checkmark" as const,
+        label: gt({ context: "verb, finish this Factory chat" })`Done`,
+        swipeHint: gt`Opens the thread. Swipe left to finish it.`,
+        swipeSnoozeHint: gt`Opens the thread. Swipe left to finish or snooze it.`,
+        onPress: handleSettle,
+      };
+    }
     return swipeActions.primary === "unsettle"
       ? {
           accessibilityLabel: gt`Un-settle ${{ title: thread.title }}`,
@@ -1891,11 +1997,15 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           onPress: handleSettle,
         };
   }, [
+    factoryRow,
     gt,
     handleArchive,
+    handleRosterAction,
     handleSettle,
     handleUnsettle,
     handleUnsnooze,
+    lineupDone,
+    rosterMenuAction,
     swipeActions.primary,
     thread.title,
   ]);
@@ -1932,7 +2042,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       "text-base",
       !recede && "font-t3-medium",
       selected ? selectedThreadRowColors.foregroundClassName : rowAppearance.foregroundClassName,
-      lineupState === "agent_busy" && !selected && "text-foreground-muted",
+      (lineupState === "agent_busy" || lineupDone) && !selected && "text-foreground-muted",
       isRegeneratingTitle && "opacity-55",
     ),
     project: props.project,
@@ -1980,10 +2090,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   };
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
-  const rosterAction =
-    props.rosterKey && props.onRosterAction && !props.selectionMode
-      ? props.rosterAction
-      : undefined;
+  const rosterAction = !props.selectionMode ? rosterMenuAction : undefined;
+  const showsQueuePin = queuePinnable && !props.selectionMode && canOperateThread;
   const hasTopTrailing = Boolean(
     props.hasQueuedMessages ||
     pinnedRow ||
@@ -1991,8 +2099,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     hostPressure ||
     (props.taskPriority && !lineupState) ||
     props.focusBadgeKind ||
+    lineupDone ||
+    showsQueuePin ||
     rosterAction,
   );
+  const rowControlTint = selected
+    ? selectedThreadRowColors.mutedIconTintClassName
+    : rowAppearance.mutedIconTintClassName;
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
   ) : showsWoke ? (
@@ -2061,7 +2174,16 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               />
             ) : null}
             <FocusBadgePill kind={props.focusBadgeKind} inLineup={!!lineupState} />
-            {!lineupState ? <TaskPriorityPill tag={props.taskPriority} /> : null}
+            {lineupDone ? (
+              <Text
+                numberOfLines={1}
+                className="shrink-0 overflow-hidden rounded bg-adaptive-emerald-700-300/15 px-1.5 py-px text-[11px] leading-[15px] font-t3-medium text-adaptive-emerald-700-300"
+              >
+                {gt`Task done`}
+              </Text>
+            ) : !lineupState ? (
+              <TaskPriorityPill tag={props.taskPriority} />
+            ) : null}
             {hostPressure ? (
               <ThreadHostPressureIcon
                 note={hostPressure}
@@ -2070,24 +2192,53 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 }
               />
             ) : null}
-            {rosterAction ? (
+            {showsQueuePin ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={queuePinned ? gt`Unpin from queue` : gt`Pin to top of queue`}
+                accessibilityState={{ selected: queuePinned }}
+                // Slops meet halfway to the lineup control beside it, so neither steals a tap.
+                hitSlop={ROW_CONTROL_HIT_SLOP}
+                className="ml-1.5 size-6 items-center justify-center rounded-full active:opacity-60"
+                onPress={handleQueuePin}
+              >
+                <SymbolView
+                  name="pin"
+                  size={13}
+                  tintColorClassName={queuePinned && !selected ? "accent-primary" : rowControlTint}
+                  type="monochrome"
+                />
+              </Pressable>
+            ) : null}
+            {rosterAction === "unlock" ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Unlock from lineup`}
+                accessibilityHint={gt`Moves this finished chat to Recently done.`}
+                hitSlop={ROW_CONTROL_HIT_SLOP}
+                className="ml-1.5 h-6 items-center justify-center rounded-full bg-adaptive-emerald-700-300/15 px-2.5 active:opacity-60"
+                onPress={handleRosterAction}
+              >
+                <Text className="text-[12px] leading-[16px] font-t3-medium text-adaptive-emerald-700-300">
+                  {gt({
+                    context: "verb, releases a finished task from the Factory lineup",
+                  })`Unlock`}
+                </Text>
+              </Pressable>
+            ) : rosterAction ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={
                   rosterAction === "add" ? gt`Add to lineup` : gt`Remove from lineup`
                 }
-                hitSlop={14}
-                className="size-5 items-center justify-center rounded-full active:opacity-60"
-                onPress={() => props.onRosterAction?.(props.rosterKey!, rosterAction)}
+                hitSlop={ROW_CONTROL_HIT_SLOP}
+                className="ml-1.5 size-6 items-center justify-center rounded-full active:opacity-60"
+                onPress={handleRosterAction}
               >
                 <SymbolView
                   name={rosterAction === "add" ? "plus" : "xmark"}
-                  size={12}
-                  tintColorClassName={
-                    selected
-                      ? selectedThreadRowColors.mutedIconTintClassName
-                      : rowAppearance.mutedIconTintClassName
-                  }
+                  size={13}
+                  tintColorClassName={rowControlTint}
                   type="monochrome"
                 />
               </Pressable>
@@ -2263,18 +2414,20 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             lineupState === "agent_busy" && "bg-adaptive-blue-600-400/5",
           )}
         >
-          {lineupState || (highPriorityRow && !sidebarPane) ? (
+          {lineupState || lineupDone || (highPriorityRow && !sidebarPane) ? (
             <View
               pointerEvents="none"
               className={cn(
                 "absolute bottom-2 left-0 top-2 w-[3px] rounded-full",
-                lineupState === "needs_you"
-                  ? "bg-danger-foreground"
-                  : lineupState === "your_turn"
-                    ? "bg-adaptive-emerald-700-300"
-                    : lineupState === "agent_busy"
-                      ? "bg-adaptive-blue-600-400/60"
-                      : "bg-warning-foreground",
+                lineupDone
+                  ? "bg-adaptive-emerald-700-300/40"
+                  : lineupState === "needs_you"
+                    ? "bg-danger-foreground"
+                    : lineupState === "your_turn"
+                      ? "bg-adaptive-emerald-700-300"
+                      : lineupState === "agent_busy"
+                        ? "bg-adaptive-blue-600-400/60"
+                        : "bg-warning-foreground",
               )}
             />
           ) : null}

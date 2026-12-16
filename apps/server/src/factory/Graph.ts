@@ -2,7 +2,6 @@ import {
   EnvironmentId,
   ThreadId,
   taskDomain,
-  type FactoryGraphAction,
   type FactoryGraphNode,
   type FactoryGraphReport,
   type FactoryGraphResponse,
@@ -169,10 +168,12 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
             ? 3
             : 4;
   };
-  const readLinks = Effect.fn("FactoryGraph.readLinks")(function* () {
-    const data = yield* snapshot.pipe(Effect.option);
+  const readLinks = Effect.fn("FactoryGraph.readLinks")(function* (strict = false) {
+    const data = yield* strict ? snapshot.pipe(Effect.asSome) : snapshot.pipe(Effect.option);
     const now = yield* nowIso;
-    const primaryOwner = yield* io.primaryOwner.pipe(Effect.orElseSucceed(() => null));
+    const primaryOwner = yield* strict
+      ? io.primaryOwner
+      : io.primaryOwner.pipe(Effect.orElseSucceed(() => null));
     const fixes = new Map<string, string>();
     const linked = new Map<string, Todo>();
     const links = new Map<string, NonNullable<FactoryOpsStrip["taskLinks"]>[number]>();
@@ -333,16 +334,8 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       fixes,
     };
   });
-  let lastLinks: Effect.Success<ReturnType<typeof readLinks>> | undefined;
-  const focus = Effect.fn("FactoryGraph.focus")(function* (mode: "read" | "local") {
-    if (mode === "read") lastLinks = yield* readLinks();
-    const { linked, taskLinks, readyTasks, personalTasks, fixes } = lastLinks ?? {
-      linked: new Map<string, Todo>(),
-      taskLinks: [],
-      readyTasks: [],
-      personalTasks: [],
-      fixes: new Map<string, string>(),
-    };
+  const focus = Effect.fn("FactoryGraph.focus")(function* () {
+    const { linked, taskLinks, readyTasks, personalTasks, fixes } = yield* readLinks();
     const [stages, factoryRows] = yield* Effect.all(
       [
         stageStore.list(),
@@ -392,10 +385,15 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       { concurrency: 2, discard: true },
     );
   });
-  const action = Effect.fn("FactoryGraph.action")(function* (
-    input: Exclude<FactoryGraphAction, { generation: string }>,
-  ) {
+  const action = Effect.fn("FactoryGraph.action")(function* (input: GraphActions.GraphAction) {
     return yield* apply(input).pipe(Effect.ensuring(clear), Effect.ensuring(io.clearBoard));
   }, lock.withPermits(1));
-  return { read, action, report, focus, warm };
+  return {
+    read,
+    action,
+    report,
+    focus,
+    warm,
+    taskLinks: readLinks(true).pipe(Effect.map((r) => r.taskLinks)),
+  };
 });

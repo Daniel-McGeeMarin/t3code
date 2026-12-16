@@ -2,8 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   addToRoster,
   fillEmptyRosterSlots,
+  pinToQueueTop,
   removeFromRoster,
   resizeRoster,
+  selectFocus,
+  unpinFromQueue,
   type FocusRoster,
 } from "@t3tools/client-runtime/state/focus";
 import type { EnvironmentId } from "@t3tools/contracts";
@@ -16,6 +19,7 @@ import { useState } from "react";
 
 import { focusEnvironment } from "../../state/focus";
 import { serverEnvironment } from "../../state/server";
+import { steadyFocusThreadShellsAtom } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 const noSettings = Atom.make(null);
@@ -33,12 +37,13 @@ export function useFactoryRoster(environmentId: EnvironmentId | null) {
     label: "factory lineup update",
     reportFailure: true,
   });
+  const graphAction = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
   const [draft, setDraft] = useState<{
     readonly base: FactoryRosterSettings;
     readonly next: FactoryRosterSettings;
   } | null>(null);
   const settings = draft?.base === saved ? draft.next : saved;
-  const write = (next: FactoryRosterSettings) => {
+  const write = (next: FactoryRosterSettings, onSaved?: () => void) => {
     setDraft({ base: saved, next });
     const targets = new Set(
       servers.filter((server) => server.status === "live").map((server) => server.environmentId),
@@ -50,16 +55,51 @@ export function useFactoryRoster(environmentId: EnvironmentId | null) {
       ),
     ).then((results) => {
       if (results.some((result) => result._tag === "Failure")) setDraft(null);
+      else onSaved?.();
     });
   };
   return {
     settings,
     add: (key: string) => write(addToRoster(settings, key)),
-    remove: (key: string) => write(removeFromRoster(settings, key)),
+    /** `onSaved` runs once every live server holds the change, such as settling an unlocked chat. */
+    remove: (key: string, onSaved?: () => void) => write(removeFromRoster(settings, key), onSaved),
+    pinToQueue: (key: string) => write(pinToQueueTop(settings, key)),
+    /** A Check-In promotion also pins a task. Pass it to clear that pin at its source. */
+    unpinFromQueue: async (
+      key: string,
+      promotion?: { environmentId: EnvironmentId; expectedRevision?: number },
+    ) => {
+      if (promotion) {
+        const result = await graphAction({
+          environmentId: promotion.environmentId,
+          input: { ...promotion, action: "clear_queue", nodeId: key.slice("node:".length) },
+        });
+        if (result._tag !== "Success") return;
+      }
+      if (settings.queuePinned?.includes(key)) write(unpinFromQueue(settings, key));
+    },
     /** Shrinking a full lineup benches its trailing members, so pass the live one. */
     resize: (delta: 1 | -1, roster: FocusRoster | null) =>
       write(resizeRoster(settings, delta, roster ? [...roster.keys] : [])),
     fill: () => write(fillEmptyRosterSlots(settings)),
   };
 }
-export type FactoryRosterControls = ReturnType<typeof useFactoryRoster>;
+
+/** The lineup as dealt across every Factory chat and task, for surfaces outside the thread list. */
+export function useFactoryLineup(environmentId: EnvironmentId | null) {
+  const controls = useFactoryRoster(environmentId);
+  const servers = useAtomValue(focusEnvironment.servers);
+  const threads = useAtomValue(steadyFocusThreadShellsAtom);
+  // Only snooze wake-ups read the clock, and the thread list owns those.
+  const [now] = useState(() => new Date().toISOString());
+  const view = selectFocus({ servers, threads, roster: controls.settings, now });
+  const { roster } = view;
+  const rows = [...view.shelves.now.rows, ...view.shelves.blocked.rows, ...view.extraBlocked];
+  // One entry per filled slot, in slot order. A member outside this client's reach has no row.
+  const members = [...roster.keys].map((key) => ({
+    key,
+    row: rows.find((row) => row.rosterKey === key),
+  }));
+  return { ...controls, roster, members };
+}
+export type FactoryLineupControls = ReturnType<typeof useFactoryLineup>;

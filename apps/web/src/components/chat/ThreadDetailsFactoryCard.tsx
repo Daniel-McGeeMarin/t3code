@@ -1,0 +1,144 @@
+// oxlint-disable t3code/no-untranslated-copy -- Factory card uses shared English fork copy.
+import { useAtomValue } from "@effect/atom-react";
+import { useNavigate } from "@tanstack/react-router";
+import {
+  findTaskLink,
+  focusPriority,
+  rosterHasOpenSlot,
+  taskPriorityTag,
+  taskRosterKey,
+} from "@t3tools/client-runtime/state/focus";
+import type { ScopedThreadRef } from "@t3tools/contracts";
+import { CheckIcon, GitForkIcon, PlusIcon, XIcon } from "lucide-react";
+
+import { factoryRosterLabels, useFactoryLineup } from "../../hooks/useFactoryRoster";
+import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
+import { useEnvironmentQuery } from "../../state/query";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { TaskPriorityPill } from "../graph/TaskPriorityPill";
+import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+
+/** Compact Factory task controls placed at the top of the right-hand thread details card. */
+export function ThreadDetailsFactoryCard({ threadRef }: { threadRef: ScopedThreadRef }) {
+  const navigate = useNavigate();
+  const servers = useAtomValue(focusEnvironment.servers);
+  const preferredGraphEnv = useAtomValue(defaultGraphEnvironmentAtom);
+  const lineup = useFactoryLineup();
+  const graphAction = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+
+  const match = findTaskLink(servers, threadRef);
+  const link = match?.link;
+  const graphEnvId = match?.server.environmentId ?? preferredGraphEnv;
+  const graphResult = useEnvironmentQuery(
+    link && graphEnvId ? focusEnvironment.graph({ environmentId: graphEnvId }) : null,
+  );
+
+  if (!link) return null;
+
+  const rosterKey = taskRosterKey(link.nodeId);
+  const inLineup = lineup.roster.keys.has(rosterKey);
+  const canAdd = !inLineup && rosterHasOpenSlot(lineup.roster);
+  const graph = graphResult.data;
+  const allNodes = graph ? [...graph.nodes, ...graph.completedNodes] : [];
+  const node = allNodes.find((entry) => entry.id === link.nodeId);
+  const children = graph ? allNodes.filter((entry) => entry.parentId === link.nodeId) : [];
+  const openChildren = children.filter((entry) => entry.status !== "done").length;
+  const doneChildren = children.length - openChildren;
+  const completed = link.phase === "completed" && openChildren === 0;
+  const title = node?.landmark?.trim() || node?.title || link.settlement?.landmark || link.nodeId;
+  const priorityTag = taskPriorityTag(
+    focusPriority(node?.effectivePriority ?? link.priority),
+    link.errand,
+  );
+
+  const openInGraph = () => {
+    void navigate({
+      to: "/graph",
+      search: {
+        ...(graphEnvId ? { env: graphEnvId } : {}),
+        node: link.nodeId,
+      },
+      state: { graphReturnOnEscape: true },
+    });
+  };
+
+  const handleDone = () => {
+    if (completed) {
+      lineup.remove(rosterKey);
+      return;
+    }
+    if (!graphEnvId) return;
+    void graphAction({
+      environmentId: graphEnvId,
+      input: { environmentId: graphEnvId, nodeId: link.nodeId, action: "done" },
+    }).then((result) => {
+      if (result._tag === "Success" && inLineup) lineup.remove(rosterKey);
+    });
+  };
+
+  return (
+    <div
+      data-thread-details-block="factory"
+      className="flex flex-col gap-2 border-b border-border/60 px-2.5 py-2.5"
+    >
+      <div className="flex min-w-0 items-center gap-1.5">
+        <TaskPriorityPill tag={priorityTag} />
+        <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{title}</span>
+      </div>
+      {children.length > 0 ? (
+        <div className="text-2xs tabular-nums text-muted-foreground">
+          {openChildren > 0
+            ? `${openChildren} open · ${doneChildren} done subtasks`
+            : `${doneChildren}/${children.length} subtasks done`}
+        </div>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {link.domain !== "personal" ? (
+          inLineup ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              onClick={() => lineup.remove(rosterKey)}
+            >
+              <span>In lineup</span>
+              <XIcon className="size-3 opacity-70" />
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={!canAdd}
+              onClick={() => lineup.add(rosterKey)}
+            >
+              <PlusIcon className="size-3" />
+              <span>Lineup</span>
+            </Button>
+          )
+        ) : null}
+        {!completed || inLineup ? (
+          <SharedTooltipTrigger
+            side="bottom"
+            label={
+              completed
+                ? factoryRosterLabels.unlockDoneTooltip
+                : factoryRosterLabels.markDoneTooltip
+            }
+            render={
+              <Button type="button" size="xs" variant="outline" onClick={handleDone}>
+                <CheckIcon className="size-3" />
+                <span>{completed ? "Unlock" : factoryRosterLabels.markDone}</span>
+              </Button>
+            }
+          />
+        ) : null}
+        <Button type="button" size="xs" variant="ghost-muted" onClick={openInGraph}>
+          <GitForkIcon className="size-3" />
+          <span>Graph</span>
+        </Button>
+      </div>
+    </div>
+  );
+}

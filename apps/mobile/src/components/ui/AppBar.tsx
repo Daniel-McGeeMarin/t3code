@@ -266,6 +266,16 @@ export function AppBar(props: AppBarProps) {
                   <AppActivityIndicator color={action.tintColor} />
                 </View>
               </Toolbar.Custom>
+            ) : action.label !== undefined ? (
+              // UIKit draws a bar button with no icon as its text.
+              <Toolbar.Button
+                key={action.accessibilityLabel}
+                label={action.label}
+                accessibilityLabel={action.accessibilityLabel}
+                disabled={action.disabled}
+                separateBackground={action.separateBackground ?? true}
+                onPress={action.onPress}
+              />
             ) : (
               <ScreenHeaderButton
                 key={action.accessibilityLabel}

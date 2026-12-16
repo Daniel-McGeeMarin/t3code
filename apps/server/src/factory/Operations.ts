@@ -1,7 +1,6 @@
 import {
   CommandId,
   incidentVerdict,
-  ThreadId,
   type FocusIncident,
   type FactoryGraphActionResult,
   type FactoryGraphAction,
@@ -14,20 +13,19 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { makeLaunchDefaults } from "./GraphActions.ts";
+import { makeLaunchDefaults, type GraphAction } from "./GraphActions.ts";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { AgentAwarenessRelay } from "../relay/AgentAwarenessRelay.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Workflows from "../workflows/Workflows.ts";
-import { reviewChoices, startsReviewCycle } from "./ReviewBudgetService.ts";
-import { digest, entries, type Feed, type Feeds, projectBoard } from "./BoardProjection.ts";
+import { entries, type Feed, type Feeds, projectBoard } from "./BoardProjection.ts";
 import * as CheckIn from "./CheckInSource.ts";
 import * as Commands from "./Commands.ts";
 import * as Graph from "./Graph.ts";
 import * as Pager from "./PagerSource.ts";
 import * as SourceIO from "./SourceIO.ts";
-import { compact, encodeJson, FactoryError, nowIso } from "./ThreadLedger.ts";
+import { compact, FactoryError, nowIso } from "./ThreadLedger.ts";
 import * as ThreadLinks from "./ThreadLinks.ts";
 import * as WorkflowSource from "./WorkflowSource.ts";
 
@@ -180,67 +178,11 @@ export const make = Effect.gen(function* () {
   });
   const refresh = (mode: "read" | "submit") => lock.withPermits(1)(load(mode));
 
-  const overview = Effect.fn("Focus.overview")(function* (mode: "read" | "local") {
-    const [{ board, targets, generationBySource, workflows }, { fixes, ...details }] =
-      yield* Effect.all(
-        [mode === "local" ? load(mode) : refresh(mode), dependencyGraph.focus(mode)],
-        { concurrency: 2 },
-      );
-    const stages = new Map(details.stages.map((row) => [row.threadId, row]));
-    const planning = details.stages.filter((s) => s.stage === "plan").map((s) => s.threadId);
-    const candidates = encodeJson([...planning, ...details.reviews.map((r) => r.threadId)]);
-    const threads = yield* sql<{
-      id: string;
-      updatedAt: string;
-      runId: string | null;
-      status: string | null;
-      choice: string | null;
-      token: string | null;
-    }>`SELECT t.thread_id id,t.updated_at updatedAt,r.run_id runId,r.status,d.choice,d.token FROM orchestration_v2_projection_threads t
-      LEFT JOIN review_decisions d ON d.thread_id=t.thread_id
-      LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=(SELECT run_id FROM orchestration_v2_projection_runs
-        WHERE thread_id=t.thread_id ORDER BY ordinal DESC LIMIT 1)
-      WHERE t.thread_id IN (SELECT value FROM json_each(${candidates}))
-        AND t.is_factory = 1
-        AND t.deleted_at IS NULL AND t.archived_at IS NULL AND json_extract(t.payload_json,'$.settledOverride') IS NOT 'settled'
-        AND json_extract(t.payload_json,'$.settledAt') IS NULL AND coalesce(json_extract(t.payload_json,'$.snoozedUntil'),'')<=${yield* nowIso}`;
-    const reviewable = new Set(details.reviews.map((r) => r.threadId));
-    const reviewActions: FocusItem[] = [];
-    const planActions: FocusItem[] = [];
-    for (const row of threads) {
-      const threadId = ThreadId.make(row.id);
-      const { runId, updatedAt } = row;
-      const stage = stages.get(threadId);
-      const review = reviewable.has(threadId);
-      if (!review && !stage) planning.push(threadId);
-      if (row.token && (review || !startsReviewCycle(row.choice))) continue;
-      if (
-        !stage &&
-        !review &&
-        row.status &&
-        !["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(row.status)
-      )
-        continue;
-      const id = (review ? "ready:" : "plan:") + threadId;
-      const stageRevision = digest(stage);
-      targets.set(id, { type: review ? "review" : "work", runId, updatedAt, stageRevision });
-      (review ? reviewActions : planActions).push({
-        id,
-        threadId,
-        environmentId,
-        kind: review ? "review_budget" : "send_to_work",
-        source: stage || review ? "threads" : "checkin",
-        revision: digest(id, runId, updatedAt, stageRevision),
-        title: review ? "Ready for review" : "Plan",
-        recommendation: "",
-        consequenceOfDelay: "",
-        incidentId: null,
-        deadlineAt: null,
-        options: review
-          ? reviewChoices
-          : [{ id: "work", label: "Send to work", recommended: true, requireReason: false }],
-      });
-    }
+  const strip = Effect.fn("Focus.strip")(function* () {
+    const [{ board, generationBySource }, { fixes, ...details }] = yield* Effect.all(
+      [refresh("read"), dependencyGraph.focus()],
+      { concurrency: 2 },
+    );
     const fixByGeneration = new Map<string, string>();
     for (const [source, todoId] of fixes)
       fixByGeneration.set(generationBySource?.get(source) ?? source, todoId);
@@ -255,22 +197,13 @@ export const make = Effect.gen(function* () {
       };
     };
     return {
-      board: {
-        ...board,
-        ...details,
-        planning,
-        shipping: details.stages.filter((s) => s.stage === "shipping").map((s) => s.threadId),
-        planActions,
-        reviewActions,
-        incidents: board.incidents.map(attachContext),
-        customerWatchHistory: (board.customerWatchHistory ?? []).map(attachContext),
-      },
-      targets,
-      workflows,
+      ...board,
+      ...details,
+      planning: details.stages.filter((s) => s.stage === "plan").map((s) => s.threadId),
+      shipping: details.stages.filter((s) => s.stage === "shipping").map((s) => s.threadId),
+      incidents: board.incidents.map(attachContext),
+      customerWatchHistory: (board.customerWatchHistory ?? []).map(attachContext),
     };
-  });
-  const strip = Effect.fn("Focus.strip")(function* () {
-    return (yield* overview("read")).board;
   });
   const action = Effect.fn("Focus.action")(function* (input: FactoryOpsAction, sessionId?: string) {
     if (environmentId !== input.environmentId) {
@@ -279,7 +212,7 @@ export const make = Effect.gen(function* () {
         message: "This request belongs to another server.",
       });
     }
-    const local = yield* overview("local");
+    const local = yield* load("local");
     // Guard the question's live binding, never a choice name supplied by the client.
     // Ordinary workflows may share a thread with a mitigation request.
     const requiresPager =
@@ -368,7 +301,9 @@ export const make = Effect.gen(function* () {
     yield* sql`INSERT OR REPLACE INTO factory_launches(ref, thread_id) VALUES(${ref}, ${result.threadId})`;
     return { environmentId, nodeId: null, threadId: result.threadId };
   }, incidentLock.withPermits(1));
-  const graphAction = Effect.fn("Focus.graphAction")(function* (input: FactoryGraphAction) {
+  const graphAction = Effect.fn("Focus.graphAction")(function* (
+    input: GraphAction | Extract<FactoryGraphAction, { generation: string }>,
+  ) {
     if (environmentId !== input.environmentId)
       return yield* new FactoryError({
         status: 409,
@@ -383,7 +318,15 @@ export const make = Effect.gen(function* () {
       ),
     );
   });
-  return { strip, action, sync, graph, graphAction, graphReport: dependencyGraph.report };
+  return {
+    strip,
+    action,
+    sync,
+    graph,
+    graphAction,
+    graphReport: dependencyGraph.report,
+    taskLinks: dependencyGraph.taskLinks,
+  };
 });
 
 export const makeScoped = Effect.gen(function* () {

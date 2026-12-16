@@ -9,6 +9,7 @@ import { NativeAppBar } from "./NativeAppBar.android";
 import { IconButton } from "./IconButton";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
 import { splitAndroidHeaderActions } from "./headerMenu.android";
+import { AppBarActionPill } from "./AppBarActionPill";
 import { useScaledTextRole } from "../../features/settings/appearance/useScaledTextRole";
 import { useToolbarLayout } from "./useToolbarLayout";
 import { useControlTheme } from "./useControlTheme";
@@ -25,6 +26,9 @@ export interface AndroidHeaderAction {
   readonly destructive?: boolean;
   readonly iconScale?: number;
   readonly overflowOnly?: boolean;
+  readonly label?: string;
+  readonly badge?: string;
+  readonly tone?: "neutral" | "accent" | "success";
 }
 
 export function AndroidHeaderIconButton(props: {
@@ -148,6 +152,8 @@ export function AndroidScreenHeader(props: {
                   >
                     <AppActivityIndicator colorClassName="accent-header-foreground" />
                   </View>
+                ) : action.label !== undefined || action.badge !== undefined ? (
+                  <AppBarActionPill key={action.accessibilityLabel} action={action} />
                 ) : (
                   <AndroidHeaderIconButton
                     key={action.accessibilityLabel}

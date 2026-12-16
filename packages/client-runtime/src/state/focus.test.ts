@@ -281,33 +281,39 @@ describe("Focus", () => {
     expect(pendingDecisions(servers, b, ThreadId.make("agent"))[0]?.item.kind).toBe("needs_human");
     expect(selectFocus({ servers, threads: [], now }).shelves.blocked.status).toBe("partial");
   });
-  it.each(["review_budget", "send_to_work", "decision"] as const)(
-    "shows %s before Clear request",
-    (kind) => {
-      const clear = {
-        ...item("one", "needs_human"),
-        options: [
-          { id: "clear", label: "Clear request", recommended: false, requireReason: false },
-        ],
-      };
-      const card = {
-        ...item("one", kind),
-        id: "answer",
-        options: item("choice", "incident").options,
-      };
-      const servers = [live(board(a, [clear, card]))];
-      expect(threadActions(servers, clear, null).current?.item).toEqual(card);
-      expect(threadActions(servers, clear, clear.id).index).toBe(1);
-      // Once the server reports the split, only a Factory thread keeps its plan and review bars.
-      const split = (factoryThreadIds: readonly ThreadId[]) => [
-        live({ ...board(a, [clear, card]), factoryThreadIds }),
-      ];
-      expect(threadActions(split([]), clear, null).current?.item).toEqual(
-        kind === "decision" ? card : clear,
-      );
-      expect(threadActions(split([clear.threadId]), clear, null).current?.item).toEqual(card);
-    },
-  );
+  it("shows decision before Clear request and suppresses retired plan/review composer bars", () => {
+    const clear = {
+      ...item("one", "needs_human"),
+      options: [{ id: "clear", label: "Clear request", recommended: false, requireReason: false }],
+    };
+    const decision = {
+      ...item("one", "decision"),
+      id: "answer",
+      options: item("choice", "incident").options,
+    };
+    const reviewBar = {
+      ...item("one", "review_budget"),
+      id: "review-bar",
+      options: item("choice", "incident").options,
+    };
+    const planBar = {
+      ...item("one", "send_to_work"),
+      id: "plan-bar",
+      options: item("choice", "incident").options,
+    };
+    const servers = [live(board(a, [clear, decision]))];
+    expect(threadActions(servers, clear, null).current?.item).toEqual(decision);
+    expect(threadActions(servers, clear, clear.id).index).toBe(1);
+    const retired = [
+      live({
+        ...board(a, [clear, reviewBar, planBar]),
+        factoryThreadIds: [clear.threadId],
+      }),
+    ];
+    expect(threadActions(retired, clear, null).pages.map(({ item: i }) => i.id)).toEqual([
+      clear.id,
+    ]);
+  });
   it("keeps internal workflow steps out of Focus unless explicitly staged, linked or asking for help", () => {
     const internal = shell("workflow:summary");
     const running = {

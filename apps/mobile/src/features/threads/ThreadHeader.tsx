@@ -1,23 +1,45 @@
 import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
-import { AuthOrchestrationOperateScope, EnvironmentId } from "@t3tools/contracts";
+import { useNavigation } from "@react-navigation/native";
+import {
+  findTaskLink,
+  focusPriority,
+  rosterHasOpenSlot,
+  settlementTask,
+  taskPriorityTag,
+  taskRosterKey,
+} from "@t3tools/client-runtime/state/focus";
+import {
+  AuthOrchestrationOperateScope,
+  EnvironmentId,
+  taskDomain,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 
 import * as Dialog from "../../components/ui/Dialog";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
 import { serverEnvironment } from "../../state/server";
 import { shellEnvironment } from "../../state/shell";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 import { AppBar } from "../../components/ui/AppBar";
-import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
+import type {
+  AppBarAction,
+  AppBarMenu,
+  AppBarMenuItem,
+  AppBarProps,
+} from "../../components/ui/AppBar.types";
 import {
   useAdaptiveWorkspaceLayout,
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
 import type { ThreadInspectorMode } from "./thread-inspector-navigation";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
+import { useFactoryLineup } from "./useFactoryRoster";
 import {
   threadTerminalMenu,
   useThreadGitMenuDefinition,
@@ -51,9 +73,31 @@ export function ThreadHeader(props: {
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const agentsVisible = props.inspectorMode === "agents" && panes.auxiliaryPaneVisible;
-  const actions: AppBarAction[] = [];
+  const navigation = useNavigation();
+  const threadId = String(props.gitControls.threadId);
+  // The task this chat works on, from whichever connected server holds the link.
+  const task = useAtomValue(focusEnvironment.servers, (servers) =>
+    props.draft || !threadId
+      ? null
+      : (findTaskLink(servers, { environmentId, threadId: ThreadId.make(threadId) })?.link ?? null),
+  );
+  const priority = task ? taskPriorityTag(focusPriority(task.priority), task.errand) : undefined;
+  const priorityLabel = priority === "errand" ? gt`Errand` : priority?.toUpperCase();
+  const graph: AppBarAction | null = task
+    ? {
+        accessibilityLabel: priorityLabel
+          ? gt`Open in Graph, ${{ priority: priorityLabel }}`
+          : gt`Open in Graph`,
+        icon: "arrow.triangle.branch",
+        ...(priorityLabel ? { badge: priorityLabel } : {}),
+        tone: priority === "p0" || priority === "p1" ? "accent" : "neutral",
+        separateBackground: false,
+        onPress: () => navigation.navigate("TaskGraph", { environmentId, nodeId: task.nodeId }),
+      }
+    : null;
+  const tools: AppBarAction[] = [];
   if (props.hasSubagents && props.onOpenAgentsInspector) {
-    actions.push({
+    tools.push({
       accessibilityLabel: gt`Agents`,
       icon: "person.2",
       selected: agentsVisible,
@@ -62,7 +106,7 @@ export function ThreadHeader(props: {
     });
   }
   if (props.hasThreadCwd) {
-    actions.push({
+    tools.push({
       accessibilityLabel: filesVisible ? gt`Close files` : gt`Open files`,
       icon: "folder",
       selected: filesVisible,
@@ -72,7 +116,7 @@ export function ThreadHeader(props: {
     });
   }
   if (props.cwd && serverConfig?.availableEditors.includes("devin")) {
-    actions.push({
+    tools.push({
       accessibilityLabel: gt`Open in ${{ editor: "Devin" }}`,
       icon: "desktopcomputer",
       subtitle: serverConfig.environment.label,
@@ -92,25 +136,160 @@ export function ThreadHeader(props: {
     });
   }
   const menus = [gitMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu !== null);
+  const bar = {
+    title: props.title,
+    subtitle: props.subtitle,
+    subtitleAccent: props.subtitleAccent,
+    onBackToList: goBack,
+    backInSplitView: props.onReturnToThread
+      ? {
+          accessibilityLabel: gt`Return to chat`,
+          icon: "chevron.left",
+          onPress: props.onReturnToThread,
+        }
+      : undefined,
+    hideBottomBorder: true,
+  } satisfies AppBarProps;
+  if (task && graph && taskDomain(task) === "factory") {
+    return (
+      <FactoryThreadBar
+        bar={bar}
+        environmentId={environmentId}
+        threadId={ThreadId.make(threadId)}
+        nodeId={task.nodeId}
+        finished={task.phase === "completed"}
+        // The lineup holds tasks. An errand runs beside it.
+        rosterEligible={task.errand !== true}
+        graph={graph}
+        tools={tools}
+        menus={menus}
+        canOperate={canOperate}
+      />
+    );
+  }
+  return <AppBar {...bar} actions={graph ? [graph, ...tools] : tools} menus={menus} />;
+}
 
+/**
+ * A Factory chat's bar leads with the Factory's own moves: its task in the Graph, its place in
+ * the lineup, and finishing it. Files, git and the terminal fold into one More menu.
+ */
+function FactoryThreadBar(props: {
+  readonly bar: AppBarProps;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly nodeId: string;
+  readonly finished: boolean;
+  readonly rosterEligible: boolean;
+  readonly graph: AppBarAction;
+  readonly tools: ReadonlyArray<AppBarAction>;
+  readonly menus: ReadonlyArray<AppBarMenu>;
+  readonly canOperate: boolean;
+}) {
+  const gt = useGT();
+  const { environmentId, threadId, finished } = props;
+  const preferred = useAtomValue(defaultGraphEnvironmentAtom);
+  const lineup = useFactoryLineup(preferred ?? environmentId);
+  // Only whether the task can be finished is drawn. The request itself is read at the tap.
+  const canFinish = useAtomValue(
+    focusEnvironment.servers,
+    (servers) => !finished && settlementTask(servers, environmentId, threadId) !== null,
+  );
+  const markDone = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+  const key = taskRosterKey(props.nodeId);
+  const inLineup = lineup.roster.keys.has(key);
+  const open = rosterHasOpenSlot(lineup.roster);
+  const actions: AppBarAction[] = [props.graph];
+  if (finished) {
+    // A finished member holds its slot until it is unlocked, then moves to Recently done.
+    if (inLineup || lineup.settings.locked.includes(key))
+      actions.push({
+        accessibilityLabel: gt`Unlock from lineup`,
+        label: gt({ context: "verb, releases a finished task from the Factory lineup" })`Unlock`,
+        icon: "checkmark.circle",
+        tone: "success",
+        onPress: () => lineup.remove(key),
+      });
+  } else {
+    if (props.rosterEligible)
+      actions.push(
+        inLineup
+          ? {
+              accessibilityLabel: gt`In lineup. Remove from lineup`,
+              label: gt`Lineup`,
+              icon: "checkmark",
+              tone: "success",
+              selected: true,
+              onPress: () => lineup.remove(key),
+            }
+          : {
+              accessibilityLabel: open
+                ? gt`Add to lineup`
+                : gt`Lineup full (${{ filled: lineup.roster.filled }}/${{ size: lineup.roster.size }})`,
+              label: gt`Lineup`,
+              icon: "plus",
+              disabled: !open,
+              onPress: () => lineup.add(key),
+            },
+      );
+    actions.push({
+      accessibilityLabel: gt`Mark done`,
+      label: gt({ context: "verb, finish this Factory chat" })`Done`,
+      icon: "checkmark",
+      tone: "accent",
+      disabled: !props.canOperate || !canFinish,
+      onPress: () => {
+        const settlement = settlementTask(
+          appAtomRegistry.get(focusEnvironment.servers),
+          environmentId,
+          threadId,
+        );
+        if (!settlement) return;
+        Dialog.confirm({
+          title: gt`Mark ${{ landmark: settlement.landmark }} done?`,
+          message: gt`This finishes the task in Check-In.`,
+          confirmText: gt`Mark done`,
+          onConfirm: () =>
+            void markDone({
+              environmentId: settlement.doneInput.environmentId,
+              input: settlement.doneInput,
+            }).then((result) => {
+              if (result._tag === "Failure")
+                Dialog.alert(gt`Couldn’t confirm the task update. Check the latest graph.`);
+            }),
+        });
+      },
+    });
+  }
+  const tucked: AppBarMenuItem[] = [
+    ...props.tools.map((tool) => ({
+      id: tool.accessibilityLabel,
+      title: tool.accessibilityLabel,
+      icon: typeof tool.icon === "string" ? tool.icon : tool.icon.ios,
+      ...(tool.subtitle ? { subtitle: tool.subtitle } : {}),
+      ...(tool.disabled ? { disabled: true } : {}),
+      ...(tool.selected ? { selected: true } : {}),
+      onPress: tool.onPress,
+    })),
+    ...props.menus.map((menu) => ({
+      id: menu.title,
+      title: menu.status ?? menu.title,
+      icon: typeof menu.icon === "string" ? menu.icon : menu.icon.ios,
+      items: menu.items,
+    })),
+  ];
   return (
     <AppBar
-      title={props.title}
-      subtitle={props.subtitle}
-      subtitleAccent={props.subtitleAccent}
-      onBackToList={goBack}
-      backInSplitView={
-        props.onReturnToThread
-          ? {
-              accessibilityLabel: gt`Return to chat`,
-              icon: "chevron.left",
-              onPress: props.onReturnToThread,
-            }
-          : undefined
-      }
+      {...props.bar}
+      // A finished task says so where the project sat, so it costs the chat no row.
+      subtitle={finished && !props.bar.subtitleAccent ? gt`Task is finished` : props.bar.subtitle}
+      subtitleAccent={finished || props.bar.subtitleAccent}
       actions={actions}
-      menus={menus}
-      hideBottomBorder
+      menus={
+        tucked.length
+          ? [{ title: gt`More`, icon: "ellipsis", separateBackground: false, items: tucked }]
+          : []
+      }
     />
   );
 }

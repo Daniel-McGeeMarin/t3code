@@ -56,7 +56,22 @@ import { openSettings } from "../settings/settings-navigation";
 import { TaskMarkdown } from "./TaskMarkdown";
 import { TaskPriorityPill } from "./TaskPriorityPill";
 import { ThreadShelfButton } from "./thread-list-v2-items";
-import type { FocusListItem, PersonalTaskListItem } from "./threadListV2";
+import {
+  FACTORY_RECENT_PAGE_COUNT,
+  type FactoryRosterAction,
+  type FactoryRowState,
+  type FocusListItem,
+  type PersonalTaskListItem,
+} from "./threadListV2";
+
+/** A queued row's pin, and where to clear a Check-In promotion that put it there. */
+interface QueuePin {
+  readonly rosterKey: string;
+  readonly pinned: boolean;
+  readonly promoted: boolean;
+  readonly environmentId: EnvironmentId;
+  readonly revision?: number | string | null;
+}
 
 const noThreads = Atom.make<readonly never[]>([]);
 export function useThreadFocus(
@@ -71,6 +86,9 @@ export function useThreadFocus(
   const [expanded, setExpanded] = useState(defaultFocusExpansion);
   const [tasksExpanded, setTasksExpanded] = useState(true);
   const [allTasksShown, setAllTasksShown] = useState(false);
+  const [recentLimit, setRecentLimit] = useState(FACTORY_RECENT_PAGE_COUNT);
+  const recentExpanded =
+    AsyncResult.isSuccess(preferences) && preferences.value.factoryRecentExpanded === true;
   const available = supportsFocus(servers, environmentId) && searchQuery.trim() === "";
   const selected =
     AsyncResult.isSuccess(preferences) && preferences.value.threadListFocus === false
@@ -87,16 +105,54 @@ export function useThreadFocus(
     servers.some((server) =>
       server.board?.needsYou.some((item) => scopedThreadKey(item) === openThreadKey),
     );
+  /** Pins a queued row to the top, or clears its pin and any Check-In promotion behind it. */
+  const toggleQueuePin = (pin: QueuePin) => {
+    if (!pin.pinned) return lineup.pinToQueue(pin.rosterKey);
+    void lineup.unpinFromQueue(
+      pin.rosterKey,
+      pin.promoted
+        ? {
+            environmentId: pin.environmentId,
+            ...(typeof pin.revision === "number" ? { expectedRevision: pin.revision } : {}),
+          }
+        : undefined,
+    );
+  };
   return {
     available,
     environmentId: environmentId ?? preferred,
     explicit: environmentId !== null,
     selected,
     selectedThreadKey: direct ? openThreadKey : ancestor,
-    layout: active ? { servers, expanded, allThreads, roster: lineup.settings } : undefined,
+    layout: active
+      ? {
+          servers,
+          expanded,
+          allThreads,
+          roster: lineup.settings,
+          recent: { expanded: recentExpanded, limit: recentLimit },
+        }
+      : undefined,
     lineup,
-    changeRoster: (key: string, action: "add" | "remove") =>
+    /** Unlocking a finished member is a removal: its chat moves on to Recently done. */
+    changeRoster: (key: string, action: FactoryRosterAction) =>
       action === "add" ? lineup.add(key) : lineup.remove(key),
+    toggleQueuePin,
+    /** The same pin, for a queued chat's row. */
+    pinQueueRow: (thread: EnvironmentThreadShell, key: string, factory: FactoryRowState) =>
+      toggleQueuePin({
+        rosterKey: key,
+        pinned: factory.queuePinned,
+        promoted: factory.queuePromoted,
+        environmentId: thread.environmentId,
+      }),
+    toggleRecent: () => {
+      setRecentLimit(FACTORY_RECENT_PAGE_COUNT);
+      void save({
+        transform: (current) => ({ factoryRecentExpanded: current.factoryRecentExpanded !== true }),
+      });
+    },
+    showMoreRecent: () => setRecentLimit((limit) => limit + FACTORY_RECENT_PAGE_COUNT),
     // The Chats tab lists threads outside the Factory, under its ready personal tasks.
     chats: available && selected === "all" ? { servers, tasksExpanded, allTasksShown } : undefined,
     toggleTasks: () => setTasksExpanded((previous) => !previous),
@@ -257,7 +313,19 @@ export function ThreadFocusShelf({
     );
   if (kind === "watch") return <MobileWatch items={view.watch} actions={actions} />;
   if (kind === "brief")
-    return item.brief ? <MobileBrief key={item.key} row={item.brief} actions={actions} /> : null;
+    return item.brief ? (
+      <MobileBrief
+        key={item.key}
+        row={item.brief}
+        actions={actions}
+        // A member the user locked in keeps its slot after its chat settles, so release it too.
+        onUnlock={
+          item.brief.inRoster && focus.lineup.settings.locked.includes(item.brief.rosterKey)
+            ? focus.lineup.remove
+            : undefined
+        }
+      />
+    ) : null;
   if (kind === "task")
     return item.task ? (
       <MobileTask
@@ -269,35 +337,60 @@ export function ThreadFocusShelf({
           item.task.inRoster ? "remove" : rosterHasOpenSlot(view.roster) ? "add" : undefined
         }
         onRosterAction={focus.changeRoster}
+        onQueuePin={item.task.inRoster ? undefined : focus.toggleQueuePin}
       />
     ) : null;
   if (kind === "emptySlot") {
     const { environmentId, explicit } = focus;
     return (
-      <View className={cn("flex-row items-center gap-1", pane === "sidebar" ? "px-3" : "px-5")}>
+      <View className={pane === "sidebar" ? "px-3" : "px-5"}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={gt`Empty slot. Pick a task in the Graph`}
           disabled={!environmentId}
-          className="my-1 min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 rounded-xl border border-dashed border-border px-3 active:opacity-60"
+          className="my-1 min-h-[44px] flex-row items-center gap-2 rounded-xl border border-dashed border-border px-3 active:opacity-60"
           onPress={() => {
             if (environmentId) navigation.navigate("TaskGraph", { environmentId, explicit });
           }}
         >
           <SymbolView name="plus" size={14} tintColorClassName="accent-foreground-muted" />
-          <Text className="text-sm text-foreground-muted">{gt`Empty slot`}</Text>
+          <Text className="min-w-0 flex-1 text-sm text-foreground-muted">{gt`Empty slot`}</Text>
+          <Text className="text-xs text-foreground-muted">{gt`Pick in Graph`}</Text>
+          <SymbolView name="chevron.right" size={11} tintColorClassName="accent-foreground-muted" />
         </Pressable>
-        {view.shelves.waiting.rows.length ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Fill empty slots from Up next`}
-            className="min-h-[44px] min-w-[44px] items-center justify-center px-2 active:opacity-60"
-            onPress={focus.lineup.fill}
-          >
-            <Text className="text-sm font-t3-medium text-foreground-muted">{gt`Fill`}</Text>
-          </Pressable>
-        ) : null}
       </View>
+    );
+  }
+  if (kind === "recent")
+    return (
+      <ThreadShelfButton
+        pane={pane}
+        label={gt`Recently done`}
+        accessibilityHint={
+          item.recent?.expanded
+            ? gt`Collapses the finished Factory chats.`
+            : gt`Expands the finished Factory chats.`
+        }
+        count={`(${view.settled.length})`}
+        expanded={item.recent?.expanded === true}
+        onToggle={focus.toggleRecent}
+      />
+    );
+  if (kind === "recentMore") {
+    const hidden = view.settled.length - (item.recent?.limit ?? 0);
+    return (
+      <Pressable
+        accessibilityRole="button"
+        className={cn(
+          "min-h-[44px] justify-center active:opacity-60",
+          pane === "sidebar" ? "px-3" : "px-5",
+        )}
+        onPress={focus.showMoreRecent}
+      >
+        <Text className="text-xs text-foreground-muted">
+          {gt`Show ${{ count: Math.min(hidden, FACTORY_RECENT_PAGE_COUNT) }} more`}
+        </Text>
+      </Pressable>
     );
   }
   if (kind === "waitingOn")
@@ -331,32 +424,73 @@ export function ThreadFocusShelf({
   const label = {
     blocked: gt`Blocked`,
     now: gt`Lineup`,
-    waiting: gt`Up next`,
+    waiting: gt`Queue`,
     working: gt`Bench`,
   }[kind];
+  // Benched work left the lineup on purpose, so only fresh queue entries can fill a slot.
+  const canFill =
+    kind === "now" &&
+    view.roster.emptySlots > 0 &&
+    view.shelves.waiting.rows.some((row) => !view.roster.benchedKeys.has(row.rosterKey));
   const header = (
     <ThreadShelfButton
       pane={pane}
       label={label}
+      warning={kind === "blocked" && shelf.rows.length > 0}
       count={
-        kind === "waiting" && shelf.status === "live"
-          ? `(${shelf.rows.length})`
-          : kind === "now" && shelf.status === "live"
-            ? `${view.roster.filled}/${view.roster.size}`
-            : status(shelf)
+        kind === "waiting" && shelf.status === "live" ? `(${shelf.rows.length})` : status(shelf)
       }
       expanded={expanded[kind]}
       onToggle={() => onToggle(kind)}
     />
   );
+  const muted = pane === "sidebar" ? "text-drawer-foreground-muted" : "text-foreground-muted";
   return (
     <>
       {kind === "now" ? (
-        <View className="flex-row items-center">
-          <View className="min-w-0 flex-1">{header}</View>
+        // The slot count sits inside the stepper, so the lineup reads as one control: − 3/4 +.
+        <View className={cn("flex-row items-center", pane === "sidebar" ? "pe-1" : "pe-3")}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            accessibilityState={{ expanded: expanded.now }}
+            className={cn(
+              "min-h-[44px] min-w-0 flex-1 flex-row items-center gap-1.5 active:opacity-60",
+              pane === "sidebar" ? "ps-3" : "ps-5",
+            )}
+            onPress={() => onToggle("now")}
+          >
+            <Text numberOfLines={1} className={cn("shrink text-xs font-t3-medium", muted)}>
+              {label}
+            </Text>
+            <SymbolView
+              name={expanded.now ? "chevron.down" : "chevron.right"}
+              size={11}
+              tintColorClassName={
+                pane === "sidebar" ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
+              }
+            />
+            {shelf.status === "live" ? null : (
+              <Text numberOfLines={1} className={cn("shrink text-xs", muted)}>
+                {status(shelf)}
+              </Text>
+            )}
+          </Pressable>
+          {canFill ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Fill empty slots from the queue`}
+              className="min-h-[44px] items-center justify-center px-1 active:opacity-60"
+              onPress={focus.lineup.fill}
+            >
+              <View className="rounded-full bg-primary/15 px-3 py-1">
+                <Text className="text-xs font-t3-medium text-primary-text">{gt`Fill`}</Text>
+              </View>
+            </Pressable>
+          ) : null}
           <RosterStepper
-            className={pane === "sidebar" ? "pe-1" : "pe-3"}
             size={view.roster.size}
+            filled={view.roster.filled}
             onResize={(delta) => focus.lineup.resize(delta, view.roster)}
           />
         </View>
@@ -388,8 +522,30 @@ function MobileWatch({
   const navigation = useNavigation();
   const chat = useIncidentActions();
   const summary = customerWatchSummary(items);
-  const [expandedOverride, setExpanded] = useState<boolean | null>(null);
-  const expanded = expandedOverride ?? (summary.hasEmergency || summary.diagnosing > 0);
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const save = useAtomCommand(saveMobilePreferences);
+  const preference = AsyncResult.isSuccess(preferences)
+    ? preferences.value.factoryWatch
+    : undefined;
+  const emergencies = items
+    .filter((item) => item.tone === "red")
+    .map((item) => item.incident.generation);
+  // A collapsed card stays collapsed across tabs and launches, until an emergency it has not shown.
+  const expanded = preference
+    ? !preference.collapsed ||
+      emergencies.some((generation) => !preference.acknowledged.includes(generation))
+    : summary.hasEmergency || summary.diagnosing > 0;
+  const toggle = () =>
+    void save({
+      transform: (current) => ({
+        factoryWatch: {
+          collapsed: expanded,
+          acknowledged: [
+            ...new Set([...(current.factoryWatch?.acknowledged ?? []), ...emergencies]),
+          ].slice(-64),
+        },
+      }),
+    });
   const now = new Date(useNowMinuteMs()).toISOString();
   const m = useMessages();
   const [details, setDetails] = useState<string | null>(null);
@@ -418,7 +574,7 @@ function MobileWatch({
           accessibilityRole="button"
           accessibilityState={{ expanded }}
           className="min-h-[44px] min-w-0 flex-1 gap-1 rounded-lg px-2 py-1.5 active:bg-secondary"
-          onPress={() => setExpanded(!expanded)}
+          onPress={toggle}
         >
           <View className="flex-row items-center gap-1.5">
             <SymbolView
@@ -426,7 +582,10 @@ function MobileWatch({
               size={12}
               tintColorClassName="accent-foreground-muted"
             />
-            <Text className="flex-1 text-sm font-t3-medium text-foreground">{gt`Customer Watch`}</Text>
+            <Text className="shrink text-sm font-t3-medium text-foreground">{gt`Customer Watch`}</Text>
+            <Text className="flex-1 text-xs tabular-nums text-foreground-muted">
+              {summary.total}
+            </Text>
           </View>
           <View className="flex-row flex-wrap gap-1">
             {summary.emergency > 0 ? (
@@ -513,13 +672,16 @@ function MobileWatch({
   );
 }
 
-/** The lineup size control: one slot fewer, the size, one slot more. */
+/** The lineup size control: one slot fewer, the slots in use, one slot more. */
 export function RosterStepper({
   size,
+  filled,
   onResize,
   className,
 }: {
   size: number;
+  /** Slots in use. With it the middle reads `3/4`; without, the size alone. */
+  filled?: number;
   onResize: (delta: 1 | -1) => void;
   className?: string;
 }) {
@@ -531,16 +693,18 @@ export function RosterStepper({
       accessibilityState={{ disabled }}
       disabled={disabled}
       className={cn(
-        "min-h-[44px] w-9 items-center justify-center active:opacity-60",
+        "size-[44px] items-center justify-center active:opacity-60",
         disabled && "opacity-35",
       )}
       onPress={() => onResize(delta)}
     >
-      <SymbolView
-        name={delta === 1 ? "plus" : "minus"}
-        size={13}
-        tintColorClassName="accent-foreground-muted"
-      />
+      <View className="size-7 items-center justify-center rounded-full bg-secondary">
+        <SymbolView
+          name={delta === 1 ? "plus" : "minus"}
+          size={12}
+          tintColorClassName="accent-foreground"
+        />
+      </View>
     </Pressable>
   );
   return (
@@ -550,10 +714,13 @@ export function RosterStepper({
     >
       {step(-1, gt`Remove a lineup slot`, size <= MIN_FACTORY_ROSTER_SIZE)}
       <Text
-        className="min-w-[18px] text-center text-sm font-t3-medium text-foreground"
+        accessibilityLabel={
+          filled === undefined ? undefined : gt`${{ filled }} of ${{ size }} lineup slots filled`
+        }
+        className="min-w-[26px] text-center text-sm font-t3-medium text-foreground"
         style={{ fontVariant: ["tabular-nums"] }}
       >
-        {size}
+        {filled === undefined ? size : `${filled}/${size}`}
       </Text>
       {step(1, gt`Add a lineup slot`, size >= MAX_FACTORY_ROSTER_SIZE)}
     </View>
@@ -613,12 +780,15 @@ function MobileTask({
   actions,
   rosterAction,
   onRosterAction,
+  onQueuePin,
 }: {
   row: FocusTaskRow;
   pane: "screen" | "sidebar";
   actions: TaskActions;
   rosterAction?: "add" | "remove" | undefined;
   onRosterAction?: (key: string, action: "add" | "remove") => void;
+  /** Set on a queued task: pins it to the top of the queue, or unpins it. */
+  onQueuePin?: ((pin: QueuePin) => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -704,6 +874,30 @@ function MobileTask({
             </Text>
           </View>
         </Pressable>
+        {onQueuePin && actions.canOperate(environmentId) ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={row.queuePinned ? gt`Unpin from queue` : gt`Pin to top of queue`}
+            accessibilityHint={name}
+            accessibilityState={{ selected: row.queuePinned === true }}
+            className="min-h-[44px] w-9 items-center justify-center active:opacity-60"
+            onPress={() =>
+              onQueuePin({
+                rosterKey: row.rosterKey,
+                pinned: row.queuePinned === true,
+                promoted: Boolean(row.queueTopAt),
+                environmentId,
+                revision: row.revision,
+              })
+            }
+          >
+            <SymbolView
+              name="pin"
+              size={14}
+              tintColorClassName={row.queuePinned ? "accent-primary" : "accent-foreground-muted"}
+            />
+          </Pressable>
+        ) : null}
         {rosterAction && onRosterAction ? (
           <Pressable
             accessibilityRole="button"
@@ -729,7 +923,15 @@ function MobileTask({
   );
 }
 
-function MobileBrief({ row, actions }: { row: FocusThreadRow; actions: MobileActions }) {
+function MobileBrief({
+  row,
+  actions,
+  onUnlock,
+}: {
+  row: FocusThreadRow;
+  actions: MobileActions;
+  onUnlock?: ((key: string) => void) | undefined;
+}) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
   const { overview, thread } = row;
@@ -742,10 +944,14 @@ function MobileBrief({ row, actions }: { row: FocusThreadRow; actions: MobileAct
     <Pressable
       accessibilityRole="button"
       className={cn(briefAction, "bg-primary", expanded ? "flex-1" : "max-w-[50%]")}
-      onPress={() => void actions.onSettle(thread)}
+      onPress={() =>
+        void actions.onSettle(thread).then((settled) => {
+          if (settled) onUnlock?.(row.rosterKey);
+        })
+      }
     >
       <Text className="text-center text-sm font-t3-medium text-primary-foreground">
-        {gt`Approve & settle`}
+        {gt({ context: "button: approve the review and finish this Factory chat" })`Approve & done`}
       </Text>
     </Pressable>
   );

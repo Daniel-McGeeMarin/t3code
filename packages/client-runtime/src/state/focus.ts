@@ -519,13 +519,9 @@ export function threadActions(
     server?.status === "live" && board?.sources.pager.status === "fresh"
       ? (board.incidents.find(linked) ?? board.customerWatchHistory?.find(linked))
       : undefined;
-  // A chat outside the Factory, or a Customer Watch incident thread, never shows a plan or review bar.
-  const staged =
-    !watch &&
-    (board?.factoryThreadIds === undefined ||
-      isFactoryThread({ id: threadId, environmentId }, servers));
+  // Legacy plan/review composer bars are retired; keep only real human prompts and incidents.
   const requests = pendingDecisions(servers, environmentId, threadId).filter(
-    ({ item }) => staged || (item.kind !== "send_to_work" && item.kind !== "review_budget"),
+    ({ item }) => item.kind !== "send_to_work" && item.kind !== "review_budget",
   );
   const clearOnly = (item: FocusItem) =>
     item.kind === "needs_human" && item.options.every((option) => option.id === "clear");
@@ -1176,14 +1172,16 @@ export function selectFocus(input: {
       ? taskRosterKey(task.nodeId)
       : `thread:${thread.environmentId}:${thread.id}`;
     const explicitlyLocked = lockedKeys.has(rosterKey);
-    const taskCompleted = task?.phase === "completed" && task.domain !== "personal";
+    const status = resolveThreadListStatus(thread);
+    const autonomous = hasBackgroundWork(thread);
+    const active = status === "working" || status === "preparing" || autonomous;
+    const taskCompleted = task?.phase === "completed" && task.domain !== "personal" && !active;
     if (taskCompleted && !explicitlyLocked) {
       if (threadInScope(thread)) settled.push(thread);
       continue;
     }
     const wall = walls.get(key);
     const explicit = wall?.kind === "needs_human";
-    const status = resolveThreadListStatus(thread);
     const human = !!wall || status === "approval" || status === "input" || status === "request";
     if (!human && !explicitlyLocked && (thread.settledOverride === "settled" || thread.settledAt))
       continue;
@@ -1213,8 +1211,6 @@ export function selectFocus(input: {
       (stage === "review" || (!stage && (!cached.runId || cached.runId === run?.runId)))
         ? cached
         : undefined;
-    const autonomous = hasBackgroundWork(thread);
-    const active = status === "working" || status === "preparing" || autonomous;
     const ready =
       stage === "review" ||
       requested ||
