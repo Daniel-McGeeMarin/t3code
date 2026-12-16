@@ -325,9 +325,8 @@ export function canDismissIncident(
   return (
     incident.evidenceRev !== null &&
     (phase === "active_fire" || phase === "on_guard") &&
-    incident.mitigations.every(
-      (m) => m.status === "failed" || m.status === "reverted" || m.status === "expired",
-    )
+    // Expiry alone does not reverse a production override.
+    incident.mitigations.every((m) => m.status === "failed" || m.status === "reverted")
   );
 }
 export const FocusSlot = Schema.Struct({

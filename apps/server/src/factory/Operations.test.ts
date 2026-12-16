@@ -2309,7 +2309,7 @@ it.effect(
         "**Active hotpatch** move traffic · pool · expires Dec 31, 1969, 4:01 PM PT",
       );
       expect(launched[0]?.initialMessage?.text).toContain("**Action needed** None right now");
-      // An expired mitigation stops holding, and the fire stays where the pager put it.
+      // Expiry ends the hotpatch window but leaves the override outstanding.
       yield* TestClock.adjust("65 seconds");
       const updated = yield* ops.strip();
       expect(updated.incidents.map((i) => i.id).toSorted()).toEqual([...live.keys()].toSorted());
@@ -2319,6 +2319,11 @@ it.effect(
         hotpatch: { active: false },
         closedAt: null,
       });
+      mitigation.status = "expired";
+      expect(yield* Effect.flip(dismiss("quiet"))).toMatchObject({ status: 409 });
+      mitigation.status = "reverted";
+      yield* dismiss("quiet");
+      expect(writes.at(-1)).toBe("incidents/quiet/close");
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 

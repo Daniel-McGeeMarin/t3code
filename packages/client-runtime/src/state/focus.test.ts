@@ -550,7 +550,7 @@ describe("Focus", () => {
     // One rule decides the dismiss button on every client and the route on the server.
     const running = { id: "4", summary: "drain", revertible: true, expiresAt: null };
     for (const waitingForHuman of [true, false]) {
-      const holds = (status: FocusIncident["mitigations"][number]["status"]) =>
+      const canDismissWith = (status: FocusIncident["mitigations"][number]["status"]) =>
         canDismissIncident({
           ...fire,
           waitingForHuman,
@@ -561,10 +561,10 @@ describe("Focus", () => {
         });
       expect(canDismissIncident({ ...fire, waitingForHuman })).toBe(true);
       expect(canDismissIncident({ ...fire, waitingForHuman, phase: "on_guard" })).toBe(true);
-      expect((["intent", "applied", "verified", "unknown"] as const).map(holds)).toEqual(
-        Array(4).fill(false),
-      );
-      expect((["failed", "reverted", "expired"] as const).map(holds)).toEqual(Array(3).fill(true));
+      for (const status of ["intent", "applied", "verified", "unknown", "expired"] as const)
+        expect(canDismissWith(status), status).toBe(false);
+      expect(canDismissWith("failed")).toBe(true);
+      expect(canDismissWith("reverted")).toBe(true);
     }
     expect(canDismissIncident({ ...fire, phase: "mitigated" })).toBe(false);
     expect(canDismissIncident({ ...closed, closeOutcome: "fixed" })).toBe(false);
