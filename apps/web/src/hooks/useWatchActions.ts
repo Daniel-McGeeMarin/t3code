@@ -19,6 +19,8 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { useClientSettings } from "./useSettings";
 import { usePrimaryEnvironmentId } from "../state/environments";
 
+type IncidentAction = "incident_chat" | "dismiss_incident" | "silence_incident";
+
 export function useWatchActions(item: CustomerWatchItem, onOpen?: (ref: ScopedThreadRef) => void) {
   const gt = useGT();
   const router = useRouter();
@@ -36,8 +38,13 @@ export function useWatchActions(item: CustomerWatchItem, onOpen?: (ref: ScopedTh
     weighted ?? (primary && item.replicas.includes(primary) ? primary : item.environmentId);
   const canStart = useEnvironmentScope(chatEnvironment, AuthOrchestrationOperateScope);
   const canDismiss = useEnvironmentScope(item.environmentId, AuthOrchestrationOperateScope);
+  // Any live machine that sees this incident can reach the pager to quiet its siren.
+  const silenceEnvironment =
+    primary && item.replicas.includes(primary) ? primary : (item.replicas[0] ?? item.environmentId);
+  const canSilence = useEnvironmentScope(silenceEnvironment, AuthOrchestrationOperateScope);
   const command = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<IncidentAction | null>(null);
+  const [silenced, setSilenced] = useState(false);
   const pending = useRef(false);
   const closeSidebar = () => {
     if (isMobile) setOpenMobile(false);
@@ -51,11 +58,17 @@ export function useWatchActions(item: CustomerWatchItem, onOpen?: (ref: ScopedTh
     if (onOpen) onOpen(ref);
     else void router.navigate({ to: "/$environmentId/$threadId", params: ref });
   };
-  const submit = async (action: "incident_chat" | "dismiss_incident") => {
-    if (pending.current || item.stale) return;
+  const submit = async (action: IncidentAction) => {
+    // A stale card cannot vouch for its evidence. Silencing a siren needs none.
+    if (pending.current || (item.stale && action !== "silence_incident")) return;
     pending.current = true;
-    setBusy(true);
-    const environmentId = action === "incident_chat" ? chatEnvironment : item.environmentId;
+    setBusy(action);
+    const environmentId =
+      action === "incident_chat"
+        ? chatEnvironment
+        : action === "silence_incident"
+          ? silenceEnvironment
+          : item.environmentId;
     const result = await command({
       environmentId,
       input: {
@@ -66,9 +79,10 @@ export function useWatchActions(item: CustomerWatchItem, onOpen?: (ref: ScopedTh
       },
     });
     pending.current = false;
-    setBusy(false);
+    setBusy(null);
     if (result._tag === "Success") {
-      if (result.value.threadId) open({ environmentId, threadId: result.value.threadId });
+      if (action === "silence_incident") setSilenced(true);
+      else if (result.value.threadId) open({ environmentId, threadId: result.value.threadId });
     } else if (!isAtomCommandInterrupted(result)) {
       const failure = squashAtomCommandFailure(result);
       toastManager.add({
@@ -76,7 +90,9 @@ export function useWatchActions(item: CustomerWatchItem, onOpen?: (ref: ScopedTh
         title:
           action === "incident_chat"
             ? gt`Couldn’t open incident chat`
-            : gt`Couldn’t dismiss incident`,
+            : action === "silence_incident"
+              ? gt`Couldn’t silence the alarm`
+              : gt`Couldn’t dismiss incident`,
         description: isFocusRequestError(failure)
           ? failure.message
           : gt`Refresh the War Room and try again.`,
@@ -95,6 +111,7 @@ export function useWatchActions(item: CustomerWatchItem, onOpen?: (ref: ScopedTh
   };
   const canChat = !!thread || (canStart && !item.stale);
   return {
+    /** The action in flight, so its own button can show progress. */
     busy,
     canChat,
     history,
@@ -107,5 +124,14 @@ export function useWatchActions(item: CustomerWatchItem, onOpen?: (ref: ScopedTh
       incident.state === "ESCALATED" &&
       incident.mitigations.every((m) => m.status === "failed" || m.status === "reverted"),
     dismiss: () => void submit("dismiss_incident"),
+    /** Only an incident that can still be ringing someone offers to go quiet. */
+    canSilence:
+      canSilence &&
+      item.phase !== "closed" &&
+      (item.phase === "active_fire" ||
+        item.verdict === "needs_human" ||
+        (incident.activeAlarms ?? 0) > 0),
+    silenced,
+    silence: () => void submit("silence_incident"),
   };
 }

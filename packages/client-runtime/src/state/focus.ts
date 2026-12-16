@@ -627,17 +627,42 @@ export interface WatchHealth {
   readonly total: number;
 }
 
-/** Blind detectors across every machine that reports a current pager. */
-export function selectWatchHealth(servers: readonly FocusServer[]): WatchHealth | null {
+/** Detector coverage across every machine that reports a current pager, or null when none does. */
+export function selectWatchCoverage(servers: readonly FocusServer[]): WatchHealth | null {
   const degraded = new Set<string>();
   let total = 0;
+  let reported = false;
   for (const server of servers) {
     const pager = server.board?.sources.pager;
     if (server.status !== "live" || pager?.status !== "fresh" || !pager.detectors) continue;
+    reported = true;
     total = Math.max(total, pager.detectors.total);
     for (const name of pager.detectors.degraded) degraded.add(name);
   }
-  return degraded.size ? { degraded: [...degraded].sort(), total } : null;
+  return reported ? { degraded: [...degraded].sort(), total } : null;
+}
+
+/** Blind detectors across every machine that reports a current pager. */
+export function selectWatchHealth(servers: readonly FocusServer[]): WatchHealth | null {
+  const coverage = selectWatchCoverage(servers);
+  return coverage?.degraded.length ? coverage : null;
+}
+
+/** A running outage clock: 4:07, then 1:04:07, then days and hours. */
+export function watchClock(milliseconds: number, resolve: M = mFallback) {
+  const total = Math.max(0, Math.floor(milliseconds / 1000));
+  if (total >= 86_400) return watchDuration(milliseconds, false, resolve);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = pad(total % 60);
+  return total >= 3600
+    ? `${Math.floor(total / 3600)}:${pad(minutes)}:${seconds}`
+    : `${minutes}:${seconds}`;
+}
+
+/** When an incident's outage began: the pager's bottom line, then the day it opened. */
+export function watchStartedAt(incident: Pick<FocusIncident, "bottomLine" | "startedAt">) {
+  return incident.bottomLine?.startedAt ?? incident.startedAt;
 }
 
 export function watchHealthLabel(health: WatchHealth, resolve: M = mFallback) {

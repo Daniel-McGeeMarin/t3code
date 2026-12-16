@@ -285,6 +285,7 @@ import { copyThreadReference } from "../lib/copyThreadReference";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../shortcuts/dispatcher";
 import { SidebarContent, SidebarGroup, useSidebar } from "./ui/sidebar";
+import { ActiveFireStrip } from "./watch/ActiveFireStrip";
 import {
   joinableGroups,
   openThreadGroupDialog,
@@ -3721,6 +3722,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         className="min-h-full"
         fixedHeader={
           <SidebarGroup className="z-[1]">
+            <ActiveFireStrip />
             <SidebarThreadHeader
               hasProjects={projectGroups.length > 0}
               projectScope={

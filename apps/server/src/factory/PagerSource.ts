@@ -88,6 +88,7 @@ const response = decode(
         environment_id: optionalText,
         impact: optionalText,
         phase: detail,
+        fire_at: detail,
         bottom_line: detail,
         root_cause: detail,
         pr_url: detail,
@@ -155,6 +156,28 @@ function detectorCoverage(health: { detectors_ok?: boolean | undefined; detector
   return { total: Math.max(total, degraded.length), degraded };
 }
 const mitigationPrefix = "mitigation:";
+// Signals the pager watches without ever waking anyone for them.
+const observedFaults = new Set(["PROACTIVE", "left"]);
+
+/**
+ * An observation never fired, so it is not an incident under any phase.
+ * A payload that predates `fire_at` omits the field and is read as before.
+ */
+function isObservation(row: { phase?: unknown; fire_at?: unknown; fault_class: string }) {
+  return (
+    (typeof row.phase === "string" && row.phase.toLowerCase() === "observation") ||
+    row.fire_at === null ||
+    observedFaults.has(row.fault_class.split("/").at(-1) ?? row.fault_class)
+  );
+}
+
+/** Quiets the outage siren for one incident. The response box makes it idempotent. */
+export const silence = (io: SourceIO, incidentKey: string) =>
+  io
+    .pager("incidents/" + encodeURIComponent(incidentKey) + "/silence", {
+      reason: "silenced_in_t3_war_room",
+    })
+    .pipe(Effect.flatMap(confirmed), Effect.asVoid);
 export const isPagerAction = (id: string) => id.startsWith(mitigationPrefix);
 
 export const generationOf = (key: string, generation: string | number) =>
@@ -205,6 +228,7 @@ export const read = Effect.fn("PagerSource.read")(function* (
   const byGeneration = new Map<string, Draft>();
   const generationByRef = new Map<string, string>();
   for (const i of pager.incidents) {
+    if (isObservation(i)) continue;
     const key = i.incident_key;
     // Check-In keys are always derived from the ownership token. A pager
     // generation can have a separate id. Neither lookup exposes the token.
@@ -236,7 +260,7 @@ export const read = Effect.fn("PagerSource.read")(function* (
     const impact =
       [i.impact, payload?.impact, payload?.sees, payload?.line, alarm?.line, i.note]
         .map((v) => label(v, 240))
-        .find(Boolean) || "Impact not yet reported.";
+        .find(Boolean) ?? "";
     // The response box names its phase outright, either beside or in place of a legacy state.
     const phase = Option.getOrUndefined(
       readPhase(typeof i.phase === "string" ? i.phase.toLowerCase() : i.state.toLowerCase()),
@@ -432,8 +456,9 @@ export const read = Effect.fn("PagerSource.read")(function* (
         : {}),
       customerName,
       updatedAt,
-      impact,
-      whatBroke: impact,
+      // An unreported impact is omitted, so a client never shows a placeholder for it.
+      ...(impact ? { impact } : {}),
+      whatBroke: impact || "Impact not yet reported.",
       ...(patch
         ? {
             hotpatch: {

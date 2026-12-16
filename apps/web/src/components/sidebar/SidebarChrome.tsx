@@ -1,12 +1,4 @@
-import { selectCustomerWatch } from "@t3tools/client-runtime/state/focus";
-import { focusEnvironment } from "../../state/focus";
-import {
-  ShieldAlertIcon,
-  ArrowLeftIcon,
-  ArrowRightIcon,
-  ChartNoAxesColumnIcon,
-  SettingsIcon,
-} from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
@@ -244,9 +236,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   });
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
-  const watch = useAtomValue(focusEnvironment.servers, (servers) =>
-    servers.length ? (selectCustomerWatch(servers)[0]?.tone ?? "quiet") : null,
-  );
   const [hiddenEntries] = useHiddenNavigationEntries();
   const closeMobileSidebar = () => {
     if (isMobile) {
@@ -311,33 +300,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               icon={<IssueGlyph.issue />}
               label={gt({ context: "sidebar link to the list of issues" })`Issues`}
               onClick={handleIssuesClick}
-            />
-          ) : null}
-          {watch ? (
-            <SidebarUtilityItem
-              icon={
-                <>
-                  <ShieldAlertIcon />
-                  {watch !== "quiet" ? (
-                    <span
-                      aria-hidden
-                      className={cn(
-                        "absolute top-1 right-1 size-1.5 rounded-full ring-2 ring-sidebar",
-                        watch === "red"
-                          ? "bg-status-critical"
-                          : watch === "amber"
-                            ? "bg-status-attention"
-                            : "bg-success-foreground",
-                      )}
-                    />
-                  ) : null}
-                </>
-              }
-              label={gt`War Room`}
-              onClick={() => {
-                closeMobileSidebar();
-                void navigate({ to: "/customer-watch", search: {} });
-              }}
             />
           ) : null}
           {!hiddenEntries.includes("usage") ? (

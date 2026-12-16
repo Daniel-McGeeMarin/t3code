@@ -61,6 +61,7 @@ import {
 } from "@t3tools/contracts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { toggleTaskGraph } from "./graph/navigation";
+import { toggleWarRoom, WAR_ROOM_PATH } from "./watch/navigation";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   AppWindowIcon,
@@ -89,6 +90,7 @@ import {
   SquarePenIcon,
   TextSearchIcon,
   UserPlusIcon,
+  ShieldAlertIcon,
   WorkflowIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
@@ -2055,6 +2057,17 @@ function OpenCommandPaletteDialog(props: {
     });
     actionItems.push({
       kind: "action",
+      value: "action:war-room-toggle",
+      searchTerms: ["war room", "incidents", "outage", "fire", "pager", "customer watch"],
+      title: gt`Toggle War Room`,
+      icon: <ShieldAlertIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "warRoom.toggle",
+      run: async () => {
+        await toggleWarRoom(router);
+      },
+    });
+    actionItems.push({
+      kind: "action",
       value: "action:sidebar-focus",
       searchTerms: ["sidebar", "focus", "factory", "chats", "all", "threads"],
       title: gt`Switch between Factory and Chats`,
@@ -2062,7 +2075,9 @@ function OpenCommandPaletteDialog(props: {
       shortcutCommand: "sidebar.focus",
       run: async () => {
         toggleSidebarFocus();
-        if (router.state.location.pathname === "/graph") await toggleTaskGraph(router);
+        const { pathname } = router.state.location;
+        if (pathname === "/graph") await toggleTaskGraph(router);
+        else if (pathname === WAR_ROOM_PATH) await toggleWarRoom(router);
       },
     });
   }

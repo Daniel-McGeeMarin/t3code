@@ -25,12 +25,15 @@ it("keeps just the Focus toggle, human priority and ordinary composer shortcuts"
   expect(keys("sidebar.factory")).toEqual(["alt+q"]);
   expect(keys("sidebar.chats")).toEqual(["alt+w"]);
   expect(keys("graph.toggle")).toEqual(["alt+e"]);
+  expect(keys("warRoom.toggle")).toEqual(["alt+r"]);
   expect(keys("thread.priority")).toEqual(["mod+i"]);
   expect(keys("composer.sendBackground")).toEqual(["mod+enter", "mod+alt+enter"]);
   expect(
     STATIC_KEYBINDING_COMMANDS.filter((id) => /^thread\.(critical|background)/.test(id)),
   ).toEqual([]);
-  expect(DEFAULT_KEYBINDINGS.filter(({ key }) => /^alt\+(shift|[zxcvbnm])$/.test(key))).toEqual([]);
+  // Alt+X is voice dictation. The rest of the bottom row stays free.
+  expect(keys("composer.dictation")).toEqual(["alt+x"]);
+  expect(DEFAULT_KEYBINDINGS.filter(({ key }) => /^alt\+(shift|[zcvbnm])$/.test(key))).toEqual([]);
 });
 
 describe("KEYBINDINGS_DEFAULTS_DIGEST", () => {

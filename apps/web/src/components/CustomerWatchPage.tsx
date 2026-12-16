@@ -1,142 +1,169 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useSearch } from "@tanstack/react-router";
+import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import {
   findWatchItem,
   groupWatchByPhase,
   selectCustomerWatchHistory,
-  selectWatchHealth,
-  watchPhases,
+  selectWatchCoverage,
 } from "@t3tools/client-runtime/state/focus";
 import { T, useGT } from "gt-react";
-import { ChevronDownIcon, ShieldAlertIcon, ShieldCheckIcon, XIcon } from "lucide-react";
+import { XIcon } from "lucide-react";
 import { useState } from "react";
 import { isElectron } from "../env";
 import { useNowMinute } from "../hooks/useNowMinute";
+import { shortcutLabelForCommand } from "../keybindings";
 import { cn } from "../lib/utils";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { focusEnvironment } from "../state/focus";
-import { useNavigateToMainApp } from "./sidebar/mainAppLocation";
+import { primaryServerKeybindingsAtom } from "../state/server";
 import { Button } from "./ui/button";
+import { Kbd } from "./ui/kbd";
 import { SidebarInset } from "./ui/sidebar";
-import { WarRoomCard, WarRoomGroupLabel, WarRoomHealthPill } from "./watch/WarRoom";
+import {
+  WarRoomAllClear,
+  WarRoomCoveragePill,
+  WarRoomFilters,
+  WarRoomRail,
+  WarRoomWorkbench,
+  type WarRoomFilter,
+} from "./watch/WarRoom";
+import { toggleWarRoom } from "./watch/navigation";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 
+/**
+ * The War Room: every incident on a rail, one incident on the workbench.
+ * Wide, both panes show. Narrow, the rail drills into the workbench.
+ */
 export function CustomerWatchPage() {
   const gt = useGT();
-  const back = useNavigateToMainApp();
-  const now = useNowMinute();
+  const router = useRouter();
+  const navigate = useNavigate();
+  // The minute tick carries no zone. Every duration and countdown here reads it as UTC.
+  const now = `${useNowMinute()}:00.000Z`;
   const { incident } = useSearch({ from: "/_chat/customer-watch" });
   const servers = useAtomValue(focusEnvironment.servers);
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const shortcut = shortcutLabelForCommand(keybindings, "warRoom.toggle");
   const all = selectCustomerWatchHistory(servers);
   const groups = groupWatchByPhase(all);
-  const health = selectWatchHealth(servers);
-  // A link to a merged duplicate lands on the incident that absorbed it.
-  const selected = incident ? findWatchItem(all, incident) : undefined;
+  const coverage = selectWatchCoverage(servers);
   const open = all.length - groups.closed.length;
-  const [closedOverride, setClosedOverride] = useState<boolean | null>(null);
-  // Closed incidents stay out of the way while anything is open, unless one was asked for.
-  const closedExpanded = closedOverride ?? (open === 0 || selected?.phase === "closed");
   const loading = servers.some((s) => s.status === "loading");
   const fresh = servers.some(
     (s) => s.status === "live" && s.board?.sources.pager.status === "fresh",
+  );
+  const [filter, setFilter] = useState<WarRoomFilter>("open");
+  const [closedOverride, setClosedOverride] = useState<boolean | null>(null);
+  // A link to a merged duplicate lands on the incident that absorbed it.
+  const linked = incident ? findWatchItem(all, incident) : undefined;
+  // With room for both panes the workbench is never empty while anything is open.
+  const shown = linked ?? (incident ? undefined : all.find((item) => item.phase !== "closed"));
+  // Closed incidents stay out of the way while anything is open, unless one was asked for.
+  const closedExpanded = closedOverride ?? (open === 0 || shown?.phase === "closed");
+  const select = (generation: string) =>
+    void navigate({
+      to: "/customer-watch",
+      search: { incident: generation },
+      // Walking the rail swaps the incident in place. Only the first drill-in adds history.
+      replace: !!incident,
+      state: true,
+    });
+  const back = () =>
+    void navigate({ to: "/customer-watch", search: {}, replace: true, state: true });
+  const counts: Record<WarRoomFilter, number> = {
+    open,
+    active_fire: groups.active_fire.length,
+    on_guard: groups.on_guard.length,
+    mitigated: groups.mitigated.length,
+    closed: groups.closed.length,
+  };
+  const filters = (className: string) => (
+    <WarRoomFilters value={filter} counts={counts} onChange={setFilter} className={className} />
   );
   return (
     <SidebarInset
       {...workspaceAreaProps("customer-watch", 1)}
       className="h-dvh min-h-0 overflow-hidden"
     >
-      <WorkspacePageHeader electron={isElectron} className="border-b border-border/70">
-        <ShieldAlertIcon aria-hidden className="size-4 text-muted-foreground" />
-        <h1 className="truncate text-sm font-medium">
-          <T>War Room</T>
-        </h1>
-        <span className="flex min-w-0 flex-1 items-center">
-          {health ? <WarRoomHealthPill health={health} detail /> : null}
-        </span>
-        <Button
-          variant="ghost-muted"
-          size="icon-sm"
-          aria-label={gt`Close War Room`}
-          onClick={() => void back()}
-        >
-          <XIcon />
-        </Button>
-      </WorkspacePageHeader>
-      <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
-        <div className="mx-auto max-w-4xl space-y-7 px-4 py-6 sm:px-8">
-          {!fresh ? (
-            <p role="status" className="text-sm text-muted-foreground">
-              {loading
-                ? gt`Loading incidents…`
-                : gt`Connect to a live server to verify incident status.`}
-            </p>
+      <div className="war-room @container/war flex min-h-0 flex-1 flex-col">
+        <WorkspacePageHeader electron={isElectron} className="border-b border-border">
+          <h1 className="shrink-0 text-sm font-semibold">
+            <T>War Room</T>
+          </h1>
+          {shortcut ? (
+            <Kbd variant="outline" className="shrink-0">
+              {shortcut}
+            </Kbd>
           ) : null}
-          {incident && fresh && !loading && !selected ? (
-            <p role="status" className="text-sm text-muted-foreground">
-              <T>This incident is no longer in the last 24 hours.</T>
-            </p>
-          ) : null}
-          {fresh && open === 0 ? (
-            <div className="flex items-center gap-2 rounded-lg border border-dashed border-border px-4 py-5 text-sm text-muted-foreground">
-              <ShieldCheckIcon
-                className={cn(
-                  "size-4 shrink-0",
-                  health ? "text-status-attention" : "text-success-foreground",
-                )}
+          <WarRoomCoveragePill coverage={coverage} fresh={fresh} loading={loading} />
+          <span className="min-w-0 flex-1" />
+          {filters("hidden @5xl/war:flex")}
+          <Button
+            variant="ghost-muted"
+            size="icon-sm"
+            aria-label={gt`Close War Room`}
+            onClick={() => void toggleWarRoom(router)}
+          >
+            <XIcon />
+          </Button>
+        </WorkspacePageHeader>
+        <div className="shrink-0 overflow-x-auto border-b border-border px-3 py-1.5 @5xl/war:hidden">
+          {filters("w-max")}
+        </div>
+        <div className="flex min-h-0 flex-1">
+          <WarRoomRail
+            groups={groups}
+            filter={filter}
+            selected={shown?.incident.generation}
+            pinned={!!incident}
+            now={now}
+            loading={loading}
+            closedExpanded={closedExpanded}
+            onToggleClosed={() => setClosedOverride(!closedExpanded)}
+            onSelect={select}
+            className={cn(
+              "w-full @3xl/war:flex @3xl/war:w-80 @3xl/war:shrink-0 @3xl/war:border-e @3xl/war:border-border",
+              incident ? "hidden" : "flex",
+            )}
+          />
+          <main
+            className={cn(
+              "min-h-0 min-w-0 flex-1 flex-col @3xl/war:flex",
+              incident ? "flex" : "hidden",
+            )}
+          >
+            {shown ? (
+              <WarRoomWorkbench
+                key={shown.incident.generation}
+                item={shown}
+                now={now}
+                onBack={back}
               />
-              {health ? (
-                <T>No active incidents reported. Detector coverage is reduced.</T>
-              ) : (
-                <T>No active incidents</T>
-              )}
-            </div>
-          ) : null}
-          {watchPhases.map((phase) => {
-            const items = groups[phase];
-            if (!items.length) return null;
-            const collapsed = phase === "closed" && !closedExpanded;
-            return (
-              <section key={phase} data-war-room-group={phase} className="space-y-3">
-                {phase === "closed" ? (
-                  <h2>
-                    <button
-                      type="button"
-                      aria-expanded={closedExpanded}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                      onClick={() => setClosedOverride(!closedExpanded)}
-                    >
-                      <ChevronDownIcon
-                        aria-hidden
-                        className={cn(
-                          "size-3 text-muted-foreground",
-                          !closedExpanded && "-rotate-90",
-                        )}
-                      />
-                      <WarRoomGroupLabel phase={phase} count={items.length} />
-                      <span className="text-2xs text-muted-foreground">
-                        <T>Last 24 hours</T>
-                      </span>
-                    </button>
-                  </h2>
-                ) : (
-                  <h2>
-                    <WarRoomGroupLabel phase={phase} count={items.length} />
-                  </h2>
-                )}
-                {collapsed
-                  ? null
-                  : items.map((item) => (
-                      <WarRoomCard
-                        key={item.incident.generation + ":" + item.incident.evidenceRev}
-                        item={item}
-                        now={now}
-                        density="page"
-                        selected={selected?.incident.generation === item.incident.generation}
-                      />
-                    ))}
-              </section>
-            );
-          })}
+            ) : incident && fresh && !loading ? (
+              <div
+                role="status"
+                className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center"
+              >
+                <p className="text-sm text-(--wr-ink-2)">
+                  <T>This incident is no longer in the last 24 hours.</T>
+                </p>
+                <Button variant="outline" size="sm" onClick={back}>
+                  <T>All incidents</T>
+                </Button>
+              </div>
+            ) : (
+              <WarRoomAllClear
+                coverage={coverage}
+                fresh={fresh}
+                loading={loading}
+                closed={groups.closed.length}
+                onInspectClosed={() => {
+                  setFilter("closed");
+                  if (incident) back();
+                }}
+              />
+            )}
+          </main>
         </div>
       </div>
     </SidebarInset>

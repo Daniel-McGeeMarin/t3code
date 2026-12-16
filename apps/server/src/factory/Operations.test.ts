@@ -401,6 +401,11 @@ const setup = Effect.gen(function* () {
                   detectors_ok: options.detectorsOk,
                   detectors: options.detectors,
                 });
+              if (args.at(-1)?.endsWith("/silence")) {
+                writes.push(args.at(-1)!);
+                options.patches.push(JSON.parse(String(stdin)));
+                return respond({ silenced: true });
+              }
               if (args.at(-1)?.endsWith("/ack")) {
                 writes.push(args.at(-1)!);
                 options.patches.push(JSON.parse(String(stdin)));
@@ -2276,6 +2281,15 @@ it.effect(
       expect(options.patches).toMatchObject([
         { state: "NOT_OURS", outcome: "false_alarm", reviewed_rev: 3, fencing_token: "private" },
       ]);
+      // Silencing quiets the siren and reviews nothing. A newer revision never holds it back.
+      const silence = { ...chat, action: "silence_incident", evidenceRev: 2 } as const;
+      expect(yield* ops.graphAction(silence)).toEqual({ environmentId, nodeId: null });
+      expect(writes.at(-1)).toBe("incidents/sample/silence");
+      expect(options.patches.at(-1)).toEqual({ reason: "silenced_in_t3_war_room" });
+      expect(
+        yield* Effect.flip(ops.graphAction({ ...silence, generation: generationOf("gone", "x") })),
+      ).toMatchObject({ status: 409 });
+      expect(writes.filter((write) => write.endsWith("/silence"))).toHaveLength(1);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
@@ -2370,6 +2384,54 @@ it.effect(
       });
       expect(incidentPhase(legacy)).toBe("on_guard");
     }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("keeps observations, unfired rows and proactive signals out of the War Room", () =>
+  Effect.gen(function* () {
+    const { ops, options } = yield* setup;
+    const row = {
+      fencing_token: "opaque",
+      evidence_rev: 1,
+      fault_class: "Queue",
+      state: "OPEN",
+      opened_at: 30,
+      closed_at: null,
+      alarms: [{ alarm_id: "live" }],
+      ledger: [],
+    };
+    options.incidents = [
+      { ...row, id: 20, incident_key: "fired", phase: "active_fire", fire_at: 45 },
+      // The response box names an unpromoted row outright.
+      { ...row, id: 21, incident_key: "watching", phase: "observation", fire_at: null },
+      { ...row, id: 22, incident_key: "shouting", phase: "OBSERVATION", fire_at: 45 },
+      // A row that never fired is not a fire, whatever phase its column defaulted to.
+      { ...row, id: 23, incident_key: "unfired", phase: "active_fire", fire_at: null },
+      { ...row, id: 24, incident_key: "escalated", state: "ESCALATED", fire_at: null },
+      { ...row, id: 25, incident_key: "proactive", fault_class: "PROACTIVE", fire_at: 45 },
+      { ...row, id: 26, incident_key: "leaving", fault_class: "ours/left", fire_at: 45 },
+      { ...row, id: 27, incident_key: "seen", phase: "observation", fire_at: null, closed_at: 50 },
+    ];
+    const board = yield* ops.strip();
+    expect(board.sources.pager.status).toBe("fresh");
+    // The legacy row omits fire_at altogether and is read as before.
+    expect(board.incidents.map((i) => i.id).toSorted()).toEqual(["fired", "one"]);
+    expect(board.incidents.find((i) => i.id === "fired")).toMatchObject({ phase: "active_fire" });
+    expect(board.customerWatchHistory).toEqual([]);
+    // An unreported impact is omitted, so no client renders a placeholder for it.
+    const fired = board.incidents.find((i) => i.id === "fired")!;
+    expect("impact" in fired).toBe(false);
+    expect(board.incidents.find((i) => i.id === "one")?.impact).toBe("Late jobs");
+    expect(
+      yield* Effect.flip(
+        ops.graphAction({
+          action: "dismiss_incident",
+          environmentId,
+          generation: generationOf("escalated", "opaque"),
+          evidenceRev: 1,
+        }),
+      ),
+    ).toMatchObject({ status: 409 });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect("surfaces every active incident including overflow and filters closed incidents", () =>

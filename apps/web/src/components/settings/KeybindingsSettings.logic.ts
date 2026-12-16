@@ -554,6 +554,7 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "thread.priority": msg("Thread: Toggle High Priority"),
   "sidebar.focus": msg("Sidebar: Switch Factory and Chats"),
   "graph.toggle": msg("Toggle task graph"),
+  "warRoom.toggle": msg("Toggle War Room"),
   "thread.regenerateTitle": msg("Thread: Regenerate Title"),
   "thread.undo": msg("Thread: Undo"),
 };

@@ -991,7 +991,12 @@ function subscribeToThreadJumpHintInputs(listener: () => void): () => void {
  * so a quick shortcut never flashes them, and hide as soon as it is released.
  * The snapshot is the visibility itself, so a quick shortcut never re-renders the caller.
  */
-const FOCUS_SWITCH_HINT_COMMANDS = ["sidebar.factory", "sidebar.chats", "graph.toggle"] as const;
+const FOCUS_SWITCH_HINT_COMMANDS = [
+  "sidebar.factory",
+  "sidebar.chats",
+  "graph.toggle",
+  "warRoom.toggle",
+] as const;
 
 export function useFocusSwitchHintsVisible(
   keybindings: ResolvedKeybindingsConfig,

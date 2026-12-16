@@ -65,6 +65,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "sidebar.factory",
   "sidebar.chats",
   "graph.toggle",
+  "warRoom.toggle",
   "navigation.back",
   "navigation.forward",
   "terminal.toggle",

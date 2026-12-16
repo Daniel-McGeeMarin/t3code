@@ -552,7 +552,7 @@ const newTask = {
 export const FactoryGraphAction = Schema.Union([
   Schema.Struct({
     environmentId: EnvironmentId,
-    action: Schema.Literals(["incident_chat", "dismiss_incident"]),
+    action: Schema.Literals(["incident_chat", "dismiss_incident", "silence_incident"]),
     generation: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
     evidenceRev: Schema.NullOr(Schema.Int),
   }),

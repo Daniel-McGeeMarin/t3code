@@ -10,13 +10,13 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ResolvedKeybindingsConfig, ScopedThreadRef } from "@t3tools/contracts";
 import {
   CircleDashedIcon,
-  ArrowUpRightIcon,
   ChevronDownIcon,
   Clock3Icon,
   ListChecksIcon,
   CheckIcon,
   PlusIcon,
   PinIcon,
+  ShieldAlertIcon,
   WorkflowIcon,
   XIcon,
 } from "lucide-react";
@@ -27,8 +27,6 @@ import { useSidebar } from "../ui/sidebar";
 import { Link, useLocation, useRouter } from "@tanstack/react-router";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
-  customerWatchSummary,
-  groupWatchByPhase,
   focusBadgeLabel,
   focusLanes,
   focusRowKey,
@@ -38,14 +36,13 @@ import {
   isFocusThreadRow,
   PERSONAL_TASK_PREVIEW_COUNT,
   rosterHasOpenSlot,
+  selectCustomerWatch,
   selectFocus,
   selectPersonalTasks,
   supportsFocus,
   taskPriorityTag,
   visibleFocusRows,
   defaultFocusExpansion,
-  type CustomerWatchItem,
-  type WatchHealth,
   type FocusLane,
   type FocusRow,
   type FocusShelf,
@@ -66,8 +63,6 @@ import { T, useGT, useMessages } from "gt-react";
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
-import * as Schema from "effect/Schema";
-import { useLocalStorage } from "../../hooks/useLocalStorage";
 import {
   factoryRosterLabels,
   queuePinLabel,
@@ -89,7 +84,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { shortcutLabelForCommand } from "../../keybindings";
-import { WarRoomCard, WarRoomGroupLabel, WarRoomHealthPill, WarRoomRow } from "../watch/WarRoom";
+import { toggleWarRoom, WAR_ROOM_PATH } from "../watch/navigation";
 import { JumpHintBadge } from "./SidebarThreadRow";
 import { RosterStepper } from "./RosterStepper";
 
@@ -111,7 +106,12 @@ export function useSidebarFocus(input: {
   const servers = useAtomValue(focusEnvironment.servers);
   const preferredEnvironmentId = useAtomValue(defaultGraphEnvironmentAtom);
   const router = useRouter();
-  const graph = useLocation({ select: (location) => location.pathname === "/graph" });
+  const page = useLocation({
+    select: ({ pathname }) =>
+      pathname === "/graph" ? "graph" : pathname === WAR_ROOM_PATH ? "warRoom" : null,
+  });
+  const graph = page === "graph";
+  const warRoom = page === "warRoom";
   const { isMobile, setOpenMobile } = useSidebar();
   const [selected, setSelected] = useFocusPreference();
   const available = supportsFocus(servers);
@@ -129,24 +129,29 @@ export function useSidebarFocus(input: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the command exists only on a sidebar connected to a supporting server
   useEffect(() => {
     if (!available) return;
+    // Factory and Chats are sidebar views. Choosing one leaves a full page first.
+    const leavePage = () => {
+      if (graph) void toggleTaskGraph(router);
+      else if (warRoom) void toggleWarRoom(router);
+    };
     return registerCommands({
       "sidebar.focus": (event) => {
         event.preventDefault();
         if (event.repeat) return;
         toggleSidebarFocus();
-        if (graph) void toggleTaskGraph(router);
+        leavePage();
       },
       "sidebar.factory": (event) => {
         event.preventDefault();
         if (event.repeat) return;
         setSidebarFocus(true);
-        if (graph) void toggleTaskGraph(router);
+        leavePage();
       },
       "sidebar.chats": (event) => {
         event.preventDefault();
         if (event.repeat) return;
         setSidebarFocus(false);
-        if (graph) void toggleTaskGraph(router);
+        leavePage();
       },
       "graph.toggle": (event) => {
         event.preventDefault();
@@ -154,8 +159,14 @@ export function useSidebarFocus(input: {
         if (isMobile) setOpenMobile(false);
         void toggleTaskGraph(router);
       },
+      "warRoom.toggle": (event) => {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (isMobile) setOpenMobile(false);
+        void toggleWarRoom(router);
+      },
     });
-  }, [available, graph, isMobile, router, setOpenMobile]);
+  }, [available, graph, warRoom, isMobile, router, setOpenMobile]);
   const lineup = useFactoryRosterSettings();
   const view = active
     ? selectFocus({ ...input, servers, preferredEnvironmentId, roster: lineup.settings })
@@ -177,12 +188,19 @@ export function useSidebarFocus(input: {
     available,
     selected,
     graph,
+    warRoom,
     select: (value: string) => {
+      if (value === "warRoom") {
+        if (warRoom) return;
+        if (isMobile) setOpenMobile(false);
+        void toggleWarRoom(router);
+        return;
+      }
       if (value !== "graph") setSelected(value === "focus");
       if (graph !== (value === "graph")) {
         if (isMobile) setOpenMobile(false);
         void toggleTaskGraph(router);
-      }
+      } else if (warRoom) void toggleWarRoom(router);
     },
     view,
     rows,
@@ -277,12 +295,19 @@ export function FocusSwitch({
   keybindings?: ResolvedKeybindingsConfig;
 }) {
   const gt = useGT();
+  // The tab carries one dot while anything burns or waits on a decision.
+  const alert = useAtomValue(focusEnvironment.servers, (servers) =>
+    selectCustomerWatch(servers).some(
+      (item) => item.tone === "red" || item.phase === "active_fire",
+    ),
+  );
   if (!focus.available) return null;
-  const hint = (command: "sidebar.factory" | "sidebar.chats" | "graph.toggle") =>
+  const hint = (command: "sidebar.factory" | "sidebar.chats" | "graph.toggle" | "warRoom.toggle") =>
     showJumpHints && keybindings ? shortcutLabelForCommand(keybindings, command) : null;
   const factoryHint = hint("sidebar.factory");
   const chatsHint = hint("sidebar.chats");
   const graphHint = hint("graph.toggle");
+  const warRoomHint = hint("warRoom.toggle");
   const renderTab = (label: ReactNode, badge: string | null) =>
     badge ? (
       <span className="grid place-items-center [&>*]:col-start-1 [&>*]:row-start-1">
@@ -293,23 +318,52 @@ export function FocusSwitch({
       label
     );
   return (
-    <div className="mx-1 mt-1.5 mb-1" data-thread-selection-safe>
+    <div className="@container/switch mx-1 mt-1.5 mb-1" data-thread-selection-safe>
       <ToggleGroup
         className="w-full"
+        size="segmented-dense"
         aria-label={gt`Thread view`}
-        value={[focus.graph ? "graph" : focus.selected ? "focus" : "all"]}
+        value={[
+          focus.warRoom ? "warRoom" : focus.graph ? "graph" : focus.selected ? "focus" : "all",
+        ]}
         onValueChange={(value) => {
           if (value[0]) focus.select(value[0]);
         }}
       >
-        <Toggle className="flex-1" value="focus">
+        {/* Four labels share the row by their own width, so the longest one never clips. */}
+        <Toggle className="flex-auto" value="focus">
           {renderTab(<T>Factory</T>, factoryHint)}
         </Toggle>
-        <Toggle className="flex-1" value="all">
+        <Toggle className="flex-auto" value="all">
           {renderTab(<T>Chats</T>, chatsHint)}
         </Toggle>
-        <Toggle className="flex-1" value="graph">
+        <Toggle className="flex-auto" value="graph">
           {renderTab(<T>Graph</T>, graphHint)}
+        </Toggle>
+        <Toggle
+          className="flex-auto"
+          value="warRoom"
+          aria-label={gt`War Room`}
+          data-war-room-tab=""
+        >
+          {renderTab(
+            // The narrowest sidebar has no room for a fourth word, so it shows the mark alone.
+            <>
+              <ShieldAlertIcon aria-hidden className="size-3.5 @4xs/switch:hidden" />
+              <span className="hidden @4xs/switch:inline">
+                <T>War Room</T>
+              </span>
+            </>,
+            warRoomHint,
+          )}
+          {alert ? (
+            <span
+              data-war-room-alert=""
+              aria-label={gt`An incident needs attention`}
+              role="img"
+              className="size-1.5 shrink-0 rounded-full bg-status-critical"
+            />
+          ) : null}
         </Toggle>
       </ToggleGroup>
     </div>
@@ -462,14 +516,6 @@ export function FocusShelves({
   return (
     <>
       {emptyState}
-      {view.watch.length || view.watchHealth ? (
-        <CustomerWatch
-          watch={view.watch}
-          health={view.watchHealth}
-          now={focus.now}
-          onOpen={actions.onOpen}
-        />
-      ) : null}
       {(view.empty ? [] : focusLanes).map((lane) => {
         const shelf = view.shelves[lane];
         if (lane === "working") return null;
@@ -913,141 +959,6 @@ export function ChatsTasks({ focus, ...actions }: TaskActions & { focus: Sidebar
       ) : null}
       <li aria-hidden className="mx-2 mt-1 mb-1.5 border-b border-sidebar-border/70" />
     </>
-  );
-}
-
-const watchPreference = Schema.NullOr(
-  Schema.Struct({
-    collapsed: Schema.Boolean,
-    acknowledged: Schema.Array(Schema.String),
-  }),
-);
-/** Mitigated incidents can wait for days. The sidebar lists a few, the War Room lists all. */
-const SIDEBAR_MITIGATED_LIMIT = 3;
-
-function CustomerWatch({
-  watch,
-  health,
-  now,
-  onOpen,
-}: {
-  watch: readonly CustomerWatchItem[];
-  health: WatchHealth | null;
-  now: string;
-  onOpen: FocusActions["onOpen"];
-}) {
-  const gt = useGT();
-  const summary = customerWatchSummary(watch);
-  const groups = groupWatchByPhase(watch);
-  const [preference, setPreference] = useLocalStorage(
-    "t3code:customerWatchCollapsed",
-    null,
-    watchPreference,
-  );
-  const emergencies = watch
-    .filter((item) => item.tone === "red")
-    .map((item) => item.incident.generation);
-  const expanded = preference
-    ? !preference.collapsed ||
-      emergencies.some((generation) => !preference.acknowledged.includes(generation))
-    : summary.hasEmergency || summary.activeFire > 0;
-  const hiddenMitigated = Math.max(0, groups.mitigated.length - SIDEBAR_MITIGATED_LIMIT);
-  return (
-    <li
-      data-thread-selection-safe
-      className={cn(
-        "mx-1 mb-1.5 pb-1",
-        // Urgency belongs to the card that needs a decision, never to the whole section.
-        "border-b border-sidebar-border/70",
-      )}
-      aria-label={gt`War Room`}
-    >
-      <div className="relative">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={() =>
-            setPreference({
-              collapsed: expanded,
-              acknowledged: [...new Set([...(preference?.acknowledged ?? []), ...emergencies])],
-            })
-          }
-          className="flex w-full flex-col gap-1 rounded-md px-1.5 py-1.5 text-left text-xs font-medium text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          <span className="flex w-full items-center gap-1.5 pe-7">
-            <ChevronDownIcon
-              aria-hidden
-              className={cn("size-3 shrink-0", !expanded && "-rotate-90")}
-            />
-            <T>War Room</T>
-          </span>
-          {/* The groups below carry the counts while the section is open. */}
-          <span className={expanded ? "sr-only" : "flex flex-wrap gap-1 text-2xs/4 tabular-nums"}>
-            {summary.needsDecision > 0 ? (
-              <span className="rounded-full bg-destructive px-1.5 font-semibold text-white">{gt`${{ count: summary.needsDecision }} needs decision`}</span>
-            ) : null}
-            {summary.activeFire > 0 ? (
-              <span className="rounded-full bg-status-critical/15 px-1.5 text-status-critical">{gt`${{ count: summary.activeFire }} active fire`}</span>
-            ) : null}
-            {summary.onGuard > 0 ? (
-              <span className="rounded-full bg-info/12 px-1.5 text-info-foreground">{gt`${{ count: summary.onGuard }} on guard`}</span>
-            ) : null}
-            {summary.mitigated > 0 ? (
-              <span className="rounded-full bg-success/15 px-1.5 text-success-foreground">{gt`${{ count: summary.mitigated }} mitigated`}</span>
-            ) : null}
-          </span>
-          {health ? (
-            <span className="flex">
-              <WarRoomHealthPill health={health} />
-            </span>
-          ) : null}
-        </button>
-        <Link
-          to="/customer-watch"
-          search={{}}
-          aria-label={gt`Open the War Room`}
-          title={gt`Open the War Room`}
-          className="absolute end-0 top-0 flex size-7 items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          <ArrowUpRightIcon aria-hidden className="size-3.5" />
-        </Link>
-      </div>
-      {expanded
-        ? (["active_fire", "on_guard", "mitigated"] as const).map((phase) => {
-            const items = groups[phase];
-            if (!items.length) return null;
-            const listed = phase === "mitigated" ? items.slice(0, SIDEBAR_MITIGATED_LIMIT) : items;
-            return (
-              <section key={phase} data-war-room-group={phase} className="mt-1 space-y-1">
-                <WarRoomGroupLabel phase={phase} count={items.length} className="px-1.5" />
-                {listed.map((item) =>
-                  // A fire or a pending decision gets the whole card. The rest stay one row.
-                  phase === "active_fire" || item.tone === "red" ? (
-                    <WarRoomCard
-                      key={item.incident.generation}
-                      item={item}
-                      now={now}
-                      density="sidebar"
-                      onOpen={onOpen}
-                    />
-                  ) : (
-                    <WarRoomRow key={item.incident.generation} item={item} now={now} />
-                  ),
-                )}
-                {phase === "mitigated" && hiddenMitigated > 0 ? (
-                  <Link
-                    to="/customer-watch"
-                    search={{}}
-                    className="block rounded-md px-1.5 py-1 text-2xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                  >
-                    {gt`${{ count: hiddenMitigated }} more in the War Room`}
-                  </Link>
-                ) : null}
-              </section>
-            );
-          })
-        : null}
-    </li>
   );
 }
 

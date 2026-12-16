@@ -1,10 +1,13 @@
+import { secondTick } from "@t3tools/client-runtime/clock";
 import {
   focusCountdown,
   focusTime,
   watchBottomLine,
+  watchClock,
   watchFixStatusLabel,
-  watchHealthLabel,
   watchPhaseLabel,
+  watchPhases,
+  watchStartedAt,
   watchStatusLabel,
   type CustomerWatchItem,
   type WatchHealth,
@@ -13,24 +16,21 @@ import {
   AuthOrchestrationOperateScope,
   type FocusItem,
   type IncidentPhase,
-  type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import {
-  ArchiveIcon,
+  ArrowLeftIcon,
+  BellOffIcon,
+  CheckIcon,
+  ChevronDownIcon,
   ExternalLinkIcon,
-  EyeIcon,
-  FlameIcon,
   MessageSquareIcon,
-  SearchIcon,
   ShieldCheckIcon,
-  ShieldIcon,
-  TimerIcon,
+  ShieldOffIcon,
   TriangleAlertIcon,
-  UsersIcon,
   WorkflowIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import { useFocusAnswer } from "../../hooks/useFocusAnswer";
 import { useWatchActions } from "../../hooks/useWatchActions";
 import { cn } from "../../lib/utils";
@@ -38,143 +38,430 @@ import { useEnvironmentScope } from "../../state/session";
 import { TaskMarkdown } from "../graph/TaskMarkdown";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 
-/** The sidebar is a narrow column. The page has room for labels and actions. */
-type Density = "sidebar" | "page";
+/** What the rail lists: everything still open, or one phase. */
+export type WarRoomFilter = "open" | IncidentPhase;
 
-const phaseIcons = {
-  active_fire: FlameIcon,
-  on_guard: EyeIcon,
-  mitigated: ShieldCheckIcon,
-  closed: ArchiveIcon,
-} as const;
+type Groups = Record<IncidentPhase, readonly CustomerWatchItem[]>;
 
-const phaseTones: Record<IncidentPhase, string> = {
-  active_fire: "text-status-critical",
-  on_guard: "text-info-foreground",
-  mitigated: "text-success-foreground",
-  closed: "text-muted-foreground",
-};
+const focusRing =
+  "outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--wr-teal-text)";
 
-export function WarRoomGroupLabel({
-  phase,
-  count,
-  className,
-}: {
-  phase: IncidentPhase;
-  count: number;
-  className?: string;
-}) {
+/**
+ * A running outage clock. It ticks every second, so only a live fire mounts
+ * one: a finished outage shows its recorded duration instead.
+ */
+export function OutageClock({ since, className }: { since: string; className?: string }) {
   const m = useMessages();
-  const Icon = phaseIcons[phase];
+  const now = useSyncExternalStore(
+    secondTick.subscribe,
+    secondTick.getSnapshot,
+    secondTick.getSnapshot,
+  );
+  const start = Date.parse(since);
+  if (!Number.isFinite(start)) return null;
   return (
-    <span
-      className={cn(
-        "flex min-w-0 items-center gap-1.5 text-2xs font-semibold tracking-wide uppercase",
-        phaseTones[phase],
-        className,
-      )}
-    >
-      <Icon aria-hidden className="size-3 shrink-0" />
-      <span className="truncate">{watchPhaseLabel(phase, m)}</span>
-      <span className="font-normal text-muted-foreground tabular-nums">{count}</span>
-    </span>
+    <time dateTime={since} className={cn("font-mono tabular-nums", className)}>
+      {watchClock(now - start, m)}
+    </time>
   );
 }
 
-/** Only a pending decision is loud. Every other status is a tinted pill. */
-export function WarRoomStatusPill({ item }: { item: CustomerWatchItem }) {
-  const m = useMessages();
-  const { phase, verdict } = item;
-  const urgent = verdict === "needs_human";
+/** Color is spent on state alone: a fire, a watch, a fix, and nothing for history. */
+export function PhaseDot({ phase, className }: { phase: IncidentPhase; className?: string }) {
   return (
     <span
-      data-war-room-status={urgent ? "needs_decision" : phase}
+      aria-hidden
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 text-2xs/4 font-semibold tracking-wide whitespace-nowrap uppercase",
+        "size-1.5 shrink-0 rounded-full",
+        phase === "active_fire"
+          ? "war-room-ember bg-(--wr-crimson)"
+          : phase === "on_guard"
+            ? "bg-(--wr-amber)"
+            : phase === "mitigated"
+              ? "bg-(--wr-teal-text)"
+              : "border border-(--wr-ink-3)",
+        className,
+      )}
+    />
+  );
+}
+
+/** Only a decision owed by a person is filled. Every other status stays a quiet outline. */
+function StatusPill({ item }: { item: CustomerWatchItem }) {
+  const m = useMessages();
+  const urgent = item.verdict === "needs_human";
+  return (
+    <span
+      data-war-room-status={urgent ? "needs_decision" : item.phase}
+      className={cn(
+        "inline-flex h-5 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-2xs font-medium whitespace-nowrap",
         urgent
-          ? "bg-destructive text-white"
-          : phase === "active_fire"
-            ? "bg-status-critical/12 text-status-critical"
-            : phase === "on_guard"
-              ? "bg-info/12 text-info-foreground"
-              : phase === "mitigated"
-                ? "bg-success/15 text-success-foreground"
-                : "bg-muted text-muted-foreground",
+          ? "bg-(--wr-crimson) font-semibold text-(--wr-ground)"
+          : "border border-(--wr-rule) text-(--wr-ink-2)",
       )}
     >
-      {phase === "active_fire" && !urgent ? (
-        <span
-          aria-hidden
-          className="size-1.5 rounded-full bg-current motion-safe:animate-status-pulse"
-        />
-      ) : null}
+      {urgent ? null : <PhaseDot phase={item.phase} />}
       {watchStatusLabel(item, m)}
     </span>
   );
 }
 
 /**
- * Coverage, not staleness: the incidents shown are current while a detector
- * is blind. `detail` names the detectors where there is room for it.
+ * Detector coverage, not staleness: the incidents shown stay current while a
+ * detector is blind. Healthy coverage is a quiet count. A blind detector is named.
  */
-export function WarRoomHealthPill({
-  health,
-  detail = false,
+export function WarRoomCoveragePill({
+  coverage,
+  fresh,
+  loading,
 }: {
-  health: WatchHealth;
-  detail?: boolean;
+  coverage: WatchHealth | null;
+  fresh: boolean;
+  loading: boolean;
 }) {
   const gt = useGT();
-  const m = useMessages();
-  const blind = health.total > 0 && health.degraded.length >= health.total;
-  const names = health.degraded.map((name) => name.replaceAll("_", " ")).join(", ");
+  const shell =
+    "inline-flex h-5 min-w-0 items-center gap-1.5 rounded-sm border border-(--wr-rule-2) px-1.5 text-2xs text-(--wr-ink-2)";
+  if (!fresh)
+    return (
+      <span role="status" data-war-room-health="offline" className={shell}>
+        <span aria-hidden className="size-1.5 shrink-0 rounded-full border border-(--wr-ink-3)" />
+        <span className="truncate">{loading ? gt`Connecting` : gt`Offline, last known`}</span>
+      </span>
+    );
+  if (!coverage) return null;
+  const { total, degraded } = coverage;
+  const healthy = Math.max(0, total - degraded.length);
+  if (!degraded.length)
+    return (
+      <span
+        role="status"
+        data-war-room-health="healthy"
+        aria-label={gt`${{ healthy }} of ${{ total }} detectors healthy`}
+        className={shell}
+      >
+        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-(--wr-teal-text)" />
+        <span className="font-mono tabular-nums">
+          {healthy}/{total}
+        </span>
+        <T>healthy</T>
+      </span>
+    );
+  const names = degraded.map((name) => name.replaceAll("_", " ")).join(", ");
+  const blind = total > 0 && degraded.length >= total;
   return (
-    <span
-      role="status"
-      data-war-room-health=""
-      aria-label={gt`Incident status is still live. Degraded detectors: ${{ names }}`}
-      className={cn(
-        "inline-flex min-w-0 items-center gap-1 rounded-full px-1.5 text-2xs/4 font-medium tabular-nums",
-        blind
-          ? "bg-status-critical/12 text-status-critical"
-          : "bg-status-attention/15 text-status-attention",
-      )}
+    <SharedTooltipTrigger
+      label={names}
+      side="bottom"
+      render={
+        <span
+          role="status"
+          data-war-room-health="degraded"
+          aria-label={gt`Incident status is still live. Degraded detectors: ${{ names }}`}
+          className={cn(
+            shell,
+            blind
+              ? "border-(--wr-crimson)/45 text-(--wr-crimson)"
+              : "border-(--wr-amber)/45 text-(--wr-amber)",
+          )}
+        />
+      }
     >
       <TriangleAlertIcon aria-hidden className="size-3 shrink-0" />
-      <span className="truncate">
-        {watchHealthLabel(health, m)}
-        {detail ? ` · ${names}` : null}
+      <span className="shrink-0 font-mono tabular-nums">
+        {healthy}/{total}
       </span>
-    </span>
+      <span className="max-w-64 truncate">{names}</span>
+    </SharedTooltipTrigger>
   );
 }
 
-function Fact({
-  icon: Icon,
-  label,
-  density,
-  children,
+export function WarRoomFilters({
+  value,
+  counts,
+  onChange,
+  className,
 }: {
-  icon: typeof UsersIcon;
-  label: string;
-  density: Density;
-  children: ReactNode;
+  value: WarRoomFilter;
+  counts: Record<WarRoomFilter, number>;
+  onChange: (value: WarRoomFilter) => void;
+  className?: string;
 }) {
+  const gt = useGT();
+  const filters: readonly (readonly [WarRoomFilter, string])[] = [
+    ["open", gt`All open`],
+    ["active_fire", gt`Active fire`],
+    ["on_guard", gt`On guard`],
+    ["mitigated", gt`Mitigated`],
+    ["closed", gt`Closed 24h`],
+  ];
   return (
-    <div className="flex min-w-0 items-start gap-1.5">
-      <dt
-        className={cn(
-          "flex shrink-0 items-center gap-1.5 text-muted-foreground",
-          density === "page" && "w-28",
-        )}
-      >
-        <Icon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-        <span className={density === "sidebar" ? "sr-only" : undefined}>{label}</span>
-      </dt>
-      <dd className="min-w-0 flex-1 wrap-anywhere">{children}</dd>
+    <div
+      role="group"
+      aria-label={gt`Filter incidents by phase`}
+      className={cn("flex items-center gap-0.5", className)}
+    >
+      {filters.map(([id, label]) => {
+        const pressed = value === id;
+        const count = counts[id];
+        return (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={pressed}
+            data-war-room-filter={id}
+            className={cn(
+              "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs whitespace-nowrap transition-colors duration-150",
+              focusRing,
+              pressed
+                ? "border-(--wr-rule) bg-(--wr-well) font-medium text-foreground"
+                : "border-transparent text-(--wr-ink-2) hover:bg-(--wr-well)/70 hover:text-foreground",
+            )}
+            onClick={() => onChange(id)}
+          >
+            {label}
+            <span
+              className={cn(
+                "font-mono text-2xs tabular-nums",
+                id === "active_fire" && count > 0 ? "text-(--wr-crimson)" : "text-(--wr-ink-3)",
+              )}
+            >
+              {count}
+            </span>
+          </button>
+        );
+      })}
     </div>
+  );
+}
+
+/** Two lines and nothing else: what is burning, then for how long and how wide. */
+function RailRow({
+  item,
+  now,
+  selected,
+  pinned,
+  onSelect,
+}: {
+  item: CustomerWatchItem;
+  now: string;
+  selected: boolean;
+  /** The reader chose this row. Otherwise it only leads the list beside an open workbench. */
+  pinned: boolean;
+  onSelect: (generation: string) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { incident, phase, verdict, stale } = item;
+  const line = watchBottomLine(item, now, m);
+  const merged = incident.mergedIncidents?.length ?? 0;
+  const urgent = verdict === "needs_human";
+  const status = watchStatusLabel(item, m);
+  return (
+    <li>
+      <button
+        type="button"
+        data-war-room-row={incident.generation}
+        data-war-room-phase={phase}
+        data-watch={item.tone}
+        aria-current={selected || undefined}
+        aria-label={gt`${{ title: incident.title }} · ${{ status }}`}
+        className={cn(
+          "block w-full min-w-0 cursor-pointer rounded-md border px-2.5 py-2 text-start transition-colors duration-150",
+          focusRing,
+          selected && pinned
+            ? "border-(--wr-rule) bg-(--wr-well)"
+            : selected
+              ? // Narrow, the rail stands alone and nothing is open yet, so nothing is marked.
+                "border-transparent hover:bg-(--wr-well)/60 @3xl/war:border-(--wr-rule) @3xl/war:bg-(--wr-well)"
+              : "border-transparent hover:bg-(--wr-well)/60",
+          stale && "opacity-70",
+        )}
+        onClick={() => onSelect(incident.generation)}
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <PhaseDot phase={phase} />
+          <span className="min-w-0 flex-1 truncate text-sm/5 font-medium" dir="auto">
+            {incident.title}
+          </span>
+          {urgent ? (
+            <span className="shrink-0 rounded-sm bg-(--wr-crimson) px-1 text-2xs/4 font-semibold text-(--wr-ground)">
+              <T>Decide</T>
+            </span>
+          ) : null}
+        </span>
+        <span
+          className={cn(
+            "mt-0.5 flex min-w-0 items-center gap-1.5 ps-3.5 font-mono text-2xs tabular-nums",
+            selected ? "text-(--wr-ink-2)" : "text-(--wr-ink-3)",
+          )}
+        >
+          {line.ongoing ? (
+            <OutageClock since={watchStartedAt(incident)} className="text-foreground" />
+          ) : (
+            <span className="truncate">{line.duration ?? line.window}</span>
+          )}
+          {line.jobs ? (
+            <>
+              <span aria-hidden>·</span>
+              <span className="shrink-0">{line.jobs}</span>
+            </>
+          ) : null}
+          {merged > 0 ? (
+            <span className="shrink-0 rounded-sm border border-(--wr-rule-2) px-1">
+              {gt`+${{ count: merged }} merged`}
+            </span>
+          ) : null}
+          {stale ? (
+            <span className="ms-auto shrink-0 font-sans">
+              <T>Last known</T>
+            </span>
+          ) : null}
+        </span>
+      </button>
+    </li>
+  );
+}
+
+export function WarRoomRail({
+  groups,
+  filter,
+  selected,
+  pinned,
+  now,
+  loading,
+  closedExpanded,
+  onToggleClosed,
+  onSelect,
+  className,
+}: {
+  groups: Groups;
+  filter: WarRoomFilter;
+  selected: string | undefined;
+  pinned: boolean;
+  now: string;
+  loading: boolean;
+  closedExpanded: boolean;
+  onToggleClosed: () => void;
+  onSelect: (generation: string) => void;
+  className?: string;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const phases: readonly IncidentPhase[] = filter === "open" ? watchPhases : [filter];
+  const listed = phases.reduce((count, phase) => count + groups[phase].length, 0);
+  const open = groups.active_fire.length + groups.on_guard.length + groups.mitigated.length;
+  // Arrow keys walk the rows in view, so a responder can scan without the mouse.
+  const walk = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const rows = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-war-room-row]")];
+    const at = rows.indexOf(document.activeElement as HTMLElement);
+    const next = rows[at + (event.key === "ArrowDown" ? 1 : -1)];
+    if (at < 0 || !next) return;
+    event.preventDefault();
+    next.focus();
+    next.click();
+  };
+  return (
+    <nav
+      aria-label={gt`Incidents`}
+      className={cn("min-h-0 flex-col overflow-y-auto bg-(--wr-panel)/60 px-1.5 py-2", className)}
+      onKeyDown={walk}
+    >
+      {loading && !listed ? (
+        <div aria-hidden className="space-y-3 px-2.5 py-2 motion-safe:animate-pulse">
+          {[0, 1, 2].map((row) => (
+            <div key={row} className="space-y-1.5">
+              <div className="h-3 w-3/5 rounded-sm bg-(--wr-well)" />
+              <div className="h-2.5 w-2/5 rounded-sm bg-(--wr-well)" />
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {!loading && (filter === "open" ? open === 0 : listed === 0) ? (
+        <p role="status" className="px-2.5 py-2 text-xs text-(--wr-ink-3)">
+          {filter === "open" ? gt`No open incidents.` : gt`Nothing in this phase.`}
+        </p>
+      ) : null}
+      {phases.map((phase) => {
+        const items = groups[phase];
+        if (!items.length) return null;
+        const collapsible = phase === "closed" && filter === "open";
+        const collapsed = collapsible && !closedExpanded;
+        const label =
+          phase === "closed" ? (
+            gt`Closed 24h`
+          ) : (
+            <span data-war-room-group-label="">{watchPhaseLabel(phase, m)}</span>
+          );
+        const heading = (
+          <>
+            <span className="truncate">{label}</span>
+            <span className="font-mono tabular-nums">{items.length}</span>
+          </>
+        );
+        return (
+          <section key={phase} data-war-room-group={phase} className="mb-2 last:mb-0">
+            <h2 className="text-2xs font-medium text-(--wr-ink-3)">
+              {collapsible ? (
+                <button
+                  type="button"
+                  aria-expanded={closedExpanded}
+                  className={cn(
+                    "flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-2.5 hover:text-foreground",
+                    focusRing,
+                  )}
+                  onClick={onToggleClosed}
+                >
+                  {heading}
+                  <ChevronDownIcon
+                    aria-hidden
+                    className={cn(
+                      "ms-auto size-3 transition-transform duration-150",
+                      !closedExpanded && "-rotate-90",
+                    )}
+                  />
+                </button>
+              ) : (
+                <span className="flex h-7 items-center gap-1.5 px-2.5">{heading}</span>
+              )}
+            </h2>
+            {collapsed ? null : (
+              <ul className="space-y-px">
+                {items.map((item) => (
+                  <RailRow
+                    key={item.incident.generation}
+                    item={item}
+                    now={now}
+                    selected={selected === item.incident.generation}
+                    pinned={pinned}
+                    onSelect={onSelect}
+                  />
+                ))}
+              </ul>
+            )}
+          </section>
+        );
+      })}
+    </nav>
+  );
+}
+
+/** One row of the workbench: a short label beside the evidence it names. */
+function Section({ label, name, children }: { label: string; name: string; children: ReactNode }) {
+  return (
+    <section
+      aria-label={label}
+      data-war-room-section={name}
+      className="grid gap-x-6 gap-y-1.5 border-t border-border py-4 @2xl/bench:grid-cols-[8.5rem_minmax(0,1fr)]"
+    >
+      <h3 className="text-xs/5 font-medium text-(--wr-ink-3)">{label}</h3>
+      <div className="min-w-0 text-sm/5">{children}</div>
+    </section>
   );
 }
 
@@ -188,8 +475,8 @@ function ReasonForm({
   answer: ReturnType<typeof useFocusAnswer>;
 }) {
   return (
-    <div className="basis-full space-y-1.5 pt-1">
-      <label className="grid gap-1 text-2xs text-muted-foreground">
+    <div className="space-y-2">
+      <label className="grid gap-1 text-xs text-(--wr-ink-2)">
         <span>{label}</span>
         <Textarea
           size="sm"
@@ -222,26 +509,25 @@ function ReasonForm({
   );
 }
 
-/** The request pinned to the top of a card: the question, then one tap per answer. */
-function DecisionCard({
-  item,
-  density,
-  onOpenChat,
-}: {
-  item: FocusItem;
-  density: Density;
-  onOpenChat: () => void;
-}) {
+/**
+ * The one loud block in the room, and only when a responder asked something
+ * real: the question, then one click per answer. A raised hand with no
+ * choices shows what was said and sends the reader to the chat.
+ */
+function DecisionCard({ item, onOpenChat }: { item: FocusItem; onOpenChat: () => void }) {
   const gt = useGT();
   const canOperate = useEnvironmentScope(item.environmentId, AuthOrchestrationOperateScope);
   const answer = useFocusAnswer(item, canOperate);
-  // A raised hand carries a reason and no choices. Its answer is a conversation.
-  const alert = item.kind === "needs_human";
+  const raisedHand = item.kind === "needs_human" || !item.options.length;
   const recommended = item.options.find((option) => option.recommended);
-  const detail = alert ? item.recommendation || item.title : item.recommendation;
+  const detail = raisedHand ? item.recommendation || item.title : item.recommendation;
   if (answer.state === "saved")
     return (
-      <p role="status" className="text-xs text-muted-foreground">
+      <p
+        role="status"
+        className="flex items-center gap-2 rounded-lg border border-border bg-(--wr-panel) px-4 py-3 text-sm text-(--wr-ink-2)"
+      >
+        <CheckIcon aria-hidden className="size-3.5 text-(--wr-teal-text)" />
         <T>Answer sent. The responder is continuing.</T>
       </p>
     );
@@ -249,30 +535,39 @@ function DecisionCard({
     <section
       aria-label={gt`Decision needed`}
       data-war-room-decision=""
-      className="space-y-1.5 rounded-md border border-status-critical/30 bg-background/70 p-2"
+      className="space-y-3 rounded-lg border border-(--wr-crimson)/50 bg-(--wr-panel) px-4 py-3.5"
     >
-      {alert ? null : (
-        <p className="text-xs font-semibold wrap-anywhere" dir="auto">
-          {item.title}
+      <header className="space-y-1">
+        <p className="flex items-center gap-2 text-2xs font-semibold text-(--wr-crimson)">
+          <span aria-hidden className="size-1.5 rounded-full bg-(--wr-crimson)" />
+          {raisedHand ? <T>The responder is asking for you</T> : <T>Decision needed</T>}
         </p>
-      )}
-      {detail && detail !== recommended?.label ? (
-        <p className="text-xs whitespace-pre-line text-foreground/90 wrap-anywhere" dir="auto">
-          {detail}
-        </p>
-      ) : null}
-      {density === "page" && item.consequenceOfDelay && !alert ? (
-        <p className="text-xs text-muted-foreground wrap-anywhere">
-          <span className="me-1.5 font-medium">
-            <T>If this waits</T>
-          </span>
-          <bdi>{item.consequenceOfDelay}</bdi>
-        </p>
-      ) : null}
-      {alert ? (
-        <Button size="xs" onClick={onOpenChat}>
+        {raisedHand ? null : (
+          <h3 className="text-sm/5 font-semibold wrap-anywhere" dir="auto">
+            {item.title}
+          </h3>
+        )}
+        {detail && detail !== recommended?.label ? (
+          <p
+            className="max-w-[72ch] text-sm/5 whitespace-pre-line text-(--wr-ink-2) wrap-anywhere"
+            dir="auto"
+          >
+            {detail}
+          </p>
+        ) : null}
+        {item.consequenceOfDelay && !raisedHand ? (
+          <p className="max-w-[72ch] text-xs/5 text-(--wr-ink-3) wrap-anywhere">
+            <span className="me-1.5 font-medium text-(--wr-ink-2)">
+              <T>If this waits</T>
+            </span>
+            <bdi>{item.consequenceOfDelay}</bdi>
+          </p>
+        ) : null}
+      </header>
+      {raisedHand ? (
+        <Button size="sm" onClick={onOpenChat}>
           <MessageSquareIcon />
-          <T>Open chat</T>
+          <T>Answer in chat</T>
         </Button>
       ) : answer.choice ? (
         <ReasonForm
@@ -281,7 +576,7 @@ function DecisionCard({
           answer={answer}
         />
       ) : (
-        <ol className="space-y-1">
+        <ol className="space-y-1.5">
           {item.options.map((option, index) => (
             <li key={option.id}>
               <button
@@ -293,22 +588,23 @@ function DecisionCard({
                     : gt`Option ${{ number: index + 1 }}: ${{ label: option.label }}`
                 }
                 className={cn(
-                  "flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md border px-2 py-1.5 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:opacity-60",
+                  "flex w-full min-w-0 cursor-pointer items-start gap-2.5 rounded-md border px-3 py-2 text-start text-sm/5 transition-colors duration-150 disabled:cursor-default disabled:opacity-60",
+                  focusRing,
                   option.recommended
-                    ? "border-primary bg-primary text-primary-foreground hover:bg-primary/90"
-                    : "border-border bg-background/60 hover:bg-accent",
+                    ? "border-primary bg-primary font-medium text-primary-foreground hover:bg-primary/90"
+                    : "border-(--wr-rule) hover:bg-(--wr-well)",
                 )}
                 onClick={() => answer.choose(option)}
               >
-                <span aria-hidden className="shrink-0 font-semibold tabular-nums opacity-70">
+                <span aria-hidden className="shrink-0 font-mono tabular-nums opacity-70">
                   {index + 1}
                 </span>
                 <span className="min-w-0 flex-1 wrap-anywhere" dir="auto">
                   {option.label}
                 </span>
                 {option.recommended ? (
-                  <span aria-hidden className="shrink-0 text-2xs font-semibold uppercase">
-                    <T>Pick</T>
+                  <span aria-hidden className="shrink-0 text-2xs/5 font-semibold">
+                    <T>Recommended</T>
                   </span>
                 ) : null}
               </button>
@@ -316,13 +612,13 @@ function DecisionCard({
           ))}
         </ol>
       )}
-      {!canOperate && !alert ? (
-        <p className="text-2xs text-muted-foreground">
+      {!canOperate && !raisedHand ? (
+        <p className="text-xs text-(--wr-ink-3)">
           <T>You have read-only access</T>
         </p>
       ) : null}
       {answer.error ? (
-        <p role="alert" className="text-2xs text-status-critical">
+        <p role="alert" className="text-xs text-(--wr-crimson)">
           {answer.error}
         </p>
       ) : null}
@@ -338,18 +634,20 @@ function UndoControl({ item }: { item: FocusItem }) {
   if (!option) return null;
   if (answer.state === "saved")
     return (
-      <span role="status" className="text-2xs text-muted-foreground">
+      <span role="status" className="text-xs text-(--wr-ink-3)">
         <T>Undo sent</T>
       </span>
     );
   return (
     <>
       {answer.choice ? (
-        <ReasonForm
-          label={gt`Why is it safe to undo ${{ change: item.title }}?`}
-          confirmLabel={gt`Confirm undo`}
-          answer={answer}
-        />
+        <div className="basis-full pt-1">
+          <ReasonForm
+            label={gt`Why is it safe to undo ${{ change: item.title }}?`}
+            confirmLabel={gt`Confirm undo`}
+            answer={answer}
+          />
+        </div>
       ) : (
         <Button
           size="micro"
@@ -362,7 +660,7 @@ function UndoControl({ item }: { item: FocusItem }) {
         </Button>
       )}
       {answer.error ? (
-        <p role="alert" className="basis-full text-2xs text-status-critical">
+        <p role="alert" className="basis-full text-xs text-(--wr-crimson)">
           {answer.error}
         </p>
       ) : null}
@@ -370,367 +668,410 @@ function UndoControl({ item }: { item: FocusItem }) {
   );
 }
 
-function Containment({ item, now }: { item: CustomerWatchItem; now: string }) {
+type Lever = CustomerWatchItem["incident"]["mitigations"][number];
+const leverHolding = (lever: Lever) => lever.status === "applied" || lever.status === "verified";
+
+function Levers({ item, now }: { item: CustomerWatchItem; now: string }) {
   const gt = useGT();
   const m = useMessages();
-  const patch = item.incident.hotpatch;
-  if (!patch)
-    return (
-      <span className="text-muted-foreground">
-        <T>No containment in place</T>
-      </span>
-    );
-  const expiry = patch.active ? focusCountdown(patch.expiresAt ?? null, now, m) : null;
+  const open = item.phase !== "closed";
+  const labels: Record<Lever["status"], string> = {
+    intent: gt`Applying`,
+    applied: gt`Applied`,
+    verified: gt`Verified`,
+    unknown: gt`Undo pending`,
+    reverted: gt`Reverted`,
+    expired: gt`Expired`,
+    failed: gt`Failed`,
+  };
+  // Levers still holding lead. What was tried and let go follows, dimmed.
+  const levers = item.incident.mitigations.toSorted(
+    (a, b) => Number(leverHolding(b)) - Number(leverHolding(a)),
+  );
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-      <span className={cn("min-w-0 wrap-anywhere", !patch.active && "text-muted-foreground")}>
-        {patch.summary}
-      </span>
-      {!patch.active ? (
-        <span className="text-muted-foreground">
-          <T>No longer active</T>
-        </span>
-      ) : expiry ? (
-        <span
-          className={cn(
-            "tabular-nums",
-            expiry.late ? "text-status-critical" : "text-muted-foreground",
-          )}
-        >
-          {expiry.late ? gt`Expiry passed` : gt`Expires ${{ duration: expiry.text }}`}
-        </span>
-      ) : (
-        <span className="text-muted-foreground">
-          <T>No expiry set</T>
-        </span>
-      )}
-      {item.undo ? <UndoControl key={item.undo.revision} item={item.undo} /> : null}
-    </span>
+    <ul className="space-y-2">
+      {levers.map((lever) => {
+        const holding = open && leverHolding(lever);
+        const expiry = holding ? focusCountdown(lever.expiresAt, now, m) : null;
+        const undo = lever.revertible && item.undo?.id === "mitigation:" + lever.id;
+        return (
+          <li
+            key={lever.id}
+            data-war-room-lever={lever.status}
+            className={cn(
+              "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1",
+              !holding && "text-(--wr-ink-3)",
+            )}
+          >
+            <span className="min-w-0 font-mono text-xs wrap-anywhere">{lever.summary}</span>
+            <span
+              className={cn(
+                "inline-flex h-5 shrink-0 items-center gap-1.5 rounded-sm border border-(--wr-rule-2) px-1.5 text-2xs font-medium",
+                holding ? "text-(--wr-ink-2)" : "text-(--wr-ink-3)",
+              )}
+            >
+              {holding ? (
+                <span aria-hidden className="size-1.5 rounded-full bg-(--wr-teal-text)" />
+              ) : null}
+              {holding || open ? labels[lever.status] : gt`No longer active`}
+            </span>
+            {expiry ? (
+              <span
+                className={cn(
+                  "shrink-0 font-mono text-xs tabular-nums",
+                  expiry.late ? "text-(--wr-crimson)" : "text-(--wr-ink-3)",
+                )}
+              >
+                {expiry.late ? gt`Expiry passed` : gt`Expires ${{ duration: expiry.text }}`}
+              </span>
+            ) : null}
+            {undo && item.undo ? <UndoControl key={item.undo.revision} item={item.undo} /> : null}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
-function FixStatus({ item }: { item: CustomerWatchItem }) {
+function Fix({ item, onOpenFix }: { item: CustomerWatchItem; onOpenFix: () => void }) {
   const m = useMessages();
-  const fix = item.incident.fix;
-  if (!fix) return null;
-  const status = fix.status ? watchFixStatusLabel(fix.status, m) : null;
+  const { fix, hotpatch } = item.incident;
+  const status = fix?.status ? watchFixStatusLabel(fix.status, m) : null;
+  const pill =
+    "inline-flex h-6 min-w-0 items-center gap-1.5 rounded-md border border-(--wr-rule) px-2 text-xs font-medium";
+  const label = fix ? (
+    <>
+      <PullRequestGlyph.pullRequest aria-hidden className="size-3.5 shrink-0 text-(--wr-ink-3)" />
+      <span className="truncate">{fix.label}</span>
+      {status ? (
+        <span className="shrink-0 border-s border-(--wr-rule) ps-1.5 text-(--wr-teal-text)">
+          {status}
+        </span>
+      ) : null}
+    </>
+  ) : null;
   return (
-    <span className="inline-flex min-w-0 items-center gap-1.5">
-      {fix.url ? (
+    <span className="flex min-w-0 flex-wrap items-center gap-2">
+      {fix?.url ? (
         <a
           href={fix.url}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex min-w-0 items-center gap-1 font-medium text-foreground underline-offset-4 hover:underline focus-visible:underline"
+          data-war-room-fix=""
+          className={cn(pill, focusRing, "transition-colors duration-150 hover:bg-(--wr-well)")}
         >
-          <PullRequestGlyph.pullRequest aria-hidden className="size-3 shrink-0" />
-          <span className="truncate">{fix.label}</span>
-          <ExternalLinkIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+          {label}
+          <ExternalLinkIcon aria-hidden className="size-3 shrink-0 text-(--wr-ink-3)" />
         </a>
-      ) : (
-        <span className="inline-flex min-w-0 items-center gap-1 font-medium">
-          <PullRequestGlyph.pullRequest aria-hidden className="size-3 shrink-0" />
-          <span className="truncate">{fix.label}</span>
+      ) : fix ? (
+        <span data-war-room-fix="" className={pill}>
+          {label}
         </span>
-      )}
-      {status ? (
-        <span className="shrink-0 rounded-full bg-success/15 px-1.5 text-2xs/4 font-medium text-success-foreground">
-          {status}
-        </span>
+      ) : null}
+      {hotpatch?.wave2TodoId ? (
+        <Button variant="ghost-muted" size="xs" onClick={onOpenFix}>
+          <WorkflowIcon />
+          <T>Open fix in Graph</T>
+        </Button>
       ) : null}
     </span>
   );
 }
 
-function MergedIncidents({ item }: { item: CustomerWatchItem }) {
-  const gt = useGT();
-  const [open, setOpen] = useState(false);
-  const merged = item.incident.mergedIncidents ?? [];
-  if (!merged.length) return null;
-  const count = merged.length;
-  return (
-    <div className="min-w-0">
-      <button
-        type="button"
-        aria-expanded={open}
-        className="cursor-pointer rounded-full bg-muted px-1.5 text-2xs/4 font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-        onClick={() => setOpen(!open)}
-      >
-        {count === 1 ? gt`+1 merged incident` : gt`+${{ count }} merged incidents`}
-      </button>
-      {open ? (
-        <ul className="mt-1 space-y-0.5 text-2xs text-muted-foreground">
-          {merged.map((child) => (
-            <li key={child.generation} className="flex min-w-0 gap-1.5">
-              <span className="min-w-0 truncate" dir="auto">
-                {child.title}
-              </span>
-              <time dateTime={child.startedAt} className="shrink-0 tabular-nums">
-                {focusTime(child.startedAt, true)}
-              </time>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </div>
-  );
-}
-
 /**
- * One incident, in the order a reader needs it: whether it needs them, who
- * was affected and for how long, what is holding it, and what fixes it.
+ * One incident, in the order a responder needs it: what it is and how long
+ * it has run, the decision owed if there is one, the impact, what holds it,
+ * and what fixes it. A section with nothing to say is not drawn.
  */
-export function WarRoomCard({
+export function WarRoomWorkbench({
   item,
   now,
-  density,
-  selected = false,
-  onOpen,
+  onBack,
 }: {
   item: CustomerWatchItem;
   now: string;
-  density: Density;
-  selected?: boolean;
-  onOpen?: (ref: ScopedThreadRef) => void;
+  onBack: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const actions = useWatchActions(item, onOpen);
+  const actions = useWatchActions(item);
   const [confirmDismiss, setConfirmDismiss] = useState(false);
-  const article = useRef<HTMLElement>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reveal a notification target after its server snapshot arrives
-  useEffect(() => {
-    if (selected) article.current?.scrollIntoView({ block: "center" });
-  }, [selected]);
   const { incident, verdict, phase, stale, decision, environmentId } = item;
   const urgent = verdict === "needs_human";
-  const sidebar = density === "sidebar";
   const line = watchBottomLine(item, now, m);
-  const status = watchStatusLabel(item, m);
-  const time = incident.closedAt ?? incident.updatedAt ?? incident.startedAt;
-  const heading = (
-    <>
-      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <WarRoomStatusPill item={item} />
-        {stale ? (
-          <span className="text-2xs text-muted-foreground">
-            <T>Last known</T>
-          </span>
-        ) : null}
-        {sidebar ? null : (
-          <time
-            dateTime={time}
-            className="ms-auto shrink-0 text-2xs text-muted-foreground tabular-nums"
-          >
-            {focusTime(time, true)}
-          </time>
-        )}
-      </span>
-      <span
-        className={cn(
-          "mt-1 block min-w-0 font-semibold wrap-anywhere",
-          sidebar ? "text-xs" : "text-sm",
-        )}
-        dir="auto"
-      >
-        {incident.title}
-      </span>
-    </>
-  );
+  const customers = incident.bottomLine?.customers.length || (incident.customerName ? 1 : 0);
+  const jobs = incident.bottomLine?.affectedJobs ?? null;
+  const merged = incident.mergedIncidents ?? [];
+  const hasFix = !!incident.fix || !!incident.hotpatch?.wave2TodoId;
+  const silencing = actions.busy === "silence_incident";
+  const opening = actions.busy === "incident_chat";
+  const kpis: (readonly [string, number, string | null])[] = [];
+  if (customers > 0) kpis.push([gt`Affected customers`, customers, line.who]);
+  if (jobs !== null) kpis.push([gt`Affected jobs`, jobs, null]);
+  if (merged.length) kpis.push([gt`Merged duplicates`, merged.length, null]);
   return (
     <article
-      ref={article}
       aria-label={incident.title}
-      aria-current={selected || undefined}
-      data-watch={item.tone}
+      data-war-room-workbench={incident.generation}
       data-war-room-phase={phase}
-      className={cn(
-        "min-w-0 rounded-lg border text-xs",
-        sidebar ? "space-y-2 p-2" : "space-y-3 bg-card/50 px-4 py-3.5",
-        urgent
-          ? "border-status-critical/60 bg-status-critical/5 shadow-md shadow-destructive/20"
-          : selected
-            ? "border-ring/65 ring-2 ring-ring/10"
-            : sidebar
-              ? "border-sidebar-border/80"
-              : "border-border/75",
-        stale && "opacity-75",
-      )}
+      data-watch={item.tone}
+      className="@container/bench flex min-h-0 min-w-0 flex-1 flex-col"
     >
-      {sidebar ? (
-        <button
-          type="button"
-          disabled={actions.busy}
-          aria-label={gt`${{ title: incident.title }} · ${{ status }}`}
-          className="block w-full min-w-0 cursor-pointer rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-          onClick={actions.chat}
-        >
-          {heading}
-        </button>
-      ) : (
-        <header>{heading}</header>
-      )}
-      {decision ? (
-        <DecisionCard
-          key={decision.revision}
-          item={decision}
-          density={density}
-          onOpenChat={actions.chat}
-        />
-      ) : urgent ? (
-        <p className="rounded-md border border-status-critical/30 bg-background/70 p-2 text-xs wrap-anywhere">
-          <T>
-            Confirm whether the impact is ongoing, then continue the mitigation or request a change
-            in chat.
-          </T>
-        </p>
-      ) : null}
-      <dl className={cn("min-w-0", sidebar ? "space-y-1" : "space-y-2")}>
-        <Fact icon={UsersIcon} label={gt`Affected`} density={density}>
-          <span className="font-medium">{line.who}</span>
-          {line.jobs ? <span className="text-muted-foreground"> · {line.jobs}</span> : null}
-        </Fact>
-        <Fact icon={TimerIcon} label={gt`Outage`} density={density}>
-          <span className="tabular-nums">{line.window}</span>
-          {line.duration ? (
-            <span
-              className={cn("font-semibold tabular-nums", line.ongoing && "text-status-critical")}
-            >
-              {" · "}
-              {line.duration}
-            </span>
-          ) : null}
-        </Fact>
-        {!sidebar ? (
-          <Fact icon={MessageSquareIcon} label={gt`Impact`} density={density}>
-            <TaskMarkdown
-              compact
-              environmentId={environmentId}
-              text={incident.impact || incident.whatBroke || gt`Impact not yet reported.`}
-            />
-          </Fact>
-        ) : null}
-        <Fact icon={ShieldIcon} label={gt`Containment`} density={density}>
-          <Containment item={item} now={now} />
-        </Fact>
-        <Fact icon={SearchIcon} label={gt`Root cause`} density={density}>
-          <span className="flex min-w-0 flex-col gap-1">
-            <span
-              className={cn("wrap-anywhere", !incident.rootCause && "text-muted-foreground")}
+      <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
+        <div className="mx-auto max-w-3xl px-5 pt-5 pb-8 @2xl/bench:px-8 @2xl/bench:pt-7">
+          <button
+            type="button"
+            className={cn(
+              "mb-4 inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md text-xs text-(--wr-ink-2) hover:text-foreground @3xl/war:hidden",
+              focusRing,
+            )}
+            onClick={onBack}
+          >
+            <ArrowLeftIcon aria-hidden className="size-3.5" />
+            <T>All incidents</T>
+          </button>
+          <header className="space-y-2.5 pb-5">
+            <h2
+              className="text-xl/7 font-semibold tracking-tight text-balance wrap-anywhere"
               dir="auto"
             >
-              {incident.rootCause ??
-                (phase === "active_fire" ? gt`Investigating` : gt`Not recorded yet`)}
-            </span>
-            <FixStatus item={item} />
-            <MergedIncidents item={item} />
+              {incident.title}
+            </h2>
+            <p className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+              <StatusPill item={item} />
+              <span className="font-mono text-xs text-(--wr-ink-2) tabular-nums">
+                {line.window}
+                {line.ongoing ? (
+                  <>
+                    {" · "}
+                    <OutageClock
+                      since={watchStartedAt(incident)}
+                      className="font-semibold text-(--wr-crimson)"
+                    />
+                  </>
+                ) : line.duration ? (
+                  <span className="font-semibold text-foreground">
+                    {" · "}
+                    {line.duration}
+                  </span>
+                ) : null}
+              </span>
+              {phase === "active_fire" && !incident.mitigations.some(leverHolding) ? (
+                <span className="text-xs text-(--wr-ink-3)">
+                  <T>No lever applied yet</T>
+                </span>
+              ) : null}
+              {stale ? (
+                <span className="text-xs text-(--wr-ink-3)">
+                  <T>Last known</T>
+                </span>
+              ) : null}
+            </p>
+          </header>
+          {kpis.length ? (
+            <dl className="flex border-t border-border">
+              {kpis.map(([label, value, detail]) => (
+                <div
+                  key={label}
+                  className="min-w-0 flex-1 border-s border-border px-4 py-3 first:border-s-0 first:ps-0"
+                >
+                  <dt className="text-2xs/4 text-(--wr-ink-3)">{label}</dt>
+                  <dd className="mt-0.5 flex min-w-0 items-baseline gap-2">
+                    <span className="font-mono text-lg/6 font-medium tabular-nums">{value}</span>
+                    {detail ? (
+                      <span className="line-clamp-2 text-xs/4 text-(--wr-ink-2) wrap-anywhere">
+                        {detail}
+                      </span>
+                    ) : null}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+          {decision ? (
+            <div className="border-t border-border py-4">
+              <DecisionCard key={decision.revision} item={decision} onOpenChat={actions.chat} />
+            </div>
+          ) : null}
+          {incident.impact ? (
+            <Section label={gt`Impact`} name="impact">
+              <div className="max-w-[72ch]">
+                <TaskMarkdown compact environmentId={environmentId} text={incident.impact} />
+              </div>
+            </Section>
+          ) : null}
+          {incident.mitigations.length ? (
+            <Section label={gt`Containment`} name="containment">
+              <Levers item={item} now={now} />
+            </Section>
+          ) : null}
+          {incident.rootCause || hasFix ? (
+            <Section label={gt`Root cause and fix`} name="root-cause">
+              <div className="space-y-2.5">
+                {incident.rootCause ? (
+                  <p className="max-w-[72ch] wrap-anywhere" dir="auto">
+                    {incident.rootCause}
+                  </p>
+                ) : null}
+                {hasFix ? <Fix item={item} onOpenFix={actions.fix} /> : null}
+              </div>
+            </Section>
+          ) : null}
+          {merged.length ? (
+            <Section label={gt`Merged duplicates`} name="merged">
+              <ul className="space-y-1">
+                {merged.map((child) => (
+                  <li key={child.generation} className="flex min-w-0 items-baseline gap-3">
+                    <span className="min-w-0 truncate" dir="auto">
+                      {child.title}
+                    </span>
+                    <time
+                      dateTime={child.startedAt}
+                      className="shrink-0 font-mono text-xs text-(--wr-ink-3) tabular-nums"
+                    >
+                      {focusTime(child.startedAt, true)}
+                    </time>
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          ) : null}
+        </div>
+      </div>
+      <footer
+        data-war-room-actions=""
+        className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-(--wr-panel) px-5 py-2.5 @2xl/bench:px-8"
+      >
+        {/* A linked chat opens at once. Starting one is a remote call, so the button says so. */}
+        <Button
+          size="sm"
+          disabled={actions.busy !== null || !actions.canChat}
+          aria-busy={opening || undefined}
+          onClick={actions.chat}
+        >
+          {opening ? <Spinner /> : <MessageSquareIcon />}
+          {opening ? <T>Opening…</T> : <T>Open War Room chat</T>}
+        </Button>
+        {actions.silenced ? (
+          <span
+            role="status"
+            className="inline-flex h-7 items-center gap-1.5 px-2 text-xs font-medium text-(--wr-ink-2)"
+          >
+            <CheckIcon aria-hidden className="size-3.5 text-(--wr-teal-text)" />
+            <T>Alarm silenced</T>
           </span>
-        </Fact>
-      </dl>
-      {sidebar ? null : (
-        <footer className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
+        ) : actions.canSilence ? (
           <Button
             variant="outline"
             size="sm"
-            disabled={actions.busy || !actions.canChat}
-            onClick={actions.chat}
+            disabled={actions.busy !== null}
+            aria-busy={silencing || undefined}
+            onClick={actions.silence}
           >
-            <MessageSquareIcon />
-            <T>Open chat</T>
+            {silencing ? <Spinner /> : <BellOffIcon />}
+            {silencing ? <T>Silencing…</T> : <T>Silence alarm</T>}
           </Button>
-          {incident.hotpatch?.wave2TodoId ? (
-            <Button variant="ghost-muted" size="sm" onClick={actions.fix}>
-              <WorkflowIcon />
-              <T>Open fix in Graph</T>
-            </Button>
-          ) : null}
-          {urgent && actions.canDismiss ? (
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              {confirmDismiss ? (
-                <>
-                  <Button variant="ghost-muted" size="sm" onClick={() => setConfirmDismiss(false)}>
-                    <T>Cancel</T>
-                  </Button>
-                  <Button size="sm" disabled={actions.busy} onClick={actions.dismiss}>
-                    <T>Confirm false alarm</T>
-                  </Button>
-                </>
-              ) : (
-                <Button variant="ghost-muted" size="sm" onClick={() => setConfirmDismiss(true)}>
-                  <T>Dismiss (false alarm)</T>
+        ) : null}
+        {urgent && actions.canDismiss ? (
+          <div className="ms-auto flex flex-wrap items-center gap-2">
+            {confirmDismiss ? (
+              <>
+                <Button variant="ghost-muted" size="sm" onClick={() => setConfirmDismiss(false)}>
+                  <T>Cancel</T>
                 </Button>
-              )}
-            </div>
-          ) : null}
-        </footer>
-      )}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={actions.busy !== null}
+                  onClick={actions.dismiss}
+                >
+                  <T>Confirm false alarm</T>
+                </Button>
+              </>
+            ) : (
+              <Button variant="ghost-muted" size="sm" onClick={() => setConfirmDismiss(true)}>
+                <T>Dismiss (false alarm)</T>
+              </Button>
+            )}
+          </div>
+        ) : null}
+      </footer>
     </article>
   );
 }
 
-/** A watched or mitigated incident in the sidebar: three quiet lines, one tap for the card. */
-export function WarRoomRow({ item, now }: { item: CustomerWatchItem; now: string }) {
+/**
+ * The quiet state. It only says "all clear" when a live pager vouches for it,
+ * and it says how much of the detector fleet was watching.
+ */
+export function WarRoomAllClear({
+  coverage,
+  fresh,
+  loading,
+  closed,
+  onInspectClosed,
+}: {
+  coverage: WatchHealth | null;
+  fresh: boolean;
+  loading: boolean;
+  closed: number;
+  onInspectClosed: () => void;
+}) {
   const gt = useGT();
-  const m = useMessages();
-  const actions = useWatchActions(item);
-  const { incident, phase, stale } = item;
-  const line = watchBottomLine(item, now, m);
-  const status = watchStatusLabel(item, m);
-  const patch = incident.hotpatch;
-  const expiry = patch?.active ? focusCountdown(patch.expiresAt ?? null, now, m) : null;
-  const fix = incident.fix;
+  const degraded = coverage?.degraded ?? [];
+  const total = coverage?.total ?? 0;
+  const healthy = Math.max(0, total - degraded.length);
+  const names = degraded.map((name) => name.replaceAll("_", " ")).join(", ");
+  const Icon = fresh ? ShieldCheckIcon : ShieldOffIcon;
   return (
-    <button
-      type="button"
-      data-watch={item.tone}
-      data-war-room-phase={phase}
-      aria-label={gt`${{ title: incident.title }} · ${{ status }}`}
-      className={cn(
-        "block w-full min-w-0 cursor-pointer rounded-md px-1.5 py-1.5 text-left text-xs outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        stale && "opacity-75",
-      )}
-      onClick={actions.history}
+    <div
+      role="status"
+      data-war-room-empty={fresh ? "clear" : "offline"}
+      className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6 py-10 text-center"
     >
-      <span className="flex min-w-0 items-center gap-1.5">
-        <span className="min-w-0 flex-1 truncate font-medium" dir="auto">
-          {incident.title}
-        </span>
-        <WarRoomStatusPill item={item} />
-      </span>
-      <span className="mt-0.5 block truncate text-2xs text-sidebar-muted-foreground tabular-nums">
-        {line.duration ? `${line.who} · ${line.duration}` : `${line.who} · ${line.window}`}
-      </span>
-      <span className="mt-0.5 flex min-w-0 items-center gap-1 text-2xs text-sidebar-muted-foreground">
-        {phase === "mitigated" && fix ? (
-          <>
-            <PullRequestGlyph.pullRequest aria-hidden className="size-3 shrink-0" />
-            <span className="truncate">
-              {fix.status ? `${fix.label} · ${watchFixStatusLabel(fix.status, m)}` : fix.label}
-            </span>
-          </>
-        ) : patch?.active ? (
-          <>
-            <ShieldIcon aria-hidden className="size-3 shrink-0" />
-            <span className="truncate">
-              {expiry && !expiry.late
-                ? gt`${{ summary: patch.summary }} · expires ${{ duration: expiry.text }}`
-                : patch.summary}
-            </span>
-          </>
-        ) : (
-          <>
-            <SearchIcon aria-hidden className="size-3 shrink-0" />
-            <span className="truncate">
-              {incident.rootCause ?? gt`Root cause not recorded yet`}
-            </span>
-          </>
+      <span
+        className={cn(
+          "flex size-11 items-center justify-center rounded-lg border bg-(--wr-panel)",
+          fresh && !degraded.length
+            ? "border-(--wr-teal-text)/35 text-(--wr-teal-text)"
+            : fresh
+              ? "border-(--wr-amber)/40 text-(--wr-amber)"
+              : "border-(--wr-rule) text-(--wr-ink-3)",
         )}
-        {stale ? (
-          <span className="shrink-0">
-            <T>Last known</T>
-          </span>
-        ) : null}
+      >
+        <Icon aria-hidden className="size-5" />
       </span>
-    </button>
+      <div className="space-y-1.5">
+        <h2 className="text-base/6 font-semibold tracking-tight">
+          {fresh ? (
+            <T>All clear. Zero active fires.</T>
+          ) : loading ? (
+            <T>Loading incidents</T>
+          ) : (
+            <T>Incident status is not verified</T>
+          )}
+        </h2>
+        <p className="mx-auto max-w-[52ch] text-sm/5 text-(--wr-ink-2)">
+          {!fresh ? (
+            loading ? (
+              <T>Reading the pager.</T>
+            ) : (
+              <T>Connect to a live server to verify incident status.</T>
+            )
+          ) : degraded.length ? (
+            gt`${{ healthy }} of ${{ total }} detectors are watching. Blind: ${{ names }}.`
+          ) : total > 0 ? (
+            gt`All ${{ total }} detectors are healthy and watching production.`
+          ) : (
+            <T>No open incidents reported by the pager.</T>
+          )}
+        </p>
+      </div>
+      {closed > 0 ? (
+        <Button variant="outline" size="sm" onClick={onInspectClosed}>
+          {gt`Inspect ${{ count: closed }} closed in the last 24h`}
+        </Button>
+      ) : null}
+    </div>
   );
 }

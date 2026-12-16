@@ -16,10 +16,10 @@ export function isAppModalPage(pathname: string) {
 
 /**
  * Full-pane workspace pages that keep the active chat mounted (hidden & inert)
- * in the background so switching between Graph and a chat is instantaneous.
+ * in the background so switching between Graph or the War Room and a chat is instantaneous.
  */
 export function isPersistentWorkspacePage(pathname: string) {
-  return pathname === "/graph" || pathname === "/graph/";
+  return /^\/(graph|customer-watch)\/?$/.test(pathname);
 }
 
 export function isSidebarUtilityPage(pathname: string) {
@@ -44,7 +44,7 @@ export function isShellLessPage(pathname: string) {
   return SHELL_LESS_PATHS.has(pathname);
 }
 
-let mainAppHref: string | null = null;
+let lastMainAppHref: string | null = null;
 let appModalReturnHref: string | null = null;
 let appModalReturnHistoryIndex: number | null = null;
 let appModalReturnThreadTarget: ThreadRouteTarget | null = null;
@@ -92,7 +92,7 @@ export function startMainAppLocationTracking(router: AnyRouter): () => void {
     appModalReturnThreadTarget = resolveThreadRouteTarget(
       router.state.matches.at(-1)?.params ?? {},
     );
-    if (!isSidebarUtilityPage(pathname)) mainAppHref = href;
+    if (!isSidebarUtilityPage(pathname)) lastMainAppHref = href;
   };
   record();
   // Forward onto a dismissed modal returns to the page it closed to instead of reopening it.
@@ -114,9 +114,14 @@ export function getAppModalReturnThreadTarget() {
   return appModalReturnThreadTarget;
 }
 
+/** The last page that was not a utility page, for a toggle that leaves one. */
+export function mainAppHref() {
+  return lastMainAppHref;
+}
+
 export function useNavigateToMainApp() {
   const navigate = useNavigate();
-  return () => navigate({ href: mainAppHref ?? "/" });
+  return () => navigate({ href: lastMainAppHref ?? "/" });
 }
 
 /** Leaves Settings or Usage for the page that opened it. */
@@ -124,7 +129,7 @@ export function useCloseAppModal() {
   const navigate = useNavigate();
   const router = useRouter();
   return () => {
-    const href = appModalReturnHref ?? mainAppHref ?? "/";
+    const href = appModalReturnHref ?? lastMainAppHref ?? "/";
     const returnIndex = appModalReturnHistoryIndex ?? Number.NaN;
     const steps = router.state.location.state.__TSR_index - returnIndex;
     // Written as a negated comparison so a missing (NaN) history index also falls back to

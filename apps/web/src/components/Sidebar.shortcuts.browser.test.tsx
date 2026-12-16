@@ -956,7 +956,12 @@ it("renders diagrams and keeps untrusted markup inert in a context packet", asyn
   );
 });
 
-it("collapses a mitigated-only War Room by default and keeps live rows while a detector is blind", async () => {
+const warRoomHeading = () => page.getByRole("heading", { name: "War Room", exact: true });
+const railRow = (name: RegExp) => page.getByRole("button", { name });
+const fireLink = (title: string) =>
+  page.getByRole("link", { name: new RegExp("^Active fire: " + title) });
+
+it("keeps incidents out of the Factory list and names a blind detector in the War Room", async () => {
   const { focusApi, state } = graphApi();
   state.board = {
     ...state.board,
@@ -968,25 +973,35 @@ it("collapses a mitigated-only War Room by default and keeps live rows while a d
   };
   await using screen = await openFocus(208, { focusApi });
   refresh();
-  const watch = page.getByRole("button", { name: /^War Room 1 mitigated/ });
-  await expect.element(watch).toHaveAttribute("aria-expanded", "false");
-  await expect.element(watch.getByText("1 detector degraded")).toBeVisible();
-  expect(screen.container.querySelector("[data-watch]")).toBeNull();
-  using _preference = {
-    [Symbol.dispose]: () => window.localStorage.removeItem("t3code:customerWatchCollapsed"),
-  };
-  using _clock = afterSidebarShift();
-  await watch.click();
+  await expect.element(lineupHeader()).toBeVisible();
+  // Nothing is burning, so no strip and no incident list take sidebar space.
   await vi.waitFor(() =>
-    expect(screen.container.querySelector('[data-watch="green"]')).not.toBeNull(),
+    expect(screen.container.querySelector("[data-active-fire-strip]")).toBeNull(),
+  );
+  expect(screen.container.querySelector("[data-watch]")).toBeNull();
+  expect(screen.container.querySelector("[data-war-room-alert]")).toBeNull();
+  const origin = screen.router.state.location.pathname;
+  await userEvent.keyboard("{Alt>}r{/Alt}");
+  await expect.element(warRoomHeading()).toBeVisible();
+  expect(screen.router.state.location.pathname).toBe("/customer-watch");
+  await vi.waitFor(() =>
+    expect(
+      screen.container.querySelector<HTMLElement>("[data-war-room-health]")?.dataset.warRoomHealth,
+    ).toBe("degraded"),
   );
   // One blind detector is a coverage warning. The incident itself stays live.
-  const row = screen.container.querySelector<HTMLElement>('[data-watch="green"]')!;
+  const health = screen.container.querySelector<HTMLElement>("[data-war-room-health]")!;
+  expect(health.textContent).toContain("6/7");
+  expect(health.textContent).toContain("ours");
+  const row = screen.container.querySelector<HTMLElement>("[data-war-room-row]")!;
   expect(row.dataset.warRoomPhase).toBe("mitigated");
   expect(row.textContent).not.toContain("Last known");
+  // The same shortcut returns to the chat the War Room was opened over.
+  await userEvent.keyboard("{Alt>}r{/Alt}");
+  await vi.waitFor(() => expect(screen.router.state.location.pathname).toBe(origin));
 });
 
-it("pins a decision, the bottom line and an undo to a fire and answers in one tap", async () => {
+it("shows a fire's decision, bottom line, undo and silence on the workbench and answers in one click", async () => {
   const { focusApi, state } = graphApi();
   const answers: Array<Record<string, unknown>> = [];
   const api = async (request: Request) => {
@@ -1046,25 +1061,32 @@ it("pins a decision, the bottom line and an undo to a fire and answers in one ta
   };
   await using screen = await openFocus(268, { focusApi: api });
   refresh();
+  using _clock = afterSidebarShift();
+  // The strip is the way in from any tab: one row for the one fire.
+  await fireLink("Sync conflict").click();
   const card = page.getByRole("article", { name: "Sync conflict" });
   await expect.element(card).toBeVisible();
+  expect(screen.router.state.location.search).toMatchObject({ incident: fire.generation });
   const text = () => card.element().textContent ?? "";
   expect(card.element().querySelector("[data-war-room-status]")?.textContent).toBe(
     "Needs decision",
   );
-  expect(text()).toContain("Acme, Globex · 14 jobs");
   expect(text()).toContain("07:38–07:42 PT · 4m 12s");
+  expect(text()).toContain("Affected customers2Acme, Globex");
+  expect(text()).toContain("Affected jobs14");
+  expect(text()).toContain("Merged duplicates2");
   expect(text()).toContain("Shared database port");
   await expect.element(card.getByRole("link", { name: /PR #812/ })).toBeVisible();
   expect(text()).toContain("In merge queue");
-  await card.getByRole("button", { name: "+2 merged incidents" }).click();
   await expect.element(card.getByText("Acme · Retry storm")).toBeVisible();
+  // Nothing on the workbench is filler: no placeholder for what the pager did not report.
+  expect(text()).not.toMatch(/Confirm whether the impact|No containment in place|Investigating/);
+  expect(card.element().querySelector('[data-war-room-section="impact"]')).toBeNull();
   const decision = card.getByRole("region", { name: "Decision needed" });
   await expect.element(decision.getByText("Continue the rollout?")).toBeVisible();
   await expect
     .element(decision.getByRole("button", { name: "Option 2: Continue now" }))
     .toBeVisible();
-  using _clock = afterSidebarShift();
   // An undo asks why before it reverts a containment.
   await card.getByRole("button", { name: "Undo host drain · hst_one" }).click();
   expect(answers).toEqual([]);
@@ -1082,11 +1104,20 @@ it("pins a decision, the bottom line and an undo to a fire and answers in one ta
     optionId: "hold",
   });
   await expect.element(card.getByText("Answer sent. The responder is continuing.")).toBeVisible();
+  // Silencing goes through the incident action pipe and needs no reason.
+  expect(state.actions).toEqual([]);
+  await button("Silence alarm").click();
+  await vi.waitFor(() =>
+    expect(state.actions).toEqual([
+      { action: "silence_incident", generation: fire.generation, environmentId, evidenceRev: 1 },
+    ]),
+  );
+  await expect.element(card.getByText("Alarm silenced")).toBeVisible();
   for (const part of screen.container.querySelectorAll<HTMLElement>("[data-watch]"))
     expect(part.scrollWidth).toBeLessThanOrEqual(part.clientWidth + 1);
 });
 
-it("keeps all shelves, watch, and a cached review accessible at the narrowest sidebar width", async () => {
+it("keeps all shelves, the fire strip and a cached review accessible at the narrowest sidebar width", async () => {
   const { focusApi, state } = graphApi();
   await using screen = await openFocus(208, { focusApi });
   await expect.element(lineupHeader()).toBeVisible();
@@ -1094,24 +1125,21 @@ it("keeps all shelves, watch, and a cached review accessible at the narrowest si
     .element(page.getByRole("button", { name: /^Queue/ }).first())
     .toHaveAttribute("aria-expanded", "false");
   refresh();
-  await vi.waitFor(() => expect(screen.container.querySelectorAll("[data-watch]")).toHaveLength(3));
-  const watch = page.getByRole("button", { name: /War Room.*1 needs decision/ });
-  await expect.element(watch).toHaveAttribute("aria-expanded", "true");
-  using _preference = {
-    [Symbol.dispose]: () => window.localStorage.removeItem("t3code:customerWatchCollapsed"),
-  };
-  using _clock = afterSidebarShift();
-  await watch.click();
-  await expect.element(watch).toHaveAttribute("aria-expanded", "false");
-  await userEvent.keyboard("{Alt>}a{/Alt}");
-  await expect.element(watch).not.toBeInTheDocument();
-  await userEvent.keyboard("{Alt>}a{/Alt}");
-  await expect.element(watch).toHaveAttribute("aria-expanded", "false");
-  await expect.element(watch.getByText("1 active fire")).toBeVisible();
-  await expect.element(watch.getByText("1 mitigated")).toBeVisible();
-  expect(watch.element().scrollWidth).toBeLessThanOrEqual(watch.element().clientWidth + 1);
+  const fires = () =>
+    [...screen.container.querySelectorAll<HTMLElement>("[data-active-fire]")].map(
+      (row) => row.dataset.activeFire,
+    );
+  // The escalation and the undiagnosed incident burn. The mitigated one stays off the strip.
+  await vi.waitFor(() => expect(fires()).toEqual(["sync", "queue"]));
   expect(screen.container.querySelector("[data-watch]")).toBeNull();
-  await expect.element(page.getByRole("link", { name: "Open the War Room" })).toBeVisible();
+  expect(screen.container.querySelector("[data-war-room-alert]")).not.toBeNull();
+  using _clock = afterSidebarShift();
+  // The strip belongs to no tab: Chats shows it exactly as Factory does.
+  await userEvent.keyboard("{Alt>}a{/Alt}");
+  await expect.element(lineupHeader()).not.toBeInTheDocument();
+  expect(fires()).toEqual(["sync", "queue"]);
+  await userEvent.keyboard("{Alt>}a{/Alt}");
+  await expect.element(lineupHeader()).toBeVisible();
   state.board = {
     ...state.board,
     incidents: state.board.incidents.map((i) =>
@@ -1119,7 +1147,7 @@ it("keeps all shelves, watch, and a cached review accessible at the narrowest si
     ),
   };
   refresh();
-  await expect.element(watch).toHaveAttribute("aria-expanded", "true");
+  await vi.waitFor(() => expect(fires()).toEqual(["second", "queue"]));
   const overview = page.getByRole("button", { name: /Overview.*Safe to close/ });
   await expect.element(overview).toHaveAttribute("aria-expanded", "false");
   (overview.element() as HTMLButtonElement).focus();
@@ -1139,8 +1167,9 @@ it("keeps all shelves, watch, and a cached review accessible at the narrowest si
   );
   expect(sidebar.querySelector('[data-focus-badge="review"]')).not.toBeNull();
   expect(sidebar.querySelector('[data-focus-badge="your_turn"]')).not.toBeNull();
+  // Four tabs and the strip fit the narrowest sidebar without clipping.
   for (const row of sidebar.querySelectorAll<HTMLElement>(
-    "[data-watch],[data-review-brief],[data-slot=toggle-group]",
+    "[data-active-fire],[data-review-brief],[data-slot=toggle-group],[data-slot=toggle]",
   )) {
     expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth + 1);
   }
@@ -1160,15 +1189,17 @@ it("keeps all shelves, watch, and a cached review accessible at the narrowest si
   appAtomRegistry.refresh(focusEnvironment.board(environmentId));
   await expect.element(page.getByText("Northwind mitigated", { exact: true })).toBeVisible();
   appAtomRegistry.refresh(focusEnvironment.board(environmentId));
-  // The contained incident stays on guard beside the mitigated one until it closes.
+  // A contained incident is on guard, so it leaves the strip and stays in the War Room.
+  await vi.waitFor(() => expect(fires()).toEqual(["second"]));
+  await fireLink("Sync conflict").click();
   await vi.waitFor(() =>
     expect(
-      [...screen.container.querySelectorAll<HTMLElement>('[data-watch="green"]')].map(
+      [...screen.container.querySelectorAll<HTMLElement>("[data-war-room-row]")].map(
         (row) => row.dataset.warRoomPhase,
       ),
-    ).toEqual(["on_guard", "mitigated"]),
+    ).toEqual(["active_fire", "on_guard", "mitigated"]),
   );
-  await page.getByRole("button", { name: /Sync conflict.*Needs decision/ }).click();
+  await button("Open War Room chat").click();
   await vi.waitFor(() =>
     expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[3]!.id}`),
   );
@@ -1184,12 +1215,32 @@ it("starts a missing escalation chat only on a deliberate click", async () => {
   const unlinked = { ...fire, title: "Northwind · Checkout delay" };
   delete unlinked.threadId;
   state.board = { ...state.board, incidents: [unlinked] };
-  await using screen = await openFocus(268, { focusApi });
+  // The chat start is held open, so the button's progress state can be seen.
+  const started = Promise.withResolvers<void>();
+  const api = async (request: Request) => {
+    if (new URL(request.url).pathname.endsWith("/graph/action")) await started.promise;
+    return focusApi(request);
+  };
+  await using screen = await openFocus(268, { focusApi: api });
   refresh();
-  const red = page.getByRole("button", { name: /Northwind · Checkout delay.*Needs decision/ });
-  await expect.element(red).toBeVisible();
+  using _clock = afterSidebarShift();
+  await fireLink("Northwind · Checkout delay").click();
+  await expect
+    .element(page.getByRole("article", { name: "Northwind · Checkout delay" }))
+    .toBeVisible();
+  // Looking at an incident starts nothing.
   expect(state.actions).toEqual([]);
-  await red.click();
+  await button("Open War Room chat").click();
+  // Starting a chat is a remote call. The button says so at once instead of freezing.
+  const busy = () =>
+    screen.container.querySelector<HTMLButtonElement>(
+      "[data-war-room-actions] button[aria-busy=true]",
+    );
+  await vi.waitFor(() => expect(busy()?.textContent).toBe("Opening…"));
+  expect(busy()!.disabled).toBe(true);
+  expect(state.actions).toEqual([]);
+  expect(screen.router.state.location.pathname).toBe("/customer-watch");
+  started.resolve();
   await vi.waitFor(() =>
     expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[2]!.id}`),
   );
@@ -1198,7 +1249,7 @@ it("starts a missing escalation chat only on a deliberate click", async () => {
   ]);
 });
 
-it("keeps quiet incidents in history and opens a cleared notification at the matching card", async () => {
+it("keeps quiet incidents in history and opens a cleared notification at the matching incident", async () => {
   const { focusApi, state } = graphApi();
   const [fire, queue, patch] = state.board.incidents;
   const closed = {
@@ -1214,10 +1265,15 @@ it("keeps quiet incidents in history and opens a cleared notification at the mat
   await expect.element(button("War Room")).toBeVisible();
   await expect.element(lineupHeader()).toBeVisible();
   refresh();
-  await vi.waitFor(() => expect(screen.container.querySelector("[data-watch]")).toBeNull());
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector("[data-active-fire-strip]")).toBeNull(),
+  );
+  using _clock = afterSidebarShift();
   await button("War Room").click();
-  await expect.element(page.getByRole("heading", { name: "War Room" })).toBeVisible();
-  await expect.element(page.getByText("No active incidents")).toBeVisible();
+  await expect.element(warRoomHeading()).toBeVisible();
+  await expect.element(page.getByText("All clear. Zero active fires.")).toBeVisible();
+  // With nothing open, the last 24 hours are one click away on the rail.
+  await railRow(/Northwind · Queue delay.*Closed/).click();
   await expect.element(page.getByText("Three builds", { exact: true })).toBeVisible();
   expect(page.getByText("Three builds", { exact: true }).element().tagName).toBe("STRONG");
   state.board = {
@@ -1239,11 +1295,10 @@ it("keeps quiet incidents in history and opens a cleared notification at the mat
     ],
   };
   refresh();
-  await expect.element(button("Open fix in Graph")).toBeVisible();
+  await railRow(/Acme · Sync conflict.*Needs decision/).click();
   await expect.element(button("Dismiss (false alarm)")).toBeVisible();
-  await expect
-    .element(page.getByRole("button", { name: /Acme · Artifact uploads.*Mitigated/ }))
-    .toBeVisible();
+  await railRow(/Acme · Artifact uploads.*Mitigated/).click();
+  await expect.element(button("Open fix in Graph")).toBeVisible();
   await expect.element(page.getByText("Two uploads", { exact: true })).toBeVisible();
   using _notifications = {
     [Symbol.dispose]: startThreadNotifications(appAtomRegistry, screen.router),
@@ -1261,9 +1316,13 @@ it("keeps quiet incidents in history and opens a cleared notification at the mat
   await button("View history").click();
   await expect
     .element(page.getByRole("article", { name: "Northwind · Capacity delay" }))
+    .toBeVisible();
+  await expect
+    .element(railRow(/Northwind · Capacity delay.*Closed/))
     .toHaveAttribute("aria-current", "true");
   expect(screen.router.state.location.pathname).toBe("/customer-watch");
   expect(screen.router.state.location.search).toMatchObject({ incident: "capacity" });
+  await railRow(/Acme · Sync conflict.*Needs decision/).click();
   await button("Dismiss (false alarm)").click();
   expect(state.actions).toEqual([]);
   await button("Confirm false alarm").click();
@@ -1272,8 +1331,15 @@ it("keeps quiet incidents in history and opens a cleared notification at the mat
       { action: "dismiss_incident", generation: "sync", environmentId, evidenceRev: 1 },
     ]),
   );
+  await railRow(/Acme · Artifact uploads.*Mitigated/).click();
   await button("Open fix in Graph").click();
-  await expect.element(page.getByRole("heading", { name: "Release gates" })).toBeVisible();
+  await expect
+    .element(
+      page
+        .getByRole("complementary", { name: "Task inspector" })
+        .getByRole("heading", { name: "Release gates" }),
+    )
+    .toBeVisible();
 });
 
 it("scrolls from completed history to Now, shows the lineup control, runs Plan Triage and creates a task with two upstream dependencies", async () => {

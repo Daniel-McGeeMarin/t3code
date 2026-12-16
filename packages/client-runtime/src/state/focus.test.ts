@@ -25,8 +25,11 @@ import {
   customerWatchSummary,
   findWatchItem,
   groupWatchByPhase,
+  selectWatchCoverage,
   selectWatchHealth,
   watchBottomLine,
+  watchClock,
+  watchStartedAt,
   watchHealthLabel,
   lineupAttentionState,
   fillEmptyRosterSlots,
@@ -567,6 +570,16 @@ describe("Focus", () => {
     expect(watchHealthLabel({ degraded: ["ours"], total: 7 })).toBe("1 detector degraded");
     expect(selectWatchHealth([live(source)])).toBeNull();
     expect(selectWatchHealth([{ ...degraded, status: "stale" }])).toBeNull();
+    // Coverage also answers when every detector is healthy, so the count can be shown.
+    expect(selectWatchCoverage([degraded])).toEqual({ degraded: ["ours"], total: 7 });
+    const healthy = live({
+      ...source,
+      sources: { ...source.sources, pager: { ...fresh, detectors: { total: 17, degraded: [] } } },
+    });
+    expect(selectWatchCoverage([healthy])).toEqual({ degraded: [], total: 17 });
+    expect(selectWatchHealth([healthy])).toBeNull();
+    expect(selectWatchCoverage([live(source)])).toBeNull();
+    expect(selectWatchCoverage([{ ...healthy, status: "stale" }])).toBeNull();
     expect(selectFocus({ servers: [degraded], threads: [], now }).watchHealth).toEqual({
       degraded: ["ours"],
       total: 7,
@@ -574,6 +587,25 @@ describe("Focus", () => {
     // A link to a merged duplicate lands on the incident that absorbed it.
     expect(findWatchItem([watched!], "dup")).toBe(watched);
     expect(findWatchItem([watched!], "missing")).toBeUndefined();
+  });
+  it("runs an outage clock in minutes, then hours, then days", () => {
+    expect(watchClock(247_000)).toBe("4:07");
+    expect(watchClock(4_272_900)).toBe("1:11:12");
+    expect(watchClock(-5_000)).toBe("0:00");
+    expect(watchClock(90_000_000)).toBe("1d 1h");
+    const incident = { startedAt: "2026-12-16T12:00:00.000Z" };
+    expect(watchStartedAt(incident)).toBe(incident.startedAt);
+    expect(
+      watchStartedAt({
+        ...incident,
+        bottomLine: {
+          customers: [],
+          affectedJobs: null,
+          startedAt: "2026-12-16T11:58:00.000Z",
+          endedAt: null,
+        },
+      }),
+    ).toBe("2026-12-16T11:58:00.000Z");
   });
   it("states who was affected and how long the outage lasted in Pacific time", () => {
     const incident = board(a, [item("incident", "incident")]).incidents[0]!;

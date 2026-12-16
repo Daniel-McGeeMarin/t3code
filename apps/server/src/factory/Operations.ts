@@ -250,6 +250,17 @@ export const make = Effect.gen(function* () {
     const incident = [...board.incidents, ...(board.customerWatchHistory ?? [])].find(
       (i) => i.generation === input.generation,
     );
+    // Silencing quiets a siren and changes no incident state, so a newer
+    // revision or a blind detector never holds it back.
+    if (input.action === "silence_incident") {
+      if (!incident)
+        return yield* new FactoryError({
+          status: 409,
+          message: "The incident changed. Refresh the War Room.",
+        });
+      yield* Pager.silence(io, incident.id);
+      return { environmentId, nodeId: null };
+    }
     if (
       board.sources.pager.status !== "fresh" ||
       !incident ||
