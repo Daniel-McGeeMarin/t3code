@@ -9,7 +9,10 @@ declare module "@tanstack/react-router" {
 }
 
 /** Node changes replace the current entry so returning takes a single keystroke. */
-export function openTaskGraph(router: AnyRouter, search: { env?: string; node?: string } = {}) {
+export function openTaskGraph(
+  router: AnyRouter,
+  search: { env?: string; node?: string; cluster?: string } = {},
+) {
   const location = router.state.location;
   const inGraph = location.pathname === "/graph";
   return router.navigate({

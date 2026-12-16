@@ -23,6 +23,7 @@ import type { GraphSkinProps } from "../graphSkin";
 import { LineupTray } from "../LineupTray";
 import { toggleTaskGraph } from "../navigation";
 import { TaskInspector } from "../TaskInspector";
+import { useClusterLink } from "../useClusterLink";
 import { PlusBoard } from "./PlusBoard";
 import { ClusterChips, PlusToolbar } from "./PlusToolbar";
 
@@ -47,6 +48,7 @@ export function OriginalPlusGraphView({
 }: GraphSkinProps) {
   const router = useRouter();
   const [filter, setFilter] = useState<GraphFilter>(initialGraphFilter);
+  useClusterLink(filter, setFilter);
   const [creation, setCreation] = useState<Creation | null>(null);
   // An empty lineup slot is waiting for a card. Cards that can take it say "Lock in".
   const [picking, setPicking] = useState(false);

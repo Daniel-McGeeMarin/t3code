@@ -1032,29 +1032,59 @@ it("keeps incidents out of the Factory list and names a blind detector in the Wa
   await vi.waitFor(() => expect(screen.router.state.location.pathname).toBe(origin));
 });
 
-it("shows a degraded pipeline as one amber line, opens its findings and stays hidden until they change", async () => {
+const pipelineStrip = (container: HTMLElement) =>
+  container.querySelector<HTMLElement>("[data-pipeline-health-strip]");
+const pipelineTasks = () => ({
+  gate: graphTask("gate", "Blocking: review PR #151", {
+    project: "Pipeline",
+    threadId: threads[3]!.id,
+    environmentId,
+    threadStatus: "completed",
+    threadStage: "review",
+  }),
+  remake: graphTask("remake", "Vitest coverage remake", {
+    project: "Pipeline",
+    priority: "p1",
+    effectivePriority: "p1",
+    mode: "probe",
+  }),
+  flake: graphTask("flake", "Replay flake fix", {
+    project: "Pipeline",
+    priority: "p2",
+    effectivePriority: "p2",
+    threadId: threads[4]!.id,
+    environmentId,
+    threadStatus: "running",
+    threadStage: "working",
+  }),
+});
+
+it("keeps the pipeline bar away while agents ship its tasks and still says when its checks go quiet", async () => {
   const { focusApi, state } = graphApi();
-  const finding = (key: string, title: string, actionUrl: string | null = null) => ({
-    key,
-    title,
-    severity: actionUrl ? ("critical" as const) : ("warn" as const),
-    summary: title + ", in one sentence.",
-    detail: "",
-    actionUrl,
-    since: "2026-12-14T10:00:00Z",
-  });
-  const review = finding("review", "Post-merge review lagging", "https://example.com/commit/abc");
-  const replay = finding("replay", "Dev replay failing");
-  const report = (updatedAt: string, items: readonly ReturnType<typeof finding>[]) => {
+  const { gate, flake } = pipelineTasks();
+  const tasks = (...pipeline: (typeof gate)[]) => {
+    state.graph = {
+      ...state.graph,
+      nodes: [...state.graph.nodes.filter((n) => n.project !== "Pipeline"), ...pipeline],
+    };
+  };
+  const report = (updatedAt: string, key: string | null, stale: boolean) => {
+    const items = key
+      ? [
+          {
+            key,
+            title: "Dev replay failing",
+            severity: "warn" as const,
+            summary: "",
+            detail: "pipeline-health.json: not a report",
+            actionUrl: null,
+            since: "2026-12-14T10:00:00Z",
+          },
+        ]
+      : [];
     state.board = {
       ...state.board,
-      pipelineHealth: {
-        ok: items.length === 0,
-        stale: items.length === 0,
-        degradedCount: items.length,
-        updatedAt,
-        items,
-      },
+      pipelineHealth: { ok: !key, stale, degradedCount: items.length, updatedAt, items },
     };
     refresh();
     return vi.waitFor(() =>
@@ -1070,39 +1100,112 @@ it("shows a degraded pipeline as one amber line, opens its findings and stays hi
   using _dismissals = {
     [Symbol.dispose]: () => window.localStorage.removeItem(dismissalsKey),
   };
+  tasks(gate, flake);
   await using screen = await openFocus(268, { focusApi });
-  await expect.element(lineupHeader()).toBeVisible();
-  const strip = () => screen.container.querySelector<HTMLElement>("[data-pipeline-health-strip]");
-  // A healthy pipeline takes no sidebar space.
-  expect(strip()).toBeNull();
-  await report("2026-12-14T10:21:00Z", [review, replay]);
-  await vi.waitFor(() =>
-    expect(strip()?.textContent).toBe(
-      "Pipeline degraded2Post-merge review lagging · Dev replay failing",
-    ),
-  );
-  expect(strip()!.scrollWidth).toBeLessThanOrEqual(strip()!.clientWidth + 1);
-  await page.getByRole("button", { name: /^Pipeline degraded/ }).click();
-  await expect.element(page.getByText("Dev replay failing, in one sentence.")).toBeVisible();
-  // Only a finding with evidence links out.
-  const links = page.getByRole("link", { name: "View details" });
-  await expect.element(links).toHaveAttribute("href", "https://example.com/commit/abc");
-  await button("Hide until this changes").click();
+  // An earlier test's board and graph are still cached for this server.
+  refresh();
+  appAtomRegistry.refresh(focusEnvironment.graph({ environmentId }));
+  const strip = () => pipelineStrip(screen.container);
+  await vi.waitFor(() => expect(strip()?.dataset.pipelineHealthStrip).toBe("waiting"));
+  // An agent picked the review back up. With every task being shipped, nothing waits on anyone.
+  tasks({ ...gate, threadStatus: "running", threadStage: "working" }, flake);
+  appAtomRegistry.refresh(focusEnvironment.graph({ environmentId }));
   await vi.waitFor(() => expect(strip()).toBeNull());
-  // The hide is stored for this server and the other server's hide is untouched.
-  expect(dismissals()).toEqual({
-    lab: ["hidden on lab"],
-    [environmentId]: [expect.any(String), expect.any(String)],
-  });
-  // The checker reports again every run. The same problems stay hidden.
-  await report("2026-12-14T10:23:00Z", [review, replay]);
+  // A problem the checker reports is filed as a task, so a degraded report alone shows nothing.
+  await report("2026-12-14T10:21:00Z", "replay", false);
   expect(strip()).toBeNull();
-  await report("2026-12-14T10:23:10Z", [review, replay, finding("nightly", "Nightly CI is red")]);
-  await vi.waitFor(() => expect(strip()?.textContent).toContain("Pipeline degraded3"));
   // A checker that went silent says so, with the age of its last report.
-  await report("2026-12-14T09:38:00Z", []);
+  await report("2026-12-14T09:38:00Z", null, true);
   await vi.waitFor(() => expect(strip()?.dataset.pipelineHealthStrip).toBe("stale"));
   expect(strip()!.textContent).toBe("Pipeline checks stopped45m ago");
+  expect(strip()!.scrollWidth).toBeLessThanOrEqual(strip()!.clientWidth + 1);
+  await button("Hide the pipeline warning until it changes").click();
+  await vi.waitFor(() => expect(strip()).toBeNull());
+  // The hide is stored for this server and the other server's hide is untouched.
+  expect(dismissals()).toEqual({ lab: ["hidden on lab"], [environmentId]: [expect.any(String)] });
+  // So does a report the server could not read.
+  await report("2026-12-14T10:22:00Z", "pipeline_health_malformed", false);
+  await vi.waitFor(() => expect(strip()?.dataset.pipelineHealthStrip).toBe("unreadable"));
+  expect(strip()!.textContent).toContain("Pipeline report unreadable");
+});
+
+it("lists the pipeline tasks waiting on you in the sidebar, opens their chats and the Pipeline cluster", async () => {
+  const { focusApi, state } = graphApi();
+  state.graph = {
+    ...state.graph,
+    nodes: [...state.graph.nodes, ...Object.values(pipelineTasks())],
+  };
+  // The skin the Graph opens in by default.
+  writeStoredGraphSkin("astra");
+  await using screen = await openFocus(268, { focusApi });
+  // An earlier test's board and graph are still cached for this server.
+  refresh();
+  appAtomRegistry.refresh(focusEnvironment.graph({ environmentId }));
+  const q = <E extends HTMLElement>(selector: string) =>
+    screen.container.querySelector<E>(selector);
+  const search = () => screen.router.state.location.search as Record<string, unknown>;
+  await vi.waitFor(() =>
+    expect(pipelineStrip(screen.container)?.dataset.pipelineHealthStrip).toBe("waiting"),
+  );
+  const strip = pipelineStrip(screen.container)!;
+  // One line: the task an agent is fixing on its own is not counted.
+  expect(strip.textContent).toBe("Pipeline22 waiting on you");
+  expect(strip.scrollWidth).toBeLessThanOrEqual(strip.clientWidth + 1);
+  expect(strip.querySelectorAll("[data-pipeline-task]")).toHaveLength(0);
+  // The graph has a Pipeline button of its own, so the bar's is found by its place.
+  const toggle = page.elementLocator(strip.querySelector<HTMLElement>("[data-pipeline-toggle]")!);
+  await expect.element(toggle).toHaveAccessibleName(/^Pipeline/);
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  // The list opens in the sidebar, blocking work first, each row with why it waits.
+  const rows = [...strip.querySelectorAll<HTMLElement>("[data-pipeline-task]")];
+  expect(rows.map((row) => row.dataset.pipelineTask)).toEqual(["gate", "remake"]);
+  expect(rows.map((row) => row.textContent)).toEqual([
+    "Blockingreview PR #151Review",
+    "Vitest coverage remakeUnassigned",
+  ]);
+  expect(rows[0]!.querySelector("[data-pipeline-blocking]")).not.toBeNull();
+  expect(rows[1]!.querySelector("[data-pipeline-blocking]")).toBeNull();
+  expect(q("[data-pipeline-auto-fixing]")!.textContent).toBe("1 auto-fixing in background");
+
+  // A task with a chat opens that chat, and the list stays open beside it.
+  await page.getByRole("link", { name: /^review PR #151/ }).click();
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[3]!.id}`),
+  );
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+
+  // A task nobody started opens in the graph, on its cluster, ready to launch.
+  await page.getByRole("button", { name: /^Vitest coverage remake/ }).click();
+  await vi.waitFor(() => expect(screen.router.state.location.pathname).toBe("/graph"));
+  expect(search()).toEqual({ env: environmentId, node: "remake", cluster: "Pipeline" });
+  const chip = () => q('[data-graph-clusters] [data-graph-cluster="Pipeline"]')!;
+  await vi.waitFor(() => expect(chip().getAttribute("aria-pressed")).toBe("true"));
+  expect(chip().textContent).toBe("Pipeline3");
+  expect(chip().querySelector("[data-cluster-tone]")!.getAttribute("data-cluster-tone")).toBe(
+    "amber",
+  );
+  await vi.waitFor(() => expect(q('[data-task-card="gate"]')).not.toBeNull());
+  expect(q('[data-task-card="gate"] [data-pipeline-blocking]')!.textContent).toBe("Blocking");
+  expect(q('[data-task-card="remake"] [data-pipeline-blocking]')).toBeNull();
+  expect(q('[data-task-card="cache"]')).toBeNull();
+
+  // The graph button leaves for the whole cluster and does not fold the list.
+  await page.getByRole("button", { name: "Open Pipeline in Graph" }).click();
+  await vi.waitFor(() => expect(search()).toEqual({ env: environmentId, cluster: "Pipeline" }));
+  expect(chip().getAttribute("aria-pressed")).toBe("true");
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  // Choosing another cluster in the graph rewrites the link, so the bar's button works again.
+  await page
+    .getByRole("group", { name: "Factory cluster" })
+    .getByRole("button", { name: /^All clusters/ })
+    .click();
+  await vi.waitFor(() => expect(search().cluster).toBeUndefined());
+  await vi.waitFor(() => expect(q('[data-task-card="cache"]')).not.toBeNull());
+  await page.getByRole("button", { name: "Open all in Pipeline graph" }).click();
+  await vi.waitFor(() => expect(chip().getAttribute("aria-pressed")).toBe("true"));
+  expect(q('[data-task-card="cache"]')).toBeNull();
 });
 
 it("shows a fire's decision, bottom line, undo and silence on the workbench and answers in one click", async () => {
@@ -1616,6 +1719,18 @@ it("keeps Factory and Personal in separate tabs, links a personal goal to its Fa
   const all = cards();
 
   const clusters = page.getByRole("group", { name: "Factory cluster" });
+  // Pipeline leads the bar before any task is filed in it, in the amber of its sidebar bar.
+  const chips = [...screen.container.querySelectorAll<HTMLElement>("[data-graph-cluster]")];
+  expect(chips[0]!.dataset.graphCluster).toBe("Pipeline");
+  expect(chips[0]!.textContent).toBe("Pipeline0");
+  expect(chips[0]!.querySelector("[data-cluster-tone]")!.getAttribute("data-cluster-tone")).toBe(
+    "amber",
+  );
+  await chips[0]!.click();
+  await vi.waitFor(() => expect(cards()).toBe(0));
+  await vi.waitFor(() =>
+    expect((screen.router.state.location.search as { cluster?: string }).cluster).toBe("Pipeline"),
+  );
   await clusters.getByRole("button", { name: /^Core/ }).click();
   await vi.waitFor(() => expect(cards()).toBe(1));
   await expect.element(button("Shared build cache")).toBeVisible();

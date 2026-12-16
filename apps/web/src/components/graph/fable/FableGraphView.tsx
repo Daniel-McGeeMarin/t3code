@@ -18,6 +18,7 @@ import { useStableCallback } from "../../../hooks/useStableCallback";
 import { useProjects } from "../../../state/entities";
 import { TaskDialog, type Creation, type GraphCommands } from "../GraphControls";
 import type { GraphSkinProps } from "../graphSkin";
+import { useClusterLink } from "../useClusterLink";
 import { toggleTaskGraph } from "../navigation";
 import { BoardView } from "./Board";
 import type { CardContext } from "./Card";
@@ -68,6 +69,7 @@ export function FableGraphView({
 }: GraphSkinProps) {
   const router = useRouter();
   const [filter, setFilter] = useState<GraphFilter>(initialGraphFilter);
+  useClusterLink(filter, setFilter);
   const [creation, setCreation] = useState<Creation | null>(null);
   // An empty lineup slot is waiting for a task. Tasks that can take it say "Lock in".
   const [picking, setPicking] = useState(false);

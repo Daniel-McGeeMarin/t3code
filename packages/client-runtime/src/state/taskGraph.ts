@@ -229,6 +229,8 @@ const clusterDefaults: Readonly<Record<string, ClusterTone>> = {
   ci: "sky",
   billing: "teal",
   revenue: "teal",
+  // The delivery pipeline shares the amber of its sidebar bar.
+  pipeline: "amber",
 };
 /** The same cluster name always gets the same tone, on every client and in every session. */
 export function clusterTone(project: string | null | undefined): ClusterTone | null {
@@ -505,13 +507,34 @@ export function linkedFactoryLabel(
     : resolve(msg`Factory ${{ done }}/${{ total }}`);
 }
 
+/**
+ * The Factory cluster of the delivery pipeline's own work: the reviews, replays and fixes
+ * between a merged change and production. It is always on the cluster bar, even when empty.
+ */
+export const pipelineCluster = "Pipeline";
+export function inPipeline(node: Pick<Task, "project" | "domain" | "kind">) {
+  return taskDomain(node) === "factory" && clusterKey(node.project) === clusterKey(pipelineCluster);
+}
+/** An open Pipeline task that holds up delivery: a P0, or one its check titled "Blocking …". */
+export function pipelineBlocking(node: Task) {
+  return (
+    inPipeline(node) &&
+    taskBand(node) !== "completed" &&
+    (node.priority.toLowerCase() === "p0" || /^\s*blocking\b/i.test(node.title))
+  );
+}
+
 export interface FactoryCluster {
   readonly name: string;
   readonly count: number;
 }
-/** Open Factory `project` clusters among the tasks the other filters show, largest first. */
+/**
+ * Open Factory `project` clusters among the tasks the other filters show, largest first.
+ * Pipeline always leads, with a count of 0 when nothing in it is open.
+ */
 export function factoryClusters(index: GraphIndex, filter: GraphFilter): readonly FactoryCluster[] {
   const scope: GraphFilter = { ...filter, domainScope: "factory", cluster: null };
+  const pipeline = clusterKey(pipelineCluster);
   const clusters = new Map<string, { name: string; count: number }>();
   for (const node of index.tasks.values()) {
     const name = node.project?.trim();
@@ -520,7 +543,12 @@ export function factoryClusters(index: GraphIndex, filter: GraphFilter): readonl
     if (cluster) cluster.count++;
     else clusters.set(clusterKey(name), { name, count: 1 });
   }
-  return [...clusters.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  const pinned = { name: pipelineCluster, count: clusters.get(pipeline)?.count ?? 0 };
+  clusters.delete(pipeline);
+  return [
+    pinned,
+    ...[...clusters.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+  ];
 }
 
 /** Open tasks in each world under the other filters, for the Factory and Personal tabs. */

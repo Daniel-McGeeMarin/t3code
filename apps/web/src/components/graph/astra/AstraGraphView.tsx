@@ -16,6 +16,7 @@ import { Button } from "../../ui/button";
 import { openTaskChat, TaskDialog, type Creation } from "../GraphControls";
 import type { GraphSkinProps } from "../graphSkin";
 import { TaskInspector } from "../TaskInspector";
+import { useClusterLink } from "../useClusterLink";
 import { FilterBar, GraphHeader, Lineup } from "./Controls";
 import { buildFlow, deadlineEpoch, deadlineKind, lineupState, type AstraFilter } from "./flow";
 import { DeadlineClock, Timeline } from "./Timeline";
@@ -32,6 +33,7 @@ export function AstraGraphView(props: GraphSkinProps) {
   const [filter, setFilter] = useState<AstraFilter>(() =>
     task ? revealFilter(task, index, initialGraphFilter) : initialGraphFilter,
   );
+  useClusterLink(filter, setFilter);
   const [revealed, setRevealed] = useState(selected);
   const [creation, create] = useState<Creation | null>(null);
   const [trail, setTrail] = useState<{ id: string; filter: AstraFilter }[]>([]);

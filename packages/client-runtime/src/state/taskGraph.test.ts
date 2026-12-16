@@ -11,6 +11,7 @@ import {
   directionalTaskChain,
   nestedSubtasks,
   openBlockers,
+  pipelineBlocking,
   parentChat,
   subtaskInset,
   subtaskRowHeight,
@@ -23,6 +24,7 @@ import {
   defaultGraphZoom,
   domainCounts,
   factoryClusters,
+  inPipeline,
   graphLayout,
   graphSubject,
   initialGraphFilter,
@@ -332,6 +334,7 @@ describe("Task graph", () => {
       ["ci", "sky"],
       ["Billing", "teal"],
       ["revenue", "teal"],
+      ["Pipeline", "amber"],
     ] as const)
       expect(clusterTone(name)).toBe(tone);
     expect(clusterTone(null)).toBeNull();
@@ -744,7 +747,10 @@ describe("Task graph", () => {
     });
     it("lists open Factory clusters by size then name, excluding completed tasks and blank projects", () => {
       const index = graphIndex(worlds());
+      // Pipeline is on the bar before any task is filed in it.
+      const pipeline = { name: "Pipeline", count: 0 };
       const all = [
+        pipeline,
         { name: "merge queue", count: 2 },
         { name: "Core", count: 1 },
         { name: "R&D", count: 1 },
@@ -754,12 +760,46 @@ describe("Task graph", () => {
       // The list is the same from the Personal tab, and a personal task's project is no cluster.
       expect(factoryClusters(index, personal)).toEqual(all);
       expect(factoryClusters(index, { ...initialGraphFilter, includeParked: false })).toEqual(
-        all.slice(0, 2),
+        all.slice(0, 3),
       );
       expect(factoryClusters(index, { ...initialGraphFilter, query: "queue-2" })).toEqual([
+        pipeline,
         { name: "Merge Queue", count: 1 },
       ]);
-      expect(factoryClusters(graphIndex(graph()), initialGraphFilter)).toEqual([]);
+      expect(factoryClusters(graphIndex(graph()), initialGraphFilter)).toEqual([pipeline]);
+    });
+    it("pins Pipeline ahead of larger clusters and marks only its open P0 and Blocking tasks", () => {
+      const data: FactoryGraphResponse = {
+        ...graph(),
+        completedNodes: [task("shipped", { project: "Pipeline", status: "done", doneAt: stamp })],
+        nodes: [
+          task("core-1", { project: "Core" }),
+          task("core-2", { project: "Core" }),
+          task("replay", { project: " pipeline ", priority: "p2", effectivePriority: "p2" }),
+          task("review", {
+            project: "Pipeline",
+            priority: "p1",
+            title: "Blocking: review PR #151",
+          }),
+          task("gate", { project: "Pipeline" }),
+          task("note", { project: "Pipeline", domain: "personal" }),
+          task("elsewhere", { project: "Core", title: "Blocking the release" }),
+        ],
+        edges: [],
+      };
+      const index = graphIndex(data);
+      expect(factoryClusters(index, initialGraphFilter)).toEqual([
+        { name: "Pipeline", count: 3 },
+        { name: "Core", count: 3 },
+      ]);
+      const marked = [...index.tasks.values()].filter(pipelineBlocking).map((t) => t.id);
+      expect(marked).toEqual(["review", "gate"]);
+      expect([...index.tasks.values()].filter(inPipeline).map((t) => t.id)).toEqual([
+        "shipped",
+        "replay",
+        "review",
+        "gate",
+      ]);
     });
     it("filters the Factory graph to one cluster", () => {
       const data = worlds();

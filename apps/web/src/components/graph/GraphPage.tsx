@@ -72,6 +72,7 @@ import {
 } from "./graphSkin";
 import { toggleTaskGraph } from "./navigation";
 import { TaskInspector } from "./TaskInspector";
+import { useClusterLink } from "./useClusterLink";
 
 function Intake({
   data,
@@ -259,7 +260,8 @@ function GraphSession({
   const select = (env: EnvironmentId, node?: string) =>
     void navigate({
       to: "/graph",
-      search: { env, node },
+      // The cluster in the link stays while tasks are picked inside it.
+      search: (previous) => ({ ...previous, env, node }),
       replace: true,
       state: (prev) => ({ ...prev, graphReturnOnEscape: false }),
     });
@@ -355,6 +357,7 @@ function LoadedGraph({
   const [filter, setFilter] = useState<GraphFilter>(initialGraphFilter);
   const [creation, setCreation] = useState<Creation | null>(null);
   const [skin, setSkin] = useState<GraphSkinId>(readStoredGraphSkin);
+  useClusterLink(filter, setFilter, skin === "original");
   const selectSkin = (next: GraphSkinId) => {
     setSkin(next);
     writeStoredGraphSkin(next);
@@ -582,6 +585,7 @@ function LoadedGraph({
             <div
               role="group"
               aria-label={gt`Factory cluster`}
+              data-graph-clusters=""
               className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b border-border/60 px-3 py-1.5 [scrollbar-width:none] sm:px-5"
             >
               <button
@@ -599,6 +603,7 @@ function LoadedGraph({
                     key={name.toLowerCase()}
                     type="button"
                     aria-pressed={active}
+                    data-graph-cluster={name}
                     className={cn(clusterPill, "inline-flex shrink-0 items-center gap-1.5")}
                     onClick={() => changeFilter({ ...filter, cluster: active ? null : name })}
                   >

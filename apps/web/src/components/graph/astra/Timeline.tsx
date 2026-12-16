@@ -34,6 +34,7 @@ import { createContext, memo, useContext, useId, useLayoutEffect, useRef } from 
 import { observeResize } from "../../../lib/observeResize";
 import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import { ClusterDot } from "../GraphCanvas";
+import { PipelineBlockingPill } from "../PipelineBlockingPill";
 import { Button } from "../../ui/button";
 import { lineupState, type Branch, type Card, type Entry, type Flow } from "./flow";
 import s from "./timeline.module.css";
@@ -209,6 +210,7 @@ const Child = memo(function Child({
               <bdi className="w-full truncate">{landmark(task)}</bdi>
               {entry.deadline && <Deadline entry={entry} />}
             </span>
+            <PipelineBlockingPill task={task} />
             <Priority task={task} />
           </button>
         }
@@ -323,6 +325,7 @@ const TaskCard = memo(function TaskCard({
           <>
             <div className={s.meta}>
               <Priority task={task} />
+              <PipelineBlockingPill task={task} />
               {Kind && (
                 <Kind
                   size={13}

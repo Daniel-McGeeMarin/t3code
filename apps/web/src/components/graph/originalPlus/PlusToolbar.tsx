@@ -260,6 +260,7 @@ export function ClusterChips({
     <div
       role="group"
       aria-label="Factory cluster"
+      data-graph-clusters=""
       className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b border-border/60 px-3 py-1.5 [scrollbar-width:none] sm:px-5"
     >
       <button
@@ -277,6 +278,7 @@ export function ClusterChips({
             key={name.toLowerCase()}
             type="button"
             aria-pressed={active}
+            data-graph-cluster={name}
             className={cn(clusterPill, "inline-flex shrink-0 items-center gap-1.5")}
             onClick={() => onFilter({ ...filter, cluster: active ? null : name })}
           >

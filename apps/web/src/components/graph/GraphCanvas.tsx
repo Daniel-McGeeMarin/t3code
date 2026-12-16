@@ -65,6 +65,7 @@ import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { openTaskChat, ParentChatChoices, type GraphCommands } from "./GraphControls";
+import { PipelineBlockingPill } from "./PipelineBlockingPill";
 
 const symbols: Record<ReturnType<typeof taskIcon>, LucideIcon> = {
   target: TargetIcon,
@@ -517,6 +518,7 @@ function TaskCard({
           ) : null}
           <span className="grow" />
           {owner ? <OwnerPill owner={owner} /> : null}
+          <PipelineBlockingPill task={node} />
           {done ? (
             <span className="shrink-0 font-normal tabular-nums">{doneTime}</span>
           ) : (

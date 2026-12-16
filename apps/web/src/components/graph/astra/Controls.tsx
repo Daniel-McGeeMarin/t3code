@@ -204,6 +204,7 @@ function ClusterBar({ flow, filter, change }: FilterProps) {
               key={name.toLowerCase()}
               className={pill}
               aria-pressed={active}
+              data-graph-cluster={name}
               onClick={() => change({ ...filter, cluster: active ? null : name })}
             >
               <ClusterDot name={name} className="size-2" />

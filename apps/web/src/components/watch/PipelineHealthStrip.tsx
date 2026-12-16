@@ -3,177 +3,306 @@ import {
   dismissPipelineNotice,
   PipelineHealthDismissals,
   selectPipelineNotice,
+  selectPipelineQueue,
+  type PipelineNotice,
+  type PipelineWait,
+  type PipelineWaitingTask,
 } from "@t3tools/client-runtime/pipeline-health";
-import type { PipelineHealthItem } from "@t3tools/contracts";
+import { pipelineCluster } from "@t3tools/client-runtime/state/task-graph";
+import type { EnvironmentId, FactoryGraphResponse } from "@t3tools/contracts";
+import { Link, useRouter } from "@tanstack/react-router";
+import * as Option from "effect/Option";
+import { AsyncResult } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react";
-import { ArrowUpRightIcon, WorkflowIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, TriangleAlertIcon, WorkflowIcon, XIcon } from "lucide-react";
+import { useId, useState } from "react";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { cn } from "../../lib/utils";
-import { focusEnvironment } from "../../state/focus";
+import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
+import { useEnvironmentQuerySelector } from "../../state/query";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { BlockingPill } from "../graph/PipelineBlockingPill";
+import { openTaskGraph } from "../graph/navigation";
 import { Button, InlineButton } from "../ui/button";
-import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { useSidebarMobile } from "../ui/sidebar";
 
 const DISMISSALS_KEY = "t3code:pipeline-health-dismissals:v2";
+const frame =
+  "mx-1 mb-1.5 overflow-hidden rounded-md border border-status-attention/30 bg-status-attention/5";
+const focusRing =
+  "outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+
+// The last graph the sidebar loaded, kept through a refetch and a failed one.
+const loadedGraph = (result: AsyncResult.AsyncResult<FactoryGraphResponse, unknown>) =>
+  Option.getOrNull(AsyncResult.value(result));
 
 /**
- * The delivery pipeline's own health, under the fire strip on every tab: one
- * amber line that opens the findings. Amber and never crimson, because nothing
- * here is a customer incident. A healthy pipeline renders nothing.
+ * The delivery pipeline's work that waits on a person, under the fire strip on every tab: one
+ * amber line that opens its tasks in place, each a click from its chat. Amber and never crimson,
+ * because nothing here is a customer incident. Tasks an agent is shipping unattended stay out of
+ * it, so with nothing waiting it renders nothing, unless the checks themselves went quiet.
  */
 export function PipelineHealthStrip() {
   const gt = useGT();
-  const m = useMessages();
+  const router = useRouter();
+  const { isMobile, setOpenMobile } = useSidebarMobile();
   const servers = useAtomValue(focusEnvironment.servers);
+  const environmentId = useAtomValue(defaultGraphEnvironmentAtom);
+  // The same cached query the Graph page reads. The sidebar already keeps it warm.
+  const graph = useEnvironmentQuerySelector(
+    environmentId ? focusEnvironment.graph({ environmentId }) : null,
+    loadedGraph,
+  );
   const [dismissed, setDismissed] = useLocalStorage(DISMISSALS_KEY, {}, PipelineHealthDismissals);
-  const now = Date.parse(`${useNowMinute()}:00Z`);
+  const [expanded, setExpanded] = useState(false);
+  const listId = useId();
+  const { waiting, autoFixing } = selectPipelineQueue(graph);
   const notice = selectPipelineNotice(servers, dismissed);
-  if (!notice) return null;
-  const { health } = notice;
-  const degraded = !health.ok || health.items.length > 0;
-  const reported = health.updatedAt ? formatRelativeTimeLabel(health.updatedAt, now, m) : "";
-  // Built on what is stored at the click, so a hide for another server made since is kept.
-  const hide = () => setDismissed((stored) => dismissPipelineNotice(stored, notice));
+  if (!environmentId || !waiting.length)
+    return notice ? (
+      // Built on what is stored at the click, so a hide for another server made since is kept.
+      <ChecksDownNotice
+        notice={notice}
+        onHide={() => setDismissed((stored) => dismissPipelineNotice(stored, notice))}
+      />
+    ) : null;
+  const closeSidebar = () => {
+    if (isMobile) setOpenMobile(false);
+  };
+  const openGraph = (node?: string) => {
+    closeSidebar();
+    void openTaskGraph(router, {
+      env: environmentId,
+      cluster: pipelineCluster,
+      ...(node ? { node } : {}),
+    });
+  };
+  const [first] = waiting;
+  const preview =
+    waiting.length > 1
+      ? gt`${{ count: waiting.length }} waiting on you`
+      : first!.blocking
+        ? gt`Blocking · ${{ title: first!.title }}`
+        : first!.title;
   return (
-    <Popover>
-      <div
-        data-pipeline-health-strip={degraded ? "degraded" : "stale"}
-        data-thread-selection-safe
-        className="group/pipeline relative mx-1 mb-1.5 overflow-hidden rounded-md border border-status-attention/30 bg-status-attention/5"
-      >
-        <PopoverTrigger
+    <section
+      aria-label={gt`Pipeline tasks waiting on you`}
+      data-pipeline-health-strip="waiting"
+      data-thread-selection-safe
+      className={frame}
+    >
+      <div className="flex h-6 items-stretch">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={listId}
+          data-pipeline-toggle=""
+          className={cn(
+            "flex min-w-0 flex-1 items-center gap-1.5 ps-2 pe-1 text-start text-xs hover:bg-status-attention/10 aria-expanded:bg-status-attention/10",
+            focusRing,
+          )}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <TriangleAlertIcon aria-hidden className="size-3 shrink-0 text-status-attention" />
+          <span className="shrink-0 font-medium text-status-attention">
+            <T>Pipeline</T>
+          </span>
+          <span
+            data-pipeline-count=""
+            className={cn(
+              "shrink-0 rounded-sm px-1 font-mono text-2xs/4 font-medium tabular-nums",
+              waiting.some((row) => row.blocking)
+                ? "bg-status-attention text-background"
+                : "bg-status-attention/15 text-status-attention",
+            )}
+          >
+            {waiting.length}
+          </span>
+          <span className="min-w-0 flex-1 truncate text-sidebar-muted-foreground" dir="auto">
+            {preview}
+          </span>
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              "size-3 shrink-0 text-sidebar-muted-foreground transition-transform motion-reduce:transition-none",
+              expanded && "rotate-180",
+            )}
+          />
+        </button>
+        <SharedTooltipTrigger
+          label={gt`Open Pipeline in Graph`}
+          side="right"
           render={
             <button
               type="button"
-              className="flex h-6 w-full min-w-0 items-center gap-1.5 px-2 text-left text-xs outline-none hover:bg-status-attention/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-popup-open:bg-status-attention/10 group-focus-within/pipeline:pr-6 group-hover/pipeline:pr-6 pointer-coarse:pr-6"
+              aria-label={gt`Open Pipeline in Graph`}
+              data-pipeline-graph=""
+              className={cn(
+                "inline-flex w-6 shrink-0 items-center justify-center border-s border-status-attention/20 text-status-attention/80 hover:bg-status-attention/10 hover:text-status-attention",
+                focusRing,
+              )}
+              onClick={(event) => {
+                // The bar around it toggles the list. This button only leaves for the graph.
+                event.stopPropagation();
+                openGraph();
+              }}
             />
           }
         >
-          <WorkflowIcon aria-hidden className="size-3 shrink-0 text-status-attention" />
-          {degraded ? (
-            <>
-              <span className="shrink-0 font-medium text-status-attention">{gt`Pipeline degraded`}</span>
-              {health.degradedCount > 0 ? (
-                <span className="shrink-0 font-mono text-2xs text-status-attention tabular-nums">
-                  {health.degradedCount}
-                </span>
-              ) : null}
-              <span className="min-w-0 flex-1 truncate text-sidebar-muted-foreground" dir="auto">
-                {health.items.map((item) => item.title).join(" · ")}
-              </span>
-            </>
-          ) : (
-            <>
-              <span className="min-w-0 flex-1 truncate font-medium text-status-attention">
-                {gt`Pipeline checks stopped`}
-              </span>
-              <span className="shrink-0 font-mono text-2xs text-sidebar-muted-foreground tabular-nums">
-                {reported}
-              </span>
-            </>
-          )}
-        </PopoverTrigger>
-        <span className="absolute inset-y-0 right-1 flex items-center opacity-0 transition-opacity group-focus-within/pipeline:opacity-100 group-hover/pipeline:opacity-100 pointer-coarse:opacity-100">
-          <Button
-            variant="ghost-warning"
-            size="icon-tiny"
-            aria-label={gt`Hide the pipeline warning until it changes`}
-            onClick={hide}
-          >
-            <XIcon className="size-3" />
-          </Button>
-        </span>
+          <WorkflowIcon aria-hidden className="size-3" />
+        </SharedTooltipTrigger>
       </div>
-      <PopoverPopup side="bottom" align="start" width="md" padding="compact">
-        <div className="flex max-h-[min(70dvh,30rem)] flex-col">
-          <PopoverTitle>
-            <T>Delivery pipeline</T>
-          </PopoverTitle>
-          <p className="mt-1 text-2xs text-muted-foreground">
-            <T>
-              Checks on the path from a merged change to production. Nothing here is a customer
-              incident.
-            </T>
-          </p>
-          {health.stale ? (
-            <p
-              data-pipeline-health-stale=""
-              className="mt-2 rounded-sm border border-status-attention/30 bg-status-attention/5 px-2 py-1 text-2xs text-status-attention"
-            >
-              {health.items.length > 0
-                ? gt`The checks stopped reporting. These are the last findings, from ${{ reported }}.`
-                : gt`The checks stopped reporting. The last report, from ${{ reported }}, found no problems.`}
-            </p>
-          ) : null}
-          {health.items.length > 0 ? (
-            <ul className="mt-2 min-h-0 flex-1 divide-y divide-border/60 overflow-y-auto border-t border-border/60">
-              {health.items.map((item) => (
-                <PipelineFinding key={item.key} item={item} />
-              ))}
-            </ul>
-          ) : null}
-          <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-2 text-2xs text-muted-foreground">
-            <span className="min-w-0 truncate">
-              {health.stale || !reported ? null : gt`Checked ${{ reported }}`}
-            </span>
-            <InlineButton tone="muted" onClick={hide}>
-              <T>Hide until this changes</T>
+      {expanded ? (
+        <div id={listId} className="border-t border-status-attention/20">
+          <ul className="max-h-[min(40dvh,18rem)] divide-y divide-status-attention/10 overflow-y-auto">
+            {waiting.map((row) => (
+              <WaitingRow
+                key={row.task.id}
+                row={row}
+                environmentId={environmentId}
+                onOpenTask={openGraph}
+                onNavigate={closeSidebar}
+              />
+            ))}
+          </ul>
+          <div className="flex min-h-6 items-center justify-between gap-2 border-t border-status-attention/20 px-2 py-1 text-2xs text-sidebar-muted-foreground">
+            <InlineButton tone="muted" data-pipeline-open-all="" onClick={() => openGraph()}>
+              <T>Open all in Pipeline graph</T>
             </InlineButton>
+            {autoFixing > 0 ? (
+              <span data-pipeline-auto-fixing="" className="min-w-0 truncate">
+                {gt`${{ count: autoFixing }} auto-fixing in background`}
+              </span>
+            ) : null}
           </div>
         </div>
-      </PopoverPopup>
-    </Popover>
+      ) : null}
+    </section>
   );
 }
 
-function PipelineFinding({ item }: { item: PipelineHealthItem }) {
-  const critical = item.severity === "critical";
+function WaitingRow({
+  row: { task, wait, blocking, title },
+  environmentId,
+  onOpenTask,
+  onNavigate,
+}: {
+  row: PipelineWaitingTask;
+  environmentId: EnvironmentId;
+  onOpenTask: (node: string) => void;
+  onNavigate: () => void;
+}) {
+  const gt = useGT();
+  const label = useWaitLabel(wait);
+  const className = cn(
+    "flex min-h-8 w-full min-w-0 items-start gap-1.5 px-2 py-1.5 text-start text-xs hover:bg-status-attention/10",
+    focusRing,
+  );
+  const content = (
+    <>
+      {blocking ? <BlockingPill className="mt-px" /> : null}
+      <span
+        className="line-clamp-2 min-w-0 flex-1 wrap-anywhere text-sidebar-foreground"
+        dir="auto"
+      >
+        {title}
+      </span>
+      <span
+        data-pipeline-wait={wait}
+        className={cn(
+          "mt-px inline-flex shrink-0 items-center rounded-sm px-1 text-2xs/4 font-medium whitespace-nowrap",
+          wait === "needs_you"
+            ? "bg-status-attention/15 text-status-attention"
+            : "bg-foreground/6 text-sidebar-muted-foreground",
+        )}
+      >
+        {label}
+      </span>
+    </>
+  );
   return (
-    <li data-pipeline-health-item={item.key} className="py-2">
-      <div className="flex items-center gap-2">
-        <span
-          aria-hidden
-          className={cn(
-            "size-1.5 shrink-0 rounded-full",
-            critical ? "bg-status-attention" : "border border-status-attention",
-          )}
-        />
-        <span className="min-w-0 flex-1 text-xs font-medium" dir="auto">
-          {item.title}
-        </span>
-        <span
-          className={cn(
-            "shrink-0 font-mono text-2xs tracking-wide uppercase",
-            critical ? "text-status-attention" : "text-muted-foreground",
-          )}
+    <li data-pipeline-task={task.id}>
+      {task.threadId ? (
+        <Link
+          to="/$environmentId/$threadId"
+          params={{ environmentId: task.environmentId ?? environmentId, threadId: task.threadId }}
+          aria-label={gt`${{ title }}: ${{ status: label }}. Open its chat`}
+          className={className}
+          onClick={onNavigate}
         >
-          {critical ? <T>Critical</T> : <T>Warning</T>}
-        </span>
-      </div>
-      {item.summary ? (
-        <p className="mt-1 pl-3.5 text-xs text-muted-foreground" dir="auto">
-          {item.summary}
-        </p>
-      ) : null}
-      {item.detail ? (
-        <p
-          className="mt-1 ml-3.5 max-h-24 overflow-y-auto rounded-sm bg-muted/50 px-1.5 py-1 font-mono text-2xs break-words whitespace-pre-wrap text-muted-foreground"
-          dir="auto"
+          {content}
+        </Link>
+      ) : (
+        // Nothing has been started for it yet, so it opens where a chat can be.
+        <button
+          type="button"
+          aria-label={gt`${{ title }}: ${{ status: label }}. Open it in the graph`}
+          className={className}
+          onClick={() => onOpenTask(task.id)}
         >
-          {item.detail}
-        </p>
-      ) : null}
-      {item.actionUrl ? (
-        <div className="mt-1 pl-3.5 text-2xs">
-          <InlineButton
-            render={<a href={item.actionUrl} target="_blank" rel="noopener noreferrer" />}
-          >
-            <T>View details</T>
-            <ArrowUpRightIcon aria-hidden className="size-3" />
-          </InlineButton>
-        </div>
-      ) : null}
+          {content}
+        </button>
+      )}
     </li>
+  );
+}
+
+function useWaitLabel(wait: PipelineWait) {
+  const gt = useGT();
+  switch (wait) {
+    case "needs_you":
+      return gt`Needs you`;
+    case "review":
+      return gt`Review`;
+    case "plan":
+      return gt`Plan`;
+    case "blocked":
+      return gt`Blocked`;
+    case "stalled":
+      return gt`Stalled`;
+    case "unassigned":
+      return gt`Unassigned`;
+    case "manual":
+      return gt`Manual`;
+  }
+}
+
+/** With no task waiting, the bar still says when the checks behind it stopped or broke. */
+function ChecksDownNotice({ notice, onHide }: { notice: PipelineNotice; onHide: () => void }) {
+  const gt = useGT();
+  const m = useMessages();
+  const now = Date.parse(`${useNowMinute()}:00Z`);
+  const { health } = notice;
+  const reported = health.updatedAt ? formatRelativeTimeLabel(health.updatedAt, now, m) : "";
+  const unreadable = health.items.find((item) => item.key === "pipeline_health_malformed");
+  // The server names what it could not read. That is the one detail worth a hover here.
+  const reason = unreadable?.detail || unreadable?.summary;
+  const label = <span className="min-w-0 flex-1 truncate font-medium text-status-attention" />;
+  const text = health.stale ? gt`Pipeline checks stopped` : gt`Pipeline report unreadable`;
+  return (
+    <div
+      role="status"
+      data-pipeline-health-strip={health.stale ? "stale" : "unreadable"}
+      data-thread-selection-safe
+      className={cn(frame, "flex h-6 items-center gap-1.5 ps-2 pe-1 text-xs")}
+    >
+      <TriangleAlertIcon aria-hidden className="size-3 shrink-0 text-status-attention" />
+      <SharedTooltipTrigger label={reason ?? text} side="right" disabled={!reason} render={label}>
+        {text}
+      </SharedTooltipTrigger>
+      <span className="shrink-0 font-mono text-2xs text-sidebar-muted-foreground tabular-nums">
+        {reported}
+      </span>
+      <Button
+        variant="ghost-warning"
+        size="icon-tiny"
+        aria-label={gt`Hide the pipeline warning until it changes`}
+        onClick={onHide}
+      >
+        <XIcon className="size-3" />
+      </Button>
+    </div>
   );
 }

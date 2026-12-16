@@ -30,6 +30,7 @@ import { cn } from "../../../lib/utils";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { OwnerPill, Phase } from "../GraphCanvas";
 import { openTaskChat, ParentChatChoices, type GraphCommands } from "../GraphControls";
+import { PipelineBlockingPill } from "../PipelineBlockingPill";
 import type { PlusRect } from "./layout";
 
 // Written out in full so the stylesheet keeps every tone.
@@ -332,6 +333,7 @@ export const PlusCard = memo(function PlusCard({
           ) : null}
           <span className="grow" />
           {owner ? <OwnerPill owner={owner} /> : null}
+          <PipelineBlockingPill task={node} />
           {done ? (
             <span className="shrink-0 font-normal tabular-nums">{doneTime}</span>
           ) : (

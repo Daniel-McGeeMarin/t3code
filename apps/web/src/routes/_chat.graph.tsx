@@ -8,9 +8,11 @@ function parameter(value: unknown) {
 export const Route = createFileRoute("/_chat/graph")({
   validateSearch: (
     raw: Record<string, unknown>,
-  ): { env?: string | undefined; node?: string | undefined } => ({
+  ): { env?: string | undefined; node?: string | undefined; cluster?: string | undefined } => ({
     env: parameter(raw.env),
     node: parameter(raw.node),
+    // A Factory cluster to open the graph on, such as `Pipeline`.
+    cluster: parameter(raw.cluster)?.trim(),
   }),
   component: GraphPage,
 });

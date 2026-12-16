@@ -34,6 +34,7 @@ import { memo, useState } from "react";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { ClusterDot } from "../GraphCanvas";
 import { openTaskChat, ParentChatChoices, type GraphCommands } from "../GraphControls";
+import { PipelineBlockingPill } from "../PipelineBlockingPill";
 import css from "./fable.module.css";
 import {
   cardFacts,
@@ -457,6 +458,7 @@ function CardFace({
     <div className={css.cardBody}>
       <div className={css.cardTop}>
         <Priority task={task} />
+        <PipelineBlockingPill task={task} />
         <span className={css.where}>
           <KindMark task={task} />
           {cluster ? <ClusterTag name={cluster} /> : <span>{taskKindLabel(task.kind)}</span>}
@@ -600,6 +602,7 @@ export const TaskRow = memo(function TaskRow({
       <button {...hit} />
       <div className={css.rowLine}>
         <Priority task={task} />
+        <PipelineBlockingPill task={task} />
         <span className={css.rowTitle} dir="auto">
           <KindMark task={task} />
           {landmark(task)}
