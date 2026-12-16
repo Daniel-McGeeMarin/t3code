@@ -92,6 +92,12 @@ const response = decode(
     ),
   }),
 );
+const detectorHealth = Schema.Struct({
+  ok: Schema.Boolean,
+  attempted_at: Schema.optional(Schema.NullOr(time)),
+  succeeded_at: Schema.optional(Schema.NullOr(time)),
+  detail: optionalText,
+});
 const freshness = decode(
   "Pager",
   Schema.Struct({
@@ -99,6 +105,7 @@ const freshness = decode(
     last_completed_sweep: Schema.NullOr(time),
     db_at: Schema.optional(Schema.NullOr(time)),
     detectors_ok: Schema.optional(Schema.Boolean),
+    detectors: Schema.optional(Schema.Record(Schema.String, detectorHealth)),
   }),
 );
 const iso = (v: number | string) =>
@@ -146,9 +153,24 @@ export const read = Effect.fn("PagerSource.read")(function* (
   const generationBySource = new Map<string, string>();
   const incidentThreadIds = new Map<string, string[]>();
   const asOf = health.last_completed_sweep === null ? null : iso(health.last_completed_sweep);
+  const detectorEntries = health.detectors ? Object.entries(health.detectors) : [];
+  const degradedDetectors = detectorEntries
+    .filter(([, d]) => !d.ok)
+    .map(([name, d]) => ({
+      name,
+      ...(d.detail ? { detail: compact(d.detail, 240) } : {}),
+    }));
+  // A single degraded detector leaves live alarms and clears from healthy detectors
+  // authoritative. Only treat the whole pager feed as stale when the sweep/DB is
+  // stale, every reported detector failed, or detectors_ok is false with no
+  // per-detector breakdown proving any healthy detector succeeded.
+  const allDetectorsFailed =
+    detectorEntries.length > 0 && degradedDetectors.length === detectorEntries.length;
+  const detectorsFresh =
+    health.detectors_ok !== false || (detectorEntries.length > 0 && !allDetectorsFailed);
   let fresh =
     health.ok &&
-    health.detectors_ok !== false &&
+    detectorsFresh &&
     isCurrent(now, asOf) &&
     (health.db_at === undefined || (health.db_at !== null && isCurrent(now, iso(health.db_at))));
   for (const i of pager.incidents) {
@@ -330,5 +352,6 @@ export const read = Effect.fn("PagerSource.read")(function* (
     dismissals,
     status: fresh ? "fresh" : "stale",
     asOf,
+    ...(degradedDetectors.length ? { degradedDetectors } : {}),
   } satisfies Feed;
 });

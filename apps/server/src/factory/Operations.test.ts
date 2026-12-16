@@ -75,6 +75,9 @@ const setup = Effect.gen(function* () {
     revision: 7,
     sweep: undefined as string | undefined,
     detectorsOk: true,
+    detectors: undefined as
+      | Record<string, { ok: boolean; attempted_at?: string; succeeded_at?: string; detail?: string }>
+      | undefined,
     checkinExit: 0,
     undoExit: 0,
     pagerExit: 0,
@@ -398,6 +401,7 @@ const setup = Effect.gen(function* () {
                   last_completed_sweep: options.sweep ?? now,
                   db_at: now,
                   detectors_ok: options.detectorsOk,
+                  ...(options.detectors ? { detectors: options.detectors } : {}),
                 });
               if (args.at(-1)?.endsWith("/ack")) {
                 writes.push(args.at(-1)!);
@@ -679,6 +683,48 @@ it.effect(
       options.detectorsOk = false;
       expect(yield* Effect.flip(ops.action(undo))).toMatchObject({ status: 409 });
       expect(writes).toEqual([]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "keeps live alarms fresh and clears closed ones when only one pager detector is degraded",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options } = yield* setup;
+      options.detectorsOk = false;
+      options.detectors = {
+        ours: {
+          ok: false,
+          detail: "1 log read failure(s): acme/unreadable job 9001 (HTTP 404: Not Found)",
+        },
+        pickup: { ok: true },
+        router_stuck: { ok: true },
+      };
+      const liveBoard = yield* ops.strip();
+      expect(liveBoard.sources.pager.status).toBe("fresh");
+      expect(liveBoard.sources.pager.degradedDetectors).toEqual([
+        {
+          name: "ours",
+          detail: "1 log read failure(s): acme/unreadable job 9001 (HTTP 404: Not Found)",
+        },
+      ]);
+      expect(liveBoard.incidents).toHaveLength(1);
+      // Closing the incident clears it from live incidents even while `ours` remains degraded.
+      options.state = "CLOSED";
+      yield* TestClock.adjust("31 seconds");
+      const clearedBoard = yield* ops.strip();
+      expect(clearedBoard.sources.pager.status).toBe("fresh");
+      expect(clearedBoard.incidents).toEqual([]);
+      expect(clearedBoard.customerWatchHistory).toHaveLength(1);
+      // If EVERY detector fails, the whole pager feed is marked stale.
+      options.detectors = {
+        ours: { ok: false, detail: "log service down" },
+        pickup: { ok: false, detail: "github unavailable" },
+      };
+      yield* TestClock.adjust("31 seconds");
+      const allDown = yield* ops.strip();
+      expect(allDown.sources.pager.status).toBe("stale");
+      expect(allDown.sources.pager.degradedDetectors).toHaveLength(2);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 

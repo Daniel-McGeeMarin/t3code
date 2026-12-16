@@ -4,6 +4,7 @@ import {
   focusTime,
   isActiveWatchItem,
   selectCustomerWatchHistory,
+  selectDegradedPagerDetectors,
   type CustomerWatchItem,
 } from "@t3tools/client-runtime/state/focus";
 import { T, useGT } from "gt-react";
@@ -184,6 +185,7 @@ export function CustomerWatchPage() {
   const fresh = servers.some(
     (s) => s.status === "live" && s.board?.sources.pager.status === "fresh",
   );
+  const degradedDetectors = selectDegradedPagerDetectors(servers);
   return (
     <SidebarInset
       {...workspaceAreaProps("customer-watch", 1)}
@@ -211,6 +213,16 @@ export function CustomerWatchPage() {
                 ? gt`Loading incidents…`
                 : gt`Connect to a live server to verify incident status.`}
             </p>
+          ) : null}
+          {fresh && degradedDetectors.length > 0 ? (
+            <div
+              role="status"
+              className="rounded-lg border border-status-attention/40 bg-status-attention/10 px-3.5 py-2.5 text-xs text-status-attention"
+            >
+              {degradedDetectors
+                .map((d) => (d.detail ? `${d.name}: ${d.detail}` : d.name))
+                .join(" · ")}
+            </div>
           ) : null}
           {incident && fresh && !loading && !all.some((i) => i.incident.generation === incident) ? (
             <p role="status" className="text-sm text-muted-foreground">
