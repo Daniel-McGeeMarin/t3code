@@ -1,10 +1,11 @@
 import { EnvironmentId, type FactoryOpsStrip, type PipelineHealth } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { selectPipelineNotice } from "./pipelineHealth.ts";
+import { dismissPipelineNotice, selectPipelineNotice } from "./pipelineHealth.ts";
 import type { FocusServer } from "./state/focus.ts";
 
 const studio = EnvironmentId.make("studio");
+const lab = EnvironmentId.make("lab");
 const fresh = { status: "fresh", asOf: "2026-12-16T14:20:00Z" } as const;
 const problem = (key: string, since: string, severity: "warn" | "critical" = "warn") => ({
   key,
@@ -48,9 +49,9 @@ const server = (pipelineHealth?: PipelineHealth, environmentId = studio): FocusS
 
 describe("pipeline health notice", () => {
   it("shows nothing for a healthy or unreported pipeline", () => {
-    expect(selectPipelineNotice([server()], [])).toBeNull();
-    expect(selectPipelineNotice([server(health("2026-12-16T14:20:00Z", []))], [])).toBeNull();
-    expect(selectPipelineNotice([{ ...server(), board: null, status: "offline" }], [])).toBeNull();
+    expect(selectPipelineNotice([server()], {})).toBeNull();
+    expect(selectPipelineNotice([server(health("2026-12-16T14:20:00Z", []))], {})).toBeNull();
+    expect(selectPipelineNotice([{ ...server(), board: null, status: "offline" }], {})).toBeNull();
   });
 
   it("stays hidden through later reports of the same problems and when one clears", () => {
@@ -58,10 +59,10 @@ describe("pipeline health notice", () => {
     const queue = problem("queue", "2026-12-16T14:02:00Z");
     const shown = selectPipelineNotice(
       [server(health("2026-12-16T14:02:00Z", [review, queue]))],
-      [],
+      {},
     );
     expect(shown?.health.items).toEqual([review, queue]);
-    const hidden = shown!.ids;
+    const hidden = dismissPipelineNotice({}, shown!);
     // The checker writes a new report every run. Nothing about the problems changed.
     expect(
       selectPipelineNotice([server(health("2026-12-16T14:04:00Z", [review, queue]))], hidden),
@@ -73,7 +74,10 @@ describe("pipeline health notice", () => {
 
   it("shows again for a new problem, a worse one, a returning one and a silent checker", () => {
     const queue = problem("queue", "2026-12-16T14:02:00Z");
-    const hidden = selectPipelineNotice([server(health("2026-12-16T14:02:00Z", [queue]))], [])!.ids;
+    const hidden = dismissPipelineNotice(
+      {},
+      selectPipelineNotice([server(health("2026-12-16T14:02:00Z", [queue]))], {})!,
+    );
     const shows = (next: PipelineHealth) =>
       selectPipelineNotice([server(next)], hidden)?.health === next;
     expect(
@@ -88,11 +92,40 @@ describe("pipeline health notice", () => {
 
   it("hides a silent checker once, and one server's hide leaves another server's warning", () => {
     const silent = health("2026-12-16T13:00:00Z", [], true);
-    const hidden = selectPipelineNotice([server(silent)], [])!.ids;
+    const hidden = dismissPipelineNotice({}, selectPipelineNotice([server(silent)], {})!);
     expect(selectPipelineNotice([server(silent)], hidden)).toBeNull();
-    const lab = EnvironmentId.make("lab");
     expect(selectPipelineNotice([server(silent), server(silent, lab)], hidden)?.environmentId).toBe(
       lab,
     );
+  });
+
+  it("keeps each server's hide when another server is hidden after it", () => {
+    const queue = problem("queue", "2026-12-16T14:02:00Z");
+    const servers = [
+      server(health("2026-12-16T14:02:00Z", [queue])),
+      server(health("2026-12-16T14:02:00Z", [queue]), lab),
+    ];
+    const first = selectPipelineNotice(servers, {})!;
+    expect(first.environmentId).toBe(studio);
+    const afterStudio = dismissPipelineNotice({}, first);
+    const second = selectPipelineNotice(servers, afterStudio)!;
+    expect(second.environmentId).toBe(lab);
+    const afterBoth = dismissPipelineNotice(afterStudio, second);
+    expect(afterBoth).toEqual({ studio: first.ids, lab: second.ids });
+    expect(selectPipelineNotice(servers, afterBoth)).toBeNull();
+    // Hiding the first server again, for a new problem, leaves the second hidden.
+    const worse = [
+      server(health("2026-12-16T14:04:00Z", [{ ...queue, severity: "critical" as const }])),
+      servers[1]!,
+    ];
+    const third = selectPipelineNotice(worse, afterBoth)!;
+    expect(third.environmentId).toBe(studio);
+    expect(selectPipelineNotice(worse, dismissPipelineNotice(afterBoth, third))).toBeNull();
+  });
+
+  it("reads a server id that names an object method as nothing hidden", () => {
+    const odd = EnvironmentId.make("constructor");
+    const silent = health("2026-12-16T13:00:00Z", [], true);
+    expect(selectPipelineNotice([server(silent, odd)], {})?.environmentId).toBe(odd);
   });
 });

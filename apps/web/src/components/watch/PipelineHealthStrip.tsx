@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  dismissPipelineNotice,
   PipelineHealthDismissals,
   selectPipelineNotice,
 } from "@t3tools/client-runtime/pipeline-health";
@@ -14,7 +15,7 @@ import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { Button, InlineButton } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 
-const DISMISSALS_KEY = "t3code:pipeline-health-dismissals";
+const DISMISSALS_KEY = "t3code:pipeline-health-dismissals:v2";
 
 /**
  * The delivery pipeline's own health, under the fire strip on every tab: one
@@ -25,14 +26,15 @@ export function PipelineHealthStrip() {
   const gt = useGT();
   const m = useMessages();
   const servers = useAtomValue(focusEnvironment.servers);
-  const [dismissed, setDismissed] = useLocalStorage(DISMISSALS_KEY, [], PipelineHealthDismissals);
+  const [dismissed, setDismissed] = useLocalStorage(DISMISSALS_KEY, {}, PipelineHealthDismissals);
   const now = Date.parse(`${useNowMinute()}:00Z`);
   const notice = selectPipelineNotice(servers, dismissed);
   if (!notice) return null;
   const { health } = notice;
   const degraded = !health.ok || health.items.length > 0;
   const reported = health.updatedAt ? formatRelativeTimeLabel(health.updatedAt, now, m) : "";
-  const hide = () => setDismissed(notice.ids);
+  // Built on what is stored at the click, so a hide for another server made since is kept.
+  const hide = () => setDismissed((stored) => dismissPipelineNotice(stored, notice));
   return (
     <Popover>
       <div

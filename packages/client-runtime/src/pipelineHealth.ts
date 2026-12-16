@@ -2,8 +2,11 @@ import type { EnvironmentId, PipelineHealth } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import type { FocusServer } from "./state/focus.ts";
 
-/** The ids of the problems this device hid, replaced whole on each hide. */
-export const PipelineHealthDismissals = Schema.Array(Schema.String);
+/**
+ * The ids of the problems this device hid, by server. A hide replaces one
+ * server's ids whole and leaves every other server's as they were.
+ */
+export const PipelineHealthDismissals = Schema.Record(Schema.String, Schema.Array(Schema.String));
 export type PipelineHealthDismissals = typeof PipelineHealthDismissals.Type;
 
 export interface PipelineNotice {
@@ -34,13 +37,21 @@ export function selectPipelineNotice(
   servers: ReadonlyArray<FocusServer>,
   dismissed: PipelineHealthDismissals,
 ): PipelineNotice | null {
-  const hidden = new Set(dismissed);
   for (const { board, environmentId, status } of servers) {
     const health = board?.pipelineHealth;
     if (!health || status === "unauthorized" || board.environmentId !== environmentId) continue;
     if (health.ok && !health.stale) continue;
+    const hidden = new Set(Object.hasOwn(dismissed, environmentId) ? dismissed[environmentId] : []);
     const ids = noticeIds(environmentId, health);
     if (ids.some((id) => !hidden.has(id))) return { environmentId, health, ids };
   }
   return null;
+}
+
+/** Hides what the notice shows, for its server only. */
+export function dismissPipelineNotice(
+  dismissed: PipelineHealthDismissals,
+  notice: PipelineNotice,
+): PipelineHealthDismissals {
+  return { ...dismissed, [notice.environmentId]: notice.ids };
 }

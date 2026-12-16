@@ -1,15 +1,19 @@
 import * as NodeOS from "node:os";
-import type { PipelineHealth } from "@t3tools/contracts";
+import type { PipelineHealth, PipelineHealthItem } from "@t3tools/contracts";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 // The checker reports every few minutes. Half an hour of silence means it stopped.
 const STALE_AFTER_MS = 30 * 60_000;
 const MAX_ITEMS = 12;
+const UNREADABLE_KEY = "pipeline_health_malformed";
 
 const healthy: PipelineHealth = {
   ok: true,
@@ -20,25 +24,76 @@ const healthy: PipelineHealth = {
 };
 
 const text = Schema.optional(Schema.String);
-const decodeReport = Schema.decodeOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      updated_at: Schema.String,
-      ok: Schema.Boolean,
-      degraded_count: Schema.optional(Schema.Number),
-      items: Schema.Array(
-        Schema.Struct({
-          key: Schema.NonEmptyString,
-          title: Schema.NonEmptyString,
-          severity: text,
-          summary: text,
-          detail: text,
-          action_url: text,
-        }),
-      ),
-    }),
-  ),
+const decodeJson = Schema.decodeOption(Schema.fromJsonString(Schema.Unknown));
+const ReportItem = Schema.Struct({
+  key: Schema.NonEmptyString,
+  title: Schema.NonEmptyString,
+  severity: text,
+  summary: text,
+  detail: text,
+  action_url: text,
+});
+type ReportItem = typeof ReportItem.Type;
+const decodeItem = Schema.decodeUnknownOption(ReportItem);
+
+/** When each current problem was first reported, kept on disk so a restart does not forget. */
+const FirstSeen = Schema.Record(
+  Schema.String,
+  Schema.Struct({ severity: Schema.Literals(["warn", "critical"]), since: Schema.String }),
 );
+type FirstSeen = ReadonlyMap<string, (typeof FirstSeen.Type)[string]>;
+const decodeFirstSeen = Schema.decodeOption(Schema.fromJsonString(FirstSeen));
+const encodeFirstSeen = (seen: FirstSeen) =>
+  JSON.stringify(Object.fromEntries([...seen].toSorted(([a], [b]) => (a < b ? -1 : 1))));
+
+interface Reading {
+  readonly updatedAt: string | null;
+  readonly ok: boolean;
+  readonly count: number;
+  /** Null when the list of findings itself could not be read. */
+  readonly found: ReadonlyArray<ReportItem> | null;
+  /** One plain sentence for each part of the file that could not be read. */
+  readonly problems: ReadonlyArray<string>;
+}
+
+const unread = (problem: string): Reading => ({
+  updatedAt: null,
+  ok: false,
+  count: 0,
+  found: null,
+  problems: [problem],
+});
+
+/** Takes every part of the report that can be read and names each part that cannot. */
+function interpret(source: string): Reading {
+  const json = decodeJson(source);
+  if (Option.isNone(json)) return unread("The file is not valid JSON.");
+  const report = json.value;
+  if (typeof report !== "object" || report === null || Array.isArray(report))
+    return unread("The file does not hold a report.");
+  const { updated_at, ok, degraded_count, items } = report as Record<string, unknown>;
+  const problems: string[] = [];
+  const updatedAt =
+    typeof updated_at === "string" && Number.isFinite(Date.parse(updated_at)) ? updated_at : null;
+  if (updatedAt === null) problems.push("The report has no valid time.");
+  if (typeof ok !== "boolean")
+    problems.push("The report does not say whether the pipeline is healthy.");
+  const listed: ReadonlyArray<unknown> | null = Array.isArray(items) ? items : null;
+  if (listed === null) problems.push("The report has no list of findings.");
+  const found = (listed ?? []).flatMap((entry) => Option.toArray(decodeItem(entry)));
+  const dropped = (listed ?? []).length - found.length;
+  if (dropped > 0) problems.push(`${dropped} of its findings could not be read.`);
+  return {
+    updatedAt,
+    ok: ok === true,
+    count:
+      typeof degraded_count === "number" && Number.isFinite(degraded_count)
+        ? Math.trunc(degraded_count)
+        : 0,
+    found: listed === null ? null : found,
+    problems,
+  };
+}
 
 const clip = (value: string | undefined, limit: number) =>
   Array.from((value ?? "").trim())
@@ -52,9 +107,10 @@ const webUrl = (value: string | undefined) =>
 const configuredPath = Config.String("T3_PIPELINE_HEALTH_PATH").pipe(Config.option);
 
 /**
- * Reads the summary `gcb-pipeline-health` writes beside the T3 data. A missing
- * or unreadable file reads as healthy: this banner reports the checker's
- * findings and is not itself a detector.
+ * Reads the summary `gcb-pipeline-health` writes beside the T3 data. Only a
+ * missing file reads as healthy, so a machine without the checker shows
+ * nothing. A file that is there but cannot be read in full is itself a
+ * finding: a broken checker must not look like a healthy pipeline.
  */
 export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -63,56 +119,117 @@ export const make = Effect.gen(function* () {
     Option.filter(yield* configuredPath, (value) => value.trim() !== ""),
     () => paths.join(NodeOS.homedir(), ".t3", "userdata", "pipeline-health.json"),
   );
-  let cached: { readonly source: string; readonly report: Omit<PipelineHealth, "stale"> } | null =
-    null;
+  const seenPath = paths.join(paths.dirname(path), "pipeline-health-seen.json");
+  const lock = yield* Semaphore.make(1);
+  let cached: {
+    readonly source: string | null;
+    readonly error: string | null;
+    readonly report: Omit<PipelineHealth, "stale">;
+  } | null = null;
+  let seen: { readonly byKey: FirstSeen; readonly saved: string } | null = null;
 
-  const parse = Effect.fn("PipelineHealth.parse")(function* (source: string) {
-    const decoded = decodeReport(source);
-    if (Option.isNone(decoded) || !Number.isFinite(Date.parse(decoded.value.updated_at))) {
-      yield* Effect.logWarning("Pipeline health file is not a valid report", { path });
-      return healthy;
-    }
-    const report = decoded.value;
+  const recall = Effect.gen(function* () {
+    if (seen) return seen.byKey;
+    const stored = yield* fileSystem.readFileString(seenPath).pipe(Effect.option);
+    const decoded = Option.flatMap(stored, decodeFirstSeen);
+    const byKey: FirstSeen = new Map(Object.entries(Option.getOrElse(decoded, () => ({}))));
+    // A file this server cannot use is replaced by the next save.
+    const usable = Option.isNone(stored) || Option.isSome(decoded);
+    if (!usable) yield* Effect.logWarning("Pipeline first-seen file is not valid", { seenPath });
+    seen = { byKey, saved: usable ? encodeFirstSeen(byKey) : "" };
+    return byKey;
+  });
+
+  /** One small write when the set of problems changes. Failing to save never fails a read. */
+  const remember = Effect.fn("PipelineHealth.remember")(function* (byKey: FirstSeen) {
+    yield* recall;
+    const saved = encodeFirstSeen(byKey);
+    const changed = saved !== seen?.saved;
+    seen = { byKey, saved };
+    if (!changed) return;
+    yield* writeFileStringAtomically({ filePath: seenPath, contents: `${saved}\n` }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, paths),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not save when pipeline problems were first seen", {
+          seenPath,
+          cause,
+        }),
+      ),
+    );
+  });
+
+  const report = Effect.fn("PipelineHealth.report")(function* (reading: Reading, now: string) {
+    const before = yield* recall;
+    const unreadable: ReadonlyArray<ReportItem> =
+      reading.problems.length === 0
+        ? []
+        : [
+            {
+              key: UNREADABLE_KEY,
+              title: "Pipeline health report unreadable",
+              severity: "warn",
+              summary:
+                "The pipeline checker's report could not be read in full, so problems may be missing from this list.",
+              detail: [...reading.problems, `File: ${path}`].join("\n"),
+            },
+          ];
+    if (unreadable.length > 0)
+      yield* Effect.logWarning("Pipeline health file could not be read in full", {
+        path,
+        problems: reading.problems,
+      });
     // A problem keeps the time it was first reported for as long as it lasts,
     // so a client can hide it once and see it again only when it returns or worsens.
-    const known = new Map(
-      cached?.report.items.map((item) => [item.key + "\n" + item.severity, item.since]),
-    );
+    const first = reading.updatedAt ?? now;
     const keys = new Set<string>();
-    const unique = report.items.filter((item) => !keys.has(item.key) && keys.add(item.key));
-    const items = unique.slice(0, MAX_ITEMS).map((item) => {
-      const severity = item.severity === "critical" ? ("critical" as const) : ("warn" as const);
-      return {
-        key: item.key,
-        title: clip(item.title, 120),
-        severity,
-        summary: clip(item.summary, 400),
-        detail: clip(item.detail, 2000),
-        actionUrl: webUrl(item.action_url),
-        since: known.get(item.key + "\n" + severity) ?? report.updated_at,
-      };
-    });
+    const items = [...unreadable, ...(reading.found ?? [])]
+      .filter((item) => !keys.has(item.key) && keys.add(item.key))
+      .map((item): PipelineHealthItem => {
+        const severity = item.severity === "critical" ? "critical" : "warn";
+        const known = before.get(item.key);
+        return {
+          key: item.key,
+          title: clip(item.title, 120),
+          severity,
+          summary: clip(item.summary, 400),
+          detail: clip(item.detail, 2000),
+          actionUrl: webUrl(item.action_url),
+          since: known?.severity === severity ? known.since : first,
+        };
+      });
+    // A list that could not be read says nothing about which problems cleared.
+    const next = new Map(reading.found === null ? before : []);
+    for (const { key, severity, since } of items) next.set(key, { severity, since });
+    yield* remember(next);
     return {
-      ok: report.ok,
-      degradedCount: Math.max(unique.length, Math.trunc(report.degraded_count ?? 0)),
-      updatedAt: report.updated_at,
-      items,
+      // Anything listed is a problem, whatever the report says about itself.
+      ok: reading.ok && items.length === 0,
+      degradedCount: Math.max(items.length, reading.count),
+      updatedAt: reading.updatedAt,
+      items: items.slice(0, MAX_ITEMS),
     };
   });
 
-  /** One small local read per call, parsed again only when the file's text changes. */
+  /** One small local read per call, interpreted again only when the file's text changes. */
   const read = Effect.fn("PipelineHealth.read")(function* (now: string) {
-    const source = yield* fileSystem.readFileString(path).pipe(Effect.option);
-    if (Option.isNone(source)) {
+    const attempt = yield* Effect.result(fileSystem.readFileString(path));
+    if (Result.isFailure(attempt) && attempt.failure.reason._tag === "NotFound") {
       cached = null;
+      yield* remember(new Map());
       return healthy;
     }
-    if (cached?.source !== source.value)
-      cached = { source: source.value, report: yield* parse(source.value) };
-    const { report } = cached;
-    const age = report.updatedAt === null ? 0 : Date.parse(now) - Date.parse(report.updatedAt);
-    return { ...report, stale: age > STALE_AFTER_MS };
+    const source = Result.isSuccess(attempt) ? attempt.success : null;
+    const error = Result.isSuccess(attempt) ? null : attempt.failure.message;
+    if (!cached || cached.source !== source || cached.error !== error) {
+      const reading =
+        source === null ? unread(`The file could not be opened: ${error}`) : interpret(source);
+      cached = { source, error, report: yield* report(reading, now) };
+    }
+    const { updatedAt } = cached.report;
+    const age = updatedAt === null ? 0 : Date.parse(now) - Date.parse(updatedAt);
+    return { ...cached.report, stale: age > STALE_AFTER_MS };
   });
 
-  return { read };
+  return { read: (now: string) => lock.withPermits(1)(read(now)) };
 });

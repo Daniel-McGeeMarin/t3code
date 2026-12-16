@@ -1058,10 +1058,14 @@ it("shows a degraded pipeline as one amber line, opens its findings and stays hi
       ).toBe(updatedAt),
     );
   };
-  await using screen = await openFocus(268, { focusApi });
+  // Another server's warning was hidden on this device earlier.
+  const dismissalsKey = "t3code:pipeline-health-dismissals:v2";
+  const dismissals = () => JSON.parse(window.localStorage.getItem(dismissalsKey) ?? "{}");
+  window.localStorage.setItem(dismissalsKey, JSON.stringify({ lab: ["hidden on lab"] }));
   using _dismissals = {
-    [Symbol.dispose]: () => window.localStorage.removeItem("t3code:pipeline-health-dismissals"),
+    [Symbol.dispose]: () => window.localStorage.removeItem(dismissalsKey),
   };
+  await using screen = await openFocus(268, { focusApi });
   await expect.element(lineupHeader()).toBeVisible();
   const strip = () => screen.container.querySelector<HTMLElement>("[data-pipeline-health-strip]");
   // A healthy pipeline takes no sidebar space.
@@ -1080,6 +1084,11 @@ it("shows a degraded pipeline as one amber line, opens its findings and stays hi
   await expect.element(links).toHaveAttribute("href", "https://example.com/commit/abc");
   await button("Hide until this changes").click();
   await vi.waitFor(() => expect(strip()).toBeNull());
+  // The hide is stored for this server and the other server's hide is untouched.
+  expect(dismissals()).toEqual({
+    lab: ["hidden on lab"],
+    [environmentId]: [expect.any(String), expect.any(String)],
+  });
   // The checker reports again every run. The same problems stay hidden.
   await report("2026-12-14T10:23:00Z", [review, replay]);
   expect(strip()).toBeNull();
