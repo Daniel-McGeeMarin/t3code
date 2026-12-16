@@ -91,7 +91,7 @@ export function PhaseDot({ phase, className }: { phase: IncidentPhase; className
 }
 
 /** Only a decision owed by a person is filled. Every other status stays a quiet outline. */
-function StatusPill({ item }: { item: CustomerWatchItem }) {
+export function StatusPill({ item }: { item: CustomerWatchItem }) {
   const m = useMessages();
   const urgent = item.verdict === "needs_human";
   return (
@@ -899,8 +899,8 @@ export function WarRoomWorkbench({
                 <p>{incident.decision.note}</p>
                 {incident.decision.options.length ? (
                   <ol className="list-decimal space-y-1 ps-5">
-                    {incident.decision.options.map((option, index) => (
-                      <li key={index}>{option}</li>
+                    {incident.decision.options.map((option) => (
+                      <li key={option}>{option}</li>
                     ))}
                   </ol>
                 ) : null}

@@ -40,8 +40,17 @@ const patchTime = new Intl.DateTimeFormat("en-US", {
 });
 
 // Keep pager and workflow strings inert inside the Markdown shown in chat.
+// A long one ends on a whole word and says it was cut, never mid-word.
 function evidence(value: string) {
-  return compact(value, 480).replace(/[\\`*_{}[\]()<>!|~]/g, "\\$&");
+  const limit = 480;
+  const flat = compact(value, limit + 1);
+  const text =
+    Array.from(flat).length > limit
+      ? compact(flat, limit)
+          .replace(/\s+\S*$/u, "")
+          .replace(/[\s.,;:]+$/u, "") + "…"
+      : flat;
+  return text.replace(/[\\`*_{}[\]()<>!|~]/g, "\\$&");
 }
 
 function incidentBrief(incident: FocusIncident, requests: readonly FocusItem[]) {
@@ -67,7 +76,7 @@ function incidentBrief(incident: FocusIncident, requests: readonly FocusItem[]) 
   const action = incident.decision
     ? [
         evidence(incident.decision.note),
-        ...incident.decision.options.map((option) => "- " + evidence(option)),
+        ...incident.decision.options.map((option) => "  - " + evidence(option)),
       ].join("\n")
     : decision
       ? evidence(
@@ -90,16 +99,22 @@ function incidentBrief(incident: FocusIncident, requests: readonly FocusItem[]) 
         ? " · expires " + patchTime.format(expiry) + " PT"
         : " · no expiry reported")
     : "None";
+  // One short labeled row per fact, so the brief scans as a list instead of four paragraphs.
+  const row = (label: string, value: string) => "- **" + label + ":** " + value;
   return [
     "### " + evidence(incident.title),
-    "**Verdict** " +
-      labels[verdict] +
-      (closed || incident.activeAlarms === undefined
-        ? ""
-        : " · Active alarms " + incident.activeAlarms),
-    "**Customer impact** " + evidence(incident.impact || incident.whatBroke),
-    "**Active hotpatch** " + hotpatch,
-    "**Action needed** " + action,
+    [
+      row(
+        "Verdict",
+        labels[verdict] +
+          (closed || incident.activeAlarms === undefined
+            ? ""
+            : " · Active alarms " + incident.activeAlarms),
+      ),
+      row("Customer impact", evidence(incident.impact || incident.whatBroke)),
+      row("Active hotpatch", hotpatch),
+      row("Action needed", action),
+    ].join("\n"),
   ].join("\n\n");
 }
 

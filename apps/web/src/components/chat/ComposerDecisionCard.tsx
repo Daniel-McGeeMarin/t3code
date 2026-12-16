@@ -24,9 +24,9 @@ import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
-import { TaskMarkdown } from "../graph/TaskMarkdown";
 import { ComposerBanner } from "./ComposerBanner";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { ComposerWarRoomBrief } from "./ComposerWarRoomBrief";
 import { ThreadGraphButton } from "./ThreadGraphButton";
 
 type Choice = FocusItem["options"][number];
@@ -73,29 +73,10 @@ export function ComposerDecisionCard({
     threadRef,
     selected,
   );
-  const gt = useGT();
-  if (!current && !watch?.brief) return null;
+  if (!current && !watch) return null;
   return (
     <>
-      {watch?.brief ? (
-        <ComposerBanner.Attachment>
-          <ComposerBanner.Root variant="info">
-            <details
-              key={watch.generation}
-              open={
-                (watch.verdict !== "resolved" && watch.verdict !== "false_alarm") ||
-                watch.hotpatch?.active === true
-              }
-              className="px-3 py-1.5"
-            >
-              <summary className="cursor-pointer text-xs font-medium">{gt`War Room`}</summary>
-              <ComposerBanner.Scroll className="max-h-[min(15rem,30dvh)]">
-                <TaskMarkdown text={watch.brief} environmentId={threadRef.environmentId} compact />
-              </ComposerBanner.Scroll>
-            </details>
-          </ComposerBanner.Root>
-        </ComposerBanner.Attachment>
-      ) : null}
+      {watch ? <ComposerWarRoomBrief threadRef={threadRef} generation={watch.generation} /> : null}
       {current ? (
         <DecisionRequest
           key={current.item.id + ":" + current.item.revision}

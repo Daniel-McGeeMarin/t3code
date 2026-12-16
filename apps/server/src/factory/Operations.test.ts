@@ -2306,9 +2306,9 @@ it.effect(
         evidenceRev: 5,
       });
       expect(launched[0]?.initialMessage?.text).toContain(
-        "**Active hotpatch** move traffic · pool · expires Dec 31, 1969, 4:01 PM PT",
+        "- **Active hotpatch:** move traffic · pool · expires Dec 31, 1969, 4:01 PM PT",
       );
-      expect(launched[0]?.initialMessage?.text).toContain("**Action needed** None right now");
+      expect(launched[0]?.initialMessage?.text).toContain("- **Action needed:** None right now");
       // Expiry ends the hotpatch window but leaves the override outstanding.
       yield* TestClock.adjust("65 seconds");
       const updated = yield* ops.strip();
@@ -2428,10 +2428,10 @@ it.effect(
       });
       const brief = launched[0]?.initialMessage?.text;
       expect(brief).toContain("### Example · checks.yml");
-      expect(brief).toContain("**Verdict** Needs you · Active alarms 1");
-      expect(brief).toContain("**Active hotpatch** None");
-      expect(brief).toContain("**Customer impact** Two builds delayed.");
-      expect(brief).toContain("**Action needed** Confirm whether");
+      expect(brief).toContain("- **Verdict:** Needs you · Active alarms 1");
+      expect(brief).toContain("- **Active hotpatch:** None");
+      expect(brief).toContain("- **Customer impact:** Two builds delayed.");
+      expect(brief).toContain("- **Action needed:** Confirm whether");
       expect(brief).toContain("read-only");
       expect(brief).not.toContain("private");
       const board = yield* ops.strip();
@@ -2439,7 +2439,7 @@ it.effect(
         threadId: one.threadId,
         verdict: "needs_human",
         activeAlarms: 1,
-        brief: expect.stringContaining("**Action needed**"),
+        brief: expect.stringContaining("**Action needed:**"),
       });
       expect(board.taskLinks?.[0]).toMatchObject({ priority: "p3", planReady: true });
       const dismiss = { ...chat, action: "dismiss_incident" } as const;

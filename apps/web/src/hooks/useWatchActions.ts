@@ -64,7 +64,7 @@ export function useWatchActions(item: CustomerWatchItem, onOpen?: (ref: ScopedTh
   };
   const submit = async (action: IncidentAction) => {
     // A stale card cannot vouch for its evidence. Silencing a siren needs none.
-    if (pending.current || (item.stale && action !== "silence_incident")) return;
+    if (pending.current || (item.stale && action !== "silence_incident")) return true;
     pending.current = true;
     setBusy(action);
     const environmentId =
@@ -102,7 +102,9 @@ export function useWatchActions(item: CustomerWatchItem, onOpen?: (ref: ScopedTh
           ? failure.message
           : gt`Refresh the War Room and try again.`,
       });
+      return false;
     }
+    return true;
   };
   const fix = () => {
     const node = incident.hotpatch?.wave2TodoId;
@@ -115,13 +117,21 @@ export function useWatchActions(item: CustomerWatchItem, onOpen?: (ref: ScopedTh
     });
   };
   const canChat = !!thread || (canStart && !item.stale);
+  /** Resolves false only when starting the chat failed. With no way to chat it shows the incident. */
+  const openChat = async () => {
+    if (thread) open(thread);
+    else if (canChat) return submit("incident_chat");
+    else history();
+    return true;
+  };
   return {
     /** The action in flight, so its own button can show progress. */
     busy,
     canChat,
     history,
     fix,
-    chat: () => (thread ? open(thread) : canChat ? void submit("incident_chat") : history()),
+    chat: () => void openChat(),
+    openChat,
     /** Use the same mitigation guard as the server. */
     canDismiss: canDismiss && !item.stale && canDismissIncident(incident),
     dismiss: () => void submit("dismiss_incident"),

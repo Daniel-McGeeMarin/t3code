@@ -25489,5 +25489,13 @@
   "165b1e80e7911320": "Opening…",
   "6682bba1d109880b": "Silencing…",
   "f242dfad85671384": "Graph",
-  "c45458479459e3f9": "Chat"
+  "c45458479459e3f9": "Chat",
+  "66842e6131a90261": ["Incident: ", ["title"]],
+  "41128f8eadd92fec": ["Open the War Room (", ["shortcut"], ")"],
+  "1198aaa9749fa0c7": "Open the War Room",
+  "b35ced1be9d6e0b4": "No expiry reported",
+  "a27970606fd91a24": "Nothing applied",
+  "24f7d2e3830e9f1d": "Open incident chat",
+  "1c4c24a933eda655": "Open in the War Room",
+  "c41bee72cf9ef220": ["Active fire: ", ["title"], ". Open incident chat"]
 }

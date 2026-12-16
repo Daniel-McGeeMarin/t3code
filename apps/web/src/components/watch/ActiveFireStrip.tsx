@@ -8,7 +8,10 @@ import {
 import { useGT } from "gt-react";
 import { cn } from "../../lib/utils";
 import { focusEnvironment } from "../../state/focus";
+import { useWatchActions } from "../../hooks/useWatchActions";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useSidebarMobile } from "../ui/sidebar";
+import { Spinner } from "../ui/spinner";
 import { OutageClock, PhaseDot } from "./WarRoom";
 import { WAR_ROOM_PATH } from "./navigation";
 
@@ -19,8 +22,8 @@ const row =
 
 /**
  * Every active fire, pinned above the sidebar whatever tab is showing: one
- * hairline row each, and a click lands on that incident in the War Room.
- * With no fire burning it renders nothing and takes no space.
+ * hairline row each, and a click opens that incident's chat. The War Room has
+ * its own tab and shortcut. With no fire burning it renders nothing and takes no space.
  */
 export function ActiveFireStrip() {
   const gt = useGT();
@@ -49,29 +52,7 @@ export function ActiveFireStrip() {
     >
       <ul className="divide-y divide-status-critical/15">
         {fires.slice(0, STRIP_LIMIT).map((item) => (
-          <li key={item.incident.generation}>
-            <Link
-              to={WAR_ROOM_PATH}
-              search={{ incident: item.incident.generation }}
-              {...entry}
-              data-active-fire={item.incident.generation}
-              aria-label={gt`Active fire: ${{ title: item.incident.title }}. Open in the War Room`}
-              className={cn(row, item.stale && "opacity-70")}
-              onClick={closeSidebar}
-            >
-              <PhaseDot phase="active_fire" />
-              <span
-                className="min-w-0 flex-1 truncate font-medium text-sidebar-foreground"
-                dir="auto"
-              >
-                {item.incident.title}
-              </span>
-              <OutageClock
-                since={watchStartedAt(item.incident)}
-                className="shrink-0 text-2xs text-status-critical"
-              />
-            </Link>
-          </li>
+          <FireRow key={item.incident.generation} item={item} />
         ))}
         {more > 0 ? (
           <li>
@@ -88,6 +69,49 @@ export function ActiveFireStrip() {
         ) : null}
       </ul>
     </nav>
+  );
+}
+
+function FireRow({ item }: { item: CustomerWatchItem }) {
+  const gt = useGT();
+  const actions = useWatchActions(item);
+  const { incident } = item;
+  const opening = actions.busy === "incident_chat";
+  const hint = actions.canChat ? gt`Open incident chat` : gt`Open in the War Room`;
+  return (
+    <li>
+      <SharedTooltipTrigger
+        label={hint}
+        side="right"
+        render={
+          <button
+            type="button"
+            data-active-fire={incident.generation}
+            aria-label={
+              actions.canChat
+                ? gt`Active fire: ${{ title: incident.title }}. Open incident chat`
+                : gt`Active fire: ${{ title: incident.title }}. Open in the War Room`
+            }
+            aria-busy={opening || undefined}
+            disabled={actions.busy !== null}
+            className={cn(row, "w-full cursor-pointer text-start", item.stale && "opacity-70")}
+            // A chat that cannot be started still leaves the incident one click away.
+            onClick={() =>
+              void actions.openChat().then((ok) => (ok ? undefined : actions.history()))
+            }
+          />
+        }
+      >
+        {opening ? <Spinner className="size-3 shrink-0" /> : <PhaseDot phase="active_fire" />}
+        <span className="min-w-0 flex-1 truncate font-medium text-sidebar-foreground" dir="auto">
+          {incident.title}
+        </span>
+        <OutageClock
+          since={watchStartedAt(incident)}
+          className="shrink-0 text-2xs text-status-critical"
+        />
+      </SharedTooltipTrigger>
+    </li>
   );
 }
 

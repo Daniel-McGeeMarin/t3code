@@ -984,8 +984,13 @@ it("renders diagrams and keeps untrusted markup inert in a context packet", asyn
 
 const warRoomHeading = () => page.getByRole("heading", { name: "War Room", exact: true });
 const railRow = (name: RegExp) => page.getByRole("button", { name });
-const fireLink = (title: string) =>
-  page.getByRole("link", { name: new RegExp("^Active fire: " + title) });
+const fireRow = (title: string) =>
+  page.getByRole("button", { name: new RegExp("^Active fire: " + title) });
+// The strip opens an incident's chat. Its workbench is reached through the War Room tab.
+const openInWarRoom = async (title: string) => {
+  await button("War Room").click();
+  await railRow(new RegExp("^" + title + " · ")).click();
+};
 
 it("keeps incidents out of the Factory list and names a blind detector in the War Room", async () => {
   const { focusApi, state } = graphApi();
@@ -1161,8 +1166,7 @@ it("shows a fire's decision, bottom line, undo and silence on the workbench and 
   await using screen = await openFocus(268, { focusApi: api });
   refresh();
   using _clock = afterSidebarShift();
-  // The strip is the way in from any tab: one row for the one fire.
-  await fireLink("Sync conflict").click();
+  await openInWarRoom("Sync conflict");
   const card = page.getByRole("article", { name: "Sync conflict" });
   await expect.element(card).toBeVisible();
   expect(screen.router.state.location.search).toMatchObject({ incident: fire.generation });
@@ -1284,7 +1288,11 @@ it("keeps all shelves, the fire strip and a cached review accessible at the narr
       i.id === "queue"
         ? { ...i, state: "CONTAINED", evidenceRev: 2 }
         : i.id === "sync"
-          ? { ...i, brief: "### Sync conflict\n\n**Action needed** Confirm rollback." }
+          ? {
+              ...i,
+              decision: { note: "Confirm rollback.", options: ["Roll back", "Keep watching"] },
+              impact: "**Four runs** stopped during checkout. A retry is available. ".repeat(40),
+            }
           : i,
     ),
   };
@@ -1293,22 +1301,55 @@ it("keeps all shelves, the fire strip and a cached review accessible at the narr
   appAtomRegistry.refresh(focusEnvironment.board(environmentId));
   // A contained incident is on guard, so it leaves the strip and stays in the War Room.
   await vi.waitFor(() => expect(fires()).toEqual(["second"]));
-  await fireLink("Sync conflict").click();
-  await vi.waitFor(() =>
-    expect(
-      [...screen.container.querySelectorAll<HTMLElement>("[data-war-room-row]")].map(
-        (row) => row.dataset.warRoomPhase,
-      ),
-    ).toEqual(["active_fire", "on_guard", "mitigated"]),
-  );
-  await button("Open War Room chat").click();
+  await fireRow("Sync conflict").hover();
+  await expect.element(page.getByText("Open incident chat", { exact: true })).toBeVisible();
+  // A fire with a chat opens it at once, without a stop in the War Room.
+  await fireRow("Sync conflict").click();
   await vi.waitFor(() =>
     expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[3]!.id}`),
   );
-  const action = page.getByText("Action needed", { exact: true });
-  await expect.element(action).toBeVisible();
-  expect(action.element().closest("details")?.textContent).toContain("Confirm rollback.");
   expect(state.actions).toEqual([]);
+  // Above the composer the incident rests as one line.
+  const banner = await vi.waitFor(() => {
+    const found = screen.container.querySelector<HTMLElement>("[data-war-room-brief]");
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  const header = page.getByRole("button", { name: "Incident: Sync conflict" });
+  await expect.element(header).toHaveAttribute("aria-expanded", "false");
+  expect(banner.querySelector("[data-war-room-status]")?.textContent).toBe("Needs decision");
+  expect(banner.querySelector("[data-war-room-brief-row]")).toBeNull();
+  await expect.element(page.getByRole("link", { name: "Open the War Room" })).toBeVisible();
+  await header.click();
+  await expect.element(header).toHaveAttribute("aria-expanded", "true");
+  const rows = () =>
+    [...banner.querySelectorAll<HTMLElement>("[data-war-room-brief-row]")].map(
+      (row) => row.dataset.warRoomBriefRow,
+    );
+  await vi.waitFor(() => expect(rows()).toEqual(["decision", "impact", "containment"]));
+  expect(banner.querySelector("[data-war-room-brief-row=decision]")?.textContent).toContain(
+    "Confirm rollback.",
+  );
+  expect(banner.querySelectorAll("[data-war-room-brief-row=decision] li")).toHaveLength(2);
+  // A long impact scrolls inside the banner. None of it runs under the composer.
+  const viewport = banner.querySelector<HTMLElement>("[data-slot=scroll-area-viewport]")!;
+  await vi.waitFor(() => expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight));
+  const composer = screen.container.querySelector<HTMLElement>(
+    "[data-chat-composer-main-surface]",
+  )!;
+  // The panel opens over a moment. Once it rests, its scroller ends above the composer.
+  await vi.waitFor(() =>
+    expect(viewport.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      composer.getBoundingClientRect().top + 1,
+    ),
+  );
+  viewport.scrollTop = viewport.scrollHeight;
+  const last = banner.querySelector<HTMLElement>("[data-war-room-brief-row=containment]")!;
+  await vi.waitFor(() =>
+    expect(last.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      composer.getBoundingClientRect().top + 1,
+    ),
+  );
 });
 
 it("starts a missing escalation chat only on a deliberate click", async () => {
@@ -1326,7 +1367,7 @@ it("starts a missing escalation chat only on a deliberate click", async () => {
   await using screen = await openFocus(268, { focusApi: api });
   refresh();
   using _clock = afterSidebarShift();
-  await fireLink("Northwind · Checkout delay").click();
+  await openInWarRoom("Northwind · Checkout delay");
   await expect
     .element(page.getByRole("article", { name: "Northwind · Checkout delay" }))
     .toBeVisible();
@@ -1343,6 +1384,37 @@ it("starts a missing escalation chat only on a deliberate click", async () => {
   expect(state.actions).toEqual([]);
   expect(screen.router.state.location.pathname).toBe("/customer-watch");
   started.resolve();
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[2]!.id}`),
+  );
+  expect(state.actions).toEqual([
+    { action: "incident_chat", environmentId, generation: fire.generation, evidenceRev: 1 },
+  ]);
+});
+
+it("starts a missing chat from the fire strip and shows the incident when that fails", async () => {
+  const { focusApi, state } = graphApi();
+  const fire = state.board.incidents[0]!;
+  const unlinked = { ...fire, title: "Northwind · Checkout delay" };
+  delete unlinked.threadId;
+  state.board = { ...state.board, incidents: [unlinked] };
+  let fail = true;
+  const api = async (request: Request) =>
+    fail && new URL(request.url).pathname.endsWith("/graph/action")
+      ? Response.json({ message: "The pager is unreachable." }, { status: 503 })
+      : focusApi(request);
+  await using screen = await openFocus(268, { focusApi: api });
+  refresh();
+  using _clock = afterSidebarShift();
+  await fireRow("Northwind · Checkout delay").click();
+  // The failure is said, and the incident is still one look away.
+  await expect.element(page.getByText("Couldn’t open incident chat")).toBeVisible();
+  await expect
+    .element(page.getByRole("article", { name: "Northwind · Checkout delay" }))
+    .toBeVisible();
+  expect(screen.router.state.location.search).toMatchObject({ incident: fire.generation });
+  fail = false;
+  await fireRow("Northwind · Checkout delay").click();
   await vi.waitFor(() =>
     expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[2]!.id}`),
   );
