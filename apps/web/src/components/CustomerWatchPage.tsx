@@ -85,7 +85,7 @@ export function CustomerWatchPage() {
       {...workspaceAreaProps("customer-watch", 1)}
       className="h-dvh min-h-0 overflow-hidden"
     >
-      <div className="war-room @container/war flex min-h-0 flex-1 flex-col">
+      <div className="@container/war flex min-h-0 flex-1 flex-col">
         <WorkspacePageHeader electron={isElectron} className="border-b border-border">
           <h1 className="shrink-0 text-sm font-semibold">
             <T>War Room</T>
@@ -144,7 +144,7 @@ export function CustomerWatchPage() {
                 role="status"
                 className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center"
               >
-                <p className="text-sm text-(--wr-ink-2)">
+                <p className="text-sm text-secondary-label">
                   <T>This incident is no longer in the last 24 hours.</T>
                 </p>
                 <Button variant="outline" size="sm" onClick={back}>

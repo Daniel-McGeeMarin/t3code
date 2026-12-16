@@ -22455,7 +22455,6 @@
   "db959cbdc54ec6cf": "작업 간략히 보기",
   "009b133f838929a2": ["작업 ", ["count"], "개 더 보기"],
   "fe0b29e769c8b669": "팩토리",
-  "8c832a04815bdfdd": "채팅",
   "5ade9ceebeaf759a": "팩토리가 정리되었습니다. 접수함의 작업을 분류하거나 작업 그래프를 여세요.",
   "77775ee6b35132fa": "그래프 열기",
   "0568deded55114f3": "작업 및 목표",
@@ -22645,5 +22644,7 @@
   "39511dc31ed48dc2": "Connect to a live server to verify incident status.",
   "92f4f8495cd2134b": "No open incidents reported by the pager.",
   "165b1e80e7911320": "Opening…",
-  "6682bba1d109880b": "Silencing…"
+  "6682bba1d109880b": "Silencing…",
+  "f242dfad85671384": "Graph",
+  "c45458479459e3f9": "Chat"
 }

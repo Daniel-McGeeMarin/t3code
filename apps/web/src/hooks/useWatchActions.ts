@@ -8,7 +8,11 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  canDismissIncident,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { useRef, useState } from "react";
 import { toastManager } from "../components/ui/toast";
@@ -117,12 +121,8 @@ export function useWatchActions(item: CustomerWatchItem, onOpen?: (ref: ScopedTh
     history,
     fix,
     chat: () => (thread ? open(thread) : canChat ? void submit("incident_chat") : history()),
-    canDismiss:
-      canDismiss &&
-      !item.stale &&
-      incident.evidenceRev !== null &&
-      incident.state === "ESCALATED" &&
-      incident.mitigations.every((m) => m.status === "failed" || m.status === "reverted"),
+    /** Any open fire can be overruled as a false alarm, by the rule the server applies. */
+    canDismiss: canDismiss && !item.stale && canDismissIncident(incident),
     dismiss: () => void submit("dismiss_incident"),
     /** Only an incident that can still be ringing someone offers to go quiet. */
     canSilence:

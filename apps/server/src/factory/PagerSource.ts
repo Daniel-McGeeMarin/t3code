@@ -1,4 +1,11 @@
-import { EnvironmentId, IncidentPhase, ThreadId, type FocusIncident } from "@t3tools/contracts";
+import {
+  canDismissIncident,
+  EnvironmentId,
+  IncidentCloseOutcome,
+  IncidentPhase,
+  ThreadId,
+  type FocusIncident,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -69,7 +76,8 @@ const response = decode(
       Schema.Struct({
         id,
         incident_key: Schema.NonEmptyString,
-        state: Schema.NonEmptyString,
+        // A read-only projection of the phase, kept for older readers. It may be gone.
+        state: optionalText,
         fencing_token: Schema.NonEmptyString,
         evidence_rev: Schema.optional(Schema.Int),
         generation: Schema.optional(id),
@@ -88,6 +96,8 @@ const response = decode(
         environment_id: optionalText,
         impact: optionalText,
         phase: detail,
+        close_outcome: detail,
+        waiting_for_human: detail,
         fire_at: detail,
         bottom_line: detail,
         root_cause: detail,
@@ -121,6 +131,9 @@ const freshness = decode(
 const iso = (v: number | string) =>
   typeof v === "number" ? DateTime.formatIso(DateTime.makeUnsafe(v * 1000)) : v;
 const readPhase = Schema.decodeUnknownOption(IncidentPhase);
+const readOutcome = Schema.decodeUnknownOption(IncidentCloseOutcome);
+// Only a pager that predates phases is read by these.
+const legacyClosed = ["CLOSED", "CLEARED", "NOT_OURS"];
 type Draft = { -readonly [K in keyof FocusIncident]: FocusIncident[K] };
 const maxNamedCustomers = 12;
 
@@ -261,40 +274,36 @@ export const read = Effect.fn("PagerSource.read")(function* (
       [i.impact, payload?.impact, payload?.sees, payload?.line, alarm?.line, i.note]
         .map((v) => label(v, 240))
         .find(Boolean) ?? "";
-    // The response box names its phase outright, either beside or in place of a legacy state.
+    // The response box owns the lifecycle: its phase, close outcome and waiting
+    // flag are read as given. Nothing here second-guesses an open fire.
     const phase = Option.getOrUndefined(
-      readPhase(typeof i.phase === "string" ? i.phase.toLowerCase() : i.state.toLowerCase()),
+      readPhase((typeof i.phase === "string" ? i.phase : (i.state ?? "")).toLowerCase()),
     );
-    const closed =
-      i.closed_at !== null ||
-      phase === "closed" ||
-      ["CLOSED", "CLEARED", "NOT_OURS"].includes(i.state);
+    const closed = phase
+      ? phase === "closed"
+      : i.closed_at !== null || legacyClosed.includes(i.state ?? "");
     const open =
       !closed &&
-      (i.state === "OPEN" ||
-        i.state === "ESCALATED" ||
-        phase === "active_fire" ||
-        phase === "on_guard");
-    if (
-      open &&
-      i.state === "ESCALATED" &&
-      active.size > 0 &&
-      i.evidence_rev !== undefined &&
-      i.ledger.every((m) => m.status === "failed" || m.status === "reverted")
-    ) {
-      dismissals.set(
-        generation,
-        io
-          .pager("incidents/" + encodeURIComponent(key) + "/ack", {
-            fencing_token: i.fencing_token,
-            reviewed_rev: i.evidence_rev,
-            state: "NOT_OURS",
-            outcome: "false_alarm",
-            note: "Marked as a false alarm in the War Room.",
-          })
-          .pipe(Effect.flatMap(confirmed), Effect.asVoid),
-      );
-    }
+      (phase
+        ? phase === "active_fire" || phase === "on_guard"
+        : i.state === "OPEN" || i.state === "ESCALATED");
+    const closeOutcome = closed ? Option.getOrUndefined(readOutcome(i.close_outcome)) : undefined;
+    const waitingForHuman =
+      typeof i.waiting_for_human === "boolean" ? !closed && i.waiting_for_human : undefined;
+    // Older clients still read a legacy state. Without one, project it as the response box does.
+    const state =
+      i.state ||
+      (phase === "closed"
+        ? closeOutcome === "false_alarm" || closeOutcome === "customer_code"
+          ? "NOT_OURS"
+          : "CLOSED"
+        : phase === "mitigated"
+          ? "PROVED"
+          : phase === "on_guard"
+            ? "CONTAINED"
+            : waitingForHuman
+              ? "ESCALATED"
+              : "OPEN");
     const mitigations = i.ledger.map((m) => {
       const ledgerId = String(m.id);
       const pending = pendingUndos.has(ledgerId) && m.status !== "reverted";
@@ -358,37 +367,28 @@ export const read = Effect.fn("PagerSource.read")(function* (
       record?.confidence || i.proof_tier || (patch?.status === "verified" ? "Verified" : null);
     const wave2TodoId = record?.wave2_todo_id || i.wave2_todo_id;
     const updatedAt =
-      i.closed_at != null
+      closed && i.closed_at !== null
         ? iso(i.closed_at)
         : [i.state_at, i.last_seen, i.opened_at]
             .filter((v) => v != null)
             .map(iso)
             .sort()
             .at(-1)!;
-    // An escalation can outlive its last alarm. Preserve a running mitigation
-    // until expiry, then date history from the evidence, never the poll time.
-    const cleared = !closed && i.state === "ESCALATED" && !active.size && !live.length;
     const lastClear = i.alarms
       .flatMap((a) => (a.cleared_at == null ? [] : [iso(a.cleared_at)]))
       .sort()
       .at(-1);
-    const closedAt = cleared
-      ? (lastClear ?? updatedAt)
-      : i.closed_at === null
-        ? phase === "closed"
-          ? updatedAt
-          : null
-        : iso(i.closed_at);
+    // Only the pager closes an incident. A fire whose alarms all cleared is still a fire.
+    const closedAt = closed ? updatedAt : null;
     const line = Predicate.isObject(i.bottom_line) ? i.bottom_line : {};
     const read = (name: string) => (name in line ? line[name as keyof typeof line] : undefined);
     const startedAt = instant(read("outage_started_at")) ?? iso(i.opened_at);
     const span = read("duration_s");
     const ongoing =
       !closed &&
-      !cleared &&
       (phase
         ? phase === "active_fire"
-        : !live.length && ["OPEN", "OWNED", "ESCALATED"].includes(i.state));
+        : !live.length && ["OPEN", "OWNED", "ESCALATED"].includes(state));
     // The end of an outage is evidence, never the poll time: the recorded
     // mitigation, then the last alarm to clear, then the first containment.
     const endedAt = ongoing
@@ -427,7 +427,7 @@ export const read = Effect.fn("PagerSource.read")(function* (
       label(read("root_cause"), 240) ||
       label(i.root_cause, 240) ||
       // Before a cause is proved, the note is a status line, not a diagnosis.
-      (["PROVED", "FIX_OPEN", "FIX_VERIFIED"].includes(i.state) ? label(i.note, 240) : "");
+      (["PROVED", "FIX_OPEN", "FIX_VERIFIED"].includes(i.state ?? "") ? label(i.note, 240) : "");
     const change =
       [read("pr_url"), i.pr_url, record?.wave2_change_ref, i.wave2_change_ref]
         .map((v) => label(v, 200))
@@ -471,8 +471,10 @@ export const read = Effect.fn("PagerSource.read")(function* (
             },
           }
         : {}),
-      state: cleared ? "CLEARED" : i.state,
-      ...(phase && !cleared ? { phase } : {}),
+      state,
+      ...(phase ? { phase } : {}),
+      ...(closeOutcome ? { closeOutcome } : {}),
+      ...(waitingForHuman === undefined ? {} : { waitingForHuman }),
       bottomLine: {
         customers: [...customers.values()].slice(0, maxNamedCustomers),
         affectedJobs,
@@ -495,6 +497,20 @@ export const read = Effect.fn("PagerSource.read")(function* (
       evidenceRev: i.evidence_rev ?? null,
       mitigations,
     };
+    // A person overrules the response box through its close route. The legacy
+    // acknowledgement route refuses a promoted incident.
+    if (i.evidence_rev !== undefined && canDismissIncident(incident))
+      dismissals.set(
+        generation,
+        io
+          .pager("incidents/" + encodeURIComponent(key) + "/close", {
+            outcome: "dismissed_by_human",
+            human_override: true,
+            reviewed_rev: i.evidence_rev,
+            note: "Dismissed as false alarm in T3 War Room.",
+          })
+          .pipe(Effect.flatMap(confirmed), Effect.asVoid),
+      );
     byGeneration.set(generation, incident);
     incidents.push(incident);
   }

@@ -15,7 +15,7 @@ import { WAR_ROOM_PATH } from "./navigation";
 /** A third fire is rare. Past it the strip counts instead of growing. */
 const STRIP_LIMIT = 3;
 const row =
-  "flex h-6 min-w-0 items-center gap-2 px-2 text-xs outline-none hover:bg-(--wr-crimson)/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+  "flex h-6 min-w-0 items-center gap-2 px-2 text-xs outline-none hover:bg-status-critical/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
 /**
  * Every active fire, pinned above the sidebar whatever tab is showing: one
@@ -45,9 +45,9 @@ export function ActiveFireStrip() {
       aria-label={gt`Active fires`}
       data-active-fire-strip=""
       data-thread-selection-safe
-      className="war-room-strip mx-1 mb-1.5 overflow-hidden rounded-md border border-(--wr-crimson)/30 bg-(--wr-crimson)/5"
+      className="mx-1 mb-1.5 overflow-hidden rounded-md border border-status-critical/30 bg-status-critical/5"
     >
-      <ul className="divide-y divide-(--wr-crimson)/15">
+      <ul className="divide-y divide-status-critical/15">
         {fires.slice(0, STRIP_LIMIT).map((item) => (
           <li key={item.incident.generation}>
             <Link
@@ -68,7 +68,7 @@ export function ActiveFireStrip() {
               </span>
               <OutageClock
                 since={watchStartedAt(item.incident)}
-                className="shrink-0 text-2xs text-(--wr-crimson)"
+                className="shrink-0 text-2xs text-status-critical"
               />
             </Link>
           </li>

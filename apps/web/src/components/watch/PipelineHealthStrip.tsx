@@ -38,22 +38,22 @@ export function PipelineHealthStrip() {
       <div
         data-pipeline-health-strip={degraded ? "degraded" : "stale"}
         data-thread-selection-safe
-        className="war-room-strip group/pipeline relative mx-1 mb-1.5 overflow-hidden rounded-md border border-(--wr-amber)/30 bg-(--wr-amber)/5"
+        className="group/pipeline relative mx-1 mb-1.5 overflow-hidden rounded-md border border-status-attention/30 bg-status-attention/5"
       >
         <PopoverTrigger
           render={
             <button
               type="button"
-              className="flex h-6 w-full min-w-0 items-center gap-1.5 px-2 text-left text-xs outline-none hover:bg-(--wr-amber)/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-popup-open:bg-(--wr-amber)/10 group-focus-within/pipeline:pr-6 group-hover/pipeline:pr-6 pointer-coarse:pr-6"
+              className="flex h-6 w-full min-w-0 items-center gap-1.5 px-2 text-left text-xs outline-none hover:bg-status-attention/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-popup-open:bg-status-attention/10 group-focus-within/pipeline:pr-6 group-hover/pipeline:pr-6 pointer-coarse:pr-6"
             />
           }
         >
-          <WorkflowIcon aria-hidden className="size-3 shrink-0 text-(--wr-amber)" />
+          <WorkflowIcon aria-hidden className="size-3 shrink-0 text-status-attention" />
           {degraded ? (
             <>
-              <span className="shrink-0 font-medium text-(--wr-amber)">{gt`Pipeline degraded`}</span>
+              <span className="shrink-0 font-medium text-status-attention">{gt`Pipeline degraded`}</span>
               {health.degradedCount > 0 ? (
-                <span className="shrink-0 font-mono text-2xs text-(--wr-amber) tabular-nums">
+                <span className="shrink-0 font-mono text-2xs text-status-attention tabular-nums">
                   {health.degradedCount}
                 </span>
               ) : null}
@@ -63,7 +63,7 @@ export function PipelineHealthStrip() {
             </>
           ) : (
             <>
-              <span className="min-w-0 flex-1 truncate font-medium text-(--wr-amber)">
+              <span className="min-w-0 flex-1 truncate font-medium text-status-attention">
                 {gt`Pipeline checks stopped`}
               </span>
               <span className="shrink-0 font-mono text-2xs text-sidebar-muted-foreground tabular-nums">
@@ -84,7 +84,7 @@ export function PipelineHealthStrip() {
         </span>
       </div>
       <PopoverPopup side="bottom" align="start" width="md" padding="compact">
-        <div className="war-room-strip flex max-h-[min(70dvh,30rem)] flex-col">
+        <div className="flex max-h-[min(70dvh,30rem)] flex-col">
           <PopoverTitle>
             <T>Delivery pipeline</T>
           </PopoverTitle>
@@ -97,7 +97,7 @@ export function PipelineHealthStrip() {
           {health.stale ? (
             <p
               data-pipeline-health-stale=""
-              className="mt-2 rounded-sm border border-(--wr-amber)/30 bg-(--wr-amber)/5 px-2 py-1 text-2xs text-(--wr-amber)"
+              className="mt-2 rounded-sm border border-status-attention/30 bg-status-attention/5 px-2 py-1 text-2xs text-status-attention"
             >
               {health.items.length > 0
                 ? gt`The checks stopped reporting. These are the last findings, from ${{ reported }}.`
@@ -134,7 +134,7 @@ function PipelineFinding({ item }: { item: PipelineHealthItem }) {
           aria-hidden
           className={cn(
             "size-1.5 shrink-0 rounded-full",
-            critical ? "bg-(--wr-amber)" : "border border-(--wr-amber)",
+            critical ? "bg-status-attention" : "border border-status-attention",
           )}
         />
         <span className="min-w-0 flex-1 text-xs font-medium" dir="auto">
@@ -143,7 +143,7 @@ function PipelineFinding({ item }: { item: PipelineHealthItem }) {
         <span
           className={cn(
             "shrink-0 font-mono text-2xs tracking-wide uppercase",
-            critical ? "text-(--wr-amber)" : "text-muted-foreground",
+            critical ? "text-status-attention" : "text-muted-foreground",
           )}
         >
           {critical ? <T>Critical</T> : <T>Warning</T>}

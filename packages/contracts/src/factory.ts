@@ -154,11 +154,23 @@ const verdict = Schema.Literals([
 ]);
 export const IncidentPhase = Schema.Literals(["active_fire", "on_guard", "mitigated", "closed"]);
 export type IncidentPhase = typeof IncidentPhase.Type;
+export const IncidentCloseOutcome = Schema.Literals([
+  "false_alarm",
+  "customer_code",
+  "fixed",
+  "merged",
+  "dismissed_by_human",
+]);
+export type IncidentCloseOutcome = typeof IncidentCloseOutcome.Type;
 export const FocusIncident = Schema.Struct({
   customerName: Schema.optionalKey(Schema.String),
   verdict: Schema.optionalKey(verdict),
   /** Present only when the pager reports a phase itself. `incidentPhase` covers the rest. */
   phase: Schema.optionalKey(IncidentPhase),
+  /** Why the pager closed the incident. Absent while it is open. */
+  closeOutcome: Schema.optionalKey(IncidentCloseOutcome),
+  /** The pager's own word that the response waits on a person. Absent from a pager that predates it. */
+  waitingForHuman: Schema.optionalKey(Schema.Boolean),
   bottomLine: Schema.optionalKey(
     Schema.Struct({
       customers: Schema.Array(Schema.String),
@@ -235,9 +247,15 @@ export const FocusIncident = Schema.Struct({
 export type FocusIncident = typeof FocusIncident.Type;
 
 const closedStates = ["CLOSED", "CLEARED", "NOT_OURS"];
+// A closure that says the fire was never ours to fight.
+const falseAlarms: readonly IncidentCloseOutcome[] = [
+  "false_alarm",
+  "customer_code",
+  "dismissed_by_human",
+];
 type IncidentStatus = Pick<
   FocusIncident,
-  "state" | "closedAt" | "needsDecision" | "hotpatch" | "activeAlarms" | "phase"
+  "state" | "closedAt" | "needsDecision" | "hotpatch" | "phase" | "closeOutcome" | "waitingForHuman"
 >;
 
 export function isIncidentClosed(incident: Pick<FocusIncident, "state" | "closedAt" | "phase">) {
@@ -249,14 +267,17 @@ export function isIncidentClosed(incident: Pick<FocusIncident, "state" | "closed
 }
 
 export function incidentVerdict(incident: IncidentStatus): typeof verdict.Type {
-  if (incident.state === "NOT_OURS") return "false_alarm";
-  if (isIncidentClosed(incident)) return "resolved";
-  if (incident.state === "ESCALATED") {
-    if (incident.activeAlarms === undefined || incident.activeAlarms > 0) return "needs_human";
-    // An escalation whose alarms all cleared is over once nothing is holding it.
-    if (!incident.hotpatch?.active) return "resolved";
-  }
-  // A request bound to an open incident needs a person, whatever the pager state.
+  if (isIncidentClosed(incident))
+    return (
+      incident.closeOutcome
+        ? falseAlarms.includes(incident.closeOutcome)
+        : incident.state === "NOT_OURS"
+    )
+      ? "false_alarm"
+      : "resolved";
+  // The pager says when it waits on a person. Only a pager that predates the flag escalates by state.
+  if (incident.waitingForHuman ?? incident.state === "ESCALATED") return "needs_human";
+  // A request bound to an open incident needs a person, whatever the pager says.
   if (incident.needsDecision) return "needs_human";
   if (
     incident.hotpatch?.active ||
@@ -286,6 +307,26 @@ export function incidentPhase(incident: IncidentStatus): IncidentPhase {
   const phase = statePhase[incident.state] ?? "active_fire";
   // A running mitigation with nothing waiting on a person is being watched, not fought.
   return phase === "active_fire" && outcome === "mitigated" ? "on_guard" : phase;
+}
+
+/**
+ * A person can overrule any open fire as a false alarm. A mitigation still in
+ * play holds that back, unless the response is itself waiting on that person.
+ * The server and every client ask this one question, so the button never
+ * offers what the pager route would refuse.
+ */
+export function canDismissIncident(
+  incident: IncidentStatus & Pick<FocusIncident, "evidenceRev" | "mitigations">,
+) {
+  const phase = incidentPhase(incident);
+  return (
+    incident.evidenceRev !== null &&
+    (phase === "active_fire" || phase === "on_guard") &&
+    ((incident.waitingForHuman ?? incident.state === "ESCALATED") ||
+      incident.mitigations.every(
+        (m) => m.status === "failed" || m.status === "reverted" || m.status === "expired",
+      ))
+  );
 }
 export const FocusSlot = Schema.Struct({
   ...target,

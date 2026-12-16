@@ -22622,7 +22622,6 @@
   "db959cbdc54ec6cf": "タスクの表示を減らす",
   "009b133f838929a2": ["残り ", ["count"], " 件のタスクを表示"],
   "fe0b29e769c8b669": "ファクトリー",
-  "8c832a04815bdfdd": "チャット",
   "5ade9ceebeaf759a": "ファクトリーは片付いています。未分類のタスクを振り分けるか、タスクグラフを開いてください。",
   "77775ee6b35132fa": "グラフを開く",
   "0568deded55114f3": "タスクと目標",
@@ -22812,5 +22811,7 @@
   "39511dc31ed48dc2": "Connect to a live server to verify incident status.",
   "92f4f8495cd2134b": "No open incidents reported by the pager.",
   "165b1e80e7911320": "Opening…",
-  "6682bba1d109880b": "Silencing…"
+  "6682bba1d109880b": "Silencing…",
+  "f242dfad85671384": "Graph",
+  "c45458479459e3f9": "Chat"
 }

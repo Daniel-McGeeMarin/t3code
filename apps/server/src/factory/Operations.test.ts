@@ -416,10 +416,16 @@ const setup = Effect.gen(function* () {
                 options.patches.push(JSON.parse(String(stdin)));
                 return respond({ silenced: true });
               }
-              if (args.at(-1)?.endsWith("/ack")) {
+              if (args.at(-1)?.endsWith("/close")) {
+                const body = JSON.parse(String(stdin));
                 writes.push(args.at(-1)!);
-                options.patches.push(JSON.parse(String(stdin)));
-                return respond({});
+                options.patches.push(body);
+                return respond({
+                  phase: "closed",
+                  close_outcome: body.outcome,
+                  closed_at: 0,
+                  evidence_rev: body.reviewed_rev + 1,
+                });
               }
               if (args.at(-1) === "incidents") {
                 yield* options.beforePager;
@@ -2164,14 +2170,17 @@ it.effect(
 );
 
 it.effect(
-  "dates cleared escalations from the last alarm and keeps only live mitigations in Watch",
+  "trusts the pager's phase, close outcome and waiting flag over alarm counts and legacy state",
   () =>
     Effect.gen(function* () {
       const { ops, options, writes, launched } = yield* setup;
-      const escalation = {
+      const fire = {
         id: 2,
         incident_key: "drain",
         state: "ESCALATED",
+        phase: "active_fire",
+        waiting_for_human: true,
+        close_outcome: null,
         evidence_rev: 5,
         fencing_token: "private",
         fault_class: "queue_delay",
@@ -2183,72 +2192,127 @@ it.effect(
         ],
         ledger: [],
       };
+      const { state: _, ...stateless } = fire;
+      const mitigation = {
+        id: 9,
+        action_kind: "move_traffic",
+        target: "pool",
+        status: "verified",
+        expires_at: 60,
+        fencing_token: "private",
+      };
+      const closed = { ...stateless, phase: "closed", waiting_for_human: false, closed_at: -120 };
       options.incidents = [
-        escalation,
-        { ...escalation, id: 3, incident_key: "empty", opened_at: 0, alarms: [] },
+        fire,
+        // A reopened fire keeps a stale close time. No legacy state comes with it.
         {
-          ...escalation,
-          id: 4,
-          incident_key: "protected",
-          ledger: [
-            {
-              id: 9,
-              action_kind: "move_traffic",
-              target: "pool",
-              status: "verified",
-              expires_at: 60,
-              fencing_token: "private",
-            },
-          ],
+          ...stateless,
+          id: 3,
+          incident_key: "reopened",
+          waiting_for_human: false,
+          closed_at: -500,
         },
+        // The flag outranks a legacy state that disagrees with it.
+        { ...fire, id: 4, incident_key: "protected", phase: "on_guard", ledger: [mitigation] },
+        { ...fire, id: 5, incident_key: "quiet", waiting_for_human: false, ledger: [mitigation] },
+        { ...closed, id: 6, incident_key: "dismissed", close_outcome: "dismissed_by_human" },
+        // A close the pager never dated is dated by its last evidence.
         {
-          ...escalation,
-          id: 5,
-          incident_key: "old",
-          alarms: [{ alarm_id: "old", cleared_at: -89999 }],
+          ...closed,
+          id: 7,
+          incident_key: "fixed",
+          close_outcome: "fixed",
+          closed_at: null,
+          last_seen: -60,
         },
+        { ...closed, id: 8, incident_key: "old", close_outcome: "fixed", closed_at: -89999 },
       ];
       const board = yield* ops.strip();
-      expect(board.incidents.map((i) => i.id)).toEqual(["protected", "one"]);
-      expect(board.incidents[0]).toMatchObject({
-        verdict: "mitigated",
+      expect(isBoard(board)).toBe(true);
+      const live = new Map(board.incidents.map((i) => [i.id, i]));
+      expect([...live.keys()].toSorted()).toEqual([
+        "drain",
+        "one",
+        "protected",
+        "quiet",
+        "reopened",
+      ]);
+      // Every alarm cleared, and it is still the fire the pager says it is.
+      expect(live.get("drain")).toMatchObject({
+        state: "ESCALATED",
+        phase: "active_fire",
+        waitingForHuman: true,
+        verdict: "needs_human",
         activeAlarms: 0,
+        closedAt: null,
+      });
+      expect(live.get("reopened")).toMatchObject({
+        state: "OPEN",
+        phase: "active_fire",
+        waitingForHuman: false,
+        verdict: "diagnosing",
+        closedAt: null,
+      });
+      expect(live.get("protected")).toMatchObject({
+        phase: "on_guard",
+        verdict: "needs_human",
         hotpatch: { active: true },
       });
-      expect(board.customerWatchHistory).toMatchObject([
-        { id: "drain", activeAlarms: 0, closedAt: "1969-12-31T23:58:00.000Z", verdict: "resolved" },
-        { id: "empty", activeAlarms: 0, verdict: "resolved" },
-      ]);
-      const action = {
-        environmentId,
-        generation: generationOf("drain", "private"),
-        evidenceRev: 5,
-      };
+      expect(live.get("quiet")).toMatchObject({ verdict: "mitigated", hotpatch: { active: true } });
       expect(
-        yield* Effect.flip(ops.graphAction({ ...action, action: "dismiss_incident" })),
-      ).toMatchObject({ status: 409 });
+        board.customerWatchHistory?.map((i) => [i.id, i.state, i.closeOutcome, i.verdict]),
+      ).toEqual([
+        ["dismissed", "CLOSED", "dismissed_by_human", "false_alarm"],
+        ["fixed", "CLOSED", "fixed", "resolved"],
+      ]);
+      expect(board.customerWatchHistory?.[0]).toMatchObject({
+        closedAt: "1969-12-31T23:58:00.000Z",
+        phase: "closed",
+      });
+      expect(JSON.stringify(board)).not.toContain("CLEARED");
+      const dismiss = (key: string) =>
+        ops.graphAction({
+          action: "dismiss_incident",
+          environmentId,
+          generation: generationOf(key, "private"),
+          evidenceRev: 5,
+        });
+      // A running mitigation holds a dismissal back, and a closed incident has none left.
+      for (const key of ["quiet", "dismissed", "fixed"])
+        expect(yield* Effect.flip(dismiss(key))).toMatchObject({ status: 409 });
       expect(writes).toEqual([]);
+      // A fire with no alarm left, and one waiting on a person over a live mitigation.
+      for (const key of ["drain", "reopened", "protected"]) yield* dismiss(key);
+      expect(writes).toEqual([
+        "incidents/drain/close",
+        "incidents/reopened/close",
+        "incidents/protected/close",
+      ]);
       yield* ops.graphAction({
-        ...action,
         action: "incident_chat",
-        generation: generationOf("protected", "private"),
+        environmentId,
+        generation: generationOf("quiet", "private"),
+        evidenceRev: 5,
       });
       expect(launched[0]?.initialMessage?.text).toContain(
         "**Active hotpatch** move traffic · pool · expires Dec 31, 1969, 4:01 PM PT",
       );
       expect(launched[0]?.initialMessage?.text).toContain("**Action needed** None right now");
+      // An expired mitigation stops holding, and the fire stays where the pager put it.
       yield* TestClock.adjust("65 seconds");
       const updated = yield* ops.strip();
-      expect(updated.incidents.map((i) => i.id)).toEqual(["one"]);
-      expect(updated.customerWatchHistory?.find((i) => i.id === "protected")).toMatchObject({
-        verdict: "resolved",
+      expect(updated.incidents.map((i) => i.id).toSorted()).toEqual([...live.keys()].toSorted());
+      expect(updated.incidents.find((i) => i.id === "quiet")).toMatchObject({
+        phase: "active_fire",
+        verdict: "diagnosing",
         hotpatch: { active: false },
+        closedAt: null,
       });
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect(
-  "launches a single requested incident chat and fences false-alarm acknowledgement to current escalations",
+  "launches a single requested incident chat and dismisses a false alarm through the close route at the reviewed revision",
   () =>
     Effect.gen(function* () {
       const { ops, options, launched, writes } = yield* setup;
@@ -2257,6 +2321,8 @@ it.effect(
           id: 2,
           incident_key: "sample",
           state: "ESCALATED",
+          phase: "active_fire",
+          waiting_for_human: true,
           evidence_rev: 3,
           fencing_token: "private",
           fault_class: "queue_delay",
@@ -2313,12 +2379,18 @@ it.effect(
         ),
       ).toMatchObject({ status: 409 });
       expect(writes).toEqual([]);
-      // A blind detector narrows coverage. It never blocks a fenced acknowledgement.
+      // A blind detector narrows coverage. It never blocks a reviewed dismissal.
       options.detectorsOk = false;
-      yield* ops.graphAction(dismiss);
-      expect(writes).toEqual(["incidents/sample/ack"]);
-      expect(options.patches).toMatchObject([
-        { state: "NOT_OURS", outcome: "false_alarm", reviewed_rev: 3, fencing_token: "private" },
+      expect(yield* ops.graphAction(dismiss)).toEqual({ environmentId, nodeId: null });
+      // The human override goes to the close route. The legacy acknowledgement refuses a War Room.
+      expect(writes).toEqual(["incidents/sample/close"]);
+      expect(options.patches).toEqual([
+        {
+          outcome: "dismissed_by_human",
+          human_override: true,
+          reviewed_rev: 3,
+          note: "Dismissed as false alarm in T3 War Room.",
+        },
       ]);
       // Silencing quiets the siren and reviews nothing. A newer revision never holds it back.
       const silence = { ...chat, action: "silence_incident", evidenceRev: 2 } as const;

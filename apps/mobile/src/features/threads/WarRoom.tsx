@@ -12,6 +12,7 @@ import {
 } from "@t3tools/client-runtime/state/focus";
 import {
   AuthOrchestrationOperateScope,
+  canDismissIncident,
   type FocusItem,
   type IncidentPhase,
   type ScopedThreadRef,
@@ -386,14 +387,7 @@ export function WarRoomCard({
   const canOperate = useEnvironmentScope(item.environmentId, AuthOrchestrationOperateScope);
   const urgent = verdict === "needs_human";
   const canChat = !!thread || (canStart && !stale);
-  const canDismiss =
-    canOperate &&
-    !stale &&
-    urgent &&
-    incident.state === "ESCALATED" &&
-    incident.evidenceRev !== null &&
-    !incident.closedAt &&
-    incident.mitigations.every((m) => m.status === "failed" || m.status === "reverted");
+  const canDismiss = canOperate && !stale && canDismissIncident(incident);
   const chat = () => (thread ? onOpen(thread) : void actions.start(item, onOpen));
   const line = watchBottomLine(item, now, m);
   const patch = incident.hotpatch;

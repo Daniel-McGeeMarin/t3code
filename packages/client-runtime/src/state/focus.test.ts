@@ -1,4 +1,5 @@
 import {
+  canDismissIncident,
   DEFAULT_FACTORY_ROSTER_SETTINGS,
   decodeSparseServerSettings,
   encodeSparseServerSettings,
@@ -7,6 +8,7 @@ import {
   RunId,
   ThreadId,
   type FactoryOpsStrip,
+  type FocusIncident,
   type FocusItem,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -502,7 +504,7 @@ describe("Focus", () => {
     expect(view.shelves.blocked.rows).toEqual([]);
     expect(selectCustomerWatch([{ ...servers[0]!, status: "unauthorized" }])).toEqual([]);
   });
-  it("keeps cleared alarms out of the red strip and pins a responder's question to its incident", () => {
+  it("reads the pager's waiting flag and close outcome before any legacy state, and pins a responder's question to its incident", () => {
     const notice = { ...item("issue", "incident"), source: "workflows" as const };
     const source = board(a, [notice]);
     const incident = {
@@ -512,9 +514,51 @@ describe("Focus", () => {
       activeAlarms: 0,
       state: "ESCALATED",
     };
-    const cleared = [live({ ...source, incidents: [incident] })];
-    expect(selectCustomerWatch(cleared)).toEqual([]);
-    expect(selectCustomerWatchHistory(cleared)[0]?.verdict).toBe("resolved");
+    const fire = { ...incident, needsDecision: false, phase: "active_fire" as const };
+    const watch = (...incidents: FocusIncident[]) =>
+      selectCustomerWatch([live({ ...board(a), incidents })]);
+    // A fire stays a fire once its alarms clear. Only the pager closes it.
+    expect(watch({ ...fire, waitingForHuman: true })).toMatchObject([
+      { verdict: "needs_human", phase: "active_fire", tone: "red" },
+    ]);
+    // The flag outranks a legacy state that disagrees. Without it, the state still escalates.
+    expect(watch({ ...fire, waitingForHuman: false })).toMatchObject([
+      { verdict: "diagnosing", phase: "active_fire", tone: "amber" },
+    ]);
+    expect(watch(fire)).toMatchObject([{ verdict: "needs_human" }]);
+    const closed = { ...fire, phase: "closed" as const, state: "CLOSED", closedAt: now };
+    const history = (closeOutcome: NonNullable<FocusIncident["closeOutcome"]>) =>
+      selectCustomerWatchHistory([
+        live({ ...board(a), customerWatchHistory: [{ ...closed, closeOutcome }] }),
+      ])[0]?.verdict;
+    expect(history("dismissed_by_human")).toBe("false_alarm");
+    expect(history("customer_code")).toBe("false_alarm");
+    expect(history("fixed")).toBe("resolved");
+    // One rule decides the dismiss button on every client and the route on the server.
+    const running = { id: "4", summary: "drain", revertible: true, expiresAt: null };
+    const holds = (status: FocusIncident["mitigations"][number]["status"]) =>
+      canDismissIncident({
+        ...fire,
+        waitingForHuman: false,
+        mitigations: [{ ...running, status }],
+      });
+    expect(canDismissIncident({ ...fire, waitingForHuman: false })).toBe(true);
+    expect(canDismissIncident({ ...fire, waitingForHuman: false, phase: "on_guard" })).toBe(true);
+    expect((["intent", "applied", "verified", "unknown"] as const).map(holds)).toEqual(
+      Array(4).fill(false),
+    );
+    expect((["failed", "reverted", "expired"] as const).map(holds)).toEqual(Array(3).fill(true));
+    // A response waiting on a person can be overruled over a running mitigation.
+    expect(
+      canDismissIncident({
+        ...fire,
+        waitingForHuman: true,
+        mitigations: [{ ...running, status: "verified" }],
+      }),
+    ).toBe(true);
+    expect(canDismissIncident({ ...fire, phase: "mitigated" })).toBe(false);
+    expect(canDismissIncident({ ...closed, closeOutcome: "fixed" })).toBe(false);
+    expect(canDismissIncident({ ...fire, evidenceRev: null })).toBe(false);
     const open = [
       live({ ...source, incidents: [{ ...incident, activeAlarms: 1, state: "OPEN" }] }),
     ];

@@ -23763,7 +23763,6 @@
   "db959cbdc54ec6cf": "Afficher moins de tâches",
   "009b133f838929a2": ["Afficher les autres tâches (", ["count"], ")"],
   "fe0b29e769c8b669": "Usine",
-  "8c832a04815bdfdd": "Discussions",
   "5ade9ceebeaf759a": "L’Usine est à jour. Triez les tâches de la section À trier ou ouvrez le graphe des tâches.",
   "77775ee6b35132fa": "Ouvrir le graphe",
   "0568deded55114f3": "Tâches et objectifs",
@@ -23953,5 +23952,7 @@
   "39511dc31ed48dc2": "Connect to a live server to verify incident status.",
   "92f4f8495cd2134b": "No open incidents reported by the pager.",
   "165b1e80e7911320": "Opening…",
-  "6682bba1d109880b": "Silencing…"
+  "6682bba1d109880b": "Silencing…",
+  "f242dfad85671384": "Graph",
+  "c45458479459e3f9": "Chat"
 }

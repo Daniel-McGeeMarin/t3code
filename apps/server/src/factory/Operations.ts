@@ -1,4 +1,5 @@
 import {
+  canDismissIncident,
   CommandId,
   incidentVerdict,
   type FocusIncident,
@@ -62,9 +63,7 @@ function incidentBrief(incident: FocusIncident, requests: readonly FocusItem[]) 
         ((item.source === "workflows" && item.incidentId === incident.id) ||
           (item.kind === "needs_human" && item.threadId === incident.threadId)),
     );
-  const canDismiss =
-    incident.evidenceRev !== null &&
-    incident.mitigations.every((m) => m.status === "failed" || m.status === "reverted");
+  const canDismiss = canDismissIncident(incident);
   const action = decision
     ? evidence(
         decision.kind === "needs_human"
@@ -276,10 +275,10 @@ export const make = Effect.gen(function* () {
       });
     if (input.action === "dismiss_incident") {
       const dismiss = dismissals?.get(incident.generation);
-      if (!dismiss || incident.state !== "ESCALATED" || incident.closedAt)
+      if (!dismiss)
         return yield* new FactoryError({
           status: 409,
-          message: "Only escalations without a pending or active mitigation can be dismissed.",
+          message: "Only an open incident without a pending or active mitigation can be dismissed.",
         });
       yield* dismiss;
       return { environmentId, nodeId: null };

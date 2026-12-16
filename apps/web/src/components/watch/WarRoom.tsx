@@ -48,7 +48,7 @@ export type WarRoomFilter = "open" | IncidentPhase;
 type Groups = Record<IncidentPhase, readonly CustomerWatchItem[]>;
 
 const focusRing =
-  "outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--wr-teal-text)";
+  "outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
 
 /**
  * A running outage clock. It ticks every second, so only a live fire mounts
@@ -78,12 +78,12 @@ export function PhaseDot({ phase, className }: { phase: IncidentPhase; className
       className={cn(
         "size-1.5 shrink-0 rounded-full",
         phase === "active_fire"
-          ? "war-room-ember bg-(--wr-crimson)"
+          ? "war-room-ember bg-status-critical"
           : phase === "on_guard"
-            ? "bg-(--wr-amber)"
+            ? "bg-status-attention"
             : phase === "mitigated"
-              ? "bg-(--wr-teal-text)"
-              : "border border-(--wr-ink-3)",
+              ? "bg-success"
+              : "border border-muted-foreground",
         className,
       )}
     />
@@ -100,8 +100,8 @@ function StatusPill({ item }: { item: CustomerWatchItem }) {
       className={cn(
         "inline-flex h-5 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-2xs font-medium whitespace-nowrap",
         urgent
-          ? "bg-(--wr-crimson) font-semibold text-(--wr-ground)"
-          : "border border-(--wr-rule) text-(--wr-ink-2)",
+          ? "bg-status-critical/15 font-semibold text-status-critical"
+          : "border border-border text-secondary-label",
       )}
     >
       {urgent ? null : <PhaseDot phase={item.phase} />}
@@ -125,11 +125,14 @@ export function WarRoomCoveragePill({
 }) {
   const gt = useGT();
   const shell =
-    "inline-flex h-5 min-w-0 items-center gap-1.5 rounded-sm border border-(--wr-rule-2) px-1.5 text-2xs text-(--wr-ink-2)";
+    "inline-flex h-5 min-w-0 items-center gap-1.5 rounded-sm border border-border px-1.5 text-2xs text-secondary-label";
   if (!fresh)
     return (
       <span role="status" data-war-room-health="offline" className={shell}>
-        <span aria-hidden className="size-1.5 shrink-0 rounded-full border border-(--wr-ink-3)" />
+        <span
+          aria-hidden
+          className="size-1.5 shrink-0 rounded-full border border-muted-foreground"
+        />
         <span className="truncate">{loading ? gt`Connecting` : gt`Offline, last known`}</span>
       </span>
     );
@@ -144,7 +147,7 @@ export function WarRoomCoveragePill({
         aria-label={gt`${{ healthy }} of ${{ total }} detectors healthy`}
         className={shell}
       >
-        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-(--wr-teal-text)" />
+        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-success" />
         <span className="font-mono tabular-nums">
           {healthy}/{total}
         </span>
@@ -165,8 +168,8 @@ export function WarRoomCoveragePill({
           className={cn(
             shell,
             blind
-              ? "border-(--wr-crimson)/45 text-(--wr-crimson)"
-              : "border-(--wr-amber)/45 text-(--wr-amber)",
+              ? "border-status-critical/45 text-status-critical"
+              : "border-status-attention/45 text-status-attention",
           )}
         />
       }
@@ -218,8 +221,8 @@ export function WarRoomFilters({
               "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs whitespace-nowrap transition-colors duration-150",
               focusRing,
               pressed
-                ? "border-(--wr-rule) bg-(--wr-well) font-medium text-foreground"
-                : "border-transparent text-(--wr-ink-2) hover:bg-(--wr-well)/70 hover:text-foreground",
+                ? "border-border bg-accent font-medium text-foreground"
+                : "border-transparent text-secondary-label hover:bg-accent/70 hover:text-foreground",
             )}
             onClick={() => onChange(id)}
           >
@@ -227,7 +230,9 @@ export function WarRoomFilters({
             <span
               className={cn(
                 "font-mono text-2xs tabular-nums",
-                id === "active_fire" && count > 0 ? "text-(--wr-crimson)" : "text-(--wr-ink-3)",
+                id === "active_fire" && count > 0
+                  ? "text-status-critical"
+                  : "text-muted-foreground",
               )}
             >
               {count}
@@ -274,11 +279,11 @@ function RailRow({
           "block w-full min-w-0 cursor-pointer rounded-md border px-2.5 py-2 text-start transition-colors duration-150",
           focusRing,
           selected && pinned
-            ? "border-(--wr-rule) bg-(--wr-well)"
+            ? "border-border bg-accent"
             : selected
               ? // Narrow, the rail stands alone and nothing is open yet, so nothing is marked.
-                "border-transparent hover:bg-(--wr-well)/60 @3xl/war:border-(--wr-rule) @3xl/war:bg-(--wr-well)"
-              : "border-transparent hover:bg-(--wr-well)/60",
+                "border-transparent hover:bg-accent/60 @3xl/war:border-border @3xl/war:bg-accent"
+              : "border-transparent hover:bg-accent/60",
           stale && "opacity-70",
         )}
         onClick={() => onSelect(incident.generation)}
@@ -289,7 +294,7 @@ function RailRow({
             {incident.title}
           </span>
           {urgent ? (
-            <span className="shrink-0 rounded-sm bg-(--wr-crimson) px-1 text-2xs/4 font-semibold text-(--wr-ground)">
+            <span className="shrink-0 rounded-sm bg-status-critical/15 px-1 text-2xs/4 font-semibold text-status-critical">
               <T>Decide</T>
             </span>
           ) : null}
@@ -297,7 +302,7 @@ function RailRow({
         <span
           className={cn(
             "mt-0.5 flex min-w-0 items-center gap-1.5 ps-3.5 font-mono text-2xs tabular-nums",
-            selected ? "text-(--wr-ink-2)" : "text-(--wr-ink-3)",
+            selected ? "text-secondary-label" : "text-muted-foreground",
           )}
         >
           {line.ongoing ? (
@@ -312,7 +317,7 @@ function RailRow({
             </>
           ) : null}
           {merged > 0 ? (
-            <span className="shrink-0 rounded-sm border border-(--wr-rule-2) px-1">
+            <span className="shrink-0 rounded-sm border border-border px-1">
               {gt`+${{ count: merged }} merged`}
             </span>
           ) : null}
@@ -369,21 +374,21 @@ export function WarRoomRail({
   return (
     <nav
       aria-label={gt`Incidents`}
-      className={cn("min-h-0 flex-col overflow-y-auto bg-(--wr-panel)/60 px-1.5 py-2", className)}
+      className={cn("min-h-0 flex-col overflow-y-auto bg-card/40 px-1.5 py-2", className)}
       onKeyDown={walk}
     >
       {loading && !listed ? (
         <div aria-hidden className="space-y-3 px-2.5 py-2 motion-safe:animate-pulse">
           {[0, 1, 2].map((row) => (
             <div key={row} className="space-y-1.5">
-              <div className="h-3 w-3/5 rounded-sm bg-(--wr-well)" />
-              <div className="h-2.5 w-2/5 rounded-sm bg-(--wr-well)" />
+              <div className="h-3 w-3/5 rounded-sm bg-muted" />
+              <div className="h-2.5 w-2/5 rounded-sm bg-muted" />
             </div>
           ))}
         </div>
       ) : null}
       {!loading && (filter === "open" ? open === 0 : listed === 0) ? (
-        <p role="status" className="px-2.5 py-2 text-xs text-(--wr-ink-3)">
+        <p role="status" className="px-2.5 py-2 text-xs text-muted-foreground">
           {filter === "open" ? gt`No open incidents.` : gt`Nothing in this phase.`}
         </p>
       ) : null}
@@ -406,7 +411,7 @@ export function WarRoomRail({
         );
         return (
           <section key={phase} data-war-room-group={phase} className="mb-2 last:mb-0">
-            <h2 className="text-2xs font-medium text-(--wr-ink-3)">
+            <h2 className="text-2xs font-medium text-muted-foreground">
               {collapsible ? (
                 <button
                   type="button"
@@ -459,7 +464,7 @@ function Section({ label, name, children }: { label: string; name: string; child
       data-war-room-section={name}
       className="grid gap-x-6 gap-y-1.5 border-t border-border py-4 @2xl/bench:grid-cols-[8.5rem_minmax(0,1fr)]"
     >
-      <h3 className="text-xs/5 font-medium text-(--wr-ink-3)">{label}</h3>
+      <h3 className="text-xs/5 font-medium text-muted-foreground">{label}</h3>
       <div className="min-w-0 text-sm/5">{children}</div>
     </section>
   );
@@ -476,7 +481,7 @@ function ReasonForm({
 }) {
   return (
     <div className="space-y-2">
-      <label className="grid gap-1 text-xs text-(--wr-ink-2)">
+      <label className="grid gap-1 text-xs text-secondary-label">
         <span>{label}</span>
         <Textarea
           size="sm"
@@ -525,9 +530,9 @@ function DecisionCard({ item, onOpenChat }: { item: FocusItem; onOpenChat: () =>
     return (
       <p
         role="status"
-        className="flex items-center gap-2 rounded-lg border border-border bg-(--wr-panel) px-4 py-3 text-sm text-(--wr-ink-2)"
+        className="flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-3 text-sm text-secondary-label"
       >
-        <CheckIcon aria-hidden className="size-3.5 text-(--wr-teal-text)" />
+        <CheckIcon aria-hidden className="size-3.5 text-success-foreground" />
         <T>Answer sent. The responder is continuing.</T>
       </p>
     );
@@ -535,11 +540,11 @@ function DecisionCard({ item, onOpenChat }: { item: FocusItem; onOpenChat: () =>
     <section
       aria-label={gt`Decision needed`}
       data-war-room-decision=""
-      className="space-y-3 rounded-lg border border-(--wr-crimson)/50 bg-(--wr-panel) px-4 py-3.5"
+      className="space-y-3 rounded-lg border border-status-critical/50 bg-card px-4 py-3.5"
     >
       <header className="space-y-1">
-        <p className="flex items-center gap-2 text-2xs font-semibold text-(--wr-crimson)">
-          <span aria-hidden className="size-1.5 rounded-full bg-(--wr-crimson)" />
+        <p className="flex items-center gap-2 text-2xs font-semibold text-status-critical">
+          <span aria-hidden className="size-1.5 rounded-full bg-status-critical" />
           {raisedHand ? <T>The responder is asking for you</T> : <T>Decision needed</T>}
         </p>
         {raisedHand ? null : (
@@ -549,15 +554,15 @@ function DecisionCard({ item, onOpenChat }: { item: FocusItem; onOpenChat: () =>
         )}
         {detail && detail !== recommended?.label ? (
           <p
-            className="max-w-[72ch] text-sm/5 whitespace-pre-line text-(--wr-ink-2) wrap-anywhere"
+            className="max-w-[72ch] text-sm/5 whitespace-pre-line text-secondary-label wrap-anywhere"
             dir="auto"
           >
             {detail}
           </p>
         ) : null}
         {item.consequenceOfDelay && !raisedHand ? (
-          <p className="max-w-[72ch] text-xs/5 text-(--wr-ink-3) wrap-anywhere">
-            <span className="me-1.5 font-medium text-(--wr-ink-2)">
+          <p className="max-w-[72ch] text-xs/5 text-muted-foreground wrap-anywhere">
+            <span className="me-1.5 font-medium text-secondary-label">
               <T>If this waits</T>
             </span>
             <bdi>{item.consequenceOfDelay}</bdi>
@@ -592,7 +597,7 @@ function DecisionCard({ item, onOpenChat }: { item: FocusItem; onOpenChat: () =>
                   focusRing,
                   option.recommended
                     ? "border-primary bg-primary font-medium text-primary-foreground hover:bg-primary/90"
-                    : "border-(--wr-rule) hover:bg-(--wr-well)",
+                    : "border-border hover:bg-accent",
                 )}
                 onClick={() => answer.choose(option)}
               >
@@ -613,12 +618,12 @@ function DecisionCard({ item, onOpenChat }: { item: FocusItem; onOpenChat: () =>
         </ol>
       )}
       {!canOperate && !raisedHand ? (
-        <p className="text-xs text-(--wr-ink-3)">
+        <p className="text-xs text-muted-foreground">
           <T>You have read-only access</T>
         </p>
       ) : null}
       {answer.error ? (
-        <p role="alert" className="text-xs text-(--wr-crimson)">
+        <p role="alert" className="text-xs text-status-critical">
           {answer.error}
         </p>
       ) : null}
@@ -634,7 +639,7 @@ function UndoControl({ item }: { item: FocusItem }) {
   if (!option) return null;
   if (answer.state === "saved")
     return (
-      <span role="status" className="text-xs text-(--wr-ink-3)">
+      <span role="status" className="text-xs text-muted-foreground">
         <T>Undo sent</T>
       </span>
     );
@@ -660,7 +665,7 @@ function UndoControl({ item }: { item: FocusItem }) {
         </Button>
       )}
       {answer.error ? (
-        <p role="alert" className="basis-full text-xs text-(--wr-crimson)">
+        <p role="alert" className="basis-full text-xs text-status-critical">
           {answer.error}
         </p>
       ) : null}
@@ -700,26 +705,24 @@ function Levers({ item, now }: { item: CustomerWatchItem; now: string }) {
             data-war-room-lever={lever.status}
             className={cn(
               "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1",
-              !holding && "text-(--wr-ink-3)",
+              !holding && "text-muted-foreground",
             )}
           >
             <span className="min-w-0 font-mono text-xs wrap-anywhere">{lever.summary}</span>
             <span
               className={cn(
-                "inline-flex h-5 shrink-0 items-center gap-1.5 rounded-sm border border-(--wr-rule-2) px-1.5 text-2xs font-medium",
-                holding ? "text-(--wr-ink-2)" : "text-(--wr-ink-3)",
+                "inline-flex h-5 shrink-0 items-center gap-1.5 rounded-sm border border-border px-1.5 text-2xs font-medium",
+                holding ? "text-secondary-label" : "text-muted-foreground",
               )}
             >
-              {holding ? (
-                <span aria-hidden className="size-1.5 rounded-full bg-(--wr-teal-text)" />
-              ) : null}
+              {holding ? <span aria-hidden className="size-1.5 rounded-full bg-success" /> : null}
               {holding || open ? labels[lever.status] : gt`No longer active`}
             </span>
             {expiry ? (
               <span
                 className={cn(
                   "shrink-0 font-mono text-xs tabular-nums",
-                  expiry.late ? "text-(--wr-crimson)" : "text-(--wr-ink-3)",
+                  expiry.late ? "text-status-critical" : "text-muted-foreground",
                 )}
               >
                 {expiry.late ? gt`Expiry passed` : gt`Expires ${{ duration: expiry.text }}`}
@@ -738,13 +741,16 @@ function Fix({ item, onOpenFix }: { item: CustomerWatchItem; onOpenFix: () => vo
   const { fix, hotpatch } = item.incident;
   const status = fix?.status ? watchFixStatusLabel(fix.status, m) : null;
   const pill =
-    "inline-flex h-6 min-w-0 items-center gap-1.5 rounded-md border border-(--wr-rule) px-2 text-xs font-medium";
+    "inline-flex h-6 min-w-0 items-center gap-1.5 rounded-md border border-border px-2 text-xs font-medium";
   const label = fix ? (
     <>
-      <PullRequestGlyph.pullRequest aria-hidden className="size-3.5 shrink-0 text-(--wr-ink-3)" />
+      <PullRequestGlyph.pullRequest
+        aria-hidden
+        className="size-3.5 shrink-0 text-muted-foreground"
+      />
       <span className="truncate">{fix.label}</span>
       {status ? (
-        <span className="shrink-0 border-s border-(--wr-rule) ps-1.5 text-(--wr-teal-text)">
+        <span className="shrink-0 border-s border-border ps-1.5 text-success-foreground">
           {status}
         </span>
       ) : null}
@@ -758,10 +764,10 @@ function Fix({ item, onOpenFix }: { item: CustomerWatchItem; onOpenFix: () => vo
           target="_blank"
           rel="noopener noreferrer"
           data-war-room-fix=""
-          className={cn(pill, focusRing, "transition-colors duration-150 hover:bg-(--wr-well)")}
+          className={cn(pill, focusRing, "transition-colors duration-150 hover:bg-accent")}
         >
           {label}
-          <ExternalLinkIcon aria-hidden className="size-3 shrink-0 text-(--wr-ink-3)" />
+          <ExternalLinkIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
         </a>
       ) : fix ? (
         <span data-war-room-fix="" className={pill}>
@@ -796,8 +802,7 @@ export function WarRoomWorkbench({
   const m = useMessages();
   const actions = useWatchActions(item);
   const [confirmDismiss, setConfirmDismiss] = useState(false);
-  const { incident, verdict, phase, stale, decision, environmentId } = item;
-  const urgent = verdict === "needs_human";
+  const { incident, phase, stale, decision, environmentId } = item;
   const line = watchBottomLine(item, now, m);
   const customers = incident.bottomLine?.customers.length || (incident.customerName ? 1 : 0);
   const jobs = incident.bottomLine?.affectedJobs ?? null;
@@ -822,7 +827,7 @@ export function WarRoomWorkbench({
           <button
             type="button"
             className={cn(
-              "mb-4 inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md text-xs text-(--wr-ink-2) hover:text-foreground @3xl/war:hidden",
+              "mb-4 inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md text-xs text-secondary-label hover:text-foreground @3xl/war:hidden",
               focusRing,
             )}
             onClick={onBack}
@@ -839,14 +844,14 @@ export function WarRoomWorkbench({
             </h2>
             <p className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
               <StatusPill item={item} />
-              <span className="font-mono text-xs text-(--wr-ink-2) tabular-nums">
+              <span className="font-mono text-xs text-secondary-label tabular-nums">
                 {line.window}
                 {line.ongoing ? (
                   <>
                     {" · "}
                     <OutageClock
                       since={watchStartedAt(incident)}
-                      className="font-semibold text-(--wr-crimson)"
+                      className="font-semibold text-status-critical"
                     />
                   </>
                 ) : line.duration ? (
@@ -857,12 +862,12 @@ export function WarRoomWorkbench({
                 ) : null}
               </span>
               {phase === "active_fire" && !incident.mitigations.some(leverHolding) ? (
-                <span className="text-xs text-(--wr-ink-3)">
+                <span className="text-xs text-muted-foreground">
                   <T>No lever applied yet</T>
                 </span>
               ) : null}
               {stale ? (
-                <span className="text-xs text-(--wr-ink-3)">
+                <span className="text-xs text-muted-foreground">
                   <T>Last known</T>
                 </span>
               ) : null}
@@ -875,11 +880,11 @@ export function WarRoomWorkbench({
                   key={label}
                   className="min-w-0 flex-1 border-s border-border px-4 py-3 first:border-s-0 first:ps-0"
                 >
-                  <dt className="text-2xs/4 text-(--wr-ink-3)">{label}</dt>
+                  <dt className="text-2xs/4 text-muted-foreground">{label}</dt>
                   <dd className="mt-0.5 flex min-w-0 items-baseline gap-2">
                     <span className="font-mono text-lg/6 font-medium tabular-nums">{value}</span>
                     {detail ? (
-                      <span className="line-clamp-2 text-xs/4 text-(--wr-ink-2) wrap-anywhere">
+                      <span className="line-clamp-2 text-xs/4 text-secondary-label wrap-anywhere">
                         {detail}
                       </span>
                     ) : null}
@@ -927,7 +932,7 @@ export function WarRoomWorkbench({
                     </span>
                     <time
                       dateTime={child.startedAt}
-                      className="shrink-0 font-mono text-xs text-(--wr-ink-3) tabular-nums"
+                      className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums"
                     >
                       {focusTime(child.startedAt, true)}
                     </time>
@@ -940,7 +945,7 @@ export function WarRoomWorkbench({
       </div>
       <footer
         data-war-room-actions=""
-        className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-(--wr-panel) px-5 py-2.5 @2xl/bench:px-8"
+        className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-card px-5 py-2.5 @2xl/bench:px-8"
       >
         {/* A linked chat opens at once. Starting one is a remote call, so the button says so. */}
         <Button
@@ -955,9 +960,9 @@ export function WarRoomWorkbench({
         {actions.silenced ? (
           <span
             role="status"
-            className="inline-flex h-7 items-center gap-1.5 px-2 text-xs font-medium text-(--wr-ink-2)"
+            className="inline-flex h-7 items-center gap-1.5 px-2 text-xs font-medium text-secondary-label"
           >
-            <CheckIcon aria-hidden className="size-3.5 text-(--wr-teal-text)" />
+            <CheckIcon aria-hidden className="size-3.5 text-success-foreground" />
             <T>Alarm silenced</T>
           </span>
         ) : actions.canSilence ? (
@@ -972,7 +977,7 @@ export function WarRoomWorkbench({
             {silencing ? <T>Silencing…</T> : <T>Silence alarm</T>}
           </Button>
         ) : null}
-        {urgent && actions.canDismiss ? (
+        {actions.canDismiss ? (
           <div className="ms-auto flex flex-wrap items-center gap-2">
             {confirmDismiss ? (
               <>
@@ -1031,12 +1036,12 @@ export function WarRoomAllClear({
     >
       <span
         className={cn(
-          "flex size-11 items-center justify-center rounded-lg border bg-(--wr-panel)",
+          "flex size-11 items-center justify-center rounded-lg border bg-card",
           fresh && !degraded.length
-            ? "border-(--wr-teal-text)/35 text-(--wr-teal-text)"
+            ? "border-success-foreground/35 text-success-foreground"
             : fresh
-              ? "border-(--wr-amber)/40 text-(--wr-amber)"
-              : "border-(--wr-rule) text-(--wr-ink-3)",
+              ? "border-status-attention/40 text-status-attention"
+              : "border-border text-muted-foreground",
         )}
       >
         <Icon aria-hidden className="size-5" />
@@ -1051,7 +1056,7 @@ export function WarRoomAllClear({
             <T>Incident status is not verified</T>
           )}
         </h2>
-        <p className="mx-auto max-w-[52ch] text-sm/5 text-(--wr-ink-2)">
+        <p className="mx-auto max-w-[52ch] text-sm/5 text-secondary-label">
           {!fresh ? (
             loading ? (
               <T>Reading the pager.</T>

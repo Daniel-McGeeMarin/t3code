@@ -317,8 +317,13 @@ export function FocusSwitch({
     ) : (
       label
     );
+  // A page tab is a mark alone, so its tooltip names it and its shortcut.
+  const tip = (name: string, command: "graph.toggle" | "warRoom.toggle") => {
+    const shortcut = keybindings ? shortcutLabelForCommand(keybindings, command) : null;
+    return shortcut ? `${name} (${shortcut})` : name;
+  };
   return (
-    <div className="@container/switch mx-1 mt-1.5 mb-1" data-thread-selection-safe>
+    <div className="mx-1 mt-1.5 mb-1" data-thread-selection-safe>
       <ToggleGroup
         className="w-full"
         size="segmented-dense"
@@ -330,41 +335,49 @@ export function FocusSwitch({
           if (value[0]) focus.select(value[0]);
         }}
       >
-        {/* Four labels share the row by their own width, so the longest one never clips. */}
-        <Toggle className="flex-auto" value="focus">
+        {/* The two sidebar views share the row as words. The two pages sit beside them as marks. */}
+        <Toggle className="flex-1" value="focus">
           {renderTab(<T>Factory</T>, factoryHint)}
         </Toggle>
-        <Toggle className="flex-auto" value="all">
-          {renderTab(<T>Chats</T>, chatsHint)}
+        <Toggle className="flex-1" value="all">
+          {renderTab(<T>Chat</T>, chatsHint)}
         </Toggle>
-        <Toggle className="flex-auto" value="graph">
-          {renderTab(<T>Graph</T>, graphHint)}
-        </Toggle>
-        <Toggle
-          className="flex-auto"
-          value="warRoom"
-          aria-label={gt`War Room`}
-          data-war-room-tab=""
+        <SharedTooltipTrigger
+          label={tip(gt`Graph`, "graph.toggle")}
+          side="bottom"
+          render={
+            <Toggle
+              className="min-w-8 flex-none"
+              value="graph"
+              aria-label={gt`Graph`}
+              data-graph-tab=""
+            />
+          }
         >
-          {renderTab(
-            // The narrowest sidebar has no room for a fourth word, so it shows the mark alone.
-            <>
-              <ShieldAlertIcon aria-hidden className="size-3.5 @4xs/switch:hidden" />
-              <span className="hidden @4xs/switch:inline">
-                <T>War Room</T>
-              </span>
-            </>,
-            warRoomHint,
-          )}
+          {renderTab(<WorkflowIcon aria-hidden className="size-3.5" />, graphHint)}
+        </SharedTooltipTrigger>
+        <SharedTooltipTrigger
+          label={tip(gt`War Room`, "warRoom.toggle")}
+          side="bottom"
+          render={
+            <Toggle
+              className="min-w-8 flex-none"
+              value="warRoom"
+              aria-label={gt`War Room`}
+              data-war-room-tab=""
+            />
+          }
+        >
+          {renderTab(<ShieldAlertIcon aria-hidden className="size-3.5" />, warRoomHint)}
           {alert ? (
             <span
               data-war-room-alert=""
               aria-label={gt`An incident needs attention`}
               role="img"
-              className="size-1.5 shrink-0 rounded-full bg-status-critical"
+              className="absolute end-0.5 top-0.5 size-1.5 rounded-full bg-status-critical"
             />
           ) : null}
-        </Toggle>
+        </SharedTooltipTrigger>
       </ToggleGroup>
     </div>
   );

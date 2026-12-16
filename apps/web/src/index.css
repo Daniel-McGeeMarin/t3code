@@ -192,9 +192,6 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 }
 
 @theme inline {
-  /* One step below Tailwind's smallest container (3xs, 16rem): the sidebar's own
-     minimum width, where a fourth tab label no longer fits. */
-  --container-4xs: 14rem;
   /* Two steps below Tailwind's text-xs (12px) for dense UI: metadata rows,
      badges, counters, keyboard hints and diagnostics tables. 2xs is 11px,
      3xs is 10px. Provider icon overlays use 4xs (8px) and 5xs (7px) to fit
@@ -2927,107 +2924,6 @@ code {
   outline: none;
 }
 
-/* War Room: Graphide brand v3. Speckled Graphite in dark, Sandstone in light
-   (graphide-brand palette/v1.2.json). The scope remaps the shared tokens, so
-   the app's own buttons, fields and markdown render in the brand inside it.
-   Crimson and amber are state colors only: a decision owed, a fire, a blind detector. */
-.war-room,
-.war-room-strip {
-  --wr-crimson: light-dark(#a4453a, #e07a6a);
-  --wr-amber: light-dark(#7a5a14, #d6ab5f);
-  --wr-teal-text: light-dark(#2e685f, #6eb8ac);
-  --font-mono:
-    "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-}
-.war-room {
-  --wr-ground: light-dark(#e7e2d8, #111211);
-  --wr-panel: light-dark(#f3efe6, #181a19);
-  --wr-well: light-dark(#ddd7ca, #1f2220);
-  --wr-ink-2: light-dark(#4d4c49, #b6b5b0);
-  --wr-ink-3: light-dark(#63625f, #8f8e89);
-  --wr-rule: light-dark(#c9c1b1, rgb(255 255 255 / 12%));
-  --wr-rule-2: light-dark(#d6cfc1, rgb(255 255 255 / 8%));
-  --wr-speck: light-dark(rgb(39 38 36 / 7%), rgb(255 255 255 / 5.5%));
-  --wr-speck-2: light-dark(rgb(39 38 36 / 4%), rgb(255 255 255 / 3%));
-
-  --radius: 0.5rem;
-  --control-radius: var(--radius-md);
-  --background: var(--wr-ground);
-  --foreground: light-dark(#272624, #eceae4);
-  --card: var(--wr-panel);
-  --card-foreground: var(--foreground);
-  --popover: var(--wr-well);
-  --popover-foreground: var(--foreground);
-  --primary: light-dark(#3f8579, #529489);
-  --primary-foreground: light-dark(#f3efe6, #0d1211);
-  --secondary: var(--wr-well);
-  --secondary-foreground: var(--foreground);
-  --muted: var(--wr-well);
-  --muted-foreground: var(--wr-ink-3);
-  --accent: var(--wr-well);
-  --accent-foreground: var(--foreground);
-  --border: var(--wr-rule-2);
-  --input: var(--wr-rule);
-  --ring: var(--wr-teal-text);
-  /* Utilities read the contrast-adjusted tokens, which resolve at the root.
-     The brand pairs already meet AA, so the scope pins them directly. */
-  --contrast-foreground: var(--foreground);
-  --contrast-card-foreground: var(--foreground);
-  --contrast-popover-foreground: var(--foreground);
-  --contrast-secondary-foreground: var(--foreground);
-  --contrast-accent-foreground: var(--foreground);
-  --contrast-muted-foreground: var(--wr-ink-3);
-  --contrast-placeholder: var(--wr-ink-3);
-  --contrast-secondary-label: var(--wr-ink-3);
-  --contrast-icon-muted: var(--wr-ink-3);
-  --contrast-border: var(--wr-rule-2);
-  --contrast-input: var(--wr-rule);
-  --contrast-accent: var(--wr-well);
-  --contrast-ring: var(--wr-teal-text);
-  --error: var(--wr-crimson);
-  --error-foreground: var(--wr-crimson);
-  --destructive: var(--wr-crimson);
-  --destructive-foreground: var(--wr-crimson);
-  --success: light-dark(#3f8579, #529489);
-  --success-foreground: var(--wr-teal-text);
-  --toolbar-background: transparent;
-  --font-sans:
-    "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-
-  color: var(--foreground);
-  font-family: var(--font-sans);
-  font-feature-settings: "tnum" 0;
-  background-color: var(--wr-ground);
-  /* Two mineral layers on tiles of coprime size, so the grain never reads as a grid. */
-  background-image:
-    radial-gradient(circle at 11px 17px, var(--wr-speck) 0.6px, transparent 1.1px),
-    radial-gradient(circle at 47px 6px, var(--wr-speck) 0.5px, transparent 1px),
-    radial-gradient(circle at 71px 53px, var(--wr-speck) 0.7px, transparent 1.2px),
-    radial-gradient(circle at 29px 79px, var(--wr-speck) 0.5px, transparent 1px),
-    radial-gradient(circle at 83px 88px, var(--wr-speck) 0.6px, transparent 1.1px),
-    radial-gradient(circle at 23px 41px, var(--wr-speck-2) 0.9px, transparent 1.6px),
-    radial-gradient(circle at 97px 19px, var(--wr-speck-2) 1px, transparent 1.7px),
-    radial-gradient(circle at 61px 103px, var(--wr-speck-2) 0.8px, transparent 1.5px),
-    radial-gradient(circle at 119px 71px, var(--wr-speck-2) 1px, transparent 1.7px);
-  background-size:
-    97px 101px,
-    97px 101px,
-    97px 101px,
-    97px 101px,
-    97px 101px,
-    131px 127px,
-    131px 127px,
-    131px 127px,
-    131px 127px;
-  scrollbar-color: var(--wr-rule) transparent;
-}
-.war-room ::selection {
-  background: color-mix(in srgb, var(--primary) 38%, transparent);
-  color: var(--foreground);
-}
-.war-room :focus-visible {
-  outline-color: var(--wr-teal-text);
-}
 /* A live fire breathes once every two seconds. Nothing else in the room moves. */
 @keyframes war-room-ember {
   0%,

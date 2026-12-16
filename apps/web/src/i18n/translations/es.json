@@ -23656,7 +23656,6 @@
   "db959cbdc54ec6cf": "Mostrar menos tareas",
   "009b133f838929a2": ["Ver más tareas (", ["count"], ")"],
   "fe0b29e769c8b669": "Fábrica",
-  "8c832a04815bdfdd": "Chats",
   "5ade9ceebeaf759a": "La Fábrica está despejada. Clasifica las tareas de Entrada o abre el grafo de tareas.",
   "77775ee6b35132fa": "Abrir grafo",
   "0568deded55114f3": "Tareas y objetivos",
@@ -23846,5 +23845,7 @@
   "39511dc31ed48dc2": "Connect to a live server to verify incident status.",
   "92f4f8495cd2134b": "No open incidents reported by the pager.",
   "165b1e80e7911320": "Opening…",
-  "6682bba1d109880b": "Silencing…"
+  "6682bba1d109880b": "Silencing…",
+  "f242dfad85671384": "Graph",
+  "c45458479459e3f9": "Chat"
 }

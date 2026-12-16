@@ -779,7 +779,7 @@ it("opens a task-only graph with Alt+G, traces both directions, filters and retu
   );
   await userEvent.keyboard("{Alt>}w{/Alt}");
   await expect
-    .element(page.getByRole("button", { name: "Chats", exact: true }))
+    .element(page.getByRole("button", { name: "Chat", exact: true }))
     .toHaveAttribute("aria-pressed", "true");
   await userEvent.keyboard("{Alt>}q{/Alt}");
   await expect
@@ -1198,7 +1198,7 @@ it("keeps all shelves, the fire strip and a cached review accessible at the narr
   expect(screen.container.querySelector("[data-watch]")).toBeNull();
   expect(screen.container.querySelector("[data-war-room-alert]")).not.toBeNull();
   using _clock = afterSidebarShift();
-  // The strip belongs to no tab: Chats shows it exactly as Factory does.
+  // The strip belongs to no tab: Chat shows it exactly as Factory does.
   await userEvent.keyboard("{Alt>}a{/Alt}");
   await expect.element(lineupHeader()).not.toBeInTheDocument();
   expect(fires()).toEqual(["sync", "queue"]);
@@ -1327,6 +1327,13 @@ it("keeps quiet incidents in history and opens a cleared notification at the mat
   state.board = { ...state.board, incidents: [], customerWatchHistory: [closed] };
   await using screen = await openFocus(294, { focusApi });
   await expect.element(button("War Room")).toBeVisible();
+  // The two pages are marks beside the two words: named for a screen reader, labeled on hover.
+  await expect.element(button("Graph")).toBeVisible();
+  await expect.element(button("Chat")).toBeVisible();
+  for (const tab of ["graph", "war-room"])
+    expect(screen.container.querySelector(`[data-${tab}-tab]`)?.textContent).toBe("");
+  await button("War Room").hover();
+  await expect.element(page.getByText(/^War Room \(.+\)$/)).toBeVisible();
   await expect.element(lineupHeader()).toBeVisible();
   refresh();
   await vi.waitFor(() =>

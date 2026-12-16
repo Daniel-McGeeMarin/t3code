@@ -3,6 +3,7 @@ import {
   hasChangeSummary,
   incidentPhase,
   incidentVerdict,
+  isIncidentClosed,
   MAX_FACTORY_ROSTER_SIZE,
   MIN_FACTORY_ROSTER_SIZE,
 } from "@t3tools/contracts";
@@ -1355,8 +1356,7 @@ export function selectFocus(input: {
     for (const i of board.incidents)
       if (
         i.threadId &&
-        !i.closedAt &&
-        !["CLOSED", "CLEARED", "NOT_OURS"].includes(i.state) &&
+        !isIncidentClosed(i) &&
         (!i.environmentId || i.environmentId === environmentId)
       )
         incidents.add(scopedThreadKey({ environmentId, threadId: i.threadId }));
@@ -1398,12 +1398,7 @@ export function selectFocus(input: {
       if (item.staleEvidence) missing.add("blocked");
       if (
         item.incidentId &&
-        board.incidents.some(
-          (i) =>
-            i.id === item.incidentId &&
-            !i.closedAt &&
-            !["CLOSED", "CLEARED", "NOT_OURS"].includes(i.state),
-        )
+        board.incidents.some((i) => i.id === item.incidentId && !isIncidentClosed(i))
       ) {
         incidents.add(key);
         continue;
