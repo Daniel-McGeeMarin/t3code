@@ -491,6 +491,39 @@ it.layer(
       }),
   );
 
+  it.effect.skipIf(!symlinksSupported || process.platform === "win32" || process.getuid?.() === 0)(
+    "falls back to a manual sudo command when an npm global prefix is not writable",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = yield* makeTempDir("t3-readonly-npm-prefix");
+        const link = linkIntoPackage(tempDir, "package-tool", [
+          "lib",
+          "node_modules",
+          "@example",
+          "package-tool",
+        ]);
+        const nodeModulesDir = NodePath.join(tempDir, "lib", "node_modules");
+        NodeFS.chmodSync(nodeModulesDir, 0o555);
+        try {
+          const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+            packageToolUpdate,
+            {
+              binaryPath: link,
+              env: { PATH: NodePath.join(tempDir, "bin") },
+            },
+          ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
+
+          expect(capabilities.update).toBeNull();
+          expect(capabilities.manualCommand).toBe(
+            `sudo npm install -g --prefix ${tempDir} --allow-scripts=@example/package-tool @example/package-tool@latest`,
+          );
+          expect(capabilities.latestVersionCacheKey).toContain("npm-global");
+        } finally {
+          NodeFS.chmodSync(nodeModulesDir, 0o755);
+        }
+      }),
+  );
+
   // Omarchy puts a plain-script dispatcher first on PATH; it drops its own folder from PATH and execs the next match.
   it.effect.skipIf(!symlinksSupported)(
     "sees past Omarchy's account dispatcher to the npm install it runs",

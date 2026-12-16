@@ -1111,36 +1111,59 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
   if (npmPrefix) {
     npmProviderPackageNames.add(packageName);
     const services = yield* Effect.context<ProviderMaintenanceResolverServices>();
+    const updateArgs = [
+      "install",
+      "-g",
+      "--prefix",
+      npmPrefix,
+      `--allow-scripts=${packageName}`,
+      `${packageName}@latest`,
+    ];
+    const lookupLatestVersion = resolveNpmGlobalLatestVersion(
+      packageName,
+      npmPrefix,
+      context.env,
+    ).pipe(Effect.provideContext(services));
+    const latestVersionCacheKey = [
+      "npm-global",
+      normalizeCommandPath(npmPrefix),
+      packageName,
+      environmentCacheKey(context.env),
+    ].join("\0");
+    if (!(yield* isNpmGlobalPrefixWritable(npmPrefix, context.platform))) {
+      const manualArgs =
+        context.platform === "win32"
+          ? ["npm", ...updateArgs]
+          : ["sudo", "npm", ...updateArgs];
+      return {
+        ...makeManualOnlyProviderMaintenanceCapabilities({
+          provider: definition.provider,
+          packageName,
+          installPath: context.realCommandPath,
+          lookupLatestVersion,
+          manualCommand: manualArgs
+            .map((arg) => quoteShellWord(arg, context.platform))
+            .join(" "),
+        }),
+        latestVersionCacheKey,
+      };
+    }
     // npm 12 requires script approval to install native binaries; older npm only warns about the flag.
     const capabilities = makeProviderMaintenanceCapabilities({
       provider: definition.provider,
       packageName,
       updateExecutable: "npm",
-      updateArgs: [
-        "install",
-        "-g",
-        "--prefix",
-        npmPrefix,
-        `--allow-scripts=${packageName}`,
-        `${packageName}@latest`,
-      ],
+      updateArgs,
       updateLockKey: `npm-global:${normalizeCommandPath(npmPrefix)}`,
       env: context.env,
       // Inside min-release-age `@latest` installs an older release than the
       // registry's tag, so only npm's own answer is worth advertising.
       latestVersion: null,
-      lookupLatestVersion: resolveNpmGlobalLatestVersion(packageName, npmPrefix, context.env).pipe(
-        Effect.provideContext(services),
-      ),
+      lookupLatestVersion,
     });
     return {
       ...capabilities,
-      latestVersionCacheKey: [
-        "npm-global",
-        normalizeCommandPath(npmPrefix),
-        packageName,
-        environmentCacheKey(context.env),
-      ].join("\0"),
+      latestVersionCacheKey,
     };
   }
 
@@ -1291,6 +1314,28 @@ const isVoltaPackageInstall = Effect.fn("isVoltaPackageInstall")(function* (
     script === "@echo off\nvolta run %~n0 %*" ||
     script === '#!/bin/bash\nvolta run "$(basename $0)" "$@"'
   );
+});
+
+const isNpmGlobalPrefixWritable = Effect.fn("isNpmGlobalPrefixWritable")(function* (
+  npmPrefix: string,
+  platform: NodeJS.Platform,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const dirs =
+    platform === "win32"
+      ? [path.join(npmPrefix, "node_modules"), npmPrefix]
+      : [path.join(npmPrefix, "lib", "node_modules"), path.join(npmPrefix, "bin")];
+  for (const dir of dirs) {
+    const exists = yield* fileSystem.exists(dir).pipe(Effect.orElseSucceed(() => false));
+    if (!exists) continue;
+    const writable = yield* fileSystem.access(dir, { writable: true }).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!writable) return false;
+  }
+  return true;
 });
 
 const resolveNpmGlobalPrefix = Effect.fn("resolveNpmGlobalPrefix")(function* (
