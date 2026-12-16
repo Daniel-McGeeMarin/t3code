@@ -105,20 +105,46 @@ function defaultKeybinding(command: KeybindingRule["command"], key: string): Key
   return rule;
 }
 
-const graphMigration = "graph.toggle:alt+e";
-const isLegacyGraph = Schema.is(
-  Schema.Struct({
-    key: Schema.Literal("alt+g"),
-    command: Schema.Literal("graph.toggle"),
-    when: Schema.Literal("!terminalFocus"),
-  }),
-);
 const hasKey = Schema.is(Schema.Struct({ key: Schema.String }));
 
-function migrateGraphShortcut(entries: readonly unknown[]) {
-  const index = entries.findIndex(isLegacyGraph);
+interface ShortcutMigration {
+  readonly id: string;
+  readonly matchesLegacy: (entry: unknown) => boolean;
+  readonly command: KeybindingRule["command"];
+  readonly nextKey: string;
+}
+
+const SHORTCUT_MIGRATIONS: ReadonlyArray<ShortcutMigration> = [
+  {
+    id: "graph.toggle:alt+e",
+    matchesLegacy: Schema.is(
+      Schema.Struct({
+        key: Schema.Literal("alt+g"),
+        command: Schema.Literal("graph.toggle"),
+        when: Schema.Literal("!terminalFocus"),
+      }),
+    ),
+    command: "graph.toggle",
+    nextKey: "alt+e",
+  },
+  {
+    id: "composer.dictation:alt+x",
+    matchesLegacy: Schema.is(
+      Schema.Struct({
+        key: Schema.Literal("mod+shift+d"),
+        command: Schema.Literal("composer.dictation"),
+        when: Schema.Literal("!terminalFocus"),
+      }),
+    ),
+    command: "composer.dictation",
+    nextKey: "alt+x",
+  },
+];
+
+function applyShortcutMigration(entries: readonly unknown[], migration: ShortcutMigration) {
+  const index = entries.findIndex(migration.matchesLegacy);
   if (index < 0) return entries;
-  const rule = defaultKeybinding("graph.toggle", "alt+e");
+  const rule = defaultKeybinding(migration.command, migration.nextKey);
   let alreadyBound = false;
   for (const entry of entries) {
     if (!hasKey(entry)) continue;
@@ -129,7 +155,7 @@ function migrateGraphShortcut(entries: readonly unknown[]) {
     alreadyBound = true;
   }
   return alreadyBound
-    ? entries.filter((entry) => !isLegacyGraph(entry))
+    ? entries.filter((entry) => !migration.matchesLegacy(entry))
     : entries.with(index, rule);
 }
 
@@ -524,14 +550,16 @@ const make = Effect.gen(function* () {
       const pendingLateDefaults = LATE_DEFAULT_KEYBINDINGS.filter(
         (late) => !appliedMigrationIds.has(late.id),
       );
-      const migrateGraph = !appliedMigrationIds.has(graphMigration);
+      const pendingShortcutMigrations = SHORTCUT_MIGRATIONS.filter(
+        (migration) => !appliedMigrationIds.has(migration.id),
+      );
       const configExists = yield* readConfigExists;
       if (!configExists) {
         yield* writeConfigAtomically(DEFAULT_KEYBINDINGS);
-        if (migrateGraph || pendingLateDefaults.length > 0) {
+        if (pendingShortcutMigrations.length > 0 || pendingLateDefaults.length > 0) {
           yield* recordAppliedMigrations([
             ...appliedMigrationIds,
-            graphMigration,
+            ...SHORTCUT_MIGRATIONS.map((migration) => migration.id),
             ...LATE_DEFAULT_KEYBINDINGS.map((late) => late.id),
           ]);
         }
@@ -625,19 +653,20 @@ const make = Effect.gen(function* () {
           commands: skippedDefaults.map((rule) => rule.command),
         });
       }
-      const entries = migrateGraph
-        ? migrateGraphShortcut(runtimeConfig.entries)
-        : runtimeConfig.entries;
+      let entries: readonly unknown[] = runtimeConfig.entries;
+      for (const migration of pendingShortcutMigrations) {
+        entries = applyShortcutMigration(entries, migration);
+      }
       if (defaultsToAppend.length > 0 || entries !== runtimeConfig.entries) {
         yield* writeConfigAtomically([...defaultsToAppend, ...entries]);
       }
       const settledLateDefaults = pendingLateDefaults.filter(
         (late) => !skippedDefaults.includes(late.rule),
       );
-      if (migrateGraph || settledLateDefaults.length > 0) {
+      if (pendingShortcutMigrations.length > 0 || settledLateDefaults.length > 0) {
         yield* recordAppliedMigrations([
           ...appliedMigrationIds,
-          graphMigration,
+          ...pendingShortcutMigrations.map((migration) => migration.id),
           ...settledLateDefaults.map((late) => late.id),
         ]);
       }

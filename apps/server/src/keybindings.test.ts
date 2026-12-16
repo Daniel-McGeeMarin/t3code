@@ -604,4 +604,35 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
       assert.equal(persistedRaw, "{ not-json");
     }).pipe(Effect.provide(layerKeybindings())),
   );
+
+  it.effect("migrates untouched composer.dictation mod+shift+d to alt+x once", () =>
+    Effect.gen(function* () {
+      const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+      yield* writeKeybindingsConfig(keybindingsConfigPath, [
+        { key: "mod+shift+d", command: "composer.dictation", when: "!terminalFocus" },
+      ]);
+      const keybindings = yield* Keybindings.Keybindings;
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
+
+      const persisted = yield* readKeybindingsConfig(keybindingsConfigPath);
+      assert.deepEqual(
+        persisted.filter((entry) => entry.command === "composer.dictation"),
+        [{ key: "alt+x", command: "composer.dictation", when: "!terminalFocus" }],
+      );
+
+      // Re-customizing back to mod+shift+d stays respected on subsequent startups.
+      yield* keybindings.upsertKeybindingRule({
+        key: "mod+shift+d",
+        command: "composer.dictation",
+        when: "!terminalFocus",
+        replace: { key: "alt+x", command: "composer.dictation", when: "!terminalFocus" },
+      });
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
+      const afterCustom = yield* readKeybindingsConfig(keybindingsConfigPath);
+      assert.deepEqual(
+        afterCustom.filter((entry) => entry.command === "composer.dictation"),
+        [{ key: "mod+shift+d", command: "composer.dictation", when: "!terminalFocus" }],
+      );
+    }).pipe(Effect.provide(layerKeybindings())),
+  );
 });

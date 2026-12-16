@@ -33,11 +33,9 @@ function Probe({
 const press = (repeat = false) =>
   window.dispatchEvent(
     new KeyboardEvent("keydown", {
-      key: "D",
-      code: "KeyD",
-      ctrlKey: !/Mac/i.test(navigator.platform),
-      metaKey: /Mac/i.test(navigator.platform),
-      shiftKey: true,
+      key: "x",
+      code: "KeyX",
+      altKey: true,
       cancelable: true,
       repeat,
     }),
@@ -77,7 +75,7 @@ it("stops the draft that started a hold when the chord is released after its edi
   await using screen = await render(<Probe speech={speech} />);
   press();
   await screen.unmount();
-  window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyD" }));
+  window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyX" }));
   await speech.start.mock.results[0]?.value;
   expect(bound.stop).toHaveBeenCalledOnce();
   expect(speech.stop).not.toHaveBeenCalled();
@@ -106,9 +104,9 @@ it("finishes a released hold after startup even if the chord was pressed again w
   await screen.rerender(
     <Probe speech={{ ...speech, state: { ...speech.state, phase: "preparing" } }} />,
   );
-  window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyD" }));
+  window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyX" }));
   press();
-  window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyD" }));
+  window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyX" }));
   finishStart();
   await startup;
   expect(speech.start).toHaveBeenCalledOnce();
@@ -128,10 +126,10 @@ it.each([
     using clock = vi.spyOn(performance, "now").mockReturnValue(0);
     press();
     clock.mockReturnValue(heldMs);
-    window.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt", code: "AltLeft" }));
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "Meta", code: "MetaLeft" }));
     await speech.start.mock.results[0]?.value;
     expect(speech.stop).not.toHaveBeenCalled();
-    window.dispatchEvent(new KeyboardEvent("keyup", { key: "Meta", code: "MetaLeft" }));
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt", code: "AltLeft" }));
     await speech.start.mock.results[0]?.value;
     expect(speech.stop).toHaveBeenCalledTimes(stops);
   },
