@@ -439,7 +439,7 @@ export function Lineup({
 }: Pick<HeaderProps, "graph" | "flow"> & { add: (task: Task) => void }) {
   const { lineup, readOnly, index, onPick, onOpenChat } = graph;
   const { roster, members } = lineup;
-  const slots = roster.size - members.length;
+  const slots = roster.emptySlots;
   const available =
     !readOnly && rosterHasOpenSlot(roster)
       ? flow.candidates.filter((task) => lineupState(task, roster) === "add")
@@ -457,9 +457,7 @@ export function Lineup({
             {roster.filled}/{roster.size}
           </span>
         </h2>
-        {!readOnly && (
-          <RosterStepper size={roster.size} onResize={(delta) => lineup.resize(delta, roster)} />
-        )}
+        {!readOnly && <RosterStepper size={roster.size} onResize={lineup.resize} />}
       </div>
       <ol className="flex min-w-0 flex-1 gap-1 overflow-x-auto @2xl/tray:gap-2 [scrollbar-width:none]">
         {members.map(({ key, row }, i) => {
@@ -546,9 +544,9 @@ export function Lineup({
           </li>
         ))}
       </ol>
-      {!readOnly && roster.emptySlots > 0 && (
+      {!readOnly && lineup.canFill && (
         <Button size="xs" variant="outline" onClick={lineup.fill} data-lineup-action="fill">
-          <span className="@max-sm/tray:sr-only">Auto-fill</span>
+          <span className="@max-sm/tray:sr-only">Fill</span>
           <ListPlusIcon className="@sm/tray:hidden" />
         </Button>
       )}

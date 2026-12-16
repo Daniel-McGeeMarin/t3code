@@ -418,11 +418,8 @@ export function ThreadFocusShelf({
     waiting: gt`Queue`,
     working: gt`Bench`,
   }[kind];
-  // Benched work left the lineup on purpose, so only fresh queue entries can fill a slot.
   const canFill =
-    kind === "now" &&
-    view.roster.emptySlots > 0 &&
-    view.shelves.waiting.rows.some((row) => !view.roster.benchedKeys.has(row.rosterKey));
+    kind === "now" && view.roster.emptySlots > 0 && view.shelves.waiting.rows.length > 0;
   const header = (
     <ThreadShelfButton
       pane={pane}
@@ -472,7 +469,7 @@ export function ThreadFocusShelf({
               accessibilityRole="button"
               accessibilityLabel={gt`Fill empty slots from the queue`}
               className="min-h-[44px] items-center justify-center px-1 active:opacity-60"
-              onPress={focus.lineup.fill}
+              onPress={() => focus.lineup.fill(view.shelves.waiting.rows)}
             >
               <View className="rounded-full bg-primary/15 px-3 py-1">
                 <Text className="text-xs font-t3-medium text-primary-text">{gt`Fill`}</Text>
@@ -482,7 +479,7 @@ export function ThreadFocusShelf({
           <RosterStepper
             size={view.roster.size}
             filled={view.roster.filled}
-            onResize={(delta) => focus.lineup.resize(delta, view.roster)}
+            onResize={focus.lineup.resize}
           />
         </View>
       ) : (

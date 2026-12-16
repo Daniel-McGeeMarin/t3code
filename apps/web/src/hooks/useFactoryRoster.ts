@@ -1,7 +1,7 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory roster labels stay in English.
 import {
   addToRoster,
-  fillEmptyRosterSlots,
+  fillRoster,
   pinToQueueTop,
   unpinFromQueue,
   reorderQueuePinned,
@@ -9,7 +9,7 @@ import {
   removeFromRoster,
   resizeRoster,
   selectFocus,
-  type FocusRoster,
+  type FocusRow,
 } from "@t3tools/client-runtime/state/focus";
 import type { FactoryRosterSettings } from "@t3tools/contracts/settings";
 import type { EnvironmentId } from "@t3tools/contracts";
@@ -112,15 +112,13 @@ export function useFactoryRosterSettings() {
       if (settings.queuePinned?.includes(key)) write(unpinFromQueue(settings, key));
     },
     reorderQueuePinned: (keys: readonly string[]) => write(reorderQueuePinned(settings, keys)),
-    /** Shrinking a full lineup benches its trailing members, so pass the live one. */
-    resize: (delta: 1 | -1, roster: FocusRoster | null) =>
-      write(resizeRoster(settings, delta, roster ? [...roster.keys] : [])),
-    fill: () => write(fillEmptyRosterSlots(settings)),
+    resize: (delta: 1 | -1) => write(resizeRoster(settings, delta)),
+    fill: (queue: readonly FocusRow[]) => write(fillRoster(settings, queue)),
   };
 }
 export type FactoryRosterControls = ReturnType<typeof useFactoryRosterSettings>;
 
-/** The lineup as dealt across every Factory chat and task, for surfaces outside the sidebar. */
+/** The lineup across every Factory chat and task, for surfaces outside the sidebar. */
 export function useFactoryLineup() {
   const controls = useFactoryRosterSettings();
   const servers = useAtomValue(focusEnvironment.servers);
@@ -142,5 +140,12 @@ export function useFactoryLineup() {
       row: rows.find((row) => row.rosterKey === key),
     }));
   }, [roster, view]);
-  return { ...controls, roster, members };
+  const queue = view.shelves.waiting.rows;
+  return {
+    ...controls,
+    roster,
+    members,
+    canFill: roster.emptySlots > 0 && queue.length > 0,
+    fill: () => controls.fill(queue),
+  };
 }

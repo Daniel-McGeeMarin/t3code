@@ -34,7 +34,7 @@ import {
   watchStartedAt,
   watchHealthLabel,
   lineupAttentionState,
-  fillEmptyRosterSlots,
+  fillRoster,
   isThreadMutedByRoster,
   removeFromRoster,
   resizeRoster,
@@ -71,7 +71,11 @@ import {
 
 const rowId = (row: FocusRow) => (row.kind === "task" ? row.nodeId : row.thread.id);
 const lineup = DEFAULT_FACTORY_ROSTER_SETTINGS;
-const roomy = { ...lineup, size: 12 };
+const lockedRoster = (...locked: string[]) => ({
+  ...lineup,
+  size: Math.max(4, locked.length),
+  locked,
+});
 const chatKey = (id: string, environmentId: string = "one") => `thread:${environmentId}:${id}`;
 
 const now = "2026-12-14T10:23:00.000Z";
@@ -274,7 +278,14 @@ describe("Focus", () => {
       threads: [...threads, shell("agent", b)],
       servers,
       now,
-      roster: roomy,
+      roster: lockedRoster(
+        chatKey("agent"),
+        chatKey("agent", b),
+        chatKey("approval"),
+        chatKey("choice"),
+        chatKey("input"),
+        chatKey("guest"),
+      ),
     });
     expect(
       view.shelves.blocked.rows.map((r) =>
@@ -355,6 +366,7 @@ describe("Focus", () => {
     ];
     const { shelves } = selectFocus({
       servers,
+      roster: lockedRoster(chatKey(staged.id), "node:task", chatKey(blocked.id)),
       threads: [
         internal,
         running,
@@ -374,6 +386,7 @@ describe("Focus", () => {
   });
   it("surfaces new approvals after settlement while respecting a snoozed question", () => {
     const view = selectFocus({
+      roster: lockedRoster(chatKey("approval")),
       threads: [
         { ...shell("approval"), settledAt: now, hasPendingApprovals: true },
         { ...shell("settled"), settledAt: now, pinnedAt: now },
@@ -423,7 +436,7 @@ describe("Focus", () => {
     const view = selectFocus({
       servers,
       now,
-      roster: addToRoster(lineup, taskRosterKey("locked")),
+      roster: lockedRoster("node:locked", chatKey("active"), chatKey("approval")),
       scopedProjectKeys: new Set([a + ":" + recent.projectId]),
       threads: [
         older,
@@ -500,7 +513,7 @@ describe("Focus", () => {
     });
     expect(view.watch[0]?.thread?.environmentId).toBe(a);
     expect(selectCustomerWatchHistory(servers)).toHaveLength(7);
-    expect(view.shelves.now.rows).toHaveLength(1);
+    expect(view.shelves.waiting.rows).toHaveLength(1);
     expect(view.shelves.blocked.rows).toEqual([]);
     expect(selectCustomerWatch([{ ...servers[0]!, status: "unauthorized" }])).toEqual([]);
   });
@@ -833,7 +846,12 @@ describe("Focus", () => {
       }),
     ];
     const threads = [tagged, triaged];
-    const view = selectFocus({ servers, threads, now });
+    const view = selectFocus({
+      servers,
+      threads,
+      now,
+      roster: lockedRoster("node:linked", chatKey("manual")),
+    });
     expect(view.shelves.now.rows.map((r) => [rowId(r), r.badgeKind])).toEqual([
       ["triaged", undefined],
       ["manual", undefined],
@@ -853,7 +871,9 @@ describe("Focus", () => {
       },
     }));
     expect(
-      selectFocus({ servers, threads: completed, now }).shelves.now.rows.map((r) => focusRowKey(r)),
+      selectFocus({ servers, threads: completed, now }).shelves.waiting.rows.map((r) =>
+        focusRowKey(r),
+      ),
     ).toEqual([]);
   });
   it("merges Review, Plan, and threadless Start tasks into one lineup and keeps the overflow off it", () => {
@@ -897,7 +917,9 @@ describe("Focus", () => {
         },
       ],
     };
-    const view = selectFocus({ servers: [live(data)], threads, now });
+    const input = { servers: [live(data)], threads, now };
+    const roster = fillRoster(lineup, selectFocus(input).shelves.waiting.rows);
+    const view = selectFocus({ ...input, roster });
     expect(focusLanes).toEqual(["blocked", "now", "waiting", "working"]);
     // The lineup is full of more important work, so the request stays quiet in the queue.
     expect(view.shelves.blocked.rows).toEqual([]);
@@ -920,22 +942,23 @@ describe("Focus", () => {
     expect(waiting).toHaveLength(5);
     expect(waiting.every((row) => row.slot === undefined)).toBe(true);
     const next = selectFocus({
+      roster,
       servers: [live({ ...data, shipping: [reviews[5]!.id] })],
       threads: threads.map((t) =>
         t.id === "review4" ? { ...t, snoozedUntil: "2026-12-15T00:00:00Z" } : t,
       ),
       now,
     });
-    // A member that starts shipping keeps its slot. Only the snoozed one is replaced.
+    // Shipping and snoozing both preserve the saved slot.
     expect(next.shelves.waiting.rows.map(rowId)).toContain("approval");
     expect(next.shelves.now.rows.map((r) => [rowId(r), r.badgeKind])).toEqual([
       ["review5", undefined],
       ["task-unstarted", "start"],
       ["plan-top", "plan"],
-      ["review0", "review"],
+      ["review4", "review"],
     ]);
   });
-  it("ranks the lineup by queueTopAt, priority, unlocks, lever, then age", () => {
+  it("ranks the queue by queueTopAt, priority, unlocks, lever, then age", () => {
     const tasks = [
       { id: "ordinary", priority: "p2", unlocksCount: 90 },
       { id: "recent", priority: "p0", unlocksCount: 0 },
@@ -962,20 +985,28 @@ describe("Focus", () => {
       updatedAt: DateTime.formatIso(DateTime.makeUnsafe(Date.parse(now) - i * 60000)),
     }));
     const { shelves } = selectFocus({ servers: [live(data)], threads, now });
-    expect(shelves.now.rows.map((row) => [row.slot, rowId(row), row.badgeKind])).toEqual([
-      [1, "plan", "plan"],
-      [2, "review", "review"],
-      [3, "lever", "plan"],
-      [4, "recent", "plan"],
+    expect(shelves.now.rows).toEqual([]);
+    expect(shelves.waiting.rows.map(rowId)).toEqual([
+      "plan",
+      "review",
+      "lever",
+      "recent",
+      "important",
+      "ordinary",
     ]);
     const boosted = data.taskLinks!.map((link, i) =>
       i < 2 ? { ...link, queueTopAt: i === 0 ? now : "2026-12-14T09:00:00Z" } : link,
     );
     const next = selectFocus({ servers: [live({ ...data, taskLinks: boosted })], threads, now });
-    expect(next.shelves.now.rows.map(rowId)).toEqual(["ordinary", "recent", "plan", "review"]);
+    expect(next.shelves.waiting.rows.slice(0, 4).map(rowId)).toEqual([
+      "ordinary",
+      "recent",
+      "plan",
+      "review",
+    ]);
   });
 
-  it("never fills past the lineup size and deals the queue in as members settle", () => {
+  it("caps Fill at the lineup size and leaves newly released slots empty", () => {
     const ids = ["c1", "c2", "c3", "c4", "c5", "c6"];
     const taskLinks: FactoryOpsStrip["taskLinks"] = [
       ...ids.map((id) => ({
@@ -998,23 +1029,25 @@ describe("Focus", () => {
         queueTopAt: now,
       },
     ];
-    const run = (done: string[]) =>
+    const run = (done: string[], roster = lineup) =>
       selectFocus({
         servers: [live({ ...board(), taskLinks })],
+        roster,
         threads: taskLinks.map(({ threadId }) => ({
           ...shell(threadId),
           settledAt: done.includes(threadId) ? now : null,
         })),
         now,
       });
-    const full = run([]);
+    const roster = fillRoster(lineup, run([]).shelves.waiting.rows);
+    const full = run([], roster);
     expect(full.shelves.now.rows.map(rowId)).toEqual(["queued", "c1", "c2", "c3"]);
     expect(full.roster).toMatchObject({ size: 4, filled: 4 });
     expect(full.shelves.waiting.rows.map(rowId)).toEqual(["c4", "c5", "c6"]);
-    const drained = run(["c1", "c2", "c3", "c4"]);
-    expect(drained.shelves.now.rows.map(rowId)).toEqual(["queued", "c5", "c6"]);
-    expect(drained.shelves.waiting.rows).toEqual([]);
-    expect(drained.roster).toMatchObject({ filled: 3, emptySlots: 0 });
+    const drained = run(["c1", "c2", "c3", "c4"], lockedRoster("node:queued"));
+    expect(drained.shelves.now.rows.map(rowId)).toEqual(["queued"]);
+    expect(drained.shelves.waiting.rows.map(rowId)).toEqual(["c5", "c6"]);
+    expect(drained.roster).toMatchObject({ filled: 1, emptySlots: 3 });
     expect(rosterHasOpenSlot(drained.roster)).toBe(true);
   });
   it("keeps a review in unified Now through Replan, including exhausted review budgets", () => {
@@ -1041,7 +1074,18 @@ describe("Focus", () => {
         hasActionableProposedPlan: true,
       })),
     ];
-    const before = selectFocus({ servers: [live({ ...data, needsYou: [request] })], threads, now });
+    const roster = lockedRoster(
+      "node:rev",
+      chatKey("other0"),
+      chatKey("other1"),
+      chatKey("other2"),
+    );
+    const before = selectFocus({
+      servers: [live({ ...data, needsYou: [request] })],
+      threads,
+      now,
+      roster,
+    });
     expect(before.shelves.blocked.rows).toEqual([]);
     expect(before.shelves.now.rows[0]).toMatchObject({
       slot: 1,
@@ -1049,6 +1093,7 @@ describe("Focus", () => {
       thread: { id: "review" },
     });
     const after = selectFocus({
+      roster,
       servers: [live({ ...data, planning: [request.threadId] })],
       threads: threads.map((thread) => ({ ...thread, hasActionableProposedPlan: true })),
       now,
@@ -1179,7 +1224,15 @@ describe("Focus", () => {
       shell("shipping"),
       shell("review"),
     ];
-    const { shelves } = selectFocus({ servers, threads, now, roster: roomy });
+    const roster = lockedRoster(
+      chatKey("active"),
+      chatKey("plan"),
+      "node:working",
+      "node:waiting",
+      "node:shipping",
+      chatKey("review"),
+    );
+    const { shelves } = selectFocus({ servers, threads, now, roster });
     expect(shelves.now.rows.map((r) => [rowId(r), r.badgeKind])).toEqual([
       ["active", undefined],
       ["plan", undefined],
@@ -1203,7 +1256,7 @@ describe("Focus", () => {
       },
     };
     expect(
-      selectFocus({ servers, threads: [longPlan], now }).shelves.now.rows.map((r) => [
+      selectFocus({ servers, threads: [longPlan], now, roster }).shelves.now.rows.map((r) => [
         rowId(r),
         r.badgeKind,
       ]),
@@ -1212,6 +1265,7 @@ describe("Focus", () => {
       shelves.now.rows.flatMap((r) => (r.kind === "thread" && r.overview ? [r.overview] : [])),
     ).toEqual([overview]);
     const later = selectFocus({
+      roster,
       servers,
       threads: [
         { ...plan, latestUserAuthoredMessageAt: old },
@@ -1238,7 +1292,13 @@ describe("Focus", () => {
       { ...shell("steering"), latestUserAuthoredMessageAt: now },
     ];
     const servers = [live({ ...board(), activeSlots: { items: slots, used: 4, cap: 4 } })];
-    const view = selectFocus({ servers, threads, now });
+    const roster = lockedRoster(
+      chatKey("extra"),
+      chatKey("slot0"),
+      chatKey("slot1"),
+      chatKey("slot2"),
+    );
+    const view = selectFocus({ servers, threads, now, roster });
     expect(view.shelves.now.rows.map(rowId)).toEqual(["extra", "slot0", "slot1", "slot2"]);
     expect(view.shelves.waiting.rows.map(rowId)).toEqual(["slot3", "steering"]);
     expect(view.shelves.working.rows).toEqual([]);
@@ -1246,15 +1306,14 @@ describe("Focus", () => {
       servers,
       threads,
       now,
-      roster: removeFromRoster(lineup, chatKey("extra")),
+      roster: removeFromRoster(roster, chatKey("extra")),
     });
     expect(benched.shelves.now.rows.map(rowId)).toEqual(["slot0", "slot1", "slot2"]);
     expect(benched.shelves.waiting.rows.map(rowId)).toEqual(["extra", "slot3", "steering"]);
     expect(visibleFocusRows(benched, "waiting", defaultFocusExpansion)).toEqual([]);
-    expect(selectFocus({ servers: [live()], threads, now }).shelves.now.rows.map(rowId)).toEqual([
-      "extra",
-      "steering",
-    ]);
+    expect(
+      selectFocus({ servers: [live()], threads, now }).shelves.waiting.rows.map(rowId),
+    ).toEqual(["extra", "steering"]);
   });
   describe("roster", () => {
     const ready = (nodeId: string, priority: string) => ({
@@ -1284,6 +1343,7 @@ describe("Focus", () => {
       readyTasks: [ready("next", "p2"), ready("later", "p3")],
     };
     const threads = reviews.map((id) => shell(id));
+    const fullRoster = lockedRoster(...reviews.map(taskRosterKey));
     const select = (
       roster = lineup,
       input: { data?: FactoryOpsStrip; threads?: ReturnType<typeof shell>[] } = {},
@@ -1342,7 +1402,8 @@ describe("Focus", () => {
       expect(before.shelves.now.rows).toMatchObject([{ taskCompleted: true, inRoster: true }]);
       expect(before.settled).toEqual([]);
       const after = selectFocus({ ...input, roster: removeFromRoster(locked, "node:finished") });
-      expect(after.roster.emptySlots).toBe(1);
+      expect(after.roster.emptySlots).toBe(4);
+      expect(after.empty).toBe(true);
       expect(after.settled).toEqual([member]);
       expect(after.shelves.waiting.rows).toEqual([]);
       for (const hidden of [
@@ -1354,56 +1415,61 @@ describe("Focus", () => {
         );
     });
 
-    it("replaces a shipped or settled member with the top queued task", () => {
-      const full = select();
-      expect(ids(full.shelves.now.rows)).toEqual(reviews);
-      expect(ids(full.shelves.waiting.rows)).toEqual(["next", "later"]);
-      expect(full.shelves.now.rows.every((row) => row.inRoster)).toBe(true);
-      expect(full.shelves.waiting.rows.some((row) => row.inRoster)).toBe(false);
-      const settled = select(lineup, {
-        threads: threads.map((t) => (t.id === "r2" ? { ...t, settledAt: now } : t)),
+    it("keeps every unlocked candidate in Queue until Fill, even when a higher priority blocker arrives", () => {
+      const initial = select();
+      expect(initial.empty).toBe(false);
+      expect(initial.roster).toMatchObject({ filled: 0, emptySlots: 4 });
+      expect(ids(initial.shelves.waiting.rows)).toEqual([...reviews, "next", "later"]);
+
+      const filled = fillRoster(lineup, initial.shelves.waiting.rows);
+      expect(filled).toEqual(fullRoster);
+      const refreshed = select(filled, {
+        data: {
+          ...data,
+          stages: [{ threadId: threads[0]!.id, stage: "working", runId: null, updatedAt: now }],
+          readyTasks: [...data.readyTasks!, { ...ready("blocker", "p0"), unlocksCount: 10 }],
+        },
       });
-      expect(ids(settled.shelves.now.rows)).toEqual(["r1", "r3", "r4", "next"]);
-      expect(settled.roster).toMatchObject({ filled: 4, emptySlots: 0 });
-      // A lock on shipped work frees its slot the same way.
-      const locked = select(addToRoster(lineup, taskRosterKey("r2")), {
-        threads: threads.filter((t) => t.id !== "r2"),
-      });
-      expect(ids(locked.shelves.now.rows)).toEqual(["r1", "r3", "r4", "next"]);
+      expect(refreshed.shelves.now.rows.map((r) => [r.slot, rowId(r)])).toEqual([
+        [1, "r1"],
+        [2, "r2"],
+        [3, "r3"],
+        [4, "r4"],
+      ]);
+      expect(ids(refreshed.shelves.waiting.rows)).toEqual(["blocker", "next", "later"]);
+      const missing = select(filled, { threads: threads.slice(1) });
+      expect(ids(missing.shelves.now.rows)).toEqual(["r2", "r3", "r4"]);
+      expect(missing.roster.emptySlots).toBe(1);
     });
 
-    it("leaves an explicit empty slot after a manual removal until the user fills it", () => {
-      const removed = removeFromRoster(lineup, taskRosterKey("r2"));
-      expect(removed).toEqual({
-        ...lineup,
-        size: 4,
-        locked: [],
+    it("fills from pins and then Queue order, leaving benched rows until last", () => {
+      const removed = removeFromRoster(fullRoster, "node:r2");
+      expect(removeFromRoster(removed, "node:r2")).toEqual(removed);
+      expect(removed).toMatchObject({
+        locked: ["node:r1", "node:r3", "node:r4"],
         benched: ["node:r2"],
         emptySlots: 1,
       });
       const view = select(removed);
-      expect(ids(view.shelves.now.rows)).toEqual(["r1", "r3", "r4"]);
-      expect(view.roster).toMatchObject({ size: 4, filled: 3, emptySlots: 1 });
-      expect(view.empty).toBe(false);
+      expect(view.roster).toMatchObject({ filled: 3, emptySlots: 1 });
       expect(ids(view.shelves.waiting.rows)).toEqual(["r2", "next", "later"]);
-      expect(view.roster.offKeys.has("node:next")).toBe(true);
-      // Removing twice never reserves more slots than the lineup has.
-      expect(removeFromRoster({ ...removed, size: 1 }, "node:r3").emptySlots).toBe(1);
-
-      const added = addToRoster(removed, taskRosterKey("later"));
-      expect(added).toEqual({
-        ...lineup,
-        size: 4,
-        locked: ["node:later"],
-        benched: ["node:r2"],
+      expect(fillRoster(removed, view.shelves.waiting.rows).locked).toEqual([
+        ...removed.locked,
+        "node:next",
+      ]);
+      const pinned = pinToQueueTop(removed, "node:later");
+      const filled = fillRoster(pinned, select(pinned).shelves.waiting.rows);
+      expect(filled).toEqual({
+        ...removed,
+        locked: [...removed.locked, "node:later"],
+        queuePinned: [],
         emptySlots: 0,
       });
-      expect(ids(select(added).shelves.now.rows)).toEqual(["later", "r1", "r3", "r4"]);
-      const back = addToRoster(removed, taskRosterKey("r2"));
-      expect(back).toEqual({ ...lineup, size: 4, locked: ["node:r2"], benched: [], emptySlots: 0 });
-      expect(addToRoster(back, taskRosterKey("r2")).locked).toEqual(["node:r2"]);
-      const dealt = select(fillEmptyRosterSlots(removed));
-      expect(ids(dealt.shelves.now.rows)).toEqual(["r1", "r3", "r4", "next"]);
+      expect(addToRoster(filled, "node:next")).toEqual(filled);
+      const benchOnly = select(removed, { data: { ...data, readyTasks: [] } });
+      expect(fillRoster(removed, benchOnly.shelves.waiting.rows)).toEqual(
+        lockedRoster(...removed.locked, "node:r2"),
+      );
     });
 
     it("mutes a benched chat that asks for input, approval or review and surfaces a member at once", () => {
@@ -1421,7 +1487,7 @@ describe("Focus", () => {
         const muted = isThreadMutedByRoster(all[1]!, servers, view.roster.keys);
         return { view, muted };
       };
-      const benched = removeFromRoster(lineup, taskRosterKey("r2"));
+      const benched = removeFromRoster(fullRoster, taskRosterKey("r2"));
       for (const kind of ["needs_human", "approval", "review"] as const) {
         const { view, muted } = asking(benched, kind);
         expect(ids(view.shelves.blocked.rows)).toEqual([]);
@@ -1431,7 +1497,7 @@ describe("Focus", () => {
         expect(muted).toBe(true);
       }
       for (const kind of ["needs_human", "approval"] as const) {
-        const { view, muted } = asking(lineup, kind);
+        const { view, muted } = asking(fullRoster, kind);
         expect(view.shelves.blocked.rows.map((row) => [rowId(row), row.inRoster])).toEqual([
           ["r2", true],
         ]);
@@ -1448,7 +1514,7 @@ describe("Focus", () => {
         { threadId: ThreadId.make("r1"), stage: "working" as const, runId: null, updatedAt: now },
       ];
       const busy = { ...data, stages };
-      const view = select(lineup, { data: busy });
+      const view = select(fullRoster, { data: busy });
       expect(view.shelves.now.rows.map((row) => [row.slot, rowId(row), row.badgeKind])).toEqual([
         [1, "r1", undefined],
         [2, "r2", "review"],
@@ -1456,49 +1522,29 @@ describe("Focus", () => {
         [4, "r4", "review"],
       ]);
       expect(focusRowLabel(view.shelves.now.rows[0]!)).toBe("Working");
-      const benched = select(removeFromRoster(lineup, taskRosterKey("r1")), { data: busy });
+      const benched = select(removeFromRoster(fullRoster, taskRosterKey("r1")), { data: busy });
       expect(ids(benched.shelves.waiting.rows)).toContain("r1");
       expect(ids(benched.shelves.now.rows)).toEqual(["r2", "r3", "r4"]);
     });
 
-    it("deals the next task into a new slot and trims an empty slot before benching anyone", () => {
-      const grown = resizeRoster(lineup, 1);
-      expect(grown.size).toBe(5);
-      expect(ids(select(grown).shelves.now.rows)).toEqual([...reviews, "next"]);
-      const spare = select({ ...lineup, size: 8 });
-      expect(spare.roster).toMatchObject({ size: 8, filled: 6, emptySlots: 0 });
-      expect(rosterHasOpenSlot(spare.roster)).toBe(true);
-      expect(resizeRoster({ ...lineup, size: 12 }, 1).size).toBe(12);
-      expect(resizeRoster({ ...lineup, size: 1 }, -1)).toEqual({ ...lineup, size: 1 });
-
-      const removed = removeFromRoster(lineup, taskRosterKey("r4"));
-      expect(resizeRoster(removed, -1, ["node:r1", "node:r2", "node:r3"])).toEqual({
-        ...lineup,
-        size: 3,
-        locked: [],
-        benched: ["node:r4"],
-        emptySlots: 0,
-      });
-      const pinned = addToRoster(lineup, taskRosterKey("r4"));
-      const members = [...select(pinned).roster.keys];
-      expect(members).toEqual(["node:r4", "node:r1", "node:r2", "node:r3"]);
-      const shrunk = resizeRoster(pinned, -1, members);
+    it("grows with open slots and trims only trailing locks when shrinking", () => {
+      const grown = resizeRoster(fullRoster, 1);
+      expect(select(grown).roster).toMatchObject({ size: 5, filled: 4, emptySlots: 1 });
+      expect(resizeRoster(grown, -1)).toEqual(fullRoster);
+      const shrunk = resizeRoster(fullRoster, -1);
       expect(shrunk).toEqual({
         ...lineup,
         size: 3,
-        locked: ["node:r4"],
-        benched: ["node:r3"],
-        emptySlots: 0,
+        locked: ["node:r1", "node:r2", "node:r3"],
+        benched: ["node:r4"],
       });
-      const view = select(shrunk);
-      expect(ids(view.shelves.now.rows)).toEqual(["r4", "r1", "r2"]);
-      expect(ids(view.shelves.waiting.rows)).toContain("r3");
-      // With room to spare, shrinking benches nobody.
-      expect(resizeRoster({ ...lineup, size: 6 }, -1, members).benched).toEqual([]);
+      expect(ids(select(shrunk).shelves.waiting.rows)).toEqual(["r4", "next", "later"]);
+      expect(resizeRoster({ ...lineup, size: 12 }, 1).size).toBe(12);
+      expect(resizeRoster({ ...lineup, size: 1 }, -1).size).toBe(1);
     });
 
     it("keeps a locked Start task in its slot once its chat appears", () => {
-      const locked = addToRoster(lineup, taskRosterKey("later"));
+      const locked = lockedRoster("node:later", "node:r1", "node:r2", "node:r3");
       const before = select(locked);
       expect(before.shelves.now.rows.map((row) => [row.slot, rowId(row), row.kind])).toEqual([
         [1, "later", "task"],
@@ -1529,11 +1575,12 @@ describe("Focus", () => {
       expect(threadRosterKey(shell("loose"), [live(started)])).toBe(chatKey("loose"));
     });
 
-    it("deals the lineup across every project and shows only the scoped part of it", () => {
+    it("shares the lineup across every project and shows only the scoped part of it", () => {
       const scoped = selectFocus({
         servers: [live(data)],
         threads,
         now,
+        roster: fullRoster,
         scopedProjectKeys: new Set<string>(),
       });
       expect(scoped.roster).toMatchObject({ size: 4, filled: 4 });
@@ -1554,7 +1601,12 @@ describe("Focus", () => {
         },
       ],
     };
-    const view = selectFocus({ servers: [live(plan)], threads: [task], now });
+    const view = selectFocus({
+      servers: [live(plan)],
+      threads: [task],
+      now,
+      roster: lockedRoster("node:1"),
+    });
     expect(view.shelves.now.rows[0]).toMatchObject({ badgeKind: "plan", thread: { id: task.id } });
     const slots = Array.from({ length: 4 }, (_, i) => ({
       ...item("slot" + i, "decision"),
@@ -1579,6 +1631,7 @@ describe("Focus", () => {
           ],
         }),
       ],
+      roster: lockedRoster(...slots.map((slot) => taskRosterKey(slot.id))),
       threads: [task, ...slots.map((s) => shell(s.id))],
       now,
     });
@@ -1638,9 +1691,11 @@ describe("Focus", () => {
       }),
     ];
     const view = selectFocus({ servers, threads, now });
-    expect(view.shelves.now.rows.map(rowId)).toEqual(["probe", "pending"]);
+    expect(view.shelves.waiting.rows.map(rowId)).toEqual(["probe", "pending"]);
     expect(
-      view.shelves.now.rows[0]?.kind === "thread" ? view.shelves.now.rows[0].overview : undefined,
+      view.shelves.waiting.rows[0]?.kind === "thread"
+        ? view.shelves.waiting.rows[0].overview
+        : undefined,
     ).toEqual(brief);
   });
   it("opens a direct child request in its real thread while respecting project and machine scope", () => {
@@ -1648,6 +1703,7 @@ describe("Focus", () => {
     const servers = [live(board(a, [item("child", "needs_human")])), live(board(b))];
     const input = {
       servers,
+      roster: lockedRoster(chatKey("child")),
       threads: [shell("parent")],
       allThreads: [child, shell("parent")],
       now,
@@ -1727,10 +1783,13 @@ describe("Focus", () => {
     }));
     const threads = slots.map((i) => shell(i.id));
     const servers = [live({ ...board(), activeSlots: { used: 3, cap: 2, items: slots } })];
-    const { shelves } = selectFocus({ servers, threads, now });
+    const roster = lockedRoster(...slots.map((slot) => chatKey(slot.id)));
+    const { shelves } = selectFocus({ servers, threads, now, roster });
     expect(shelves.now.rows.map(rowId)).toEqual(["a", "b", "c", "waiting"]);
     expect(shelves.working.rows).toEqual([]);
-    expect(selectFocus({ servers, threads: threads.slice(0, 2), now }).roster).toMatchObject({
+    expect(
+      selectFocus({ servers, threads: threads.slice(0, 2), now, roster }).roster,
+    ).toMatchObject({
       size: 4,
       filled: 2,
     });
@@ -1835,7 +1894,7 @@ describe("Focus", () => {
       threads: [factoryThread, normalChat],
       now,
     });
-    expect(view.shelves.now.rows.map(rowId)).toEqual(["f1", "factory-work"]);
+    expect(view.shelves.waiting.rows.map(rowId)).toEqual(["f1", "factory-work"]);
     expect(view.shelves.working.rows).toEqual([]);
     expect(view.shelves.blocked.rows).toEqual([]);
     // Chats lists the other world, and trusts the board over a shell that predates its flag.
@@ -1921,8 +1980,8 @@ describe("Focus", () => {
       preferredEnvironmentId: b,
       now,
     });
-    expect(view.shelves.now.rows).toHaveLength(1);
-    const nowRow = view.shelves.now.rows[0];
+    expect(view.shelves.waiting.rows).toHaveLength(1);
+    const nowRow = view.shelves.waiting.rows[0];
     expect(nowRow?.kind).toBe("task");
     if (nowRow?.kind === "task") {
       expect(nowRow.nodeId).toBe("shared-factory");
@@ -1944,7 +2003,7 @@ describe("Focus", () => {
       preferredEnvironmentId: b,
       now,
     });
-    const fallbackRow = staleFallback.shelves.now.rows[0];
+    const fallbackRow = staleFallback.shelves.waiting.rows[0];
     expect(fallbackRow?.kind).toBe("task");
     if (fallbackRow?.kind === "task") {
       expect(fallbackRow.environmentId).toBe(a);
@@ -2022,11 +2081,8 @@ describe("Focus", () => {
       },
       now,
     });
-    expect(view.shelves.now.rows.map(rowId)).toEqual([
-      "working-linked",
-      "idle-linked",
-      "f-unstarted",
-    ]);
+    expect(view.shelves.now.rows.map(rowId)).toEqual(["working-linked", "idle-linked"]);
+    expect(view.shelves.waiting.rows.map(rowId)).toEqual(["f-unstarted"]);
   });
 
   it("treats Factory threads living on another computer as first-class across Lineup, Queue, Chats, and settlement", () => {

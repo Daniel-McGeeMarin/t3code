@@ -110,10 +110,21 @@ it("keeps custom thread shortcuts working after the composer takes focus", async
 });
 
 const environmentId = ENVIRONMENT_ID;
-// The fixtures carry more live Factory work than the default four slots, and only members surface.
-const roomy = {
-  settings: { factoryRoster: { size: 12, locked: [], benched: [], emptySlots: 0 } },
-};
+const withLineup = (locked: string[], size = 4) => ({
+  settings: { factoryRoster: { size, locked, benched: [], emptySlots: 0 } },
+});
+const threadKeys = threads.map((thread) => `thread:${environmentId}:${thread.id}`);
+const roomy = withLineup(threadKeys, 12);
+const withoutRequest = withLineup(
+  threadKeys.filter((key) => key !== threadKeys[1]),
+  12,
+);
+function captureRosterWrites(saves: unknown[]) {
+  return answerRpc("server.updateSettings", (input: { patch: unknown }) => {
+    saves.push(input.patch);
+    return Effect.succeed(DEFAULT_SERVER_SETTINGS);
+  });
+}
 const lineupHeader = () => page.getByRole("button", { name: /^Lineup/ }).first();
 const refresh = () => appAtomRegistry.refresh(focusEnvironment.board(environmentId));
 
@@ -148,12 +159,11 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
   await expect.element(page.getByText("Sign in", { exact: true }).first()).toBeVisible();
   code = 200;
   refresh();
-  await expect.element(page.getByRole("button", { name: "Hold rollout" })).toBeVisible();
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup0/4");
+  await expect.element(page.getByRole("button", { name: /Fill empty slots/ })).toHaveLength(4);
   const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
   expect(sidebar.getBoundingClientRect().width).toBe(208);
-  expect(sidebar.querySelector('[data-lineup-state="needs_you"]')?.textContent).toContain(
-    "Needs you",
-  );
+  expect(sidebar.querySelector('[data-lineup-state="needs_you"]')).toBeNull();
   // The sidebar's resize handle intentionally extends past its right edge.
   const bounds = sidebar.getBoundingClientRect();
   for (const row of sidebar.querySelectorAll<HTMLElement>(
@@ -189,10 +199,7 @@ it.each(["Unlock from roster", "Unlock & settle"])(
     );
     const threadId = subject.id;
     const saves: unknown[] = [];
-    using _save = answerRpc("server.updateSettings", (input: { patch: unknown }) => {
-      saves.push(input.patch);
-      return Effect.succeed(DEFAULT_SERVER_SETTINGS);
-    });
+    using _save = captureRosterWrites(saves);
     const board = data();
     await using screen = await openFocus(
       268,
@@ -398,6 +405,7 @@ it("guards read-only and stale decisions, requires a reason and sends only the s
   let board = data();
   let code = 200;
   await using screen = await openFocus(268, {
+    ...roomy,
     sessionScopes: () => (readOnly ? [AuthOrchestrationReadScope] : AuthStandardClientScopes),
     focusApi: async (request) => {
       if (new URL(request.url).pathname === "/api/factory/ops-action") {
@@ -493,7 +501,7 @@ it("suppresses retired plan and review composer bars while keeping the composer 
     ],
   };
   await using screen = await openFocus(268, {
-    ...roomy,
+    ...withoutRequest,
     focusApi: () => Response.json(board),
   });
   refresh();
@@ -524,7 +532,7 @@ it("shows a waiting member's reason in its slot", async () => {
   await using screen = await openFocus(
     310,
     {
-      ...roomy,
+      ...withoutRequest,
       focusApi: () =>
         Response.json({
           ...base,
@@ -570,6 +578,8 @@ const openGraph = async () => {
 
 it("allows only pinned queue rows to swap positions and lets any row fill an open slot", async () => {
   const board = data();
+  const saves: unknown[] = [];
+  using _save = captureRosterWrites(saves);
   const readyTasks = ["first", "second", "third", "fourth"].map((nodeId) => ({
     environmentId,
     nodeId,
@@ -624,6 +634,9 @@ it("allows only pinned queue rows to swap positions and lets any row fill an ope
   await userEvent.dragAndDrop(task("fourth"), lineupHeader());
   await expect.element(lineupHeader()).toHaveTextContent("Lineup1/1");
   expect(order()).toEqual(["second", "first", "third"]);
+  await vi.waitFor(() =>
+    expect(saves.at(-1)).toMatchObject({ factoryRoster: { locked: ["node:fourth"] } }),
+  );
 });
 
 it("keeps four lineup members visible and exposes the other nine in Queue on demand", async () => {
@@ -650,12 +663,25 @@ it("keeps four lineup members visible and exposes the other nine in Queue on dem
       runId: t.runs[0]!.id,
     })),
   };
+  const saves: unknown[] = [];
+  using _save = captureRosterWrites(saves);
   await using screen = await openFocus(302, { focusApi }, [...threads.slice(0, 3), ...reviews]);
   refresh();
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup0/4");
+  await page
+    .getByRole("button", { name: /Fill empty slots/ })
+    .first()
+    .click();
   const waiting = page.getByRole("button", { name: /Queue.*\(9\)/ });
   await expect.element(waiting).toHaveAttribute("aria-expanded", "false");
   const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
   await expect.element(lineupHeader()).toHaveTextContent("Lineup4/4");
+  await vi.waitFor(() =>
+    expect(saves).toMatchObject([
+      { factoryRoster: { locked: Array(4).fill(expect.any(String)), emptySlots: 0 } },
+    ]),
+  );
+  refresh();
   // Every member can leave in one click, and a full lineup offers the queue no way in.
   await vi.waitFor(() =>
     expect(sidebar.querySelectorAll('[data-roster-action="remove"]')).toHaveLength(4),
@@ -1183,7 +1209,10 @@ it("shows a fire's decision, bottom line, undo and silence on the workbench and 
 
 it("keeps all shelves, the fire strip and a cached review accessible at the narrowest sidebar width", async () => {
   const { focusApi, state } = graphApi();
-  await using screen = await openFocus(208, { focusApi });
+  await using screen = await openFocus(208, {
+    focusApi,
+    ...withLineup(["node:rollout", threadKeys[1]!, threadKeys[2]!, threadKeys[6]!]),
+  });
   await expect.element(lineupHeader()).toBeVisible();
   await expect
     .element(page.getByRole("button", { name: /^Queue/ }).first())
@@ -1704,7 +1733,7 @@ it("queues a Factory task and offers the lineup in place of cram", async () => {
   );
   await graph.getByRole("button", { name: "Recovery drills", exact: true }).click();
   const drawer = page.getByRole("complementary", { name: "Task inspector" });
-  // A ready Factory task is dealt into an open slot, and its inspector can take it back out.
+  await drawer.getByRole("button", { name: "Add to lineup", exact: true }).click();
   await expect.element(drawer.getByText("In lineup", { exact: true })).toBeVisible();
   await expect
     .element(drawer.getByRole("button", { name: "Remove from lineup", exact: true }))
@@ -1753,7 +1782,7 @@ it("shows the lineup as slot cards above the graph, clears a slot in place and l
       },
     ],
   };
-  await using screen = await openFocus(268, { focusApi });
+  await using screen = await openFocus(268, { focusApi, ...withLineup(["node:coverage"]) });
   refresh();
   await openGraph();
   const tray = () => screen.container.querySelector<HTMLElement>("[data-lineup-tray]")!;
@@ -1935,8 +1964,8 @@ it("renders the lineup with Review, Plan, and threadless Start tasks and starts 
   state.board = {
     ...state.board,
     incidents: [],
+    needsYou: [],
     taskLinks: [
-      ...(state.board.taskLinks ?? []),
       {
         threadId: threads[0]!.id,
         nodeId: "notes",
@@ -1970,7 +1999,10 @@ it("renders the lineup with Review, Plan, and threadless Start tasks and starts 
       },
     ],
   };
-  await using screen = await openFocus(296, { focusApi, ...roomy });
+  await using screen = await openFocus(296, {
+    focusApi,
+    ...withLineup(["node:notes", "node:rollout", "node:coverage"]),
+  });
   refresh();
   const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
   await vi.waitFor(() => {

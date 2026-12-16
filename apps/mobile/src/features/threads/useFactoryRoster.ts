@@ -1,13 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   addToRoster,
-  fillEmptyRosterSlots,
+  fillRoster,
   pinToQueueTop,
   removeFromRoster,
   resizeRoster,
   selectFocus,
   unpinFromQueue,
-  type FocusRoster,
+  type FocusRow,
 } from "@t3tools/client-runtime/state/focus";
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
@@ -78,14 +78,12 @@ export function useFactoryRoster(environmentId: EnvironmentId | null) {
       }
       if (settings.queuePinned?.includes(key)) write(unpinFromQueue(settings, key));
     },
-    /** Shrinking a full lineup benches its trailing members, so pass the live one. */
-    resize: (delta: 1 | -1, roster: FocusRoster | null) =>
-      write(resizeRoster(settings, delta, roster ? [...roster.keys] : [])),
-    fill: () => write(fillEmptyRosterSlots(settings)),
+    resize: (delta: 1 | -1) => write(resizeRoster(settings, delta)),
+    fill: (queue: readonly FocusRow[]) => write(fillRoster(settings, queue)),
   };
 }
 
-/** The lineup as dealt across every Factory chat and task, for surfaces outside the thread list. */
+/** The lineup across every Factory chat and task, for surfaces outside the thread list. */
 export function useFactoryLineup(environmentId: EnvironmentId | null) {
   const controls = useFactoryRoster(environmentId);
   const servers = useAtomValue(focusEnvironment.servers);
@@ -100,6 +98,13 @@ export function useFactoryLineup(environmentId: EnvironmentId | null) {
     key,
     row: rows.find((row) => row.rosterKey === key),
   }));
-  return { ...controls, roster, members };
+  const queue = view.shelves.waiting.rows;
+  return {
+    ...controls,
+    roster,
+    members,
+    canFill: roster.emptySlots > 0 && queue.length > 0,
+    fill: () => controls.fill(queue),
+  };
 }
 export type FactoryLineupControls = ReturnType<typeof useFactoryLineup>;

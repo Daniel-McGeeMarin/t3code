@@ -73,7 +73,7 @@ export interface GraphActions {
   readonly pick: (id: string | null) => void;
   readonly create: (intent: Creation) => void;
   readonly open: (ref: ScopedThreadRef, draft?: string) => void;
-  /** The Factory lineup as dealt across every chat and task, with its controls. */
+  /** The Factory lineup across every chat and task, with its controls. */
   readonly lineup: FactoryLineupControls;
 }
 
@@ -770,7 +770,7 @@ function LineupStrip({
   const [expanded, setExpanded] = useState(true);
   const { lineup, readOnly } = actions;
   const { roster, members } = lineup;
-  const empty = Math.max(0, roster.size - members.length);
+  const empty = roster.emptySlots;
   const urgent = members.filter(({ key }) => {
     const kind = key.startsWith("node:") ? flow.deadlines.get(key.slice(5)) : undefined;
     return kind === "overdue" || kind === "due_soon";
@@ -797,7 +797,7 @@ function LineupStrip({
             </Text>
           ) : null}
         </Pressable>
-        {!readOnly && roster.emptySlots > 0 ? (
+        {!readOnly && lineup.canFill ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={gt`Fill empty slots from the queue`}
@@ -817,11 +817,7 @@ function LineupStrip({
             {roster.filled}/{roster.size}
           </Text>
         ) : (
-          <RosterStepper
-            size={roster.size}
-            filled={roster.filled}
-            onResize={(delta) => lineup.resize(delta, roster)}
-          />
+          <RosterStepper size={roster.size} filled={roster.filled} onResize={lineup.resize} />
         )}
       </View>
       {expanded ? (

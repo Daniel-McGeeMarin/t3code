@@ -145,7 +145,7 @@ export function LineupStrip({
   onNextAttention: () => void;
 }) {
   const { roster, members } = lineup;
-  const open = Math.max(0, roster.size - members.length);
+  const open = roster.emptySlots;
   const picking = context.picking && context.lineupOpen;
   if (!showLineup && !attention) return null;
   return (
@@ -159,12 +159,7 @@ export function LineupStrip({
         >
           <span className={css.stripLabel}>
             <span data-graph-lineup="">{`Lineup ${roster.filled}/${roster.size}`}</span>
-            {readOnly ? null : (
-              <RosterStepper
-                size={roster.size}
-                onResize={(delta) => lineup.resize(delta, lineup.roster)}
-              />
-            )}
+            {readOnly ? null : <RosterStepper size={roster.size} onResize={lineup.resize} />}
           </span>
           <ol className={css.seats}>
             {members.map(({ key, row }, at) => {

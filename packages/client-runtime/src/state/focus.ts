@@ -23,14 +23,13 @@ import type {
   TaskDomain,
   ThreadId,
 } from "@t3tools/contracts";
+import { addToRoster, setRosterSize } from "@t3tools/shared/factoryRoster";
 import { mFallback, msg, part, plural, type M } from "gt-i18n";
 import { scopedProjectKey, scopedThreadKey } from "../environment/scoped.ts";
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import { resolveThreadListStatus } from "./threadStatus.ts";
 
-/** Stale keys of shipped work stay in settings, so each list keeps only its newest entries. */
-const ROSTER_KEY_LIMIT = 200;
 const QUICK_TURN_MS = 120_000;
 export const focusLanes = ["blocked", "now", "waiting", "working"] as const;
 export type FocusLane = (typeof focusLanes)[number];
@@ -257,78 +256,35 @@ export function focusRosterKey(row: FocusRow) {
   return row.rosterKey;
 }
 
-const without = (keys: readonly string[], key: string) => keys.filter((k) => k !== key);
-const withKey = (keys: readonly string[], key: string) =>
-  [...without(keys, key), key].slice(-ROSTER_KEY_LIMIT);
+export {
+  addToRoster,
+  pinToQueueTop,
+  removeFromRoster,
+  reorderQueuePinned,
+  unpinFromQueue,
+} from "@t3tools/shared/factoryRoster";
 
-export function pinToQueueTop(settings: FactoryRosterSettings, key: string): FactoryRosterSettings {
-  return {
-    ...settings,
-    queuePinned: [key, ...without(settings.queuePinned ?? [], key)].slice(0, ROSTER_KEY_LIMIT),
-  };
+export function resizeRoster(roster: FactoryRosterSettings, delta: 1 | -1): FactoryRosterSettings {
+  return setRosterSize(
+    roster,
+    Math.max(MIN_FACTORY_ROSTER_SIZE, Math.min(MAX_FACTORY_ROSTER_SIZE, roster.size + delta)),
+  );
 }
 
-export function unpinFromQueue(
-  settings: FactoryRosterSettings,
-  key: string,
-): FactoryRosterSettings {
-  return { ...settings, queuePinned: without(settings.queuePinned ?? [], key) };
-}
-
-/** The visible pins can include Check-In promotions. Preserve pins outside the current scope. */
-export function reorderQueuePinned(
-  settings: FactoryRosterSettings,
-  orderedKeys: readonly string[],
-): FactoryRosterSettings {
-  const pins = new Set(orderedKeys);
-  for (const key of settings.queuePinned ?? []) pins.add(key);
-  return { ...settings, queuePinned: [...pins].slice(0, ROSTER_KEY_LIMIT) };
-}
-
-/** A manual removal leaves its slot open. Only shipped or settled work is replaced automatically. */
-export function removeFromRoster(
+/** Use the displayed Queue order, including pins and promotions, within each group. */
+export function fillRoster(
   roster: FactoryRosterSettings,
-  key: string,
+  queue: readonly FocusRow[],
 ): FactoryRosterSettings {
-  return {
-    ...roster,
-    locked: without(roster.locked, key),
-    benched: withKey(roster.benched, key),
-    emptySlots: Math.min(roster.size, roster.emptySlots + 1),
-  };
-}
-
-export function addToRoster(roster: FactoryRosterSettings, key: string): FactoryRosterSettings {
-  return {
-    ...roster,
-    locked: roster.locked.includes(key) ? roster.locked : withKey(roster.locked, key),
-    benched: without(roster.benched, key),
-    queuePinned: without(roster.queuePinned ?? [], key),
-    emptySlots: Math.max(0, roster.emptySlots - 1),
-  };
-}
-
-/** Shrinking trims an open slot first. With none open, the trailing members move to the bench and keep running. */
-export function resizeRoster(
-  roster: FactoryRosterSettings,
-  delta: 1 | -1,
-  activeRosterKeys: readonly string[] = [],
-): FactoryRosterSettings {
-  if (delta === 1) return { ...roster, size: Math.min(MAX_FACTORY_ROSTER_SIZE, roster.size + 1) };
-  const size = Math.max(MIN_FACTORY_ROSTER_SIZE, roster.size - 1);
-  if (size === roster.size) return roster;
-  if (roster.emptySlots > 0) return { ...roster, size, emptySlots: roster.emptySlots - 1 };
-  const trailing = activeRosterKeys.slice(size);
-  return {
-    ...roster,
-    size,
-    locked: roster.locked.filter((key) => !trailing.includes(key)),
-    benched: trailing.reduce(withKey, roster.benched),
-  };
-}
-
-export function fillEmptyRosterSlots(roster: FactoryRosterSettings): FactoryRosterSettings {
-  return { ...roster, emptySlots: 0 };
+  const benched = new Set(roster.benched);
+  let next = roster;
+  for (const fromBench of [false, true]) {
+    for (const { rosterKey } of queue) {
+      if (next.locked.length >= next.size) break;
+      if (benched.has(rosterKey) === fromBench) next = addToRoster(next, rosterKey);
+    }
+  }
+  return { ...next, emptySlots: 0 };
 }
 
 /** Only lineup members may chime, notify or raise a badge. */
@@ -682,11 +638,9 @@ export function watchHealthLabel(health: WatchHealth, resolve: M = mFallback) {
 export interface FocusRoster {
   readonly size: number;
   readonly filled: number;
-  /** Slots a manual removal left open. They stay open until the user fills them. */
   readonly emptySlots: number;
   /** Member keys in slot order. */
   readonly keys: ReadonlySet<string>;
-  readonly benchedKeys: ReadonlySet<string>;
   /** Live Factory work outside the lineup, benched or queued. */
   readonly offKeys: ReadonlySet<string>;
 }
@@ -1084,7 +1038,7 @@ interface RosterCandidate {
   readonly priority: number;
   readonly unlocksCount: number;
   readonly coreLever: boolean;
-  /** Started chats come before unstarted tasks, oldest first, so activity never reshuffles the lineup. */
+  /** Started chats come before unstarted tasks, oldest first. */
   readonly tie: number;
 }
 
@@ -1100,28 +1054,22 @@ function compareImportance(a: RosterCandidate, b: RosterCandidate) {
   );
 }
 
-/** Locked members keep their slots in lock order. The best of the rest fill what the user left to auto-fill. */
+/** Ranking only affects the Queue. Membership and slot order come from saved locks. */
 function dealRoster(candidates: readonly RosterCandidate[], settings: FactoryRosterSettings) {
   const size = Math.min(
     MAX_FACTORY_ROSTER_SIZE,
     Math.max(MIN_FACTORY_ROSTER_SIZE, Math.trunc(settings.size)),
   );
-  const reserved = Math.min(size, Math.max(0, Math.trunc(settings.emptySlots)));
-  const benched = new Set(settings.benched);
-  const lockOrder = new Map(settings.locked.map((key, index) => [key, index]));
-  const eligible = candidates.filter((c) => !benched.has(c.row.rosterKey));
-  const members = eligible
-    .filter((c) => lockOrder.has(c.row.rosterKey))
-    .sort((a, b) => lockOrder.get(a.row.rosterKey)! - lockOrder.get(b.row.rosterKey)!)
-    .slice(0, size);
-  const taken = new Set(members);
-  for (const candidate of eligible
-    .filter((c) => !lockOrder.has(c.row.rosterKey))
-    .sort(compareImportance)) {
-    if (members.length >= size - reserved) break;
+  const byKey = new Map(candidates.map((candidate) => [candidate.row.rosterKey, candidate]));
+  const members: RosterCandidate[] = [];
+  for (const key of settings.locked) {
+    const candidate = byKey.get(key);
+    if (!candidate) continue;
     members.push(candidate);
-    taken.add(candidate);
+    byKey.delete(key);
+    if (members.length === size) break;
   }
+  const taken = new Set(members);
   const off = candidates.filter((c) => !taken.has(c));
   return {
     members,
@@ -1129,9 +1077,8 @@ function dealRoster(candidates: readonly RosterCandidate[], settings: FactoryRos
     roster: {
       size,
       filled: members.length,
-      emptySlots: Math.min(reserved, size - members.length),
+      emptySlots: Math.max(0, size - members.length),
       keys: new Set(members.map((c) => c.row.rosterKey)),
-      benchedKeys: benched,
       offKeys: new Set(off.map((c) => c.row.rosterKey)),
     } satisfies FocusRoster,
   };
@@ -1339,7 +1286,7 @@ export function selectFocus(input: {
     !t.deletedAt &&
     (!input.environmentId || t.environmentId === input.environmentId) &&
     (t.isFactory === true || factoryThreadKeys.has(keyOf(t)));
-  // The lineup is dealt across every project, then the shelves show the scoped part of it.
+  // Project filters only affect the shelves, preserving slot order across projects.
   const threadInScope = (thread: EnvironmentThreadShell) =>
     !input.scopedProjectKeys || input.scopedProjectKeys.has(scopedProjectKey(thread));
   const inScope = (row: FocusRow) =>
@@ -1691,7 +1638,6 @@ export function selectFocus(input: {
     settled,
     empty:
       !watch.length &&
-      dealt.roster.emptySlots === 0 &&
       focusLanes.every((lane) => !rows[lane].length && shelves[lane].status === "live"),
     signIn: servers.filter((s) => s.status === "unauthorized").map((s) => s.environmentId),
     retry: servers

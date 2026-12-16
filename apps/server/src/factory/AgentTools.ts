@@ -6,6 +6,13 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
+import {
+  addToRoster,
+  pinToQueueTop,
+  removeFromRoster,
+  setRosterSize,
+  unpinFromQueue,
+} from "@t3tools/shared/factoryRoster";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -67,61 +74,34 @@ export const TaskInput = Schema.Struct({
   addToLineup: Schema.optionalKey(Schema.Boolean),
 });
 
-const rosterKeyLimit = 200;
-const without = (keys: readonly string[], key: string) => keys.filter((k) => k !== key);
-const bench = (keys: readonly string[], key: string) =>
-  [...without(keys, key), key].slice(-rosterKeyLimit);
 const nodeKey = (id: string) => "node:" + id;
-
-function resize(roster: FactoryRosterSettings, size: number): FactoryRosterSettings {
-  if (size >= roster.size) return { ...roster, size };
-  return {
-    ...roster,
-    size,
-    locked: roster.locked.slice(0, size),
-    benched: roster.locked.slice(size).reduce(bench, roster.benched),
-    emptySlots: Math.max(0, roster.emptySlots - (roster.size - size)),
-  };
-}
 
 function changeRoster(
   roster: FactoryRosterSettings,
   action: Exclude<(typeof LineupInput.Type)["action"], "read" | "resize">,
   key: string,
   oldKey?: string,
-): FactoryRosterSettings {
-  const { locked, benched, queuePinned = [], emptySlots } = roster;
+): FactoryRosterSettings | string {
   switch (action) {
     case "pin_queue":
-      return {
-        ...roster,
-        queuePinned: [key, ...without(queuePinned, key)].slice(0, rosterKeyLimit),
-      };
+      return pinToQueueTop(roster, key);
     case "unpin_queue":
-      return { ...roster, queuePinned: without(queuePinned, key) };
+      return unpinFromQueue(roster, key);
     case "remove":
-      return {
-        ...roster,
-        locked: without(locked, key),
-        benched: bench(benched, key),
-        emptySlots: benched.includes(key) ? emptySlots : Math.min(roster.size, emptySlots + 1),
-      };
-    case "replace":
-    case "add": {
-      const replacing = oldKey !== undefined && oldKey !== key;
-      // Auto-filled members have no lock. Benching one keeps it out of the next deal.
-      const next = replacing
-        ? without(locked, key).map((k) => (k === oldKey ? key : k))
-        : [...locked];
-      if (!next.includes(key)) next.push(key);
-      return {
-        ...roster,
-        locked: next,
-        benched: without(replacing ? bench(benched, oldKey) : benched, key),
-        queuePinned: without(queuePinned, key),
-        emptySlots: replacing || locked.includes(key) ? emptySlots : Math.max(0, emptySlots - 1),
-      };
+      return removeFromRoster(roster, key);
+    case "replace": {
+      if (!oldKey || !roster.locked.includes(oldKey))
+        return "The member to replace is not in the lineup.";
+      if (key === oldKey) return roster;
+      const removed = removeFromRoster(roster, oldKey);
+      if (removed.locked.includes(key)) return removed;
+      const added = addToRoster(removed, key);
+      return { ...added, locked: roster.locked.map((k) => (k === oldKey ? key : k)) };
     }
+    case "add":
+      if (!roster.locked.includes(key) && roster.locked.length >= roster.size)
+        return "All lineup slots are locked. Replace a member or resize the lineup.";
+      return addToRoster(roster, key);
   }
 }
 
@@ -155,13 +135,12 @@ export const make = Effect.gen(function* () {
     return link ? nodeKey(link.nodeId) : `thread:${environmentId}:${thread}`;
   });
   const update = Effect.fn("Factory.updateRoster")(function* (
-    change: (current: FactoryRosterSettings) => FactoryRosterSettings,
+    change: (current: FactoryRosterSettings) => FactoryRosterSettings | string,
   ) {
     const current = (yield* settings.getSettings).factoryRoster;
     const next = change(current);
+    if (typeof next === "string") return yield* invalid(next);
     if (next === current) return describe(current);
-    if (next.locked.length > next.size && next.locked.length > current.locked.length)
-      return yield* invalid("All lineup slots are locked. Replace a member or resize the lineup.");
     return describe((yield* settings.updateSettings({ factoryRoster: next })).factoryRoster);
   });
   const lineup = Effect.fn("Factory.lineup")(function* (
@@ -172,7 +151,7 @@ export const make = Effect.gen(function* () {
     if (action === "read") return describe((yield* settings.getSettings).factoryRoster);
     if (action === "resize") {
       if (size === undefined) return yield* invalid("Resize requires size.");
-      return yield* update((roster) => resize(roster, size));
+      return yield* update((roster) => setRosterSize(roster, size));
     }
     if (action === "replace") {
       const key = yield* resolve(input.addTaskId, input.addThreadId);
@@ -284,7 +263,7 @@ export const make = Effect.gen(function* () {
         if (input.unlockFromLineup === false) return { taskId: nodeId, status: "done" };
         const result = yield* update((roster) =>
           roster.locked.includes(nodeKey(nodeId))
-            ? { ...roster, locked: without(roster.locked, nodeKey(nodeId)) }
+            ? { ...roster, locked: roster.locked.filter((key) => key !== nodeKey(nodeId)) }
             : roster,
         ).pipe(
           Effect.mapError(

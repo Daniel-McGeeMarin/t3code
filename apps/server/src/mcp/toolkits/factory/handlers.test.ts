@@ -184,6 +184,26 @@ it.effect(
       expect((yield* lineup("read")).structuredContent).toMatchObject({
         factoryRoster: { locked: ["node:first", "node:blocked"], emptySlots: 0 },
       });
+      expect((yield* lineup("resize", { size: 1 })).structuredContent).toMatchObject({
+        factoryRoster: {
+          size: 1,
+          locked: ["node:first"],
+          benched: expect.arrayContaining(["node:blocked"]),
+        },
+      });
+      expect((yield* lineup("add", { taskId: "next" })).isError).toBe(true);
+      expect((yield* lineup("resize", { size: 4 })).structuredContent).toMatchObject({
+        factoryRoster: { size: 4, locked: ["node:first"] },
+      });
+      expect((yield* lineup("replace", { removeTaskId: "last", addTaskId: "next" })).isError).toBe(
+        true,
+      );
+      expect((yield* lineup("add", { taskId: "blocked" })).structuredContent).toMatchObject({
+        factoryRoster: {
+          locked: ["node:first", "node:blocked"],
+          benched: ["node:next", "node:middle"],
+        },
+      });
       expect(yield* Effect.flip(lineup("resize", { size: 13 }))).toMatchObject({
         _tag: "InvalidParams",
       });

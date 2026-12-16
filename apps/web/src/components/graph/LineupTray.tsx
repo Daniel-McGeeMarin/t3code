@@ -46,7 +46,7 @@ export function LineupTray({
 }) {
   const gt = useGT();
   const { roster, members } = lineup;
-  const open = Math.max(0, roster.size - members.length);
+  const open = roster.emptySlots;
   const slot =
     "flex h-8 w-40 shrink-0 items-center rounded-lg border text-xs outline-none transition-colors motion-reduce:transition-none";
   return (
@@ -60,12 +60,7 @@ export function LineupTray({
         <span data-graph-lineup="">
           {gt`Lineup ${{ filled: roster.filled }}/${{ size: roster.size }}`}
         </span>
-        {readOnly ? null : (
-          <RosterStepper
-            size={roster.size}
-            onResize={(delta) => lineup.resize(delta, lineup.roster)}
-          />
-        )}
+        {readOnly ? null : <RosterStepper size={roster.size} onResize={lineup.resize} />}
       </div>
       <ol className="flex min-w-0 flex-1 items-center justify-end gap-1.5 overflow-x-auto [scrollbar-width:none]">
         {members.map(({ key, row }, at) => {

@@ -241,8 +241,10 @@ export function useSidebarFocus(input: {
       fallbackSettle({ environmentId: row.thread.environmentId, threadId: row.thread.id });
       if (row.inRoster) lineup.remove(row.rosterKey);
     },
-    resizeRoster: (delta: 1 | -1) => lineup.resize(delta, view?.roster ?? null),
-    fillRoster: lineup.fill,
+    resizeRoster: lineup.resize,
+    fillRoster: () => {
+      if (view) lineup.fill(view.shelves.waiting.rows);
+    },
     toggleQueuePin: (row: FocusRow) => {
       if (!row.queuePinned) return lineup.pinToQueue(row.rosterKey);
       const environmentId = row.kind === "task" ? row.environmentId : row.thread.environmentId;
@@ -654,9 +656,7 @@ export function FocusShelves({
                         <T>Empty slot</T>
                       </span>
                     </button>
-                    {view.shelves.waiting.rows.some(
-                      (row) => !view.roster.benchedKeys.has(row.rosterKey),
-                    ) ? (
+                    {view.shelves.waiting.rows.length > 0 ? (
                       <button
                         type="button"
                         className={cn(actionStyle, "text-sidebar-muted-foreground")}

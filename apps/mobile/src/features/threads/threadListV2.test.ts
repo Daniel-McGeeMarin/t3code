@@ -162,6 +162,17 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
       focus: {
         servers,
         allThreads: [child, waiting, needed, ...reviews],
+        roster: {
+          size: 4,
+          locked: [
+            "node:feedback",
+            "node:checks",
+            `thread:${environmentId}:${needed.id}`,
+            ...reviews.slice(0, 1).map((thread) => `thread:${environmentId}:${thread.id}`),
+          ],
+          benched: [],
+          emptySlots: 0,
+        },
         expanded: { ...defaultFocusExpansion, waiting: showWaiting, working: expand },
       },
     });
@@ -177,14 +188,16 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     "v2-thread:environment-1:ask",
     "focus-now",
     "v2-thread:environment-1:wait",
+    "focus-empty-slot-0",
   ]);
-  // Nothing floats between cards: every row is a shelf header or a thread's own card.
+  // The unused slot stays visible even without a Queue.
   expect(rows(false).map((i) => (i.type === "v2-focus" ? i.kind : i.type))).toEqual([
     "blocked",
     "v2-thread",
     "v2-thread",
     "now",
     "v2-thread",
+    "emptySlot",
   ]);
   // A blocked row says what it needs on its badge, so it carries no footer.
   expect(rows(false)[1]).toMatchObject({ item: { focusFooter: undefined } });
@@ -210,7 +223,7 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
   const collapsed = rows(false, reviews);
   // The queue is the last shelf: everything outside the lineup waits there.
   expect(collapsed.at(-1)?.key).toBe("focus-waiting");
-  // Three members already hold slots, so one review joins the lineup and eleven queue up.
+  // Only the explicitly locked review joins the three existing members.
   const briefs = (items: typeof collapsed) =>
     items.flatMap((i) =>
       i.type === "v2-thread" && i.item.focusFooter?.kind === "brief" ? [i.item] : [],
@@ -234,7 +247,9 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     ...Array.from({ length: 11 }, () => undefined),
   ]);
   // The waiting reason rides inside the waiting chat's card, as its footer.
-  expect(rows(true).at(-1)).toMatchObject({
+  const waitingRow = () =>
+    rows(true).find((row) => row.type === "v2-thread" && row.item.thread === waiting)!;
+  expect(waitingRow()).toMatchObject({
     type: "v2-thread",
     item: {
       thread: waiting,
@@ -245,7 +260,7 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     timeLabel: "in 3h",
   });
   // A rebuilt row is a new object, but a footer that reads the same does not redraw its card.
-  const [first, second] = [rows(true).at(-1)!, rows(true).at(-1)!];
+  const [first, second] = [waitingRow(), waitingRow()];
   expect(first).not.toBe(second);
   expect(threadListV2ListItemsAreEqual(first, second)).toBe(true);
   expect(
@@ -320,6 +335,9 @@ it("holds a finished lineup member until it is unlocked, then lists it under Rec
         factory: { shelf: "lineup", taskDone: true, locked: true },
       },
     },
+    { key: "focus-empty-slot-0" },
+    { key: "focus-empty-slot-1" },
+    { key: "focus-empty-slot-2" },
   ]);
   // Unlocked: the shelf is closed until asked for, then lists the chat as a slim row.
   // With nothing live the Factory reads as clean, and its history still follows.
