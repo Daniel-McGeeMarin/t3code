@@ -706,6 +706,8 @@ type SidebarThreadRowProps = {
   focusWaiting?: boolean;
   /** Off the Factory lineup: the row keeps its status but never in an attention color. */
   focusMuted?: boolean | undefined;
+  /** Rendered inside the Factory world: suppress Chat-world Pin and High-Priority indicators. */
+  factorySurface?: boolean | undefined;
   /** The one-click lineup control this row offers, with the roster key it acts on. */
   rosterAction?: "add" | "remove" | undefined;
   rosterKey?: string | undefined;
@@ -904,8 +906,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   };
   const isRegeneratingTitle = thread.titleRegeneration != null;
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
-  const { lineupState } = props;
-  const isHighPriority = useIsThreadHighPriority(threadRef) && !lineupState;
+  const { lineupState, factorySurface } = props;
+  const threadHighPriority = useIsThreadHighPriority(threadRef);
+  const isHighPriority = !factorySurface && !lineupState && threadHighPriority;
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
   const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
   const openPrLink = useOpenPrLink();

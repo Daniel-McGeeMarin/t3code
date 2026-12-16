@@ -20,6 +20,8 @@
   /* The trace: warm for what a task waits on, green for what it unlocks. */
   --fb-up: var(--warning);
   --fb-down: var(--success);
+  /* The color of the cluster a surface belongs to. Neutral where there is none. */
+  --tone: var(--fb-ink-2);
 
   position: relative;
   display: flex;
@@ -36,6 +38,95 @@
   --fb-surface: var(--surface-raised);
 }
 
+.root [data-tone="emerald"] {
+  --tone: var(--color-cluster-emerald);
+}
+.root [data-tone="violet"] {
+  --tone: var(--color-cluster-violet);
+}
+.root [data-tone="rose"] {
+  --tone: var(--color-cluster-rose);
+}
+.root [data-tone="amber"] {
+  --tone: var(--color-cluster-amber);
+}
+.root [data-tone="sky"] {
+  --tone: var(--color-cluster-sky);
+}
+.root [data-tone="teal"] {
+  --tone: var(--color-cluster-teal);
+}
+.root [data-tone="indigo"] {
+  --tone: var(--color-cluster-indigo);
+}
+.root [data-tone="orange"] {
+  --tone: var(--color-cluster-orange);
+}
+
+/* The cluster strip: every cluster one click away, right under the toolbar. */
+.clusters {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  border-bottom: 1px solid color-mix(in srgb, var(--fb-line) 75%, transparent);
+  padding: 7px 16px;
+  scrollbar-width: none;
+}
+.pill {
+  display: inline-flex;
+  height: 26px;
+  flex-shrink: 0;
+  cursor: pointer;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid color-mix(in srgb, var(--fb-line) 90%, transparent);
+  border-radius: 999px;
+  background: none;
+  color: var(--fb-ink);
+  padding: 0 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color 0.12s,
+    border-color 0.12s;
+}
+.pill bdi {
+  overflow: hidden;
+  max-width: 180px;
+  text-overflow: ellipsis;
+}
+.pill > span:last-of-type {
+  color: var(--fb-ink-2);
+  font-weight: 400;
+}
+/* How much of a cluster is P0, so the most urgent cluster is found without opening any. */
+.pill > b {
+  border-radius: 4px;
+  background: color-mix(in oklch, var(--fb-p0) 16%, transparent);
+  color: var(--fb-failed);
+  padding: 1px 5px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 14px;
+}
+.pill:hover {
+  border-color: color-mix(in oklch, var(--tone) 55%, transparent);
+  background: var(--fb-hover);
+}
+.pill[aria-pressed="true"] {
+  border-color: color-mix(in oklch, var(--tone) 75%, transparent);
+  background: color-mix(in oklch, var(--tone) 15%, transparent);
+  font-weight: 600;
+}
+.pill[aria-pressed="true"]:not([data-tone]) {
+  border-color: color-mix(in srgb, var(--fb-ink) 34%, transparent);
+  background: color-mix(in srgb, var(--fb-ink) 9%, transparent);
+}
+
 .stage {
   position: relative;
   display: flex;
@@ -49,6 +140,7 @@
   flex-direction: column;
 }
 .scroll {
+  container: board / inline-size;
   min-height: 0;
   flex: 1;
   overflow: auto;
@@ -231,7 +323,7 @@
   min-width: 0;
   text-overflow: ellipsis;
 }
-.where svg,
+.where > svg,
 .rowTitle svg,
 .linkTitle svg,
 .depsHere svg {
@@ -274,22 +366,18 @@
   height: 13px;
   flex-shrink: 0;
 }
-.act[data-compact] {
-  width: 24px;
-  justify-content: center;
-  padding: 0;
-}
 .act:hover {
   border-color: color-mix(in srgb, var(--fb-ink) 36%, transparent);
   background: color-mix(in srgb, var(--fb-ink) 9%, var(--popover));
 }
 .act:focus-visible,
+.pill:focus-visible,
+.anchor:focus-visible,
 .hit:focus-visible,
 .seatMain:focus-visible,
 .seatAct:focus-visible,
 .seatEmpty:focus-visible,
 .attention:focus-visible,
-.past:focus-visible,
 .cta:focus-visible {
   outline: 2px solid var(--fb-focus);
   outline-offset: 2px;
@@ -313,19 +401,17 @@
   background: color-mix(in oklch, var(--fb-working) 14%, var(--popover));
   color: var(--fb-working);
 }
-.reveal {
-  opacity: 0;
+/* A lineup member says so on its card. The same button takes it out. */
+.act[data-tone="on"] {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--fb-ink) 11%, transparent);
+  padding: 0 4px 0 7px;
 }
-.card:hover .reveal,
-.card:focus-within .reveal,
-.row:hover .reveal,
-.row:focus-within .reveal {
-  opacity: 1;
+.act[data-tone="on"] svg {
+  color: var(--fb-ink-2);
 }
-@media (hover: none) {
-  .reveal {
-    opacity: 1;
-  }
+.act[data-tone="on"]:hover {
+  border-color: color-mix(in srgb, var(--fb-ink) 36%, transparent);
 }
 .hit {
   position: absolute;
@@ -540,41 +626,253 @@
   font-weight: 700;
 }
 
-/* Board zones, top to bottom: finished, trees, independent, parked. */
+/* Board zones, top to bottom: finished, Now by priority, what waits on it, parked. */
 .zone {
-  margin-top: 18px;
-}
-.zone:first-child {
-  margin-top: 8px;
+  margin-top: 22px;
 }
 .zoneHead {
   display: flex;
   height: 28px;
   align-items: center;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
   color: var(--fb-ink-2);
   font-size: 12px;
   white-space: nowrap;
 }
 .zoneHead h2 {
   color: var(--fb-ink);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
 .zoneHint {
   overflow: hidden;
   min-width: 0;
   text-overflow: ellipsis;
 }
-.zoneHead > i {
+.zoneHead > i,
+.doneLine > i {
   height: 1px;
   min-width: 12px;
   flex: 1;
   background: color-mix(in srgb, var(--fb-line) 80%, transparent);
 }
+.quiet {
+  color: var(--fb-ink-2);
+  padding: 6px 0;
+  font-size: 13px;
+}
 
-/* Dependency trees: one panel per tree, read top-down. */
+/* Finished work: one line of the newest above Now, so the board still reads past to future. */
+.done {
+  margin-top: 8px;
+}
+.doneLine {
+  display: flex;
+  height: 28px;
+  align-items: center;
+  gap: 10px;
+}
+.doneLine h2 {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  color: var(--fb-ink-2);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.doneLine h2 svg {
+  width: 13px;
+  height: 13px;
+  color: var(--fb-done);
+  stroke-width: 2.6;
+}
+/* Chips that do not fit wrap onto a second line, and the second line is never shown. */
+.doneChips {
+  display: flex;
+  overflow: hidden;
+  min-width: 0;
+  height: 24px;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 0 6px;
+}
+.doneChip {
+  display: inline-flex;
+  max-width: 230px;
+  height: 24px;
+  box-sizing: border-box;
+  cursor: pointer;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid color-mix(in oklch, var(--fb-done) 26%, transparent);
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--fb-done) 6%, transparent);
+  color: var(--fb-ink-2);
+  padding: 0 10px 0 8px;
+  font-size: 12px;
+  transition: color 0.12s;
+}
+.doneChip svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  color: var(--fb-done);
+  stroke-width: 2.6;
+}
+.doneChip span {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.doneChip:hover {
+  color: var(--fb-ink);
+}
+.doneChip:focus-visible {
+  outline: 2px solid var(--fb-focus);
+  outline-offset: -2px;
+}
+
+/* Now: one band per priority, named once on its rail. */
+.band {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  column-gap: 12px;
+}
+.band + .band {
+  margin-top: 16px;
+}
+.bandRail {
+  --rail: color-mix(in srgb, var(--fb-ink) 14%, transparent);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  color: var(--fb-ink-2);
+  font-size: 12px;
+}
+.bandRail b {
+  display: inline-flex;
+  width: 38px;
+  height: 22px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--fb-ink) 9%, transparent);
+  color: var(--fb-ink);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.bandRail i {
+  width: 2px;
+  min-height: 12px;
+  flex: 1;
+  border-radius: 2px;
+  background: var(--rail);
+}
+.bandRail b svg {
+  width: 13px;
+  height: 13px;
+  color: var(--fb-ink-2);
+}
+/* What is still locked hangs off the same rail, dashed because it has not begun. */
+.band[data-later] .bandRail i {
+  width: 0;
+  border-left: 2px dashed var(--rail);
+  border-radius: 0;
+  background: none;
+}
+.later {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 14px;
+}
+/* Lists outside a band keep the column the cards start on. */
+.inset {
+  margin-left: 52px;
+}
+.band[data-priority="p0"] .bandRail {
+  --rail: color-mix(in oklch, var(--fb-p0) 60%, transparent);
+}
+.band[data-priority="p0"] .bandRail b {
+  background: var(--fb-p0);
+  color: white;
+}
+.band[data-priority="p1"] .bandRail {
+  --rail: color-mix(in oklch, var(--fb-p1) 55%, transparent);
+}
+.band[data-priority="p1"] .bandRail b {
+  background: color-mix(in oklch, var(--fb-p1) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--fb-p1) 55%, transparent);
+  color: var(--warning-foreground);
+}
+/*
+ * Every band shares one column grid, so cards line up from P0 down to P2. A cluster is a
+ * run of neighboring cells: the first names it, and its line runs on over the rest.
+ */
+.bandGrid,
+.strandedGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 256px), 1fr));
+  gap: 12px;
+}
+.bandGrid {
+  overflow: clip;
+  overflow-clip-margin: 4px;
+}
+.cell {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+.run {
+  display: flex;
+  height: 22px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.run h3,
+.stranded h3 {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.run h3 bdi {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.run h3 span,
+.stranded h3 span {
+  color: var(--fb-ink-2);
+  font-weight: 400;
+}
+.run i {
+  height: 2px;
+  min-width: 6px;
+  flex: 1;
+  border-radius: 2px;
+  background: color-mix(in oklch, var(--tone) 42%, transparent);
+  margin-right: -12px;
+}
+.cell[data-run-end] .run i {
+  margin-right: 0;
+}
+
+/* Downstream: one panel per tree, read top-down from its anchors in Now. */
 .trees {
   display: flex;
   flex-wrap: wrap;
@@ -589,9 +887,6 @@
   border-radius: 16px;
   background: var(--fb-panel);
   padding: 12px;
-}
-.tree[data-priority="p0"] {
-  border-color: color-mix(in oklch, var(--fb-p0) 34%, var(--fb-line));
 }
 .treeInner {
   position: relative;
@@ -609,9 +904,6 @@
   stroke-linejoin: round;
   stroke-width: 1.5;
 }
-.link[data-cleared] path {
-  stroke: color-mix(in oklch, var(--fb-done) 55%, transparent);
-}
 .link[data-lit="up"] path {
   stroke: var(--fb-up);
   stroke-width: 2.25;
@@ -620,52 +912,64 @@
   stroke: var(--fb-down);
   stroke-width: 2.25;
 }
-.past {
+.anchor {
   position: absolute;
-  top: 0;
   display: inline-flex;
   box-sizing: border-box;
   cursor: pointer;
   align-items: center;
-  justify-content: center;
-  gap: 5px;
-  border: 1px solid color-mix(in oklch, var(--fb-done) 34%, transparent);
+  gap: 7px;
+  border: 1px solid var(--fb-line);
   border-radius: 999px;
-  background: color-mix(in oklch, var(--fb-done) 7%, transparent);
-  color: var(--fb-ink-2);
-  padding: 0 10px;
-  font-size: 12px;
+  background: color-mix(in srgb, var(--fb-surface) 55%, transparent);
+  color: var(--fb-ink);
+  padding: 0 10px 0 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: border-color 0.12s;
 }
-.past svg {
-  width: 12px;
-  height: 12px;
+.anchor > svg {
+  width: 13px;
+  height: 13px;
   flex-shrink: 0;
-  color: var(--fb-done);
-  stroke-width: 2.6;
+  color: var(--fb-ink-2);
 }
-.past span {
+.anchor > span[dir] {
   overflow: hidden;
   min-width: 0;
+  flex: 1;
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.past b {
-  flex-shrink: 0;
-  font-weight: 600;
+.anchor:hover,
+.anchor[data-spot="focus"] {
+  border-color: color-mix(in srgb, var(--fb-ink) 50%, transparent);
 }
-.past:hover {
-  color: var(--fb-ink);
+.stranded h3 {
+  height: 22px;
+  margin-bottom: 4px;
+  color: var(--fb-ink-2);
 }
 
+/* The card: the same five lines everywhere, with room between them. */
 .card {
   position: absolute;
+  display: flex;
   box-sizing: border-box;
+  flex-direction: column;
   border: 1px solid var(--fb-line);
   border-radius: 12px;
   background: var(--fb-card);
   transition: border-color 0.12s;
 }
-.card::before,
+.card[data-flow] {
+  position: relative;
+  min-width: 0;
+  flex: 1;
+}
+/* In a tree the priority has no band to speak for it, so the card's edge carries it. */
+.card:not([data-flow])::before,
 .row[data-priority="p0"]::before {
   position: absolute;
   top: 11px;
@@ -695,7 +999,7 @@
 }
 .card[data-signal="blocked"] .title,
 .card[data-signal="parked"] .title {
-  color: color-mix(in srgb, var(--fb-ink) 74%, transparent);
+  color: color-mix(in srgb, var(--fb-ink) 78%, transparent);
 }
 .card[data-teammate] {
   border-style: dashed;
@@ -726,50 +1030,125 @@
 .cardBody {
   position: relative;
   display: flex;
-  height: 100%;
-  box-sizing: border-box;
+  min-height: 0;
+  flex: 1;
   flex-direction: column;
-  padding: 9px 9px 8px 12px;
+  padding: 10px 11px 10px 12px;
   pointer-events: none;
 }
 .cardTop {
   display: flex;
-  height: 18px;
+  height: 20px;
   flex-shrink: 0;
   align-items: center;
   gap: 7px;
 }
-.cardTop .act {
-  height: 20px;
-}
 .title {
   display: -webkit-box;
   overflow: hidden;
-  height: 38px;
   flex-shrink: 0;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  margin-top: 5px;
+  margin-top: 7px;
   font-size: 14px;
   font-weight: 600;
-  line-height: 19px;
+  line-height: 20px;
   letter-spacing: -0.006em;
   overflow-wrap: anywhere;
 }
 .title[data-lines="1"] {
   display: block;
-  height: 19px;
+  height: 20px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cardFoot {
+.title[data-lines="2"] {
+  height: 40px;
+}
+/* What the task is about, in a line or two. */
+.about {
+  display: -webkit-box;
+  overflow: hidden;
+  flex-shrink: 0;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  margin-top: 3px;
+  color: var(--fb-ink-2);
+  font-size: 12.5px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.about[data-lines="1"] {
+  display: block;
+  height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.about[data-lines="2"] {
+  height: 36px;
+}
+/* The foot of a card: what it unlocks, then its buttons. One line when both fit, else two. */
+.cardEnd {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: auto;
+  padding-top: 8px;
+  white-space: nowrap;
+}
+.facts {
+  display: flex;
+  overflow: hidden;
+  min-width: 0;
+  height: 18px;
+  flex: 1 1 auto;
+  align-items: center;
+  color: var(--fb-ink-2);
+  font-size: 12px;
+}
+/* A tree card is sized ahead of time, so its facts always take their own line. */
+.card:not([data-flow]) .facts {
+  flex-basis: 100%;
+}
+/* What finishing this task sets free. The mark is the green of the trace that shows it. */
+.unlocks {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  color: var(--fb-ink);
+  font-weight: 600;
+}
+.unlocks svg {
+  width: 12px;
+  height: 12px;
+  color: var(--fb-down);
+  stroke-width: 2.4;
+}
+.note {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.unlocks + .note::before {
+  margin: 0 5px;
+  content: "·";
+}
+.actions {
   display: flex;
   height: 24px;
   flex-shrink: 0;
   align-items: center;
   gap: 6px;
-  margin-top: 5px;
-  white-space: nowrap;
+  margin-left: auto;
+}
+.actions:empty {
+  display: none;
+}
+.actions .act {
+  height: 24px;
 }
 
 /* Rows nested in a task: its subtasks, or the Factory work a goal waits on. */
@@ -840,39 +1219,7 @@
   color: var(--fb-ink-2);
 }
 
-/* Independent, finished and parked work: one line per task. */
-.groups {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
-  align-items: start;
-  gap: 10px;
-}
-.group {
-  border: 1px solid color-mix(in srgb, var(--fb-line) 85%, transparent);
-  border-radius: 14px;
-  background: var(--fb-panel);
-  padding: 4px;
-}
-.groupHead {
-  display: flex;
-  height: 28px;
-  align-items: center;
-  gap: 8px;
-  padding: 0 9px;
-  font-size: 12.5px;
-  font-weight: 600;
-}
-.groupHead bdi {
-  overflow: hidden;
-  min-width: 0;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.groupHead > span:last-child {
-  margin-left: auto;
-  color: var(--fb-ink-2);
-  font-weight: 500;
-}
+/* Parked work, and the opened list of finished work: one line per task. */
 .rows {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
@@ -935,13 +1282,6 @@
 .rowEnd .detail,
 .rowEnd .where {
   flex: 0 1 auto;
-}
-/* The lineup control floats over the end of the title, so showing it never reflows the line. */
-.rowEnd .reveal {
-  position: absolute;
-  right: 100%;
-  margin-right: 6px;
-  background: var(--popover);
 }
 .rowNested {
   padding: 0 8px 6px 45px;
@@ -1235,6 +1575,30 @@
     display: none;
   }
 }
+/* A narrow board: the priority rail lies down above its cards. */
+@container board (max-width: 520px) {
+  .band {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 6px;
+  }
+  .bandRail {
+    flex-direction: row;
+    gap: 8px;
+  }
+  .bandRail i {
+    width: auto;
+    height: 2px;
+    min-height: 0;
+  }
+  .band[data-later] .bandRail i {
+    height: 0;
+    border-top: 2px dashed var(--rail);
+    border-left: 0;
+  }
+  .inset {
+    margin-left: 0;
+  }
+}
 @media (max-width: 900px) {
   .inspector {
     position: absolute;
@@ -1242,6 +1606,7 @@
     background: var(--popover);
   }
   .strip,
+  .clusters,
   .scroll {
     padding-inline: 10px;
   }

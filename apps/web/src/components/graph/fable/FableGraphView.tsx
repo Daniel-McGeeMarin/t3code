@@ -1,7 +1,9 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fable graph skin uses English copy.
 import { rosterHasOpenSlot, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
+  graphSubject,
   initialGraphFilter,
+  matchTaskProject,
   revealFilter,
   taskBand,
   visibleTask,
@@ -13,11 +15,13 @@ import { useRouter } from "@tanstack/react-router";
 import { XIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useStableCallback } from "../../../hooks/useStableCallback";
+import { useProjects } from "../../../state/entities";
 import { TaskDialog, type Creation, type GraphCommands } from "../GraphControls";
 import type { GraphSkinProps } from "../graphSkin";
 import { toggleTaskGraph } from "../navigation";
 import { BoardView } from "./Board";
 import type { CardContext } from "./Card";
+import { ClusterStrip } from "./Clusters";
 import css from "./fable.module.css";
 import { Inspector } from "./Inspector";
 import { LineupStrip } from "./Lineup";
@@ -44,9 +48,9 @@ function keep<T extends object>(owner: object, slot: string, next: T): T {
 }
 
 /**
- * The Fable graph skin: the work as dependency trees that read top-down like time does.
- * Finished work sits above, each tree runs from what can start now down to what it unlocks,
- * and independent work is grouped by cluster beneath.
+ * The Fable graph skin: the work top-down, the way time runs. Finished work sits above, then
+ * Now in priority order with each cluster kept together, then the trees of what waits on it.
+ * A strip of cluster pills under the toolbar narrows all of it to one cluster in a click.
  */
 export function FableGraphView({
   data,
@@ -134,6 +138,23 @@ export function FableGraphView({
     }
     setPicking(false);
   });
+  const leave = useStableCallback((task: Task) => lineup.remove(taskRosterKey(task.id)));
+  const projects = useProjects();
+  const start = useStableCallback(async (task: Task) => {
+    if (commands.busy || commands.readOnly) return;
+    const { environmentId } = commands;
+    const projectId = matchTaskProject(
+      task.project,
+      projects.filter((project) => project.environmentId === environmentId && !project.archivedAt),
+    );
+    const result = await commands.submit({
+      ...graphSubject(environmentId, task),
+      action: "start",
+      starterPrompt: task.starterPrompt?.trim() || null,
+      ...(projectId ? { projectId } : {}),
+    });
+    if (result?.threadId) onOpenChat({ environmentId, threadId: result.threadId }, result.draft);
+  });
   const context = keep<CardContext>(pick, "context", {
     index,
     commands: keep<GraphCommands>(pick, "commands", {
@@ -150,6 +171,8 @@ export function FableGraphView({
     picking,
     onPick: pick,
     onJoin: join,
+    onLeave: readOnly ? null : leave,
+    onStart: start,
     onOpenChat: openChat,
   });
 
@@ -199,7 +222,6 @@ export function FableGraphView({
         data={data}
         filter={filter}
         counts={counts}
-        clusters={clusters}
         commands={commands}
         readOnly={readOnly}
         skin={skin}
@@ -210,6 +232,14 @@ export function FableGraphView({
         onCreate={() => setCreation({ kind: "create", domain })}
         onClose={onClose}
       />
+      {domain === "factory" && clusters.length ? (
+        <ClusterStrip
+          clusters={clusters}
+          total={counts.factory}
+          filter={filter}
+          onFilter={changeFilter}
+        />
+      ) : null}
       <div className={css.stage}>
         <div
           ref={main}

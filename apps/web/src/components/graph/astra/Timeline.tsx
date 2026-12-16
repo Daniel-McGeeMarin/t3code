@@ -1,12 +1,14 @@
 // oxlint-disable t3code/no-untranslated-copy -- Astra graph skin uses English copy.
-import { focusTime, taskRosterKey } from "@t3tools/client-runtime/state/focus";
+import { focusTime, type FocusRoster } from "@t3tools/client-runtime/state/focus";
 import {
   landmark,
   phaseLabel,
+  taskBand,
   type GraphFilter,
   type Task,
   type TaskPhase,
 } from "@t3tools/client-runtime/state/task-graph";
+import { taskDomain } from "@t3tools/contracts";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -22,15 +24,18 @@ import {
   LockKeyholeIcon,
   MessageSquareIcon,
   PlayIcon,
+  PlusIcon,
   ScanEyeIcon,
   TargetIcon,
+  XIcon,
   ZapIcon,
 } from "lucide-react";
 import { memo, useId, useLayoutEffect, useRef } from "react";
 import { observeResize } from "../../../lib/observeResize";
 import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
+import { ClusterDot } from "../GraphCanvas";
 import { Button } from "../../ui/button";
-import type { Branch, Card, Entry, Flow } from "./flow";
+import { lineupState, type Branch, type Card, type Entry, type Flow } from "./flow";
 import s from "./timeline.module.css";
 
 const symbols = {
@@ -51,21 +56,23 @@ function Status({ entry, compact = false }: { entry: Entry; compact?: boolean })
   const { phase, task } = entry;
   const Icon = symbols[phase];
   const text =
-    phase === "completed"
-      ? "Done"
-      : phase === "review"
-        ? "Review"
-        : phase === "starter"
-          ? "Ready"
-          : task.threadStage === "plan"
-            ? "Plan"
-            : task.threadStage === "shipping"
-              ? "Shipping"
-              : task.threadStage === "waiting"
-                ? "Waiting"
-                : task.threadStatus === "needs_human"
-                  ? "Needs you"
-                  : phaseLabel(phase);
+    phase === "blocked" && entry.blockers.length > 0
+      ? `Blocked by ${entry.blockers.length}`
+      : phase === "completed"
+        ? "Done"
+        : phase === "review"
+          ? "Review"
+          : phase === "starter"
+            ? "Ready"
+            : task.threadStage === "plan"
+              ? "Plan"
+              : task.threadStage === "shipping"
+                ? "Shipping"
+                : task.threadStage === "waiting"
+                  ? "Waiting"
+                  : task.threadStatus === "needs_human"
+                    ? "Needs you"
+                    : phaseLabel(phase);
   return (
     <span className={s.status} data-task-status={phase}>
       <Icon aria-hidden size={13} />
@@ -88,20 +95,30 @@ interface Actions {
   busy: boolean;
 }
 
-function Chat({ entry, busy, chat }: Pick<Actions, "busy" | "chat"> & { entry: Entry }) {
-  if (!entry.task.threadId || entry.owner) return null;
+function Chat({
+  entry,
+  busy,
+  chat,
+  readOnly,
+}: Pick<Actions, "busy" | "chat"> & { entry: Entry; readOnly: boolean }) {
+  const { task, owner } = entry;
+  if (owner) return null;
+  const start = !task.threadId;
+  if (start && (readOnly || entry.phase === "completed")) return null;
+  const Icon = start ? PlayIcon : MessageSquareIcon;
   return (
-    <button
-      type="button"
-      className={s.chat}
-      data-task-chat=""
-      aria-label={`Open chat for ${landmark(entry.task)}`}
-      onClick={() => chat(entry.task)}
-      disabled={busy}
+    <Button
+      size="xs"
+      variant="outline"
+      data-task-chat={start ? undefined : ""}
+      data-task-start={start ? "" : undefined}
+      aria-label={`${start ? "Start" : "Open chat for"} ${landmark(task)}`}
+      onClick={() => chat(task)}
+      disabled={busy || (start && taskBand(task) !== "frontier")}
     >
-      <MessageSquareIcon aria-hidden size={14} />
-      <span className="sr-only">Chat</span>
-    </button>
+      <Icon aria-hidden />
+      {start ? "Start" : "Chat"}
+    </Button>
   );
 }
 
@@ -131,7 +148,7 @@ const Child = memo(function Child({
           </button>
         }
       />
-      <Chat entry={entry} busy={busy} chat={chat} />
+      <Chat entry={entry} busy={busy} chat={chat} readOnly />
     </li>
   );
 });
@@ -146,14 +163,20 @@ interface CardProps extends Actions {
   card: Card;
   scope: string;
   selected: string | null;
-  inLineup: boolean;
+  slot: ReturnType<typeof lineupState>;
+  toggleLineup: (task: Task) => void;
+  readOnly: boolean;
+  cards: Flow["cards"];
 }
 
 const TaskCard = memo(function TaskCard({
   card,
   scope,
   selected,
-  inLineup,
+  slot,
+  toggleLineup,
+  readOnly,
+  cards,
   chat,
   pick,
   busy,
@@ -171,13 +194,23 @@ const TaskCard = memo(function TaskCard({
         : task.kind === "incident"
           ? FlameIcon
           : null;
-  const project = [owner, task.project?.trim()].filter(Boolean).join(" · ");
+  const project = task.project?.trim();
+  const cluster = taskDomain(task) === "factory" ? project : null;
+  const label =
+    [owner, project].filter(Boolean).join(" · ") ||
+    (task.kind === "goal" ? "Goal" : task.kind === "lever" ? "Core lever" : "");
+  const inLineup = slot === "in";
   const opens = Math.max(task.unlocksCount, downstream.length);
   const trace = (document: Document, active: boolean) => {
-    for (const id of card.upstream)
-      document.getElementById(scope + id)?.toggleAttribute("data-upstream", active);
-    for (const id of downstream)
-      document.getElementById(scope + id)?.toggleAttribute("data-downstream", active);
+    for (const direction of ["upstream", "downstream"] as const) {
+      if (!card[direction].length) continue;
+      const path = new Set([task.id]);
+      for (const id of path) {
+        if (id !== task.id)
+          document.getElementById(scope + id)?.toggleAttribute(`data-${direction}`, active);
+        for (const nextId of cards.get(id)?.[direction] ?? []) path.add(nextId);
+      }
+    }
   };
   return (
     <article
@@ -200,7 +233,7 @@ const TaskCard = memo(function TaskCard({
               data-task-node={task.id}
               aria-pressed={focus}
               aria-label={task.title}
-              aria-description={`${task.effectivePriority.toUpperCase()} · ${phaseLabel(phase)} · ${project}`}
+              aria-description={`${task.effectivePriority.toUpperCase()} · ${phaseLabel(phase)} · ${label}`}
               onClick={() => pick(task.id)}
             />
           }
@@ -210,41 +243,44 @@ const TaskCard = memo(function TaskCard({
             <CheckIcon size={15} className="shrink-0 text-success-foreground" aria-hidden />
             <bdi className="min-w-0 flex-1 truncate">{title}</bdi>
             <span>{focusTime(task.doneAt ?? task.updatedAt)}</span>
-            <Chat entry={card} busy={busy} chat={chat} />
+            <Chat entry={card} busy={busy} chat={chat} readOnly={readOnly} />
           </div>
         ) : (
           <>
             <div className={s.meta}>
               <Priority task={task} />
-              <Status entry={card} />
-              <span className="grow" />
-              {inLineup && (
-                <span data-in-lineup="" className="truncate text-2xs text-muted-foreground">
-                  In lineup
-                </span>
-              )}
-              <Chat entry={card} busy={busy} chat={chat} />
-            </div>
-            <h3
-              dir="auto"
-              className="line-clamp-2 text-sm/5 font-semibold tracking-tight wrap-anywhere"
-            >
-              {title}
-            </h3>
-            <div className={s.caption}>
               {Kind && (
                 <Kind
-                  size={14}
+                  size={13}
                   aria-label={task.kind}
                   className={
                     task.kind === "goal" ? "text-personal-foreground" : "text-warning-foreground"
                   }
                 />
               )}
-              <bdi data-task-cluster="" className="min-w-0 flex-1 truncate">
-                {project ||
-                  (task.kind === "goal" ? "Goal" : task.kind === "lever" ? "Core lever" : "")}
+              {cluster && <ClusterDot name={cluster} className="size-2" />}
+              <bdi
+                data-task-cluster=""
+                className="min-w-0 flex-1 truncate font-medium text-foreground/80"
+              >
+                {label}
               </bdi>
+              <Status entry={card} />
+            </div>
+            <div>
+              <h3
+                dir="auto"
+                className="line-clamp-2 text-sm/4.5 font-semibold tracking-tight wrap-anywhere"
+              >
+                {title}
+              </h3>
+              {card.preview && (
+                <p dir="auto" className={s.preview}>
+                  {card.preview}
+                </p>
+              )}
+            </div>
+            <div className={s.caption}>
               {factory && (
                 <span data-factory-progress="" className="shrink-0 text-personal-foreground">
                   Factory {factory.done}/{factory.total}
@@ -264,8 +300,40 @@ const TaskCard = memo(function TaskCard({
                   <ArrowDownIcon size={12} aria-hidden />
                 </button>
               ) : (
-                opens > 0 && <span className="shrink-0">Unlocks {opens}</span>
+                opens > 0 && <span className="shrink-0 text-info-foreground">Unlocks {opens}</span>
               )}
+              <div className={s.actions}>
+                {slot && !readOnly ? (
+                  <Button
+                    size="xs"
+                    variant={inLineup ? "secondary" : "outline"}
+                    data-in-lineup={inLineup ? "" : undefined}
+                    data-lineup-toggle={inLineup ? "remove" : "add"}
+                    aria-label={
+                      inLineup
+                        ? `Remove ${title} from the lineup`
+                        : slot === "full"
+                          ? "Lineup full"
+                          : `Add ${title} to the lineup`
+                    }
+                    disabled={busy || slot === "full"}
+                    onClick={() => toggleLineup(task)}
+                  >
+                    {inLineup ? (
+                      <>
+                        In lineup <XIcon aria-hidden />
+                      </>
+                    ) : (
+                      <>
+                        <PlusIcon aria-hidden /> Lineup
+                      </>
+                    )}
+                  </Button>
+                ) : inLineup ? (
+                  <span data-in-lineup="">In lineup</span>
+                ) : null}
+                <Chat entry={card} busy={busy} chat={chat} readOnly={readOnly} />
+              </div>
             </div>
           </>
         )}
@@ -325,7 +393,9 @@ const names = {
 interface TimelineProps extends Actions {
   flow: Flow;
   selected: string | null;
-  lineup: ReadonlySet<string>;
+  roster: FocusRoster;
+  toggleLineup: CardProps["toggleLineup"];
+  readOnly: boolean;
   reset: () => void;
   filter: GraphFilter;
 }
@@ -333,7 +403,9 @@ interface TimelineProps extends Actions {
 export function Timeline({
   flow,
   selected,
-  lineup,
+  roster,
+  toggleLineup,
+  readOnly,
   reset,
   pick,
   busy,
@@ -355,7 +427,7 @@ export function Timeline({
     }
     const place = () => {
       const start = el.querySelector<HTMLElement>("[data-current]");
-      el.scrollTop = start ? start.offsetTop - 60 : el.scrollHeight;
+      el.scrollTop = start ? start.offsetTop - 50 : el.scrollHeight;
       return el.scrollTop;
     };
     let anchor = place();
@@ -372,6 +444,22 @@ export function Timeline({
         )
         ?.scrollIntoView({ block: "nearest" });
   }, [selected]);
+  const leaf = (card: Card) => (
+    <div className={s.leaf} key={card.task.id}>
+      <TaskCard
+        scope={scope}
+        card={card}
+        selected={selectedCard === card.task.id ? selected : null}
+        slot={card.eligible ? lineupState(card.task, roster) : null}
+        toggleLineup={toggleLineup}
+        readOnly={readOnly}
+        cards={flow.cards}
+        pick={pick}
+        chat={chat}
+        busy={busy}
+      />
+    </div>
+  );
   return (
     <div
       className={s.viewport}
@@ -409,36 +497,38 @@ export function Timeline({
                 );
               })}
             </div>
-            {rows.map((row) => (
-              <div className={s.row} key={row[0]!.cards[0]!.task.id}>
-                {row.map((branch) => {
-                  const linked = branch.sources.length > 0 || branch.unknown > 0;
-                  return (
-                    <div
-                      className={s.branch}
-                      key={branch.cards[0]!.task.id}
-                      data-size={branch.cards.length}
-                      data-linked={linked || undefined}
-                    >
-                      {linked && <Sources branch={branch} pick={pick} />}
-                      <div className={s.leaves}>
-                        {branch.cards.map((card) => (
-                          <div className={s.leaf} key={card.task.id}>
-                            <TaskCard
-                              scope={scope}
-                              card={card}
-                              selected={selectedCard === card.task.id ? selected : null}
-                              inLineup={lineup.has(taskRosterKey(card.task.id))}
-                              pick={pick}
-                              chat={chat}
-                              busy={busy}
-                            />
+            {rows.map(({ priority, cards, branches }) => (
+              <div
+                className={s.layer}
+                key={priority ?? cards[0]!.task.id}
+                data-priority-tier={priority}
+              >
+                {priority && (
+                  <h3 className={s.tier}>
+                    <strong>{priority.toUpperCase()}</strong>
+                    <span>
+                      {cards.length} {cards.length === 1 ? "task" : "tasks"}
+                    </span>
+                  </h3>
+                )}
+                <div className={s.row}>
+                  {branches
+                    ? branches.map((branch) => {
+                        const linked = branch.sources.length > 0 || branch.unknown > 0;
+                        return (
+                          <div
+                            className={s.branch}
+                            key={branch.cards[0]!.task.id}
+                            data-size={branch.cards.length}
+                            data-linked={linked || undefined}
+                          >
+                            {linked && <Sources branch={branch} pick={pick} />}
+                            <div className={s.leaves}>{branch.cards.map(leaf)}</div>
                           </div>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
+                        );
+                      })
+                    : cards.map(leaf)}
+                </div>
               </div>
             ))}
           </section>

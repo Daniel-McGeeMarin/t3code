@@ -1,5 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- Astra graph skin uses English copy.
-import { taskRosterKey, rosterHasOpenSlot } from "@t3tools/client-runtime/state/focus";
+import { rosterHasOpenSlot } from "@t3tools/client-runtime/state/focus";
 import {
   landmark,
   taskBand,
@@ -8,11 +8,11 @@ import {
   type Task,
 } from "@t3tools/client-runtime/state/task-graph";
 import {
-  CheckIcon,
   ChevronDownIcon,
   EllipsisIcon,
   FactoryIcon,
   InboxIcon,
+  LayersIcon,
   MessageSquareIcon,
   MessagesSquareIcon,
   ListPlusIcon,
@@ -31,10 +31,11 @@ import { Checkbox } from "../../ui/checkbox";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { Toggle, ToggleGroup } from "../../ui/toggle-group";
 import { WorkspacePageHeader } from "../../WorkspacePageHeader";
+import { ClusterDot } from "../GraphCanvas";
 import { GraphSearch, openTaskChat } from "../GraphControls";
 import { GraphSkinSelect } from "../GraphSkinSelect";
 import type { GraphSkinProps } from "../graphSkin";
-import type { Flow } from "./flow";
+import { lineupState, type Flow } from "./flow";
 
 interface HeaderProps {
   graph: GraphSkinProps;
@@ -124,9 +125,61 @@ function Intake({ graph, flow }: Pick<HeaderProps, "graph" | "flow">) {
   );
 }
 
-function Filters({ flow, filter, change }: Pick<HeaderProps, "flow" | "filter" | "change">) {
+export function ClusterBar({
+  flow,
+  filter,
+  change,
+}: Pick<HeaderProps, "flow" | "filter" | "change">) {
+  const selected = filter.cluster?.trim().toLowerCase();
+  const clusters = flow.clusters;
+  const visible =
+    filter.cluster && !clusters.some(({ name }) => name.toLowerCase() === selected)
+      ? [{ name: filter.cluster, count: 0 }, ...clusters]
+      : clusters;
+  const pill =
+    "inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-pressed:border-info/25 aria-pressed:bg-info/10 aria-pressed:font-medium aria-pressed:text-info-foreground";
+  return (
+    <div
+      role="group"
+      aria-label="Factory cluster"
+      data-graph-clusters=""
+      className="flex min-w-0 shrink-0 items-center gap-2 border-b border-border/80 px-3 py-1.5 sm:px-5"
+    >
+      <button
+        type="button"
+        className={pill}
+        aria-pressed={!selected}
+        onClick={() => change({ ...filter, cluster: null })}
+      >
+        <LayersIcon aria-hidden size={14} />
+        All clusters
+        <span className="tabular-nums">{flow.counts.factory}</span>
+      </button>
+      <div className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:thin]">
+        {visible.map(({ name, count }) => {
+          const active = name.toLowerCase() === selected;
+          return (
+            <button
+              type="button"
+              key={name.toLowerCase()}
+              className={pill}
+              aria-pressed={active}
+              onClick={() => change({ ...filter, cluster: active ? null : name })}
+            >
+              <ClusterDot name={name} className="size-2" />
+              <bdi className="max-w-44 truncate">{name}</bdi>
+              <span className="font-normal tabular-nums">{count}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function Filters({ filter, change }: Pick<HeaderProps, "filter" | "change">) {
   const factory = filter.domainScope === "factory";
-  const active = filter.cluster || filter.coreOnly || !filter.includeParked || filter.allOwners;
+  const active = filter.coreOnly || !filter.includeParked || filter.allOwners;
   return (
     <Popover>
       <PopoverTrigger
@@ -136,7 +189,7 @@ function Filters({ flow, filter, change }: Pick<HeaderProps, "flow" | "filter" |
       >
         <SlidersHorizontalIcon />
         <span className="max-w-32 truncate @max-4xl/bar:sr-only">
-          {filter.cluster || (active ? "Filtered" : "Filters")}
+          {active ? "Filtered" : "Filters"}
         </span>
         <ChevronDownIcon className="size-3 @max-4xl/bar:hidden" />
       </PopoverTrigger>
@@ -157,35 +210,6 @@ function Filters({ flow, filter, change }: Pick<HeaderProps, "flow" | "filter" |
               {label}
             </label>
           ))}
-          {factory && (flow.clusters.length > 0 || filter.cluster) && (
-            <div
-              role="group"
-              aria-label="Factory cluster"
-              className="max-h-[42dvh] overflow-y-auto border-t border-border pt-2"
-            >
-              {[{ name: "", count: flow.counts.factory }, ...flow.clusters].map(
-                ({ name, count }) => {
-                  const checked = name.toLowerCase() === (filter.cluster ?? "").toLowerCase();
-                  return (
-                    <button
-                      type="button"
-                      key={name}
-                      aria-pressed={checked}
-                      className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent aria-pressed:text-info-foreground"
-                      onClick={() => change({ ...filter, cluster: checked || !name ? null : name })}
-                    >
-                      <bdi className="truncate">{name || "All clusters"}</bdi>
-                      {checked ? (
-                        <CheckIcon className="size-4 shrink-0" />
-                      ) : (
-                        <span className="text-xs text-muted-foreground">{count}</span>
-                      )}
-                    </button>
-                  );
-                },
-              )}
-            </div>
-          )}
         </div>
       </PopoverPopup>
     </Popover>
@@ -196,7 +220,7 @@ export function GraphHeader({ graph, flow, filter, change, create }: HeaderProps
   const { onClose, onOpenManager, readOnly, commands, skin, onSelectSkin } = graph;
   const actions = (
     <>
-      <Filters flow={flow} filter={filter} change={change} />
+      <Filters filter={filter} change={change} />
       <span className="min-w-1 grow self-stretch [-webkit-app-region:drag]" />
       {commands.busy && (
         <span role="status" className="text-xs text-muted-foreground">
@@ -232,7 +256,7 @@ export function GraphHeader({ graph, flow, filter, change, create }: HeaderProps
       data-graph-toolbar=""
     >
       <h1 className="sr-only">Task graph</h1>
-      <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [-webkit-app-region:no-drag] [scrollbar-width:none]">
+      <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [-webkit-app-region:no-drag] [scrollbar-width:none] @max-md/bar:[&_input]:text-ellipsis @max-md/bar:[&_kbd]:hidden">
         <ToggleGroup
           size="sm"
           className="shrink-0 @lg/bar:mr-1"
@@ -377,10 +401,7 @@ export function Lineup({
   const slots = roster.size - members.length;
   const available =
     !readOnly && rosterHasOpenSlot(roster)
-      ? flow.candidates.filter((task) => {
-          const key = taskRosterKey(task.id);
-          return !roster.keys.has(key) && (roster.offKeys.has(key) || taskBand(task) === "parked");
-        })
+      ? flow.candidates.filter((task) => lineupState(task, roster) === "add")
       : [];
   return (
     <section

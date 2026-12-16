@@ -3394,7 +3394,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               supports: {
                 settlement: configLoaded,
                 snooze: configLoaded,
-                pinning: configLoaded,
+                pinning: configLoaded && !focus.view,
+                highPriority: !focus.view,
                 titleRegeneration: configLoaded,
               },
               snoozePresets,
@@ -3984,6 +3985,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           }
                           focusWaiting={focusWaiting}
                           focusMuted={focusRow ? !focusRow.row.inRoster : undefined}
+                          factorySurface={focus.view !== null}
                           rosterKey={focusRow?.row.rosterKey}
                           rosterAction={focusRow ? focus.rosterActionFor(focusRow.row) : undefined}
                           onRosterAction={focus.changeRoster}
@@ -4030,9 +4032,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           }
                           settlementSupported={serverConfigs.has(thread.environmentId)}
                           snoozeSupported={serverConfigs.has(thread.environmentId)}
-                          pinningSupported={serverConfigs.has(thread.environmentId)}
+                          pinningSupported={
+                            focus.view === null && serverConfigs.has(thread.environmentId)
+                          }
                           multiplePullRequestsSupported={serverConfigs.has(thread.environmentId)}
-                          isPinned={thread.pinnedAt != null}
+                          isPinned={focus.view === null && thread.pinnedAt != null}
                           dropVerb={
                             dragState?.activeKey === threadKey
                               ? resolveSidebarDropVerb(dragState.activeSection, dragTargetSection)

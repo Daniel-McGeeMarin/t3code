@@ -1,12 +1,20 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fable graph skin uses English copy.
-import { landmark, type Task, type TaskNesting } from "@t3tools/client-runtime/state/task-graph";
+import { clusterTone, type Task, type TaskNesting } from "@t3tools/client-runtime/state/task-graph";
 import type { TaskDomain } from "@t3tools/contracts";
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, LockIcon } from "lucide-react";
 import { memo, useState, type ReactNode } from "react";
 import { ClusterDot } from "../GraphCanvas";
-import { DoneRow, TaskRow, TreeCardView, type CardContext } from "./Card";
+import {
+  DoneChip,
+  DoneRow,
+  FlowCard,
+  TaskRow,
+  TreeAnchor,
+  TreeCardView,
+  type CardContext,
+} from "./Card";
 import css from "./fable.module.css";
-import { pastHeight, type Board as BoardModel, type Tree } from "./model";
+import type { Board as BoardModel, PriorityBand, Tree } from "./model";
 
 /** The selected task as one surface sees it: itself, a row inside it, or nothing. */
 const within = (id: string, selected: string | null, nesting: TaskNesting) =>
@@ -16,18 +24,6 @@ const within = (id: string, selected: string | null, nesting: TaskNesting) =>
 const TreeLinks = memo(function TreeLinks({ tree }: { tree: Tree }) {
   return (
     <svg aria-hidden className={css.links} width={tree.width} height={tree.height}>
-      {tree.past.map((past) => (
-        <g
-          key={past.to}
-          className={css.link}
-          data-cleared=""
-          data-link-from={past.tasks[0]!.id}
-          data-link-to={past.to}
-        >
-          <path d={past.path} />
-          <path d={past.tip} />
-        </g>
-      ))}
       {tree.links.map((link) => (
         <g
           key={link.from + "\n" + link.to}
@@ -58,30 +54,18 @@ function TreeView({
     <li className={css.tree} data-fable-tree={tree.id} data-priority={tree.priority}>
       <div className={css.treeInner} style={{ width: tree.width, height: tree.height }}>
         <TreeLinks tree={tree} />
-        {tree.past.map((past) => (
-          <button
-            key={past.to}
-            type="button"
-            className={css.past}
-            data-fable-past={past.to}
-            data-trace-node={past.tasks[0]!.id}
-            style={{ left: past.x, width: past.width, height: pastHeight }}
-            aria-label={`Finished first: ${past.tasks.map((task) => landmark(task)).join(", ")}. Open it.`}
-            onClick={() => context.onPick(past.tasks[0]!.id)}
-          >
-            <CheckIcon aria-hidden />
-            <span dir="auto">{landmark(past.tasks[0]!)}</span>
-            {past.tasks.length > 1 ? <b>{`+${past.tasks.length - 1}`}</b> : null}
-          </button>
-        ))}
-        {tree.cards.map((card) => (
-          <TreeCardView
-            key={card.task.id}
-            card={card}
-            context={context}
-            selected={within(card.task.id, selected, nesting)}
-          />
-        ))}
+        {tree.cards.map((card) =>
+          card.anchor ? (
+            <TreeAnchor key={card.task.id} card={card} context={context} />
+          ) : (
+            <TreeCardView
+              key={card.task.id}
+              card={card}
+              context={context}
+              selected={within(card.task.id, selected, nesting)}
+            />
+          ),
+        )}
       </div>
     </li>
   );
@@ -116,59 +100,137 @@ function Section({
   );
 }
 
-/** A list that shows its nearest rows and opens to the rest. */
-function Shelf({
-  name,
-  label,
-  hint,
-  tasks,
-  limit,
-  from,
-  render,
-}: {
-  name: string;
-  label: string;
-  hint: string;
-  tasks: readonly Task[];
-  /** Rows shown before the shelf is opened. */
-  limit: number;
-  /** Which end stays in view while closed: the newest of the past, or the first of the rest. */
-  from: "end" | "start";
-  render: (task: Task) => ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
-  if (!tasks.length) return null;
-  const shown = open ? tasks : from === "end" ? tasks.slice(-limit) : tasks.slice(0, limit);
+function Opener({ open, count, onToggle }: { open: boolean; count: number; onToggle: () => void }) {
   const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
   return (
-    <Section
-      name={name}
-      label={label}
-      count={tasks.length}
-      hint={hint}
-      action={
-        tasks.length > limit ? (
-          <button
-            type="button"
-            className={css.act}
-            data-tone="quiet"
-            aria-expanded={open}
-            onClick={() => setOpen(!open)}
-          >
-            <Chevron aria-hidden />
-            {open ? "Show fewer" : `Show all ${tasks.length}`}
-          </button>
-        ) : null
-      }
+    <button
+      type="button"
+      className={css.act}
+      data-tone="quiet"
+      aria-expanded={open}
+      onClick={onToggle}
     >
-      <div className={css.rows}>{shown.map(render)}</div>
-    </Section>
+      <Chevron aria-hidden />
+      {open ? "Show fewer" : `Show all ${count}`}
+    </button>
   );
 }
 
 /**
- * The board reads top-down like time does: finished work above, the dependency trees and
- * the independent work in the middle, parked work at the bottom.
+ * Finished work, above everything it led to. Closed, it is one line of the newest, so Now
+ * stays near the top. Open, it lists every finished task with its cluster, date and chat.
+ */
+function Completed({
+  tasks,
+  context,
+  nesting,
+  selected,
+}: {
+  tasks: readonly Task[];
+  context: CardContext;
+  nesting: TaskNesting;
+  selected: string | null;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!tasks.length) return null;
+  return (
+    <section className={css.done} data-fable-section="completed">
+      <div className={css.doneLine}>
+        <h2>
+          <CheckIcon aria-hidden />
+          Completed
+          <span>{tasks.length}</span>
+        </h2>
+        {open ? (
+          <i aria-hidden />
+        ) : (
+          <div className={css.doneChips}>
+            {tasks.slice(0, 8).map((task) => (
+              <DoneChip key={task.id} task={task} context={context} />
+            ))}
+          </div>
+        )}
+        <Opener open={open} count={tasks.length} onToggle={() => setOpen(!open)} />
+      </div>
+      {open ? (
+        <div className={css.rows}>
+          {tasks.map((task) => (
+            <DoneRow
+              key={task.id}
+              task={task}
+              context={context}
+              selected={within(task.id, selected, nesting)}
+            />
+          ))}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+/**
+ * One priority of Now. The rail names it once, and inside it every cluster keeps its tasks
+ * side by side under one header, so both questions read at a glance: how urgent, and which area.
+ */
+function Band({
+  band,
+  context,
+  nesting,
+  selected,
+}: {
+  band: PriorityBand;
+  context: CardContext;
+  nesting: TaskNesting;
+  selected: string | null;
+}) {
+  return (
+    <section
+      className={css.band}
+      data-fable-band={band.priority}
+      data-priority={band.priority}
+      aria-label={`${band.priority.toUpperCase()}, ${band.count} in Now`}
+    >
+      <div className={css.bandRail}>
+        <b>{band.priority.toUpperCase()}</b>
+        <span>{band.count}</span>
+        <i aria-hidden />
+      </div>
+      <div className={css.bandGrid}>
+        {band.runs.map((run) =>
+          run.tasks.map((task, at) => (
+            <div
+              key={task.id}
+              className={css.cell}
+              data-fable-run={at === 0 ? run.key : undefined}
+              data-tone={clusterTone(run.cluster) ?? undefined}
+              data-run-end={at === run.tasks.length - 1 ? "" : undefined}
+            >
+              <div className={css.run}>
+                {at === 0 ? (
+                  <h3>
+                    {run.cluster ? <ClusterDot name={run.cluster} className="size-2" /> : null}
+                    <bdi>{run.name}</bdi>
+                    <span>{run.tasks.length}</span>
+                  </h3>
+                ) : null}
+                <i aria-hidden />
+              </div>
+              <FlowCard
+                task={task}
+                context={context}
+                selected={within(task.id, selected, nesting)}
+              />
+            </div>
+          )),
+        )}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * The board reads top-down like time does: finished work above, Now in the middle ordered
+ * P0 to P2 and grouped by cluster, what waits on it beneath, parked work at the bottom.
  */
 export function BoardView({
   board,
@@ -192,6 +254,7 @@ export function BoardView({
   onReset: () => void;
   onShowDomain: (domain: TaskDomain) => void;
 }) {
+  const [allParked, setAllParked] = useState(false);
   const other: TaskDomain = domain === "factory" ? "personal" : "factory";
   if (!board.count)
     return (
@@ -221,83 +284,116 @@ export function BoardView({
         )}
       </div>
     );
-  const loose = board.groups.reduce((sum, group) => sum + group.tasks.length, 0);
-  const row = (task: Task) => (
-    <TaskRow
-      key={task.id}
-      task={task}
-      context={context}
-      selected={within(task.id, selected, nesting)}
-    />
-  );
+  const parkedLimit = 6;
+  const parked = allParked ? board.parked : board.parked.slice(0, parkedLimit);
   return (
     <>
-      <Shelf
-        name="completed"
-        label="Completed"
-        hint="newest last"
-        tasks={board.completed}
-        limit={6}
-        from="end"
-        render={(task) => (
-          <DoneRow
-            key={task.id}
-            task={task}
-            context={context}
-            selected={within(task.id, selected, nesting)}
-          />
+      <Completed tasks={board.completed} context={context} nesting={nesting} selected={selected} />
+      <Section
+        name="now"
+        label="Now"
+        count={board.nowCount}
+        hint={
+          domain === "factory"
+            ? "nothing in the way · by priority, then cluster"
+            : "nothing in the way · by priority"
+        }
+      >
+        {board.now.length ? (
+          board.now.map((band) => (
+            <Band
+              key={band.priority}
+              band={band}
+              context={context}
+              nesting={nesting}
+              selected={selected}
+            />
+          ))
+        ) : (
+          <p className={css.quiet} role="status">
+            Nothing can start yet. Everything open waits on the work below.
+          </p>
         )}
-      />
-      {board.trees.length ? (
+      </Section>
+      {board.waitingCount ? (
         <Section
-          name="trees"
-          label="Dependency trees"
-          count={board.trees.length}
-          hint="top unlocks bottom · highest priority first"
+          name="downstream"
+          label="Downstream"
+          count={board.waitingCount}
+          hint="unlocks when the task above it lands"
         >
-          <ol className={css.trees}>
-            {board.trees.map((tree) => (
-              <TreeView
-                key={tree.id}
-                tree={tree}
-                context={context}
-                nesting={nesting}
-                selected={selected}
-              />
-            ))}
-          </ol>
+          {/* The rail of Now runs on: after P0, P1 and P2 comes what is still locked. */}
+          <div className={css.band} data-later="">
+            <div className={css.bandRail}>
+              <b>
+                <LockIcon aria-hidden />
+              </b>
+              <i aria-hidden />
+            </div>
+            <div className={css.later}>
+              {board.trees.length ? (
+                <ol className={css.trees}>
+                  {board.trees.map((tree) => (
+                    <TreeView
+                      key={tree.id}
+                      tree={tree}
+                      context={context}
+                      nesting={nesting}
+                      selected={selected}
+                    />
+                  ))}
+                </ol>
+              ) : null}
+              {board.stranded.length ? (
+                <div className={css.stranded} data-fable-stranded="">
+                  <h3>
+                    Waits on work outside this view
+                    <span>{board.stranded.length}</span>
+                  </h3>
+                  <div className={css.strandedGrid}>
+                    {board.stranded.map((task) => (
+                      <FlowCard
+                        key={task.id}
+                        task={task}
+                        context={context}
+                        selected={within(task.id, selected, nesting)}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </div>
         </Section>
       ) : null}
-      {board.groups.length ? (
+      {board.parked.length ? (
         <Section
-          name="independent"
-          label={board.trees.length ? "Independent" : "Open work"}
-          count={loose}
-          hint="nothing in the way"
+          name="parked"
+          label="Parked"
+          count={board.parked.length}
+          hint="shelved until you bring it back"
+          action={
+            board.parked.length > parkedLimit ? (
+              <Opener
+                open={allParked}
+                count={board.parked.length}
+                onToggle={() => setAllParked(!allParked)}
+              />
+            ) : null
+          }
         >
-          <div className={css.groups}>
-            {board.groups.map((group) => (
-              <section key={group.key} className={css.group} data-fable-group={group.key}>
-                <h3 className={css.groupHead}>
-                  {group.cluster ? <ClusterDot name={group.cluster} className="size-2" /> : null}
-                  <bdi>{group.name}</bdi>
-                  <span>{group.tasks.length}</span>
-                </h3>
-                {group.tasks.map(row)}
-              </section>
+          <div className={`${css.rows} ${css.inset}`}>
+            {parked.map((task) => (
+              <TaskRow
+                key={task.id}
+                task={task}
+                context={context}
+                selected={within(task.id, selected, nesting)}
+              />
             ))}
           </div>
         </Section>
       ) : null}
-      <Shelf
-        name="parked"
-        label="Parked"
-        hint="shelved until you bring it back"
-        tasks={board.parked}
-        limit={6}
-        from="start"
-        render={row}
-      />
     </>
   );
 }

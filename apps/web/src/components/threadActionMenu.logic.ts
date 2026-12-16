@@ -133,6 +133,7 @@ export interface ThreadActionMenuState {
     readonly autoSettleOptOut: boolean;
     readonly snooze: boolean;
     readonly pinning: boolean;
+    readonly highPriority?: boolean;
     readonly titleRegeneration: boolean;
   };
   readonly snoozePresets: ReadonlyArray<SnoozePreset>;
@@ -390,15 +391,19 @@ export function buildSidebarThreadMenuItems(
             : { id: "pin" as const, label: resolve(msg({ context: "verb, pin the thread" })`Pin`) },
         ]
       : []),
-    state.isHighPriority
-      ? {
-          id: "priority-default" as const,
-          label: resolve(msg("Normal priority")),
-        }
-      : {
-          id: "priority-high" as const,
-          label: resolve(msg("High priority")),
-        },
+    ...(state.supports.highPriority !== false
+      ? [
+          state.isHighPriority
+            ? {
+                id: "priority-default" as const,
+                label: resolve(msg("Normal priority")),
+              }
+            : {
+                id: "priority-high" as const,
+                label: resolve(msg("High priority")),
+              },
+        ]
+      : []),
     ...(state.supports.snooze
       ? [
           state.isSnoozed

@@ -343,8 +343,22 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       { concurrency: 2 },
     );
     const factoryIdSet = new Set<ThreadId>(factoryRows.map((row) => ThreadId.make(row.thread_id)));
+    const unpromotedFactoryIds: ThreadId[] = [];
     for (const link of taskLinks) {
-      if (link.domain === "factory") factoryIdSet.add(link.threadId);
+      if (link.domain === "factory") {
+        if (!factoryIdSet.has(link.threadId)) unpromotedFactoryIds.push(link.threadId);
+        factoryIdSet.add(link.threadId);
+      }
+    }
+    if (unpromotedFactoryIds.length > 0) {
+      yield* Effect.forEach(
+        unpromotedFactoryIds,
+        (threadId) =>
+          sql`UPDATE orchestration_v2_projection_threads
+              SET is_factory = 1
+              WHERE thread_id = ${threadId} AND is_factory = 0`.pipe(Effect.ignore),
+        { discard: true },
+      );
     }
     const factoryThreadIds = [...factoryIdSet];
     const reviews = yield* briefs.summaries(linked, reports, stages);

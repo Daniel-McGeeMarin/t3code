@@ -25,7 +25,7 @@
 
 .flow {
   --cols: 1;
-  --gap: 14px;
+  --gap: 12px;
   margin-inline: auto;
   max-width: 1380px;
   padding: 0 clamp(14px, 3cqi, 46px) 5rem;
@@ -65,7 +65,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 28px 0 16px;
+  padding: 18px 0 12px;
 }
 
 .horizon h2 {
@@ -128,11 +128,93 @@
   display: grid;
   grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
   gap: var(--gap);
+}
+
+.flow [data-task-band="blocked"] .row {
   grid-auto-flow: dense;
 }
 
-.row + .row {
-  margin-top: 22px;
+/* A second shared row holds subtasks. Buttons line up with their neighbors
+   without stretching every card to the height of the longest subtask list. */
+.layer[data-priority-tier] .row {
+  row-gap: 8px;
+}
+
+.layer[data-priority-tier] .leaf {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 2;
+  row-gap: 0;
+}
+
+.layer[data-priority-tier] .node {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: subgrid;
+  contain: style;
+}
+
+.layer[data-priority-tier] .node:has(.children) {
+  grid-row: span 2;
+}
+
+.layer + .layer {
+  margin-top: 18px;
+}
+
+.layer[data-priority-tier] {
+  display: grid;
+  grid-template-columns: 3.75rem minmax(0, 1fr);
+  gap: var(--gap);
+}
+
+.layer[data-priority-tier] + .layer {
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.tier {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0 0 4px;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+
+.tier strong {
+  color: var(--foreground);
+  font-size: 1rem;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.layer[data-priority-tier="p0"] .tier strong {
+  color: var(--destructive-foreground);
+}
+
+.layer[data-priority-tier="p1"] .tier strong {
+  color: var(--warning-foreground);
+}
+
+@container timeline (width < 920px) {
+  .layer[data-priority-tier] {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .tier {
+    position: static;
+    align-items: center;
+    flex-direction: row;
+    gap: 8px;
+    padding: 0;
+  }
 }
 
 .branch {
@@ -154,7 +236,7 @@
   --size: 4;
 }
 
-.branch:is(:hover, :focus-within) {
+.branch:is(:hover, :focus-within, :has(.node[data-downstream])) {
   --wire: var(--info-foreground);
 }
 
@@ -197,7 +279,7 @@
   border-radius: 0;
 }
 
-.branch:is(:hover, :focus-within) .join {
+.branch:is(:hover, :focus-within, :has(.node[data-downstream])) .join {
   border-color: var(--wire);
 }
 
@@ -347,8 +429,13 @@
   position: relative;
   background: color-mix(in srgb, var(--card) var(--glass-opacity), transparent);
   border: 1px solid var(--line);
-  border-radius: 13px;
+  border-radius: 12px;
   contain: layout style;
+}
+
+/* A permanent compositor layer for every button stalls long scrolls on large graphs. */
+.node button[data-slot="button"] {
+  will-change: auto;
 }
 
 .node[data-phase="working"],
@@ -366,10 +453,10 @@
 }
 
 .node[data-upstream] {
-  border-color: var(--warning);
+  border-color: var(--warning-foreground);
 }
 .node[data-downstream] {
-  border-color: var(--info);
+  border-color: var(--info-foreground);
 }
 .node[data-selected] {
   outline: 2px solid var(--ring);
@@ -380,9 +467,9 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 14px 9px;
-  min-height: 114px;
+  gap: 4px;
+  padding: 8px 11px;
+  min-width: 0;
   pointer-events: none;
 }
 
@@ -398,19 +485,49 @@
 .done {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   font-size: 0.75rem;
   color: var(--faint);
-  min-height: 21px;
+  min-height: 18px;
+}
+
+.meta > svg {
+  flex-shrink: 0;
+}
+
+.preview {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  color: var(--faint);
+  font-size: 0.75rem;
+  line-height: 1rem;
+  margin-top: 2px;
 }
 
 .caption {
+  flex-wrap: wrap;
   margin-top: auto;
-  gap: 5px;
+  gap: 4px;
 }
 
-.caption > svg {
-  flex-shrink: 0;
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.actions,
+.done button {
+  position: relative;
+  pointer-events: auto;
+}
+
+.meta .priority {
+  margin-right: 3px;
 }
 
 .priority {
@@ -418,12 +535,12 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  line-height: 1.3125rem;
-  min-width: 2rem;
+  line-height: 1.125rem;
+  min-width: 1.75rem;
   letter-spacing: -0.01em;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  border-radius: 6px;
+  border-radius: 5px;
   background: color-mix(in srgb, var(--foreground) 7%, transparent);
   color: var(--faint);
 }
@@ -460,7 +577,6 @@
   color: var(--destructive-foreground);
 }
 
-.chat,
 .unlocks {
   display: inline-flex;
   align-items: center;
@@ -472,19 +588,11 @@
   padding-inline: 5px;
   flex-shrink: 0;
   min-height: 24px;
-  margin: -2px -5px -2px 0;
+  margin-left: -5px;
   border-radius: 6px;
-  color: var(--faint);
-}
-
-.chat {
-  width: 27px;
-}
-.unlocks {
   color: var(--info-foreground);
 }
 
-.chat:hover,
 .unlocks:hover {
   color: var(--info-foreground);
   background: color-mix(in srgb, var(--info) 10%, transparent);
@@ -495,7 +603,7 @@
   border-radius: 10px;
 }
 .node[data-phase="completed"] .face {
-  min-height: 46px;
+  min-height: 38px;
   justify-content: center;
 }
 .done bdi {
@@ -528,7 +636,7 @@
   gap: 6px;
   min-width: 0;
   align-items: center;
-  padding-block: 7px;
+  padding-block: 5px;
   text-align: left;
   border-radius: 6px;
 }

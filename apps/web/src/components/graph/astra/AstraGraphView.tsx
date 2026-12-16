@@ -1,7 +1,9 @@
 // oxlint-disable t3code/no-untranslated-copy -- Astra graph skin uses English copy.
-import { rosterHasOpenSlot, taskRosterKey } from "@t3tools/client-runtime/state/focus";
+import { taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
+  graphSubject,
   initialGraphFilter,
+  matchTaskProject,
   revealFilter,
   taskBand,
   type GraphFilter,
@@ -9,13 +11,14 @@ import {
 } from "@t3tools/client-runtime/state/task-graph";
 import { useMemo, useState } from "react";
 import { useStableCallback } from "../../../hooks/useStableCallback";
+import { useProjects } from "../../../state/entities";
 import { SharedTooltipProvider } from "../../ui/shared-tooltip";
 import { Button } from "../../ui/button";
 import { openTaskChat, TaskDialog, type Creation } from "../GraphControls";
 import type { GraphSkinProps } from "../graphSkin";
 import { TaskInspector } from "../TaskInspector";
-import { GraphHeader, Lineup } from "./Controls";
-import { buildFlow } from "./flow";
+import { ClusterBar, GraphHeader, Lineup } from "./Controls";
+import { buildFlow, lineupState } from "./flow";
 import { Timeline } from "./Timeline";
 
 export function AstraGraphView(props: GraphSkinProps) {
@@ -43,8 +46,23 @@ export function AstraGraphView(props: GraphSkinProps) {
     else if (selected) setTrail([...trail, { id: selected, filter }]);
     onPick(id);
   });
-  const chat = useStableCallback((node: Task) => {
-    void openTaskChat(node, commands, onOpenChat);
+  const projects = useProjects();
+  const chat = useStableCallback(async (node: Task) => {
+    if (commands.busy) return;
+    if (node.threadId) return openTaskChat(node, commands, onOpenChat);
+    if (readOnly || taskBand(node) !== "frontier") return;
+    const { environmentId } = commands;
+    const projectId = matchTaskProject(
+      node.project,
+      projects.filter((p) => p.environmentId === environmentId && !p.archivedAt),
+    );
+    const result = await commands.submit({
+      ...graphSubject(environmentId, node),
+      action: "start",
+      starterPrompt: node.starterPrompt?.trim() || null,
+      ...(projectId ? { projectId } : {}),
+    });
+    if (result?.threadId) onOpenChat({ environmentId, threadId: result.threadId }, result.draft);
   });
   const dismiss = (reason: "button" | "escape") => {
     const last = trail.at(-1);
@@ -60,18 +78,17 @@ export function AstraGraphView(props: GraphSkinProps) {
     setFilter(next);
   };
   const reset = () => change({ ...initialGraphFilter, domainScope: filter.domainScope });
-  const add = (node: Task) => {
-    if (readOnly || commands.busy || !rosterHasOpenSlot(lineup.roster)) return;
-    lineup.add(taskRosterKey(node.id));
+  const toggleLineup = useStableCallback((node: Task) => {
+    if (readOnly || commands.busy) return;
+    const state = lineupState(node, lineup.roster);
+    const key = taskRosterKey(node.id);
+    if (state === "in") return lineup.remove(key);
+    if (state !== "add") return;
+    lineup.add(key);
     if (taskBand(node) === "parked") {
-      void commands.submit({
-        environmentId: data.environmentId,
-        nodeId: node.id,
-        ...(typeof node.revision === "number" ? { expectedRevision: node.revision } : {}),
-        action: "unpark",
-      });
+      void commands.submit({ ...graphSubject(data.environmentId, node), action: "unpark" });
     }
-  };
+  });
   const graph = { ...props, onPick: pick };
   return (
     <div
@@ -112,7 +129,12 @@ export function AstraGraphView(props: GraphSkinProps) {
         change={change}
         create={() => create({ kind: "create", domain: filter.domainScope })}
       />
-      {filter.domainScope === "factory" && <Lineup graph={graph} flow={flow} add={add} />}
+      {filter.domainScope === "factory" && (
+        <>
+          <ClusterBar flow={flow} filter={filter} change={change} />
+          <Lineup graph={graph} flow={flow} add={toggleLineup} />
+        </>
+      )}
       <div className="relative flex min-h-0 flex-1">
         <SharedTooltipProvider>
           <Timeline
@@ -120,7 +142,9 @@ export function AstraGraphView(props: GraphSkinProps) {
             selected={selected}
             pick={pick}
             chat={chat}
-            lineup={lineup.roster.keys}
+            roster={lineup.roster}
+            toggleLineup={toggleLineup}
+            readOnly={readOnly}
             busy={commands.busy}
             reset={reset}
             filter={filter}

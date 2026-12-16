@@ -1,12 +1,19 @@
 import {
+  rosterHasOpenSlot,
+  taskRosterKey,
+  type FocusRoster,
+} from "@t3tools/client-runtime/state/focus";
+import {
   domainCounts,
   factoryClusters,
   graphLayers,
+  landmark,
   linkedFactoryProgress,
   nestedSubtasks,
   openBlockers,
   taskBand,
   taskPhase,
+  taskPreview,
   teammate,
   type GraphFilter,
   type GraphIndex,
@@ -20,12 +27,15 @@ import { taskDomain, type FactoryGraphResponse } from "@t3tools/contracts";
 export interface Entry {
   task: Task;
   phase: TaskPhase;
+  blockers: string[];
   owner: string | null;
   level: number;
 }
 
 export interface Card extends Entry {
   children: Entry[];
+  preview: string | null;
+  eligible: boolean;
   factory: ReturnType<typeof linkedFactoryProgress>;
   upstream: string[];
   downstream: string[];
@@ -40,7 +50,25 @@ export interface Branch {
 export interface Section {
   band: TaskBand;
   count: number;
-  rows: Branch[][];
+  rows: { priority?: string; cards: Card[]; branches?: Branch[] }[];
+}
+
+function lineupCandidate(task: Task, primaryOwner: string | undefined) {
+  return (
+    taskDomain(task) === "factory" &&
+    task.owner === primaryOwner &&
+    task.kind !== "incident" &&
+    task.kind !== "errand" &&
+    task.triageState !== "intake" &&
+    taskBand(task) !== "completed"
+  );
+}
+
+export function lineupState(task: Task, roster: FocusRoster) {
+  const key = taskRosterKey(task.id);
+  if (roster.keys.has(key)) return "in";
+  if (!roster.offKeys.has(key) && taskBand(task) !== "parked") return null;
+  return rosterHasOpenSlot(roster) ? "add" : "full";
 }
 
 function urgency(entry: Entry) {
@@ -58,11 +86,11 @@ function urgency(entry: Entry) {
 
 // Share a fork only when every child has exactly the same prerequisites.
 // A join repeats the prerequisite names locally, so a long edge never crosses another tree.
-function branches(cards: Card[], index: GraphIndex, nesting: TaskNesting, blocked: boolean) {
+function branches(cards: Card[], index: GraphIndex, nesting: TaskNesting) {
   const groups = new Map<string, Branch>();
   const row: Branch[] = [];
   for (const card of cards) {
-    const ids = blocked ? openBlockers(card.task, index, nesting).toSorted() : [];
+    const ids = card.blockers.toSorted();
     const key = JSON.stringify(ids);
     let branch = groups.get(key);
     if (!branch || branch.cards.length === 4) {
@@ -82,20 +110,43 @@ function branches(cards: Card[], index: GraphIndex, nesting: TaskNesting, blocke
   return row;
 }
 
+// The first task in each cluster sets its place in the priority tier. Keep the
+// original impact order within each cluster, including ties from graphLayers.
+function priorityRows(cards: Card[], groupProjects: boolean) {
+  const tiers = new Map<string, Map<string, Card[]>>();
+  for (const card of cards) {
+    const priority = card.task.effectivePriority.toLowerCase();
+    const project = groupProjects ? (card.task.project?.trim().toLowerCase() ?? "") : "";
+    const groups = tiers.get(priority) ?? new Map<string, Card[]>();
+    const group = groups.get(project) ?? [];
+    group.push(card);
+    groups.set(project, group);
+    tiers.set(priority, groups);
+  }
+  return Array.from(tiers, ([priority, groups]) => ({
+    priority,
+    cards: [...groups.values()].flat(),
+  }));
+}
+
 export function buildFlow(data: FactoryGraphResponse, index: GraphIndex, filter: GraphFilter) {
   const nesting = nestedSubtasks(index, filter);
   const layers = graphLayers(data, index, filter, nesting);
-  const entry = (task: Task, level = 0): Entry => ({
-    task,
-    level,
-    phase: taskPhase(task, openBlockers(task, index, nesting).length > 0),
-    owner: teammate(task, index),
-  });
+  const entry = (task: Task, level = 0): Entry => {
+    const blockers = openBlockers(task, index, nesting);
+    return {
+      task,
+      level,
+      blockers,
+      phase: taskPhase(task, blockers.length > 0),
+      owner: teammate(task, index),
+    };
+  };
   const cards = new Map<string, Card>();
   const sections: Section[] = layers.map(({ band, count, rows }) => ({
     band,
     count,
-    rows: rows.map((row) => {
+    rows: (band === "frontier" ? [rows.flat()] : rows).flatMap((row) => {
       const line = row.map((task) => {
         const levels = new Map<string, number>();
         const children = (nesting.subtasks.get(task.id) ?? []).map((child) => {
@@ -103,9 +154,14 @@ export function buildFlow(data: FactoryGraphResponse, index: GraphIndex, filter:
           levels.set(child.id, level);
           return entry(child, level);
         });
+        const preview =
+          band === "completed" ? null : task.description?.trim() ? taskPreview(task) : task.title;
         const card: Card = {
           ...entry(task),
           children,
+          preview:
+            preview && preview !== task.project && preview !== landmark(task) ? preview : null,
+          eligible: lineupCandidate(task, data.primaryOwner),
           factory: linkedFactoryProgress(task, index),
           upstream: [],
           downstream: [],
@@ -115,30 +171,29 @@ export function buildFlow(data: FactoryGraphResponse, index: GraphIndex, filter:
       if (band !== "completed") {
         line.sort(
           (a, b) =>
-            a.task.effectivePriority.localeCompare(b.task.effectivePriority) ||
+            a.task.effectivePriority
+              .toLowerCase()
+              .localeCompare(b.task.effectivePriority.toLowerCase()) ||
+            b.task.unlocksCount - a.task.unlocksCount ||
             urgency(a) - urgency(b),
         );
       }
       for (const card of line) cards.set(card.task.id, card);
-      return branches(line, index, nesting, band === "blocked");
+      if (band === "frontier") return priorityRows(line, filter.domainScope === "factory");
+      return band === "blocked"
+        ? [{ cards: line, branches: branches(line, index, nesting) }]
+        : [{ cards: line }];
     }),
   }));
   for (const card of cards.values()) {
     for (const id of card.upstream) cards.get(id)?.downstream.push(card.task.id);
   }
   const candidates = data.nodes
-    .filter(
-      (task) =>
-        taskDomain(task) === "factory" &&
-        task.owner === data.primaryOwner &&
-        task.kind !== "incident" &&
-        task.kind !== "errand" &&
-        task.triageState !== "intake" &&
-        taskBand(task) !== "completed",
-    )
+    .filter((task) => lineupCandidate(task, data.primaryOwner))
     .sort((a, b) => a.effectivePriority.localeCompare(b.effectivePriority));
   return {
     sections,
+    cards,
     nesting,
     candidates,
     counts: domainCounts(index, filter),

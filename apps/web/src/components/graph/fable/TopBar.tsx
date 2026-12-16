@@ -1,9 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fable graph skin uses English copy.
-import {
-  taskDomainLabel,
-  type FactoryCluster,
-  type GraphFilter,
-} from "@t3tools/client-runtime/state/task-graph";
+import { taskDomainLabel, type GraphFilter } from "@t3tools/client-runtime/state/task-graph";
 import type { FactoryGraphResponse, TaskDomain } from "@t3tools/contracts";
 import {
   CheckIcon,
@@ -20,17 +16,14 @@ import { isElectron } from "../../../env";
 import { randomUUID } from "../../../lib/utils";
 import { Button } from "../../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { Switch } from "../../ui/switch";
 import { Toggle, ToggleGroup } from "../../ui/toggle-group";
 import { WorkspacePageHeader } from "../../WorkspacePageHeader";
-import { ClusterDot } from "../GraphCanvas";
 import { GraphSearch, type GraphCommands } from "../GraphControls";
 import type { GraphSkinId } from "../graphSkin";
 import { GraphSkinSelect } from "../GraphSkinSelect";
 
 const domains = ["factory", "personal"] as const satisfies readonly TaskDomain[];
-const allClusters = "\u0000all";
 
 function Intake({
   data,
@@ -153,12 +146,14 @@ function FilterRow({
   );
 }
 
-/** The one toolbar row of the Graph. It is also the window's drag area in the desktop app. */
+/**
+ * The one toolbar row of the Graph. It is also the window's drag area in the desktop app.
+ * Clusters are not in it: they have a strip of their own right beneath.
+ */
 export function TopBar({
   data,
   filter,
   counts,
-  clusters,
   commands,
   readOnly,
   skin,
@@ -172,7 +167,6 @@ export function TopBar({
   data: FactoryGraphResponse;
   filter: GraphFilter;
   counts: Record<TaskDomain, number>;
-  clusters: readonly FactoryCluster[];
   commands: GraphCommands;
   readOnly: boolean;
   skin: GraphSkinId;
@@ -183,9 +177,6 @@ export function TopBar({
   onCreate: () => void;
   onClose: () => void;
 }) {
-  const cluster =
-    clusters.find((c) => c.name.toLowerCase() === filter.cluster?.trim().toLowerCase())?.name ??
-    null;
   const active = Number(filter.allOwners) + Number(!filter.includeParked) + Number(filter.coreOnly);
   return (
     <WorkspacePageHeader
@@ -220,40 +211,6 @@ export function TopBar({
           value={filter.query ?? ""}
           onChange={(query) => onFilter({ ...filter, query })}
         />
-        {filter.domainScope === "factory" && clusters.length ? (
-          <Select
-            value={cluster ?? allClusters}
-            onValueChange={(value) =>
-              onFilter({ ...filter, cluster: value === allClusters ? null : value })
-            }
-          >
-            <SelectTrigger
-              size="compact"
-              aria-label="Factory cluster"
-              data-graph-cluster=""
-              className="w-auto max-w-44 min-w-28 shrink-0"
-            >
-              <SelectValue>
-                <span className="flex min-w-0 items-center gap-1.5">
-                  {cluster ? <ClusterDot name={cluster} /> : null}
-                  <bdi className="truncate">{cluster ?? "All clusters"}</bdi>
-                </span>
-              </SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="start">
-              <SelectItem value={allClusters}>All clusters</SelectItem>
-              {clusters.map(({ name, count }) => (
-                <SelectItem key={name.toLowerCase()} value={name}>
-                  <span className="flex min-w-0 items-center gap-2">
-                    <ClusterDot name={name} />
-                    <bdi className="max-w-48 truncate">{name}</bdi>
-                    <span className="text-xs text-muted-foreground tabular-nums">{count}</span>
-                  </span>
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        ) : null}
         <Popover>
           <PopoverTrigger
             render={

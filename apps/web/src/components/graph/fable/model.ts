@@ -3,13 +3,16 @@ import {
   domainCounts,
   factoryClusters,
   landmark,
+  leverageLabel,
   linkedFactoryProgress,
   nestedSubtasks,
   openBlockers,
   taskBand,
   taskPhase,
+  taskPreview,
   taskPriorities,
   taskStarted,
+  teammate,
   visibleTask,
   type FactoryCluster,
   type GraphFilter,
@@ -101,17 +104,30 @@ const priorityRank = (node: Task) => {
 };
 
 // A tree is drawn on a fixed grid, so its connectors need no DOM measurement and no resize pass.
-export const cardWidth = 216;
-/** A card without nested rows: meta line, one or two title lines and the status line. */
-const cardBase = (lines: 1 | 2) => (lines === 1 ? 91 : 110);
+export const cardWidth = 264;
+/** A task that can run now is drawn in Now. A tree shows it as a slim anchor its work hangs from. */
+export const anchorHeight = 30;
+/**
+ * A card without nested rows: its padding and border, the meta line, the title, the
+ * description, then the line of facts and the line of buttons when it has them.
+ */
+const cardBase = (lines: 1 | 2, described: 0 | 1 | 2, facts: boolean, actions: boolean) =>
+  49 +
+  20 * lines +
+  (described ? 3 + 18 * described : 0) +
+  (facts || actions ? 8 : 0) +
+  (facts ? 18 : 0) +
+  (facts && actions ? 6 : 0) +
+  (actions ? 24 : 0);
 /**
  * A short title takes one line. The card clamps to the same count, so its height is known
  * without measuring text: a wide title that guessed short ends in an ellipsis.
  */
-const titleLines = (task: Task): 1 | 2 => (landmark(task).trim().length > 22 ? 2 : 1);
+const titleLines = (task: Task): 1 | 2 => (landmark(task).trim().length > 26 ? 2 : 1);
+const describedLines = (text: string): 0 | 1 | 2 => (!text ? 0 : text.length > 32 ? 2 : 1);
 const rowHeight = 24;
 /** A card lists at most this many nested rows, then one row that counts the rest. */
-export const rowLimit = 4;
+export const rowLimit = 3;
 /** The header line above the Factory work a personal goal waits on. */
 export const linkedHeader = 20;
 const gapX = 16;
@@ -119,23 +135,59 @@ const gapX = 16;
 const gapY = 38;
 /** The width a link takes when it passes a layer on its way to a deeper one. */
 const laneWidth = 14;
-/** The finished work a root was built on sits in a short row above it. */
-export const pastHeight = 26;
-const pastInset = 22;
-const pastGap = 20;
 
 const rowsBlock = (count: number, header = 0) =>
   count ? 9 + header + (Math.min(count, rowLimit) + (count > rowLimit ? 1 : 0)) * rowHeight : 0;
 
+const previews = new WeakMap<Task, string>();
+/** One plain line that says what a task is about. Empty when it has nothing beyond its title. */
+export function previewOf(task: Task) {
+  const known = previews.get(task);
+  if (known !== undefined) return known;
+  const text = taskPreview(task)?.trim() ?? "";
+  // The preview falls back to the cluster name, which the card already shows.
+  const preview = text.toLowerCase() === task.project?.trim().toLowerCase() ? "" : text;
+  previews.set(task, preview);
+  return preview;
+}
+
+/** What a card says beside its buttons: what finishing it sets free, and one more fact. */
+export interface CardFacts {
+  readonly leverage: string | null;
+  /** Whose it is, what it waits on, or what its owner is asked for. */
+  readonly note: string | null;
+}
+export function cardFacts(
+  task: Task,
+  value: TaskSignal,
+  index: GraphIndex,
+  /** Subtasks nested in the card. Waiting on them is the card's own work. */
+  own: readonly Task[],
+): CardFacts {
+  const owner = teammate(task, index);
+  let note = owner ? `${owner}'s task` : null;
+  if (!note && value.blockers > 0) {
+    const open = openBlockers(task, index).filter((id) => !own.some((sub) => sub.id === id));
+    const first = open.map((id) => index.tasks.get(id)).find((blocker) => !!blocker);
+    if (first) note = `Waits on ${landmark(first)}${open.length > 1 ? ` +${open.length - 1}` : ""}`;
+  } else if (!note && value.signal !== "ready" && value.signal !== "idle") note = value.detail;
+  return { leverage: leverageLabel(task, index), note };
+}
+
 export interface TreeCard {
   readonly task: Task;
-  /** How many open tasks deep it sits. Zero can run now. */
+  /** How many open tasks deep it sits. */
   readonly layer: number;
+  /** A task drawn in Now. Here it is only the anchor of what it unlocks. */
+  readonly anchor: boolean;
   readonly x: number;
   readonly y: number;
   readonly height: number;
   readonly lines: 1 | 2;
-  readonly subtasks: readonly Task[];
+  readonly described: 0 | 1 | 2;
+  /** Whether the card has a line of facts, and a line of buttons under it. */
+  readonly facts: boolean;
+  readonly actions: boolean;
 }
 export interface TreeLink {
   readonly from: string;
@@ -144,36 +196,41 @@ export interface TreeLink {
   /** The arrowhead, drawn where the link meets the task it unlocks. */
   readonly tip: string;
 }
-/** Finished prerequisites of a root, drawn above it as one cleared chip. */
-export interface TreePast {
-  readonly to: string;
-  readonly tasks: readonly Task[];
-  readonly x: number;
-  readonly width: number;
-  readonly path: string;
-  readonly tip: string;
-}
 export interface Tree {
   readonly id: string;
   readonly cards: readonly TreeCard[];
   readonly links: readonly TreeLink[];
-  readonly past: readonly TreePast[];
   readonly width: number;
   readonly height: number;
-  /** The most urgent priority among its tasks. */
+  /** The most urgent priority among the tasks that wait in it. */
   readonly priority: string;
+  /** How many tasks wait in it, anchors left out. */
+  readonly waiting: number;
 }
-export interface TaskGroup {
+/** Tasks of one cluster inside a priority band, drawn side by side under one header. */
+export interface ClusterRun {
   readonly key: string;
   readonly name: string;
   /** A Factory cluster name, which carries a tone. Null for a Personal group. */
   readonly cluster: string | null;
   readonly tasks: readonly Task[];
 }
+/** Everything in Now at one priority, grouped by cluster. */
+export interface PriorityBand {
+  readonly priority: string;
+  readonly count: number;
+  readonly runs: readonly ClusterRun[];
+}
 export interface Board {
+  /** What can start or is already running, P0 first. */
+  readonly now: readonly PriorityBand[];
+  readonly nowCount: number;
+  /** What waits on open work, as trees that hang from the tasks in Now. */
   readonly trees: readonly Tree[];
-  readonly groups: readonly TaskGroup[];
-  /** Oldest first, so the newest sits nearest the open work below it. */
+  /** Tasks that wait on work this view does not show. */
+  readonly stranded: readonly Task[];
+  readonly waitingCount: number;
+  /** Newest first. */
   readonly completed: readonly Task[];
   readonly parked: readonly Task[];
   /** Every task on screen, nested subtasks included. */
@@ -253,21 +310,37 @@ function layerOf(members: readonly Task[], edges: readonly Link[]) {
 }
 
 /**
- * Lays one connected group of open tasks out top-down: what can run now on the first row,
- * what it unlocks beneath. Siblings are ordered so links do not cross, and each task sits
- * under the middle of what it waits on.
+ * Lays one connected group of open tasks out top-down: the tasks in Now it hangs from as slim
+ * anchors, what they unlock beneath. Siblings are ordered so links do not cross, and each task
+ * sits under the middle of what it waits on.
  */
 function drawTree(
   id: string,
-  members: readonly Task[],
+  group: readonly Task[],
   links: readonly Link[],
-  proved: ReadonlyMap<string, readonly Task[]>,
+  anchors: ReadonlySet<string>,
   order: Order,
-  { nesting, index }: { nesting: TaskNesting; index: GraphIndex },
+  {
+    nesting,
+    index,
+    signals,
+  }: { nesting: TaskNesting; index: GraphIndex; signals: ReadonlyMap<string, TaskSignal> },
 ): Tree {
-  const ids = new Set(members.map((task) => task.id));
-  const edges = essentialLinks(links.filter(([from, to]) => ids.has(from) && ids.has(to)));
-  const layer = layerOf(members, edges);
+  const all = new Set(group.map((task) => task.id));
+  const edges = essentialLinks(links.filter(([from, to]) => all.has(from) && all.has(to)));
+  // An anchor is drawn only for what waits under it. One that leads nowhere stays in Now alone.
+  const leads = new Set(group.filter((task) => !anchors.has(task.id)).map((task) => task.id));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [from, to] of edges)
+      if (leads.has(to) && !leads.has(from)) {
+        leads.add(from);
+        grew = true;
+      }
+  }
+  const members = group.filter((task) => leads.has(task.id));
+  const kept = edges.filter(([from, to]) => leads.has(from) && leads.has(to));
+  const layer = layerOf(members, kept);
 
   const layers: Cell[][] = [];
   for (const task of members.toSorted(order))
@@ -285,7 +358,7 @@ function drawTree(
   };
   // A link that skips a layer gets a narrow lane in it, so it never runs under a card.
   const lanes = new Map<Link, string[]>();
-  for (const edge of edges) {
+  for (const edge of kept) {
     const [from, to] = edge;
     const through: string[] = [];
     let previous = from;
@@ -305,8 +378,8 @@ function drawTree(
   const place = (row: Cell[], towards: ReadonlyMap<string, string[]>, keep: boolean) => {
     const wanted = new Map(
       row.map((cell, at) => {
-        const anchors = (towards.get(cell.id) ?? []).map((other) => cells.get(other)!.center);
-        return [cell.id, anchors.length ? mean(anchors) : keep ? cell.center : at * 1e-3];
+        const near = (towards.get(cell.id) ?? []).map((other) => cells.get(other)!.center);
+        return [cell.id, near.length ? mean(near) : keep ? cell.center : at * 1e-3];
       }),
     );
     row.sort((a, b) => wanted.get(a.id)! - wanted.get(b.id)!);
@@ -330,15 +403,28 @@ function drawTree(
   const min = Math.min(...[...cells.values()].map((cell) => cell.center - cell.width / 2));
   for (const cell of cells.values()) cell.center = Math.round(cell.center - min);
 
-  const heightOf = (task: Task) =>
-    cardBase(titleLines(task)) +
-    rowsBlock(nesting.subtasks.get(task.id)?.length ?? 0) +
-    rowsBlock(linkedFactoryProgress(task, index)?.total ?? 0, linkedHeader);
+  // The two lines at the foot of a card are known from the task alone, never from the lineup.
+  const footOf = (task: Task) => {
+    const value = signals.get(task.id)!;
+    const { leverage, note } = cardFacts(task, value, index, nesting.subtasks.get(task.id) ?? []);
+    return {
+      facts: !!leverage || !!note,
+      // A chat to open, or a parked task to bring back. Nothing else in a tree can start.
+      actions: (!!task.threadId && !teammate(task, index)) || value.signal === "parked",
+    };
+  };
+  const heightOf = (task: Task) => {
+    if (anchors.has(task.id)) return anchorHeight;
+    const { facts, actions } = footOf(task);
+    return (
+      cardBase(titleLines(task), describedLines(previewOf(task)), facts, actions) +
+      rowsBlock(nesting.subtasks.get(task.id)?.length ?? 0) +
+      rowsBlock(linkedFactoryProgress(task, index)?.total ?? 0, linkedHeader)
+    );
+  };
   const cards = new Map<string, TreeCard>();
   const rows: { y: number; height: number }[] = [];
-  // Only a root has room above it for the finished work it was built on.
-  const built = (layers[0] ?? []).some((cell) => proved.has(cell.id));
-  let y = built ? pastHeight + pastGap : 0;
+  let y = 0;
   for (const [at, row] of layers.entries()) {
     const height = Math.max(0, ...row.map((cell) => (cell.task ? heightOf(cell.task) : 0)));
     rows[at] = { y, height };
@@ -347,16 +433,19 @@ function drawTree(
         cards.set(cell.id, {
           task: cell.task,
           layer: at,
+          anchor: anchors.has(cell.id),
           x: cell.center - cardWidth / 2,
-          y,
+          // An anchor sits on the floor of its row, so its link never passes a taller neighbor.
+          y: anchors.has(cell.id) ? y + height - anchorHeight : y,
           height: heightOf(cell.task),
           lines: titleLines(cell.task),
-          subtasks: nesting.subtasks.get(cell.id) ?? [],
+          described: describedLines(previewOf(cell.task)),
+          ...footOf(cell.task),
         });
     y += height + gapY;
   }
 
-  const drawn = edges.map((edge): TreeLink => {
+  const drawn = kept.map((edge): TreeLink => {
     const [from, to] = edge;
     const a = cards.get(from)!;
     const b = cards.get(to)!;
@@ -376,43 +465,32 @@ function drawTree(
       tip: tipAt(end.x, end.y),
     };
   });
-  const past = [...proved].flatMap(([to, tasks]): TreePast[] => {
-    const card = cards.get(to);
-    // A deeper task lists its finished work in the inspector.
-    if (!card || card.layer !== 0) return [];
-    const x = card.x + cardWidth / 2;
-    return [
-      {
-        to,
-        tasks,
-        x: card.x + pastInset,
-        width: cardWidth - pastInset * 2,
-        path: `M ${x} ${pastHeight} L ${x} ${card.y - 1}`,
-        tip: tipAt(x, card.y),
-      },
-    ];
-  });
-  const placed = [...cards.values()];
+  const waiting = members.filter((task) => !anchors.has(task.id));
   return {
     id,
-    cards: placed,
+    cards: [...cards.values()],
     links: drawn,
-    past,
     width: Math.max(...[...cells.values()].map((cell) => cell.center + cell.width / 2)),
     height: y - gapY,
-    priority: taskPriorities[Math.min(...members.map(priorityRank))] ?? "p3",
+    priority: taskPriorities[Math.min(...waiting.map(priorityRank))] ?? "p3",
+    waiting: waiting.length,
   };
 }
 
+const personalGroups = ["Goals", "Tasks", "Errands"];
+const personalGroup = (task: Task) =>
+  task.kind === "goal" ? "Goals" : task.kind === "errand" ? "Errands" : "Tasks";
+
 /**
- * Sorts every visible task into the one place it is drawn: a dependency tree laid out
- * top-down, a row under its cluster, the completed shelf above or the parked shelf below.
+ * Sorts every visible task into the one place it is drawn: Now when nothing open is in its
+ * way, a tree under the tasks it waits on, the completed strip above or the parked shelf below.
  */
 function buildBoard(
   data: FactoryGraphResponse,
   index: GraphIndex,
   nesting: TaskNesting,
   filter: GraphFilter,
+  clusters: readonly FactoryCluster[],
 ): Board {
   const signals = new Map<string, TaskSignal>();
   const cards: Task[] = [];
@@ -429,9 +507,10 @@ function buildBoard(
     b.unlocksCount - a.unlocksCount ||
     (leverage.get(a.id) ?? Infinity) - (leverage.get(b.id) ?? Infinity) ||
     landmark(a).localeCompare(landmark(b));
-  const byId = new Map(cards.map((task) => [task.id, task]));
   const open = cards.filter((task) => taskBand(task) !== "completed");
   const openIds = new Set(open.map((task) => task.id));
+  const shelved = (task: Task) => signals.get(task.id)!.signal === "parked";
+  const runnable = (task: Task) => !shelved(task) && signals.get(task.id)!.blockers === 0;
 
   // Trees are the connected groups of unfinished work. A finished task never joins two trees.
   const root = new Map<string, string>();
@@ -446,40 +525,40 @@ function buildBoard(
   const seen = new Set<string>();
   for (const edge of nesting.graph.edges) {
     // A retirement replaces a task. It does not gate it.
-    if (edge.kind === "retires" || !byId.has(edge.from) || !byId.has(edge.to)) continue;
+    if (edge.kind === "retires" || !openIds.has(edge.from) || !openIds.has(edge.to)) continue;
     const key = edge.from + "\n" + edge.to;
     if (seen.has(key)) continue;
     seen.add(key);
-    if (!openIds.has(edge.to)) continue;
     links.push([edge.from, edge.to]);
-    if (openIds.has(edge.from)) root.set(find(edge.from), find(edge.to));
+    root.set(find(edge.from), find(edge.to));
   }
   const components = new Map<string, Task[]>();
   for (const task of open) {
     const key = find(task.id);
     (components.get(key) ?? components.set(key, []).get(key)!).push(task);
   }
-  const chained: { id: string; members: Task[]; proved: Map<string, Task[]> }[] = [];
-  const loose: Task[] = [];
+  const now: Task[] = [];
+  const stranded: Task[] = [];
   const parked: Task[] = [];
+  const chained: { id: string; members: Task[]; anchors: Set<string> }[] = [];
   for (const [id, members] of components) {
-    const alive = members.filter((task) => taskBand(task) !== "parked");
-    if (members.length < 2 || !alive.length) {
-      for (const task of members) (taskBand(task) === "parked" ? parked : loose).push(task);
+    if (members.length < 2 || members.every(shelved)) {
+      for (const task of members)
+        (shelved(task) ? parked : runnable(task) ? now : stranded).push(task);
       continue;
     }
-    const inTree = new Set(members.map((task) => task.id));
-    const proved = new Map<string, Task[]>();
-    for (const [from, to] of links)
-      if (inTree.has(to) && !openIds.has(from))
-        (proved.get(to) ?? proved.set(to, []).get(to)!).push(byId.get(from)!);
-    chained.push({ id, members, proved });
+    const anchors = new Set(members.filter(runnable).map((task) => task.id));
+    for (const task of members) if (anchors.has(task.id)) now.push(task);
+    if (anchors.size < members.length) chained.push({ id, members, anchors });
   }
-  const weight = (tree: { members: readonly Task[] }) => ({
-    priority: Math.min(...tree.members.map(priorityRank)),
-    urgent: Math.min(...tree.members.map((task) => signalRank[signals.get(task.id)!.signal])),
-    unlocks: Math.max(0, ...tree.members.map((task) => task.unlocksCount)),
-  });
+  const weight = (tree: (typeof chained)[number]) => {
+    const waiting = tree.members.filter((task) => !tree.anchors.has(task.id));
+    return {
+      priority: Math.min(...waiting.map(priorityRank)),
+      urgent: Math.min(...waiting.map((task) => signalRank[signals.get(task.id)!.signal])),
+      size: waiting.length,
+    };
+  };
   const trees = chained
     .toSorted((a, b) => {
       const left = weight(a);
@@ -487,42 +566,57 @@ function buildBoard(
       return (
         left.priority - right.priority ||
         left.urgent - right.urgent ||
-        right.unlocks - left.unlocks ||
-        b.members.length - a.members.length ||
+        right.size - left.size ||
         a.id.localeCompare(b.id)
       );
     })
-    .map((tree) => drawTree(tree.id, tree.members, links, tree.proved, order, { nesting, index }));
-
-  const groups = new Map<string, { name: string; cluster: string | null; tasks: Task[] }>();
-  const personalGroup = (task: Task) =>
-    task.kind === "goal" ? "Goals" : task.kind === "errand" ? "Errands" : "Tasks";
-  for (const task of loose) {
-    const factory = taskDomain(task) === "factory";
-    const cluster = factory ? task.project?.trim() || null : null;
-    const name = factory ? (cluster ?? "No cluster") : personalGroup(task);
-    const key = name.toLowerCase();
-    (groups.get(key) ?? groups.set(key, { name, cluster, tasks: [] }).get(key)!).tasks.push(task);
-  }
-  const personalOrder = ["goals", "tasks", "errands"];
-  const best = (group: { tasks: readonly Task[] }) => Math.min(...group.tasks.map(priorityRank));
-  const ledger = [...groups.entries()]
-    .map(([key, group]): TaskGroup => ({ key, ...group, tasks: group.tasks.toSorted(order) }))
-    .toSorted((a, b) =>
-      filter.domainScope === "personal"
-        ? personalOrder.indexOf(a.key) - personalOrder.indexOf(b.key)
-        : best(a) - best(b) ||
-          Number(!a.cluster) - Number(!b.cluster) ||
-          b.tasks.length - a.tasks.length ||
-          a.name.localeCompare(b.name),
+    .map((tree) =>
+      drawTree(tree.id, tree.members, links, tree.anchors, order, { nesting, index, signals }),
     );
 
+  // Inside a priority, clusters keep the order of the filter strip, so a cluster is always
+  // found in the same place.
+  const factory = filter.domainScope === "factory";
+  const runOrder = (factory ? clusters.map((cluster) => cluster.name) : personalGroups).map(
+    (name) => name.toLowerCase(),
+  );
+  const runRank = (key: string) => {
+    const at = runOrder.indexOf(key);
+    return at < 0 ? runOrder.length : at;
+  };
+  const bands = new Map<
+    number,
+    Map<string, { name: string; cluster: string | null; tasks: Task[] }>
+  >();
+  for (const task of now) {
+    const rank = Math.min(priorityRank(task), taskPriorities.length - 1);
+    const cluster = factory ? task.project?.trim() || null : null;
+    const name = factory ? (cluster ?? "No cluster") : personalGroup(task);
+    const runs = bands.get(rank) ?? bands.set(rank, new Map()).get(rank)!;
+    const key = name.toLowerCase();
+    (runs.get(key) ?? runs.set(key, { name, cluster, tasks: [] }).get(key)!).tasks.push(task);
+  }
+
   return {
+    now: [...bands.entries()]
+      .toSorted(([a], [b]) => a - b)
+      .map(([rank, runs]): PriorityBand => {
+        const sorted = [...runs.entries()]
+          .map(([key, run]): ClusterRun => ({ key, ...run, tasks: run.tasks.toSorted(order) }))
+          .toSorted((a, b) => runRank(a.key) - runRank(b.key) || a.name.localeCompare(b.name));
+        return {
+          priority: taskPriorities[rank]!,
+          count: sorted.reduce((sum, run) => sum + run.tasks.length, 0),
+          runs: sorted,
+        };
+      }),
+    nowCount: now.length,
     trees,
-    groups: ledger,
+    stranded: stranded.toSorted(order),
+    waitingCount: stranded.length + trees.reduce((sum, tree) => sum + tree.waiting, 0),
     completed: cards
       .filter((task) => taskBand(task) === "completed")
-      .toSorted((a, b) => (a.doneAt ?? a.updatedAt).localeCompare(b.doneAt ?? b.updatedAt)),
+      .toSorted((a, b) => (b.doneAt ?? b.updatedAt).localeCompare(a.doneAt ?? a.updatedAt)),
     parked: parked.toSorted(order),
     signals,
     attention: [...signals.entries()]
@@ -533,13 +627,31 @@ function buildBoard(
   };
 }
 
+/** A cluster on the filter strip: how much is open in it, and how much of that is P0. */
+export interface ClusterPill extends FactoryCluster {
+  readonly urgent: number;
+}
+function clusterPills(index: GraphIndex, filter: GraphFilter): readonly ClusterPill[] {
+  const scope: GraphFilter = { ...filter, domainScope: "factory", cluster: null };
+  const urgent = new Map<string, number>();
+  for (const node of index.tasks.values()) {
+    const key = node.project?.trim().toLowerCase();
+    if (!key || priorityOf(node) !== "p0" || taskBand(node) === "completed") continue;
+    if (visibleTask(node, index, scope)) urgent.set(key, (urgent.get(key) ?? 0) + 1);
+  }
+  return factoryClusters(index, filter).map((cluster) => ({
+    ...cluster,
+    urgent: urgent.get(cluster.name.toLowerCase()) ?? 0,
+  }));
+}
+
 /** Everything the skin derives from one graph under one filter. */
 export interface GraphModel {
   readonly index: GraphIndex;
   readonly nesting: TaskNesting;
   readonly board: Board;
   readonly counts: Record<TaskDomain, number>;
-  readonly clusters: readonly FactoryCluster[];
+  readonly clusters: readonly ClusterPill[];
 }
 const models = new WeakMap<FactoryGraphResponse, WeakMap<GraphFilter, GraphModel>>();
 const indexes = new WeakMap<FactoryGraphResponse, GraphIndex>();
@@ -562,12 +674,13 @@ export function graphModel(
   const cached = byFilter.get(filter);
   if (cached) return cached;
   const nesting = nestedSubtasks(index, filter);
+  const clusters = filter.domainScope === "factory" ? clusterPills(index, filter) : [];
   const model: GraphModel = {
     index,
     nesting,
-    board: buildBoard(data, index, nesting, filter),
+    board: buildBoard(data, index, nesting, filter, clusters),
     counts: domainCounts(index, filter),
-    clusters: filter.domainScope === "factory" ? factoryClusters(index, filter) : [],
+    clusters,
   };
   byFilter.set(filter, model);
   return model;
