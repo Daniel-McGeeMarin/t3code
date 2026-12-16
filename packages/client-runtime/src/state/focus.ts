@@ -7,7 +7,6 @@ import {
   MIN_FACTORY_ROSTER_SIZE,
 } from "@t3tools/contracts";
 import type {
-  DegradedDetector,
   EnvironmentId,
   FactoryRosterSettings,
   FactoryGraphNode,
@@ -843,20 +842,6 @@ export function findWatchItem(watch: readonly CustomerWatchItem[], generation: s
 
 export function selectCustomerWatch(servers: readonly FocusServer[]) {
   return selectCustomerWatchHistory(servers).filter(isActiveWatchItem);
-}
-
-export function selectDegradedPagerDetectors(
-  servers: readonly FocusServer[],
-): readonly DegradedDetector[] {
-  const byName = new Map<string, DegradedDetector>();
-  for (const server of servers) {
-    if (server.status !== "live" || server.board?.environmentId !== server.environmentId) continue;
-    for (const detector of server.board.sources.pager.degradedDetectors ?? []) {
-      const prior = byName.get(detector.name);
-      if (!prior || (!prior.detail && detector.detail)) byName.set(detector.name, detector);
-    }
-  }
-  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function selectCustomerWatchHistory(servers: readonly FocusServer[]) {
