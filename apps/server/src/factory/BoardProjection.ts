@@ -56,6 +56,7 @@ export interface Feed {
     import("effect/Effect").Effect<void, import("./ThreadLedger.ts").FactoryError>
   >;
   readonly generationBySource?: ReadonlyMap<string, string>;
+  readonly incidentRunKeys?: ReadonlyMap<string, string>;
   readonly incidentThreadIds?: ReadonlyMap<string, readonly string[]>;
   readonly intakeCount?: number;
   readonly capacity?: { used: number; cap: number; incidentBorrowed?: number };
@@ -252,13 +253,17 @@ export function projectBoard(
       i.closedAt &&
       Date.parse(updatedAt) - Date.parse(i.closedAt) <= 86_400_000,
   );
+  const localThread = (incident: FocusIncident) =>
+    incident.environmentId && incident.environmentId !== environmentId
+      ? undefined
+      : (incident.threadId ?? links.get("incident:" + incident.generation));
   const board: FactoryOpsStrip = {
     environmentId,
     updatedAt,
     sources: health,
     needsYou,
     customerWatchHistory: history.map((incident) => {
-      const threadId = links.get("incident:" + incident.generation);
+      const threadId = localThread(incident);
       return {
         ...incident,
         verdict: incidentVerdict(incident),
@@ -266,7 +271,7 @@ export function projectBoard(
       };
     }),
     incidents: (feeds.pager.incidents ?? []).filter(isLiveIncident).map((incident) => {
-      const threadId = links.get("incident:" + incident.generation);
+      const threadId = localThread(incident);
       const nodeId = nodeByGeneration.get(incident.generation);
       const needsDecision =
         decisions.has(incident.generation) ||

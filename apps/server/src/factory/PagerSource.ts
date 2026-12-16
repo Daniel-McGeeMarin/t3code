@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+import { hookId, hookRunKey } from "../workflows/Workflows.ts";
 import { compact } from "./ThreadLedger.ts";
 import { digest, type Candidate, type Feed } from "./BoardProjection.ts";
 import { decode, isCurrent, type SourceIO } from "./SourceIO.ts";
@@ -260,6 +261,7 @@ export const read = Effect.fn("PagerSource.read")(function* (
   >();
   const silences = new Map<string, Effect.Effect<void, import("./ThreadLedger.ts").FactoryError>>();
   const generationBySource = new Map<string, string>();
+  const incidentRunKeys = new Map<string, string>();
   const incidentThreadIds = new Map<string, string[]>();
   const asOf = health.last_completed_sweep === null ? null : iso(health.last_completed_sweep);
   const fresh =
@@ -277,6 +279,13 @@ export const read = Effect.fn("PagerSource.read")(function* (
     const sourceKey = generationOf(key, i.fencing_token);
     const generation = i.generation === undefined ? sourceKey : generationOf(key, i.generation);
     generationBySource.set(sourceKey, generation);
+    // The incident webhook deduplicates by ownership token, even when the pager
+    // reports a separate generation number. Keep this key off the public incident.
+    if (!i.thread_id)
+      incidentRunKeys.set(
+        generation,
+        hookRunKey(hookId("incident", "incident"), key + ":" + i.fencing_token),
+      );
     // Alarm receipts carry unscoped ids. ThreadLinks verifies them against local threads.
     const chats = i.alarms.flatMap((a) => {
       const ack = readChat(a.ack_json);
@@ -573,12 +582,14 @@ export const read = Effect.fn("PagerSource.read")(function* (
     ];
     dismissals.delete(generation);
     silences.delete(generation);
+    incidentRunKeys.delete(generation);
     incidentThreadIds.delete(generation);
   }
   return {
     rows: hidden.size ? rows.filter((row) => !hidden.has(row.generation ?? "")) : rows,
     incidents: hidden.size ? incidents.filter((i) => !hidden.has(i.generation)) : incidents,
     generationBySource,
+    incidentRunKeys,
     incidentThreadIds,
     dismissals,
     silences,

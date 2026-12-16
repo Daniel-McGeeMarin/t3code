@@ -30,6 +30,7 @@ import { ThreadManagementService } from "../orchestration-v2/ThreadManagementSer
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as WorkflowStore from "../workflows/WorkflowStore.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as Operations from "./Operations.ts";
@@ -2230,7 +2231,14 @@ it.effect(
         },
         // The flag outranks a legacy state that disagrees with it.
         { ...fire, id: 4, incident_key: "protected", phase: "on_guard", ledger: [mitigation] },
-        { ...fire, id: 5, incident_key: "quiet", waiting_for_human: false, ledger: [mitigation] },
+        {
+          ...fire,
+          id: 5,
+          incident_key: "quiet",
+          thread_id: "root",
+          waiting_for_human: false,
+          ledger: [mitigation],
+        },
         { ...closed, id: 6, incident_key: "dismissed", close_outcome: "dismissed_by_human" },
         // A close the pager never dated is dated by its last evidence.
         {
@@ -2299,16 +2307,24 @@ it.effect(
       expect(writes).toEqual([]);
       for (const key of ["drain", "reopened"]) yield* dismiss(key);
       expect(writes).toEqual(["incidents/drain/close", "incidents/reopened/close"]);
-      yield* ops.graphAction({
-        action: "incident_chat",
-        environmentId,
-        generation: generationOf("quiet", "private"),
-        evidenceRev: 5,
-      });
-      expect(launched[0]?.initialMessage?.text).toContain(
+      expect(live.get("quiet")?.brief).toContain(
         "- **Active hotpatch:** move traffic · pool · expires Dec 31, 1969, 4:01 PM PT",
       );
-      expect(launched[0]?.initialMessage?.text).toContain("- **Action needed:** None right now");
+      expect(live.get("quiet")?.brief).toContain("- **Action needed:** None right now");
+      expect(
+        yield* Effect.flip(
+          ops.graphAction({
+            action: "incident_chat",
+            environmentId,
+            generation: generationOf("fixed", "private"),
+            evidenceRev: 5,
+          }),
+        ),
+      ).toMatchObject({
+        status: 409,
+        message: "No responder thread was recorded for this incident.",
+      });
+      expect(launched).toEqual([]);
       // Expiry ends the hotpatch window but leaves the override outstanding.
       yield* TestClock.adjust("65 seconds");
       const updated = yield* ops.strip();
@@ -2351,7 +2367,7 @@ it.effect(
         fault_class: "queue_delay",
         opened_at: 0,
         closed_at: null,
-        alarms: [],
+        alarms: [{ alarm_id: "ack", ack_json: JSON.stringify({ thread_id: "root" }) }],
         ledger: [],
       }));
       const board = yield* ops.strip();
@@ -2385,14 +2401,16 @@ it.effect(
 );
 
 it.effect(
-  "launches a single requested incident chat and dismisses a false alarm through the close route at the reviewed revision",
+  "opens only the current responder during its first turn and dismisses at the reviewed revision",
   () =>
     Effect.gen(function* () {
-      const { ops, options, launched, writes } = yield* setup;
+      const { ops, options, launched, writes, sql } = yield* setup;
+      const store = yield* WorkflowStore.make;
       options.incidents = [
         {
           id: 2,
           incident_key: "sample",
+          generation: 42,
           state: "ESCALATED",
           phase: "active_fire",
           waiting_for_human: true,
@@ -2414,29 +2432,57 @@ it.effect(
           ledger: [],
         },
       ];
-      const generation = generationOf("sample", "private");
+      const generation = generationOf("sample", 42);
       const chat = { action: "incident_chat", environmentId, generation, evidenceRev: 3 } as const;
-      const [one, two] = yield* Effect.all([ops.graphAction(chat), ops.graphAction(chat)], {
+      const start = (token: string) =>
+        store.runStarted({
+          runId: token,
+          workflow: "incident",
+          version: 1,
+          engineTag: "incident@1",
+          idempotencyKey: "hook:wf-incident.incident:sample:" + token,
+          input: {},
+        });
+      yield* start("previous");
+      yield* thread("workflow:previous");
+      yield* store.stepStarted("previous", "diagnose-novel-1", "agent");
+      yield* store.stepThread(
+        "previous",
+        "diagnose-novel-1",
+        "workflow:previous",
+        environmentId,
+        "old",
+      );
+      yield* start("private");
+      yield* store.runTags("private", ["incident", "sample", "phase:active-fire"]);
+      yield* store.stepStarted("private", "diagnose-novel-1", "agent");
+      const ref = "incident:" + generation;
+      yield* sql`INSERT INTO factory_launches(ref, thread_id) VALUES(${ref}, 'root')`;
+      expect(yield* Effect.flip(ops.graphAction(chat))).toMatchObject({
+        status: 409,
+        message: "Responder is still starting up — try again in a second.",
+      });
+      const { threadId } = yield* thread("workflow:current");
+      yield* store.stepThread("private", "diagnose-novel-1", threadId, environmentId, "turn");
+      const board = yield* ops.strip();
+      const results = yield* Effect.all([ops.graphAction(chat), ops.graphAction(chat)], {
         concurrency: 2,
       });
-      expect(one.threadId).toBe(two.threadId);
-      expect(launched).toHaveLength(1);
-      expect(launched[0]).toMatchObject({
-        interactionMode: "plan",
-        modelSelection: globalModel,
-        runtimeMode: "full-access",
-      });
-      const brief = launched[0]?.initialMessage?.text;
+      for (const result of results)
+        expect(result).toEqual({ environmentId, nodeId: null, threadId });
+      expect(launched).toEqual([]);
+      expect(yield* sql`SELECT thread_id FROM factory_launches WHERE ref = ${ref}`).toEqual([
+        { thread_id: "root" },
+      ]);
+      const brief = board.incidents[0]?.brief;
       expect(brief).toContain("### Example · checks.yml");
       expect(brief).toContain("- **Verdict:** Needs you · Active alarms 1");
       expect(brief).toContain("- **Active hotpatch:** None");
       expect(brief).toContain("- **Customer impact:** Two builds delayed.");
       expect(brief).toContain("- **Action needed:** Confirm whether");
-      expect(brief).toContain("read-only");
       expect(brief).not.toContain("private");
-      const board = yield* ops.strip();
       expect(board.incidents[0]).toMatchObject({
-        threadId: one.threadId,
+        threadId,
         verdict: "needs_human",
         activeAlarms: 1,
         brief: expect.stringContaining("**Action needed:**"),

@@ -28,6 +28,8 @@ const hookPart = (part: string) => encodeURIComponent(part).replaceAll(".", "%2E
 export const hookId = (workflow: string, name: string) =>
   `${HOOK_PREFIX}${hookPart(workflow)}.${hookPart(name)}`;
 
+export const hookRunKey = (id: string, key: string) => `hook:${id}:${key}`;
+
 export class WorkflowNotRegisteredError extends Schema.TaggedError<WorkflowNotRegisteredError>()(
   "WorkflowNotRegisteredError",
   { workflow: Schema.String, version: Schema.optional(Schema.Number) },

@@ -76,6 +76,7 @@ import {
 } from "./WorkflowForge.ts";
 import {
   hookId as hookIdOf,
+  hookRunKey,
   WorkflowHookBusyError,
   WorkflowInputError,
   WorkflowNotRegisteredError,
@@ -742,7 +743,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         (sent === undefined ? undefined : `${sent}:${delivery.request.headers[sent]}`) ??
         delivery.deliveryId ??
         (yield* random.uuidV4());
-      const idempotencyKey = `hook:${hook.hookId}:${key}`;
+      const idempotencyKey = hookRunKey(hook.hookId, key);
       // A retry of a run that exists starts nothing, so it takes none of the minute.
       if (!(yield* store.runSeen(hook.workflow, idempotencyKey))) {
         const now = DateTime.toEpochMillis(yield* DateTime.now);

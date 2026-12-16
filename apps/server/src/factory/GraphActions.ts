@@ -135,11 +135,11 @@ function parentCoordination(
 }
 
 // Resolve launch policy at click time. A previous chat's per-thread choices are never defaults.
-export const makeLaunchDefaults = Effect.gen(function* () {
+const makeLaunchDefaults = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const folders = yield* ManagedProjectFolders;
   const settings = yield* ServerSettingsService;
-  return Effect.fn("GraphActions.launchDefaults")(function* (task?: {
+  return Effect.fn("GraphActions.launchDefaults")(function* (task: {
     workspace: string;
     projectId: ProjectId | undefined;
   }) {
@@ -148,8 +148,8 @@ export const makeLaunchDefaults = Effect.gen(function* () {
         (cause) => new FactoryError({ status: 503, cause, message: "Could not open a workspace." }),
       ),
     );
-    const selected = task ? (task.projectId ?? null) : (yield* scratch).projectId;
-    const workspace = task?.workspace ?? "";
+    const selected = task.projectId ?? null;
+    const workspace = task.workspace;
     const [project] = yield* sql<{ id: string; model: string | null }>`
       SELECT p.project_id id, p.default_model_selection_json model
       FROM projection_projects p
@@ -158,7 +158,7 @@ export const makeLaunchDefaults = Effect.gen(function* () {
       ORDER BY (${workspace} <> '' AND (lower(p.title)=lower(${workspace}) OR p.workspace_root=${workspace} OR
         lower(substr(p.workspace_root,-length(${workspace})-1))=lower('/'||${workspace}))) DESC,
         p.created_at,p.project_id LIMIT 1`;
-    if (task?.projectId && !project)
+    if (task.projectId && !project)
       return yield* invalid("The selected workspace is no longer available.");
     const projectId = project
       ? ProjectId.make(project.id)
