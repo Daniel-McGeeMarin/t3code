@@ -1,14 +1,10 @@
 // oxlint-disable t3code/no-untranslated-copy -- Astra graph skin uses English copy.
-import { rosterHasOpenSlot } from "@t3tools/client-runtime/state/focus";
-import {
-  landmark,
-  taskBand,
-  teammate,
-  type GraphFilter,
-  type Task,
-} from "@t3tools/client-runtime/state/task-graph";
+import { focusTime, rosterHasOpenSlot } from "@t3tools/client-runtime/state/focus";
+import { landmark, taskBand, teammate, type Task } from "@t3tools/client-runtime/state/task-graph";
 import {
   ChevronDownIcon,
+  ClockAlertIcon,
+  ClockIcon,
   EllipsisIcon,
   FactoryIcon,
   InboxIcon,
@@ -33,15 +29,15 @@ import { Toggle, ToggleGroup } from "../../ui/toggle-group";
 import { WorkspacePageHeader } from "../../WorkspacePageHeader";
 import { ClusterDot } from "../GraphCanvas";
 import { GraphSearch, openTaskChat } from "../GraphControls";
-import { GraphSkinSelect } from "../GraphSkinSelect";
 import type { GraphSkinProps } from "../graphSkin";
-import { lineupState, type Flow } from "./flow";
+import { lineupState, type AstraFilter, type Flow } from "./flow";
+import s from "./timeline.module.css";
 
 interface HeaderProps {
   graph: GraphSkinProps;
   flow: Flow;
-  filter: GraphFilter;
-  change: (next: GraphFilter) => void;
+  filter: AstraFilter;
+  change: (next: AstraFilter) => void;
   create: () => void;
 }
 
@@ -125,11 +121,55 @@ function Intake({ graph, flow }: Pick<HeaderProps, "graph" | "flow">) {
   );
 }
 
-export function ClusterBar({
-  flow,
-  filter,
-  change,
-}: Pick<HeaderProps, "flow" | "filter" | "change">) {
+type FilterProps = Pick<HeaderProps, "flow" | "filter" | "change">;
+
+export function FilterBar({ flow, filter, change }: FilterProps) {
+  const factory = filter.domainScope === "factory";
+  const { overdue, due_soon } = flow.deadlineCounts;
+  const showDeadlines = overdue || due_soon || filter.deadline;
+  if (!factory && !showDeadlines) return null;
+  return (
+    <div className="@container/filters shrink-0 border-b border-border/80 px-3 py-1.5 sm:px-5">
+      <div className="flex items-center gap-2 @max-xl/filters:flex-col @max-xl/filters:items-stretch">
+        {factory && <ClusterBar flow={flow} filter={filter} change={change} />}
+        {showDeadlines ? (
+          <div
+            role="group"
+            aria-label="Deadlines"
+            className="flex shrink-0 flex-wrap items-center gap-2"
+          >
+            {!factory && (
+              <span className="mr-1 text-xs font-medium text-muted-foreground">Deadlines</span>
+            )}
+            {(["overdue", "due_soon"] as const).map((kind) => {
+              const active = filter.deadline === kind;
+              const count = flow.deadlineCounts[kind];
+              if (!count && !active) return null;
+              const label = kind === "overdue" ? "Overdue" : "Due 24h";
+              const Icon = active ? XIcon : kind === "overdue" ? ClockAlertIcon : ClockIcon;
+              return (
+                <button
+                  key={kind}
+                  type="button"
+                  className={s.deadlineFilter}
+                  data-deadline={kind}
+                  aria-label={`${label} ${count}`}
+                  aria-pressed={active}
+                  onClick={() => change({ ...filter, deadline: active ? null : kind })}
+                >
+                  <Icon aria-hidden size={14} />
+                  {label} <strong>{count}</strong>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function ClusterBar({ flow, filter, change }: FilterProps) {
   const selected = filter.cluster?.trim().toLowerCase();
   const clusters = flow.clusters;
   const visible =
@@ -143,7 +183,7 @@ export function ClusterBar({
       role="group"
       aria-label="Factory cluster"
       data-graph-clusters=""
-      className="flex min-w-0 shrink-0 items-center gap-2 border-b border-border/80 px-3 py-1.5 sm:px-5"
+      className="flex min-w-0 grow items-center gap-2"
     >
       <button
         type="button"
@@ -217,7 +257,7 @@ function Filters({ filter, change }: Pick<HeaderProps, "filter" | "change">) {
 }
 
 export function GraphHeader({ graph, flow, filter, change, create }: HeaderProps) {
-  const { onClose, onOpenManager, readOnly, commands, skin, onSelectSkin } = graph;
+  const { onClose, onOpenManager, readOnly, commands } = graph;
   const actions = (
     <>
       <Filters filter={filter} change={change} />
@@ -264,7 +304,13 @@ export function GraphHeader({ graph, flow, filter, change, create }: HeaderProps
           value={[filter.domainScope]}
           onValueChange={([domain]) => {
             if (domain === "factory" || domain === "personal")
-              change({ ...filter, domainScope: domain, cluster: null, coreOnly: false });
+              change({
+                ...filter,
+                domainScope: domain,
+                cluster: null,
+                coreOnly: false,
+                deadline: null,
+              });
           }}
         >
           {(["factory", "personal"] as const).map((domain) => (
@@ -302,11 +348,6 @@ export function GraphHeader({ graph, flow, filter, change, create }: HeaderProps
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
-        <GraphSkinSelect
-          className="w-auto min-w-20 shrink-0 @lg/bar:min-w-24"
-          skin={skin}
-          onSelectSkin={onSelectSkin}
-        />
         <Button size="icon-sm" variant="ghost-muted" aria-label="Close graph" onClick={onClose}>
           <XIcon />
         </Button>
@@ -423,6 +464,11 @@ export function Lineup({
       <ol className="flex min-w-0 flex-1 gap-1 overflow-x-auto @2xl/tray:gap-2 [scrollbar-width:none]">
         {members.map(({ key, row }, i) => {
           const task = key.startsWith("node:") ? index.tasks.get(key.slice(5)) : undefined;
+          const kind = task && flow.deadlines.get(task.id);
+          const due =
+            task?.deadlineAt && kind && kind !== "upcoming"
+              ? `${kind === "overdue" ? "Overdue" : "Due soon"} · ${focusTime(task.deadlineAt, true)}`
+              : null;
           const thread = row?.kind === "thread" ? row.thread : null;
           const title = task
             ? landmark(task)
@@ -440,14 +486,16 @@ export function Lineup({
                 className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 text-left hover:bg-accent disabled:cursor-default @max-2xl/tray:px-1"
                 disabled={!task && !thread}
                 aria-label={`Slot ${i + 1}: ${title}`}
+                aria-description={due ?? undefined}
                 onClick={() => {
                   if (task) onPick(task.id);
                   else if (thread)
                     onOpenChat({ environmentId: thread.environmentId, threadId: thread.id });
                 }}
               >
-                <span className="font-mono text-2xs text-info-foreground">
+                <span className="relative font-mono text-2xs text-info-foreground">
                   {String(i + 1).padStart(2, "0")}
+                  {due && <span aria-hidden className={s.deadlineDot} data-deadline={kind} />}
                 </span>
                 <bdi className="truncate @max-2xl/tray:sr-only">{title}</bdi>
               </button>

@@ -75,7 +75,11 @@ import {
   queuePinLabel,
   useFactoryRosterSettings,
 } from "../../hooks/useFactoryRoster";
-import { useFocusPreference, toggleSidebarFocus } from "../../hooks/useFocusPreference";
+import {
+  setSidebarFocus,
+  toggleSidebarFocus,
+  useFocusPreference,
+} from "../../hooks/useFocusPreference";
 import { cn } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { registerCommands } from "../../shortcuts/dispatcher";
@@ -121,6 +125,18 @@ export function useSidebarFocus(input: {
         event.preventDefault();
         if (event.repeat) return;
         toggleSidebarFocus();
+        if (graph) void toggleTaskGraph(router);
+      },
+      "sidebar.factory": (event) => {
+        event.preventDefault();
+        if (event.repeat) return;
+        setSidebarFocus(true);
+        if (graph) void toggleTaskGraph(router);
+      },
+      "sidebar.chats": (event) => {
+        event.preventDefault();
+        if (event.repeat) return;
+        setSidebarFocus(false);
         if (graph) void toggleTaskGraph(router);
       },
       "graph.toggle": (event) => {

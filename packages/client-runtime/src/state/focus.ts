@@ -497,11 +497,11 @@ export function threadActions(
     server?.status === "live" && board?.sources.pager.status === "fresh"
       ? (board.incidents.find(linked) ?? board.customerWatchHistory?.find(linked))
       : undefined;
-  // A chat outside the Factory never shows a plan or review bar. A server that
-  // predates the split lists no Factory threads, so every thread keeps its bars.
+  // A chat outside the Factory, or a Customer Watch incident thread, never shows a plan or review bar.
   const staged =
-    board?.factoryThreadIds === undefined ||
-    isFactoryThread({ id: threadId, environmentId }, servers);
+    !watch &&
+    (board?.factoryThreadIds === undefined ||
+      isFactoryThread({ id: threadId, environmentId }, servers));
   const requests = pendingDecisions(servers, environmentId, threadId).filter(
     ({ item }) => staged || (item.kind !== "send_to_work" && item.kind !== "review_budget"),
   );

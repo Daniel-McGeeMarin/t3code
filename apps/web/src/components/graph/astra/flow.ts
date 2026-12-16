@@ -15,6 +15,7 @@ import {
   taskPhase,
   taskPreview,
   teammate,
+  visibleTask,
   type GraphFilter,
   type GraphIndex,
   type Task,
@@ -24,8 +25,32 @@ import {
 } from "@t3tools/client-runtime/state/task-graph";
 import { taskDomain, type FactoryGraphResponse } from "@t3tools/contracts";
 
+type Deadline = "overdue" | "due_soon" | "upcoming";
+export type AstraFilter = GraphFilter & { deadline?: Exclude<Deadline, "upcoming"> | null };
+const day = 86_400_000;
+
+export function deadlineKind(task: Task, now: number): Deadline | undefined {
+  if (!task.deadlineAt || taskBand(task) === "completed") return;
+  const delta = Date.parse(task.deadlineAt) - now;
+  if (!Number.isFinite(delta)) return;
+  return delta <= 0 ? "overdue" : delta <= day ? "due_soon" : "upcoming";
+}
+
+// A minute tick changes countdown text. Only crossing a 24h or due boundary changes layout.
+export function deadlineEpoch(index: GraphIndex, now: number) {
+  let epoch = Number.MIN_SAFE_INTEGER;
+  for (const task of index.tasks.values()) {
+    if (!task.deadlineAt || taskBand(task) === "completed") continue;
+    const at = Date.parse(task.deadlineAt);
+    if (at <= now) epoch = Math.max(epoch, at);
+    else if (at - day <= now) epoch = Math.max(epoch, at - day);
+  }
+  return epoch;
+}
+
 export interface Entry {
   task: Task;
+  deadline: Deadline | undefined;
   phase: TaskPhase;
   blockers: string[];
   owner: string | null;
@@ -33,6 +58,7 @@ export interface Entry {
 }
 
 export interface Card extends Entry {
+  deadlineRank: number;
   children: Entry[];
   preview: string | null;
   eligible: boolean;
@@ -67,7 +93,6 @@ function lineupCandidate(task: Task, primaryOwner: string | undefined) {
 export function lineupState(task: Task, roster: FocusRoster) {
   const key = taskRosterKey(task.id);
   if (roster.keys.has(key)) return "in";
-  if (!roster.offKeys.has(key) && taskBand(task) !== "parked") return null;
   return rosterHasOpenSlot(roster) ? "add" : "full";
 }
 
@@ -129,13 +154,39 @@ function priorityRows(cards: Card[], groupProjects: boolean) {
   }));
 }
 
-export function buildFlow(data: FactoryGraphResponse, index: GraphIndex, filter: GraphFilter) {
-  const nesting = nestedSubtasks(index, filter);
-  const layers = graphLayers(data, index, filter, nesting);
+const deadlineRank = (kind: Deadline | undefined) =>
+  kind === "overdue" ? 0 : kind === "due_soon" ? 1 : 2;
+
+export function buildFlow(
+  data: FactoryGraphResponse,
+  index: GraphIndex,
+  filter: AstraFilter,
+  epoch: number,
+) {
+  const deadlineCounts = { overdue: 0, due_soon: 0 };
+  const deadlines = new Map<string, Deadline>();
+  for (const task of index.tasks.values()) {
+    const kind = deadlineKind(task, epoch);
+    if (!kind) continue;
+    deadlines.set(task.id, kind);
+    if (kind !== "upcoming" && visibleTask(task, index, filter)) deadlineCounts[kind]++;
+  }
+  // A matching subtask needs its own card even when its parent has no deadline.
+  const nesting: TaskNesting = filter.deadline
+    ? { host: new Map(), subtasks: new Map(), graph: index }
+    : nestedSubtasks(index, filter);
+  const layers = graphLayers(data, index, filter, nesting).map((layer) => {
+    if (!filter.deadline) return layer;
+    const rows = layer.rows
+      .map((row) => row.filter((task) => deadlines.get(task.id) === filter.deadline))
+      .filter((row) => row.length > 0);
+    return { band: layer.band, rows, count: rows.reduce((count, row) => count + row.length, 0) };
+  });
   const entry = (task: Task, level = 0): Entry => {
     const blockers = openBlockers(task, index, nesting);
     return {
       task,
+      deadline: deadlines.get(task.id),
       level,
       blockers,
       phase: taskPhase(task, blockers.length > 0),
@@ -158,6 +209,10 @@ export function buildFlow(data: FactoryGraphResponse, index: GraphIndex, filter:
           band === "completed" ? null : task.description?.trim() ? taskPreview(task) : task.title;
         const card: Card = {
           ...entry(task),
+          deadlineRank: children.reduce(
+            (rank, child) => Math.min(rank, deadlineRank(child.deadline)),
+            deadlineRank(deadlines.get(task.id)),
+          ),
           children,
           preview:
             preview && preview !== task.project && preview !== landmark(task) ? preview : null,
@@ -174,6 +229,7 @@ export function buildFlow(data: FactoryGraphResponse, index: GraphIndex, filter:
             a.task.effectivePriority
               .toLowerCase()
               .localeCompare(b.task.effectivePriority.toLowerCase()) ||
+            a.deadlineRank - b.deadlineRank ||
             b.task.unlocksCount - a.task.unlocksCount ||
             urgency(a) - urgency(b),
         );
@@ -192,7 +248,9 @@ export function buildFlow(data: FactoryGraphResponse, index: GraphIndex, filter:
     .filter((task) => lineupCandidate(task, data.primaryOwner))
     .sort((a, b) => a.effectivePriority.localeCompare(b.effectivePriority));
   return {
-    sections,
+    sections: sections.filter((section) => section.count > 0),
+    deadlines,
+    deadlineCounts,
     cards,
     nesting,
     candidates,

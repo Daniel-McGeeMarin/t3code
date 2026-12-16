@@ -22,7 +22,9 @@ it("keeps just the Focus toggle, human priority and ordinary composer shortcuts"
   const keys = (command: KeybindingRule["command"]) =>
     DEFAULT_KEYBINDINGS.filter((rule) => rule.command === command).map((rule) => rule.key);
   expect(keys("sidebar.focus")).toEqual(["alt+a"]);
-  expect(keys("graph.toggle")).toEqual(["alt+g"]);
+  expect(keys("sidebar.factory")).toEqual(["alt+q"]);
+  expect(keys("sidebar.chats")).toEqual(["alt+w"]);
+  expect(keys("graph.toggle")).toEqual(["alt+e"]);
   expect(keys("thread.priority")).toEqual(["mod+i"]);
   expect(keys("composer.sendBackground")).toEqual(["mod+enter", "mod+alt+enter"]);
   expect(

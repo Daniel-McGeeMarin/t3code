@@ -636,9 +636,9 @@ export function TaskInspector({
     domain === "factory" &&
     !done &&
     !inLineup &&
+    !owner &&
     node.kind !== "errand" &&
-    node.kind !== "incident" &&
-    (lineup.roster.offKeys.has(rosterKey) || parked);
+    node.kind !== "incident";
   const lineupOpen = rosterHasOpenSlot(lineup.roster);
   const slotStatus = done
     ? null

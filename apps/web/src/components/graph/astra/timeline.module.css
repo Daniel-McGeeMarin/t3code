@@ -448,6 +448,78 @@
   border-color: color-mix(in srgb, var(--info) 39%, var(--border));
 }
 
+.node[data-deadline="overdue"],
+.child[data-deadline="overdue"] {
+  border-color: color-mix(in srgb, var(--destructive-foreground) 42%, var(--border));
+  box-shadow: inset 3px 0 color-mix(in srgb, var(--destructive-foreground) 88%, transparent);
+}
+
+.deadline,
+.deadlineFilter,
+.deadlineDot {
+  --ink: var(--faint);
+}
+
+:is(.deadline, .deadlineFilter, .deadlineDot)[data-deadline="overdue"] {
+  --ink: var(--destructive-foreground);
+}
+
+:is(.deadline, .deadlineFilter, .deadlineDot)[data-deadline="due_soon"] {
+  --ink: var(--warning-foreground);
+}
+
+.deadline,
+.deadlineFilter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ink) 24%, transparent);
+  border-radius: 999px;
+  color: color-mix(in srgb, var(--ink) 90%, var(--foreground));
+  font-weight: 600;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.125rem;
+  padding-inline: 7px;
+}
+
+.deadline[data-deadline="upcoming"] {
+  font-weight: 500;
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  border-color: transparent;
+}
+
+.deadlineFilter {
+  cursor: pointer;
+  padding-inline: 10px;
+  min-height: 28px;
+}
+
+.deadlineFilter:hover {
+  background: color-mix(in srgb, var(--ink) 20%, transparent);
+}
+
+.deadlineFilter:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.deadlineFilter[aria-pressed="true"] {
+  color: var(--background);
+  background: var(--ink);
+}
+
+.deadlineDot {
+  position: absolute;
+  top: -2px;
+  right: -5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink);
+}
+
 .node:is(:hover, :focus-within) {
   border-color: color-mix(in srgb, var(--info-foreground) 70%, var(--border));
 }

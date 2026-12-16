@@ -310,10 +310,10 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         b.updatedAt.localeCompare(a.updatedAt),
     );
     const surfacedTasks = readyTasks.filter(
-      (t, i) => Boolean(t.crammedAt || t.queueTopAt) || i < 16,
+      (t, i) => Boolean(t.crammedAt || t.queueTopAt) || i < 64,
     );
     const surfacedPersonalTasks = personalTasks.filter(
-      (t, i) => Boolean(t.crammedAt || t.queueTopAt) || i < 24,
+      (t, i) => Boolean(t.crammedAt || t.queueTopAt) || i < 48,
     );
     return {
       linked,

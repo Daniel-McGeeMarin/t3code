@@ -438,12 +438,7 @@ function LoadedGraph({
     )
       return null;
     const key = taskRosterKey(task.id);
-    const state = lineup.roster.keys.has(key)
-      ? "in"
-      : lineup.roster.offKeys.has(key) || band === "parked"
-        ? "off"
-        : null;
-    if (!state) return null;
+    const state = lineup.roster.keys.has(key) ? "in" : "off";
     return {
       state,
       open: lineupOpen,

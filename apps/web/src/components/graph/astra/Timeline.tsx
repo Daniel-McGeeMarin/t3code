@@ -1,5 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- Astra graph skin uses English copy.
-import { focusTime, type FocusRoster } from "@t3tools/client-runtime/state/focus";
+import { focusCountdown, focusTime, type FocusRoster } from "@t3tools/client-runtime/state/focus";
 import {
   landmark,
   phaseLabel,
@@ -30,7 +30,7 @@ import {
   XIcon,
   ZapIcon,
 } from "lucide-react";
-import { memo, useId, useLayoutEffect, useRef } from "react";
+import { createContext, memo, useContext, useId, useLayoutEffect, useRef } from "react";
 import { observeResize } from "../../../lib/observeResize";
 import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import { ClusterDot } from "../GraphCanvas";
@@ -95,6 +95,63 @@ interface Actions {
   busy: boolean;
 }
 
+export const DeadlineClock = createContext("");
+
+const dueDate = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  timeZone: "America/Los_Angeles",
+});
+
+function deadlineLabel(at: string, now: string, kind: NonNullable<Entry["deadline"]>) {
+  const countdown = focusCountdown(at, now);
+  if (!countdown) return null;
+  const { text, title } = countdown;
+  if (kind === "overdue") {
+    const hoursLate = Math.floor((Date.parse(now) - Date.parse(at)) / 3_600_000);
+    const late = hoursLate >= 24 && hoursLate < 48 ? `${hoursLate}h late` : text;
+    return { text: `Overdue · ${late}`, title };
+  }
+  const when = kind === "due_soon" ? `${focusTime(at)} PT` : dueDate.format(Date.parse(at));
+  return { text: `Due ${text} · ${when}`, title };
+}
+
+function Deadline({ entry, pick }: { entry: Entry; pick?: Actions["pick"] }) {
+  const now = useContext(DeadlineClock);
+  const { task, deadline } = entry;
+  if (!task.deadlineAt || !deadline) return null;
+  const label = deadlineLabel(task.deadlineAt, now, deadline);
+  if (!label) return null;
+  const badge = (
+    <time
+      className={s.deadline}
+      dateTime={task.deadlineAt}
+      data-deadline={deadline}
+      // oxlint-disable-next-line t3code/no-native-title-tooltip -- Exact PT timestamp without a per-card hover subscription.
+      title={label.title}
+    >
+      {label.text}
+    </time>
+  );
+  if (!pick) return badge;
+  return (
+    <button
+      type="button"
+      className="@container/deadline pointer-events-auto relative flex items-center gap-1.5 rounded-full leading-none"
+      tabIndex={-1}
+      aria-label={`${landmark(task)} · ${label.text} · ${label.title}`}
+      onClick={() => pick(task.id)}
+    >
+      {badge}
+      {deadline === "overdue" && (
+        <span className="text-2xs whitespace-nowrap text-(--faint) tabular-nums @max-[260px]/deadline:hidden">
+          {label.title}
+        </span>
+      )}
+    </button>
+  );
+}
+
 function Chat({
   entry,
   busy,
@@ -131,7 +188,12 @@ const Child = memo(function Child({
 }: Actions & { entry: Entry; selected: boolean }) {
   const { task } = entry;
   return (
-    <li data-subtask={task.id} className={s.child} data-selected={selected || undefined}>
+    <li
+      data-subtask={task.id}
+      className={s.child}
+      data-selected={selected || undefined}
+      data-deadline={entry.deadline}
+    >
       <SharedTooltipTrigger
         label={task.title}
         render={
@@ -143,7 +205,10 @@ const Child = memo(function Child({
           >
             <CornerDownRightIcon size={12} aria-hidden />
             <Status entry={entry} compact />
-            <bdi className="min-w-0 flex-1 truncate">{landmark(task)}</bdi>
+            <span className="flex min-w-0 flex-1 flex-col items-start gap-1">
+              <bdi className="w-full truncate">{landmark(task)}</bdi>
+              {entry.deadline && <Deadline entry={entry} />}
+            </span>
             <Priority task={task} />
           </button>
         }
@@ -163,7 +228,7 @@ interface CardProps extends Actions {
   card: Card;
   scope: string;
   selected: string | null;
-  slot: ReturnType<typeof lineupState>;
+  slot: ReturnType<typeof lineupState> | null;
   toggleLineup: (task: Task) => void;
   readOnly: boolean;
   cards: Flow["cards"];
@@ -200,6 +265,7 @@ const TaskCard = memo(function TaskCard({
     [owner, project].filter(Boolean).join(" · ") ||
     (task.kind === "goal" ? "Goal" : task.kind === "lever" ? "Core lever" : "");
   const inLineup = slot === "in";
+  const due = card.deadline && task.deadlineAt ? focusTime(task.deadlineAt, true) : null;
   const opens = Math.max(task.unlocksCount, downstream.length);
   const trace = (document: Document, active: boolean) => {
     for (const direction of ["upstream", "downstream"] as const) {
@@ -222,6 +288,7 @@ const TaskCard = memo(function TaskCard({
       data-phase={phase}
       data-selected={selected !== null || undefined}
       data-task-kind={task.kind}
+      data-deadline={card.deadline}
     >
       <div className={s.face}>
         <SharedTooltipTrigger
@@ -233,7 +300,14 @@ const TaskCard = memo(function TaskCard({
               data-task-node={task.id}
               aria-pressed={focus}
               aria-label={task.title}
-              aria-description={`${task.effectivePriority.toUpperCase()} · ${phaseLabel(phase)} · ${label}`}
+              aria-description={[
+                task.effectivePriority.toUpperCase(),
+                phaseLabel(phase),
+                label,
+                due && `Due ${due}`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
               onClick={() => pick(task.id)}
             />
           }
@@ -267,6 +341,7 @@ const TaskCard = memo(function TaskCard({
               </bdi>
               <Status entry={card} />
             </div>
+            {card.deadline && <Deadline entry={card} pick={pick} />}
             <div>
               <h3
                 dir="auto"

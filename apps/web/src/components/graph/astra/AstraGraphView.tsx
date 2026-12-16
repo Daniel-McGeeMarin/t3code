@@ -6,10 +6,9 @@ import {
   matchTaskProject,
   revealFilter,
   taskBand,
-  type GraphFilter,
   type Task,
 } from "@t3tools/client-runtime/state/task-graph";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useStableCallback } from "../../../hooks/useStableCallback";
 import { useProjects } from "../../../state/entities";
 import { SharedTooltipProvider } from "../../ui/shared-tooltip";
@@ -17,29 +16,38 @@ import { Button } from "../../ui/button";
 import { openTaskChat, TaskDialog, type Creation } from "../GraphControls";
 import type { GraphSkinProps } from "../graphSkin";
 import { TaskInspector } from "../TaskInspector";
-import { ClusterBar, GraphHeader, Lineup } from "./Controls";
-import { buildFlow, lineupState } from "./flow";
-import { Timeline } from "./Timeline";
+import { FilterBar, GraphHeader, Lineup } from "./Controls";
+import { buildFlow, deadlineEpoch, deadlineKind, lineupState, type AstraFilter } from "./flow";
+import { DeadlineClock, Timeline } from "./Timeline";
 
 export function AstraGraphView(props: GraphSkinProps) {
   const { data, index, selected, commands, lineup, onOpenChat, onPick, onClose, readOnly } = props;
   const task = selected ? index.tasks.get(selected) : undefined;
-  const [filter, setFilter] = useState<GraphFilter>(() =>
+  const [now, setNow] = useState(() => new Date().toISOString());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep deadline labels current while the graph is open.
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date().toISOString()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  const [filter, setFilter] = useState<AstraFilter>(() =>
     task ? revealFilter(task, index, initialGraphFilter) : initialGraphFilter,
   );
   const [revealed, setRevealed] = useState(selected);
   const [creation, create] = useState<Creation | null>(null);
-  const [trail, setTrail] = useState<{ id: string; filter: GraphFilter }[]>([]);
+  const [trail, setTrail] = useState<{ id: string; filter: AstraFilter }[]>([]);
   if (revealed !== selected) {
     setRevealed(selected);
     if (task) {
       const next = revealFilter(task, index, filter);
-      if (next !== filter) setFilter(next);
+      if (filter.deadline && deadlineKind(task, Date.parse(now)) !== filter.deadline)
+        setFilter({ ...next, deadline: null });
+      else if (next !== filter) setFilter(next);
     }
   }
 
-  // oxlint-disable-next-line t3code/no-manual-memo -- Keep all indexing and layout independent of selection even without React Compiler.
-  const flow = useMemo(() => buildFlow(data, index, filter), [data, index, filter]);
+  const epoch = deadlineEpoch(index, Date.parse(now));
+  // oxlint-disable-next-line t3code/no-manual-memo -- Keep layout independent of selection and countdown ticks even without React Compiler.
+  const flow = useMemo(() => buildFlow(data, index, filter, epoch), [data, index, filter, epoch]);
   const pick = useStableCallback((id?: string) => {
     if (id === selected) return;
     if (!id) setTrail([]);
@@ -73,7 +81,7 @@ export function AstraGraphView(props: GraphSkinProps) {
     } else if (reason === "escape" && window.history.state?.graphReturnOnEscape) onClose();
     else pick();
   };
-  const change = (next: GraphFilter) => {
+  const change = (next: AstraFilter) => {
     if (selected) pick();
     setFilter(next);
   };
@@ -114,6 +122,7 @@ export function AstraGraphView(props: GraphSkinProps) {
         else if (
           filter.query ||
           filter.cluster ||
+          filter.deadline ||
           filter.coreOnly ||
           filter.allOwners ||
           !filter.includeParked
@@ -129,26 +138,24 @@ export function AstraGraphView(props: GraphSkinProps) {
         change={change}
         create={() => create({ kind: "create", domain: filter.domainScope })}
       />
-      {filter.domainScope === "factory" && (
-        <>
-          <ClusterBar flow={flow} filter={filter} change={change} />
-          <Lineup graph={graph} flow={flow} add={toggleLineup} />
-        </>
-      )}
+      <FilterBar flow={flow} filter={filter} change={change} />
+      {filter.domainScope === "factory" && <Lineup graph={graph} flow={flow} add={toggleLineup} />}
       <div className="relative flex min-h-0 flex-1">
         <SharedTooltipProvider>
-          <Timeline
-            flow={flow}
-            selected={selected}
-            pick={pick}
-            chat={chat}
-            roster={lineup.roster}
-            toggleLineup={toggleLineup}
-            readOnly={readOnly}
-            busy={commands.busy}
-            reset={reset}
-            filter={filter}
-          />
+          <DeadlineClock value={now}>
+            <Timeline
+              flow={flow}
+              selected={selected}
+              pick={pick}
+              chat={chat}
+              roster={lineup.roster}
+              toggleLineup={toggleLineup}
+              readOnly={readOnly}
+              busy={commands.busy}
+              reset={reset}
+              filter={filter}
+            />
+          </DeadlineClock>
         </SharedTooltipProvider>
         {task && (
           <div className="absolute inset-y-0 right-0 z-10 w-full max-w-[440px] bg-background/85">

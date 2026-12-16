@@ -27,7 +27,7 @@ export interface GraphSkinProps {
   readonly onSelectSkin: (skin: GraphSkinId) => void;
 }
 
-const GRAPH_SKIN_STORAGE_KEY = "t3code:graphSkin";
+const GRAPH_SKIN_STORAGE_KEY = "t3code:graphSkin:v2";
 
 export function isGraphSkinId(value: unknown): value is GraphSkinId {
   return value === "original" || value === "originalPlus" || value === "fable" || value === "astra";
@@ -36,9 +36,9 @@ export function isGraphSkinId(value: unknown): value is GraphSkinId {
 export function readStoredGraphSkin(): GraphSkinId {
   try {
     const raw = window.localStorage.getItem(GRAPH_SKIN_STORAGE_KEY);
-    return isGraphSkinId(raw) ? raw : "original";
+    return isGraphSkinId(raw) ? raw : "astra";
   } catch {
-    return "original";
+    return "astra";
   }
 }
 

@@ -42,6 +42,7 @@ import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 import { readComposerDraftPrompt, useComposerDraftStore } from "../composerDraftStore";
 import { graphApi, graphTask } from "../../test/graphFixture";
 import { openFocus } from "../../test/openFocus";
+import { writeStoredGraphSkin } from "./graph/graphSkin";
 import "~/index.css";
 
 // The socket is the only fake layer.
@@ -809,9 +810,11 @@ const button = (name: string) => page.getByRole("button", { name, exact: true })
 // A graph card is a container around its button, so its subtask rows are never nested buttons.
 const cardOf = (name: string) => button(name).element().closest<HTMLElement>("[data-task-card]")!;
 const openGraph = async () => {
+  // Existing graph regression tests exercise the retired Original canvas; Astra is tested explicitly.
+  writeStoredGraphSkin("original");
   appAtomRegistry.refresh(environmentSession.sessionStateAtom(environmentId));
   appAtomRegistry.refresh(focusEnvironment.graph({ environmentId }));
-  await userEvent.keyboard("{Alt>}g{/Alt}");
+  await userEvent.keyboard("{Alt>}e{/Alt}");
   await expect.element(button("Shared build cache")).toBeVisible();
 };
 
@@ -1020,10 +1023,18 @@ it("opens a task-only graph with Alt+G, traces both directions, filters and retu
   await userEvent.keyboard("{Escape}");
   await button("Include parked").click();
   await expect.element(button("Archive migration")).not.toBeInTheDocument();
-  await userEvent.keyboard("{Alt>}g{/Alt}");
+  await userEvent.keyboard("{Alt>}e{/Alt}");
   await vi.waitFor(() =>
     expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threadId}`),
   );
+  await userEvent.keyboard("{Alt>}w{/Alt}");
+  await expect
+    .element(page.getByRole("button", { name: "Chats", exact: true }))
+    .toHaveAttribute("aria-pressed", "true");
+  await userEvent.keyboard("{Alt>}q{/Alt}");
+  await expect
+    .element(page.getByRole("button", { name: "Factory", exact: true }))
+    .toHaveAttribute("aria-pressed", "true");
 });
 
 it("hydrates task pills in chat and returns from a linked inspector with Escape or Back", async () => {
