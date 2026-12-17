@@ -815,6 +815,7 @@ const makeLaptop = (
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
+          Layer.provide(layerDatabase),
           Layer.provide(
             Layer.effect(
               ThreadManagement.ThreadManagementService,
@@ -1446,6 +1447,112 @@ it.effect("a task naming another driver there never runs its model on the parent
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect.each([
+  { keyed: true, ended: false },
+  { keyed: false, ended: false },
+  { keyed: false, ended: true },
+])(
+  "recovers a launch interrupted before the reply, caller supplied key=$keyed, parent ended=$ended",
+  ({ keyed, ended }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const sql = Context.get(database, SqlClient.SqlClient);
+        const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+        const launched = yield* Deferred.make<void>();
+        yield* Ref.set(
+          thread.afterLaunch,
+          Deferred.succeed(launched, undefined).pipe(Effect.andThen(Effect.never)),
+        );
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* makeLaptop(database, offers, linking);
+            yield* linkTo(before.links, b, "full-access");
+            yield* seedParent(before);
+            yield* before
+              .call("delegate_task", {
+                task: "Run the full suite on the box.",
+                target: { environmentId: box.environmentId },
+                ...(keyed ? { clientRequestId: "suite-on-box" } : {}),
+              })
+              .pipe(Effect.forkScoped);
+            yield* Deferred.await(launched);
+            expect(
+              yield* sql`SELECT json_extract(launch_json, '$.launch.clientRequestId') AS key, child_json FROM remote_delegation_intents`,
+            ).toEqual([
+              {
+                key: keyed
+                  ? `delegate:${parentThreadId}:suite-on-box`
+                  : expect.stringMatching(/^delegate:.+:.+$/),
+                child_json: null,
+              },
+            ]);
+            expect(
+              (yield* before.orchestrator.getThreadProjection(parentThreadId)).subagents,
+            ).toHaveLength(0);
+          }),
+        );
+        const original = yield* Ref.get(thread.launched);
+        yield* Ref.set(thread.afterLaunch, Effect.void);
+        const after = yield* makeLaptop(database, offers, linking);
+        if (ended) {
+          const { runs } = yield* after.orchestrator.getThreadProjection(parentThreadId);
+          const now = yield* DateTime.now;
+          yield* after.sink.write({
+            events: [
+              {
+                id: EventId.make("event:parent-interrupted"),
+                type: "run.updated",
+                threadId: parentThreadId,
+                runId: parentRunId,
+                nodeId: parentRootNode,
+                providerInstanceId: instanceId,
+                occurredAt: now,
+                payload: { ...runs[0]!, status: "interrupted", completedAt: now },
+              },
+            ],
+          });
+          yield* after.remote.start();
+          yield* Deferred.await(thread.interruptedOnce);
+          expect(yield* Ref.get(thread.launched)).toBe(original);
+          expect(yield* Ref.get(thread.message)).toBeNull();
+          return;
+        }
+        yield* Ref.set(thread.status, "completed");
+        yield* Ref.set(thread.reply, "Done.");
+        yield* Deferred.succeed(thread.finished, undefined);
+        yield* after.remote.start();
+        if (keyed) yield* delegateToBox(after);
+        const completed = yield* after.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "subagent.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) => event.type === "subagent.updated" && event.payload.result !== null,
+            ),
+            Stream.runHead,
+          );
+        expect(Option.getOrThrow(completed).event.payload).toMatchObject({
+          result: "Done.",
+          remoteChild: { threadId: original },
+        });
+        expect(yield* Ref.get(thread.launched)).toBe(original);
+        expect(
+          (yield* after.orchestrator.getThreadProjection(parentThreadId)).subagents,
+        ).toHaveLength(1);
+        expect(yield* sql`SELECT * FROM remote_delegation_intents`).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("follows an open task again after the laptop restarts", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1455,7 +1562,10 @@ it.effect("follows an open task again after the laptop restarts", () =>
         ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
       >([]);
       const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-      // The laptop before the restart delegates, then goes away.
+      // Keep the row as if the process died after dispatch committed and before cleanup.
+      const sql = Context.get(database, SqlClient.SqlClient);
+      yield* sql`CREATE TEMP TRIGGER hold_intent BEFORE DELETE ON remote_delegation_intents
+        BEGIN SELECT RAISE(IGNORE); END`;
       const delegated = yield* Effect.scoped(
         Effect.gen(function* () {
           const before = yield* makeLaptop(database, offers);
@@ -1464,6 +1574,10 @@ it.effect("follows an open task again after the laptop restarts", () =>
           return yield* delegateToBox(before);
         }),
       );
+      yield* sql`DROP TRIGGER hold_intent`;
+      expect(yield* sql`SELECT child_json FROM remote_delegation_intents`).toEqual([
+        { child_json: expect.any(String) },
+      ]);
       // The task finishes on the box while the laptop is down.
       yield* Ref.set(thread.reply, "Finished while you were away.");
       yield* Ref.set(thread.status, "completed");
@@ -1475,6 +1589,8 @@ it.effect("follows an open task again after the laptop restarts", () =>
       yield* after.remote.start();
       const task = yield* taskResult(after, delegated.taskId);
       expect(task).toMatchObject({ status: "completed", result: "Finished while you were away." });
+      expect(yield* sql`SELECT * FROM remote_delegation_intents`).toEqual([]);
+      expect(yield* Ref.get(thread.stops)).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

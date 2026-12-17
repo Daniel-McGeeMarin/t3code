@@ -18,9 +18,11 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
@@ -66,6 +68,9 @@ interface Options {
 /** What the test supplies before the layer is built; the last commit's events land in `committed`. */
 interface State extends TaskFoldersTestState {
   readonly committed: Array<OrchestrationV2DomainEvent>;
+  providerRollbacks: number;
+  failWrite: boolean;
+  afterCommit?: Deferred.Deferred<void>;
 }
 
 const layerFor = (state: State, options: Options) => {
@@ -123,6 +128,7 @@ const layerFor = (state: State, options: Options) => {
     EventSink.EventSinkV2,
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
       const record = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
         Effect.forEach(events, (event) => store.apply(event), { discard: true }).pipe(
           Effect.andThen(Effect.sync(() => committed.splice(0, committed.length, ...events))),
@@ -132,7 +138,20 @@ const layerFor = (state: State, options: Options) => {
       return {
         commitCommand: (input: Written) =>
           record(input.events).pipe(Effect.as({ committed: true })),
-        write: (input: Written) => record(input.events).pipe(Effect.as([])),
+        withProviderBatch: <A, E, R>(work: Effect.Effect<A, E, R>) =>
+          sql
+            .withTransaction(work)
+            .pipe(
+              Effect.tap(() =>
+                state.afterCommit === undefined
+                  ? Effect.void
+                  : Deferred.succeed(state.afterCommit, undefined),
+              ),
+            ),
+        write: (input: Written) =>
+          state.failWrite
+            ? Effect.fail(new EventSink.EventSinkWriteError({ eventCount: input.events.length }))
+            : record(input.events).pipe(Effect.as([])),
       } as never;
     }),
   ).pipe(Layer.provide(layerProjections));
@@ -163,7 +182,7 @@ const layerFor = (state: State, options: Options) => {
       ),
     ),
     CheckpointRollbackService.layer.pipe(
-      Layer.provide(
+      Layer.provideMerge(
         Layer.mergeAll(
           layerCheckpoints,
           layerEventSink,
@@ -181,7 +200,10 @@ const layerFor = (state: State, options: Options) => {
             open: () =>
               Effect.succeed({
                 rollbackThread: (input: { readonly providerThread: unknown }) =>
-                  Effect.succeed({ providerThread: input.providerThread }),
+                  Effect.sync(() => {
+                    state.providerRollbacks += 1;
+                    return { providerThread: input.providerThread };
+                  }),
               } as never),
           }),
           Layer.mock(RuntimePolicy.RuntimePolicyV2)({ resolve: () => Effect.succeed({} as never) }),
@@ -478,6 +500,7 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
     taskFolder,
     turn,
     rewind,
+    state,
     recorded,
     records,
     apply,
@@ -490,7 +513,14 @@ const withThread = <A, E>(
     thread: Effect.Success<ReturnType<typeof taskFolderThread>>,
   ) => Effect.Effect<A, E, Layer.Success<ReturnType<typeof layerFor>>>,
 ) => {
-  const state: State = { workspaceRoot: "/unset", trackedFolders: [], thread: null, committed: [] };
+  const state: State = {
+    workspaceRoot: "/unset",
+    trackedFolders: [],
+    thread: null,
+    committed: [],
+    providerRollbacks: 0,
+    failWrite: false,
+  };
   return taskFolderThread(state, options).pipe(
     Effect.flatMap(test),
     Effect.provide(layerFor(state, options)),
@@ -634,7 +664,7 @@ it.live.each([{ label: "whose baseline is lost", runSnapshot: "ready" }] as cons
     ),
 );
 
-it.live("puts restored folders back when a later folder's restore fails", () =>
+it.live("recovers failed file and event writes without repeating a completed rewind step", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
       const { path, folders, write, read, taskFolder } = thread;
@@ -668,6 +698,31 @@ it.live("puts restored folders back when a later folder's restore fails", () =>
       const recorded = yield* thread.recorded;
       assert.deepEqual(recorded.runs, ["completed", "completed"]);
       assert.deepEqual(recorded.checkpoints.api, { 0: "ready", 1: "ready", 2: "ready" });
+
+      const sql = yield* SqlClient.SqlClient;
+      const phase = sql`SELECT provider_thread_json IS NOT NULL AS rewound, files_restored FROM checkpoint_rollback_intents`;
+      assert.deepEqual(yield* phase, [{ rewound: 1, files_restored: 0 }]);
+      yield* thread.fileSystem.remove(lock);
+      thread.state.failWrite = true;
+      yield* thread.rewind(1).pipe(Effect.flip);
+      assert.deepEqual(yield* phase, [{ rewound: 1, files_restored: 1 }]);
+      assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed"]);
+      assert.equal(yield* read(path.join(folders.api, "a.txt")), "1");
+
+      // Replaying the event write must not reset changes made after the successful restore.
+      yield* write(path.join(folders.api, "a.txt"), "later edit");
+      thread.state.failWrite = false;
+      thread.state.afterCommit = yield* Deferred.make<void>();
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Layer.build(Layer.fresh(CheckpointRollbackService.layer));
+          yield* Deferred.await(thread.state.afterCommit!);
+        }),
+      );
+      assert.equal(thread.state.providerRollbacks, 1);
+      assert.equal(yield* read(path.join(folders.api, "a.txt")), "later edit");
+      assert.deepEqual((yield* thread.recorded).runs, ["completed", "rolled_back"]);
+      assert.isEmpty(yield* phase);
     }),
   ),
 );

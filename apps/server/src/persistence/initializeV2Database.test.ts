@@ -125,6 +125,14 @@ it.effect("includes committed WAL data and does not publish a failed snapshot", 
   const sourcePath = NodePath.join(directory, "state.sqlite");
   const destinationPath = NodePath.join(directory, "statev2.sqlite");
   return Effect.gen(function* () {
+    NodeFS.writeFileSync(sourcePath, "");
+    yield* initializeV2Database(destinationPath);
+    assert.isFalse(NodeFS.existsSync(destinationPath));
+    const empty = new NodeSqlite.DatabaseSync(sourcePath);
+    empty.exec("CREATE TABLE unrelated (id INTEGER)");
+    empty.close();
+    yield* initializeV2Database(destinationPath);
+    assert.isFalse(NodeFS.existsSync(destinationPath));
     NodeFS.writeFileSync(sourcePath, "invalid SQLite");
     const failure = yield* Effect.flip(initializeV2Database(destinationPath));
     assert.isFalse(Predicate.isTagged(failure.cause, "V2DatabaseImportError"));

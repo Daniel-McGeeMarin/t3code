@@ -23,6 +23,11 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Layer from "effect/Layer";
+import * as Context from "effect/Context";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import migration from "../persistence/Migrations/10004_RecoveryIntents.ts";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -162,6 +167,7 @@ describe("startup agent activity", () => {
 
 const makeTestRelay = Effect.fnUntraced(function* (
   options: {
+    readonly sql?: SqlClient.SqlClient;
     readonly respond?: (attempt: number) => Response;
     readonly failSecretRead?: (name: string) => boolean;
     readonly linked?: boolean;
@@ -311,7 +317,16 @@ const makeTestRelay = Effect.fnUntraced(function* (
     updatedAt: NOW,
     deletedAt: null,
   });
+  const sql =
+    options.sql ??
+    Context.get(
+      yield* Layer.build(NodeSqliteClient.layer({ filename: ":memory:" })),
+      SqlClient.SqlClient,
+    );
+  if (options.sql === undefined)
+    yield* migration.pipe(Effect.provideService(SqlClient.SqlClient, sql));
   const relay = yield* AgentAwarenessRelay.make.pipe(
+    Effect.provideService(SqlClient.SqlClient, sql),
     Effect.provide(EnvironmentKeys.layer),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
@@ -342,6 +357,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
   );
   return {
     relay,
+    sql,
     secrets,
     secretReads,
     currentShell,
@@ -954,6 +970,36 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 });
+
+it.effect(
+  "clears a published card completed before restart and forgets it after confirmation",
+  () =>
+    Effect.gen(function* () {
+      const before = yield* makeTestRelay();
+      yield* before.relay.publishThread(THREAD_ID);
+      const completed = yield* DateTime.now;
+      yield* TestClock.adjust("1 second");
+      const after = yield* makeTestRelay({
+        sql: before.sql,
+        respond: (attempt) => Response.json({ ok: attempt > 1, deliveries: [] }),
+        readShell: () =>
+          Effect.succeed(shell({ status: "completed", latestRunCompletedAt: completed })),
+      });
+      yield* after.relay.start();
+      yield* TestClock.adjust("6 seconds");
+      yield* after.relay.drain;
+      assert.deepEqual(yield* before.sql`SELECT thread_id FROM relay_active_threads`, [
+        { thread_id: THREAD_ID },
+      ]);
+      yield* TestClock.adjust("1 second");
+      yield* after.relay.drain;
+      assert.deepEqual(
+        after.publications.map(({ state }) => state?.phase),
+        ["completed", "completed"],
+      );
+      assert.isEmpty(yield* before.sql`SELECT * FROM relay_active_threads`);
+    }),
+);
 
 it.effect("catches up after startup without polling after success", () =>
   Effect.gen(function* () {

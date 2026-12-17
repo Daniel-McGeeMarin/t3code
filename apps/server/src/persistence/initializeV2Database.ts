@@ -34,10 +34,15 @@ const { workerData } = require("node:worker_threads");
 const { DatabaseSync } = require("node:sqlite");
 const database = new DatabaseSync(workerData.sourcePath, { readOnly: true });
 try {
-  if (database.prepare("PRAGMA auto_vacuum").get().auto_vacuum === 0) {
-    database.exec("PRAGMA auto_vacuum = INCREMENTAL");
+  const legacy = database.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('orchestration_events', 'projection_threads', 'messages') LIMIT 1"
+  ).get();
+  if (legacy) {
+    if (database.prepare("PRAGMA auto_vacuum").get().auto_vacuum === 0) {
+      database.exec("PRAGMA auto_vacuum = INCREMENTAL");
+    }
+    database.prepare("VACUUM INTO ?").run(workerData.snapshotPath);
   }
-  database.prepare("VACUUM INTO ?").run(workerData.snapshotPath);
 } finally {
   database.close();
 }
@@ -72,6 +77,7 @@ export const initializeV2Database = Effect.fn("initializeV2Database")(function* 
   yield* Effect.gen(function* () {
     if (yield* fs.exists(destinationPath)) return;
     if (!(yield* fs.exists(sourcePath))) return;
+    if ((yield* fs.stat(sourcePath)).size === 0n) return;
     const temporaryDirectory = yield* fs.makeTempDirectoryScoped({
       directory,
       prefix: `.v2-import-${process.pid}-`,
@@ -91,6 +97,7 @@ export const initializeV2Database = Effect.fn("initializeV2Database")(function* 
       // Interruption waits for the worker to exit before the scope removes its directory.
       return Effect.promise(() => worker.terminate());
     });
+    if (!(yield* fs.exists(snapshotPath))) return;
     // Publish only a complete snapshot, without replacing an existing V2 database.
     yield* fs.link(snapshotPath, destinationPath).pipe(
       Effect.catchIf(

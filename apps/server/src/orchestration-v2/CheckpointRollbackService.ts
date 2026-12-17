@@ -1,7 +1,11 @@
 import {
   CheckpointId,
   CheckpointScopeId,
-  type CommandId,
+  CommandId,
+  CheckpointRef,
+  OrchestrationV2ProviderThreadJson,
+  type OrchestrationV2ProviderThread,
+  RunId,
   isIntermediateCheckpointBaseline,
   latestProviderTurnForAttempt,
   type OrchestrationV2DomainEvent,
@@ -18,7 +22,10 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
+import { forkParked } from "../serverActivation.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ServerConfig from "../config.ts";
 import type * as ServerSettings from "../serverSettings.ts";
@@ -96,16 +103,43 @@ export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionE
     : ROLLBACK_FAILED_MESSAGE;
 }
 
+const RollbackInput = Schema.Struct({
+  threadId: ThreadId,
+  providerThreadId: ProviderThreadId,
+  checkpointId: CheckpointId,
+  scopeId: CheckpointScopeId,
+  restoreFiles: Schema.optionalKey(Schema.Boolean),
+  requestId: Schema.optionalKey(CommandId),
+});
+type RollbackInput = typeof RollbackInput.Type;
+
+const RestoreScope = Schema.Struct({ id: CheckpointScopeId, cwd: Schema.String });
+const RollbackPlan = Schema.Struct({
+  input: RollbackInput,
+  targetOrdinal: Schema.Number,
+  runs: Schema.Array(RunId),
+  scopes: Schema.Array(RestoreScope),
+  targets: Schema.Array(
+    Schema.Struct({
+      scope: RestoreScope,
+      checkpoint: Schema.Struct({
+        ordinalWithinScope: Schema.Number,
+        ref: CheckpointRef,
+        status: Schema.Literals(["ready", "missing", "error", "stale"]),
+      }),
+    }),
+  ),
+});
+const planJson = Schema.fromJsonString(RollbackPlan);
+const providerThreadJson = Schema.fromJsonString(OrchestrationV2ProviderThreadJson);
+interface Progress {
+  readonly plan_json: string;
+  readonly provider_thread_json: string | null;
+  readonly files_restored: number;
+}
+
 export interface CheckpointRollbackServiceV2Shape {
-  readonly execute: (input: {
-    readonly threadId: ThreadId;
-    readonly providerThreadId: ProviderThreadId;
-    readonly checkpointId: CheckpointId;
-    readonly scopeId: CheckpointScopeId;
-    readonly restoreFiles?: boolean;
-    /** The rewind command: names the request when repositories are reported as left unrestored. */
-    readonly requestId?: CommandId;
-  }) => Effect.Effect<void, CheckpointRollbackExecutionError>;
+  readonly execute: (input: RollbackInput) => Effect.Effect<void, CheckpointRollbackExecutionError>;
 }
 
 export class CheckpointRollbackServiceV2 extends Context.Service<
@@ -117,6 +151,7 @@ export const layer: Layer.Layer<
   CheckpointRollbackServiceV2,
   never,
   | CheckpointServiceV2
+  | SqlClient.SqlClient
   | GitWorkflowService.GitWorkflowService
   | EventSinkV2
   | IdAllocator.IdAllocatorV2
@@ -133,6 +168,8 @@ export const layer: Layer.Layer<
 > = Layer.effect(
   CheckpointRollbackServiceV2,
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rewinds = yield* KeyedLock.make<ThreadId>();
     const checkpoints = yield* CheckpointServiceV2;
     const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
     const eventSink = yield* EventSinkV2;
@@ -168,16 +205,23 @@ export const layer: Layer.Layer<
       },
     );
 
-    const execute = Effect.fn("orchestrationV2.checkpointRollback.execute")(function* (input: {
-      readonly threadId: ThreadId;
-      readonly providerThreadId: ProviderThreadId;
-      readonly checkpointId: CheckpointId;
-      readonly scopeId: CheckpointScopeId;
-      readonly restoreFiles?: boolean;
-      readonly requestId?: CommandId;
-    }) {
-      // A leftover folder set aside for a new checkout, kept until the session opens: the
-      // provider can still change (reconcile) until then, and any failure puts the folder back.
+    const execute = Effect.fn("orchestrationV2.checkpointRollback.execute")(function* (
+      input: RollbackInput,
+      progress?: Progress,
+    ) {
+      const completionId =
+        input.requestId === undefined
+          ? undefined
+          : CommandId.make(`${input.requestId}:rollback-applied`);
+      // The worker may have lost its lease after committing the events but before acknowledging the effect.
+      if (
+        completionId !== undefined &&
+        (yield* sql`SELECT 1 FROM orchestration_events WHERE command_id = ${completionId}
+          AND stream_id = ${input.threadId} AND event_type = 'provider-thread.updated' LIMIT 1`)
+          .length > 0
+      )
+        return;
+      // Keep a displaced folder until the provider rewind succeeds. An earlier failure puts it back.
       let setAside: { readonly worktreePath: string; readonly aside: string } | undefined;
       yield* Effect.addFinalizer(() => {
         if (setAside === undefined) return Effect.void;
@@ -316,7 +360,7 @@ export const layer: Layer.Layer<
         expectedDriver,
       });
 
-      if (taskFolder !== null && branch != null) {
+      if (progress?.files_restored !== 1 && taskFolder !== null && branch != null) {
         yield* ensureProviderCanOpen;
         // Cleanup can remove any of the folder's checkouts; the linked project folder has none.
         yield* taskFolders.restore({
@@ -334,7 +378,7 @@ export const layer: Layer.Layer<
               ),
             ),
         });
-      } else if (worktreePath != null && branch != null) {
+      } else if (progress?.files_restored !== 1 && worktreePath != null && branch != null) {
         // Recreated only where the server would have made it, as turn start does.
         // A failed removal can leave the folder without its checkout; only a file restore replaces it.
         const leftover =
@@ -378,7 +422,8 @@ export const layer: Layer.Layer<
         }
       }
 
-      if (restoreFiles && !(yield* isolated)) return yield* sharedWorkspace();
+      if (restoreFiles && progress?.files_restored !== 1 && !(yield* isolated))
+        return yield* sharedWorkspace();
 
       // Before the provider conversation changes: a rewind with nothing to restore is refused.
       const readable =
@@ -434,28 +479,72 @@ export const layer: Layer.Layer<
       ];
       if (restoreFiles && restoreTargets.length === 0) return yield* invalidTarget();
 
-      const modelSelection = context.thread.modelSelection;
-      const resolvedRuntimePolicy = yield* runtimePolicy.resolve({
-        thread: context.thread,
-        modelSelection,
-      });
-      const existingSession = context.providerSession;
-      const session = yield* sessions.open({
-        threadId: input.threadId,
-        providerSessionId: providerThread.providerSessionId,
-        modelSelection,
-        runtimePolicy: resolvedRuntimePolicy,
-        expectedDriver,
-        ...(existingSession === undefined ? {} : { resumeFromSession: existingSession }),
-        ...(providerThread.nativeThreadRef?.nativeId == null
-          ? {}
-          : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
-        ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
-          ? {}
-          : {
-              initialProviderItemIdentityVersion: providerThread.nativeMetadata.itemIdentityVersion,
-            }),
-      });
+      const plan = {
+        input,
+        targetOrdinal,
+        runs: runsToRollback.map((run) => run.id),
+        targets: restoreFiles ? restoreTargets : [],
+        scopes: [scope, ...repositories],
+      };
+      const encodedPlan = yield* Schema.encodeEffect(planJson)(plan);
+      // Never apply a saved provider snapshot to a changed run set or a different checkout.
+      if (progress !== undefined && progress.plan_json !== encodedPlan)
+        return yield* invalidTarget();
+      const saved = progress?.provider_thread_json;
+      let snapshot: OrchestrationV2ProviderThread;
+      if (saved != null) {
+        snapshot = yield* Schema.decodeEffect(providerThreadJson)(saved);
+      } else {
+        const modelSelection = context.thread.modelSelection;
+        const resolvedRuntimePolicy = yield* runtimePolicy.resolve({
+          thread: context.thread,
+          modelSelection,
+        });
+        const existingSession = context.providerSession;
+        const session = yield* sessions.open({
+          threadId: input.threadId,
+          providerSessionId: providerThread.providerSessionId,
+          modelSelection,
+          runtimePolicy: resolvedRuntimePolicy,
+          expectedDriver,
+          ...(existingSession === undefined ? {} : { resumeFromSession: existingSession }),
+          ...(providerThread.nativeThreadRef?.nativeId == null
+            ? {}
+            : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
+          ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
+            ? {}
+            : {
+                initialProviderItemIdentityVersion:
+                  providerThread.nativeMetadata.itemIdentityVersion,
+              }),
+        });
+        // Rolled-back turns remain in audit history but no longer exist in the provider conversation.
+        const rolledBackAttemptIds = new Set(context.rolledBackAttemptIds);
+        const providerThreadTurns = context.providerTurns.filter(
+          (turn) =>
+            turn.providerThreadId === providerThread.id &&
+            (turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId)),
+        );
+
+        // A first prompt stopped before the provider started left no native conversation to rewind.
+        const providerNeverStarted =
+          providerThread.nativeThreadRef?.nativeId == null && providerThreadTurns.length === 0;
+        if (progress === undefined) {
+          yield* sql`INSERT INTO checkpoint_rollback_intents (thread_id, plan_json)
+          VALUES (${input.threadId}, ${encodedPlan})`;
+        }
+        snapshot =
+          runsToRollback.length === 0 || providerNeverStarted
+            ? providerThread
+            : (yield* session.rollbackThread({
+                providerThread,
+                target: rollbackTarget,
+                providerThreadTurns,
+              })).providerThread;
+        const encoded = yield* Schema.encodeEffect(providerThreadJson)(snapshot);
+        yield* sql`UPDATE checkpoint_rollback_intents SET provider_thread_json = ${encoded}
+          WHERE thread_id = ${input.threadId}`;
+      }
       if (setAside !== undefined) {
         const { aside } = setAside;
         const recreated = setAside.worktreePath;
@@ -474,27 +563,9 @@ export const layer: Layer.Layer<
         );
       }
 
-      // Rolled-back turns remain in audit history but no longer exist in the provider conversation.
-      const rolledBackAttemptIds = new Set(context.rolledBackAttemptIds);
-      const providerThreadTurns = context.providerTurns.filter(
-        (turn) =>
-          turn.providerThreadId === providerThread.id &&
-          (turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId)),
-      );
-
-      // A first prompt stopped before the provider started left no native conversation to rewind.
-      const providerNeverStarted =
-        providerThread.nativeThreadRef?.nativeId == null && providerThreadTurns.length === 0;
-      const snapshot =
-        runsToRollback.length === 0 || providerNeverStarted
-          ? { providerThread }
-          : yield* session.rollbackThread({
-              providerThread,
-              target: rollbackTarget,
-              providerThreadTurns,
-            });
-      if (restoreFiles) {
-        yield* checkpoints.restore({ targets: restoreTargets, scopes: [scope, ...repositories] });
+      if (restoreFiles && progress?.files_restored !== 1) {
+        yield* checkpoints.restore(plan);
+        yield* sql`UPDATE checkpoint_rollback_intents SET files_restored = 1 WHERE thread_id = ${input.threadId}`;
       }
       // Lock against full-row thread writes that could restore the old native session after rollback.
       yield* threadCommands.withLock(
@@ -512,7 +583,11 @@ export const layer: Layer.Layer<
             );
           const events: Array<OrchestrationV2DomainEvent> = [];
           // First, so a client that sees the runs rolled back already knows what was left.
-          if (input.requestId !== undefined && unrestorable.length > 0) {
+          if (
+            input.requestId !== undefined &&
+            (unrestorable.length > 0 ||
+              context.thread.rollbackFailure?.requestId === input.requestId)
+          ) {
             const thread = yield* projections.getThread(input.threadId);
             events.push(
               yield* makeEvent({
@@ -522,12 +597,19 @@ export const layer: Layer.Layer<
                 occurredAt: now,
                 payload: {
                   ...thread,
-                  rollbackUnrestored: {
-                    requestId: input.requestId,
-                    repositories: unrestorable.map(
-                      (repository) => repository.label ?? path.basename(repository.cwd),
-                    ),
-                  },
+                  rollbackFailure:
+                    thread.rollbackFailure?.requestId === input.requestId
+                      ? null
+                      : thread.rollbackFailure,
+                  rollbackUnrestored:
+                    unrestorable.length === 0
+                      ? null
+                      : {
+                          requestId: input.requestId,
+                          repositories: unrestorable.map(
+                            (repository) => repository.label ?? path.basename(repository.cwd),
+                          ),
+                        },
                   updatedAt: now,
                 },
               }),
@@ -541,7 +623,7 @@ export const layer: Layer.Layer<
               providerInstanceId: providerThread.providerInstanceId,
               occurredAt: now,
               payload: {
-                ...snapshot.providerThread,
+                ...snapshot,
                 // Usage measured before the rewind counts discarded turns; the kept turns' reports remain.
                 contextUsage: null,
                 ...(intermediateBaseline
@@ -569,7 +651,7 @@ export const layer: Layer.Layer<
                 occurredAt: now,
                 payload: {
                   ...handoff,
-                  toProviderThreadId: snapshot.providerThread.id,
+                  toProviderThreadId: snapshot.id,
                   updatedAt: now,
                 },
               }),
@@ -629,7 +711,15 @@ export const layer: Layer.Layer<
               );
             }
           }
-          yield* eventSink.write({ events });
+          yield* eventSink.withProviderBatch(
+            Effect.gen(function* () {
+              yield* eventSink.write({
+                events,
+                ...(completionId === undefined ? {} : { commandId: completionId }),
+              });
+              yield* sql`DELETE FROM checkpoint_rollback_intents WHERE thread_id = ${input.threadId}`;
+            }),
+          );
         }),
       );
 
@@ -654,22 +744,67 @@ export const layer: Layer.Layer<
       });
     }, Effect.scoped);
 
+    const withLease = Effect.fn("orchestrationV2.checkpointRollback.withLease")(function* (
+      input: RollbackInput,
+      progress?: Progress,
+    ) {
+      const thread = yield* projections.getThread(input.threadId);
+      const work = execute(input, progress);
+      if (thread.worktreePath === null) return yield* work;
+      const worktreePath = path.resolve(thread.worktreePath);
+      const rollback = withWorkspaceLease(worktreePath, work);
+      yield* input.restoreFiles === false
+        ? rollback
+        : withCheckpointRestoreReservation(fileSystem, path, worktreePath, rollback);
+    });
+
+    const resume = Effect.fn("orchestrationV2.checkpointRollback.resume")(
+      function* (threadId: ThreadId, input: RollbackInput | undefined) {
+        const [progress] =
+          yield* sql<Progress>`SELECT * FROM checkpoint_rollback_intents WHERE thread_id = ${threadId}`;
+        if (progress !== undefined) {
+          if (input === undefined && progress.provider_thread_json === null) return;
+          const previous = yield* Schema.decodeEffect(planJson)(progress.plan_json);
+          yield* withLease(previous.input, progress);
+          if (
+            previous.input.checkpointId === input?.checkpointId &&
+            previous.input.providerThreadId === input.providerThreadId &&
+            previous.input.scopeId === input.scopeId &&
+            (previous.input.restoreFiles !== false) === (input.restoreFiles !== false)
+          )
+            return;
+        }
+        if (input !== undefined) yield* withLease(input);
+      },
+      (effect, threadId, _input) => rewinds.withLock(threadId, effect),
+    );
+
+    // Interrupted effects replay in the outbox's thread order. Only pick up unfinished
+    // restores whose worker already exhausted its attempts before shutdown.
+    yield* forkParked(
+      Effect.gen(function* () {
+        const abandoned = yield* sql<{ thread_id: ThreadId }>`
+        SELECT thread_id FROM checkpoint_rollback_intents AS intent
+        WHERE provider_thread_json IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+          WHERE effect.thread_id = intent.thread_id AND effect.effect_type = 'provider-thread.rollback'
+            AND effect.status IN ('pending', 'running')
+        )`;
+        for (const { thread_id } of abandoned) {
+          yield* resume(thread_id, undefined).pipe(
+            Effect.catchCause(() =>
+              Effect.logWarning("Checkpoint rollback still needs recovery", {
+                threadId: thread_id,
+              }),
+            ),
+          );
+        }
+      }).pipe(Effect.ignoreCause({ log: true })),
+    );
+
     return CheckpointRollbackServiceV2.of({
-      // The inner execute owns the rollback span; this wrapper selects the workspace lease.
-      execute: Effect.fnUntraced(
-        function* (input) {
-          // Storage cleanup removes worktrees under the same lease.
-          const thread = yield* projections.getThread(input.threadId);
-          if (thread.worktreePath === null) return yield* execute(input);
-          const worktreePath = path.resolve(thread.worktreePath);
-          const rollback = withWorkspaceLease(worktreePath, execute(input));
-          // Shared-workspace restores are rejected and conversation-only rewinds
-          // touch no files; reserving for them would stall turn starts on the
-          // slow provider rollback for nothing.
-          yield* input.restoreFiles === false
-            ? rollback
-            : withCheckpointRestoreReservation(fileSystem, path, worktreePath, rollback);
-        },
+      execute: Effect.fn("orchestrationV2.checkpointRollback.request")(
+        (input) => resume(input.threadId, input),
         (effect, input) =>
           effect.pipe(
             Effect.mapError((cause) =>

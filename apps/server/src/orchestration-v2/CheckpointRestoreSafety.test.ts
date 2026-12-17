@@ -11,6 +11,9 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -28,6 +31,21 @@ import * as ProjectStore from "./ProjectStore.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import { layerNoTaskFolders } from "./ProviderTurnStartService.testkit.ts";
+
+const nativeThread = (threadId: ThreadId) => ({
+  driver: "test",
+  appThreadId: threadId,
+  ownerNodeId: null,
+  nativeThreadRef: { driver: "test", nativeId: "restore-native-thread", strength: "strong" },
+  nativeConversationHeadRef: null,
+  status: "idle",
+  firstRunOrdinal: 1,
+  lastRunOrdinal: 1,
+  handoffIds: [],
+  forkedFrom: null,
+  createdAt: DateTime.makeUnsafe(0),
+  updatedAt: DateTime.makeUnsafe(0),
+});
 
 it.effect.each([
   "nested",
@@ -61,7 +79,7 @@ it.effect.each([
       id: providerThreadId,
       providerSessionId,
       providerInstanceId: instanceId,
-      nativeThreadRef: { nativeId: "restore-native-thread" },
+      ...nativeThread(threadId),
     };
     const otherThread = {
       id: otherId,
@@ -93,6 +111,7 @@ it.effect.each([
       staleCheckpoints: [],
       checkpoint: {
         id: checkpointId,
+        ref: "refs/checkpoints/0",
         scopeId,
         status: "ready",
         runId: null,
@@ -103,6 +122,7 @@ it.effect.each([
       runsToRollback: [{ id: "later-run", ordinal: 1, status: "completed", rootNodeId: null }],
     } as unknown as ProjectionCheckpointRollbackContext;
     const layerTest = CheckpointRollbackService.layer.pipe(
+      Layer.provide(SqlitePersistence.layerMemory),
       Layer.provide(
         Layer.mergeAll(
           NodeServices.layer,
@@ -160,7 +180,10 @@ it.effect.each([
                 yield* fs.remove(otherFile).pipe(Effect.orDie);
               }),
           }),
-          Layer.mock(EventSinkV2)({ write: () => Effect.succeed([]) }),
+          Layer.mock(EventSinkV2)({
+            withProviderBatch: (work) => work,
+            write: () => Effect.succeed([]),
+          }),
           Layer.mock(ProviderSessionManagerV2)({
             open: () =>
               Effect.succeed({
@@ -175,8 +198,9 @@ it.effect.each([
         ),
       ),
     );
-    const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2.pipe(
-      Effect.provide(layerTest),
+    const service = Context.get(
+      yield* Layer.build(layerTest),
+      CheckpointRollbackService.CheckpointRollbackServiceV2,
     );
     const restoreFiles = owner !== "conversation";
     const rejected = !["sibling", "shared-provider", "conversation"].includes(owner);
@@ -512,7 +536,7 @@ it.effect(
         id: providerThreadId,
         providerSessionId: ProviderSessionId.make("restore-session"),
         providerInstanceId: instanceId,
-        nativeThreadRef: { nativeId: "restore-native-thread" },
+        ...nativeThread(threadId),
       };
       const projection = {
         thread: {
@@ -533,6 +557,7 @@ it.effect(
         staleCheckpoints: [],
         checkpoint: {
           id: checkpointId,
+          ref: "refs/checkpoints/0",
           scopeId,
           status: "ready",
           runId: null,
@@ -543,6 +568,7 @@ it.effect(
         runsToRollback: [{ id: "later-run", ordinal: 1, status: "completed", rootNodeId: null }],
       } as unknown as ProjectionCheckpointRollbackContext;
       const layerTest = CheckpointRollbackService.layer.pipe(
+        Layer.provide(SqlitePersistence.layerMemory),
         Layer.provide(
           Layer.mergeAll(
             NodeServices.layer,
@@ -591,7 +617,10 @@ it.effect(
               // A real restore leaves ignored files alone.
               restore: () => Effect.void,
             }),
-            Layer.mock(EventSinkV2)({ write: () => Effect.succeed([]) }),
+            Layer.mock(EventSinkV2)({
+              withProviderBatch: (work) => work,
+              write: () => Effect.succeed([]),
+            }),
             Layer.mock(ProviderSessionManagerV2)({
               checkCompatible: () => Effect.void,
               open: () =>
@@ -603,8 +632,9 @@ it.effect(
           ),
         ),
       );
-      const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2.pipe(
-        Effect.provide(layerTest),
+      const service = Context.get(
+        yield* Layer.build(layerTest),
+        CheckpointRollbackService.CheckpointRollbackServiceV2,
       );
       yield* service.execute({
         threadId,

@@ -1,6 +1,6 @@
 import {
   CommandId,
-  type EnvironmentId,
+  EnvironmentId,
   NodeId,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
@@ -14,10 +14,10 @@ import {
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Subagent,
   type ProjectId,
-  type ProviderInstanceId,
+  ProviderInstanceId,
   ProviderDriverKind,
-  type RunId,
-  type ThreadId,
+  RunId,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -29,6 +29,10 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
@@ -74,6 +78,29 @@ export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>
 );
 
 type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
+
+const LaunchIntent = Schema.Struct({
+  commandId: CommandId,
+  requestNamespace: Schema.String,
+  parentThreadId: ThreadId,
+  parentRunId: RunId,
+  parentNodeId: NodeId,
+  providerSessionId: Schema.String,
+  providerInstanceId: ProviderInstanceId,
+  environmentId: EnvironmentId,
+  linkedAt: Schema.String,
+  title: Schema.optional(Schema.String),
+  completionWake: Schema.Literals(["settled_only", "always"]),
+  launch: ProjectToolkit.tools.t3_thread_launch.parametersSchema.mapFields((fields) => ({
+    ...fields,
+    message: Schema.String,
+    clientRequestId: Schema.String,
+  })),
+});
+type LaunchIntent = typeof LaunchIntent.Type;
+const launchJson = Schema.fromJsonString(LaunchIntent);
+const childJson = Schema.fromJsonString(ProjectToolkit.tools.t3_thread_launch.successSchema);
+type IntentRow = { readonly launch_json: string; readonly child_json: string | null };
 
 /** `orchestrator_capabilities` there. Its toolkit imports this module, so it is described here. */
 const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
@@ -158,6 +185,8 @@ const isFinal = (error: OrchestratorMcpFailure) =>
 
 const make = Effect.gen(function* () {
   const followRetry = yield* FollowRetrySchedule;
+  const sql = yield* SqlClient.SqlClient;
+  const launches = yield* KeyedLock.make<CommandId>();
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -267,202 +296,310 @@ const make = Effect.gen(function* () {
     return chosen.providerInstanceId;
   });
 
-  const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
-    function* (scope, input) {
-      const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
-        Effect.mapError(
-          () =>
-            // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; any failed read is reported as thread not found
-            new OrchestratorMcpFailure({
-              code: "thread_not_found",
-              message: "The calling thread was not found.",
-            }),
-        ),
-      );
-      const parentRun = parent.runs
-        .filter(ThreadManagement.isActiveRun)
-        .toSorted((left, right) => right.ordinal - left.ordinal)[0];
-      if (
-        parentRun === undefined ||
-        parentRun.rootNodeId === null ||
-        parentRun.providerInstanceId !== scope.thread.providerInstanceId
-      ) {
-        return yield* new OrchestratorMcpFailure({
-          code: "parent_not_active",
-          message: "Delegated tasks require an active run owned by this MCP provider session.",
-        });
-      }
-      const parentNodeId = parentRun.rootNodeId;
-      const { target } = input;
-      // A worktree there would branch from a commit this checkout has and the
-      // other may not, so a remote task runs in that project's checkout.
-      if (input.isolation === "worktree") {
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message:
-            'A task in a linked environment runs in that project\'s checkout; isolation "worktree" is not supported there. Omit isolation, or use t3_thread_launch with environmentId and a worktree workspaceStrategy.',
-        });
-      }
-      // The provider and model inherit as they do for a task here. Another
-      // provider there has no model to inherit, so the caller names one.
-      const inherited = parent.thread.modelSelection;
-      const instanceId =
-        target.driverKind === undefined
-          ? (target.providerInstanceId ?? inherited.instanceId)
-          : yield* resolveRemoteInstance(scope, target.environmentId, {
-              driverKind: target.driverKind,
-              providerInstanceId: target.providerInstanceId,
-              inheritedInstanceId: inherited.instanceId,
-            });
-      const model =
-        target.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
-      if (model === undefined) {
-        return yield* new OrchestratorMcpFailure({
-          code: "target_required",
-          message: "Pass target.model from orchestrator_capabilities with this environmentId.",
-        });
-      }
-      const inheritedOptions =
-        instanceId === inherited.instanceId && model === inherited.model
-          ? inherited.options
-          : undefined;
-      // Only full access may pick an agent's own mode there, and the other side cannot see
-      // that this thread already runs in one. Below that the task starts in the agent's default.
-      const options =
-        target.options ??
-        (inheritedOptions === undefined ||
-        (parent.thread.runtimeMode === "full-access" &&
-          (yield* links.get(target.environmentId).pipe(
-            Effect.map((link) => Option.getOrUndefined(link)?.access === "full-access"),
-            Effect.orElseSucceed(() => false),
-          )))
-          ? inheritedOptions
-          : withoutAgentModePicks(
-              inheritedOptions,
-              providerOptionDescriptors(
-                (yield* providerRegistry.getProviders).find(
-                  (provider) => provider.instanceId === instanceId,
-                ),
+  const prepare = Effect.fn("RemoteDelegation.prepare")(function* (
+    scope: ThreadScope,
+    input: Parameters<RemoteDelegation["Service"]["delegate"]>[1],
+    key: string,
+    commandId: CommandId,
+  ) {
+    const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
+      Effect.mapError(
+        () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; any failed read is reported as thread not found
+          new OrchestratorMcpFailure({
+            code: "thread_not_found",
+            message: "The calling thread was not found.",
+          }),
+      ),
+    );
+    const parentRun = parent.runs
+      .filter(ThreadManagement.isActiveRun)
+      .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+    if (
+      parentRun === undefined ||
+      parentRun.rootNodeId === null ||
+      parentRun.providerInstanceId !== scope.thread.providerInstanceId
+    ) {
+      return yield* new OrchestratorMcpFailure({
+        code: "parent_not_active",
+        message: "Delegated tasks require an active run owned by this MCP provider session.",
+      });
+    }
+    const parentNodeId = parentRun.rootNodeId;
+    const { target } = input;
+    // A worktree there would branch from a commit this checkout has and the
+    // other may not, so a remote task runs in that project's checkout.
+    if (input.isolation === "worktree") {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message:
+          'A task in a linked environment runs in that project\'s checkout; isolation "worktree" is not supported there. Omit isolation, or use t3_thread_launch with environmentId and a worktree workspaceStrategy.',
+      });
+    }
+    // The provider and model inherit as they do for a task here. Another
+    // provider there has no model to inherit, so the caller names one.
+    const inherited = parent.thread.modelSelection;
+    const instanceId =
+      target.driverKind === undefined
+        ? (target.providerInstanceId ?? inherited.instanceId)
+        : yield* resolveRemoteInstance(scope, target.environmentId, {
+            driverKind: target.driverKind,
+            providerInstanceId: target.providerInstanceId,
+            inheritedInstanceId: inherited.instanceId,
+          });
+    const model =
+      target.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
+    if (model === undefined) {
+      return yield* new OrchestratorMcpFailure({
+        code: "target_required",
+        message: "Pass target.model from orchestrator_capabilities with this environmentId.",
+      });
+    }
+    const inheritedOptions =
+      instanceId === inherited.instanceId && model === inherited.model
+        ? inherited.options
+        : undefined;
+    // Only full access may pick an agent's own mode there, and the other side cannot see
+    // that this thread already runs in one. Below that the task starts in the agent's default.
+    const options =
+      target.options ??
+      (inheritedOptions === undefined ||
+      (parent.thread.runtimeMode === "full-access" &&
+        (yield* links.get(target.environmentId).pipe(
+          Effect.map((link) => Option.getOrUndefined(link)?.access === "full-access"),
+          Effect.orElseSucceed(() => false),
+        )))
+        ? inheritedOptions
+        : withoutAgentModePicks(
+            inheritedOptions,
+            providerOptionDescriptors(
+              (yield* providerRegistry.getProviders).find(
+                (provider) => provider.instanceId === instanceId,
               ),
-            ));
-      // Modes asked for are checked against this thread. Omitted ones are left
-      // to the other side, which inherits this thread's modes capped by the
-      // link's access, so a narrower link still takes the task.
-      const runtimeMode =
-        input.runtimeMode === undefined || input.runtimeMode === "inherit"
-          ? undefined
-          : yield* resolveRuntimeMode(parent.thread.runtimeMode, input.runtimeMode);
-      const interactionMode =
-        input.interactionMode === undefined || input.interactionMode === "inherit"
-          ? undefined
-          : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
-      const projectId = yield* resolveRemoteProject(
-        scope,
-        target.environmentId,
-        parent.thread.projectId,
-        target.projectId,
-      );
-      // One key for the launch there and the record here, so a retry finds both.
-      // Both are scoped to the provider session, as every key a caller passes is:
-      // the forwarder scopes the launch's, and the record's names it.
-      const key = input.clientRequestId ?? (yield* random.uuidV4());
-      const task = taskPrompt(input);
-      const title = input.title ?? parent.thread.title;
-      const launched = yield* forwarding.call(
-        scope,
-        ProjectToolkit.tools.t3_thread_launch,
-        target.environmentId,
-        {
-          projectId,
-          title,
-          modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
-          ...(runtimeMode === undefined ? {} : { runtimeMode }),
-          ...(interactionMode === undefined ? {} : { interactionMode }),
-          message: task,
-          clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
-          // The thread there shows it is this thread's subagent, with a way back.
-          delegatedFrom: {
-            environmentId: hereId,
-            threadId: parent.thread.id,
-            title: parent.thread.title,
-          },
+            ),
+          ));
+    // Modes asked for are checked against this thread. Omitted ones are left
+    // to the other side, which inherits this thread's modes capped by the
+    // link's access, so a narrower link still takes the task.
+    const runtimeMode =
+      input.runtimeMode === undefined || input.runtimeMode === "inherit"
+        ? undefined
+        : yield* resolveRuntimeMode(parent.thread.runtimeMode, input.runtimeMode);
+    const interactionMode =
+      input.interactionMode === undefined || input.interactionMode === "inherit"
+        ? undefined
+        : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
+    const projectId = yield* resolveRemoteProject(
+      scope,
+      target.environmentId,
+      parent.thread.projectId,
+      target.projectId,
+    );
+    const link = yield* links.get(target.environmentId);
+    if (Option.isNone(link)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "The target environment is not linked.",
+      });
+    }
+    const intent: LaunchIntent = {
+      commandId,
+      requestNamespace: scope.requestNamespace,
+      parentThreadId: scope.thread.threadId,
+      parentRunId: parentRun.id,
+      parentNodeId,
+      providerSessionId: scope.thread.providerSessionId,
+      providerInstanceId: scope.thread.providerInstanceId,
+      environmentId: target.environmentId,
+      linkedAt: DateTime.formatIso(link.value.linkedAt),
+      ...(input.title === undefined ? {} : { title: input.title }),
+      completionWake: input.mode === "wait" ? "settled_only" : "always",
+      launch: {
+        projectId,
+        title: input.title ?? parent.thread.title,
+        modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
+        ...(runtimeMode === undefined ? {} : { runtimeMode }),
+        ...(interactionMode === undefined ? {} : { interactionMode }),
+        message: taskPrompt(input),
+        clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
+        delegatedFrom: {
+          environmentId: hereId,
+          threadId: parent.thread.id,
+          title: parent.thread.title,
         },
-      );
-      const link = yield* links.get(target.environmentId).pipe(
-        Effect.map(Option.getOrUndefined),
-        Effect.orElseSucceed(() => undefined),
-      );
-      const commandId = CommandId.make(
-        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
-      );
+      },
+    };
+    const encoded = yield* Schema.encodeEffect(launchJson)(intent);
+    yield* sql`INSERT INTO remote_delegation_intents (command_id, launch_json) VALUES (${commandId}, ${encoded})`;
+    return intent;
+  });
+
+  const forget = (commandId: CommandId) =>
+    sql`DELETE FROM remote_delegation_intents WHERE command_id = ${commandId}`;
+
+  const reconcile = Effect.fn("RemoteDelegation.reconcile")(
+    function* (
+      commandId: CommandId,
+      request?: {
+        scope: ThreadScope;
+        input: Parameters<RemoteDelegation["Service"]["delegate"]>[1];
+        key: string;
+      },
+    ) {
+      const [row] =
+        yield* sql<IntentRow>`SELECT launch_json, child_json FROM remote_delegation_intents WHERE command_id = ${commandId}`;
+      if (row === undefined && request === undefined) return;
+      const saved =
+        row === undefined ? undefined : yield* Schema.decodeEffect(launchJson)(row.launch_json);
+      const parentThreadId = saved?.parentThreadId ?? request!.scope.thread.threadId;
+      const taskId = derive.delegatedTaskNode({ commandId });
+      // A crash after dispatch but before deletion must never stop an already owned child.
+      const { task } = yield* readTask(parentThreadId, taskId);
+      if (task !== undefined) {
+        if (saved !== undefined) {
+          yield* followOne(parentThreadId, taskId).pipe(Effect.forkIn(followers));
+          yield* forget(commandId);
+        }
+        return { taskId };
+      }
+      const intent =
+        saved ?? (yield* prepare(request!.scope, request!.input, request!.key, commandId));
+      const { environmentId, launch, parentRunId, parentNodeId } = intent;
+      const scope: ThreadScope = {
+        environmentId: hereId,
+        requestNamespace: intent.requestNamespace,
+        thread: {
+          threadId: parentThreadId,
+          providerSessionId: intent.providerSessionId,
+          providerInstanceId: intent.providerInstanceId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+      };
+      const link = yield* links.get(environmentId);
+      // A replacement link has a different peer-side idempotency namespace.
+      if (Option.isNone(link) || DateTime.formatIso(link.value.linkedAt) !== intent.linkedAt) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "The original delegation link is unavailable.",
+        });
+      }
+      // Replaying an unacknowledged launch with no prompt finds the same peer thread
+      // without starting work if the parent ended before the original RPC left.
+      const ended =
+        saved !== undefined &&
+        row?.child_json == null &&
+        !(yield* threads.getThreadRecords(parentThreadId, ["runs"], {
+          runIds: [parentRunId],
+        })).runs.some(ThreadManagement.isActiveRun);
+      const launched =
+        row?.child_json != null
+          ? yield* Schema.decodeEffect(childJson)(row.child_json)
+          : yield* forwarding
+              .call(
+                scope,
+                ProjectToolkit.tools.t3_thread_launch,
+                environmentId,
+                ended ? { ...launch, message: "", workspaceStrategy: { type: "root" } } : launch,
+              )
+              .pipe(
+                Effect.tapError((error) =>
+                  saved === undefined && error.code !== "orchestration_error"
+                    ? forget(commandId)
+                    : Effect.void,
+                ),
+                Effect.tap((child) =>
+                  Schema.encodeEffect(childJson)(child).pipe(
+                    Effect.flatMap(
+                      (encoded) =>
+                        sql`UPDATE remote_delegation_intents SET child_json = ${encoded} WHERE command_id = ${commandId}`,
+                    ),
+                  ),
+                ),
+              );
       const remoteChild: OrchestrationV2RemoteTaskChild = {
-        environmentId: target.environmentId,
+        environmentId,
         threadId: launched.threadId,
-        label: link?.label ?? target.environmentId,
-        title,
+        label: link.value.label,
+        title: launch.title,
         ...(launched.runId === null ? {} : { runId: launched.runId }),
       };
       const recorded = yield* threads
         .dispatch({
           type: "delegated_task.remote.request",
           commandId,
-          parentThreadId: scope.thread.threadId,
-          parentRunId: parentRun.id,
+          parentThreadId,
+          parentRunId,
           parentNodeId,
-          task,
-          ...(input.title === undefined ? {} : { title: input.title }),
-          // The driver runs there; this side only labels the task with it.
+          task: launch.message,
+          ...(intent.title === undefined ? {} : { title: intent.title }),
           driver: ProviderDriverKind.make("remote"),
           modelSelection: launched.modelSelection,
           remoteChild,
-          completionWake: input.mode === "wait" ? "settled_only" : "always",
+          completionWake: intent.completionWake,
         })
-        .pipe(
-          // The cause goes to the log; the caller learns only that recording failed.
-          Effect.tapError((cause) =>
-            Effect.logWarning("remote-delegation.record-failed", {
-              parentThreadId: scope.thread.threadId,
-              cause,
-            }),
-          ),
-          Effect.mapError(
-            () =>
-              new OrchestratorMcpFailure({
+        .pipe(Effect.result);
+      if (recorded._tag === "Failure") {
+        const parent = yield* threads.getThreadRecords(parentThreadId, ["runs", "subagents"], {
+          runIds: [parentRunId],
+          subagentIds: [taskId],
+        });
+        if (parent.subagents.length === 0) {
+          if (
+            !parent.runs.some(ThreadManagement.isActiveRun) ||
+            (yield* threads.hasReceipt(commandId))
+          ) {
+            yield* stopThere(followScope(scope.thread, remoteChild), remoteChild, "stop").pipe(
+              Effect.catchIf(
+                (error) => error.code === "thread_not_found",
+                () => Effect.void,
+              ),
+            );
+            yield* forget(commandId);
+            return yield* new OrchestratorMcpFailure({
+              code: "parent_not_active",
+              message: "The parent can no longer accept the delegated task.",
+            });
+          }
+          return yield* recorded.failure;
+        }
+      }
+      yield* followOne(parentThreadId, taskId).pipe(Effect.forkIn(followers));
+      yield* forget(commandId);
+      return { taskId };
+    },
+    (effect, commandId, _request) => launches.withLock(commandId, effect),
+  );
+
+  const recover = Effect.fn("RemoteDelegation.recover")((commandId: CommandId) =>
+    reconcile(commandId, undefined).pipe(
+      Effect.retry({ schedule: followRetry, times: FOLLOW_MAX_DEFECTS }),
+      Effect.catchCause(() =>
+        Effect.logWarning("Remote delegation still needs reconciliation", { commandId }),
+      ),
+      Effect.forkIn(followers),
+    ),
+  );
+
+  const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
+    function* (scope, input) {
+      const key = input.clientRequestId ?? (yield* random.uuidV4());
+      const commandId = CommandId.make(
+        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
+      );
+      const result = yield* reconcile(commandId, { scope, input, key }).pipe(
+        Effect.tapError(() => recover(commandId)),
+        Effect.mapError((error) =>
+          error._tag === "OrchestratorMcpFailure"
+            ? error
+            : new OrchestratorMcpFailure({
                 code: "orchestration_error",
                 message: "Unable to record the delegated task.",
               }),
-          ),
-          // Nothing here follows a thread the task was never recorded for, so stop it there.
-          // A crash between the launch and this record still leaves it running there
-          // until a retry with the same clientRequestId records it.
-          Effect.tapError(() =>
-            stopThere(followScope(scope.thread, remoteChild), remoteChild, "stop").pipe(
-              Effect.ignoreCause({ log: true }),
-            ),
-          ),
-        );
-      const taskEvent = recorded.storedEvents.find(
-        (stored) => stored.event.type === "subagent.updated",
+        ),
       );
-      const taskId =
-        taskEvent?.event.type === "subagent.updated"
-          ? taskEvent.event.payload.id
-          : // A replayed request recorded the task the first time.
-            yield* threads.getThreadRecords(scope.thread.threadId, ["subagents"]).pipe(
-              Effect.map(
-                ({ subagents }) =>
-                  subagents.find((task) => task.remoteChild?.threadId === launched.threadId)?.id,
-              ),
-              Effect.orElseSucceed(() => undefined),
-            );
-      if (taskId === undefined) {
-        return yield* new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: "The delegated task was not recorded.",
-        });
-      }
-      yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
-      return { taskId };
+      return result!;
     },
   );
 
@@ -1152,6 +1289,10 @@ const make = Effect.gen(function* () {
           Effect.ignoreCause({ log: true }),
           Effect.forkIn(followers, { startImmediately: true }),
         );
+        const pending = yield* sql<{
+          command_id: CommandId;
+        }>`SELECT command_id FROM remote_delegation_intents`;
+        yield* Effect.forEach(pending, ({ command_id }) => recover(command_id), { discard: true });
         const open = yield* projections.getOpenRemoteDelegatedTasks;
         yield* Effect.forEach(
           open,

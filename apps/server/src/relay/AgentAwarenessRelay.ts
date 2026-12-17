@@ -39,6 +39,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
@@ -485,6 +486,8 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const signingKey = yield* EnvironmentSigningKey;
   const scope = yield* Effect.scope;
+  const sql = yield* SqlClient.SqlClient;
+  const pendingCards = new Set<ThreadId>();
   const startedAt = (yield* DateTime.now).epochMilliseconds;
   const catchUpRequests = yield* Queue.dropping<void>(1);
   const publishedStateByThreadRef = yield* Ref.make(new Map<ThreadId, string>());
@@ -662,6 +665,14 @@ export const make = Effect.gen(function* () {
         reason: input.reason,
       });
 
+      const terminal =
+        input.state === null || input.state.phase === "completed" || input.state.phase === "failed";
+      // A lost response can still have put a card on the phone.
+      if (!terminal && !pendingCards.has(threadId)) {
+        yield* sql`INSERT OR IGNORE INTO relay_active_threads (environment_id, thread_id)
+          VALUES (${environmentId}, ${threadId})`;
+        pendingCards.add(threadId);
+      }
       const response = yield* relayClient.server
         .publishAgentActivity({
           params: {
@@ -675,6 +686,11 @@ export const make = Effect.gen(function* () {
         })
         .pipe(Effect.timeout("10 seconds"));
 
+      if (!response.ok) return yield* Effect.fail("Activity publication was not confirmed.");
+      if (terminal) {
+        yield* sql`DELETE FROM relay_active_threads WHERE environment_id = ${environmentId} AND thread_id = ${threadId}`;
+        pendingCards.delete(threadId);
+      }
       yield* Effect.logInfo("agent activity publish completed", {
         environmentId,
         threadId,
@@ -690,6 +706,7 @@ export const make = Effect.gen(function* () {
       threadShell !== null &&
       !isListedThreadLineage(threadShell.lineage) &&
       !focusByThread.has(threadId) &&
+      !pendingCards.has(threadId) &&
       !hasLivePublishedState(yield* Ref.get(publishedStateByThreadRef), threadId)
     ) {
       // Subagents and side chats have no relay rows to clear; per-event tombstones would needlessly redeliver user aggregates.
@@ -716,6 +733,7 @@ export const make = Effect.gen(function* () {
     const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
     if (
       (snapshot.state?.phase === "completed" || snapshot.state?.phase === "failed") &&
+      !pendingCards.has(threadId) &&
       !hasLivePublishedState(publishedStateByThread, threadId)
     ) {
       if (Option.isNone(thread) || !terminalWorkSinceStart(thread.value, startedAt)) return;
@@ -1076,8 +1094,12 @@ export const make = Effect.gen(function* () {
     const activitySnapshot = yield* threads.getAgentAwarenessSnapshot(undefined, {
       completedAfter: DateTime.formatIso(DateTime.makeUnsafe(startedAt)),
     });
+    const pending = yield* sql<{ thread_id: ThreadId }>`
+      SELECT thread_id FROM relay_active_threads WHERE environment_id = ${environmentId}`;
+    for (const row of pending) pendingCards.add(row.thread_id);
     const activeThreadIds = [
       ...new Set([
+        ...pendingCards,
         ...focusByThread.keys(),
         ...resolveAgentAwarenessRelayActiveThreadIds({
           environmentId,
