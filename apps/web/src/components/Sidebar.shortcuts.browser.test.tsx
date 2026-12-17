@@ -1808,17 +1808,20 @@ it("scrolls from completed history to Now, shows the lineup control, runs Plan T
   await using screen = await openFocus(268, { focusApi });
   await openGraph();
   await expect.element(button("Completed 27")).toBeInTheDocument();
-  // The toolbar shows the lineup and its size control in place of the old slot count.
+  // The toolbar counts the lineup on one chip, which opens the lineup and its size control.
+  const lineupChip = page.getByRole("button", { name: /^Factory lineup, \d of 4 slots filled/ });
+  expect(lineupChip.element().textContent).toMatch(/^Lineup\d\/4$/);
+  await lineupChip.click();
   await vi.waitFor(() =>
-    expect(screen.container.querySelector("[data-graph-lineup]")?.textContent).toMatch(
-      /^Lineup \d\/4$/,
-    ),
+    expect(document.querySelector("[data-graph-lineup]")?.textContent).toMatch(/^Lineup \d\/4$/),
   );
   expect(
-    screen.container
+    document
       .querySelector("[data-graph-lineup]")!
       .parentElement!.querySelector("[data-roster-stepper]")?.textContent,
   ).toBe("4");
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => expect(document.querySelector("[data-lineup-tray]")).toBeNull());
   const viewport = screen.container.querySelector<HTMLElement>("[data-task-viewport]")!;
   const now = viewport.querySelector<HTMLElement>('[data-task-band="frontier"] h2')!;
   await vi.waitFor(() => {
@@ -1902,7 +1905,9 @@ it("keeps Factory and Personal in separate tabs, links a personal goal to its Fa
   await vi.waitFor(() =>
     expect((screen.router.state.location.search as { cluster?: string }).cluster).toBe("Pipeline"),
   );
-  await clusters.getByRole("button", { name: /^Core/ }).click();
+  // Core has no room on the bar at this width, so it comes from the menu of every cluster.
+  await clusters.getByRole("button", { name: /more clusters$/ }).click();
+  await page.getByRole("menuitemradio", { name: /^Core/ }).click();
   await vi.waitFor(() => expect(cards()).toBe(1));
   await expect.element(button("Shared build cache")).toBeVisible();
   await clusters.getByRole("button", { name: /^All clusters/ }).click();
@@ -2126,7 +2131,7 @@ it("queues a Factory task and offers the lineup in place of cram", async () => {
   ]);
 });
 
-it("shows the lineup as slot cards above the graph, clears a slot in place and fills it by searching", async () => {
+it("opens the lineup from the toolbar, keeps it open while a slot is cleared, filled and added, and closes it on a pick", async () => {
   const { focusApi, state } = graphApi();
   state.board = {
     ...state.board,
@@ -2150,16 +2155,22 @@ it("shows the lineup as slot cards above the graph, clears a slot in place and f
   await using screen = await openFocus(268, { focusApi, ...withLineup(["node:coverage"]) });
   refresh();
   await openGraph();
-  const tray = () => screen.container.querySelector<HTMLElement>("[data-lineup-tray]")!;
+  // The lineup is a popup of the toolbar's chip, so it lives outside the graph's own element.
+  const tray = () => document.querySelector<HTMLElement>("[data-lineup-tray]")!;
   const slots = (kind: string) => tray().querySelectorAll(`[data-lineup-slot="${kind}"]`).length;
   const card = () => screen.container.querySelector<HTMLElement>('[data-task-card="coverage"]')!;
   await vi.waitFor(() => expect(card().querySelector("[data-in-lineup]")).not.toBeNull());
+  expect(document.querySelector("[data-lineup-tray]")).toBeNull();
+  const chip = page.getByRole("button", { name: /^Factory lineup/ });
+  await chip.click();
+  await vi.waitFor(() => expect(tray()).not.toBeNull());
   const size = Number(tray().querySelector("[data-roster-stepper]")!.textContent);
   const filled = slots("filled");
   expect(filled).toBeGreaterThan(0);
   expect(filled + slots("empty")).toBe(size);
   expect(tray().querySelector("[data-graph-lineup]")!.textContent).toBe(`Lineup ${filled}/${size}`);
-  // One click on the slot card removes the task and leaves a dashed empty slot in its place.
+  expect(chip.element().textContent).toBe(`Lineup${filled}/${size}`);
+  // One click on the slot removes the task and leaves a dashed empty slot in its place.
   const remove = { name: "Remove Recovery drills from the lineup" };
   await page.elementLocator(tray()).getByRole("button", remove).click();
   await vi.waitFor(() => expect(slots("filled")).toBe(filled - 1));
@@ -2175,12 +2186,148 @@ it("shows the lineup as slot cards above the graph, clears a slot in place and f
   await page.getByRole("button", { name: /P1.*Recovery drills/i }).click();
   await vi.waitFor(() => expect(slots("filled")).toBe(filled));
   expect(card().querySelector("[data-in-lineup]")).not.toBeNull();
+  await page.elementLocator(tray()).getByRole("button", { name: "Add a lineup slot" }).click();
+  await vi.waitFor(() => expect(slots("empty")).toBe(size - filled + 1));
+  expect(chip.element().textContent).toBe(`Lineup${filled}/${size + 1}`);
+  // Picking a slot's task is the one thing that closes the lineup.
+  const inspector = page.getByRole("complementary", { name: "Task inspector" });
+  await page
+    .elementLocator(tray())
+    .getByRole("button", { name: /^Slot \d+: Recovery drills$/ })
+    .click();
+  await expect.element(inspector.getByRole("heading", { name: "Recovery drills" })).toBeVisible();
+  await vi.waitFor(() => expect(document.querySelector("[data-lineup-tray]")).toBeNull());
+  await button("Close inspector").click();
   await page.elementLocator(card()).getByRole("button", remove).click();
-  await vi.waitFor(() => expect(slots("filled")).toBe(filled - 1));
-  await expect
-    .element(page.getByRole("complementary", { name: "Task inspector" }))
-    .not.toBeInTheDocument();
+  await vi.waitFor(() => expect(card().querySelector('[data-lineup-toggle="add"]')).not.toBeNull());
+  await vi.waitFor(() =>
+    expect(chip.element().textContent).toBe(`Lineup${filled - 1}/${size + 1}`),
+  );
+  await expect.element(inspector).not.toBeInTheDocument();
   expect(state.actions).toEqual([]);
+});
+
+it("fits the graph's command and scope bars in two rows with nothing scrolling sideways", async () => {
+  const { focusApi, state } = graphApi();
+  const clusters = [
+    "Pipeline",
+    "Incidents",
+    "Research",
+    "Core",
+    "Storage layer",
+    "Stability",
+    "Runner base images",
+    "Merge queue",
+    "Tooling",
+    "Docs",
+    "Onboarding",
+    "Website",
+  ];
+  const lanes = ["repair", "product", "hardening"] as const;
+  state.graph = {
+    ...state.graph,
+    factoryHealth: {
+      connected: true,
+      unlaunchableCount: 0,
+      runningCount: 6,
+      queuedCount: 5,
+      escalatedCount: 1,
+      shippedCount: 3,
+      doomLoopWarnings: 0,
+      longAutoWarnings: 0,
+      lanes: [],
+      items: [],
+    },
+    nodes: state.graph.nodes.map((node, i) => ({
+      ...node,
+      project: clusters[i % clusters.length]!,
+      lane: lanes[i % lanes.length]!,
+      ...(node.id === "coverage" ? { deadlineAt: "2000-01-01T00:00:00Z" } : {}),
+      ...(node.id === "notes" ? { autonomy: "auto" as const, escalated: true } : {}),
+    })),
+  };
+  await using screen = await openFocus(268, { focusApi });
+  await openGraph();
+  const q = (selector: string) => screen.container.querySelector<HTMLElement>(selector)!;
+  const cluster = () => (screen.router.state.location.search as { cluster?: string }).cluster;
+  // A truncated label is cut on purpose and a screen-reader-only one is a pixel wide.
+  // Anything else wider than its own box would scroll or spill. The search field is the
+  // app's shared input, which lays its key hint over its own inner edge.
+  const spilling = (...roots: HTMLElement[]) =>
+    roots
+      .flatMap((root) => [root, ...root.querySelectorAll<HTMLElement>("*")])
+      .filter(
+        (el) =>
+          el.clientWidth > 1 &&
+          el.scrollWidth > el.clientWidth &&
+          !el.matches(
+            '[data-slot="input-group"], [data-slot="input-group"] *, :has(> [data-slot="input-group"])',
+          ) &&
+          getComputedStyle(el).textOverflow !== "ellipsis",
+      )
+      .map((el) => `${el.tagName.toLowerCase()} ${el.textContent?.slice(0, 40)}`);
+  const chips = () => [...screen.container.querySelectorAll<HTMLElement>("[data-graph-cluster]")];
+  const shown = () => chips().filter((chip) => chip.checkVisibility());
+  const fits: number[] = [];
+  // The graph's pane beside the 268px sidebar: 1012px and 1600px.
+  for (const pane of [1012, 1600]) {
+    await page.viewport(pane + 268, 970);
+    await vi.waitFor(() => expect(q("[data-graph-view]").clientWidth).toBe(pane));
+    const bars = [q("[data-graph-toolbar]"), q("[data-graph-scope]")];
+    await vi.waitFor(() => expect(spilling(...bars)).toEqual([]));
+    expect(bars[0]!.offsetHeight + bars[1]!.offsetHeight).toBeLessThanOrEqual(96);
+    // Every chip on show is whole: inside the cluster group, on its one row.
+    const strip = q("[data-graph-clusters]").getBoundingClientRect();
+    for (const chip of shown()) {
+      const box = chip.getBoundingClientRect();
+      expect(box.right).toBeLessThanOrEqual(strip.right + 0.5);
+      expect(box.bottom).toBeLessThanOrEqual(strip.bottom + 0.5);
+    }
+    fits.push(shown().length);
+  }
+  expect(fits[1]).toBeGreaterThan(fits[0]!);
+  expect(fits[1]).toBeLessThan(chips().length);
+
+  // The clusters that do not fit are one menu away, and the menu never scrolls sideways.
+  await page.viewport(1012 + 268, 970);
+  await vi.waitFor(() => expect(shown().length).toBe(fits[0]));
+  const last = chips().at(-1)!;
+  expect(last.checkVisibility()).toBe(false);
+  const name = last.dataset.graphCluster!;
+  const more = page.getByRole("button", { name: /^\d+ more clusters$/ });
+  const choices = page.getByRole("menuitemradio");
+  // Escape closes the menu alone and leaves the graph open behind it.
+  await more.click();
+  await expect.element(choices.first()).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(choices).toHaveLength(0);
+  expect(q("[data-graph-scope]")).not.toBeNull();
+  await more.click();
+  // All clusters leads the list, then every cluster, on the strip or not.
+  await expect.element(choices).toHaveLength(chips().length + 1);
+  expect(spilling(document.querySelector<HTMLElement>('[data-slot="menu-popup"]')!)).toEqual([]);
+  await page.getByPlaceholder("Find a cluster").fill(name);
+  await expect.element(choices).toHaveLength(1);
+  await choices.click();
+  await vi.waitFor(() => expect(cluster()).toBe(name));
+  // A chosen cluster that has no room on the strip shows on the menu's button.
+  await expect
+    .element(page.getByRole("button", { name: new RegExp(`^Cluster: ${name}\\.`) }))
+    .toBeVisible();
+  expect(spilling(q("[data-graph-toolbar]"), q("[data-graph-scope]"))).toEqual([]);
+  await button("Clear filters").click();
+  await vi.waitFor(() => expect(cluster()).toBeUndefined());
+  await expect.element(button("Clear filters")).not.toBeInTheDocument();
+
+  // The Factory's health counts escalations, and its count narrows the graph to them.
+  const health = q("[data-factory-strip]");
+  expect(health.textContent).not.toContain("escalated");
+  await page.elementLocator(health).click();
+  await button("Show 1 escalated task").click();
+  await expect
+    .element(page.getByRole("button", { name: /^Escalated\s*1$/ }))
+    .toHaveAttribute("aria-pressed", "true");
+  expect(screen.container.querySelectorAll("[data-task-node]")).toHaveLength(1);
 });
 
 it("nests subtasks in their parent card, offers the parent chat or a linked agent, and colors clusters", async () => {

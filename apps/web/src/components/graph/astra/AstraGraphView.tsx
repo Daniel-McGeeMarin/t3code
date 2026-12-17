@@ -18,12 +18,19 @@ import { useProjects } from "../../../state/entities";
 import { SharedTooltipProvider } from "../../ui/shared-tooltip";
 import { Button } from "../../ui/button";
 import { openTaskChat, TaskDialog, type Creation, type GraphCommands } from "../GraphControls";
-import { LineupTray } from "../LineupTray";
 import { TaskInspector } from "../TaskInspector";
 import { useClusterLink } from "../useClusterLink";
 import { FilterBar, GraphHeader } from "./Controls";
 import { matchesBoard } from "./factory";
-import { buildFlow, deadlineEpoch, deadlineKind, lineupState, type AstraFilter } from "./flow";
+import {
+  buildFlow,
+  deadlineEpoch,
+  deadlineKind,
+  isNarrowed,
+  lineupState,
+  unnarrowed,
+  type AstraFilter,
+} from "./flow";
 import { DeadlineClock, Timeline } from "./Timeline";
 
 export interface AstraGraphViewProps {
@@ -110,7 +117,7 @@ export function AstraGraphView(props: AstraGraphViewProps) {
     if (selected) pick();
     setFilter(next);
   };
-  const reset = () => change({ ...initialGraphFilter, domainScope: filter.domainScope });
+  const reset = () => change(unnarrowed(filter));
   const toggleLineup = useStableCallback((node: Task) => {
     if (readOnly || commands.busy) return;
     const state = lineupState(node, lineup.roster);
@@ -144,17 +151,7 @@ export function AstraGraphView(props: AstraGraphViewProps) {
           return;
         event.stopPropagation();
         if (selected) dismiss("escape");
-        else if (
-          filter.query ||
-          filter.cluster ||
-          filter.deadline ||
-          filter.owner ||
-          filter.lane ||
-          filter.coreOnly ||
-          filter.allOwners ||
-          !filter.includeParked
-        )
-          reset();
+        else if (isNarrowed(filter)) reset();
         else onClose();
       }}
     >
@@ -164,11 +161,9 @@ export function AstraGraphView(props: AstraGraphViewProps) {
         flow={flow}
         change={change}
         create={() => create({ kind: "create", domain: filter.domainScope })}
+        addToLineup={toggleLineup}
       />
       <FilterBar flow={flow} filter={filter} change={change} />
-      {filter.domainScope === "factory" && (
-        <LineupTray graph={graph} flow={flow} add={toggleLineup} />
-      )}
       <div className="relative flex min-h-0 flex-1">
         <SharedTooltipProvider>
           <DeadlineClock value={now}>

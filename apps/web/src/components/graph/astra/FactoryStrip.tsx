@@ -134,34 +134,43 @@ function Stat({
   count,
   word,
   tone,
-  full,
+  fold,
 }: {
   count: number;
   word: string;
   /** Applied only above zero, so an all-clear strip stays one quiet line. */
   tone: string;
-  full?: boolean;
+  /** Hides the word once the bar is too narrow for it. The count stays. */
+  fold?: string;
 }) {
   return (
     <span data-factory-stat={word} className={cn("whitespace-nowrap", count > 0 && tone)}>
       <span className="font-medium tabular-nums">{count}</span>
-      <span className={full ? undefined : "@max-4xl/tray:sr-only"}> {word}</span>
+      <span className={fold}> {word}</span>
     </span>
   );
 }
 
+/** The outline the lineup and the Factory's health share in the graph's top bar. */
+export const barChip =
+  "flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-(--control-radius) border border-border bg-card/80 px-2.5 text-xs whitespace-nowrap text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-popup-open:bg-accent";
+
 /**
  * What the Factory is doing without anyone watching, beside the lineup that holds a
  * person's own focus. It opens the Factory's health: lane load and whatever is stuck.
+ * Escalations wait on a person, so the bar counts them once, on the owner filter below.
  */
 export function FactoryStrip({
   stats,
   index,
   onPick,
+  onEscalated,
 }: {
   stats: FactoryStats;
   index: GraphIndex;
   onPick: (id: string) => void;
+  /** Narrows the graph to the escalated tasks. */
+  onEscalated?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const { running, queued, escalated, shipped, unlaunchable, warnings } = stats;
@@ -179,6 +188,8 @@ export function FactoryStrip({
       ·
     </span>
   );
+  // A stuck count needs its word, so the two beside it give theirs up sooner.
+  const fold = stuck ? "@max-6xl/bar:sr-only" : "@max-4xl/bar:sr-only";
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -188,7 +199,7 @@ export function FactoryStrip({
             data-factory-strip={level}
             aria-label={`Factory health. Auto: ${summary}`}
             className={cn(
-              "flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-card/80 px-2.5 text-xs text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-popup-open:bg-accent",
+              barChip,
               level === "critical" &&
                 "border-destructive/45 bg-destructive/10 text-destructive-foreground hover:bg-destructive/15 data-popup-open:bg-destructive/15",
             )}
@@ -204,22 +215,20 @@ export function FactoryStrip({
             />
           )}
         </span>
-        <span className="font-medium text-foreground @max-2xl/tray:sr-only">Auto</span>
-        <Stat count={running} word="running" tone="text-info-foreground" />
+        <span className="font-medium text-foreground @max-6xl/bar:sr-only">Auto</span>
+        <Stat count={running} word="running" tone="text-info-foreground" fold={fold} />
         {sep}
-        <Stat count={queued} word="queued" tone="text-foreground" />
-        {sep}
-        <Stat count={escalated} word="escalated" tone="text-warning-foreground" />
+        <Stat count={queued} word="queued" tone="text-foreground" fold={fold} />
         {unlaunchable === null ? null : (
-          <>
+          // An all-clear zero is the first thing a narrow bar drops.
+          <span className={cn("flex items-center gap-1.5", !stuck && "@max-6xl/bar:hidden")}>
             {sep}
             <Stat
               count={unlaunchable}
               word="unlaunchable"
               tone="font-semibold text-destructive-foreground"
-              full={stuck}
             />
-          </>
+          </span>
         )}
       </PopoverTrigger>
       <PopoverPopup align="end" width="lg" aria-label="Factory health">
@@ -256,10 +265,26 @@ export function FactoryStrip({
                 ["Escalated", escalated, "text-warning-foreground"],
               ] as const
             ).map(([name, count, tone]) => (
-              <div key={name} className="flex flex-col-reverse gap-0.5">
+              <div key={name} className="relative flex flex-col-reverse gap-0.5">
                 <dt className="text-muted-foreground">{name}</dt>
                 <dd className={cn("text-base font-semibold tabular-nums", count > 0 && tone)}>
-                  {count}
+                  {name === "Escalated" && count > 0 && onEscalated ? (
+                    // The whole stat is the target, and the count is what it names.
+                    <button
+                      type="button"
+                      data-factory-escalated=""
+                      aria-label={`Show ${count} escalated ${plural(count, "task", "tasks")}`}
+                      className="cursor-pointer rounded-sm underline decoration-current/40 decoration-dotted underline-offset-4 outline-none after:absolute after:-inset-1.5 after:rounded-md hover:after:bg-warning/10 focus-visible:after:outline-2 focus-visible:after:outline-ring"
+                      onClick={() => {
+                        setOpen(false);
+                        onEscalated();
+                      }}
+                    >
+                      {count}
+                    </button>
+                  ) : (
+                    count
+                  )}
                 </dd>
               </div>
             ))}

@@ -465,16 +465,15 @@
 }
 
 .deadline,
-.deadlineFilter,
-.deadlineDot {
+.deadlineFilter {
   --ink: var(--faint);
 }
 
-:is(.deadline, .deadlineFilter, .deadlineDot)[data-deadline="overdue"] {
+:is(.deadline, .deadlineFilter)[data-deadline="overdue"] {
   --ink: var(--destructive-foreground);
 }
 
-:is(.deadline, .deadlineFilter, .deadlineDot)[data-deadline="due_soon"] {
+:is(.deadline, .deadlineFilter)[data-deadline="due_soon"] {
   --ink: var(--warning-foreground);
 }
 
@@ -517,16 +516,6 @@
 
 .deadlineFilter[aria-pressed="true"] {
   color: var(--background);
-  background: var(--ink);
-}
-
-.deadlineDot {
-  position: absolute;
-  top: -2px;
-  right: -5px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
   background: var(--ink);
 }
 

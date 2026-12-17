@@ -7,6 +7,7 @@ import {
   domainCounts,
   factoryClusters,
   graphLayers,
+  initialGraphFilter,
   landmark,
   linkedFactoryProgress,
   nestedSubtasks,
@@ -45,6 +46,26 @@ function boardFilter(filter: AstraFilter): BoardFilter {
     ? { owner: filter.owner ?? null, lane: filter.lane ?? null }
     : {};
 }
+
+/** Whether anything narrows the graph within its world. Escape and Clear both undo exactly this. */
+export const isNarrowed = (filter: AstraFilter) =>
+  !!(
+    filter.query ||
+    filter.cluster ||
+    filter.deadline ||
+    filter.owner ||
+    filter.lane ||
+    filter.coreOnly ||
+    filter.allOwners ||
+    !filter.includeParked
+  );
+
+/** The same world with nothing narrowing it. */
+export const unnarrowed = (filter: AstraFilter): AstraFilter => ({
+  ...initialGraphFilter,
+  domainScope: filter.domainScope,
+});
+
 const day = 86_400_000;
 
 export function deadlineKind(task: Task, now: number): Deadline | undefined {

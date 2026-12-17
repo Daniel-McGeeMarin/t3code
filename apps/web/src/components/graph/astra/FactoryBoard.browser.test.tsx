@@ -197,9 +197,15 @@ it("lights the Factory strip red for unlaunchable work and opens its health", as
   const data = graph([raised], health);
   const index = graphIndex(data);
   const onPick = vi.fn();
+  const onEscalated = vi.fn();
   await using screen = await render(
-    <div className="@container/tray w-[1100px] p-4">
-      <FactoryStrip stats={factoryStats(data, index)} index={index} onPick={onPick} />
+    <div className="@container/bar w-[1100px] p-4">
+      <FactoryStrip
+        stats={factoryStats(data, index)}
+        index={index}
+        onPick={onPick}
+        onEscalated={onEscalated}
+      />
     </div>,
   );
 
@@ -207,6 +213,8 @@ it("lights the Factory strip red for unlaunchable work and opens its health", as
     name: "Factory health. Auto: 3 running, 5 queued, 1 escalated, 2 unlaunchable",
   });
   await expect.element(strip).toHaveAttribute("data-factory-strip", "critical");
+  // The owner filter beside the strip already counts escalations, so the strip leaves them to its panel.
+  expect(strip.element().textContent).toBe("Auto3 running·5 queued·2 unlaunchable");
   await userEvent.click(strip);
 
   const repair = page.getByRole("meter", { name: "Repair lane in use" });
@@ -225,13 +233,19 @@ it("lights the Factory strip red for unlaunchable work and opens its health", as
 
   await userEvent.click(panel.getByRole("button", { name: "Fix flaky deploy test" }));
   expect(onPick).toHaveBeenCalledExactlyOnceWith("raised");
+
+  // The escalated count is the way from the panel to the escalated tasks.
+  await userEvent.click(strip);
+  await userEvent.click(panel.getByRole("button", { name: "Show 1 escalated task" }));
+  expect(onEscalated).toHaveBeenCalledOnce();
+  await expect.element(panel).not.toBeInTheDocument();
 });
 
 it("leaves unlaunchable off the strip while only Check-In can be counted", async () => {
   const data = graph([task("robot", { mode: "ship", threadStatus: "running" })]);
   const index = graphIndex(data);
   await using screen = await render(
-    <div className="@container/tray w-[1100px] p-4">
+    <div className="@container/bar w-[1100px] p-4">
       <FactoryStrip stats={factoryStats(data, index)} index={index} onPick={vi.fn()} />
     </div>,
   );
@@ -269,7 +283,7 @@ it("separates Needs you from Factory running and filters by owner", async () => 
   };
   const flow = buildFlow(data, index, filter, Date.parse(stamp));
   await using screen = await render(
-    <div className="flex h-[720px] w-[1100px] flex-col">
+    <div className="flex h-[720px] w-[1300px] flex-col">
       <FilterBar flow={flow} filter={filter} change={change} />
       <SharedTooltipProvider>
         <DeadlineClock value={stamp}>
