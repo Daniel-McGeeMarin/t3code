@@ -339,6 +339,9 @@ it("holds a finished lineup member until it is unlocked, then lists it under Rec
     { key: "focus-empty-slot-1" },
     { key: "focus-empty-slot-2" },
   ]);
+  expect(rows([`thread:${environmentId}:${shipped.id}`], false)).toEqual(
+    rows(["node:ship"], false),
+  );
   // Unlocked: the shelf is closed until asked for, then lists the chat as a slim row.
   // With nothing live the Factory reads as clean, and its history still follows.
   expect(rows([], false).map((i) => i.key)).toEqual(["focus-empty", "focus-recent"]);

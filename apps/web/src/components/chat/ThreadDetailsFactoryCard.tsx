@@ -5,9 +5,10 @@ import {
   factoryRegeneration,
   findTaskLink,
   focusPriority,
+  isFactoryThread,
   rosterHasOpenSlot,
   taskPriorityTag,
-  taskRosterKey,
+  threadRosterKey,
 } from "@t3tools/client-runtime/state/focus";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -20,7 +21,9 @@ import { useState, type ReactNode } from "react";
 import { CheckIcon, GitForkIcon, PlusIcon, RefreshCwIcon, XIcon } from "lucide-react";
 
 import { factoryRosterLabels, useFactoryLineup } from "../../hooks/useFactoryRoster";
-import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
+import { focusEnvironment } from "../../state/focus";
+import { useQuietThreadShell } from "../../state/entities";
+import { threadEnvironment } from "../../state/threads";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { TaskPriorityPill } from "../graph/TaskPriorityPill";
@@ -80,58 +83,69 @@ export function ThreadDetailsFactoryCard({
 }) {
   const navigate = useNavigate();
   const servers = useAtomValue(focusEnvironment.servers);
-  const preferredGraphEnv = useAtomValue(defaultGraphEnvironmentAtom);
   const lineup = useFactoryLineup();
+  const thread = useQuietThreadShell(threadRef);
+  const settle = useAtomCommand(threadEnvironment.settle);
   const graphAction = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
 
   const match = findTaskLink(servers, threadRef);
   const link = match?.link;
-  const graphEnvId = match?.server.environmentId ?? preferredGraphEnv;
+  const graphEnvId = match?.server.environmentId ?? threadRef.environmentId;
   const graphResult = useEnvironmentQuery(
-    link && graphEnvId ? focusEnvironment.graph({ environmentId: graphEnvId }) : null,
+    link ? focusEnvironment.graph({ environmentId: graphEnvId }) : null,
   );
 
-  if (!link) return null;
+  if (!link && (!thread || !isFactoryThread(thread, servers))) return null;
 
-  const rosterKey = taskRosterKey(link.nodeId);
-  const inLineup = lineup.roster.keys.has(rosterKey);
+  const rosterKey = threadRosterKey(
+    { environmentId: threadRef.environmentId, id: threadRef.threadId },
+    servers,
+  );
+  const inLineup = lineup.settings.locked.includes(rosterKey);
   const canAdd = !inLineup && rosterHasOpenSlot(lineup.roster);
   const graph = graphResult.data;
   const allNodes = graph ? [...graph.nodes, ...graph.completedNodes] : [];
-  const node = allNodes.find((entry) => entry.id === link.nodeId);
-  const children = graph ? allNodes.filter((entry) => entry.parentId === link.nodeId) : [];
+  const node = allNodes.find((entry) => entry.id === link?.nodeId);
+  const children = graph && link ? allNodes.filter((entry) => entry.parentId === link.nodeId) : [];
   const openChildren = children.filter((entry) => entry.status !== "done").length;
   const doneChildren = children.length - openChildren;
-  const completed = link.phase === "completed" && openChildren === 0;
-  const title = node?.landmark?.trim() || node?.title || link.settlement?.landmark || link.nodeId;
+  const completed = link
+    ? link.phase === "completed" && openChildren === 0
+    : thread?.settledOverride === "settled" || !!thread?.settledAt;
+  const title =
+    node?.landmark?.trim() ||
+    node?.title ||
+    link?.settlement?.landmark ||
+    link?.nodeId ||
+    thread?.title;
   const priorityTag = taskPriorityTag(
-    focusPriority(node?.effectivePriority ?? link.priority),
-    link.errand,
+    focusPriority(node?.effectivePriority ?? link?.priority),
+    link?.errand,
   );
 
   const openInGraph = () => {
     void navigate({
       to: "/graph",
-      search: {
-        ...(graphEnvId ? { env: graphEnvId } : {}),
-        node: link.nodeId,
-      },
+      search: link ? { env: graphEnvId, node: link.nodeId } : {},
       state: { graphReturnOnEscape: true },
     });
   };
 
-  const handleDone = () => {
+  const handleDone = async () => {
     if (completed) {
       lineup.remove(rosterKey);
       return;
     }
-    if (!graphEnvId) return;
-    void graphAction({
-      environmentId: graphEnvId,
-      input: { environmentId: graphEnvId, nodeId: link.nodeId, action: "done" },
-    }).then((result) => {
-      if (result._tag === "Success" && inLineup) lineup.remove(rosterKey);
-    });
+    const result = link
+      ? await graphAction({
+          environmentId: graphEnvId,
+          input: { environmentId: graphEnvId, nodeId: link.nodeId, action: "done" },
+        })
+      : await settle({
+          environmentId: threadRef.environmentId,
+          input: { threadId: threadRef.threadId },
+        });
+    if (result._tag === "Success" && inLineup) lineup.remove(rosterKey);
   };
 
   return (
@@ -140,7 +154,11 @@ export function ThreadDetailsFactoryCard({
       className="flex flex-col gap-2 border-b border-border/60 px-2.5 py-2.5"
     >
       <div className="flex min-w-0 items-center gap-1.5">
-        <TaskPriorityPill tag={priorityTag} />
+        {link ? (
+          <TaskPriorityPill tag={priorityTag} />
+        ) : (
+          <span className="text-2xs text-muted-foreground">Factory</span>
+        )}
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{title}</span>
       </div>
       {children.length > 0 ? (
@@ -151,7 +169,7 @@ export function ThreadDetailsFactoryCard({
         </div>
       ) : null}
       <div className="flex flex-wrap items-center gap-1.5">
-        {link.domain !== "personal" ? (
+        {link?.domain !== "personal" ? (
           inLineup ? (
             <Button
               type="button"

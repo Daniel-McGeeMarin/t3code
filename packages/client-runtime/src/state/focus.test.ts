@@ -39,6 +39,7 @@ import {
   isThreadMutedByRoster,
   removeFromRoster,
   resizeRoster,
+  resolveFactoryRoster,
   rosterHasOpenSlot,
   selectChatThreads,
   selectFocus,
@@ -1662,6 +1663,52 @@ describe("Focus", () => {
       expect(ids(select(shrunk).shelves.waiting.rows)).toEqual(["r4", "next", "later"]);
       expect(resizeRoster({ ...lineup, size: 12 }, 1).size).toBe(12);
       expect(resizeRoster({ ...lineup, size: 1 }, -1).size).toBe(1);
+    });
+
+    it("deals one slot across link changes, including duplicate locks on a settled thread", () => {
+      const chat = { ...shell("chat"), settledAt: now };
+      const task = { ...link("chat", "p1"), nodeId: "job", phase: "completed" as const };
+      const linked = [live({ ...board(), taskLinks: [task] })];
+      const unlinked = [live(board())];
+      const view = (servers: FocusServer[], ...keys: string[]) =>
+        selectFocus({
+          servers,
+          threads: [chat, shell("next")],
+          roster: lockedRoster(...keys, chatKey("next")),
+          now,
+        });
+      const raw = chatKey("chat");
+      const cold = selectFocus({
+        servers: unlinked,
+        threads: [],
+        allThreads: [chat],
+        roster: lockedRoster(raw),
+        now,
+      });
+      expect(cold.shelves.now.rows.map(rowId)).toEqual(["chat"]);
+      const node = taskRosterKey("job");
+      for (const result of [
+        view(unlinked, raw),
+        view(linked, raw),
+        view(linked, node),
+        view(linked, raw, node),
+        view(linked, node, raw),
+        view(unlinked, raw, node),
+      ]) {
+        expect(result.shelves.now.rows.map((row) => [rowId(row), row.slot])).toEqual([
+          ["chat", 1],
+          ["next", 2],
+        ]);
+        expect(result.roster).toMatchObject({ filled: 2, emptySlots: 2 });
+        expect(result.settled).toEqual([]);
+        expect(result.shelves.waiting.rows).toEqual([]);
+      }
+      const resolved = resolveFactoryRoster(lockedRoster(raw, node, chatKey("chat", b)), linked);
+      expect(removeFromRoster(resolved, node)).toMatchObject({
+        locked: [chatKey("chat", b)],
+        emptySlots: 1,
+      });
+      expect(isThreadMutedByRoster(chat, linked, new Set([raw]))).toBe(false);
     });
 
     it("keeps a locked Start task in its slot once its chat appears", () => {

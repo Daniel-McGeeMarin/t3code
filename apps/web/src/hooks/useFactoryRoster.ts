@@ -1,4 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory roster labels stay in English.
+import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   addToRoster,
   fillRoster,
@@ -8,11 +9,12 @@ import {
   taskRosterKey,
   removeFromRoster,
   resizeRoster,
+  resolveFactoryRoster,
   selectFocus,
   type FocusRow,
 } from "@t3tools/client-runtime/state/focus";
 import type { FactoryRosterSettings } from "@t3tools/contracts/settings";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { useMemo, useState } from "react";
@@ -44,16 +46,21 @@ export const factoryRosterSettingsAtom = Atom.make((get): FactoryRosterSettings 
 const lockedThreads = Atom.make((get) => {
   const locked = new Set(get(factoryRosterSettingsAtom).locked);
   if (!locked.size) return null;
+  const mount = (environmentId: EnvironmentId, threadId: ThreadId) => {
+    const shell = get(environmentSnapshotAtom(environmentId));
+    if (shell && !shell.threads.some((thread) => thread.id === threadId))
+      get(threadFamilies.mountAtom(environmentId, threadId, "focus"));
+  };
+  for (const key of locked) {
+    if (!key.startsWith("thread:")) continue;
+    const ref = parseScopedThreadKey(key.slice("thread:".length));
+    if (ref) mount(ref.environmentId, ref.threadId);
+  }
   for (const { board, environmentId } of get(focusEnvironment.servers)) {
     if (!board || board.environmentId !== environmentId) continue;
-    const links = board.taskLinks?.filter((link) => locked.has(taskRosterKey(link.nodeId)));
-    if (!links?.length) continue;
-    for (const link of links) {
-      const targetEnv = link.environmentId ?? environmentId;
-      const shell = get(environmentSnapshotAtom(targetEnv));
-      if (!shell) continue;
-      if (!shell.threads.some((thread) => thread.id === link.threadId))
-        get(threadFamilies.mountAtom(targetEnv, link.threadId, "focus"));
+    for (const link of board.taskLinks ?? []) {
+      if (link.primary !== false && locked.has(taskRosterKey(link.nodeId)))
+        mount(link.environmentId ?? environmentId, link.threadId);
     }
   }
   return null;
@@ -80,12 +87,13 @@ export function useFactoryRosterSettings() {
   const graphAction = useAtomCommand(focusEnvironment.graphAction);
   const rosterEnvId = useAtomValue(factoryRosterEnvironmentAtom);
   const saved = useAtomValue(factoryRosterSettingsAtom);
+  const servers = useAtomValue(focusEnvironment.servers);
   const update = useUpdateEnvironmentSettings(rosterEnvId);
   const [draft, setDraft] = useState<{
     readonly base: FactoryRosterSettings;
     readonly next: FactoryRosterSettings;
   } | null>(null);
-  const settings = draft?.base === saved ? draft.next : saved;
+  const settings = resolveFactoryRoster(draft?.base === saved ? draft.next : saved, servers);
   const write = (next: FactoryRosterSettings, onSaved?: () => void) => {
     setDraft({ base: saved, next });
     update(

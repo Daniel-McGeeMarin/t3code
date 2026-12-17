@@ -1078,7 +1078,6 @@ export function buildThreadListV2Items(input: {
     });
     const open = rosterHasOpenSlot(view.roster);
     const snoozed = new Set(partition.snoozedThreads);
-    const locked = new Set(input.focus.roster?.locked);
     const recent = input.focus.recent;
     const recentThreads = recent?.expanded ? view.settled.slice(0, recent.limit) : [];
     return {
@@ -1122,7 +1121,7 @@ export function buildThreadListV2Items(input: {
               factory: {
                 shelf: row.inRoster ? "lineup" : "queue",
                 taskDone,
-                locked: locked.has(row.rosterKey),
+                locked: row.inRoster,
                 queuePinned: !row.inRoster && row.queuePinned === true,
                 queuePromoted: !row.inRoster && Boolean(row.queueTopAt),
               },

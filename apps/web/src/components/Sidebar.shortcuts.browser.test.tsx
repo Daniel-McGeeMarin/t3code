@@ -215,7 +215,15 @@ it.each(["Unlock from roster", "Unlock & settle"])(
       {
         acceptCommands: true,
         settings: {
-          factoryRoster: { size: 1, locked: ["node:release"], benched: [], emptySlots: 0 },
+          factoryRoster: {
+            size: 1,
+            locked:
+              action === "Unlock & settle"
+                ? [`thread:${environmentId}:${threadId}`, "node:release"]
+                : ["node:release"],
+            benched: [],
+            emptySlots: 0,
+          },
         },
         focusApi: () =>
           Response.json({

@@ -11,6 +11,10 @@ import {
   addToRoster,
   pinToQueueTop,
   removeFromRoster,
+  resolveRosterLocks,
+  rosterAliases,
+  taskRosterKey as nodeKey,
+  threadLockKey,
   setRosterSize,
   unpinFromQueue,
 } from "@t3tools/shared/factoryRoster";
@@ -76,8 +80,6 @@ export const TaskInput = Schema.Struct({
   addToLineup: Schema.optionalKey(Schema.Boolean),
 });
 
-const nodeKey = (id: string) => "node:" + id;
-
 function changeRoster(
   roster: FactoryRosterSettings,
   action: Exclude<(typeof LineupInput.Type)["action"], "read" | "resize">,
@@ -135,21 +137,11 @@ export const make = Effect.gen(function* () {
           )?.nodeId,
       ),
     );
-  const resolve = Effect.fn("Factory.resolveKey")(function* (
-    id?: string,
-    thread?: ThreadId,
-    key?: string,
-  ) {
-    if (id) return nodeKey(id);
-    if (key) return key;
-    if (!thread) return yield* invalid("Specify a task, thread or roster key.");
-    const linked = yield* linkedTaskId(thread);
-    return linked ? nodeKey(linked) : `thread:${environmentId}:${thread}`;
-  });
   const update = Effect.fn("Factory.updateRoster")(function* (
     change: (current: FactoryRosterSettings) => FactoryRosterSettings | string,
+    saved?: FactoryRosterSettings,
   ) {
-    const current = (yield* settings.getSettings).factoryRoster;
+    const current = saved ?? (yield* settings.getSettings).factoryRoster;
     const next = change(current);
     if (typeof next === "string") return yield* invalid(next);
     if (next === current) return describe(current);
@@ -160,22 +152,44 @@ export const make = Effect.gen(function* () {
     input: typeof LineupInput.Type,
   ) {
     const { action, size } = input;
-    if (action === "read") return describe((yield* settings.getSettings).factoryRoster);
+    const saved = (yield* settings.getSettings).factoryRoster;
+    const rawKey = (id?: string, thread?: ThreadId, key?: string) =>
+      id ? nodeKey(id) : (key ?? (thread && threadLockKey(environmentId, thread)));
+    const key =
+      action === "replace"
+        ? rawKey(input.addTaskId, input.addThreadId)
+        : rawKey(
+            input.taskId,
+            input.threadId ?? (action === "remove" ? caller : undefined),
+            input.key,
+          );
+    const oldKey =
+      action === "replace" ? rawKey(input.removeTaskId, input.removeThreadId ?? caller) : undefined;
+    const needsLinks = [key, oldKey, ...saved.locked].some((value) => value?.startsWith("thread:"));
+    // Reading settings still works offline. Mutations need the mapping before touching a thread lock.
+    const links = !needsLinks
+      ? []
+      : action === "read"
+        ? yield* ops.taskLinks.pipe(Effect.orElseSucceed(() => []))
+        : yield* ops.taskLinks;
+    const aliases = rosterAliases([{ environmentId, taskLinks: links }]);
+    const roster = resolveRosterLocks(saved, aliases);
+    if (action === "read") return describe(roster);
     if (action === "resize") {
       if (size === undefined) return yield* invalid("Resize requires size.");
-      return yield* update((roster) => setRosterSize(roster, size));
+      return yield* update(() => setRosterSize(roster, size), saved);
     }
-    if (action === "replace") {
-      const key = yield* resolve(input.addTaskId, input.addThreadId);
-      const oldKey = yield* resolve(input.removeTaskId, input.removeThreadId ?? caller);
-      return yield* update((roster) => changeRoster(roster, action, key, oldKey));
-    }
-    const key = yield* resolve(
-      input.taskId,
-      input.threadId ?? (action === "remove" ? caller : undefined),
-      input.key,
+    if (!key) return yield* invalid("Specify a task, thread or roster key.");
+    return yield* update(
+      () =>
+        changeRoster(
+          roster,
+          action,
+          aliases.get(key) ?? key,
+          oldKey && (aliases.get(oldKey) ?? oldKey),
+        ),
+      saved,
     );
-    return yield* update((roster) => changeRoster(roster, action, key));
   }, withRosterLock);
   const task = Effect.fn("Factory.task")(function* (
     caller: ThreadId,
@@ -291,7 +305,7 @@ export const make = Effect.gen(function* () {
             ? Effect.succeed({})
             : update((roster) => {
                 const locked = roster.locked.filter(
-                  (key) => key !== nodeKey(nodeId) && key !== `thread:${environmentId}:${caller}`,
+                  (key) => key !== nodeKey(nodeId) && key !== threadLockKey(environmentId, caller),
                 );
                 return locked.length === roster.locked.length ? roster : { ...roster, locked };
               }).pipe(
@@ -316,7 +330,7 @@ export const make = Effect.gen(function* () {
       const result = input.addToLineup
         ? yield* withRosterLock(
             update((roster) => {
-              const threadKey = `thread:${environmentId}:${threadId}`;
+              const threadKey = threadLockKey(environmentId, threadId);
               return roster.locked.includes(threadKey)
                 ? changeRoster(roster, "replace", nodeKey(nodeId), threadKey)
                 : changeRoster(roster, "add", nodeKey(nodeId));

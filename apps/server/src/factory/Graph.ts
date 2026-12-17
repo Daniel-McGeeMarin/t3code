@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as GraphActions from "./GraphActions.ts";
 import {
   load,
@@ -52,7 +53,38 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   const briefs = yield* ReviewBriefs.make;
   const stageStore = yield* ThreadStages.make;
   const lock = yield* Semaphore.make(1);
-  const [snapshot, clear] = yield* Effect.cachedInvalidateWithTTL(load(io), "15 seconds");
+  const settings = yield* ServerSettingsService;
+  // A node lock outlives the completed window. Keep its primary thread identifiable even on a cold start.
+  const loadSnapshot = Effect.gen(function* () {
+    const data = yield* load(io);
+    const roster = yield* settings.getSettings.pipe(
+      Effect.map((value) => value.factoryRoster),
+      Effect.orElseSucceed(() => null),
+    );
+    if (!roster?.locked.length) return data;
+    const present = new Set(tasks(data).map((task) => task.id));
+    const missing = new Set<string>();
+    for (const key of roster.locked.slice(0, roster.size)) {
+      const id = /^node:([a-zA-Z0-9_-]{1,128})$/.exec(key)?.[1];
+      if (id && !present.has(id)) missing.add(id);
+    }
+    if (!missing.size) return data;
+    const extra = yield* Effect.forEach(
+      missing,
+      (id) =>
+        io.todo("GET", "/" + id).pipe(
+          Effect.flatMap(receipt),
+          Effect.map(({ todo }) => (todo.id === id && todo.status === "done" ? [todo] : [])),
+          Effect.orElseSucceed(() => []),
+        ),
+      { concurrency: 4 },
+    );
+    return {
+      ...data,
+      completed: [...(data.completed ?? data.completed_nodes ?? []), ...extra.flat()],
+    };
+  });
+  const [snapshot, clear] = yield* Effect.cachedInvalidateWithTTL(loadSnapshot, "15 seconds");
   const apply = yield* GraphActions.make(
     io,
     snapshot.pipe(

@@ -34,6 +34,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as WorkflowStore from "../workflows/WorkflowStore.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import * as AgentTools from "./AgentTools.ts";
 import * as Operations from "./Operations.ts";
 import { generationOf } from "./PagerSource.ts";
 import * as ThreadStages from "./ThreadStages.ts";
@@ -125,7 +126,7 @@ const setup = Effect.gen(function* () {
   const settings = yield* Layer.build(
     ServerSettingsService.layerTest({ defaultModelSelection: globalModel }),
   );
-  const ops = yield* Operations.make.pipe(
+  const [ops, tools] = yield* Effect.all([Operations.make, AgentTools.make]).pipe(
     Effect.provide(
       Layer.mergeAll(
         Layer.succeedContext(management),
@@ -271,16 +272,12 @@ const setup = Effect.gen(function* () {
                       }
                     : {}),
                 };
-                if (path?.startsWith("/graph") && options.legacyTodos) return respond({}, 66);
-                if (path?.startsWith("/graph"))
+                if (path?.startsWith("/graph")) {
+                  expect(path).toBe("/graph?include_parked=1&completed_limit=250");
+                  if (options.legacyTodos) return respond({}, 66);
                   return respond({
                     generated_at: now,
-                    nodes: [
-                      a,
-                      b,
-                      ...options.peers,
-                      ...(path.endsWith("=1") ? [{ ...b, id: "c", triage_state: "parked" }] : []),
-                    ],
+                    nodes: [a, b, ...options.peers, { ...b, id: "c", triage_state: "parked" }],
                     edges: [{ from: "a", to: "b", kind: "blocks" }],
                     ...(options.rich
                       ? {
@@ -301,6 +298,7 @@ const setup = Effect.gen(function* () {
                     leverage_ranking: [{ id: "a" }],
                     active_slots: { used: 2, cap: 4 },
                   });
+                }
                 if (method === "GET" && path === "/a/report")
                   return options.report
                     ? respond({ report: options.report, report_ref: "ref" })
@@ -493,7 +491,7 @@ const setup = Effect.gen(function* () {
   );
   const manager = yield* ThreadManagementService.pipe(Effect.provide(management));
   const config = yield* ServerSettingsService.pipe(Effect.provide(settings));
-  return { ops, options, launched, answers, writes, external, sql, manager, config };
+  return { ops, tools, options, launched, answers, writes, external, sql, manager, config };
 });
 
 it.effect(
@@ -1445,6 +1443,45 @@ it.effect(
         "PATCH /a",
         "POST /a/done",
       ]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "retains a locked completion beyond the graph window and releases both keys in one slot",
+  () =>
+    Effect.gen(function* () {
+      const { ops, tools, options, config } = yield* setup;
+      options.legacyTodos = Array.from({ length: 251 }, (_, index) => ({
+        id: "past-" + index,
+        title: "Finished",
+        status: "done",
+        updated_at: time,
+      }));
+      options.taskOverride = { status: "done" };
+      const threadKey = `thread:${environmentId}:root`;
+      const roster = {
+        size: 3,
+        locked: ["node:a", threadKey, "node:b"],
+        benched: [],
+        emptySlots: 0,
+      };
+      yield* config.updateSettings({ factoryRoster: roster });
+      const completed = (yield* ops.graph(false)).completedNodes;
+      expect(completed).toHaveLength(251);
+      expect(completed.at(-1)?.id).toBe("a");
+      expect(yield* ops.taskLinks).toContainEqual(
+        expect.objectContaining({ threadId: "root", nodeId: "a" }),
+      );
+      const caller = ThreadId.make("root");
+      expect((yield* tools.lineup(caller, { action: "read" })).factoryRoster.locked).toEqual([
+        "node:a",
+        "node:b",
+      ]);
+      for (const input of [{}, { taskId: "a" }, { key: threadKey }]) {
+        yield* config.updateSettings({ factoryRoster: roster });
+        const result = yield* tools.lineup(caller, { action: "remove", ...input });
+        expect(result.factoryRoster).toMatchObject({ locked: ["node:b"], emptySlots: 1 });
+      }
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 

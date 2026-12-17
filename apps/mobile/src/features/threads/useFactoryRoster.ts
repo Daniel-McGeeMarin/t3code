@@ -5,6 +5,7 @@ import {
   pinToQueueTop,
   removeFromRoster,
   resizeRoster,
+  resolveFactoryRoster,
   selectFocus,
   unpinFromQueue,
   type FocusRow,
@@ -42,7 +43,7 @@ export function useFactoryRoster(environmentId: EnvironmentId | null) {
     readonly base: FactoryRosterSettings;
     readonly next: FactoryRosterSettings;
   } | null>(null);
-  const settings = draft?.base === saved ? draft.next : saved;
+  const settings = resolveFactoryRoster(draft?.base === saved ? draft.next : saved, servers);
   const write = (next: FactoryRosterSettings, onSaved?: () => void) => {
     setDraft({ base: saved, next });
     const targets = new Set(

@@ -1,4 +1,40 @@
+import type { FactoryOpsStrip } from "@t3tools/contracts";
 import type { FactoryRosterSettings } from "@t3tools/contracts/settings";
+
+export function taskRosterKey(nodeId: string) {
+  return `node:${nodeId}`;
+}
+
+export function threadLockKey(environmentId: string, threadId: string) {
+  return `thread:${environmentId}:${threadId}`;
+}
+
+// Only a primary chat inherits its task's slot. Prefer the chat's own server when boards overlap.
+export function rosterAliases(
+  boards: readonly Pick<FactoryOpsStrip, "environmentId" | "taskLinks">[],
+) {
+  const aliases = new Map<string, string>();
+  for (const board of boards) {
+    for (const link of board.taskLinks ?? []) {
+      const environmentId = link.environmentId ?? board.environmentId;
+      const key = threadLockKey(environmentId, link.threadId);
+      if (aliases.has(key) && environmentId !== board.environmentId) continue;
+      aliases.set(key, link.primary === false ? key : taskRosterKey(link.nodeId));
+    }
+  }
+  return aliases;
+}
+
+/** Resolve before counting, editing or dealing slots. The earliest lock wins. */
+export function resolveRosterLocks(
+  roster: FactoryRosterSettings,
+  aliases: ReadonlyMap<string, string>,
+): FactoryRosterSettings {
+  const locked = new Set(roster.locked.map((key) => aliases.get(key) ?? key));
+  return locked.size === roster.locked.length && roster.locked.every((key) => locked.has(key))
+    ? roster
+    : { ...roster, locked: [...locked] };
+}
 
 const ROSTER_KEY_LIMIT = 200;
 const without = (keys: readonly string[], key: string) => keys.filter((k) => k !== key);

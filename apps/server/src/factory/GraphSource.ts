@@ -80,7 +80,7 @@ export const list = decode(
 export const receipt = decode("Check-In", Schema.Struct({ ok: Schema.Literal(true), todo }));
 
 export const load = Effect.fn("FactoryGraph.load")(function* (io: SourceIO) {
-  return yield* io.todo("GET", "/graph?include_parked=1").pipe(
+  return yield* io.todo("GET", "/graph?include_parked=1&completed_limit=250").pipe(
     Effect.flatMap(readGraph),
     Effect.catchIf(
       (error) => error.status !== 401,
@@ -95,7 +95,7 @@ export const load = Effect.fn("FactoryGraph.load")(function* (io: SourceIO) {
               .toSorted((a, b) =>
                 (b.done_at ?? b.updated_at ?? "").localeCompare(a.done_at ?? a.updated_at ?? ""),
               )
-              .slice(0, 25),
+              .slice(0, 250),
             edges: [],
           })),
         ),

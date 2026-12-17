@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
   issues: [] as unknown[],
   configLoaded: true,
   hasServerThread: true,
+  isFactory: false,
   statusAtom: null as unknown,
   refsAtom: null as unknown,
 }));
@@ -77,6 +78,8 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
       ? null
       : {
           id: "thread",
+          title: "Archived graph task",
+          isFactory: state.isFactory,
           environmentId: "environment",
           projectId: "project",
           worktreePath: state.folder,
@@ -197,10 +200,12 @@ function setup(input: {
   issues?: ThreadIssueLink[];
   configLoaded?: boolean;
   hasServerThread?: boolean;
+  isFactory?: boolean;
   repo?: { currentBranch: string; refs: readonly VcsRef[] };
   workingTree?: { insertions: number; deletions: number };
   draftId?: DraftId;
 }) {
+  state.isFactory = input.isFactory ?? false;
   state.configLoaded = input.configLoaded ?? true;
   state.workspaceRoot = input.workspaceRoot;
   state.folder = input.folder;
@@ -344,6 +349,16 @@ function Panel({
     </ChatCanvasContext>
   );
 }
+
+it("keeps Factory controls when the task has left the graph", async () => {
+  using fixture = setup({ workspaceRoot: "/work/repo", folder: "/work/repo", isFactory: true });
+  await using _screen = await render(<Panel fixture={fixture} />);
+  await expect.element(page.getByText("Archived graph task")).toBeVisible();
+  await expect.element(page.getByText("Factory", { exact: true })).toBeVisible();
+  for (const name of ["Lineup", "Done", "Graph"]) {
+    await expect.element(page.getByRole("button", { name, exact: true })).toBeEnabled();
+  }
+});
 
 it("updates the draft base branch instead of checking out a previous worktree when forceNewWorktree is set", async () => {
   const worktreePath = "/work/repo/.t3/worktrees/prev";

@@ -23,7 +23,14 @@ import type {
   TaskDomain,
   ThreadId,
 } from "@t3tools/contracts";
-import { addToRoster, setRosterSize } from "@t3tools/shared/factoryRoster";
+import {
+  addToRoster,
+  setRosterSize,
+  taskRosterKey,
+  threadLockKey,
+  rosterAliases,
+  resolveRosterLocks,
+} from "@t3tools/shared/factoryRoster";
 import { mFallback, msg, part, plural, type M } from "gt-i18n";
 import { scopedProjectKey, scopedThreadKey } from "../environment/scoped.ts";
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
@@ -208,9 +215,17 @@ export function focusRowKey(row: FocusRow) {
     : scopedThreadKey({ environmentId: row.thread.environmentId, threadId: row.thread.id });
 }
 
-/** A task and the chat it starts share one key, so a locked task keeps its slot once started. */
-export function taskRosterKey(nodeId: string) {
-  return `node:${nodeId}`;
+export { taskRosterKey };
+
+export function resolveFactoryRoster(
+  roster: FactoryRosterSettings,
+  servers: readonly FocusServer[],
+) {
+  if (!roster.locked.some((key) => key.startsWith("thread:"))) return roster;
+  const boards = servers.flatMap(({ board, environmentId }) =>
+    board?.environmentId === environmentId ? [board] : [],
+  );
+  return resolveRosterLocks(roster, rosterAliases(boards));
 }
 
 type BoardTaskLink = NonNullable<FactoryOpsStrip["taskLinks"]>[number];
@@ -277,7 +292,7 @@ function linkedRosterKey(
 ) {
   return link && link.primary !== false
     ? taskRosterKey(link.nodeId)
-    : `thread:${thread.environmentId}:${thread.id}`;
+    : threadLockKey(thread.environmentId, thread.id);
 }
 
 export function threadRosterKey(
@@ -329,7 +344,11 @@ export function isThreadMutedByRoster(
   servers: readonly FocusServer[],
   rosterKeys: ReadonlySet<string>,
 ) {
-  return isFactoryThread(thread, servers) && !rosterKeys.has(threadRosterKey(thread, servers));
+  return (
+    isFactoryThread(thread, servers) &&
+    !rosterKeys.has(threadLockKey(thread.environmentId, thread.id)) &&
+    !rosterKeys.has(threadRosterKey(thread, servers))
+  );
 }
 
 export function focusWaitingReason(row: FocusRow, lane: FocusLane) {
@@ -1420,8 +1439,17 @@ export function selectFocus(input: {
       slots.set(key, slot);
     }
   }
-  const rosterSettings = input.roster ?? DEFAULT_FACTORY_ROSTER_SETTINGS;
+  const rosterSettings = resolveFactoryRoster(
+    input.roster ?? DEFAULT_FACTORY_ROSTER_SETTINGS,
+    servers,
+  );
   const lockedKeys = new Set(rosterSettings.locked);
+  for (const key of lockedKeys) {
+    if (!key.startsWith("thread:")) continue;
+    const scoped = key.slice("thread:".length);
+    const thread = known.get(scoped);
+    if (thread && permitted(thread)) listed.set(scoped, thread);
+  }
   const now = Date.parse(input.now);
   const candidates: RosterCandidate[] = [];
   const settled: EnvironmentThreadShell[] = [];
@@ -1455,7 +1483,16 @@ export function selectFocus(input: {
     const record = stages.get(key);
     const stage = record?.stage;
     const workflow = thread.id.startsWith("workflow:") || !!thread.workflowRun;
-    if (workflow && !stage && !task && !slot && wait?.source !== "checkin" && !human) continue;
+    if (
+      workflow &&
+      !explicitlyLocked &&
+      !stage &&
+      !task &&
+      !slot &&
+      wait?.source !== "checkin" &&
+      !human
+    )
+      continue;
     const plan = stage === "plan" || (!stage && planning.has(key));
     const requested = reviewRequests.has(key);
     const queueTopAt = task?.queueTopAt ?? "";
