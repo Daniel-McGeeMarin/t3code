@@ -793,11 +793,15 @@ export function TaskInspector({
                   onValueChange={(values) => {
                     const next = values[0];
                     if ((next === "factory" || next === "personal") && next !== domain)
-                      void commands.submit({
-                        ...graphSubject(environmentId, node),
-                        action: "set_domain",
-                        domain: next,
-                      });
+                      void commands
+                        .submit({
+                          ...graphSubject(environmentId, node),
+                          action: "set_domain",
+                          domain: next,
+                        })
+                        .then((result) => {
+                          if (result?.nodeId && result.nodeId !== node.id) onPick(result.nodeId);
+                        });
                   }}
                 >
                   <Toggle value="factory">{taskDomainLabel("factory", m)}</Toggle>

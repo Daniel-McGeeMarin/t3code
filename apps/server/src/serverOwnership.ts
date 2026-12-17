@@ -6,6 +6,7 @@ import * as NodeSqlite from "node:sqlite";
 import { SERVER_EXIT_CODE_STATE_DIR_OWNED } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -319,6 +320,8 @@ export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(functi
   // Recheck under the lock. A launcher can mark an update pending while we wait for its child.
   yield* checkBootService(service);
 
+  const loss = yield* Deferred.make<void>();
+  if (lock.replacedDuringAcquire) yield* Deferred.succeed(loss, undefined);
   yield* Effect.gen(function* () {
     let lost = lock.replacedDuringAcquire;
     let statWarningLogged = false;
@@ -348,12 +351,14 @@ export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(functi
         current.dev !== lock.identity.dev ||
         current.ino !== lock.identity.ino;
     }
+    yield* Deferred.succeed(loss, undefined);
     yield* Effect.logError(
       `Server ownership lock at ${lockPath} was deleted or replaced. Another server may now share this T3 home. Stop any other server using this home, then restart this server. Do not delete server-owner.sqlite while a server is running.`,
     );
   }).pipe(Effect.forkScoped);
 
   return {
+    loss,
     publish: (state: PersistedServerRuntimeState) =>
       persistServerRuntimeState({ path: statePath, state: { ...state, ownerId } }),
   };

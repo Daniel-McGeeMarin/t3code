@@ -65,6 +65,10 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         runServicePreflight({ databasePath, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL });
 
       expect(preflight().status).toBe("ready");
+      expect(BUILD_MIGRATION_HEAD).toBeLessThan(10001);
+      insert.run(-136, "UpstreamCollision");
+      expect(databaseMigrationHead(databasePath)).toBe(Math.max(BUILD_MIGRATION_HEAD, 136));
+      db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id = ?").run(-136);
       expect(databaseMigrationHead(databasePath)).toBe(BUILD_MIGRATION_HEAD);
 
       db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(
@@ -75,7 +79,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       expect(conflict.status).toBe("blocked");
       expect(conflict.status === "blocked" ? conflict.reason : "").toContain("ForkMigration");
       db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(
-        migrationManifest.at(-1)![1],
+        migrationManifest.find(([id]) => id === BUILD_MIGRATION_HEAD)![1],
         BUILD_MIGRATION_HEAD,
       );
 
@@ -102,6 +106,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       const nextUpstream =
         Math.max(...migrationManifest.map(([id]) => (id < 10001 ? Math.abs(id) : 0))) + 1;
       insert.run(nextUpstream, "NewUpstream");
+      expect(databaseMigrationHead(databasePath)).toBe(nextUpstream);
       expect(preflight().status).toBe("blocked");
       db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id = ?").run(nextUpstream);
 
@@ -111,8 +116,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       const result = preflight();
       expect(result.status).toBe("blocked");
       expect(result.status === "blocked" ? result.reason : "").toContain(`${newerId}_FromNightly`);
-      // Servers report this head, so clients see a database a newer build migrated.
-      expect(databaseMigrationHead(databasePath)).toBe(newerId);
+      expect(databaseMigrationHead(databasePath)).toBe(BUILD_MIGRATION_HEAD);
 
       // A database that exists but cannot be read has an unknown history, so it blocks.
       const unreadable = path.join(path.dirname(databasePath), "unreadable.sqlite");

@@ -1425,6 +1425,7 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(McpServerIcons.layer),
       Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
       Layer.provide(layerActivation),
+      Layer.provide(Layer.succeed(ServerActivation.OwnershipLoss, ownership.loss)),
       Layer.provideMerge(
         RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),
       ),

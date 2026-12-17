@@ -2,7 +2,29 @@ import { FactoryAuthority } from "./FactoryAuthority.ts";
 import type { RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { nowIso } from "./ThreadLedger.ts";
+import { FactoryError, nowIso } from "./ThreadLedger.ts";
+
+export const clear = Effect.fn("ThreadAlerts.clear")(function* (
+  sql: SqlClient.SqlClient,
+  factory: import("./FactoryAuthority.ts").Authority | undefined,
+  threadId: ThreadId,
+  expected?: string,
+) {
+  const [row] = yield* sql<{
+    triggered_at: string;
+    reason: string | null;
+  }>`SELECT triggered_at,reason FROM thread_alerts
+    WHERE thread_id=${threadId} AND source='agent'`;
+  if (expected && row?.triggered_at !== expected)
+    return yield* new FactoryError({
+      status: 409,
+      message: "This request changed. Refresh before clearing.",
+    });
+  if (factory) yield* factory.clearAndon(threadId);
+  if (row)
+    yield* sql`DELETE FROM thread_alerts WHERE thread_id=${threadId}
+    AND source='agent' AND triggered_at=${row.triggered_at} AND reason IS ${row.reason}`;
+});
 
 export const update = Effect.fn("ThreadAlerts.update")(function* (
   threadId: ThreadId,
@@ -10,18 +32,25 @@ export const update = Effect.fn("ThreadAlerts.update")(function* (
   reason?: string,
 ) {
   const sql = yield* SqlClient.SqlClient;
+  const factory = yield* FactoryAuthority;
   if (state === "clear") {
-    yield* sql`DELETE FROM thread_alerts WHERE thread_id=${threadId} AND source='agent'`;
+    yield* clear(sql, factory, threadId);
     return {};
   }
-  const factory = yield* FactoryAuthority;
-  if (factory) yield* factory.andon(threadId, reason?.trim() || "Human input required");
   // Rewording an open request must not generate another notification.
   const [alert] = yield* sql<{ triggeredAt: string }>`
     INSERT INTO thread_alerts(thread_id, source, reason, triggered_at)
     VALUES(${threadId}, 'agent', ${reason?.trim() || null}, ${yield* nowIso})
     ON CONFLICT(thread_id, source) DO UPDATE SET reason=excluded.reason
     RETURNING triggered_at AS triggeredAt`;
+  if (factory)
+    yield* factory
+      .andon(threadId, reason?.trim() || "Human input required")
+      .pipe(
+        Effect.catch(() =>
+          Effect.logWarning("Factory gate unavailable. Kept local alert.", { threadId }),
+        ),
+      );
   return { triggeredAt: alert!.triggeredAt };
 });
 

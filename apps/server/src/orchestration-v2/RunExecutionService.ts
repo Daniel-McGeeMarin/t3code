@@ -1,3 +1,4 @@
+import { invalid } from "../factory/ThreadLedger.ts";
 import { FactoryAuthority } from "../factory/FactoryAuthority.ts";
 import * as Clock from "effect/Clock";
 import { RunLivenessSupervisor } from "./RunLivenessSupervisor.ts";
@@ -2491,12 +2492,19 @@ export const layer: Layer.Layer<
         const authorized =
           factory && bound
             ? factory
-                .canContinue(input.run.threadId)
+                .canContinue(
+                  input.run.threadId,
+                  input.message.createdBy === "user" &&
+                    !input.message.senderThreadId &&
+                    !input.message.scheduledTaskId &&
+                    (input.message.creationSource === "web" ||
+                      input.message.creationSource === "mobile"),
+                )
                 .pipe(
                   Effect.flatMap((owned) =>
                     owned
                       ? Effect.void
-                      : Effect.fail(new Error("Factory lease lost before provider start")),
+                      : Effect.fail(invalid("Factory lease lost before provider start")),
                   ),
                 )
             : Effect.void;

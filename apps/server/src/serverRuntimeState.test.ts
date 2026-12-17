@@ -2,6 +2,8 @@ import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
+import * as TestClock from "effect/testing/TestClock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -178,6 +180,20 @@ describe("server ownership", () => {
       assert.equal(attempts.filter((result) => result._tag === "Success").length, 1);
       const refused = attempts.find((result) => result._tag === "Failure");
       assert.equal(refused?.failure._tag, "ServerAlreadyRunningError");
+    }).pipe(Effect.provide(layerOwnership)),
+  );
+
+  it.effect("signals the running server when its ownership file disappears", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-owner-loss-" });
+      const owner = yield* ServerOwnership.acquireServerOwnership(
+        path.join(root, "server-runtime.json"),
+      );
+      yield* fs.remove(path.join(root, "server-owner.sqlite"));
+      yield* TestClock.adjust("6 seconds");
+      yield* Deferred.await(owner.loss);
     }).pipe(Effect.provide(layerOwnership)),
   );
 

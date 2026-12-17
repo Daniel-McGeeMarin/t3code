@@ -2,7 +2,7 @@ import { taskDomain, type FactoryHealth, type FactoryGraphNode } from "@t3tools/
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { API, FactoryClient } from "./FactoryClient.ts";
-import type { Source, Todo } from "./GraphSource.ts";
+import type { Source, Todo, LocalThread } from "./GraphSource.ts";
 import { invalid } from "./ThreadLedger.ts";
 
 type Node = API["GraphNode"];
@@ -11,7 +11,7 @@ export type FactoryNode = Node & {
   deliveryStage?: API["DeliveryStage"];
 };
 
-export function fields(node: FactoryNode | undefined, mode: Todo["mode"], localAlert: boolean) {
+export function fields(node: FactoryNode | undefined, mode: Todo["mode"], status?: string) {
   const task = node?.task;
   const autonomy =
     task?.autonomy ?? (mode === "ship" ? "auto" : mode === "probe" ? "human" : "unclassified");
@@ -20,8 +20,11 @@ export function fields(node: FactoryNode | undefined, mode: Todo["mode"], localA
   return {
     autonomy,
     escalated:
-      localAlert ||
-      (autonomy === "auto" && (gate?.kind === "retry_limit" || gate?.kind === "andon")),
+      task?.state !== "done" &&
+      status !== "settled" &&
+      status !== "archived" &&
+      (status === "needs_human" ||
+        (autonomy === "auto" && (gate?.kind === "retry_limit" || gate?.kind === "andon"))),
     gate: gate
       ? {
           kind: gate.kind,
@@ -42,13 +45,36 @@ export function fields(node: FactoryNode | undefined, mode: Todo["mode"], localA
   } satisfies Partial<FactoryGraphNode>;
 }
 
+export function detail(task: API["Task"]): FactoryNode {
+  return {
+    task,
+    id: task.id,
+    title: task.title,
+    updatedAt: task.updated_at,
+    threadId: null,
+    environmentId: null,
+    parentId: task.parent_id ?? null,
+    blockedBy: task.blocked_by ?? [],
+    unlocksIds: [],
+    display: {
+      effectivePriority: task.priority,
+      blocked: !!task.blocked_by?.length,
+      runnable: false,
+      unlaunchable: false,
+      escalated: false,
+    },
+  };
+}
+
 function asTodo(node: Node): Todo {
   const { task, threadId, environmentId } = node;
   return {
     id: task.id,
+    factoryTask: task,
     title: task.title,
     domain: "factory",
-    kind: "task",
+    kind: task.source_kind === "incident" ? "incident" : "task",
+    source_key: task.source_key,
     status: task.state,
     triage_state:
       task.state === "received" ? "intake" : task.state === "parked" ? "parked" : "placed",
@@ -161,8 +187,17 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
     { concurrency: 3 },
   );
   const nodes = new Map<string, FactoryNode>();
-  for (const node of [...(graph?.nodes ?? []), ...(graph?.completedNodes ?? [])])
-    nodes.set(node.id, node);
+  for (const node of [
+    ...(graph?.nodes ?? []),
+    ...(graph?.completedNodes ?? []),
+    ...(board?.needsYou ?? []),
+  ]) {
+    if (!node.threadId && node.task.source_kind?.startsWith("t3.thread:")) {
+      node.threadId = node.task.source_key;
+      node.environmentId = node.task.source_kind.slice("t3.thread:".length);
+    }
+    if (!nodes.has(node.id)) nodes.set(node.id, node);
+  }
   // The v1 graph has no attempt or delivery fields. Never attach a prior lease to a retry.
   const bindings = yield* sql<{
     taskId: string;
@@ -205,15 +240,53 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
 });
 export type Snapshot = Effect.Success<ReturnType<typeof read>>;
 
+export function attention(
+  snapshot: Snapshot,
+  local: ReadonlyMap<string, LocalThread>,
+  environmentId: string,
+): Snapshot {
+  const status = (node: Node) =>
+    node.environmentId === environmentId && node.threadId
+      ? local.get(node.threadId)?.status
+      : undefined;
+  const board = snapshot.board;
+  const escalatedCount = [...snapshot.nodes.values()].filter(
+    (node) => fields(node, undefined, status(node)).escalated,
+  ).length;
+  return {
+    ...snapshot,
+    health: snapshot.nodes.size ? { ...snapshot.health, escalatedCount } : snapshot.health,
+    board: board && {
+      ...board,
+      needsYou: board.needsYou.filter((node) => {
+        const state = status(node);
+        return state !== "settled" && state !== "archived";
+      }),
+    },
+  };
+}
+
+export const fromCheckIn = (t: Todo) => personal(t) || t.kind === "incident";
 export const personal = (t: Todo) => t.kind === "goal" || taskDomain(t) === "personal";
 
 export const asPersonal = (t: Todo): Todo => ({
   ...t,
-  domain: "personal",
+  domain: t.kind === "incident" ? "factory" : "personal",
 });
 
 export function join(checkin: Source, factory: Snapshot): Source {
-  const keep = (t: Todo) => personal(t) && !factory.nodes.has(t.id);
+  const moved = new Map(
+    [...factory.nodes.values()]
+      .filter(({ task }) => task.source_kind === "t3.personal")
+      .map(({ task }) => [task.source_key, task.id]),
+  );
+  const originals = new Map(
+    [...checkin.nodes, ...(checkin.completed ?? checkin.completed_nodes ?? [])].map((t) => [
+      t.id,
+      t,
+    ]),
+  );
+  const keep = (t: Todo) => fromCheckIn(t) && !factory.nodes.has(t.id) && !moved.has(t.id);
   const personalRows = (rows: readonly Todo[]): Todo[] =>
     rows.filter(keep).map((t) => ({
       ...asPersonal(t),
@@ -223,13 +296,31 @@ export function join(checkin: Source, factory: Snapshot): Source {
   const completed = personalRows(checkin.completed ?? checkin.completed_nodes ?? []);
   const personalIds = new Set([...nodes, ...completed].map((t) => t.id));
   for (const node of factory.nodes.values()) {
-    (node.task.state === "done" ? completed : nodes).push(asTodo(node));
+    const original =
+      node.task.source_kind === "t3.personal" && !node.threadId
+        ? originals.get(node.task.source_key)
+        : undefined;
+    const todo = asTodo(node);
+    (node.task.state === "done" ? completed : nodes).push(
+      original
+        ? {
+            ...todo,
+            t3_thread_id: original.t3_thread_id,
+            t3_environment_id: original.t3_environment_id,
+            t3_threads: original.t3_threads,
+          }
+        : todo,
+    );
   }
   // Factory parent edges point to children. T3 derives the reverse edge from parentId.
   const edges = [
-    ...[...checkin.edges, ...(checkin.completed_edges ?? [])].filter(
-      (e) => personalIds.has(e.to) || (e.kind !== "blocks" && personalIds.has(e.from)),
-    ),
+    ...[...checkin.edges, ...(checkin.completed_edges ?? [])]
+      .map((e) => ({
+        ...e,
+        from: moved.get(e.from) ?? e.from,
+        to: moved.get(e.to) ?? e.to,
+      }))
+      .filter((e) => personalIds.has(e.to) || (e.kind !== "blocks" && personalIds.has(e.from))),
     ...factory.edges.filter((e) => e.kind === "blocks"),
   ];
   return {

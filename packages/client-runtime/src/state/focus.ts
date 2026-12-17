@@ -229,6 +229,29 @@ export function focusRowKey(row: FocusRow) {
 
 export { taskRosterKey };
 
+export function boardRoster(
+  local: FactoryRosterSettings,
+  board: FactoryOpsStrip | null | undefined,
+) {
+  if (!board?.factoryBoard && !board?.factoryHealth) return local;
+  const locked = (board.factoryBoard?.lineup ?? []).map(taskRosterKey);
+  return { ...local, locked, size: Math.max(local.size, locked.length) };
+}
+
+export function lineupChange(
+  environmentId: EnvironmentId,
+  before: FactoryRosterSettings,
+  after: FactoryRosterSettings,
+) {
+  return {
+    environmentId,
+    action: "set_lineup" as const,
+    ...(before.size !== after.size ? { size: after.size } : {}),
+    before: before.locked.map((key) => key.slice("node:".length)),
+    after: after.locked.map((key) => (key.startsWith("node:") ? key.slice("node:".length) : key)),
+  };
+}
+
 export function resolveFactoryRoster(
   roster: FactoryRosterSettings,
   servers: readonly FocusServer[],
@@ -944,7 +967,10 @@ export function selectFocus(input: {
         continue;
       }
       if (
-        !(item.kind === "needs_human" && item.source === "threads") &&
+        !(
+          item.kind === "needs_human" &&
+          (item.source === "threads" || item.id.startsWith("factory:"))
+        ) &&
         !(item.kind === "decision" && item.options.length > 0)
       )
         continue;
@@ -1302,7 +1328,7 @@ export function createFocusInterruptTracker() {
       const next = new Set<string>();
       for (const item of board.needsYou) {
         if (
-          item.source !== "threads" ||
+          (item.source !== "threads" && !item.id.startsWith("factory:")) ||
           item.kind !== "needs_human" ||
           !itemIsFresh(server, item) ||
           board.incidents.some((i) => i.threadId === item.threadId)

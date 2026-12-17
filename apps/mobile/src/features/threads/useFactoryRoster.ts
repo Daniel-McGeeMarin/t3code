@@ -1,6 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   addToRoster,
+  boardRoster,
+  lineupChange,
   fillRoster,
   pinToQueueTop,
   removeFromRoster,
@@ -16,7 +18,7 @@ import {
   type FactoryRosterSettings,
 } from "@t3tools/contracts/settings";
 import { Atom } from "effect/reactivity";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
 import { serverEnvironment } from "../../state/server";
@@ -28,9 +30,11 @@ const noSettings = Atom.make(null);
 export function useFactoryRoster(fallback: EnvironmentId | null) {
   const environmentId = useAtomValue(defaultGraphEnvironmentAtom) ?? fallback;
   const servers = useAtomValue(focusEnvironment.servers);
-  const saved =
+  const local =
     useAtomValue(environmentId ? serverEnvironment.settingsValueAtom(environmentId) : noSettings)
       ?.factoryRoster ?? DEFAULT_FACTORY_ROSTER_SETTINGS;
+  const board = servers.find((s) => s.environmentId === environmentId)?.board;
+  const saved = useMemo(() => boardRoster(local, board), [local, board]);
   const update = useAtomCommand(serverEnvironment.updateSettings, {
     label: "factory lineup update",
     reportFailure: true,
@@ -44,6 +48,22 @@ export function useFactoryRoster(fallback: EnvironmentId | null) {
   const write = (next: FactoryRosterSettings, onSaved?: () => void) => {
     if (!environmentId) return;
     setDraft({ base: saved, next });
+    if (board?.factoryBoard || board?.factoryHealth) {
+      if (
+        settings.locked.length !== next.locked.length ||
+        settings.locked.some((key, i) => key !== next.locked[i])
+      ) {
+        void graphAction({
+          environmentId,
+          input: lineupChange(environmentId, settings, next),
+        }).then((result) => {
+          if (result._tag !== "Success") setDraft(null);
+          else onSaved?.();
+        });
+        return;
+      }
+      next = { ...next, locked: [] };
+    }
     void update({ environmentId, input: { patch: { factoryRoster: next } } }).then((result) => {
       if (result._tag !== "Success") setDraft(null);
       else onSaved?.();

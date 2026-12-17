@@ -3671,7 +3671,11 @@ export const layerWithOptions = (
                 .pipe(
                   Effect.provideService(
                     FactorySession,
-                    factory && binding ? variables(binding, factory.client.url) : undefined,
+                    factory &&
+                      binding &&
+                      (binding.state === "active" || binding.state === "launching")
+                      ? variables(binding, factory.client.url)
+                      : undefined,
                   ),
                   Effect.provideService(Scope.Scope, sessionScope),
                   // Bound scope close after cleanup; a wedged finalizer must not hold the open lock or interrupter.

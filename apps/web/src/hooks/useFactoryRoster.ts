@@ -2,6 +2,8 @@
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   addToRoster,
+  boardRoster,
+  lineupChange,
   fillRoster,
   pinToQueueTop,
   unpinFromQueue,
@@ -39,7 +41,13 @@ export const factoryRosterEnvironmentAtom = Atom.make((get): EnvironmentId | nul
 export const factoryRosterSettingsAtom = Atom.make((get): FactoryRosterSettings => {
   const envId = get(factoryRosterEnvironmentAtom);
   const config = envId ? get(environmentServerConfigsAtom).get(envId) : undefined;
-  return config?.settings.factoryRoster ?? get(primaryServerSettingsAtom).factoryRoster;
+  const board = get(focusEnvironment.servers).find(
+    (server) => server.environmentId === envId,
+  )?.board;
+  return boardRoster(
+    config?.settings.factoryRoster ?? get(primaryServerSettingsAtom).factoryRoster,
+    board,
+  );
 }).pipe(Atom.withLabel("web-factory-roster-settings"));
 
 // A cold shell omits older settled chats. Fetch just the locked ones without opening history.
@@ -96,6 +104,24 @@ export function useFactoryRosterSettings() {
   const settings = resolveFactoryRoster(draft?.base === saved ? draft.next : saved, servers);
   const write = (next: FactoryRosterSettings, onSaved?: () => void) => {
     setDraft({ base: saved, next });
+    const board = servers.find((s) => s.environmentId === rosterEnvId)?.board;
+    if (rosterEnvId && (board?.factoryBoard || board?.factoryHealth)) {
+      if (
+        settings.locked !== next.locked &&
+        (settings.locked.length !== next.locked.length ||
+          settings.locked.some((key, i) => key !== next.locked[i]))
+      ) {
+        void graphAction({
+          environmentId: rosterEnvId,
+          input: lineupChange(rosterEnvId, settings, next),
+        }).then((result) => {
+          if (result._tag !== "Success") setDraft(null);
+          else onSaved?.();
+        });
+        return;
+      }
+      next = { ...next, locked: [] };
+    }
     update(
       { factoryRoster: next },
       { onFailed: () => setDraft(null), ...(onSaved ? { onSaved } : {}) },

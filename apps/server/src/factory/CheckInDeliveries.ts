@@ -1,11 +1,12 @@
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { FactoryAuthority } from "./FactoryAuthority.ts";
+import { ThreadId, taskDomain, type EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { byThread, primaryTaskThread, taskLinks, threadLandmark } from "./GraphSource.ts";
 import { digest } from "./BoardProjection.ts";
 import { decode, type SourceIO } from "./SourceIO.ts";
-import { decodeFields, invalid } from "./ThreadLedger.ts";
+import { decodeFields, invalid, nowIso } from "./ThreadLedger.ts";
 import * as ThreadStages from "./ThreadStages.ts";
 
 const receipt = decode(
@@ -20,6 +21,28 @@ const receipt = decode(
     }),
   }),
 );
+
+export const retryDelivery =
+  (
+    sql: SqlClient.SqlClient,
+    table: "factory_settlements" | "factory_awaits" | "factory_pending_renames",
+    condition: import("effect/sql/Statement").Fragment,
+    now: string,
+  ) =>
+  <E, A>(delivery: Effect.Effect<A, E>) =>
+    delivery.pipe(
+      Effect.catch(() =>
+        Effect.gen(function* () {
+          const [row] = yield* sql<{ attempts: number }>`UPDATE ${sql(table)} SET
+        attempts=attempts+1,
+        next_attempt_at=strftime('%Y-%m-%dT%H:%M:%fZ',${now},'+' || (10 << attempts) || ' seconds'),
+        dead_lettered_at=CASE WHEN attempts>=7 THEN ${now} END
+        WHERE ${condition} AND dead_lettered_at IS NULL RETURNING attempts`;
+          if (row?.attempts === 8)
+            yield* Effect.logError("Factory delivery dead-lettered", { table });
+        }),
+      ),
+    );
 
 export interface Wait {
   consumer: string;
@@ -38,6 +61,7 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
   environmentId: EnvironmentId,
   io: SourceIO,
 ) {
+  const factory = yield* FactoryAuthority;
   const sql = yield* SqlClient.SqlClient;
   const stages = yield* ThreadStages.make;
   // Commit the identity before crossing the network. A lost reply replays the same
@@ -71,6 +95,7 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
     landmark?: string,
     threadTitle = title,
   ) {
+    if (factory && (yield* factory.binding(threadId))) return;
     const key = "t3-thread:" + threadId;
     // The graph only includes recent completions. Older links still own their threads.
     const { todos } = yield* byThread(io, threadId, environmentId, key);
@@ -83,29 +108,43 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
         prior.t3_threads?.some((link) => link.thread_id === threadId && link.role === "primary"))
     )
       return;
-    const id =
-      prior?.id ??
-      (yield* create(threadId, key, {
+    if (factory) {
+      const task = yield* (yield* factory.operator).create({
         title,
+        source_kind: "t3.thread:" + environmentId,
+        source_key: threadId,
+        created_by: factory.actor,
+        autonomy: "human",
+        lane: "product",
+        ...(description ? { brief: description } : {}),
         ...(landmark ? { landmark } : {}),
-        description,
-        triage_state: "intake",
-        t3_status: "ready",
-        domain: "factory",
-        kind,
-        priority: "p2",
-        mode: "probe",
-      }));
-    // Creation stores the legacy link. Only the thread endpoint persists its role.
-    yield* io
-      .todo("POST", "/" + encodeURIComponent(id) + "/threads", {
-        thread_id: threadId,
-        thread_title: threadTitle.slice(0, 300),
-        environment_id: environmentId,
-        role: "primary",
-        status: "ready",
-      })
-      .pipe(Effect.flatMap(receipt));
+      });
+      if (task.source_key !== threadId) return yield* invalid("Unexpected Factory intake receipt.");
+    } else {
+      const id =
+        prior?.id ??
+        (yield* create(threadId, key, {
+          title,
+          ...(landmark ? { landmark } : {}),
+          description,
+          triage_state: "intake",
+          t3_status: "ready",
+          domain: "factory",
+          kind,
+          priority: "p2",
+          mode: "probe",
+        }));
+      // Creation stores the legacy link. Only the thread endpoint persists its role.
+      yield* io
+        .todo("POST", "/" + encodeURIComponent(id) + "/threads", {
+          thread_id: threadId,
+          thread_title: threadTitle.slice(0, 300),
+          environment_id: environmentId,
+          role: "primary",
+          status: "ready",
+        })
+        .pipe(Effect.flatMap(receipt));
+    }
     // Manual intake only enrolls existing Factory threads. Recheck after network I/O.
     const [threadRow] = yield* sql<{
       interaction_mode: string;
@@ -119,12 +158,14 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
     }
   });
   const syncNames = Effect.fn("CheckInDeliveries.syncNames")(function* () {
+    const now = yield* nowIso;
     const rows = yield* sql<{
       thread_id: string;
       title: string;
-    }>`SELECT thread_id,title FROM factory_pending_renames`;
+    }>`SELECT thread_id,title FROM factory_pending_renames
+      WHERE dead_lettered_at IS NULL AND next_attempt_at<=${now}
+      ORDER BY next_attempt_at,thread_id LIMIT 50`;
     if (!rows.length) return;
-    const owner = yield* io.primaryOwner;
     yield* Effect.forEach(
       rows,
       ({ thread_id: id, title }) =>
@@ -133,13 +174,14 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
             title: string;
           }>`SELECT title FROM orchestration_v2_projection_threads
         WHERE thread_id=${id} AND deleted_at IS NULL`;
-          if (thread) {
-            if (thread.title !== title) return;
+          if (thread?.title === title && !(factory && (yield* factory.binding(id)))) {
+            const owner = yield* io.primaryOwner;
             const { todos } = yield* byThread(io, id, environmentId);
             const landmark = threadLandmark(title);
             const thread_title = title.slice(0, 300);
             for (const t of todos) {
               if (
+                (factory && taskDomain(t) === "factory") ||
                 t.owner !== owner ||
                 t.status === "done" ||
                 primaryTaskThread(t, environmentId) !== id
@@ -163,7 +205,14 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
             }
           }
           yield* sql`DELETE FROM factory_pending_renames WHERE thread_id=${id} AND title=${title}`;
-        }).pipe(Effect.catch(() => Effect.logDebug("Task title sync pending"))),
+        }).pipe(
+          retryDelivery(
+            sql,
+            "factory_pending_renames",
+            sql`thread_id=${id} AND title=${title}`,
+            now,
+          ),
+        ),
       { concurrency: 4, discard: true },
     );
   });
@@ -207,6 +256,7 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
     const primaryOwner = yield* io.primaryOwner;
     const { todos } = yield* byThread(io, threadId, environmentId);
     for (const task of todos) {
+      if (factory && taskDomain(task) === "factory") continue;
       if (task.owner !== primaryOwner || task.status === "done") continue;
       if (primaryTaskThread(task, environmentId) !== threadId) continue;
       if (typeof task.revision !== "number") return yield* invalid("Missing task revision.");

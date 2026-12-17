@@ -1,23 +1,32 @@
-import { randomUUID } from "node:crypto";
+import * as Deferred from "effect/Deferred";
+import * as Schema from "effect/Schema";
 import { CommandId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Random from "effect/Random";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
 import { digest } from "./BoardProjection.ts";
-import { variables, type Authority, type Binding } from "./FactoryAuthority.ts";
+import { proof, variables, type Authority, type Binding } from "./FactoryAuthority.ts";
 import type { API } from "./FactoryClient.ts";
 import * as Progress from "./FactoryProgress.ts";
 import { makeLaunchDefaults } from "./GraphActions.ts";
-import { invalid } from "./ThreadLedger.ts";
+import { encodeJson, FactoryError, invalid } from "./ThreadLedger.ts";
+
+const decode = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 export const makeLauncher = Effect.gen(function* () {
   const launch = yield* ThreadLaunchService;
   const defaults = yield* makeLaunchDefaults;
   return Effect.fn("Factory.launch")(function* (b: Binding, url: string) {
-    const { task, previous_attempt } = JSON.parse(b.lease_json) as API["Lease"];
+    const { task, previous_attempt } = (yield* decode(b.lease_json).pipe(
+      Effect.mapError(
+        (cause) =>
+          new FactoryError({ status: 400, message: "Invalid stored Factory lease data.", cause }),
+      ),
+    )) as API["Lease"];
     const workspace = task.repo?.split("/").at(-1) ?? task.project;
     if (!workspace) return yield* invalid("Factory task requires a repository or project.");
     const { launchOptions } = yield* defaults({
@@ -64,7 +73,7 @@ export const makeLauncher = Effect.gen(function* () {
         text: [
           "Execute this Factory work order in its isolated checkout. Preserve prior work and verify it before continuing.",
           "After shipping, call t3_factory_task complete with the same intent_id, pr_number and pr_url. Factory verifies the receipt and owns merge reconciliation.",
-          JSON.stringify({
+          encodeJson({
             title: task.title,
             brief: task.brief,
             acceptance: task.acceptance,
@@ -131,7 +140,12 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
   const heartbeat = Effect.fn("Factory.heartbeat")(function* (b: Binding) {
     let body: API["Heartbeat"];
     if (b.pending_json) {
-      body = JSON.parse(b.pending_json) as API["Heartbeat"];
+      body = (yield* decode(b.pending_json).pipe(
+        Effect.mapError(
+          (cause) =>
+            new FactoryError({ status: 400, message: "Invalid stored Factory lease data.", cause }),
+        ),
+      )) as API["Heartbeat"];
       body.boot_generation = identity.boot_generation;
     } else {
       const { activity, cycles, progress, diff, cursor, checkpoint, lastCommit } =
@@ -149,9 +163,11 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
         ...(lastCommit ? { last_commit_at: lastCommit } : {}),
         ...(progress ? { last_progress_at: progress } : {}),
       };
-      yield* sql`UPDATE factory_leases SET pending_json=${JSON.stringify(body)},cursor=${cursor},diff=${diff},progress=${progress} WHERE lease_id=${b.lease_id}`;
+      yield* sql`UPDATE factory_leases SET pending_json=${encodeJson(body)},cursor=${cursor},diff=${diff},progress=${progress} WHERE lease_id=${b.lease_id}`;
     }
+    yield* factory.checkOwner;
     const reply = yield* client.heartbeat(b.lease_id, body);
+    yield* factory.checkOwner;
     if (
       reply.accepted_seq !== body.seq ||
       !(Date.parse(reply.lease_expires_at) > (yield* Clock.currentTimeMillis)) ||
@@ -183,7 +199,9 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
         (yield* Clock.currentTimeMillis) + 45000 + Math.floor((yield* Random.next) * 10001),
       );
   });
-  const service = Effect.fn("Factory.serviceLease")(function* (b: Binding) {
+  const failures = new Map<string, { count: number; retryAt: number }>();
+  const service = Effect.fn("Factory.serviceLease")(function* (b: Binding, claimed: boolean) {
+    yield* factory.checkOwner;
     if (b.state === "revoked") {
       const row = yield* live(b.thread_id);
       if (row) yield* stop(b, "factory:revoke:" + b.thread_id, "Factory revoked this lease.");
@@ -201,10 +219,14 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
     // Keep heartbeating to receive an operator cancellation during reconciliation.
     if (factory.uncertain(b.lease_id) && b.state === "launching") return;
     if (b.state === "launching") {
+      if (!claimed && (yield* client.task(b.factory_task_id)).gate)
+        return yield* invalid("Waiting for launch gate resolution.");
       return yield* factory.launching(
         b.thread_id,
         Effect.gen(function* () {
+          yield* factory.checkOwner;
           yield* launch(b, client.url);
+          yield* factory.checkOwner;
           const [active] =
             yield* sql<Binding>`UPDATE factory_leases SET state='active' WHERE lease_id=${b.lease_id} AND state='launching' RETURNING *`;
           if (active) yield* heartbeat(active);
@@ -213,25 +235,79 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
     }
     if ((next.get(b.lease_id) ?? 0) <= (yield* Clock.currentTimeMillis)) yield* heartbeat(b);
   });
+  const isolated = Effect.fn("Factory.serviceOne")(function* (b: Binding, claimed = false) {
+    const prior = failures.get(b.lease_id);
+    if (
+      factory.draining() ||
+      (prior && b.state !== "revoked" && prior.retryAt > (yield* Clock.currentTimeMillis))
+    )
+      return;
+    yield* service(b, claimed).pipe(
+      Effect.tap(() => Effect.sync(() => failures.delete(b.lease_id))),
+      Effect.catchCause((cause) =>
+        Effect.gen(function* () {
+          if (factory.draining()) return;
+          const count = (prior?.count ?? 0) + 1;
+          failures.set(b.lease_id, {
+            count,
+            retryAt: (yield* Clock.currentTimeMillis) + Math.min(60_000, 5000 * 2 ** (count - 1)),
+          });
+          factory.markUncertain(b.lease_id);
+          yield* Effect.logWarning("Factory lease service failed", {
+            lease: b.lease_id,
+            count,
+            cause,
+          });
+          if (b.state === "launching") {
+            yield* Effect.gen(function* () {
+              const current = yield* factory.binding(b.thread_id);
+              if (current?.state !== "launching") return;
+              const task = yield* client.task(b.factory_task_id);
+              if (task.gate || factory.draining()) return;
+              yield* client.gate(task.id, {
+                expected_revision: task.revision,
+                proof: proof(b),
+                decision: {
+                  kind: "andon",
+                  question:
+                    "Launch failed. Check the local project and base revision before retrying.",
+                  options: [{ id: "retry", effect: "resume" }],
+                  recommended: "retry",
+                },
+              });
+            }).pipe(
+              Effect.catchCause(() =>
+                Effect.logWarning("Failed to raise launch gate. Retrying after reconciliation.", {
+                  lease: b.lease_id,
+                }),
+              ),
+            );
+          }
+        }),
+      ),
+    );
+  });
   const tick = Effect.fn("Factory.pull")(
     function* () {
       if (factory.draining()) return;
       if (!factory.connected() || factory.hasUncertain()) {
         yield* factory.reconcile();
         if (!factory.connected()) return;
-        if (!factory.hasUncertain()) next.clear();
+        if (!factory.hasUncertain() && !failures.size) next.clear();
       }
       const rows = yield* factory.inventory;
       for (const leaseId of next.keys())
         if (!rows.some((row) => row.lease_id === leaseId)) next.delete(leaseId);
-      yield* Effect.forEach(rows, service, { concurrency: 4, discard: true });
-      if (rows.some((b) => factory.uncertain(b.lease_id))) return;
+      for (const id of failures.keys())
+        if (!rows.some((b) => b.lease_id === id)) failures.delete(id);
+      yield* Effect.forEach(rows, (row) => isolated(row), { concurrency: 4, discard: true });
+      if (factory.draining()) return;
       for (
         let i = rows.length;
         i < factory.slots && factory.connected() && !factory.draining();
         i++
       ) {
-        claimId ??= randomUUID();
+        claimId ??= SecureRandom.uuidV4Unsafe();
         const lease = yield* client
           .claim({ ...identity, claim_id: claimId, lanes: ["repair", "product", "hardening"] })
           .pipe(
@@ -241,6 +317,7 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
               }),
             ),
           );
+        yield* factory.checkOwner;
         if (!lease) {
           claimId = undefined;
           break;
@@ -265,10 +342,10 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
           yield* sql<Binding>`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,
         fencing_token,attempt_num,autonomy,branch_name,lease_json) VALUES(${thread},${identity.environment_id},
         ${lease.task.id},${lease.lease_id},${lease.fencing_token},${lease.attempt_num},${lease.task.autonomy},
-        ${lease.branch_name ?? "work/" + thread},${JSON.stringify(lease)}) ON CONFLICT(lease_id) DO NOTHING RETURNING *`;
+        ${lease.branch_name ?? "work/" + thread},${encodeJson(lease)}) ON CONFLICT(lease_id) DO NOTHING RETURNING *`;
         claimId = undefined;
         if (!b || !factory.connected() || factory.draining()) break;
-        yield* service(b);
+        yield* isolated(b, true);
       }
     },
     Effect.onError(() => Effect.sync(factory.disconnect)),
@@ -281,5 +358,6 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
       Effect.andThen(Effect.sleep("5 seconds")),
     ),
   );
-  return { tick, run };
+  const loss = factory.loss;
+  return { tick, run: loss ? Effect.raceFirst(run, Deferred.await(loss)) : run };
 });

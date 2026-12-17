@@ -157,6 +157,7 @@ import Migration0143 from "./Migrations/143_FactoryModeSplit.ts";
 import Migration0144 from "./Migrations/144_IdempotentFactorySettlements.ts";
 
 import Migration10001 from "./Migrations/10001_FactoryUpstreamSeamCleanup.ts";
+import Migration10003 from "./Migrations/10003_FactoryDeliveryRetries.ts";
 import Migration10002 from "./Migrations/10002_FactoryLeases.ts";
 
 // Keep upstream filenames and ids through 9999. Existing installations already
@@ -319,11 +320,12 @@ const FIRST_FORK_ID = 10001;
 const fork = [
   [10001, "FactoryUpstreamSeamCleanup", Migration10001],
   [10002, "FactoryLeases", Migration10002],
+  [10003, "FactoryDeliveryRetries", Migration10003],
 ] as const;
 // Store incoming upstream 136–144 as -136…-144. Only the ledger key
 // differs. Apply in upstream order, never in numeric ledger-key order.
 const isLegacyFork = (id: number) => id >= 136 && id <= 144;
-const isFork = (id: number) => isLegacyFork(id) || id >= FIRST_FORK_ID;
+export const isFork = (id: number) => isLegacyFork(id) || id >= FIRST_FORK_ID;
 const ledgerId = (id: number) => (isLegacyFork(id) ? -id : id);
 const migrationEntries = [
   ...upstream.filter(([id]) => id < 136),

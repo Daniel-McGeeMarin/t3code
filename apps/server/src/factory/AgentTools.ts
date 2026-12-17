@@ -309,13 +309,24 @@ export const make = Effect.gen(function* () {
     }
     if (action === "create_subtask") {
       if (!parentTaskId || !input.title) return yield* invalid("Provide parentTaskId and title.");
-      const { title, description, priority, mode, project } = input;
+      const { title, priority, mode, project } = input;
+      const description = input.brief ?? input.description;
       const created = yield* ops.graphAction({
         environmentId,
         action: "attach_child",
         nodeId: parentTaskId,
         title,
         ...(description ? { description } : {}),
+        ...(input.acceptance ? { acceptance: input.acceptance } : {}),
+        ...(factory
+          ? {
+              intakeFields: {
+                ...(input.source_key ? { source_key: input.source_key } : {}),
+                ...(input.lane ? { lane: input.lane } : {}),
+                ...(input.autonomy ? { autonomy: input.autonomy } : {}),
+              },
+            }
+          : {}),
         ...(priority ? { priority } : {}),
         ...(mode ? { mode } : {}),
         ...(project ? { project } : {}),

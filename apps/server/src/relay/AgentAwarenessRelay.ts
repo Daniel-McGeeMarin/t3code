@@ -1001,7 +1001,7 @@ export const make = Effect.gen(function* () {
         for (const item of board.needsYou) {
           if (
             item.kind === "needs_human" &&
-            item.source === "threads" &&
+            (item.source === "threads" || item.id.startsWith("factory:")) &&
             item.raisedAt &&
             !item.staleEvidence &&
             !next.has(item.threadId)

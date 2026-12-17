@@ -5,6 +5,13 @@ import type * as Fiber from "effect/Fiber";
 import type * as Scope from "effect/Scope";
 import * as Tracer from "effect/Tracer";
 
+export class OwnershipLoss extends Context.Reference<Deferred.Deferred<void> | undefined>(
+  "t3/OwnershipLoss",
+  {
+    defaultValue: () => undefined,
+  },
+) {}
+
 export class ServerActivation extends Context.Reference<Effect.Effect<void> | undefined>(
   "t3/serverActivation",
   { defaultValue: () => undefined },

@@ -21,6 +21,8 @@ import { previewThreads } from "../threadRowPreviewThreads.ts";
 import { matchesGraphAction, readFocusServer, FocusRequestError } from "./factory.ts";
 import {
   addToRoster,
+  boardRoster,
+  lineupChange,
   factoryRegeneration,
   pinToQueueTop,
   unpinFromQueue,
@@ -154,6 +156,24 @@ function board(environmentId = a, needsYou: readonly FocusItem[] = []): FactoryO
     },
   };
 }
+it("uses the Factory seat order, including an empty lineup, and sends only task ids", () => {
+  const local = { ...DEFAULT_FACTORY_ROSTER_SETTINGS, locked: ["node:old"] };
+  const fromBoard = (lineup: string[]) =>
+    boardRoster(local, { ...board(), factoryBoard: { running: [], needsYou: [], lineup } });
+  const before = fromBoard(["second", "first"]);
+  const after = fromBoard([]);
+  expect(after.locked).toEqual([]);
+  const edit = lineupChange(a, before, after);
+  expect(edit).toEqual({
+    environmentId: a,
+    action: "set_lineup",
+    before: ["second", "first"],
+    after: [],
+  });
+  expect(matchesGraphAction(edit, { environmentId: a, nodeId: null })).toBe(true);
+  expect(boardRoster(local, null)).toBe(local);
+});
+
 const live = (data = board()): FocusServer => ({
   environmentId: data.environmentId,
   status: "live",
@@ -356,6 +376,24 @@ describe("Focus", () => {
     expect(supportsFocus([live()], b)).toBe(false);
     expect(supportsFocus([live()], a)).toBe(true);
   });
+  it("offers Factory gate choices and notifications even when the legacy feed is down", () => {
+    const request = {
+      ...item("factory:gate", "needs_human"),
+      source: "checkin" as const,
+      options: [{ id: "resume", label: "Resume", recommended: true, requireReason: false }],
+    };
+    const input = board(a, [request]);
+    const server = live({
+      ...input,
+      sources: { ...input.sources, checkin: { status: "offline", asOf: null } },
+      factoryBoard: { needsYou: ["gate"], running: [], lineup: [] },
+    });
+    expect(threadActions([server], request, null).current).toEqual({ item: request, fresh: true });
+    const tracker = createFocusInterruptTracker();
+    tracker([live()]);
+    expect(tracker([server])).toEqual([request]);
+  });
+
   it("keeps genuine requests, including overflow, and ignores passive alerts", () => {
     const decision = { ...item("choice", "decision"), options: item("action", "incident").options };
     const requests = [

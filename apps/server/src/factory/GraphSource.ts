@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import type { API } from "./FactoryClient.ts";
 import * as FactoryProjection from "./FactoryProjection.ts";
 import { compact } from "./ThreadLedger.ts";
 import { record } from "./CheckInSource.ts";
@@ -62,7 +63,7 @@ export const todo = Schema.Struct({
   unlocks_ids: ids,
   unlocks_count: Schema.optional(Schema.Int),
 });
-export type Todo = typeof todo.Type;
+export type Todo = typeof todo.Type & { readonly factoryTask?: API["Task"] };
 
 const readGraph = decode(
   "Check-In graph",
@@ -408,11 +409,7 @@ export function project(
     }
     (complete ? completedNodes : nodes).push({
       ...taskFields(t),
-      ...FactoryProjection.fields(
-        source.factory?.nodes.get(t.id),
-        t.mode,
-        thread?.status === "needs_human",
-      ),
+      ...FactoryProjection.fields(source.factory?.nodes.get(t.id), t.mode, thread?.status),
       detailLoaded: t.detail_loaded !== false,
       hasStarterPrompt: Boolean(
         t.has_starter_prompt || t.starter_prompt?.trim() || t.context_packet?.trim(),

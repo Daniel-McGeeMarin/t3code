@@ -430,6 +430,12 @@ describe("AgentAwarenessRelay", () => {
         assert.equal(publications.at(-1)?.state?.updatedAt, incident.raisedAt);
         yield* sync({ needsYou: [], sources, incidents: [{ ...watch, state: "FIX_VERIFIED" }] });
         assert.equal(publications.at(-1)?.state?.phase, "running");
+        yield* sync({
+          needsYou: [{ ...ask, id: "factory:example", source: "checkin" }],
+          sources,
+          incidents: [],
+        });
+        assert.equal(publications.at(-1)?.state?.phase, "waiting_for_input");
       }),
   );
   it.effect("publishes the parent as needing approval while its subagent waits", () =>

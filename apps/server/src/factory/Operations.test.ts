@@ -3634,6 +3634,13 @@ it.effect(
               doom_loop_warnings: ["eng"],
               auto_no_commit_over_2h: ["eng"],
             });
+          case "PUT /v1/lineup":
+            return send(JSON.parse(text));
+          case "POST /v1/tasks":
+          case "POST /v1/tasks/eng/subtasks":
+            return send({ ...running.task, ...JSON.parse(text), id: "new", blocked_by: [] });
+          case "POST /v1/tasks/eng/transition":
+            return send({ ...running.task, state: JSON.parse(text).state });
           case "GET /v1/tasks/eng":
             return send(running.task);
           case "PATCH /v1/tasks/eng":
@@ -3644,7 +3651,7 @@ it.effect(
             return send({}, { status: 404 });
         }
       });
-      const { ops, options, writes, sql } = yield* setup.pipe(
+      const { ops, tools, options, writes, sql } = yield* setup.pipe(
         Effect.provide(Authority.layer),
         Effect.provideService(HostProcess.Environment, {
           GRAPHIDE_FACTORY_URL: url + "/",
@@ -3661,6 +3668,7 @@ it.effect(
           title: "Follow up",
           status: "open",
           domain: "personal",
+          revision: 3,
           depends_on: ["eng"],
         },
       ];
@@ -3761,6 +3769,11 @@ it.effect(
         auth: "Bearer operator",
         body: { expected_revision: 6, autonomy: "human" },
       });
+      const gateItem = strip.needsYou.find((item) => item.id === "factory:eng")!;
+      expect(gateItem.options).toMatchObject([{ id: "go", recommended: true }]);
+      yield* ops.action({ ...gateItem, optionId: "go" });
+      expect(requests.at(-1)?.path).toBe("POST /v1/tasks/eng/gate/resolve");
+      yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES('root','agent',${time})`;
       const resolve = {
         environmentId,
         action: "resolve_gate",
@@ -3783,13 +3796,104 @@ it.effect(
           note: "Verified",
         },
       });
+      expect(yield* sql`SELECT * FROM thread_alerts WHERE source='agent'`).toEqual([]);
+      yield* ops.graphAction({ action: "set_lineup", environmentId, before: ["eng"], after: [] });
+      expect(requests.at(-1)).toMatchObject({ path: "PUT /v1/lineup", body: { task_ids: [] } });
+      yield* ops.graphAction({
+        action: "create",
+        environmentId,
+        domain: "factory",
+        title: "New work",
+      });
+      expect(requests.at(-1)).toMatchObject({ path: "POST /v1/tasks", auth: "Bearer operator" });
+      yield* ops.graphAction({
+        action: "attach_child",
+        environmentId,
+        nodeId: "eng",
+        title: "New work",
+      });
+      expect(requests.at(-1)?.path).toBe("POST /v1/tasks/eng/subtasks");
+      const unleased = ThreadId.make("unleased");
+      yield* tools.task(unleased, {
+        action: "create_subtask",
+        parentTaskId: "eng",
+        title: "Child",
+        brief: "Verify",
+        acceptance: "Passing",
+        autonomy: "auto",
+        lane: "repair",
+        source_key: "child",
+      });
+      expect(requests.at(-1)).toMatchObject({
+        path: "POST /v1/tasks/eng/subtasks",
+        auth: "Bearer operator",
+        body: {
+          brief: "Verify",
+          acceptance: "Passing",
+          autonomy: "auto",
+          lane: "repair",
+          source_key: "child",
+        },
+      });
+      yield* tools.task(unleased, { action: "park", taskId: "eng" });
+      expect(requests.at(-1)).toMatchObject({
+        path: "POST /v1/tasks/eng/transition",
+        body: { state: "parked" },
+      });
+      expect((yield* tools.lineup(unleased, { action: "read" })).factoryRoster.locked).toEqual([
+        "node:eng",
+      ]);
+      yield* tools.lineup(unleased, { action: "remove", taskId: "eng" });
+      expect(requests.at(-1)).toMatchObject({ path: "PUT /v1/lineup", body: { task_ids: [] } });
+      for (const [action, state] of [
+        ["promote", "ready"],
+        ["park", "parked"],
+        ["unpark", "received"],
+        ["done", "done"],
+      ] as const) {
+        yield* ops.graphAction({ action, environmentId, nodeId: "eng" });
+        expect(requests.at(-1)).toMatchObject({
+          path: "POST /v1/tasks/eng/transition",
+          body: { state, expected_revision: 6 },
+        });
+      }
+      expect(
+        yield* ops.graphAction({
+          action: "set_domain",
+          environmentId,
+          nodeId: "personal",
+          domain: "factory",
+          expectedRevision: 3,
+        }),
+      ).toMatchObject({ nodeId: "new" });
+      expect(requests.at(-1)).toMatchObject({
+        path: "POST /v1/tasks",
+        body: { source_kind: "t3.personal", source_key: "personal" },
+      });
       expect(writes).toEqual([]);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.settledOverride','settled') WHERE thread_id='root'`;
+      yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES('root','agent',${time})`;
+      options.peers.push({
+        id: "incident",
+        kind: "incident",
+        domain: "factory",
+        title: "Repair",
+        status: "open",
+      });
       offline = true;
       const partial = yield* ops.graph(true);
       expect(partial.factoryHealth).toMatchObject({
         connected: false,
         items: [{ severity: "critical" }],
       });
-      expect(partial.nodes.some((n) => n.id === "eng")).toBe(true);
+      expect(partial.nodes.some((n) => n.kind === "incident")).toBe(true);
+      expect(partial.nodes.find((n) => n.id === "eng")).toMatchObject({
+        threadStatus: "settled",
+        escalated: false,
+      });
+      offline = false;
+      yield* TestClock.adjust("16 seconds");
+      expect((yield* ops.strip()).factoryHealth?.escalatedCount).toBe(0);
+      expect((yield* ops.strip()).factoryBoard?.needsYou).toEqual([]);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

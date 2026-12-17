@@ -135,6 +135,9 @@ export function matchesGraphAction(input: FactoryGraphAction, result: FactoryGra
   if (input.action === "incident_chat") return result.nodeId === null && !!result.threadId;
   if (result.environmentId !== input.environmentId) return false;
   if (input.action === "triage") return !!result.runId;
+  if (input.action === "start" && result.queued) return result.nodeId === input.nodeId;
+  if (input.action === "set_lineup") return result.nodeId === null;
+  if (input.action === "set_domain" && input.domain === "factory") return !!result.nodeId;
   if ("generation" in input) return result.nodeId === null;
   if ("taskId" in input) return result.nodeId === input.taskId;
   if ("title" in input) return !!result.nodeId;

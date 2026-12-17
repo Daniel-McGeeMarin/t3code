@@ -7,6 +7,8 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import { taskRosterKey } from "@t3tools/shared/factoryRoster";
+import type { Authority } from "./FactoryAuthority.ts";
 import { decode, type SourceIO } from "./SourceIO.ts";
 import { FactoryError, invalid } from "./ThreadLedger.ts";
 
@@ -56,6 +58,7 @@ export const make = Effect.fn("FactoryLineup.make")(function* (
   mirror: (
     factoryRoster: FactoryRosterSettings,
   ) => Effect.Effect<ServerSettings, ServerSettingsError>,
+  factory?: Pick<Authority, "client" | "operator">,
 ) {
   const lock = yield* Semaphore.make(1);
   const [latest, invalidate] = yield* Effect.cachedInvalidateWithTTL(
@@ -72,6 +75,24 @@ export const make = Effect.fn("FactoryLineup.make")(function* (
     local: FactoryRosterSettings,
     change?: Change,
   ) {
+    if (factory) {
+      const { task_ids } = (yield* factory.client.board()).lineup;
+      const current = {
+        ...local,
+        size: Math.max(local.size, task_ids.length),
+        locked: task_ids.map(taskRosterKey),
+      };
+      const next = change ? change(current) : current;
+      if (typeof next === "string") return yield* invalid(next);
+      if (Equal.equals(next.locked, current.locked)) return next;
+      if (next.locked.some((key) => !/^node:[a-zA-Z0-9_-]+$/.test(key)))
+        return yield* invalid("Only Factory tasks can hold a seat.");
+      const ids = next.locked.map((key) => key.slice("node:".length));
+      const saved = yield* (yield* factory.operator).setLineup(ids);
+      if (!Equal.equals(saved.task_ids, ids))
+        return yield* invalid("Factory did not confirm the lineup.");
+      return next;
+    }
     if (change) yield* invalidate;
     for (let retry = 0; ; retry++) {
       const remote = yield* latest.pipe(
@@ -85,15 +106,10 @@ export const make = Effect.fn("FactoryLineup.make")(function* (
           status: 503,
           message: "Could not confirm the latest lineup.",
         });
-      const seed =
-        remote?.revision === 0 &&
-        !remote.lineup.locked.length &&
-        !remote.lineup.queuePinned?.length &&
-        (local.locked.length || local.queuePinned?.length);
-      const current = seed || !remote ? local : remote.lineup;
+      const current = remote?.lineup ?? local;
       const lineup = change ? change(current) : current;
       if (typeof lineup === "string") return yield* invalid(lineup);
-      if (!remote || (!seed && Equal.equals(remote.lineup, lineup))) return lineup;
+      if (!remote || Equal.equals(remote.lineup, lineup)) return lineup;
       const saved = yield* io
         .checkin("PUT", path, { lineup, expected_revision: remote.revision })
         .pipe(
@@ -110,7 +126,8 @@ export const make = Effect.fn("FactoryLineup.make")(function* (
   const update = Effect.fn("FactoryLineup.update")(function* (change: Change | undefined) {
     const local = (yield* getSettings).factoryRoster;
     const confirmed = yield* resolve(local, change);
-    if (!Equal.equals(local, confirmed)) yield* mirror(confirmed);
+    const preferences = factory ? { ...confirmed, locked: [] } : confirmed;
+    if (!Equal.equals(local, preferences)) yield* mirror(preferences);
     return confirmed;
   }, lock.withPermits(1));
   return { read: update(undefined), update, resolve, serialized: lock.withPermits(1) };

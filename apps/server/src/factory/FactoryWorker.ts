@@ -33,6 +33,21 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
     timeToLive: "15 seconds",
     lookup: (ids: string) => GraphSource.load(io, ids.split(",")),
   });
+  const factoryTasks = yield* Cache.make({
+    capacity: 1000,
+    timeToLive: "15 seconds",
+    lookup: (id: string) =>
+      factory
+        ? factory.client.task(id).pipe(
+            Effect.map((t) => t.id === id && t.state === "done"),
+            Effect.catchIf(
+              (e) => e.status === 404,
+              () => Effect.succeed(null),
+            ),
+          )
+        : Effect.succeed(null),
+  });
+  let stageCursor = 0;
   const enroll = yield* ManualIntake.make(deliveries);
   const settle = Effect.fn("FactoryWorker.settle")(function* (
     threadId: string,
@@ -93,7 +108,7 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
         JOIN orchestration_v2_projection_threads t ON t.thread_id=a.consumer
         WHERE a.done_at IS NULL AND a.park_attempted=0 AND a.artifact_id IS NULL AND a.deadline>${now}
         AND t.deleted_at IS NULL AND t.archived_at IS NULL AND json_extract(t.payload_json,'$.settledOverride') IS NOT 'settled'
-        ORDER BY a.deadline LIMIT 50`;
+        ORDER BY a.deadline,a.rowid LIMIT 50`;
     const parked = new Set<string>();
     for (const w of toPark) {
       if (!parked.has(w.consumer) && (!w.snoozedUntil || w.snoozedUntil <= now)) {
@@ -112,52 +127,67 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
       thread_id: string;
       settled_at: string;
       finish_linked: number;
-    }>`SELECT * FROM factory_settlements WHERE receipt_json IS NULL AND thread_id IN (SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL) LIMIT 50`;
+    }>`SELECT * FROM factory_settlements WHERE receipt_json IS NULL AND dead_lettered_at IS NULL
+       AND next_attempt_at<=${now} AND thread_id IN (SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL)
+       ORDER BY next_attempt_at,settled_at,thread_id LIMIT 50`;
     for (const row of pending)
-      yield* report(settle(row.thread_id, row.settled_at, !!row.finish_linked));
+      yield* settle(row.thread_id, row.settled_at, !!row.finish_linked).pipe(
+        CheckInDeliveries.retryDelivery(
+          sql,
+          "factory_settlements",
+          sql`thread_id=${row.thread_id} AND settled_at=${row.settled_at} AND receipt_json IS NULL`,
+          now,
+        ),
+      );
     const waits = yield* sql<CheckInDeliveries.Wait>`
       SELECT a.*,json_extract(l.check_json,'$.ref') ref FROM factory_awaits a
       JOIN orchestration_v2_projection_threads t ON t.thread_id=a.consumer AND t.deleted_at IS NULL AND t.archived_at IS NULL
       LEFT JOIN thread_ledger l ON a.producer=l.thread_id AND l.id=a.artifact_id
-      WHERE a.done_at IS NULL AND (a.todo_id IS NULL OR a.artifact_id IS NOT NULL OR
+      WHERE a.done_at IS NULL AND a.dead_lettered_at IS NULL AND a.next_attempt_at<=${now} AND (a.todo_id IS NULL OR a.artifact_id IS NOT NULL OR
         (a.breached_at IS NULL AND a.deadline<=${now}))
-      ORDER BY (a.artifact_id IS NULL AND a.deadline>${now}),a.deadline LIMIT 50`;
+      ORDER BY (a.artifact_id IS NULL AND a.deadline>${now}),a.next_attempt_at,a.deadline,a.rowid LIMIT 50`;
     for (const w of waits)
-      yield* report(
-        Effect.gen(function* () {
-          const key = ThreadLedger.encodeJson([w.consumer, w.producer, w.name]);
-          const condition = sql`consumer=${w.consumer} AND producer=${w.producer} AND name=${w.name}`;
-          if (!w.artifact_id && (w.deadline > now || w.breached_at !== null)) {
-            if (!w.todo_id) yield* deliveries.register(w);
-            return;
-          }
-          const delivery = w.artifact_id ? "delivery" : "breach";
-          const dispatchKey = "factory:" + delivery + ":" + key;
-          const text = w.artifact_id
-            ? `Artifact ${w.name} delivered by thread:${w.producer}#${w.artifact_id} · ${w.ref}`
-            : `Deadline reached waiting for ${w.name} from thread:${w.producer}.`;
-          yield* dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(dispatchKey),
-            messageId: MessageId.make(dispatchKey),
-            threadId: ThreadId.make(w.consumer),
-            createdBy: "agent",
-            creationSource: "server",
-            text,
-            attachments: [],
-            dispatchMode: { type: "queue_after_active" },
-          });
-          if (!w.artifact_id) {
-            yield* sql`UPDATE factory_awaits SET breached_at=${now} WHERE ${condition} AND artifact_id IS NULL AND breached_at IS NULL`;
-            return;
-          }
-          const todo = w.todo_id ?? (w.source_key ? yield* deliveries.register(w) : null);
-          if (todo) yield* deliveries.finish(todo, text);
-          else if (w.source_key) return;
-          yield* sql`UPDATE factory_awaits SET done_at=${now} WHERE ${condition} AND artifact_id=${w.artifact_id} AND done_at IS NULL`;
-        }),
+      yield* Effect.gen(function* () {
+        const key = ThreadLedger.encodeJson([w.consumer, w.producer, w.name]);
+        const condition = sql`consumer=${w.consumer} AND producer=${w.producer} AND name=${w.name}`;
+        if (!w.artifact_id && (w.deadline > now || w.breached_at !== null)) {
+          if (!w.todo_id) yield* deliveries.register(w);
+          return;
+        }
+        const delivery = w.artifact_id ? "delivery" : "breach";
+        const dispatchKey = "factory:" + delivery + ":" + key;
+        const text = w.artifact_id
+          ? `Artifact ${w.name} delivered by thread:${w.producer}#${w.artifact_id} · ${w.ref}`
+          : `Deadline reached waiting for ${w.name} from thread:${w.producer}.`;
+        yield* dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(dispatchKey),
+          messageId: MessageId.make(dispatchKey),
+          threadId: ThreadId.make(w.consumer),
+          createdBy: "agent",
+          creationSource: "server",
+          text,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+        });
+        if (!w.artifact_id) {
+          yield* sql`UPDATE factory_awaits SET breached_at=${now} WHERE ${condition} AND artifact_id IS NULL AND breached_at IS NULL`;
+          return;
+        }
+        const todo = w.todo_id ?? (w.source_key ? yield* deliveries.register(w) : null);
+        if (todo) yield* deliveries.finish(todo, text);
+        else if (w.source_key) return;
+        yield* sql`UPDATE factory_awaits SET done_at=${now} WHERE ${condition} AND artifact_id=${w.artifact_id} AND done_at IS NULL`;
+      }).pipe(
+        CheckInDeliveries.retryDelivery(
+          sql,
+          "factory_awaits",
+          sql`consumer=${w.consumer} AND producer=${w.producer} AND name=${w.name} AND artifact_id IS ${w.artifact_id} AND done_at IS NULL`,
+          now,
+        ),
       );
     const stageWaits = yield* sql<{
+      cursor: number;
       thread_id: string;
       waiting_on: string;
       waiting_on_kind: "delegate" | "thread" | "todo";
@@ -165,7 +195,7 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
       check_after: string | null;
       updated_at: string;
     }>`
-      SELECT s.thread_id, s.waiting_on, s.waiting_on_kind, s.waiting_on_ref, s.check_after, s.updated_at
+      SELECT s.rowid cursor, s.thread_id, s.waiting_on, s.waiting_on_kind, s.waiting_on_ref, s.check_after, s.updated_at
       FROM thread_stages s
       JOIN orchestration_v2_projection_threads t ON t.thread_id = s.thread_id
       WHERE s.stage = 'waiting'
@@ -176,15 +206,26 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
         AND t.archived_at IS NULL
         AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
         AND json_extract(t.payload_json, '$.settledAt') IS NULL
-      ORDER BY s.updated_at, s.rowid LIMIT 50`;
+      ORDER BY s.rowid<=${stageCursor}, s.rowid LIMIT 50`;
+    stageCursor = stageWaits.at(-1)?.cursor ?? 0;
     if (stageWaits.length > 0) {
       const ids = stageWaits.flatMap((w) =>
         w.waiting_on_kind === "todo" && /^[a-zA-Z0-9_-]{1,128}$/.test(w.waiting_on_ref.trim())
           ? [w.waiting_on_ref.trim()]
           : [],
       );
-      const doneTodos = ids.length
-        ? yield* Cache.get(graphSnapshots, ids.join(",")).pipe(
+      const states = yield* Effect.forEach(
+        [...new Set(ids)],
+        (id) =>
+          Cache.get(factoryTasks, id).pipe(
+            Effect.orElseSucceed(() => false),
+            Effect.map((done) => [id, done] as const),
+          ),
+        { concurrency: 4 },
+      );
+      const personal = states.filter(([, done]) => done === null).map(([id]) => id);
+      const doneTodos = personal.length
+        ? yield* Cache.get(graphSnapshots, personal.join(",")).pipe(
             Effect.map(
               (data) =>
                 new Set(
@@ -196,6 +237,10 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
             Effect.orElseSucceed(() => new Set<string>()),
           )
         : new Set<string>();
+      for (const [id, done] of states) {
+        if (done) doneTodos.add(id);
+        else if (done === false) doneTodos.delete(id);
+      }
       for (const w of stageWaits) {
         const ref = w.waiting_on_ref.trim().replace(/^thread:/, "");
         let resolved = false;

@@ -327,17 +327,25 @@ export function withFactory(
   }
   for (const node of remote?.needsYou ?? []) {
     const item = local(node);
-    if (!item || needsYou.some((i) => i.threadId === item.threadId && i.kind === "needs_human"))
-      continue;
     const { gate } = node.task;
+    if (!item || !gate) continue;
+    const duplicate = needsYou.findIndex(
+      (i) => i.threadId === item.threadId && i.kind === "needs_human" && i.source === "threads",
+    );
+    if (duplicate >= 0 && gate.kind === "andon") needsYou.splice(duplicate, 1);
     needsYou.push({
       ...item,
       revision: String(node.task.revision),
       kind: "needs_human",
-      recommendation: gate?.question ?? "Review this Factory task.",
+      recommendation: gate.question,
       consequenceOfDelay: "",
-      ...(gate ? { raisedAt: gate.raised_at } : {}),
-      options: [],
+      raisedAt: gate.raised_at,
+      options: gate.options.map(({ id, effect }) => ({
+        id,
+        label: id === effect ? id : id + " (" + effect + ")",
+        recommended: id === gate.recommended,
+        requireReason: false,
+      })),
       incidentId: null,
     });
   }

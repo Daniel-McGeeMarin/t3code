@@ -10,6 +10,12 @@ import {
   type FactoryOpsStrip,
   type FocusTask,
 } from "@t3tools/contracts";
+import {
+  addToRoster,
+  removeFromRoster,
+  setRosterSize,
+  taskRosterKey,
+} from "@t3tools/shared/factoryRoster";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -66,19 +72,24 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   const lock = yield* Semaphore.make(1);
   const settings = yield* ServerSettingsService;
   const lineup =
-    settings.factoryLineup ??
-    (yield* FactoryLineup.make(io, settings.getSettings, (factoryRoster) =>
-      settings.updateSettings({ factoryRoster }),
+    (!factory ? settings.factoryLineup : undefined) ??
+    (yield* FactoryLineup.make(
+      io,
+      settings.getSettings,
+      (factoryRoster) => settings.updateSettings({ factoryRoster }),
+      factory,
     ));
   const loadSnapshot = Effect.gen(function* () {
-    const roster = yield* lineup.read.pipe(Effect.orElseSucceed(() => null));
+    const roster = factory ? null : yield* lineup.read.pipe(Effect.orElseSucceed(() => null));
     const ids =
       roster?.locked.flatMap((key) => /^node:([a-zA-Z0-9_-]{1,128})$/.exec(key)?.slice(1) ?? []) ??
       [];
     const source: Source = factory
       ? yield* Effect.all(
           [
-            load(io, ids),
+            load(io, ids).pipe(
+              Effect.orElseSucceed((): Source => ({ ok: true, nodes: [], edges: [] })),
+            ),
             FactoryProjection.read(factory.client).pipe(
               Effect.provideService(SqlClient.SqlClient, sql),
             ),
@@ -88,7 +99,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
           Effect.map(([personal, engineering]) => FactoryProjection.join(personal, engineering)),
         )
       : yield* load(io, ids);
-    return { ...source, lockedIds: new Set(ids) };
+    return { ...source, lockedIds: new Set(source.factory?.board?.lineup.task_ids ?? ids) };
   });
   const [snapshot, clear] = yield* Effect.cachedInvalidateWithTTL(loadSnapshot, "15 seconds");
   const apply = yield* GraphActions.make(
@@ -130,6 +141,10 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   });
   const report = Effect.fn("FactoryGraph.report")(function* (nodeId: string) {
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(nodeId)) return yield* invalid("Choose a task.");
+    if (factory) {
+      const row = tasks(yield* snapshot).find((t) => t.id === nodeId);
+      if (row?.factoryTask) return yield* briefs.fallback(environmentId, row, localIds(row)[0]);
+    }
     return yield* storedReport(nodeId).pipe(
       Effect.catchIf(
         (error) => error.status !== 401,
@@ -150,31 +165,40 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     );
   });
 
-  const enrich = Effect.fn("FactoryGraph.enrich")(function* (
+  const localThreads = Effect.fn("FactoryGraph.localThreads")(function* (
     data: Source,
-    includeParked = true,
-    neighborhood = false,
+    now: string,
   ) {
-    const now = yield* nowIso;
     const items = tasks(data);
     const ids = [...new Set(items.flatMap(localIds))];
     const rows = ids.length
       ? yield* sql<LocalThread>`
       SELECT t.thread_id id,t.title title,p.title project,t.updated_at updatedAt,s.stage,t.is_factory isFactory,
         CASE WHEN t.archived_at IS NOT NULL THEN 'archived'
-          WHEN EXISTS (SELECT 1 FROM thread_alerts a WHERE a.thread_id=t.thread_id AND a.source='agent') THEN 'needs_human'
           WHEN json_extract(t.payload_json,'$.settledOverride')='settled' OR json_extract(t.payload_json,'$.settledAt') IS NOT NULL THEN 'settled'
+          WHEN EXISTS (SELECT 1 FROM thread_alerts a WHERE a.thread_id=t.thread_id AND a.source='agent') THEN 'needs_human'
           WHEN json_extract(t.payload_json,'$.snoozedUntil')>${now} THEN 'snoozed'
           ELSE coalesce((SELECT r.status FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1),'idle') END status
       FROM orchestration_v2_projection_threads t LEFT JOIN projection_projects p ON t.project_id=p.project_id
       LEFT JOIN thread_stages s ON s.thread_id=t.thread_id
       WHERE t.deleted_at IS NULL AND t.thread_id IN (SELECT value FROM json_each(${encodeJson(ids)}))`
       : [];
+    return new Map(rows.map((t) => [t.id, t]));
+  });
+  const enrich = Effect.fn("FactoryGraph.enrich")(function* (
+    data: Source,
+    includeParked = true,
+    neighborhood = false,
+  ) {
+    const now = yield* nowIso;
+    const local = yield* localThreads(data, now);
     return project(
-      data,
+      data.factory
+        ? { ...data, factory: FactoryProjection.attention(data.factory, local, environmentId) }
+        : data,
       environmentId,
       now,
-      new Map(rows.map((t) => [t.id, t])),
+      local,
       includeParked,
       neighborhood,
     );
@@ -183,8 +207,31 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(nodeId)) return yield* invalid("Choose a task.");
     if (factory) {
       const data = yield* snapshot;
-      if (data.factory?.nodes.has(nodeId)) {
-        const view = yield* enrich(data);
+      let source: Source = data;
+      const remote = data.factory;
+      if (remote && !tasks(data).some((t) => t.id === nodeId)) {
+        if (
+          [...remote.nodes.values()].some(
+            (n) => n.task.source_kind === "t3.personal" && n.task.source_key === nodeId,
+          )
+        )
+          return yield* invalid("This task moved to Factory. Refresh the graph.");
+        const task = yield* factory.client.task(nodeId).pipe(
+          Effect.catchIf(
+            (e) => e.status === 404,
+            () => Effect.succeed(null),
+          ),
+        );
+        if (task) {
+          if (task.id !== nodeId) return yield* invalid("Unexpected Factory task.");
+          source = FactoryProjection.join(
+            { ok: true, nodes: [], edges: [] },
+            { ...remote, nodes: new Map([[nodeId, FactoryProjection.detail(task)]]) },
+          );
+        }
+      }
+      if (source.factory?.nodes.has(nodeId)) {
+        const view = yield* enrich(source);
         const node = [...view.nodes, ...view.completedNodes].find((n) => n.id === nodeId)!;
         return {
           environmentId,
@@ -194,7 +241,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       }
     }
     const { todo } = yield* io.todo("GET", "/" + nodeId).pipe(Effect.flatMap(receipt));
-    if (factory && !FactoryProjection.personal(todo))
+    if (factory && !FactoryProjection.fromCheckIn(todo))
       return yield* new FactoryError({ status: 404, message: "Factory task not found." });
     if (todo.id !== nodeId) return yield* invalid("Unexpected task identity.");
     const view = yield* enrich(
@@ -267,7 +314,9 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     const start = Number(offset?.[1] ?? 0);
     if (source.factory && domain !== "factory") {
       // Emit Factory results first, then paginate Check-In with its own opaque cursor.
-      const engineering = matches.filter((n) => source.factory?.nodes.has(n.id));
+      const engineering = matches.filter(
+        (n) => source.factory?.nodes.has(n.id) || n.kind === "incident",
+      );
       const after = cursor && !offset ? cursor : undefined;
       const items = after ? [] : engineering.slice(start, start + limit);
       const remaining = limit - items.length;
@@ -278,8 +327,14 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       );
       if (personal) {
         if (remaining) {
+          const moved = new Set(
+            [...source.factory.nodes.values()]
+              .filter(({ task }) => task.source_kind === "t3.personal")
+              .map(({ task }) => task.source_key),
+          );
           const rows = personal.items.filter(
-            (t) => FactoryProjection.personal(t) && !source.factory?.nodes.has(t.id),
+            (t) =>
+              FactoryProjection.personal(t) && !source.factory?.nodes.has(t.id) && !moved.has(t.id),
           );
           const result = yield* enrich(
             { ok: true, nodes: rows.map(FactoryProjection.asPersonal), edges: [] },
@@ -322,6 +377,14 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     };
   });
   const linkedTaskId = Effect.fn("FactoryGraph.linkedTaskId")(function* (thread: ThreadId) {
+    if (factory) {
+      const data = yield* snapshot;
+      const owned = tasks(data).filter(
+        (t) =>
+          t.factoryTask && primaryTaskThread(t, environmentId) === thread && t.status !== "done",
+      );
+      if (owned.length) return owned.length === 1 ? owned[0]?.id : undefined;
+    }
     const owner = yield* io.primaryOwner;
     const { todos } = yield* byThread(io, thread, environmentId);
     const primary = todos.filter(
@@ -349,7 +412,9 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       slots.cap === cap;
     return {
       ...view,
-      primaryOwner: yield* io.primaryOwner,
+      primaryOwner: yield* factory
+        ? io.primaryOwner.pipe(Effect.orElseSucceed(() => factory.actor))
+        : io.primaryOwner,
       environmentId,
       updatedAt: now,
       intakeCount: view.intakeCount + handoffs,
@@ -375,7 +440,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   const readLinks = Effect.fn("FactoryGraph.readLinks")(function* (strict = false) {
     const data = yield* strict ? snapshot.pipe(Effect.asSome) : snapshot.pipe(Effect.option);
     const now = yield* nowIso;
-    const primaryOwner = yield* strict
+    const primaryOwner = yield* strict && !factory
       ? io.primaryOwner
       : io.primaryOwner.pipe(Effect.orElseSucceed(() => null));
     const fixes = new Map<string, string>();
@@ -479,18 +544,19 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         };
         if (
           domain === "factory" &&
-          (!data.value.factory || data.value.factory.nodes.get(t.id)?.display.runnable) &&
-          allLinks.length === 0 &&
-          active &&
-          t.status !== "snoozed" &&
-          t.status !== "blocked" &&
-          t.kind !== "incident" &&
-          t.kind !== "errand" &&
-          !blocked.has(t.id) &&
-          (Boolean(t.crammed_at || t.queue_top_at) ||
-            (t.triage_state !== "intake" &&
-              t.kind !== "goal" &&
-              (t.status === "open" || t.status === "ready" || t.status === "active")))
+          (data.value.factory?.board?.lineup.task_ids.includes(t.id) ||
+            ((!data.value.factory || data.value.factory.nodes.get(t.id)?.display.runnable) &&
+              active &&
+              t.status !== "snoozed" &&
+              t.status !== "blocked" &&
+              t.kind !== "incident" &&
+              t.kind !== "errand" &&
+              !blocked.has(t.id) &&
+              (Boolean(t.crammed_at || t.queue_top_at) ||
+                (t.triage_state !== "intake" &&
+                  t.kind !== "goal" &&
+                  (t.status === "open" || t.status === "ready" || t.status === "active"))))) &&
+          allLinks.length === 0
         ) {
           readyTasks.push(taskRow);
         } else if (
@@ -537,7 +603,14 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       (t, i) => Boolean(t.crammedAt || t.queueTopAt) || i < 48,
     );
     return {
-      factorySnapshot: data._tag === "Some" ? data.value.factory : undefined,
+      factorySnapshot:
+        data._tag === "Some" && data.value.factory
+          ? FactoryProjection.attention(
+              data.value.factory,
+              yield* localThreads(data.value, yield* nowIso),
+              environmentId,
+            )
+          : undefined,
       linked,
       taskLinks: [...links.values()],
       readyTasks: surfacedTasks,
@@ -623,11 +696,42 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     );
   });
   const action = Effect.fn("FactoryGraph.action")(function* (input: GraphActions.GraphAction) {
+    if (input.action === "set_lineup") {
+      if (!factory) return yield* invalid("Factory is unavailable.");
+      yield* lineup
+        .update((current) => {
+          if (
+            current.locked.length !== input.before.length ||
+            current.locked.some((key, i) => key !== "node:" + input.before[i])
+          )
+            return "The lineup changed. Refresh before editing.";
+          const locked = input.after.map(taskRosterKey);
+          const size = Math.max(input.size ?? current.size, locked.length);
+          let next = setRosterSize(current, size);
+          for (const key of current.locked)
+            if (!locked.includes(key)) next = removeFromRoster(next, key);
+          for (const key of locked) next = addToRoster(next, key);
+          return { ...next, locked };
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new FactoryError({
+                cause,
+                status: 409,
+                message: "Could not confirm the Factory lineup. Refresh before editing.",
+              }),
+          ),
+          Effect.ensuring(clear),
+        );
+      return { environmentId, nodeId: null };
+    }
     return yield* apply(input).pipe(Effect.ensuring(clear), Effect.ensuring(io.clearBoard));
   }, lock.withPermits(1));
   return {
     read,
     factoryEnabled: !!factory,
+    clear,
     lineup,
     linkedTaskId,
     getTask,

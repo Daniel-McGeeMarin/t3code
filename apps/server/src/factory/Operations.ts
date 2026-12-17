@@ -234,6 +234,29 @@ export const make = Effect.gen(function* () {
         message: "This request belongs to another server.",
       });
     }
+    if (input.id.startsWith("factory:")) {
+      const board = yield* strip();
+      const item = board.needsYou.find((i) => i.id === input.id && i.threadId === input.threadId);
+      if (
+        !item ||
+        item.revision !== input.revision ||
+        !item.options.some((o) => o.id === input.optionId)
+      )
+        return yield* new FactoryError({
+          status: 409,
+          message: "Factory gate changed. Refresh before answering.",
+        });
+      const note = input.note ?? input.reason;
+      yield* dependencyGraph.action({
+        action: "resolve_gate",
+        environmentId,
+        taskId: item.id.slice("factory:".length),
+        expectedRevision: Number(item.revision),
+        optionId: input.optionId,
+        ...(note ? { note } : {}),
+      });
+      return { environmentId, threadId: item.threadId };
+    }
     const local = yield* load("local");
     // Guard the question's live binding, never a choice name supplied by the client.
     // Ordinary workflows may share a thread with a mitigation request.
@@ -241,7 +264,10 @@ export const make = Effect.gen(function* () {
       Pager.isPagerAction(input.id) ||
       local.targets.get(input.id)?.type === "undo" ||
       local.workflows.some((q) => q.id === input.id && q.requiresIncident);
-    if (!requiresPager) return yield* submit(environmentId, io, local, input, sessionId);
+    if (!requiresPager)
+      return yield* submit(environmentId, io, local, input, sessionId).pipe(
+        Effect.ensuring(dependencyGraph.factoryEnabled ? dependencyGraph.clear : Effect.void),
+      );
     const current = yield* refresh("submit");
     return yield* submit(environmentId, io, current, input, sessionId).pipe(
       Effect.ensuring(io.clearBoard),

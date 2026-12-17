@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { OwnershipLoss } from "../serverActivation.ts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { FactoryClient, type API } from "./FactoryClient.ts";
 import { encodeJson, FactoryError, invalid } from "./ThreadLedger.ts";
@@ -26,6 +27,8 @@ export type Binding = API["Proof"] & {
   receipt_json: string | null;
 };
 
+export const terminal = (b: Binding) => b.state === "stopped" || b.state === "shipped";
+
 export const proof = ({ lease_id, fencing_token, attempt_num }: Binding): API["Proof"] => ({
   lease_id,
   fencing_token,
@@ -45,13 +48,31 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
   environment_id: string,
   slots = 1,
   actor = environment_id,
-  operator: FactoryClient = client,
+  operatorClient?: FactoryClient,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const [boot] = yield* sql<{
-    generation: number;
-  }>`INSERT INTO factory_boots VALUES(${environment_id},1)
-    ON CONFLICT(environment_id) DO UPDATE SET generation=generation+1 RETURNING generation`;
+  const loss = yield* OwnershipLoss;
+  const checkOwner = Effect.suspend(() =>
+    loss && Deferred.isDoneUnsafe(loss)
+      ? Effect.fail(invalid("Server ownership lost."))
+      : Effect.void,
+  );
+  const operator = operatorClient
+    ? Effect.succeed(operatorClient)
+    : Effect.fail(
+        new FactoryError({ status: 403, message: "Factory operator credentials required." }),
+      );
+  const [boot] = yield* sql.withTransaction(
+    Effect.gen(function* () {
+      yield* checkOwner;
+      const rows = yield* sql<{
+        generation: number;
+      }>`INSERT INTO factory_boots VALUES(${environment_id},1)
+      ON CONFLICT(environment_id) DO UPDATE SET generation=generation+1 RETURNING generation`;
+      yield* checkOwner;
+      return rows;
+    }),
+  );
   const identity = { environment_id, boot_generation: boot!.generation };
   const binding = (thread: string) =>
     sql<Binding>`SELECT * FROM factory_leases WHERE thread_id=${thread}`.pipe(
@@ -70,10 +91,16 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
   const disconnect = () => {
     connected = false;
   };
+  const isDraining = () => draining || (loss !== undefined && Deferred.isDoneUnsafe(loss));
+  const isConnected = () => connected && !isDraining();
   const reconcile = Effect.fn("Factory.reconcile")(function* (shutdown = false) {
-    disconnect();
-    if (shutdown) draining = true;
+    yield* checkOwner;
+    if (shutdown) {
+      disconnect();
+      draining = true;
+    } else if (draining) return;
     const rows = yield* inventory;
+    yield* checkOwner;
     const result = yield* client.reconcile(environment_id, {
       boot_generation: identity.boot_generation,
       draining,
@@ -83,16 +110,17 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
         fencing_token,
       })),
     });
+    yield* checkOwner;
     const now = yield* Clock.currentTimeMillis;
     if (!Array.isArray(result.leases)) return yield* invalid("Invalid Factory inventory.");
-    uncertainLeases.clear();
-    let uncertain = result.ownership_uncertain !== false || result.leases.length !== rows.length;
+    const pending = new Set<string>();
+    let uncertain = result.leases.length !== rows.length;
     for (const row of rows) {
       const directive = result.leases.find((l) => l.lease_id === row.lease_id);
       if (directive?.ownership === "revoked" || String(directive?.ownership) === "abandoned") {
         yield* sql`UPDATE factory_leases SET state='revoked' WHERE lease_id=${row.lease_id} AND state NOT IN ('shipped','stopped')`;
       } else if (directive?.ownership === "ownership_uncertain") {
-        uncertainLeases.add(row.lease_id);
+        pending.add(row.lease_id);
       } else if (
         directive?.ownership !== "owned" ||
         !(Date.parse(directive.lease_expires_at ?? "") > now)
@@ -100,13 +128,14 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
         uncertain = true;
       }
     }
-    connected = !uncertain && result.draining === draining;
+    uncertainLeases.clear();
+    for (const id of pending) uncertainLeases.add(id);
+    connected = !uncertain && result.ownership_uncertain === false && result.draining === draining;
   });
   const validate = Effect.fn("Factory.validate")(
     function* (b: Binding) {
       if (
-        !connected ||
-        draining ||
+        !isConnected() ||
         uncertainLeases.has(b.lease_id) ||
         b.environment_id !== environment_id ||
         b.state !== "active"
@@ -117,12 +146,21 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
         check.ownership !== "owned" ||
         !(Date.parse(check.lease_expires_at ?? "") > (yield* Clock.currentTimeMillis))
       ) {
-        disconnect();
+        uncertainLeases.add(b.lease_id);
         return false;
       }
-      return connected && !draining && (yield* binding(b.thread_id))?.state === "active";
+      return (
+        (yield* binding(b.thread_id))?.state === "active" &&
+        isConnected() &&
+        !uncertainLeases.has(b.lease_id)
+      );
     },
-    Effect.onError(() => Effect.sync(disconnect)),
+    (effect, b) =>
+      Effect.onError(effect, () =>
+        Effect.sync(() => {
+          uncertainLeases.add(b.lease_id);
+        }),
+      ),
   );
   // ThreadLaunchService schedules preparation before it returns. Hold provider
   // starts until the first heartbeat has bound that thread on the server.
@@ -139,11 +177,11 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
         ),
     );
   const canContinue = Effect.fn("Factory.canContinue")(
-    function* (thread: string) {
+    function* (thread: string, humanFollowup = false) {
       const ready = launches.get(thread);
       if (ready) yield* Deferred.await(ready);
       const b = yield* binding(thread);
-      return !b || (yield* validate(b));
+      return !b || (humanFollowup && terminal(b)) || (yield* validate(b));
     },
     Effect.orElseSucceed(() => false),
   );
@@ -171,6 +209,43 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
       },
     });
   });
+  const resolve = Effect.fn("Factory.resolveGate")(function* (
+    current: API["Task"],
+    option: string,
+    note?: string,
+  ) {
+    const gate = current.gate;
+    if (!gate?.options.some((o) => o.id === option))
+      return yield* invalid("Choose an option from the current gate.");
+    const client = yield* operator;
+    const alerts = yield* sql<{
+      thread_id: string;
+      triggered_at: string;
+      reason: string | null;
+    }>`SELECT thread_id,triggered_at,reason FROM thread_alerts WHERE source='agent' AND thread_id IN (
+      SELECT thread_id FROM factory_leases WHERE factory_task_id=${current.id}
+      AND environment_id=${environment_id} AND state IN ('active','launching','cancelling'))`;
+    const changed = yield* client.resolveGate(current.id, {
+      expected_revision: current.revision,
+      task_revision: gate.task_revision,
+      option,
+      ...(note !== undefined ? { note } : {}),
+    });
+    if (changed.id !== current.id || changed.gate !== null)
+      return yield* invalid("Factory did not confirm gate resolution.");
+    for (const alert of alerts)
+      yield* sql`DELETE FROM thread_alerts WHERE source='agent' AND thread_id=${alert.thread_id} AND triggered_at=${alert.triggered_at} AND reason IS ${alert.reason}`;
+  });
+  const clearAndon = Effect.fn("Factory.clearAndon")(function* (thread: string) {
+    const b = yield* binding(thread);
+    if (!b || terminal(b) || b.state === "revoked") return;
+    const task = yield* client.task(b.factory_task_id);
+    if (task.id !== b.factory_task_id) return yield* invalid("Unexpected Factory task.");
+    if (task.gate?.kind !== "andon") return;
+    const resume = task.gate.options.find((o) => o.effect === "resume");
+    if (!resume) return yield* invalid("Resolve this gate in the graph.");
+    yield* resolve(task, resume.id);
+  });
   const decodeReceipt = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
   const complete = Effect.fn("Factory.complete")(function* (
     b: Binding,
@@ -180,7 +255,7 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
       return (yield* decodeReceipt(b.receipt_json).pipe(
         Effect.mapError(() => invalid("Invalid stored Factory ship receipt.")),
       )) as API["ShipReceipt"];
-    if (b.state !== "active" || uncertainLeases.has(b.lease_id) || !connected || draining)
+    if (b.state !== "active" || uncertainLeases.has(b.lease_id) || !isConnected())
       return yield* invalid("Factory lease is not active.");
     let { intent_id, pr_number, pr_url } = input;
     if (!intent_id) {
@@ -235,12 +310,17 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     canContinue,
     launching,
     andon,
+    clearAndon,
+    resolve,
     complete,
     uncertain: (lease: string) => uncertainLeases.has(lease),
     hasUncertain: () => uncertainLeases.size > 0,
     disconnect,
-    connected: () => connected,
-    draining: () => draining,
+    checkOwner,
+    loss,
+    markUncertain: (lease: string) => uncertainLeases.add(lease),
+    connected: isConnected,
+    draining: isDraining,
   };
 });
 
@@ -252,25 +332,36 @@ export class FactoryAuthority extends Context.Reference<Authority | undefined>(
   },
 ) {}
 
-export const layer = Layer.effect(
-  FactoryAuthority,
-  Effect.gen(function* () {
-    const env = yield* HostProcess.Environment;
+export const configuration = Effect.flatMap(
+  HostProcess.Environment,
+  // Settings must detect cutover without starting a worker or advancing its boot.
+  (env) => {
     const url = env.GRAPHIDE_FACTORY_URL?.trim().replace(/\/+$/, "");
-    if (!url) return undefined;
+    if (!url) return Effect.undefined;
     const token = env.GRAPHIDE_FACTORY_TOKEN?.trim();
     const slots = Number(env.GRAPHIDE_FACTORY_SLOTS ?? 1);
     if (!token || !Number.isSafeInteger(slots) || slots < 1) {
-      return yield* Effect.die("Factory requires a worker bearer token and a positive slot count.");
+      return Effect.die("Factory requires a worker bearer token and a positive slot count.");
     }
-    const identity = yield* ServerEnvironmentIdentity;
     const operatorToken = env.GRAPHIDE_FACTORY_OPERATOR_TOKEN?.trim();
-    return yield* make(
+    return Effect.succeed([
       new FactoryClient(url, token),
-      yield* identity.getEnvironmentId,
       slots,
       env.GRAPHIDE_FACTORY_ACTOR?.trim() || undefined,
       operatorToken ? new FactoryClient(url, operatorToken) : undefined,
-    ).pipe(Effect.orDie);
+    ] as const);
+  },
+);
+
+export const layer = Layer.effect(
+  FactoryAuthority,
+  Effect.gen(function* () {
+    const config = yield* configuration;
+    if (!config) return undefined;
+    const [client, slots, actor, operator] = config;
+    const identity = yield* ServerEnvironmentIdentity;
+    return yield* make(client, yield* identity.getEnvironmentId, slots, actor, operator).pipe(
+      Effect.orDie,
+    );
   }),
 );

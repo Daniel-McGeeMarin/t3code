@@ -10,6 +10,9 @@ import * as FactoryWorker from "./FactoryWorker.ts";
 import { ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import { OwnershipLoss } from "../serverActivation.ts";
+import * as Deferred from "effect/Deferred";
+import { invalid } from "./ThreadLedger.ts";
 import * as TestClock from "effect/testing/TestClock";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { ThreadLaunchBaseRefError } from "../orchestration-v2/ThreadLaunchService.ts";
@@ -63,6 +66,7 @@ const setup = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const requests: { path: string; body: Record<string, unknown>; auth: string | undefined }[] = [];
   const control = {
+    gate: false,
     ownership: "owned",
     validate: "owned",
     expires: deadline,
@@ -87,6 +91,12 @@ const setup = Effect.gen(function* () {
           lease_expires_at: deadline,
         })),
       });
+    if (path === "/v1/tasks/example" && control.gate)
+      return send({
+        ...lease.task,
+        gate: { kind: "andon", task_revision: 4, options: [{ id: "go", effect: "resume" }] },
+      });
+    if (path === "/v1/tasks/broken") return send({ ...lease.task, id: "broken" });
     if (path.endsWith("/claim")) {
       if (control.noWork) {
         return HttpServerResponse.empty({ status: 204 });
@@ -163,8 +173,10 @@ it.effect("binds before launch, replays a lost heartbeat and applies each comman
     expect(requests).toHaveLength(4);
     yield* TestClock.adjust("16 seconds");
     control.failHeartbeat = true;
-    yield* Effect.flip(runner.tick());
-    expect(factory.connected()).toBe(false);
+    yield* runner.tick();
+    expect(factory.connected()).toBe(true);
+    expect(factory.uncertain("lease-2")).toBe(true);
+    yield* TestClock.adjust("5 seconds");
     const pending = requests.at(-1)!.body;
     expect(pending).toMatchObject({ seq: 2, acknowledged_commands: ["hint"] });
     control.failHeartbeat = false;
@@ -415,6 +427,93 @@ it.effect("does not launch or consume a slot on a 204, or pull during draining",
       "/v1/environments/lab/reconcile",
     ]);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("resolves an open andon before clearing a thread alert and preserves other sources", () =>
+  Effect.gen(function* () {
+    const { runner, client, control, requests, sql, launched } = yield* setup;
+    yield* runner.tick();
+    const id = ThreadId.make(launched[0]!.thread_id);
+    const authority = yield* Authority.make(client, environmentId, 1, environmentId, client);
+    control.gate = true;
+    yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES(${id},'agent',${time}),(${id},'liveness',${time})`;
+    yield* ThreadAlerts.update(id, "clear").pipe(
+      Effect.provideService(Authority.FactoryAuthority, authority),
+    );
+    expect(requests.at(-1)).toMatchObject({
+      path: "/v1/tasks/example/gate/resolve",
+      body: { expected_revision: 5, task_revision: 4, option: "go" },
+    });
+    expect(yield* sql`SELECT source FROM thread_alerts`).toEqual([{ source: "liveness" }]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("isolates a missing project while continuing other leases", () =>
+  Effect.gen(function* () {
+    const { factory, runner, sql, requests, launched } = yield* setup;
+    yield* runner.tick();
+    yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,lease_json)
+      VALUES('missing',${environmentId},'broken','failed',3,1,'auto','work/broken','{}')`;
+    let tries = 0;
+    const retry = yield* Pull.make(
+      factory,
+      () => Effect.die("unexpected command"),
+      () => {
+        tries++;
+        return Effect.fail(invalid("missing project"));
+      },
+    ).pipe(Effect.provideService(ProcessRunner, { run: () => Effect.succeed(successfulProcess) }));
+    yield* retry.tick();
+    expect(factory.connected()).toBe(true);
+    expect(yield* factory.canContinue(launched[0]!.thread_id)).toBe(true);
+    expect(requests.some((r) => r.path === "/v1/tasks/broken/gate")).toBe(true);
+    expect(requests.filter((r) => r.path.endsWith("/heartbeat"))).toHaveLength(2);
+    yield* retry.tick();
+    expect(tries).toBe(1);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("fences ownership loss before pulls, shutdown and another boot", () =>
+  Effect.gen(function* () {
+    const loss = yield* Deferred.make<void>();
+    const { factory, runner, requests, client, sql } = yield* setup.pipe(
+      Effect.provideService(OwnershipLoss, loss),
+    );
+    yield* runner.tick();
+    const count = requests.length;
+    yield* Deferred.succeed(loss, undefined);
+    expect(factory.draining()).toBe(true);
+    expect(factory.connected()).toBe(false);
+    yield* runner.tick();
+    yield* Effect.flip(factory.reconcile(true));
+    yield* Effect.flip(
+      Authority.make(client, environmentId).pipe(Effect.provideService(OwnershipLoss, loss)),
+    );
+    expect(requests).toHaveLength(count);
+    expect(yield* sql`SELECT generation FROM factory_boots`).toEqual([{ generation: 1 }]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "keeps local requests while offline and allows only human followups on terminal leases",
+  () =>
+    Effect.gen(function* () {
+      const { factory, runner, sql, launched } = yield* setup;
+      yield* runner.tick();
+      const id = ThreadId.make(launched[0]!.thread_id);
+      factory.disconnect();
+      expect((yield* Effect.flip(factory.operator)).status).toBe(403);
+      yield* ThreadAlerts.update(id, "needs_human", "Review").pipe(
+        Effect.provideService(Authority.FactoryAuthority, factory),
+      );
+      expect(yield* sql`SELECT reason FROM thread_alerts`).toEqual([{ reason: "Review" }]);
+      expect(yield* factory.canContinue(id, true)).toBe(false);
+      for (const state of ["stopped", "shipped"]) {
+        yield* sql`UPDATE factory_leases SET state=${state}`;
+        expect(yield* factory.canContinue(id, true)).toBe(true);
+        expect(yield* factory.canContinue(id)).toBe(false);
+      }
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect("keeps the connector dormant without a URL", () =>

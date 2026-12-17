@@ -8,6 +8,9 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { HttpServerResponse } from "effect/http";
+import * as Authority from "./FactoryAuthority.ts";
+import { FactoryClient } from "./FactoryClient.ts";
 import * as FactoryWorker from "./FactoryWorker.ts";
 import * as ThreadLedger from "./ThreadLedger.ts";
 import * as ThreadStages from "./ThreadStages.ts";
@@ -15,6 +18,7 @@ import * as WorkflowSource from "./WorkflowSource.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import {
   deadline,
+  serveFactory,
   environmentId,
   successfulProcess,
   thread,
@@ -168,6 +172,28 @@ const manual = (id: string, duration = 120_000, extra = {}) =>
       },
     };
   });
+
+it.effect("enrolls manual work with a stable Factory identity and no legacy writes", () =>
+  Effect.gen(function* () {
+    const test = harness();
+    const received: object[] = [];
+    const url = yield* serveFactory((req, text) => {
+      received.push({ path: req.url, ...JSON.parse(text) });
+      return HttpServerResponse.jsonUnsafe({ ...JSON.parse(text), id: "new" });
+    });
+    const client = new FactoryClient(url, "operator");
+    const authority = yield* Authority.make(client, environmentId, 1, environmentId, client);
+    const worker = yield* test.worker.pipe(
+      Effect.provideService(Authority.FactoryAuthority, authority),
+    );
+    yield* worker.enroll((yield* manual("manual", 150_000)).run);
+    expect(received).toMatchObject([
+      { path: "/v1/tasks", source_kind: "t3.thread:" + environmentId, source_key: "manual" },
+    ]);
+    expect(test.requests).toEqual([]);
+    expect(test.tags).toEqual([]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
 
 it.effect(
   "enrolls a tagged first message before completion without duplicating its later run",
@@ -353,7 +379,9 @@ it.effect("records open ledger notes in the settle receipt without creating Chec
     const ledger = yield* ThreadLedger.make;
     yield* ledger.note("root", { kind: "open", text: "Follow up" });
     yield* ledger.note("root", { kind: "decision", text: "Ship" });
+    yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES('root','agent',${time}),('root','liveness',${time})`;
     yield* updateThread("root");
+    expect(yield* sql`SELECT source FROM thread_alerts`).toEqual([{ source: "liveness" }]);
     const test = harness(true);
     const worker = yield* test.worker;
     yield* worker.drain();
@@ -502,6 +530,9 @@ it.effect("retains a pending rename until its primary task confirms the write", 
     ]);
     test.failPatch = false;
     yield* worker.drain();
+    expect(test.requests).toHaveLength(1);
+    yield* TestClock.adjust("10 seconds");
+    yield* worker.drain();
     expect(yield* sql`SELECT title FROM factory_pending_renames`).toEqual([]);
     expect(test.requests).toHaveLength(2);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
@@ -551,6 +582,36 @@ it.effect("coalesces real title changes, clips landmarks, and never echoes a Gra
       },
     ]);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "wakes only completed Factory waits and never reads legacy state on a service failure",
+  () =>
+    Effect.gen(function* () {
+      const test = harness();
+      const url = yield* serveFactory((req) =>
+        req.url?.endsWith("/resolved")
+          ? HttpServerResponse.jsonUnsafe({ id: "resolved", state: "done" })
+          : HttpServerResponse.empty({ status: 503 }),
+      );
+      const authority = yield* Authority.make(new FactoryClient(url, "worker"), environmentId);
+      const worker = yield* test.worker.pipe(
+        Effect.provideService(Authority.FactoryAuthority, authority),
+      );
+      const stages = yield* ThreadStages.make;
+      for (const ref of ["resolved", "offline"]) {
+        yield* thread(ref);
+        yield* stages.set(ThreadId.make(ref), {
+          stage: "waiting",
+          waitingOn: "Task",
+          waitingOnKind: "todo",
+          waitingOnRef: ref,
+        });
+      }
+      yield* worker.drain();
+      expect(test.dispatched.map((d) => d.threadId)).toEqual(["resolved"]);
+      expect(test.lookups).toBe(0);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect("auto-wakes waiting threads once bound delegate, thread, or todo refs resolve", () =>
@@ -640,6 +701,36 @@ it.effect("auto-wakes waiting threads once bound delegate, thread, or todo refs 
     // Second drain is idempotent and does not re-dispatch.
     yield* worker.drain();
     expect(test.dispatched).toHaveLength(4);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("backs off failed deliveries and leaves subsequent rows eligible after the cap", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const test = harness();
+    const worker = yield* test.worker;
+    const task = { id: "original", title: "Task", owner: "alice", status: "active", revision: 1 };
+    for (let i = 0; i < 51; i++) {
+      const id = "work-" + String(i).padStart(2, "0");
+      yield* thread(id);
+      test.existing.push({ ...task, t3_thread_id: id, t3_environment_id: environmentId });
+      yield* updateThread(id, "New title");
+    }
+    test.failPatch = true;
+    yield* worker.drain();
+    expect(test.requests).toHaveLength(50);
+    test.failPatch = false;
+    yield* worker.drain();
+    expect(test.requests).toHaveLength(51);
+    yield* sql`UPDATE factory_pending_renames SET attempts=7, next_attempt_at=''`;
+    test.failPatch = true;
+    yield* worker.drain();
+    expect(
+      yield* sql`SELECT count(*) n FROM factory_pending_renames WHERE dead_lettered_at IS NOT NULL`,
+    ).toEqual([{ n: 50 }]);
+    yield* TestClock.adjust("1 hour");
+    yield* worker.drain();
+    expect(test.requests).toHaveLength(101);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 

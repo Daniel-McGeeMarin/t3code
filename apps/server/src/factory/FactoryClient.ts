@@ -19,7 +19,7 @@ export class FactoryClient {
   private request<T>(
     path: string,
     body?: object,
-    method: "POST" | "GET" | "PATCH" = body ? "POST" : "GET",
+    method: "POST" | "GET" | "PUT" | "PATCH" = body ? "POST" : "GET",
   ) {
     const url = this.url + "/v1/" + path;
     const headers = { Authorization: "Bearer " + this.#token, "Content-Type": "application/json" };
@@ -90,7 +90,22 @@ export class FactoryClient {
   ship(task: string, body: API["Ship"]) {
     return this.request<API["ShipReceipt"]>(`tasks/${id(task)}/ship`, body);
   }
-  subtask(task: string, body: API["NewTask"] & { proof: API["Proof"] }) {
+  create(body: API["NewTask"]) {
+    return this.request<API["Task"]>("tasks", body);
+  }
+  transition(task: string, body: API["Transition"]) {
+    return this.request<API["Task"]>(`tasks/${id(task)}/transition`, body);
+  }
+  dependencies(task: string, body: API["Dependencies"]) {
+    return this.request<API["Task"]>(`tasks/${id(task)}/dependencies`, body, "PUT");
+  }
+  note(task: string, body: API["NoteInput"]) {
+    return this.request<API["Note"]>(`tasks/${id(task)}/notes`, body);
+  }
+  setLineup(task_ids: string[]) {
+    return this.request<API["Lineup"]>("lineup", { task_ids }, "PUT");
+  }
+  subtask(task: string, body: API["NewTask"] & { proof?: API["Proof"] }) {
     return this.request<API["Task"]>(`tasks/${id(task)}/subtasks`, body);
   }
   board() {

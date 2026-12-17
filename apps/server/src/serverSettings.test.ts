@@ -166,7 +166,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     ).pipe(Effect.provide(layerServerSettings())),
   );
   it.effect(
-    "seeds the lineup once and rebases settings changes on a concurrent remote edit",
+    "respects an empty remote lineup and rebases settings changes on a concurrent remote edit",
     () => {
       let revision = 0;
       let lineup = DEFAULT_SERVER_SETTINGS.factoryRoster;
@@ -201,7 +201,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const local = { ...lineup, locked: ["node:task-local"] };
         yield* fs.writeFileString(config.settingsPath, JSON.stringify({ factoryRoster: local }));
         yield* service.start;
-        assert.deepEqual((yield* service.factoryLineup!.read).locked, local.locked);
+        assert.deepEqual((yield* service.factoryLineup!.read).locked, []);
+        assert.deepEqual(writes, []);
+        yield* service.updateSettings({ factoryRoster: local });
         const result = yield* service.updateSettings({
           factoryRoster: { ...local, queuePinned: ["node:task-pin"] },
         });

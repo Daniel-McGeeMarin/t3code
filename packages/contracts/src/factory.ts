@@ -1,3 +1,4 @@
+import { MAX_FACTORY_ROSTER_SIZE, FactoryRosterSettings } from "./settings.ts";
 import * as Schema from "effect/Schema";
 import {
   EnvironmentId,
@@ -746,6 +747,13 @@ const factorySubject = {
 };
 export const FactoryGraphAction = Schema.Union([
   Schema.Struct({
+    action: Schema.Literal("set_lineup"),
+    environmentId: EnvironmentId,
+    size: Schema.optionalKey(FactoryRosterSettings.fields.size),
+    before: Schema.Array(nodeId),
+    after: Schema.Array(nodeId).check(Schema.isMaxLength(MAX_FACTORY_ROSTER_SIZE)),
+  }),
+  Schema.Struct({
     ...factorySubject,
     action: Schema.Literal("set_autonomy"),
     autonomy: Schema.Literals(["auto", "human"]),
@@ -839,6 +847,7 @@ export const FactoryGraphAction = Schema.Union([
 ]);
 export type FactoryGraphAction = typeof FactoryGraphAction.Type;
 export const FactoryGraphActionResult = Schema.Struct({
+  queued: Schema.optionalKey(Schema.Boolean),
   environmentId: EnvironmentId,
   nodeId: nullable,
   threadId: Schema.optionalKey(ThreadId),

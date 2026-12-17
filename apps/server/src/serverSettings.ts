@@ -25,6 +25,7 @@ import {
   type SecretReference,
   withIdleCompaction,
 } from "@t3tools/contracts";
+import { configuration } from "./factory/FactoryAuthority.ts";
 import * as FactoryLineup from "./factory/FactoryLineup.ts";
 import * as SourceIO from "./factory/SourceIO.ts";
 import * as Cache from "effect/Cache";
@@ -947,7 +948,10 @@ function foldLegacyProjectSettings(
   };
 }
 
-const make = Effect.fn("ServerSettings.make")(function* (io?: SourceIO.SourceIO) {
+const make = Effect.fn("ServerSettings.make")(function* (
+  io?: SourceIO.SourceIO,
+  factoryEnabled = false,
+) {
   const { settingsPath, logsDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
@@ -1546,6 +1550,14 @@ const make = Effect.fn("ServerSettings.make")(function* (io?: SourceIO.SourceIO)
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
     mirror = false,
   ): Effect.Effect<ServerSettings, ServerSettingsError> => {
+    if (factoryEnabled && patch.factoryRoster?.locked.length)
+      return Effect.fail(
+        new ServerSettingsError({
+          settingsPath,
+          operation: "write-file",
+          cause: "Manage seats through Factory.",
+        }),
+      );
     const lineup = !mirror && patch.factoryRoster ? factoryLineup : undefined;
     const write = writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
@@ -1646,7 +1658,7 @@ const make = Effect.fn("ServerSettings.make")(function* (io?: SourceIO.SourceIO)
 
     return lineup ? lineup.serialized(write) : write;
   };
-  if (io)
+  if (io && !factoryEnabled)
     factoryLineup = yield* FactoryLineup.make(io, getMaterializedSettings, (factoryRoster) =>
       updateAndPersistSettings(
         { factoryRoster },
@@ -1847,7 +1859,9 @@ const make = Effect.fn("ServerSettings.make")(function* (io?: SourceIO.SourceIO)
 export const layer = Layer.effect(ServerSettingsService, make());
 export const layerWithFactory = Layer.effect(
   ServerSettingsService,
-  Effect.flatMap(SourceIO.make, make),
+  Effect.gen(function* () {
+    return yield* make(yield* SourceIO.make, !!(yield* configuration));
+  }),
 );
 
 /**

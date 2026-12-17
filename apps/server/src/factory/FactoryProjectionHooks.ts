@@ -28,6 +28,7 @@ export function make(sql: SqlClient.SqlClient) {
     if (!previous) return thread;
 
     if (settledAt !== null && previous.settled_at !== settledAt) {
+      yield* sql`DELETE FROM thread_alerts WHERE thread_id=${id} AND source='agent'`;
       yield* sql`INSERT INTO factory_settlements(thread_id,settled_at) VALUES(${id},${settledAt})
         ON CONFLICT(thread_id,settled_at) DO NOTHING`;
     }
@@ -36,7 +37,7 @@ export function make(sql: SqlClient.SqlClient) {
     } else {
       if (previous.title !== thread.title) {
         yield* sql`INSERT INTO factory_pending_renames(thread_id,title) VALUES(${id},${thread.title})
-          ON CONFLICT(thread_id) DO UPDATE SET title=excluded.title`;
+          ON CONFLICT(thread_id) DO UPDATE SET title=excluded.title, attempts=0, next_attempt_at='', dead_lettered_at=NULL`;
       }
       if (
         previous.interaction_mode !== thread.interactionMode &&

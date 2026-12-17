@@ -333,7 +333,7 @@ export const make = Effect.gen(function* () {
         )
       )
         continue;
-      yield* sql`UPDATE factory_awaits SET artifact_id=${entryId} WHERE consumer=${wait.consumer} AND producer=${producer} AND name=${name}`;
+      yield* sql`UPDATE factory_awaits SET artifact_id=${entryId}, attempts=0, next_attempt_at='', dead_lettered_at=NULL WHERE consumer=${wait.consumer} AND producer=${producer} AND name=${name}`;
       if (wait.want_id)
         yield* sql`INSERT INTO ledger_transitions VALUES(${producer},${wait.want_id},'retired',${entryId})`;
     }

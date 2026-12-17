@@ -11,7 +11,9 @@ export function itemIsFresh(server: FocusServer, item: FocusItem | FocusSlot) {
   return (
     server.status === "live" &&
     board?.environmentId === item.environmentId &&
-    board.sources[item.source].status === "fresh" &&
+    (item.id.startsWith("factory:")
+      ? !!board.factoryBoard
+      : board.sources[item.source].status === "fresh") &&
     !("staleEvidence" in item && item.staleEvidence) &&
     (!("incidentId" in item) || !item.incidentId || board.sources.pager.status === "fresh")
   );

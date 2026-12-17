@@ -125,6 +125,7 @@ describe("V2 preview upgrade", () => {
         [144, "IdempotentFactorySettlements"],
         [10001, "FactoryUpstreamSeamCleanup"],
         [10002, "FactoryLeases"],
+        [10003, "FactoryDeliveryRetries"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

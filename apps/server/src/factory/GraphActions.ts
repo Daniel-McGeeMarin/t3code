@@ -1,5 +1,6 @@
 import {
   CommandId,
+  EnvironmentId,
   DEFAULT_MODEL,
   MessageId,
   ModelSelection,
@@ -14,6 +15,7 @@ import {
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Effect from "effect/Effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -42,6 +44,7 @@ import { compact, encodeJson, FactoryError, invalid, nowIso } from "./ThreadLedg
 
 export type GraphAction =
   | (Exclude<FactoryGraphAction, { generation: string }> & {
+      intakeFields?: Pick<API["NewTask"], "lane" | "autonomy"> & { source_key?: string };
       completionNote?: string;
       primaryCaller?: ThreadId;
       unlockFromLineup?: boolean;
@@ -265,6 +268,13 @@ export const make = Effect.fn("GraphActions.make")(function* (
   const get = Effect.fn("GraphActions.get")(function* (id: string) {
     const r = yield* io.todo("GET", "/" + id).pipe(Effect.flatMap(receipt));
     if (r.todo.id !== id) return yield* conflict();
+    if (
+      factory &&
+      taskDomain(r.todo) === "factory" &&
+      r.todo.kind !== "incident" &&
+      r.todo.kind !== "goal"
+    )
+      return yield* invalid("Factory task not found.");
     return r.todo;
   });
   const patch = Effect.fn("GraphActions.patch")(function* (id: string, body: object) {
@@ -736,11 +746,64 @@ export const make = Effect.fn("GraphActions.make")(function* (
     return { environmentId, nodeId, threadId };
   });
 
+  const intake = Effect.fn("Factory.intake")(function* (
+    input: Extract<GraphAction, { title: string }>,
+    source?: Todo,
+  ) {
+    if (!factory) return yield* invalid("Factory is unavailable.");
+    const client = yield* factory.operator;
+    const brief = [input.description, input.starterPrompt, input.contextPacket]
+      .map((s) => s?.trim())
+      .filter(Boolean)
+      .join("\n\n");
+    const body: API["NewTask"] = {
+      source_kind: source ? "t3.personal" : input.kind === "incident" ? "incident" : "t3",
+      source_key:
+        source?.id ??
+        input.intakeFields?.source_key ??
+        digest(input.environmentId, input.requestId ?? SecureRandom.uuidV4Unsafe()),
+      created_by: factory.actor,
+      title: input.title.trim(),
+      priority: input.priority ?? "p2",
+      autonomy: input.intakeFields?.autonomy ?? (input.mode === "ship" ? "auto" : "human"),
+      lane: input.intakeFields?.lane ?? (input.kind === "incident" ? "repair" : "product"),
+      ...(brief ? { brief } : {}),
+      ...(input.acceptance?.trim() ? { acceptance: input.acceptance.trim() } : {}),
+      ...(input.project?.trim() ? { project: input.project.trim() } : {}),
+    };
+    const depends =
+      input.action === "create"
+        ? (input.dependsOn ?? [])
+        : input.action === "add_followup"
+          ? [input.nodeId]
+          : [];
+    const blocks = input.action === "create" ? (input.blocks ?? []) : [];
+    const targets = yield* Effect.forEach(blocks, (id) => client.task(id), { concurrency: 4 });
+    yield* Effect.forEach(depends, (id) => client.task(id), { concurrency: 4, discard: true });
+    const task = yield* input.action === "attach_child"
+      ? client.subtask(input.nodeId, body)
+      : client.create(body);
+    if (!task.id || task.source_key !== body.source_key)
+      return yield* invalid("Unexpected Factory intake receipt.");
+    if (depends.length && !depends.every((id) => task.blocked_by.includes(id)))
+      yield* client.dependencies(task.id, {
+        expected_revision: task.revision,
+        depends_on: [...new Set([...task.blocked_by, ...depends])],
+      });
+    for (const target of targets)
+      if (!target.blocked_by.includes(task.id))
+        yield* client.dependencies(target.id, {
+          expected_revision: target.revision,
+          depends_on: [...target.blocked_by, task.id],
+        });
+    return { environmentId: input.environmentId, nodeId: task.id };
+  });
   const create = Effect.fn("GraphActions.create")(function* (
-    input: Extract<FactoryGraphAction, { title: string }>,
+    input: Extract<GraphAction, { title: string }>,
   ) {
     const { environmentId, action } = input;
     if (!input.title.trim()) return yield* invalid("Enter a task title.");
+    if (factory && taskDomain(input) === "factory") return yield* intake(input);
     const primaryOwner = yield* io.primaryOwner;
     const body = {
       title: input.title.trim(),
@@ -794,6 +857,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
     FactoryError | import("effect/sql/SqlError").SqlError
   > {
     const { environmentId, action } = input;
+    if (action === "set_lineup") return yield* invalid("Use the Factory lineup.");
     if (action === "triage") {
       const scheduledAt = yield* nowIso;
       const { runId } = yield* workflows
@@ -833,7 +897,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
         if (changed.mode !== mode) return yield* conflict();
         return { environmentId, nodeId: taskId };
       }
-      const client = factory.operator;
+      const client = yield* factory.operator;
       const current = yield* client.task(taskId);
       const stale = () =>
         new FactoryError({ status: 409, message: "Factory task changed. Refresh the graph." });
@@ -849,18 +913,155 @@ export const make = Effect.fn("GraphActions.make")(function* (
       } else {
         const gate: API["Gate"] | null = current.gate;
         if (!gate?.options.some((o) => o.id === input.optionId)) return yield* stale();
-        const changed = yield* client.resolveGate(taskId, {
-          expected_revision,
-          task_revision: gate.task_revision,
-          option: input.optionId,
-          ...(input.note !== undefined ? { note: input.note } : {}),
-        });
-        if (changed.id !== taskId || changed.gate !== null) return yield* stale();
+        yield* factory.resolve(current, input.optionId, input.note);
       }
       return { environmentId, nodeId: taskId };
     }
     const { nodeId } = input;
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(nodeId)) return yield* invalid("Choose a task.");
+    if (factory) {
+      const rows = yield* snapshot;
+      const moved = rows.find(
+        (t) => t.factoryTask?.source_kind === "t3.personal" && t.factoryTask.source_key === nodeId,
+      );
+      if (moved) {
+        if (input.action === "set_domain" && input.domain === "factory")
+          return { environmentId, nodeId: moved.id };
+        return yield* invalid("This task moved to Factory. Refresh the graph.");
+      }
+      const known = rows.find((t) => t.id === nodeId);
+      const remote =
+        known && !known.factoryTask
+          ? null
+          : yield* factory.client.task(nodeId).pipe(
+              Effect.catchIf(
+                (e) => e.status === 404 && !known,
+                () => Effect.succeed(null),
+              ),
+            );
+      if (remote) {
+        if (
+          remote.id !== nodeId ||
+          (input.expectedRevision !== undefined && remote.revision !== input.expectedRevision)
+        )
+          return yield* new FactoryError({
+            status: 409,
+            message: "Factory task changed. Refresh the graph.",
+          });
+        if (
+          "primaryCaller" in input &&
+          input.primaryCaller &&
+          (!known || primaryTaskThread(known, environmentId) !== input.primaryCaller)
+        )
+          return yield* invalid("Only the primary task thread can complete this task.");
+        if ("title" in input) {
+          if (input.domain === "personal")
+            return yield* invalid("Factory children must belong to Factory.");
+          return yield* create({ ...input, domain: "factory" });
+        }
+        if (
+          input.action === "start" &&
+          known?.t3_thread_id &&
+          (!input.resumeThreadId || input.resumeThreadId === known.t3_thread_id)
+        )
+          return {
+            environmentId: known.t3_environment_id
+              ? EnvironmentId.make(known.t3_environment_id)
+              : environmentId,
+            nodeId,
+            threadId: ThreadId.make(known.t3_thread_id),
+          };
+        const client = yield* factory.operator;
+        const expected_revision = remote.revision;
+        const done = {
+          environmentId,
+          nodeId,
+          ...(input.action === "start" ? { queued: true } : {}),
+        };
+        let changed: API["Task"];
+        switch (input.action) {
+          case "set_domain":
+            if (input.domain === "factory") return done;
+            return yield* invalid("Factory work cannot be moved back to personal tasks.");
+          case "promote":
+          case "start":
+          case "park":
+          case "unpark":
+          case "done": {
+            if (input.action === "start" && input.resumeThreadId)
+              return yield* invalid("That chat is no longer linked.");
+            const state =
+              input.action === "park"
+                ? "parked"
+                : input.action === "unpark"
+                  ? "received"
+                  : input.action === "done"
+                    ? "done"
+                    : "ready";
+            if (remote.state === state) return done;
+            if (input.action === "done" && input.settlement)
+              return yield* invalid("Finish Factory work through its task.");
+            changed = yield* client.transition(nodeId, {
+              expected_revision,
+              state,
+              ...(state === "done" ? { outcome: "closed" as const } : {}),
+            });
+            if (changed.state !== state && !(state === "parked" && changed.state === "running"))
+              return yield* invalid("Factory did not confirm the transition.");
+            break;
+          }
+          case "priority":
+          case "bump":
+          case "rename":
+          case "save_prompt": {
+            const edit =
+              input.action === "rename"
+                ? { landmark: input.landmark.trim() }
+                : input.action === "save_prompt"
+                  ? { brief: input.starterPrompt?.trim() || remote.title }
+                  : {
+                      priority:
+                        input.action === "priority"
+                          ? input.priority
+                          : remote.priority === "p3"
+                            ? ("p2" as const)
+                            : remote.priority === "p2"
+                              ? ("p1" as const)
+                              : ("p0" as const),
+                    };
+            changed = yield* client.edit(nodeId, { expected_revision, ...edit });
+            break;
+          }
+          case "submit_report":
+            yield* client.note(nodeId, { kind: "report", body: input.body });
+            return done;
+          case "link":
+          case "unlink": {
+            if (input.edgeKind !== "blocks")
+              return yield* invalid("Factory only accepts dependency changes.");
+            const target = yield* client.task(input.targetNodeId);
+            const deps = new Set(target.blocked_by);
+            if (input.action === "link") deps.add(nodeId);
+            else deps.delete(nodeId);
+            const saved = yield* client.dependencies(target.id, {
+              expected_revision: target.revision,
+              depends_on: [...deps],
+            });
+            if (saved.id !== target.id)
+              return yield* invalid("Unexpected Factory dependency receipt.");
+            return done;
+          }
+          case "link_thread":
+            if (known && primaryTaskThread(known, environmentId) === input.threadId)
+              return { ...done, threadId: input.threadId };
+            return yield* invalid("Factory links threads when it assigns a lease.");
+          default:
+            return yield* invalid("This action is unavailable for Factory work.");
+        }
+        if (changed.id !== nodeId) return yield* invalid("Unexpected Factory receipt.");
+        return done;
+      }
+    }
     const primaryOwner = yield* io.primaryOwner;
     const current = yield* get(nodeId);
     if (
@@ -1011,6 +1212,30 @@ export const make = Effect.fn("GraphActions.make")(function* (
           return yield* conflict();
         if (current.kind === "incident" && input.domain !== "factory")
           return yield* invalid("Incidents always belong to the Factory domain.");
+        if (factory && input.domain === "factory") {
+          const priority = current.priority;
+          const moved = yield* intake(
+            {
+              environmentId,
+              action: "create",
+              domain: "factory",
+              title: current.title,
+              ...(current.description ? { description: current.description } : {}),
+              ...(priority === "p0" || priority === "p1" || priority === "p2" || priority === "p3"
+                ? { priority }
+                : {}),
+              mode: current.mode === "ship" ? "ship" : "probe",
+              project: current.project ?? null,
+              acceptance: current.acceptance ?? null,
+              starterPrompt: current.starter_prompt ?? null,
+              contextPacket: current.context_packet ?? null,
+            },
+            current,
+          );
+          const thread = primaryTaskThread(current, environmentId);
+          if (thread) yield* promoteLinkedThread(ThreadId.make(thread));
+          return moved;
+        }
         result = yield* patch(nodeId, { ...expected, domain: input.domain });
         if (result.domain !== input.domain) return yield* conflict();
         const primary = primaryTaskThread(result, environmentId);

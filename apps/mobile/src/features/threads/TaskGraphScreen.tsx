@@ -1243,7 +1243,12 @@ function NativeInspector({
                 value={domain}
                 onSelect={(next) => {
                   if (next !== domain)
-                    void actions.submit({ ...subject, action: "set_domain", domain: next });
+                    void actions
+                      .submit({ ...subject, action: "set_domain", domain: next })
+                      .then((result) => {
+                        if (result?.nodeId && result.nodeId !== node.id)
+                          actions.pick(result.nodeId);
+                      });
                 }}
               />
               <Text className="text-xs text-foreground-muted">
