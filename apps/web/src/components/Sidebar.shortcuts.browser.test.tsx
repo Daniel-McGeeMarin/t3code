@@ -137,13 +137,17 @@ function afterSidebarShift() {
 it("distinguishes first load, offline, signed out, empty and unsupported on a 208px sidebar", async () => {
   let code = 503;
   const waiting = Promise.withResolvers<void>();
-  let board = data();
-  await using screen = await openFocus(208, {
-    focusApi: async () => {
-      await waiting.promise;
-      return Response.json(code === 200 ? board : { error: "Unavailable" }, { status: code });
+  let board = { ...data(), factoryThreadIds: threads.map((thread) => thread.id) };
+  await using screen = await openFocus(
+    208,
+    {
+      focusApi: async () => {
+        await waiting.promise;
+        return Response.json(code === 200 ? board : { error: "Unavailable" }, { status: code });
+      },
     },
-  });
+    threads.map((thread) => ({ ...thread, isFactory: false })),
+  );
   const needs = page.getByRole("button", { name: /^Blocked/ });
   await expect.element(needs).toBeVisible();
   expect(needs.element().textContent).toBe("Blocked");
@@ -173,7 +177,12 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
     expect(rect.right).toBeLessThanOrEqual(bounds.right);
     expect(rect.left).toBeGreaterThanOrEqual(bounds.left);
   }
-  board = { ...board, needsYou: [], activeSlots: { ...board.activeSlots, items: [], used: 0 } };
+  board = {
+    ...board,
+    factoryThreadIds: [],
+    needsYou: [],
+    activeSlots: { ...board.activeSlots, items: [], used: 0 },
+  };
   refresh();
   await expect
     .element(page.getByText("Factory is clean. Triage tasks from Intake or open the Task Graph."))
@@ -184,7 +193,7 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
   await expect.element(page.getByText("Factory", { exact: true })).not.toBeInTheDocument();
   await expect.element(page.getByText(threads[1]!.title, { exact: true }).first()).toBeVisible();
   code = 200;
-  board = data();
+  board = { ...data(), factoryThreadIds: threads.map((thread) => thread.id) };
   refresh();
   await expect.element(needs).toBeVisible();
 });
@@ -240,18 +249,13 @@ it.each(["Unlock from roster", "Unlock & settle"])(
 );
 
 it("opens recently completed Factory chats below the clean state and keeps collapsed rows out of navigation", async () => {
-  const history = Array.from({ length: 11 }, (_, index) => ({
-    ...threadWithHistory("past-" + index, 1),
+  const history = Array.from({ length: 26 }, (_, index) => ({
+    ...threadWithHistory("past-" + String(index).padStart(2, "0"), 1),
     title: "Past release " + index,
     olderSettled: true as const,
+    isFactory: index < 10 || index === 25,
   }));
   const board = data();
-  const items = history.map((thread) => ({
-    ...board.activeSlots.items[0]!,
-    id: thread.id,
-    threadId: thread.id,
-    title: thread.title,
-  }));
   await using screen = await openFocus(
     268,
     {
@@ -259,17 +263,10 @@ it("opens recently completed Factory chats below the clean state and keeps colla
         Response.json({
           ...board,
           needsYou: [],
-          activeSlots: { ...board.activeSlots, items },
-          taskLinks: history.map(({ id }) => ({
-            threadId: id,
-            nodeId: id,
-            mode: "ship",
-            domain: "factory",
-            phase: "completed",
-          })),
+          activeSlots: { ...board.activeSlots, items: [], used: 0 },
         }),
     },
-    [threads[0]!, ...history],
+    [{ ...threads[0]!, isFactory: false }, ...history],
   );
   refresh();
   const sidebar = page.elementLocator(
@@ -277,13 +274,14 @@ it("opens recently completed Factory chats below the clean state and keeps colla
   );
   const shelf = sidebar.getByRole("button", { name: /^Recently done/ });
   await expect.element(sidebar.getByText(/Factory is clean/)).toBeVisible();
-  await expect.element(shelf).toHaveTextContent("Recently done(11)");
+  await expect.element(shelf).toHaveTextContent("Recently done");
   await expect.element(shelf).toHaveAttribute("aria-expanded", "false");
   const rows = sidebar.getByRole("button", { name: /Past release/ });
   await expect.element(rows).not.toBeInTheDocument();
   using _clock = afterSidebarShift();
   await shelf.click();
   await expect.element(rows).toHaveLength(10);
+  await expect.element(shelf).toHaveTextContent("Recently done(10+)");
   (rows.first().element() as HTMLElement).focus();
   await userEvent.keyboard("{ArrowLeft}");
   await expect.element(shelf).toHaveFocus();
@@ -293,6 +291,7 @@ it("opens recently completed Factory chats below the clean state and keeps colla
   await expect.element(rows).toHaveLength(10);
   await sidebar.getByRole("button", { name: "Show more" }).click();
   await expect.element(rows).toHaveLength(11);
+  await expect.element(shelf).toHaveTextContent("Recently done(11)");
   const target = rows.last();
   const ref = parseScopedThreadKey(target.element().getAttribute("data-sidebar-row")!)!;
   await target.click();
@@ -612,8 +611,11 @@ it("allows only pinned queue rows to swap positions and lets any row fill an ope
       }),
   });
   refresh();
-  const queue = page.getByRole("button", { name: /^Queue.*\(4\)/ });
+  const queue = page.getByRole("button", { name: /^Queue.*\(12\)/ });
   await queue.click();
+  await expect
+    .element(page.getByRole("button", { name: /Choose a release window/ }).first())
+    .toBeVisible();
   const task = (name: string) =>
     page.elementLocator(
       screen.container.querySelector<HTMLElement>(

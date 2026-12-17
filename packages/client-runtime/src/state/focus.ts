@@ -1082,6 +1082,7 @@ function compareImportance(a: RosterCandidate, b: RosterCandidate) {
   return (
     Number(b.queueTopAt !== "") - Number(a.queueTopAt !== "") ||
     b.queueTopAt.localeCompare(a.queueTopAt) ||
+    Number(b.state === "working") - Number(a.state === "working") ||
     a.priority - b.priority ||
     b.unlocksCount - a.unlocksCount ||
     Number(b.coreLever) - Number(a.coreLever) ||
@@ -1432,16 +1433,17 @@ export function selectFocus(input: {
     const status = resolveThreadListStatus(thread);
     const autonomous = hasBackgroundWork(thread);
     const active = status === "working" || status === "preparing" || autonomous;
-    const taskCompleted = task?.phase === "completed" && task.domain !== "personal" && !active;
-    if (taskCompleted && !explicitlyLocked) {
-      if (threadInScope(thread)) settled.push(thread);
-      continue;
-    }
     const wall = walls.get(key);
     const explicit = wall?.kind === "needs_human";
     const human = !!wall || status === "approval" || status === "input" || status === "request";
-    if (!human && !explicitlyLocked && (thread.settledOverride === "settled" || thread.settledAt))
+    // Task links cover only recent completions. A thread can outlive its link or resume work.
+    const finished = !active && !human;
+    const taskCompleted = finished && task?.phase === "completed" && task.domain !== "personal";
+    const threadSettled = thread.settledOverride === "settled" || !!thread.settledAt;
+    if (!explicitlyLocked && (taskCompleted || (finished && threadSettled))) {
+      if (threadInScope(thread)) settled.push(thread);
       continue;
+    }
     if (!explicit && !explicitlyLocked && effectiveSnoozed(thread, { now: input.now })) continue;
     const state = byEnvironment.get(thread.environmentId);
     const slot = slots.get(key);
@@ -1500,7 +1502,7 @@ export function selectFocus(input: {
             ? "now"
             : wait
               ? "working"
-              : openFactoryTask || explicitlyLocked
+              : !workflow || openFactoryTask || explicitlyLocked
                 ? "now"
                 : null;
     if (!phase) continue;

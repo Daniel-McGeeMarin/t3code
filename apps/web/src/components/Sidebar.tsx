@@ -606,6 +606,7 @@ function useSidebarThreads(input: {
     expanded: input.factory ? factorySettledLimit > 0 : settledShelfExpanded,
     visibleCount: input.factory ? 0 : settledVisibleCount,
   });
+  const unloadedSettledCount = olderSettledShelf.unloadedCount(partition.visibleThreads);
   const shelves = deriveThreadListShelves({
     workingThreads,
     snoozedThreads,
@@ -617,7 +618,7 @@ function useSidebarThreads(input: {
     parkedRouteThreadKey: shelfRouteThreadKey,
     settledLimit: settledVisibleCount,
     isListedSettled: olderSettledShelf.isListed,
-    unloadedSettledCount: olderSettledShelf.unloadedCount(partition.visibleThreads),
+    unloadedSettledCount,
   });
   useOlderSettledShelfGrowth(olderSettledShelf, shelves.listedSettledThreads);
   const {
@@ -628,7 +629,7 @@ function useSidebarThreads(input: {
     visibleWorkingThreads,
   } = shelves;
   const hasOlder =
-    settledCount > settledThreads.length &&
+    unloadedSettledCount > 0 &&
     [...olderSettledShelf.environments.values()].some(({ pages }) => pages.frontier !== null);
   const projectFolders =
     folderGroups === null

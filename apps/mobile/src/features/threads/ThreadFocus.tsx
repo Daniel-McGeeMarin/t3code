@@ -374,13 +374,18 @@ export function ThreadFocusShelf({
             ? gt`Collapses the finished Factory chats.`
             : gt`Expands the finished Factory chats.`
         }
-        count={`(${view.settled.length})`}
+        count={
+          view.settled.length || !item.recent?.older
+            ? `(${view.settled.length}${item.recent?.older ? "+" : ""})`
+            : null
+        }
         expanded={item.recent?.expanded === true}
         onToggle={focus.toggleRecent}
       />
     );
   if (kind === "recentMore") {
     const hidden = view.settled.length - (item.recent?.limit ?? 0);
+    const older = item.recent?.older;
     return (
       <Pressable
         accessibilityRole="button"
@@ -388,10 +393,20 @@ export function ThreadFocusShelf({
           "min-h-[44px] justify-center active:opacity-60",
           pane === "sidebar" ? "px-3" : "px-5",
         )}
-        onPress={focus.showMoreRecent}
+        disabled={older?.loading}
+        onPress={() => {
+          older?.load();
+          if (!older?.failed) focus.showMoreRecent();
+        }}
       >
         <Text className="text-xs text-foreground-muted">
-          {gt`Show ${{ count: Math.min(hidden, FACTORY_RECENT_PAGE_COUNT) }} more`}
+          {older?.loading
+            ? gt({ context: "older threads are loading" })`Loading`
+            : older?.failed
+              ? gt`Could not load older threads. Retry`
+              : older
+                ? gt`Show more`
+                : gt`Show ${{ count: Math.min(hidden, FACTORY_RECENT_PAGE_COUNT) }} more`}
         </Text>
       </Pressable>
     );

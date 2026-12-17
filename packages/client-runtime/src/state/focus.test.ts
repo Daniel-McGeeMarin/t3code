@@ -525,7 +525,14 @@ describe("Focus", () => {
         { ...shell("active"), pinnedAt: now },
       ],
     });
-    expect(view.settled.map((thread) => thread.id)).toEqual(["recent", "linked", "older"]);
+    expect(view.settled.map((thread) => thread.id)).toEqual([
+      "recent",
+      "parked",
+      "open",
+      "unlinked",
+      "linked",
+      "older",
+    ]);
     expect(view.shelves.blocked.rows.map(rowId)).toEqual(["approval"]);
     expect(view.shelves.now.rows.map(rowId)).toEqual(["locked", "active"]);
     const clean = selectFocus({
@@ -535,6 +542,30 @@ describe("Focus", () => {
     });
     expect(clean.empty).toBe(true);
     expect(clean.settled).toEqual([recent]);
+  });
+  it("keeps settled Factory history in scope after task links expire and resurfaces live work", () => {
+    const old = { ...shell("old"), settledAt: "2026-12-10T00:00:00Z" };
+    const recent = { ...shell("recent"), settledOverride: "settled" as const, updatedAt: now };
+    const view = selectFocus({
+      servers: [live({ ...board(a, [item("help", "needs_human")]), factoryThreadIds: [old.id] })],
+      now,
+      roster: lockedRoster(chatKey("locked")),
+      scopedProjectKeys: new Set([a + ":" + old.projectId]),
+      threads: [
+        { ...old, isFactory: false },
+        { ...shell("chat", a, false), settledAt: now },
+        { ...shell("workflow:quiet", a, false), settledAt: now },
+        { ...shell("elsewhere", b), settledAt: now },
+        { ...shell("locked"), settledAt: now },
+        { ...shell("help"), settledAt: now },
+        { ...shell("approval"), settledAt: now, hasPendingApprovals: true },
+        { ...shell("busy"), settledAt: now, remoteWorking: true },
+        recent,
+      ],
+    });
+    expect(view.settled.map((thread) => thread.id)).toEqual(["recent", "old"]);
+    expect(view.shelves.now.rows.map(rowId)).toEqual(["locked"]);
+    expect(view.shelves.waiting.rows.map(rowId)).toEqual(["busy", "help", "approval"]);
   });
   it("separates every live customer generation from personal slots and ignores closed or unauthorized evidence", () => {
     const notices = Array.from({ length: 7 }, (_, i) => item("issue" + i, "incident"));
@@ -940,11 +971,9 @@ describe("Focus", () => {
         assistantMessageId: null,
       },
     }));
-    expect(
-      selectFocus({ servers, threads: completed, now }).shelves.waiting.rows.map((r) =>
-        focusRowKey(r),
-      ),
-    ).toEqual([]);
+    const queued = selectFocus({ servers, threads: completed, now }).shelves.waiting.rows;
+    expect(queued.map(rowId)).toEqual(["triaged", "manual"]);
+    expect(queued.some((row) => row.badgeKind === "review")).toBe(false);
   });
   it("merges Review, Plan, and threadless Start tasks into one lineup and keeps the overflow off it", () => {
     const reviews = Array.from({ length: 6 }, (_, i) => shell("review" + i));
@@ -1383,7 +1412,7 @@ describe("Focus", () => {
     expect(visibleFocusRows(benched, "waiting", defaultFocusExpansion)).toEqual([]);
     expect(
       selectFocus({ servers: [live()], threads, now }).shelves.waiting.rows.map(rowId),
-    ).toEqual(["extra", "steering"]);
+    ).toEqual(["extra", "slot0", "slot1", "slot2", "slot3", "steering"]);
   });
   describe("roster", () => {
     const ready = (nodeId: string, priority: string) => ({
@@ -1425,6 +1454,28 @@ describe("Focus", () => {
         roster,
       });
     const ids = (rows: readonly FocusRow[]) => rows.map(rowId);
+
+    it("keeps an unlinked chat in Queue and ranks running work above unstarted tasks", () => {
+      const thread = shell("unlinked");
+      const servers = [
+        live({
+          ...board(),
+          readyTasks: [ready("next", "p2"), { ...ready("first", "p3"), queueTopAt: now }],
+        }),
+      ];
+      const queue = (running: boolean) =>
+        selectFocus({
+          servers,
+          now,
+          threads: [
+            { ...thread, remoteWorking: running },
+            shell("workflow:internal"),
+            { ...shell("later"), snoozedAt: now, snoozedUntil: "2026-12-15T00:00:00Z" },
+          ],
+        }).shelves.waiting.rows;
+      expect(ids(queue(false))).toEqual(["first", "next", "unlinked"]);
+      expect(ids(queue(true))).toEqual(["first", "unlinked", "next"]);
+    });
 
     it("decodes old atomic rosters and round-trips manual queue order", () => {
       const legacy = { size: 5, locked: [], benched: [], emptySlots: 0 };
@@ -1761,12 +1812,9 @@ describe("Focus", () => {
       }),
     ];
     const view = selectFocus({ servers, threads, now });
-    expect(view.shelves.waiting.rows.map(rowId)).toEqual(["probe", "pending"]);
-    expect(
-      view.shelves.waiting.rows[0]?.kind === "thread"
-        ? view.shelves.waiting.rows[0].overview
-        : undefined,
-    ).toEqual(brief);
+    const reviews = view.shelves.waiting.rows.filter((row) => row.badgeKind === "review");
+    expect(reviews.map(rowId)).toEqual(["probe", "pending"]);
+    expect(reviews[0]).toMatchObject({ overview: brief });
   });
   it("opens a direct child request in its real thread while respecting project and machine scope", () => {
     const child = shell("child");
@@ -2050,7 +2098,7 @@ describe("Focus", () => {
       preferredEnvironmentId: b,
       now,
     });
-    expect(view.shelves.waiting.rows).toHaveLength(1);
+    expect(view.shelves.waiting.rows.map(rowId)).toEqual(["shared-factory", "running-factory"]);
     const nowRow = view.shelves.waiting.rows[0];
     expect(nowRow?.kind).toBe("task");
     if (nowRow?.kind === "task") {

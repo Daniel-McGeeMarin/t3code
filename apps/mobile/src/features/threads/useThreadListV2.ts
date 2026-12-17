@@ -17,6 +17,7 @@ import {
   selectPersonalTasks,
   type FocusServer,
 } from "@t3tools/client-runtime/state/focus";
+import { wantedOlderSettledPages } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { useLocale, useMessages } from "gt-react-native";
@@ -26,6 +27,7 @@ import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../../state/olderSettledShelf";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import {
+  FACTORY_RECENT_PAGE_COUNT,
   buildThreadListV2Items,
   buildThreadListV2ListItems,
   getThreadListV2OrderedSection,
@@ -322,13 +324,29 @@ export function useThreadListV2(input: {
       }),
     [input.environmentId, input.projectRefs, input.settlementEnvironmentIds],
   );
+  const recent = input.focus?.recent;
   const olderSettledShelf = useOlderSettledShelf({
     scopes,
-    expanded: !input.focus && input.settledShelfExpanded,
+    expanded: input.focus ? recent?.expanded === true : input.settledShelfExpanded,
     // A search lists only matches, so the shelf would page forever; loaded pages stay.
-    visibleCount: input.searchQuery.trim().length === 0 ? input.settledLimit : 0,
+    visibleCount: input.focus || input.searchQuery.trim() ? 0 : input.settledLimit,
   });
   const { isListed, unloadedCount } = olderSettledShelf;
+  const unloadedSettledCount = useMemo(
+    () =>
+      unloadedCount(
+        threads.filter(
+          (thread) =>
+            thread.archivedAt === null &&
+            scopes.some(
+              (scope) =>
+                scope.environmentId === thread.environmentId &&
+                (scope.projectIds === null || scope.projectIds.includes(thread.projectId)),
+            ),
+        ),
+      ),
+    [threads, scopes, unloadedCount],
+  );
   const partitionAt = input.focus ? input.now : layoutTime;
   const layout = useMemo(
     () =>
@@ -362,17 +380,7 @@ export function useThreadListV2(input: {
         settledShelfExpanded: input.settledShelfExpanded,
         selectedThreadKey: input.selectedThreadKey,
         isListedSettled: isListed,
-        unloadedSettledCount: unloadedCount(
-          threads.filter(
-            (thread) =>
-              thread.archivedAt === null &&
-              scopes.some(
-                (scope) =>
-                  scope.environmentId === thread.environmentId &&
-                  (scope.projectIds === null || scope.projectIds.includes(thread.projectId)),
-              ),
-          ),
-        ),
+        unloadedSettledCount,
       }),
     [
       input.pendingOrder,
@@ -400,11 +408,19 @@ export function useThreadListV2(input: {
       input.settledShelfExpanded,
       input.selectedThreadKey,
       isListed,
-      unloadedCount,
-      scopes,
+      unloadedSettledCount,
     ],
   );
-  useOlderSettledShelfGrowth(olderSettledShelf, layout.listedSettledThreads);
+  const { pages, environments, loading, failed, retry, grow } = olderSettledShelf;
+  const hasOlder =
+    unloadedSettledCount > 0 &&
+    [...environments.values()].some(({ pages }) => pages.frontier !== null);
+  // Pages mix both tabs. Read at most one on expansion, then one per tap for sparse histories.
+  const initialPage = recent?.expanded && hasOlder && !pages.size;
+  useOlderSettledShelfGrowth(
+    initialPage ? { ...olderSettledShelf, visibleCount: recent.limit } : olderSettledShelf,
+    layout.focus?.view.settled ?? layout.listedSettledThreads,
+  );
   const contentOnlyThreadKeys = useKeySet([...layout.contentOnlyThreadKeys].sort().join("\n"));
   const pendingTasks = useMemo(() => {
     const scopedProjectKeys =
@@ -430,13 +446,33 @@ export function useThreadListV2(input: {
     input.activeReorderEnvironmentIds,
     activeReorderDisabled,
   );
+  const focus = useMemo(() => {
+    const current = layout.focus;
+    if (!current || !recent || !hasOlder) return current;
+    const older = {
+      loading,
+      failed,
+      load: () => {
+        if (failed) return retry();
+        grow(
+          wantedOlderSettledPages({
+            requested: pages,
+            environments,
+            listedCount: current.view.settled.length,
+            visibleCount: recent.limit + FACTORY_RECENT_PAGE_COUNT,
+          }),
+        );
+      },
+    };
+    return { ...current, recent: { ...recent, older } };
+  }, [layout.focus, recent, hasOlder, loading, failed, retry, grow, pages, environments]);
   const items = useMemo(() => {
     const visibleReorderEnvironmentIds = visibleReorderEnvironmentIdsForMask(
       layout.items,
       visibleReorderMask,
     );
     return buildThreadListV2ListItems({
-      focus: layout.focus,
+      focus,
       personal: { tasks: personalTasks, expanded: tasksExpanded, allShown: allTasksShown },
       items: layout.items,
       pendingTasks,
@@ -462,6 +498,7 @@ export function useThreadListV2(input: {
     });
   }, [
     layout,
+    focus,
     personalTasks,
     tasksExpanded,
     allTasksShown,

@@ -1,6 +1,7 @@
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { defaultFocusExpansion } from "@t3tools/client-runtime/state/focus";
 import type { OlderSettledShelfEnvironment } from "@t3tools/client-runtime/state/threads";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as DateTime from "effect/DateTime";
@@ -17,7 +18,12 @@ import { isSimpleActiveInsertion } from "./thread-list-scroll-anchor";
 import { useThreadListV2, useThreadListV2SnoozePresets } from "./useThreadListV2";
 
 vi.mock("../../state/threads", () => ({
-  olderSettledThreads: { shelfAtom: vi.fn() },
+  olderSettledThreads: {
+    shelfAtom: vi.fn(),
+    rowsKey: vi.fn(),
+    pageRowsAtom: vi.fn(),
+    retryPages: vi.fn(),
+  },
   threadFamilies: { mountRows: () => () => {} },
 }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: undefined }));
@@ -245,6 +251,65 @@ it("reuses a large thread list across tab renders and updates when its inputs ch
   expect(loaded.layout.items).toHaveLength(160);
   expect(loaded.olderSettledShelf.isListed(threads[150]!)).toBe(true);
   expect(loaded.items).not.toBe(loading.items);
+
+  const factory = (expanded: boolean, limit: number) => ({
+    ...input,
+    environmentId,
+    threads: [threads[150]!],
+    focus: { servers: [], expanded: defaultFocusExpansion, recent: { expanded, limit } },
+  });
+  const page = (status: "ready" | "failed") =>
+    registry.set(
+      shelfAtom,
+      new Map([
+        [
+          environmentId,
+          {
+            older,
+            pages: { reads: [], frontier: { settledAt: before }, status },
+          },
+        ],
+      ]),
+    );
+  const latest = () => seen.at(-1)!;
+  const more = () => {
+    const row = latest().items.at(-1);
+    if (row?.type !== "v2-focus" || row.kind !== "recentMore")
+      throw new Error("Missing history control");
+    return row.recent!.older!;
+  };
+  await act(async () => {
+    page("ready");
+    root.render(<Probe input={factory(false, 8)} tab="factory" />);
+  });
+  expect(latest().items.at(-1)?.key).toBe("focus-recent");
+  expect(latest().olderSettledShelf.pages.size).toBe(0);
+  await act(async () => root.render(<Probe input={factory(true, 8)} tab="factory" />));
+  expect(latest().olderSettledShelf.pages.get(environmentId)).toBe(1);
+  await act(async () => more().load());
+  expect(latest().olderSettledShelf.pages.get(environmentId)).toBe(2);
+  await act(async () => page("failed"));
+  expect(more().failed).toBe(true);
+  await act(async () => more().load());
+  expect(olderSettledThreads.retryPages).toHaveBeenCalledOnce();
+  expect(latest().olderSettledShelf.pages.get(environmentId)).toBe(2);
+  await act(async () => {
+    registry.set(shelfAtom, new Map());
+    root.render(
+      <Probe
+        input={{
+          ...factory(true, 16),
+          threads: [threads[150]!, { ...threads[152]!, isFactory: true }],
+        }}
+        tab="factory"
+      />,
+    );
+  });
+  expect(
+    latest()
+      .items.slice(-2)
+      .map((row) => row.key),
+  ).toEqual(["focus-recent", "v2-thread:environment-1:thread-152"]);
 });
 
 it("keeps list layout, resolvers, and unaffected rows stable across 12 hosts becoming ready while updating real changes", async () => {

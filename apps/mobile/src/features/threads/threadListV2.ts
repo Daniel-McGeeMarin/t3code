@@ -455,6 +455,11 @@ function factoryRowStatesEqual(a: FactoryRowState | undefined, b: FactoryRowStat
 export interface FactoryRecentShelf {
   readonly expanded: boolean;
   readonly limit: number;
+  readonly older?: {
+    readonly loading: boolean;
+    readonly failed: boolean;
+    readonly load: () => void;
+  };
 }
 export const FACTORY_RECENT_PAGE_COUNT = 8;
 
@@ -782,7 +787,6 @@ export function buildThreadListV2ListItems(input: {
       recent,
     });
     const recentCount = view.settled.length;
-    if (view.empty && !recentCount && !view.watchHealth) return [row("empty")];
     const result: ThreadListV2ListItem[] = view.empty
       ? view.watchHealth
         ? [row("watch"), row("empty")]
@@ -812,14 +816,14 @@ export function buildThreadListV2ListItems(input: {
         result.push(row("extraBlocked"));
     }
     if (view.signIn.length || view.retry.length) result.push(row("actions"));
-    if (recentCount) {
+    if (recentCount || recent?.older || recent?.expanded) {
       result.push(row("recent"));
       const shown = recent?.expanded ? Math.min(recentCount, recent.limit) : 0;
       for (let at = 0; at < shown; at++) {
         const item = threadItems[index++];
         if (item) result.push(item);
       }
-      if (recent?.expanded && recentCount > shown) result.push(row("recentMore"));
+      if (recent?.expanded && (recentCount > shown || recent.older)) result.push(row("recentMore"));
     }
     return result;
   }

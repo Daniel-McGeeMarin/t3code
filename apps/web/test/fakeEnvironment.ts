@@ -144,7 +144,7 @@ let baseServerConfig = makeServerConfig([CODEX_PROVIDER]);
 // A server only leaves threads out of the shell when it serves their families.
 const serverConfig = (): ServerConfig =>
   threads.some((thread) => thread.olderSettled)
-    ? { ...baseServerConfig, shellThreadFamilies: true }
+    ? { ...baseServerConfig, shellThreadFamilies: true, shellOlderSettled: true }
     : baseServerConfig;
 
 const project: OrchestrationProjectShell = {
@@ -238,7 +238,7 @@ export interface FakeThread {
   readonly sideChatOf?: ThreadId;
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
   readonly providerSubagentOf?: ThreadId;
-  /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
+  /** Makes this an older settled thread the shell leaves out; family and older-page reads return it. */
   readonly olderSettled?: true;
   /** Makes this a thread whose snooze has ended, which the sidebar marks Woke until it is visited. */
   readonly woke?: true;
@@ -424,6 +424,8 @@ const configSnapshot = () => ({
   type: "snapshot" as const,
   config: serverConfig(),
 });
+const olderThreads = () => threads.filter((thread) => thread.olderSettled && !thread.deleted);
+const olderCounts = () => [{ projectId: PROJECT_ID, count: olderThreads().length }];
 const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
   kind: "snapshot",
   snapshot: {
@@ -432,6 +434,15 @@ const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
     projects,
     threads: threads.filter((thread) => !thread.olderSettled && !thread.deleted).map(shellOf),
     archivedThreads: [],
+    ...(olderThreads().length
+      ? {
+          olderSettled: {
+            before: DateTime.formatIso(WOKE_AT),
+            asOfSequence: sequence,
+            counts: olderCounts(),
+          },
+        }
+      : {}),
   },
 });
 const publishSnapshots = () => {
@@ -529,6 +540,18 @@ const handlers: Record<string, (input: never) => unknown> = {
         };
       },
     );
+  },
+  [ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads]: (input: {
+    readonly limit: number;
+    readonly before: { readonly threadId?: ThreadId };
+  }) => {
+    const older = olderThreads().sort((a, b) => a.id.localeCompare(b.id));
+    const start = older.findIndex((thread) => thread.id === input.before.threadId) + 1;
+    return Effect.succeed({
+      snapshotSequence: sequence,
+      threads: older.slice(start, start + input.limit).map(shellOf),
+      counts: olderCounts(),
+    });
   },
   [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: (input: { readonly threadId: ThreadId }) => {
     const rootOf = (thread: FakeThread) => parentOf(thread) ?? thread.id;

@@ -753,7 +753,14 @@ function FactorySettled({
           data-sidebar-row="shelf:settled"
           expanded={expanded}
           onClick={() => show(expanded ? 0 : THREAD_LIST_SETTLED_INITIAL_COUNT, count)}
-          accessory={<span className="shrink-0 font-normal tabular-nums">({count})</span>}
+          accessory={
+            count || !hasOlder ? (
+              <span className="shrink-0 font-normal tabular-nums">
+                ({count}
+                {hasOlder ? "+" : ""})
+              </span>
+            ) : null
+          }
         >
           {factoryRosterLabels.recent}
         </CollapsibleSectionHeader>
