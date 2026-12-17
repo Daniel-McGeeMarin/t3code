@@ -534,6 +534,61 @@ async function copyWithoutOpening(source: string, destination: string): Promise<
   if (!(await runCp([source, destination]))) throw new Error(`cp ${source} failed.`);
 }
 
+async function copySecrets(source: string, destination: string): Promise<void> {
+  await NodeFSP.mkdir(destination, { mode: 0o700 });
+  await NodeFSP.cp(source, destination, {
+    recursive: true,
+    verbatimSymlinks: true,
+    preserveTimestamps: true,
+  });
+  const syncTree = async (directory: string): Promise<void> => {
+    for (const entry of await NodeFSP.readdir(directory, { withFileTypes: true })) {
+      const path = NodePath.join(directory, entry.name);
+      if (entry.isDirectory()) await syncTree(path);
+      else if (entry.isFile()) await syncFile(path);
+    }
+    await syncDirectory(directory);
+  };
+  await syncTree(destination);
+}
+
+async function trialSettingsPaths(stateDir: string) {
+  // Between restore renames a relative link can dangle. Resolve its parent
+  // through the filesystem so the recorded target stays stable across retries.
+  const target = async (name: string) => {
+    const file = await restoreTarget(NodePath.join(stateDir, name));
+    const parent = await NodeFSP.realpath(NodePath.dirname(file));
+    return NodePath.join(parent, NodePath.basename(file));
+  };
+  return { settings: await target("settings.json"), secrets: await target("secrets") };
+}
+
+// Both backup paths finish here after the old child stops. Only a complete snapshot
+// can become visible to a restarted launcher.
+async function publishTrialBackup(stagingDir: string, backupDir: string, dbPath: string) {
+  const snapshot = NodePath.join(stagingDir, "settings");
+  const targets = await trialSettingsPaths(NodePath.dirname(dbPath));
+  const { settings, secrets } = targets;
+  const release = await acquireServiceSelectionLock(settings);
+  try {
+    await NodeFSP.mkdir(snapshot, { mode: 0o700 });
+    if (await pathExists(settings)) {
+      const saved = NodePath.join(snapshot, "settings.json");
+      await NodeFSP.copyFile(settings, saved);
+      await syncFile(saved);
+    }
+    if (await pathExists(secrets)) {
+      await copySecrets(secrets, NodePath.join(snapshot, "secrets"));
+    }
+    await replaceFileDurably(NodePath.join(snapshot, "targets.json"), JSON.stringify(targets));
+    await syncDirectory(stagingDir);
+    await NodeFSP.rename(stagingDir, backupDir);
+    await syncDirectory(NodePath.dirname(backupDir));
+  } finally {
+    release();
+  }
+}
+
 // Copies the main file while the server runs; an open read transaction stops SQLite resetting the WAL,
 // which `finish` copies after the stop and which overrides any page the copy caught mid-checkpoint.
 // `-shm` is left out: its backfill count would make SQLite trust those pages. Past the WAL size gate,
@@ -595,8 +650,7 @@ async function startOnlineDatabaseBackup(
       await copyWithoutOpening(wal, walCopy);
       await syncFile(walCopy);
       release();
-      await NodeFSP.rename(stagingDir, backupDir);
-      await syncDirectory(NodePath.dirname(backupDir));
+      await publishTrialBackup(stagingDir, backupDir, pending.dbPath);
     } catch (cause) {
       release();
       await fallBack(cause);
@@ -627,8 +681,7 @@ async function backupDatabaseOnce(
       await copyDatabaseFile(source, destination, signal);
       await syncFile(destination);
     }
-    await NodeFSP.rename(stagingDir, backupDir);
-    await syncDirectory(NodePath.dirname(backupDir));
+    await publishTrialBackup(stagingDir, backupDir, pending.dbPath);
   } catch (cause) {
     await NodeFSP.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
     throw cause;
@@ -678,6 +731,54 @@ async function restoreTarget(path: string): Promise<string> {
   throw new Error(`Too many symbolic links resolving ${path}.`);
 }
 
+async function restoreTrialSettings(backupDir: string, stateDir: string): Promise<void> {
+  const snapshot = NodePath.join(backupDir, "settings");
+  // Older launchers published database-only backups. Only an included snapshot records absence.
+  if (!(await pathExists(snapshot))) return;
+
+  const targets = await trialSettingsPaths(stateDir);
+  // Never remove a different file or directory through a link repointed during the trial.
+  if (
+    JSON.stringify(targets) !==
+    (await NodeFSP.readFile(NodePath.join(snapshot, "targets.json"), "utf8"))
+  ) {
+    throw new Error(
+      "Settings or secrets moved during the update. Restore the original links before retrying.",
+    );
+  }
+  const { settings, secrets } = targets;
+  const release = await acquireServiceSelectionLock(settings);
+  try {
+    const saved = NodePath.join(snapshot, "secrets");
+    // A nonempty directory cannot be replaced in one rename. Stage on the target
+    // filesystem and keep the original snapshot for replay across either rename.
+    const staging = `${secrets}.restore-${NodePath.basename(backupDir)}`;
+    const next = NodePath.join(staging, "next");
+    await NodeFSP.rm(staging, { recursive: true, force: true });
+    await NodeFSP.mkdir(staging, { mode: 0o700 });
+    const hadSecrets = await pathExists(saved);
+    if (hadSecrets) await copySecrets(saved, next);
+    if (await pathExists(secrets)) await NodeFSP.rename(secrets, NodePath.join(staging, "old"));
+    if (hadSecrets) await NodeFSP.rename(next, secrets);
+    await NodeFSP.rm(staging, { recursive: true });
+    await syncDirectory(NodePath.dirname(secrets));
+
+    const file = NodePath.join(snapshot, "settings.json");
+    if (await pathExists(file)) {
+      await replaceFileDurably(
+        settings,
+        await NodeFSP.readFile(file),
+        (await NodeFSP.stat(file)).mode & 0o777,
+      );
+    } else {
+      await NodeFSP.rm(settings, { force: true });
+      await syncDirectory(NodePath.dirname(settings));
+    }
+  } finally {
+    release();
+  }
+}
+
 async function restoreDatabaseBackup(
   baseDir: string,
   pending: PendingServiceUpdate,
@@ -706,6 +807,7 @@ async function restoreDatabaseBackup(
     }
   }
   for (const directory of directories) await syncDirectory(directory);
+  await restoreTrialSettings(backupDir, NodePath.dirname(pending.dbPath));
 }
 
 async function discardDatabaseBackup(baseDir: string, updateId: string): Promise<void> {
@@ -735,7 +837,11 @@ export async function writeServiceState(filePath: string, state: ServiceState): 
   await replaceFileDurably(filePath, `${JSON.stringify(state, null, 2)}\n`);
 }
 
-async function replaceFileDurably(filePath: string, contents: string | Uint8Array): Promise<void> {
+async function replaceFileDurably(
+  filePath: string,
+  contents: string | Uint8Array,
+  mode = 0o600,
+): Promise<void> {
   const directory = NodePath.dirname(filePath);
   const tempPath = NodePath.join(
     directory,
@@ -745,6 +851,7 @@ async function replaceFileDurably(filePath: string, contents: string | Uint8Arra
   try {
     handle = await NodeFSP.open(tempPath, "wx", 0o600);
     await handle.writeFile(contents);
+    if (mode !== 0o600) await handle.chmod(mode);
     await handle.sync();
     await handle.close();
     handle = undefined;

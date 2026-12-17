@@ -33,6 +33,7 @@ import {
 } from "../environmentTheme.ts";
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
+import { withSettingsFileLock } from "../settingsFileLock.ts";
 import { baseDirFlag } from "./config.ts";
 
 const SparseSettings = Schema.Record(Schema.String, Schema.Unknown);
@@ -59,15 +60,6 @@ export class ThemeSettingsMalformedError extends Schema.TaggedError<ThemeSetting
 ) {
   override get message(): string {
     return `${this.settingsPath} is not a JSON object. Fix or remove it, then run this again.`;
-  }
-}
-
-export class ThemeSettingsBusyError extends Schema.TaggedError<ThemeSettingsBusyError>()(
-  "ThemeSettingsBusyError",
-  { settingsPath: Schema.String, attempts: Schema.Number },
-) {
-  override get message(): string {
-    return `${this.settingsPath} kept changing while writing (gave up after ${this.attempts} attempts). Try again.`;
   }
 }
 
@@ -222,49 +214,37 @@ export const readSettingsObject = Effect.fn(function* (settingsPath: string) {
   const exists = yield* fs
     .exists(settingsPath)
     .pipe(Effect.mapError((cause) => new ThemeSettingsUnreadableError({ settingsPath, cause })));
-  if (!exists) return { raw: "", settings: {} };
+  if (!exists) return { settings: {} };
 
   const raw = yield* fs
     .readFileString(settingsPath)
     .pipe(Effect.mapError((cause) => new ThemeSettingsUnreadableError({ settingsPath, cause })));
-  if (raw.trim().length === 0) return { raw, settings: {} };
+  if (raw.trim().length === 0) return { settings: {} };
 
   const settings = yield* decodeSettingsJson(raw).pipe(
     Effect.mapError((cause) => new ThemeSettingsMalformedError({ settingsPath, cause })),
   );
-  return { raw, settings };
+  return { settings };
 });
 
-/** The server's in-process semaphore cannot serialize writes from this process. */
-const CONCURRENT_WRITE_ATTEMPTS = 5;
-
 /** Rewrites only the keys `update` changes; a running server picks the file up as it is saved. */
-export const updateSettingsFile = Effect.fn(function* (
+export const updateSettingsFile = Effect.fn("Theme.updateSettingsFile")(function* (
   settingsPath: string,
   update: (settings: Readonly<Record<string, unknown>>) => Record<string, unknown>,
 ) {
-  const fs = yield* FileSystem.FileSystem;
-
-  for (let attempt = 1; ; attempt++) {
-    const { raw, settings } = yield* readSettingsObject(settingsPath);
-    const contents = yield* encodeSettingsJson(update(settings));
-    const current = yield* fs.readFileString(settingsPath).pipe(Effect.orElseSucceed(() => ""));
-    if (current !== raw) {
-      if (attempt >= CONCURRENT_WRITE_ATTEMPTS) {
-        return yield* new ThemeSettingsBusyError({
-          settingsPath,
-          attempts: CONCURRENT_WRITE_ATTEMPTS,
-        });
-      }
-      continue;
-    }
-
-    yield* writeFileStringAtomically({
-      filePath: settingsPath,
-      contents: `${contents}\n`,
-    }).pipe(Effect.mapError((cause) => new ThemeSettingsWriteError({ settingsPath, cause })));
-    return;
-  }
+  const writeError = (cause: unknown) => new ThemeSettingsWriteError({ settingsPath, cause });
+  return yield* withSettingsFileLock(
+    settingsPath,
+    writeError,
+    Effect.gen(function* () {
+      const { settings } = yield* readSettingsObject(settingsPath);
+      const contents = yield* encodeSettingsJson(update(settings));
+      yield* writeFileStringAtomically({
+        filePath: settingsPath,
+        contents: `${contents}\n`,
+      }).pipe(Effect.mapError(writeError));
+    }),
+  );
 });
 
 const writeDefaultTheme = Effect.fn(function* (input: {

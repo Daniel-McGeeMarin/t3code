@@ -53,6 +53,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
+import { withSettingsFileLock } from "./settingsFileLock.ts";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import * as ServerConfig from "./config.ts";
@@ -1244,10 +1245,24 @@ const make = Effect.fn("ServerSettings.make")(function* (
     return { settings: migrated, parseFailure };
   });
 
-  const settingsCache = yield* Cache.makeWith((_key: typeof cacheKey) => loadSettingsFromDisk, {
-    capacity: 1,
-    timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
-  });
+  const withFileLock = <A, E, R>(use: Effect.Effect<A, E, R>) =>
+    withSettingsFileLock(
+      settingsPath,
+      (cause) => new ServerSettingsError({ settingsPath, operation: "write-file", cause }),
+      use,
+    ).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, pathService),
+    );
+
+  // Cache misses can migrate settings and secrets, including on startup and watcher reloads.
+  const settingsCache = yield* Cache.makeWith(
+    (_key: typeof cacheKey) => withFileLock(loadSettingsFromDisk),
+    {
+      capacity: 1,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+    },
+  );
 
   const getSettingsFromCache = Cache.get(settingsCache, cacheKey).pipe(
     Effect.map((loaded) => loaded.settings),
@@ -1561,7 +1576,11 @@ const make = Effect.fn("ServerSettings.make")(function* (
     const lineup = !mirror && patch.factoryRoster ? factoryLineup : undefined;
     const write = writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
-        const { settings: current, parseFailure } = yield* reloadSettings;
+        // Read directly under the lock. A cache miss would try to acquire it again.
+        yield* Cache.invalidate(settingsCache, cacheKey);
+        const loaded = yield* loadSettingsFromDisk;
+        yield* Cache.set(settingsCache, cacheKey, loaded);
+        const { settings: current, parseFailure } = loaded;
         if (Option.isSome(parseFailure)) {
           return yield* new ServerSettingsError({
             settingsPath,
@@ -1653,7 +1672,7 @@ const make = Effect.fn("ServerSettings.make")(function* (
         yield* recordPriorityAuditEntries(current, next);
         yield* emitChange(resolved);
         return resolved;
-      }),
+      }).pipe(withFileLock),
     );
 
     return lineup ? lineup.serialized(write) : write;

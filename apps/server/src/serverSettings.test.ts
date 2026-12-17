@@ -36,6 +36,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import { sourceControlHostSecretName } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as ServerConfig from "./config.ts";
+import { updateSettingsFile } from "./cli/theme.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
@@ -413,6 +414,30 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         });
         assert.equal(edited.observability.otlpTracesUrl, "https://otel.example/v1/traces");
       }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("serializes a server save and migration with a concurrent CLI theme edit", () =>
+    Effect.gen(function* () {
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const target = `${settingsPath}.linked`;
+      yield* fs.writeFileString(target, '{"projectAutoPullOverrides":{"project":true}}');
+      yield* fs.symlink(target, settingsPath);
+
+      yield* Effect.all(
+        [
+          service.updateSettings({ responseStreamingMode: "paragraph" }),
+          updateSettingsFile(target, (settings) => ({ ...settings, defaultTheme: "ocean" })),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      const saved = yield* decodeServerSettingsJson(yield* fs.readFileString(settingsPath));
+      assert.equal(saved.defaultTheme, "ocean");
+      assert.equal(saved.responseStreamingMode, "paragraph");
+      assert.isTrue(saved.projectSettingsFolded);
+    }).pipe(Effect.provide(layerServerSettings())),
   );
 
   it.effect("keeps an external settings edit that the watcher has not reloaded yet", () =>

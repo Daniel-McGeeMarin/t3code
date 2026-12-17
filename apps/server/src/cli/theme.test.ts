@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- CLI integration exercises the filesystem boundary.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -69,6 +70,29 @@ const writeSettings = (baseDir: string, settings: Record<string, unknown>) => {
 };
 
 describe("t3 theme", () => {
+  it.effect("recovers the settings lock left by an exited writer", () =>
+    Effect.gen(function* () {
+      const baseDir = makeBaseDir();
+      writeSettings(baseDir, { enableProviderUpdateChecks: false });
+      const settingsPath = settingsPathFor(baseDir);
+      const module = new URL("../cloud/serviceSelectionLock.ts", import.meta.url).href;
+      NodeChildProcess.execFileSync(process.execPath, [
+        "--input-type=module",
+        "-e",
+        `import { acquireServiceSelectionLock } from ${JSON.stringify(module)};
+         await acquireServiceSelectionLock(${JSON.stringify(settingsPath)});`,
+      ]);
+      const lock = `${settingsPath}.selection-lock`;
+      assert.isTrue(NodeFS.existsSync(lock));
+
+      yield* runCli(["theme", "set", "ocean", "--base-dir", baseDir]);
+
+      assert.isFalse(NodeFS.existsSync(lock));
+      assert.equal(readSettings(baseDir).defaultTheme, "ocean");
+      assert.equal(readSettings(baseDir).enableProviderUpdateChecks, false);
+    }),
+  );
+
   it.effect("preserves settings it does not recognise", () =>
     Effect.gen(function* () {
       const baseDir = makeBaseDir();

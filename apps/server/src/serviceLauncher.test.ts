@@ -878,9 +878,11 @@ process.exit(0);
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service 100% & <test>-" });
       const statePath = path.join(root, "runtime", "service-state.json");
       const databasePath = path.join(root, "userdata", "state.sqlite");
+      const settingsPath = path.join(root, "userdata", "settings.json");
       const activatedPath = path.join(root, "activated");
       yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
       yield* fs.writeFileString(databasePath, "before trial");
+      yield* fs.writeFileString(settingsPath, "{}");
       const unit = yield* fakeServiceUnit(fs, path, root, "1.0.0", render);
       if (missingUnit) yield* fs.remove(unit.path);
       const childSource = `
@@ -892,6 +894,7 @@ if (context.update?.status === "pending") {
   const state = JSON.parse(readFileSync(${JSON.stringify(statePath)}, "utf8"));
   assert.equal(state.activeVersion, "1.0.0");
   assert.equal(state.update.status, "pending");
+  writeFileSync(${JSON.stringify(settingsPath)}, '{"defaultTheme":"ocean"}');
   ${
     missingUnit
       ? `assert.equal(existsSync(${JSON.stringify(unit.path)}), false);`
@@ -951,6 +954,8 @@ if (context.update?.status === "pending") {
       assert.equal(state.activeVersion, "1.1.0");
       assert.equal(state.update?.status, "committed");
       assert.equal(yield* fs.readFileString(activatedPath), state.update?.id);
+      assert.equal(yield* fs.readFileString(settingsPath), '{"defaultTheme":"ocean"}');
+      assert.isFalse(yield* fs.exists(path.join(root, "runtime", "db-backup", state.update!.id)));
       const recover = () =>
         Effect.gen(function* () {
           const fresh = new Launcher(
@@ -1116,14 +1121,19 @@ if (context.update?.status === "pending") {
   );
 
   it.effect.each(["file", "symlink", "dangling symlink"] as const)(
-    "restores the database when a migrating trial exits, with the database a %s",
+    "restores the database, settings and secrets when a migrating trial exits, with the database a %s",
     (kind) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-db-" });
         const statePath = path.join(root, "runtime", "service-state.json");
-        const databasePath = path.join(root, "userdata", "state.sqlite");
+        const stateDir = path.join(root, "userdata");
+        const databasePath = path.join(stateDir, "statev2.sqlite");
+        const settingsPath = path.join(stateDir, "settings.json");
+        const secrets = path.join(stateDir, "secrets");
+        const settings = '{ "providers": {} }\r\n';
+        const token = Uint8Array.of(0, 255, 42);
         const databaseFile =
           kind === "file" ? databasePath : path.join(root, "data", "original.sqlite");
         const linkTarget = kind === "dangling symlink" ? "../original.sqlite" : databaseFile;
@@ -1137,16 +1147,32 @@ if (context.update?.status === "pending") {
         }
         yield* fs.writeFileString(databaseFile, original);
         if (kind !== "file") yield* fs.symlink(linkTarget, databasePath);
+        if (kind !== "dangling symlink") {
+          if (kind === "symlink") yield* fs.symlink(path.join(root, "linked.json"), settingsPath);
+          yield* fs.writeFileString(settingsPath, settings);
+          if (kind === "symlink") {
+            yield* fs.makeDirectory(path.join(root, "keys"), { mode: 0o700 });
+            yield* fs.symlink("../keys", secrets);
+          } else {
+            yield* fs.makeDirectory(secrets, { mode: 0o700 });
+          }
+          yield* fs.writeFile(path.join(secrets, "legacy.bin"), token);
+        }
         const encodedDatabasePath = JSON.stringify(databasePath);
         const childSource = `
-import { realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
 if (context.update?.status === "pending") {
+  const secrets = ${JSON.stringify(secrets)};
+  mkdirSync(secrets, { recursive: true });
+  if (existsSync(secrets + "/legacy.bin")) renameSync(secrets + "/legacy.bin", secrets + "/moved.bin");
+  writeFileSync(secrets + "/created.bin", "new");
+  writeFileSync(${JSON.stringify(settingsPath)}, '{"providerInstances":{}}');
   writeFileSync(context.update.dbPath, "database after migration");
   writeFileSync(context.update.dbPath + "-wal", "trial wal");
   writeFileSync(context.update.dbPath + "-shm", "trial shm");
   ${kind === "dangling symlink" ? "unlinkSync(realpathSync(context.update.dbPath));" : ""}
-  process.exit(1);
+  process.exit(42);
 } else if (context.update === undefined) {
   process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: ${encodedDatabasePath} });
   setInterval(() => {}, 1_000);
@@ -1182,8 +1208,23 @@ if (context.update?.status === "pending") {
 
         const state = yield* Effect.promise(() => readServiceState(statePath));
         assert.equal(state.activeVersion, "1.0.0");
-        assert.equal(state.update?.status, "rolled-back");
+        assert.deepInclude(state.update, { status: "rolled-back", reason: "candidate-exited:42" });
         assert.equal(yield* fs.readFileString(databaseFile), original);
+        if (kind === "dangling symlink") {
+          assert.isFalse(yield* fs.exists(settingsPath));
+          assert.isFalse(yield* fs.exists(secrets));
+        } else {
+          assert.equal(yield* fs.readFileString(settingsPath), settings);
+          if (kind === "symlink") {
+            assert.equal(yield* fs.readLink(settingsPath), path.join(root, "linked.json"));
+            assert.equal(yield* fs.readLink(secrets), "../keys");
+          }
+          assert.deepEqual(yield* fs.readDirectory(secrets), ["legacy.bin"]);
+          assert.deepEqual(
+            Array.from(yield* fs.readFile(path.join(secrets, "legacy.bin"))),
+            Array.from(token),
+          );
+        }
         if (kind !== "file") assert.equal(yield* fs.readLink(databasePath), linkTarget);
         assert.isFalse(yield* fs.exists(path.join(root, "original.sqlite")));
         assert.isFalse(yield* fs.exists(`${databasePath}-wal`));
@@ -1192,6 +1233,74 @@ if (context.update?.status === "pending") {
         assert.isDefined(updateId);
         assert.isFalse(yield* fs.exists(path.join(root, "runtime", "db-backup", updateId)));
       }),
+  );
+
+  it.effect("resumes an interrupted restore before starting the old runtime", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-restore-" });
+      const statePath = path.join(root, "runtime", "service-state.json");
+      const backup = path.join(root, "runtime", "db-backup", "update-1");
+      const stateDir = path.join(root, "userdata");
+      const dbPath = path.join(stateDir, "statev2.sqlite");
+      const settings = path.join(stateDir, "settings.json");
+      const secrets = path.join(stateDir, "secrets");
+      yield* fs.makeDirectory(stateDir);
+      yield* fs.writeFileString(dbPath, "original");
+      yield* writeFakeRuntime(
+        fs,
+        path,
+        path.join(root, "runtime", "versions", "1.0.0"),
+        "process.exit(0);",
+      );
+      yield* writeFakeRuntime(
+        fs,
+        path,
+        path.join(root, "runtime", "versions", "1.1.0"),
+        `
+const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(dbPath)}, "migrated");
+fs.writeFileSync(${JSON.stringify(settings)}, "{}");
+fs.mkdirSync(${JSON.stringify(secrets)});
+fs.writeFileSync(${JSON.stringify(path.join(secrets, "new.bin"))}, "trial");
+process.exit(1);
+`,
+      );
+      yield* Effect.promise(() =>
+        writeServiceState(statePath, {
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          activeVersion: "1.0.0",
+          update: {
+            id: "update-1",
+            fromVersion: "1.0.0",
+            targetVersion: "1.1.0",
+            dbPath,
+            status: "pending",
+          },
+        }),
+      );
+      const launch = async () => {
+        const launcher = new Launcher(root, await readServiceState(statePath));
+        return launcher.run().catch((error: unknown) => String(error));
+      };
+      failRm.path = path.join(yield* fs.realPath(stateDir), "settings.json");
+      try {
+        assert.include(String(yield* Effect.promise(launch)), "EACCES");
+      } finally {
+        failRm.path = undefined;
+      }
+      assert.isTrue(yield* fs.exists(path.join(backup, ".restore-pending")));
+      assert.equal(yield* fs.readFileString(dbPath), "original");
+      assert.isTrue(yield* fs.exists(settings));
+      assert.isFalse(yield* fs.exists(secrets));
+      yield* Effect.promise(launch);
+      const state = yield* Effect.promise(() => readServiceState(statePath));
+      assert.equal(state.update?.status, "failed");
+      assert.isFalse(yield* fs.exists(settings));
+      assert.isFalse(yield* fs.exists(secrets));
+      assert.isFalse(yield* fs.exists(backup));
+    }),
   );
 
   it.effect.each(["wal", "delete", "wal-crash"] as const)(
@@ -1234,6 +1343,7 @@ if (context.update?.status === "pending") {
   writeFileSync(paths.observationsPath + ".trial", JSON.stringify(
     readdirSync(paths.root + "/runtime/db-backup/" + context.update.id).sort(),
   ));
+  writeFileSync(paths.root + "/userdata/settings.json", '{"defaultTheme":"trial"}');
   const trial = new DatabaseSync(context.update.dbPath);
   trial.exec("PRAGMA journal_mode = " + paths.journalMode + "; INSERT INTO events (payload) VALUES ('trial');");
   trial.close();
@@ -1247,6 +1357,7 @@ if (context.update?.status === "pending") {
   const stop = () => {
     clearInterval(writer);
     insert.run("last write before stopping");
+    writeFileSync(paths.root + "/userdata/settings.json", '{"defaultTheme":"ocean"}');
     const backupRoot = paths.root + "/runtime/db-backup";
     writeFileSync(paths.observationsPath, JSON.stringify({
       backupsAtStop: readdirSync(backupRoot).map((entry) => readdirSync(backupRoot + "/" + entry)),
@@ -1308,9 +1419,15 @@ if (context.update?.status === "pending") {
         if (!crash) {
           assert.deepEqual(
             JSON.parse(yield* fs.readFileString(`${observationsPath}.trial`)),
-            journalMode === "wal" ? ["database", "database-wal"] : ["database"],
+            journalMode === "wal"
+              ? ["database", "database-wal", "settings"]
+              : ["database", "settings"],
           );
         }
+        assert.equal(
+          yield* fs.readFileString(path.join(root, "userdata", "settings.json")),
+          '{"defaultTheme":"ocean"}',
+        );
         const restored = new NodeSqlite.DatabaseSync(databasePath);
         try {
           assert.equal(restored.prepare("PRAGMA integrity_check").get()?.integrity_check, "ok");
