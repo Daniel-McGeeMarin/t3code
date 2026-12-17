@@ -11,6 +11,7 @@ import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts"
 import { digest } from "./BoardProjection.ts";
 import { proof, variables, type Authority, type Binding } from "./FactoryAuthority.ts";
 import type { API } from "./FactoryClient.ts";
+import * as Liveness from "./FactoryLiveness.ts";
 import * as Progress from "./FactoryProgress.ts";
 import { makeLaunchDefaults } from "./GraphActions.ts";
 import { encodeJson, FactoryError, invalid } from "./ThreadLedger.ts";
@@ -93,10 +94,12 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
   factory: Authority,
   dispatch: OrchestratorV2Shape["dispatch"],
   launch: Effect.Success<typeof makeLauncher>,
+  { idleGraceMs = 45_000 }: { idleGraceMs?: number } = {},
 ) {
   const sql = yield* SqlClient.SqlClient;
   const { client, identity } = factory;
   const { observe, live } = yield* Progress.make;
+  const liveness = yield* Liveness.make(factory, dispatch, live, idleGraceMs);
   const next = new Map<string, number>();
   let claimId: string | undefined;
 
@@ -235,6 +238,13 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
       );
     }
     if ((next.get(b.lease_id) ?? 0) <= (yield* Clock.currentTimeMillis)) yield* heartbeat(b);
+    if (
+      b.state === "active" &&
+      factory.connected() &&
+      !factory.uncertain(b.lease_id) &&
+      (yield* factory.binding(b.thread_id))?.state === "active"
+    )
+      yield* liveness.poll(b);
   });
   const isolated = Effect.fn("Factory.serviceOne")(function* (b: Binding, claimed = false) {
     const prior = failures.get(b.lease_id);
@@ -297,14 +307,14 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
         if (!factory.hasUncertain() && !failures.size) next.clear();
       }
       const rows = yield* factory.inventory;
-      for (const leaseId of next.keys())
-        if (!rows.some((row) => row.lease_id === leaseId)) next.delete(leaseId);
-      for (const id of failures.keys())
-        if (!rows.some((b) => b.lease_id === id)) failures.delete(id);
+      const ids = new Set(rows.map((row) => row.lease_id));
+      liveness.prune(ids);
+      for (const leaseId of next.keys()) if (!ids.has(leaseId)) next.delete(leaseId);
+      for (const id of failures.keys()) if (!ids.has(id)) failures.delete(id);
       yield* Effect.forEach(rows, (row) => isolated(row), { concurrency: 4, discard: true });
       if (factory.draining()) return;
       for (
-        let i = rows.length;
+        let i = rows.filter(liveness.occupied).length;
         i < factory.slots && factory.connected() && !factory.draining();
         i++
       ) {

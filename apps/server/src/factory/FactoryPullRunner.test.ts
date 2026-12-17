@@ -7,7 +7,8 @@ import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.test
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import * as FactoryWorker from "./FactoryWorker.ts";
-import { ThreadId } from "@t3tools/contracts";
+import { CommandId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { OrchestratorV2, type OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { OwnershipLoss } from "../serverActivation.ts";
@@ -25,8 +26,10 @@ import { FactorySession, sessionEnvironment } from "./FactorySession.ts";
 import * as Pull from "./FactoryPullRunner.ts";
 import * as ThreadAlerts from "./ThreadAlerts.ts";
 import {
+  projectMessage,
   serveFactory,
   threadLaunchLayer,
+  threadManagementLayer,
   thread,
   deadline,
   environmentId,
@@ -62,11 +65,15 @@ const lease = {
 };
 const ship = { intent_id: "intent", pr_number: 1, pr_url: "https://example.test/org/repo/pull/1" };
 
-const setup = Effect.gen(function* () {
+const makeSetup = Effect.fn("FactoryTest.setup")(function* (
+  operator = false,
+  engine?: OrchestratorV2Shape,
+) {
   const sql = yield* SqlClient.SqlClient;
   const requests: { path: string; body: Record<string, unknown>; auth: string | undefined }[] = [];
   const control = {
     gate: false,
+    revision: 5,
     ownership: "owned",
     validate: "owned",
     expires: deadline,
@@ -91,10 +98,24 @@ const setup = Effect.gen(function* () {
           lease_expires_at: deadline,
         })),
       });
-    if (path === "/v1/tasks/example" && control.gate)
+    if (path.endsWith("/gate") || path.endsWith("/gate/resolve")) {
+      control.gate = path.endsWith("/gate");
+      control.revision++;
+    }
+    if (
+      path.startsWith("/v1/tasks/example") &&
+      (path === "/v1/tasks/example" || path.includes("/gate"))
+    )
       return send({
         ...lease.task,
-        gate: { kind: "andon", task_revision: 4, options: [{ id: "go", effect: "resume" }] },
+        revision: control.revision,
+        gate: control.gate
+          ? {
+              kind: "andon",
+              task_revision: control.revision,
+              options: [{ id: "go", effect: "resume" }],
+            }
+          : null,
       });
     if (path === "/v1/tasks/broken") return send({ ...lease.task, id: "broken" });
     if (path.endsWith("/claim")) {
@@ -134,12 +155,19 @@ const setup = Effect.gen(function* () {
     return send(lease.task);
   });
   const client = new FactoryClient(url, "test-token");
-  const factory = yield* Authority.make(client, environmentId);
+  const factory = yield* Authority.make(
+    client,
+    environmentId,
+    1,
+    environmentId,
+    operator ? client : undefined,
+  );
   const launched: Authority.Binding[] = [];
   const commands: object[] = [];
   const runner = yield* Pull.make(
     factory,
     (cmd) => {
+      if (engine) return engine.dispatch(cmd);
       commands.push(cmd);
       return Effect.succeed({ sequence: commands.length, storedEvents: [] });
     },
@@ -147,12 +175,173 @@ const setup = Effect.gen(function* () {
       Effect.gen(function* () {
         launched.push(b);
         expect((yield* factory.binding(b.thread_id))?.state).toBe("launching");
-        yield* thread(b.thread_id).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+        if (engine) {
+          yield* engine
+            .dispatch({
+              type: "thread.create",
+              commandId: CommandId.make("create:" + b.thread_id),
+              threadId: ThreadId.make(b.thread_id),
+              projectId: ProjectId.make("project"),
+              title: "Worker",
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              isFactory: true,
+              branch: null,
+              worktreePath: null,
+              createdBy: "user",
+              creationSource: "web",
+            })
+            .pipe(Effect.orDie);
+        } else yield* thread(b.thread_id).pipe(Effect.provideService(SqlClient.SqlClient, sql));
         return undefined;
       }),
+    { idleGraceMs: 100 },
   ).pipe(Effect.provideService(ProcessRunner, { run: () => Effect.succeed(successfulProcess) }));
   return { factory, runner, client, control, launched, commands, requests, sql };
 });
+const setup = makeSetup();
+
+const worker = Effect.gen(function* () {
+  const fixture = yield* makeSetup(true);
+  const { runner, launched, control, sql, requests } = fixture;
+  yield* runner.tick();
+  control.noWork = true;
+  const id = ThreadId.make(launched[0]!.thread_id);
+  const turn = (ordinal: number, status: string, completed: string | null = null) =>
+    sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
+      VALUES(${"turn-" + ordinal},${id},${ordinal},'codex',${status},${time},${completed},'{}')`;
+  const gates = () => requests.filter((r) => r.path.endsWith("/gate"));
+  return { ...fixture, id, turn, gates };
+});
+
+it.effect("nudges once per lease, waits for the next turn and gates its final verdict", () =>
+  Effect.gen(function* () {
+    const { runner, turn, commands, gates, requests, id } = yield* worker;
+    yield* turn(1, "completed", "1970-01-01T00:00:00.000Z");
+    yield* TestClock.adjust(99);
+    yield* runner.tick();
+    expect(commands).toHaveLength(0);
+    yield* TestClock.adjust(1);
+    yield* runner.tick();
+    yield* TestClock.adjust(200);
+    yield* runner.tick();
+    expect(commands).toMatchObject([
+      {
+        type: "message.dispatch",
+        threadId: id,
+        commandId: "factory:nudge:lease-2:0",
+        text: expect.stringContaining("active Factory lease"),
+      },
+    ]);
+    yield* turn(2, "completed");
+    yield* projectMessage(id, "answer", "  Decision\n needed " + "x".repeat(300), {
+      role: "assistant",
+    });
+    yield* runner.tick();
+    expect(gates()).toHaveLength(0);
+    yield* TestClock.adjust(100);
+    yield* runner.tick();
+    expect(gates()).toMatchObject([
+      { body: { decision: { kind: "andon", question: "Decision needed " + "x".repeat(224) } } },
+    ]);
+    expect(requests.at(-1)?.path).toBe("/v1/leases/claim");
+    yield* TestClock.adjust(100);
+    yield* runner.tick();
+    expect(commands).toHaveLength(1);
+    expect(gates()).toHaveLength(1);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("keeps running turns, pending subagents and their queued child runs untouched", () =>
+  Effect.gen(function* () {
+    const { runner, turn, commands, gates, id, sql } = yield* worker;
+    yield* turn(1, "running");
+    yield* turn(2, "completed", "1970-01-01T00:00:00.000Z");
+    yield* TestClock.adjust(200);
+    yield* runner.tick();
+    yield* sql`UPDATE orchestration_v2_projection_runs SET status='completed' WHERE ordinal=1`;
+    yield* sql`INSERT INTO orchestration_v2_projection_subagents(subagent_id,thread_id,run_id,parent_node_id,provider,origin,status,updated_at,child_thread_id,payload_json)
+      VALUES('agent',${id},'turn-2','root','codex','app_owned','pending',${time},'child','{}')`;
+    yield* runner.tick();
+    yield* sql`UPDATE orchestration_v2_projection_subagents SET status='completed'`;
+    yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+      VALUES('child-run','child',1,'codex','queued',${time},'{}')`;
+    yield* runner.tick();
+    expect(commands).toHaveLength(0);
+    expect(gates()).toHaveLength(0);
+    yield* sql`UPDATE orchestration_v2_projection_runs SET status='completed' WHERE thread_id='child'`;
+    yield* runner.tick();
+    expect(commands).toHaveLength(1);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("keeps an autonomous failure leased until it can raise an Andon without nudging", () =>
+  Effect.gen(function* () {
+    const { runner, turn, commands, gates, factory } = yield* worker;
+    yield* turn(1, "failed");
+    yield* runner.tick();
+    expect(gates()).toHaveLength(0);
+    yield* TestClock.adjust("60 seconds");
+    yield* runner.tick();
+    expect(yield* factory.inventory).toMatchObject([{ state: "active" }]);
+    expect(commands).toHaveLength(0);
+    expect(gates()).toMatchObject([
+      {
+        body: {
+          decision: {
+            question: "Autonomous worker finished without shipping or raising a decision.",
+          },
+        },
+      },
+    ]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "delivers guidance once when resolution races polling and rearms after an external resume",
+  () =>
+    Effect.gen(function* () {
+      const { runner, turn, factory, client, commands, control, id } = yield* worker;
+      yield* turn(1, "completed", "1970-01-01T00:00:00.000Z");
+      yield* TestClock.adjust(200);
+      yield* runner.tick();
+      control.gate = true;
+      yield* runner.tick();
+      const task = yield* client.task(lease.task.id);
+      yield* Effect.all(
+        [factory.resolve(task, "go", "  Use the second approach.  "), runner.tick()],
+        { concurrency: 2 },
+      );
+      yield* runner.tick();
+      expect(commands.slice(1)).toMatchObject([
+        {
+          threadId: id,
+          commandId: "factory:resume:example:6",
+          text: "Operator resumed your Factory task with guidance:\n\nUse the second approach.\n\nPlease continue and ship or complete the task.",
+        },
+      ]);
+      yield* turn(2, "completed");
+      yield* runner.tick();
+      yield* TestClock.adjust(100);
+      yield* runner.tick();
+      expect(commands.at(-1)).toMatchObject({ commandId: "factory:nudge:lease-2:6" });
+      control.gate = true;
+      control.revision++;
+      yield* runner.tick();
+      control.gate = false;
+      control.revision++;
+      yield* runner.tick();
+      yield* runner.tick();
+      expect(commands.slice(3)).toMatchObject([
+        {
+          threadId: id,
+          commandId: "factory:resume:example:8",
+          text: "Operator resumed your Factory task. Please continue and ship or complete the task.",
+        },
+      ]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
 
 it.effect("binds before launch, replays a lost heartbeat and applies each command once", () =>
   Effect.gen(function* () {
@@ -177,7 +366,7 @@ it.effect("binds before launch, replays a lost heartbeat and applies each comman
     expect(commands).toMatchObject([{ type: "message.dispatch", text: "Inspect dependencies." }]);
     yield* TestClock.adjust("44 seconds");
     yield* runner.tick();
-    expect(requests).toHaveLength(4);
+    expect(requests.slice(4).map((r) => r.path)).toEqual(["/v1/tasks/example"]);
     yield* TestClock.adjust("16 seconds");
     control.failHeartbeat = true;
     yield* runner.tick();
@@ -188,10 +377,10 @@ it.effect("binds before launch, replays a lost heartbeat and applies each comman
     expect(pending).toMatchObject({ seq: 2, acknowledged_commands: ["hint"] });
     control.failHeartbeat = false;
     yield* runner.tick();
-    expect(requests.at(-2)?.body).toMatchObject({
+    expect(requests.at(-3)?.body).toMatchObject({
       leases: [{ lease_id: "lease-2", thread_id: launched[0]!.thread_id, fencing_token: 49 }],
     });
-    expect(requests.at(-1)?.body).toEqual(pending);
+    expect(requests.at(-2)?.body).toEqual(pending);
     expect(commands).toHaveLength(1);
     control.commands = [{ command_id: "stop", kind: "cancel", reason: "Operator stopped" }];
     yield* TestClock.adjust("60 seconds");
@@ -472,21 +661,25 @@ it.effect("does not launch or consume a slot on a 204, or pull during draining",
 
 it.effect("resolves an open andon before clearing a thread alert and preserves other sources", () =>
   Effect.gen(function* () {
-    const { runner, client, control, requests, sql, launched } = yield* setup;
+    const engine = yield* OrchestratorV2;
+    const { runner, factory, control, requests, sql, launched } = yield* makeSetup(true, engine);
     yield* runner.tick();
     const id = ThreadId.make(launched[0]!.thread_id);
-    const authority = yield* Authority.make(client, environmentId, 1, environmentId, client);
     control.gate = true;
     yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES(${id},'agent',${time}),(${id},'liveness',${time})`;
     yield* ThreadAlerts.update(id, "clear").pipe(
-      Effect.provideService(Authority.FactoryAuthority, authority),
+      Effect.provideService(Authority.FactoryAuthority, factory),
     );
-    expect(requests.at(-1)).toMatchObject({
+    expect(requests.find((r) => r.path.endsWith("/gate/resolve"))).toMatchObject({
       path: "/v1/tasks/example/gate/resolve",
-      body: { expected_revision: 5, task_revision: 4, option: "go" },
+      body: { expected_revision: 5, task_revision: 5, option: "go" },
     });
     expect(yield* sql`SELECT source FROM thread_alerts`).toEqual([{ source: "liveness" }]);
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
+    yield* runner.tick();
+    expect((yield* engine.getThreadProjection(id)).runs).toMatchObject([
+      { userMessageId: "factory:resume:example:6" },
+    ]);
+  }).pipe(Effect.provide(Layer.merge(Sqlite.layerMemory, threadManagementLayer))),
 );
 
 it.effect("isolates a missing project while continuing other leases", () =>

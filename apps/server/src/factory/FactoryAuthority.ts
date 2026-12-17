@@ -191,13 +191,18 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
         message: "Factory lease is no longer confirmed.",
       });
   });
-  const andon = Effect.fn("Factory.andon")(function* (thread: string, question: string) {
+  const andon = Effect.fn("Factory.andon")(function* (
+    thread: string,
+    question: string,
+    expectedRevision?: number,
+  ) {
     const b = yield* binding(thread);
     if (!b) return;
     yield* requireOwned(b);
     const task = yield* client.task(b.factory_task_id);
+    if (expectedRevision !== undefined && (task.gate || task.revision !== expectedRevision)) return;
     if (task.gate?.kind === "andon" && task.gate.question === question) return;
-    yield* client.gate(b.factory_task_id, {
+    return yield* client.gate(b.factory_task_id, {
       expected_revision: task.revision,
       proof: proof(b),
       decision: {
@@ -207,14 +212,22 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
       },
     });
   });
+  type Resolution = Effect.Effect<API["Task"], FactoryError>;
+  type AndonHandler = (
+    b: Binding,
+    resolve: Resolution,
+    resume: boolean,
+    note?: string,
+  ) => Resolution;
+  let resolveAndon: AndonHandler | undefined;
   const resolve = Effect.fn("Factory.resolveGate")(function* (
     current: API["Task"],
     option: string,
     note?: string,
   ) {
     const gate = current.gate;
-    if (!gate?.options.some((o) => o.id === option))
-      return yield* invalid("Choose an option from the current gate.");
+    const choice = gate?.options.find((o) => o.id === option);
+    if (!gate || !choice) return yield* invalid("Choose an option from the current gate.");
     const client = yield* operator;
     const alerts = yield* sql<{
       thread_id: string;
@@ -223,14 +236,27 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     }>`SELECT thread_id,triggered_at,reason FROM thread_alerts WHERE source='agent' AND thread_id IN (
       SELECT thread_id FROM factory_leases WHERE factory_task_id=${current.id}
       AND environment_id=${environment_id} AND state IN ('active','launching','cancelling'))`;
-    const changed = yield* client.resolveGate(current.id, {
-      expected_revision: current.revision,
-      task_revision: gate.task_revision,
-      option,
-      ...(note !== undefined ? { note } : {}),
-    });
-    if (changed.id !== current.id || changed.gate !== null)
-      return yield* invalid("Factory did not confirm gate resolution.");
+    const resolution = client
+      .resolveGate(current.id, {
+        expected_revision: current.revision,
+        task_revision: gate.task_revision,
+        option,
+        ...(note !== undefined ? { note } : {}),
+      })
+      .pipe(
+        Effect.filterOrFail(
+          (changed) => changed.id === current.id && changed.gate === null,
+          () => invalid("Factory did not confirm gate resolution."),
+        ),
+      );
+    const [worker] =
+      gate.kind === "andon" && resolveAndon
+        ? yield* sql<Binding>`SELECT * FROM factory_leases WHERE environment_id=${environment_id}
+          AND factory_task_id=${current.id} AND state='active'`
+        : [];
+    yield* worker && resolveAndon
+      ? resolveAndon(worker, resolution, choice.effect === "resume", note)
+      : resolution;
     for (const alert of alerts)
       yield* sql`DELETE FROM thread_alerts WHERE source='agent' AND thread_id=${alert.thread_id} AND triggered_at=${alert.triggered_at} AND reason IS ${alert.reason}`;
   });
@@ -361,6 +387,9 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     launching,
     andon,
     clearAndon,
+    onAndonResolution: (handler: AndonHandler) => {
+      resolveAndon = handler;
+    },
     resolve,
     alreadyFixed,
     complete,
