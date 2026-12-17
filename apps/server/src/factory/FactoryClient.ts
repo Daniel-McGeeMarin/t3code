@@ -1,9 +1,12 @@
 import * as Effect from "effect/Effect";
+import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest } from "effect/http";
+import * as Schema from "effect/Schema";
 import type { components } from "./generated/factory-types.ts";
 import { FactoryError } from "./ThreadLedger.ts";
 
 export type API = components["schemas"];
 const id = encodeURIComponent;
+const isFactoryError = Schema.is(FactoryError);
 
 export class FactoryClient {
   readonly url: string;
@@ -13,34 +16,48 @@ export class FactoryClient {
     this.#token = token;
   }
 
-  private request<T>(path: string, body?: object) {
-    return Effect.tryPromise({
-      try: async (signal) => {
-        const response = await fetch(this.url + "/v1/" + path, {
-          signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
-          method: body ? "POST" : "GET",
-          redirect: "error",
-          headers: { Authorization: "Bearer " + this.#token, "Content-Type": "application/json" },
-          ...(body ? { body: JSON.stringify(body) } : {}),
+  private request<T>(
+    path: string,
+    body?: object,
+    method: "POST" | "GET" | "PATCH" = body ? "POST" : "GET",
+  ) {
+    const url = this.url + "/v1/" + path;
+    const headers = { Authorization: "Bearer " + this.#token, "Content-Type": "application/json" };
+    return Effect.gen(function* () {
+      const client = HttpClient.withScope(yield* HttpClient.HttpClient);
+      const response = yield* client.execute(
+        HttpClientRequest.make(method)(url, {
+          headers,
+          ...(body ? { body: yield* HttpBody.json(body) } : {}),
+        }),
+      );
+      if (response.status === 204 && path === "leases/claim") return null as T;
+      if (response.status !== 200) {
+        const problem = (yield* response.json.pipe(Effect.orElseSucceed(() => null))) as
+          | API["Problem"]
+          | null;
+        return yield* new FactoryError({
+          status: response.status,
+          message: problem?.message ?? "Factory request failed",
+          ...(problem?.code ? { code: problem.code } : {}),
         });
-        if (response.status === 204 && path === "leases/claim") return null as T;
-        if (response.status !== 200) {
-          const problem = (await response.json().catch(() => null)) as API["Problem"] | null;
-          throw new FactoryError({
-            status: response.status,
-            message: problem?.message ?? "Factory request failed",
-            ...(problem?.code ? { code: problem.code } : {}),
-          });
-        }
-        const value: unknown = await response.json();
-        if (!value || typeof value !== "object") throw new Error("Invalid Factory response");
-        return value as T;
-      },
-      catch: (cause) =>
-        cause instanceof FactoryError
+      }
+      const value = yield* response.json;
+      if (!value || typeof value !== "object")
+        return yield* new FactoryError({ status: 503, message: "Invalid Factory response" });
+      return value as T;
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(FetchHttpClient.layer),
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      Effect.withTracerEnabled(false),
+      Effect.timeout("8 seconds"),
+      Effect.mapError((cause) =>
+        isFactoryError(cause)
           ? cause
           : new FactoryError({ status: 503, message: "Factory unavailable", cause }),
-    });
+      ),
+    );
   }
 
   claim(body: API["Claim"]) {
@@ -61,6 +78,9 @@ export class FactoryClient {
   task(task: string) {
     return this.request<API["Task"]>(`tasks/${id(task)}`);
   }
+  edit(task: string, body: API["TaskEdit"]) {
+    return this.request<API["Task"]>(`tasks/${id(task)}`, body, "PATCH");
+  }
   gate(task: string, body: API["RaiseGate"]) {
     return this.request<API["Task"]>(`tasks/${id(task)}/gate`, body);
   }
@@ -76,8 +96,10 @@ export class FactoryClient {
   board() {
     return this.request<API["Board"]>("board");
   }
-  graph() {
-    return this.request<API["Graph"]>("graph");
+  graph(cursor?: string) {
+    return this.request<API["Graph"]>(
+      cursor ? "graph?cursor=" + id(cursor) + "&limit=500" : "graph",
+    );
   }
   health() {
     return this.request<API["Health"]>("health/factory");

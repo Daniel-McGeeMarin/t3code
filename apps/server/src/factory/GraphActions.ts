@@ -23,6 +23,8 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import { ServerSettingsService } from "../serverSettings.ts";
 import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
 import * as Workflows from "../workflows/Workflows.ts";
+import type { API } from "./FactoryClient.ts";
+import { FactoryAuthority } from "./FactoryAuthority.ts";
 import { digest } from "./BoardProjection.ts";
 import * as ThreadStages from "./ThreadStages.ts";
 import {
@@ -248,6 +250,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
   snapshot: Effect.Effect<readonly Todo[]>,
 ) {
   const sql = yield* SqlClient.SqlClient;
+  const factory = yield* FactoryAuthority;
   const launch = yield* ThreadLaunchService.ThreadLaunchService;
   const threads = yield* ThreadManagementService;
   const stages = yield* ThreadStages.make;
@@ -803,6 +806,47 @@ export const make = Effect.fn("GraphActions.make")(function* (
       return { environmentId, nodeId: null, runId };
     }
     if (action === "create") return yield* create(input);
+    if ("taskId" in input) {
+      const { taskId, expectedRevision } = input;
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(taskId)) return yield* invalid("Choose a task.");
+      if (!factory) {
+        if (input.action === "resolve_gate")
+          return yield* invalid("Gate resolution requires Factory.");
+        const current = yield* get(taskId);
+        yield* requireOwned(current, yield* io.primaryOwner);
+        if (expectedRevision !== undefined && current.revision !== expectedRevision)
+          return yield* conflict();
+        const mode = input.autonomy === "auto" ? "ship" : "probe";
+        const changed = yield* patch(taskId, { ...currentRevision(current), mode });
+        if (changed.mode !== mode) return yield* conflict();
+        return { environmentId, nodeId: taskId };
+      }
+      const client = factory.operator;
+      const current = yield* client.task(taskId);
+      const stale = () =>
+        new FactoryError({ status: 409, message: "Factory task changed. Refresh the graph." });
+      if (
+        current.id !== taskId ||
+        (expectedRevision !== undefined && current.revision !== expectedRevision)
+      )
+        return yield* stale();
+      const expected_revision = current.revision;
+      if (input.action === "set_autonomy") {
+        const changed = yield* client.edit(taskId, { expected_revision, autonomy: input.autonomy });
+        if (changed.id !== taskId || changed.autonomy !== input.autonomy) return yield* stale();
+      } else {
+        const gate: API["Gate"] | null = current.gate;
+        if (!gate?.options.some((o) => o.id === input.optionId)) return yield* stale();
+        const changed = yield* client.resolveGate(taskId, {
+          expected_revision,
+          task_revision: gate.task_revision,
+          option: input.optionId,
+          ...(input.note !== undefined ? { note: input.note } : {}),
+        });
+        if (changed.id !== taskId || changed.gate !== null) return yield* stale();
+      }
+      return { environmentId, nodeId: taskId };
+    }
     const { nodeId } = input;
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(nodeId)) return yield* invalid("Choose a task.");
     const primaryOwner = yield* io.primaryOwner;

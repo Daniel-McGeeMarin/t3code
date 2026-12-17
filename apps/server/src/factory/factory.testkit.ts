@@ -1,3 +1,7 @@
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as Context from "effect/Context";
+import * as NetAddress from "effect/net/NetAddress";
+import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as DateTime from "effect/DateTime";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -113,3 +117,20 @@ export const projectMessage = (
     },
   });
 };
+
+export const serveFactory = Effect.fn("FactoryTest.serve")(function* (
+  respond: (
+    request: HttpServerRequest.HttpServerRequest,
+    text: string,
+  ) => HttpServerResponse.HttpServerResponse,
+) {
+  const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
+  yield* server.serve(
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      return respond(request, yield* request.text);
+    }),
+  );
+  if (!NetAddress.isInetAddress(server.address)) return yield* Effect.die("No HTTP listener");
+  return "http://127.0.0.1:" + server.address.port;
+});

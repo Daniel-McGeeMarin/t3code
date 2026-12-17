@@ -596,6 +596,7 @@ describe("Task graph", () => {
       [{ threadStatus: "snoozed", threadStage: "review" }, "parked"],
       [{ threadStatus: "failed" }, "failed"],
       [{ threadStatus: "needs_human" }, "blocked"],
+      [{ escalated: true, threadStage: "working", threadStatus: "needs_human" }, "blocked"],
       [{ status: "review_pending" }, "review"],
       [{ triageState: "parked" }, "parked"],
       [{ contextPacket: "Brief" }, "starter"],

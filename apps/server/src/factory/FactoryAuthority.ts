@@ -4,10 +4,11 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { FactoryClient, type API } from "./FactoryClient.ts";
-import { FactoryError, invalid } from "./ThreadLedger.ts";
+import { encodeJson, FactoryError, invalid } from "./ThreadLedger.ts";
 
 export type Binding = API["Proof"] & {
   thread_id: string;
@@ -44,6 +45,7 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
   environment_id: string,
   slots = 1,
   actor = environment_id,
+  operator: FactoryClient = client,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const [boot] = yield* sql<{
@@ -136,13 +138,15 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
           Effect.andThen(Deferred.succeed(ready, undefined)),
         ),
     );
-  const canContinue = (thread: string) =>
-    Effect.gen(function* () {
+  const canContinue = Effect.fn("Factory.canContinue")(
+    function* (thread: string) {
       const ready = launches.get(thread);
       if (ready) yield* Deferred.await(ready);
       const b = yield* binding(thread);
       return !b || (yield* validate(b));
-    }).pipe(Effect.orElseSucceed(() => false));
+    },
+    Effect.orElseSucceed(() => false),
+  );
   const requireOwned = Effect.fn("Factory.requireOwned")(function* (b: Binding) {
     if (!(yield* validate(b)))
       return yield* new FactoryError({
@@ -167,11 +171,15 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
       },
     });
   });
+  const decodeReceipt = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
   const complete = Effect.fn("Factory.complete")(function* (
     b: Binding,
     input: { intent_id?: string; pr_number?: number; pr_url?: string },
   ) {
-    if (b.receipt_json) return JSON.parse(b.receipt_json) as API["ShipReceipt"];
+    if (b.receipt_json)
+      return (yield* decodeReceipt(b.receipt_json).pipe(
+        Effect.mapError(() => invalid("Invalid stored Factory ship receipt.")),
+      )) as API["ShipReceipt"];
     if (b.state !== "active" || uncertainLeases.has(b.lease_id) || !connected || draining)
       return yield* invalid("Factory lease is not active.");
     let { intent_id, pr_number, pr_url } = input;
@@ -209,11 +217,12 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
       !Number.isFinite(Date.parse(receipt.accepted_at))
     )
       return yield* invalid("Factory did not accept this shipment.");
-    yield* sql`UPDATE factory_leases SET receipt_json=${JSON.stringify(receipt)},state='shipped' WHERE lease_id=${b.lease_id}`;
+    yield* sql`UPDATE factory_leases SET receipt_json=${encodeJson(receipt)},state='shipped' WHERE lease_id=${b.lease_id}`;
     return receipt;
   });
   return {
     client,
+    operator,
     identity,
     slots,
     actor,
@@ -255,11 +264,13 @@ export const layer = Layer.effect(
       return yield* Effect.die("Factory requires a worker bearer token and a positive slot count.");
     }
     const identity = yield* ServerEnvironmentIdentity;
+    const operatorToken = env.GRAPHIDE_FACTORY_OPERATOR_TOKEN?.trim();
     return yield* make(
       new FactoryClient(url, token),
       yield* identity.getEnvironmentId,
       slots,
       env.GRAPHIDE_FACTORY_ACTOR?.trim() || undefined,
+      operatorToken ? new FactoryClient(url, operatorToken) : undefined,
     ).pipe(Effect.orDie);
   }),
 );

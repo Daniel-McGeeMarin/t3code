@@ -19,7 +19,7 @@ import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { AgentAwarenessRelay } from "../relay/AgentAwarenessRelay.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Workflows from "../workflows/Workflows.ts";
-import { entries, type Feed, type Feeds, projectBoard } from "./BoardProjection.ts";
+import { entries, type Feed, type Feeds, projectBoard, withFactory } from "./BoardProjection.ts";
 import * as CheckIn from "./CheckInSource.ts";
 import * as Commands from "./Commands.ts";
 import * as Graph from "./Graph.ts";
@@ -170,7 +170,7 @@ export const make = Effect.gen(function* () {
     const current = yield* Effect.all(
       {
         pager: read("pager", pager(at)),
-        checkin: read("checkin", CheckIn.read(io, at)),
+        checkin: read("checkin", CheckIn.read(io, at, dependencyGraph.factoryEnabled)),
         handoffs: read("handoffs", CheckIn.handoffs(io)),
         outgoing: read("outgoing", CheckIn.waiting(io)),
         workflows: read(
@@ -198,10 +198,11 @@ export const make = Effect.gen(function* () {
   const refresh = (mode: "read" | "submit") => lock.withPermits(1)(load(mode));
 
   const strip = Effect.fn("Focus.strip")(function* () {
-    const [{ board, generationBySource }, { fixes, ...details }] = yield* Effect.all(
-      [refresh("read"), dependencyGraph.focus()],
-      { concurrency: 2 },
-    );
+    const [{ board: base, generationBySource }, { fixes, factorySnapshot, ...details }] =
+      yield* Effect.all([refresh("read"), dependencyGraph.focus()], { concurrency: 2 });
+    const board = factorySnapshot
+      ? withFactory(base, factorySnapshot, feeds?.handoffs.intakeCount ?? 0)
+      : base;
     const pipelineHealth = yield* pipeline.read(board.updatedAt);
     const fixByGeneration = new Map<string, string>();
     for (const [source, todoId] of fixes)

@@ -133,7 +133,11 @@ function candidate(row: typeof record.Type, prefix: string) {
   };
 }
 
-export const read = Effect.fn("CheckInSource.read")(function* (io: SourceIO, now: string) {
+export const read = Effect.fn("CheckInSource.read")(function* (
+  io: SourceIO,
+  now: string,
+  factoryEnabled = false,
+) {
   const data = yield* io.board.pipe(Effect.flatMap(board));
   const rows = new Map<string, Candidate>();
   const slots = new Map<number, string>();
@@ -153,7 +157,7 @@ export const read = Effect.fn("CheckInSource.read")(function* (io: SourceIO, now
       continue;
     }
     const domain = taskDomain(row);
-    if (domain !== "factory") continue;
+    if (factoryEnabled || domain !== "factory") continue;
     const slot = Number(row.active_slot);
     const active =
       row.kind !== "errand" &&

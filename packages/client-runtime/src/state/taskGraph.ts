@@ -87,6 +87,7 @@ export function taskPhase(node: Task, blocked = node.blockedBy.length > 0): Task
   const phase = node.execution?.phase;
   const status = node.threadStatus?.toLowerCase();
   if (node.triageState === "parked" || status === "snoozed") return "parked";
+  if (node.escalated) return "blocked";
   if (node.threadStage === "working" || node.threadStage === "shipping") return "working";
   if (node.threadStage === "waiting") return "blocked";
   if (node.threadStage === "plan") return "ready";

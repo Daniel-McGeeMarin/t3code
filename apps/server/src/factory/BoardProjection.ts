@@ -1,4 +1,4 @@
-import { incidentVerdict, isIncidentClosed } from "@t3tools/contracts";
+import { incidentVerdict, isIncidentClosed, ThreadId } from "@t3tools/contracts";
 import type {
   EnvironmentId,
   FactoryOpsStrip,
@@ -7,10 +7,10 @@ import type {
   FocusItem,
   FocusSlot,
   FocusSource,
-  ThreadId,
 } from "@t3tools/contracts";
 import { sha256Hex } from "@t3tools/shared/sha256";
 import * as Schema from "effect/Schema";
+import type { Snapshot } from "./FactoryProjection.ts";
 
 const encodeParts = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.Unknown)));
 export const digest = (...parts: readonly unknown[]) => sha256Hex(encodeParts(parts));
@@ -297,3 +297,65 @@ export function projectBoard(
   return { board, targets };
 }
 export type Projection = ReturnType<typeof projectBoard>;
+
+// Keep the existing thread-based surface usable while gates and lineup seats can be threadless.
+export function withFactory(
+  board: FactoryOpsStrip,
+  factory: Snapshot,
+  handoffs: number,
+): FactoryOpsStrip {
+  const remote = factory.board;
+  const activeSlots = {
+    ...factory.slots,
+    items: [...board.activeSlots.items],
+  };
+  const needsYou = [...board.needsYou];
+  const local = (node: NonNullable<typeof remote>["factoryRunning"][number]) =>
+    node.threadId && node.environmentId === board.environmentId
+      ? {
+          environmentId: board.environmentId,
+          threadId: ThreadId.make(node.threadId),
+          source: "checkin" as const,
+          id: "factory:" + node.id,
+          title: node.title,
+          deadlineAt: null,
+        }
+      : null;
+  for (const node of remote?.factoryRunning ?? []) {
+    const item = local(node);
+    if (item) activeSlots.items.push({ ...item, lane: "now" });
+  }
+  for (const node of remote?.needsYou ?? []) {
+    const item = local(node);
+    if (!item || needsYou.some((i) => i.threadId === item.threadId && i.kind === "needs_human"))
+      continue;
+    const { gate } = node.task;
+    needsYou.push({
+      ...item,
+      revision: String(node.task.revision),
+      kind: "needs_human",
+      recommendation: gate?.question ?? "Review this Factory task.",
+      consequenceOfDelay: "",
+      ...(gate ? { raisedAt: gate.raised_at } : {}),
+      options: [],
+      incidentId: null,
+    });
+  }
+  return {
+    ...board,
+    activeSlots,
+    needsYou,
+    intakeCount:
+      [...factory.nodes.values()].filter((n) => n.task.state === "received").length + handoffs,
+    factoryHealth: factory.health,
+    ...(remote
+      ? {
+          factoryBoard: {
+            needsYou: remote.needsYou.map((n) => n.id),
+            running: remote.factoryRunning.map((n) => n.id),
+            lineup: remote.lineup.task_ids,
+          },
+        }
+      : {}),
+  };
+}

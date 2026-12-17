@@ -469,7 +469,45 @@ export const PipelineHealth = Schema.Struct({
   items: Schema.Array(PipelineHealthItem),
 });
 export type PipelineHealth = typeof PipelineHealth.Type;
+export const FactoryHealth = Schema.Struct({
+  connected: Schema.Boolean,
+  unlaunchableCount: Schema.Int,
+  runningCount: Schema.Int,
+  queuedCount: Schema.Int,
+  escalatedCount: Schema.Int,
+  shippedCount: Schema.Int,
+  doomLoopWarnings: Schema.Int,
+  longAutoWarnings: Schema.Int,
+  lanes: Schema.Array(
+    Schema.Struct({
+      lane: Schema.String,
+      active: Schema.Int,
+      cap: Schema.Int,
+      queued: Schema.Int,
+    }),
+  ),
+  items: Schema.Array(
+    Schema.Struct({
+      key: Schema.String,
+      severity: Schema.Literals(["info", "warn", "critical"]),
+      title: Schema.String,
+      summary: Schema.String,
+      taskId: Schema.optionalKey(Schema.String),
+    }),
+  ),
+});
+export type FactoryHealth = typeof FactoryHealth.Type;
+
 export const FactoryOpsStrip = Schema.Struct({
+  factoryHealth: Schema.optionalKey(FactoryHealth),
+  // A gate can precede the first worker thread. Keep those tasks addressable too.
+  factoryBoard: Schema.optionalKey(
+    Schema.Struct({
+      needsYou: Schema.Array(Schema.String),
+      running: Schema.Array(Schema.String),
+      lineup: Schema.Array(Schema.String),
+    }),
+  ),
   stages: Schema.optionalKey(Schema.Array(FocusStage)),
   factoryThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
   planActions: Schema.optionalKey(Schema.Array(FocusItem)),
@@ -529,7 +567,39 @@ const taskFields = {
   description: Schema.String,
   starterPrompt: nullable,
 };
+export const FactoryGate = Schema.Struct({
+  kind: Schema.Literals(["plan_approval", "review", "triage", "retry_limit", "andon"]),
+  question: Schema.String,
+  options: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      label: Schema.String,
+      effect: Schema.Literals(["approve", "reject", "park", "resume"]),
+      recommended: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+  raisedAt: Schema.String,
+});
+export type FactoryGate = typeof FactoryGate.Type;
 export const FactoryGraphNode = Schema.Struct({
+  autonomy: Schema.optionalKey(Schema.Literals(["auto", "human", "unclassified"])),
+  escalated: Schema.optionalKey(Schema.Boolean),
+  gate: Schema.optionalKey(Schema.NullOr(FactoryGate)),
+  lane: Schema.optionalKey(Schema.NullOr(Schema.Literals(["repair", "product", "hardening"]))),
+  attemptNum: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  deliveryStage: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Literals([
+        "intent",
+        "pr_verified",
+        "enqueue_pending",
+        "enqueued",
+        "merged",
+        "evicted",
+        "superseded",
+      ]),
+    ),
+  ),
   threadTitle: Schema.optionalKey(nullable),
   detailLoaded: Schema.optionalKey(Schema.Boolean),
   hasStarterPrompt: Schema.optionalKey(Schema.Boolean),
@@ -586,6 +656,7 @@ export const FactoryClusterCounts = Schema.Record(
   }),
 );
 export const FactoryGraphResponse = Schema.Struct({
+  factoryHealth: Schema.optionalKey(FactoryHealth),
   openTotal: Schema.optionalKey(Schema.Int),
   openCursor: Schema.optionalKey(nullable),
   completedTotal: Schema.optionalKey(Schema.Int),
@@ -668,7 +739,23 @@ const newTask = {
   contextPacket: Schema.optionalKey(nullable),
   requestId,
 };
+const factorySubject = {
+  environmentId: EnvironmentId,
+  taskId: nodeId,
+  expectedRevision: subject.expectedRevision,
+};
 export const FactoryGraphAction = Schema.Union([
+  Schema.Struct({
+    ...factorySubject,
+    action: Schema.Literal("set_autonomy"),
+    autonomy: Schema.Literals(["auto", "human"]),
+  }),
+  Schema.Struct({
+    ...factorySubject,
+    action: Schema.Literal("resolve_gate"),
+    optionId: Schema.NonEmptyString,
+    note: Schema.optionalKey(Schema.String),
+  }),
   Schema.Struct({
     environmentId: EnvironmentId,
     action: Schema.Literals(["incident_chat", "dismiss_incident", "silence_incident"]),

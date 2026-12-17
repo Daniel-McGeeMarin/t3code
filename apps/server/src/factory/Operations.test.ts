@@ -1,3 +1,6 @@
+import { HttpServerResponse } from "effect/http";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Authority from "./FactoryAuthority.ts";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { expect, it } from "@effect/vitest";
 import {
@@ -12,6 +15,7 @@ import {
   RunId,
   FactoryOpsStrip,
   FactoryGraphResponse,
+  FactoryGraphAction,
   incidentPhase,
   ThreadId,
   type FocusItem,
@@ -50,6 +54,7 @@ import {
   projectEvent,
   projectMessage,
   thread,
+  serveFactory,
   threadLaunchLayer,
   threadManagementLayer,
   time,
@@ -3397,5 +3402,306 @@ it.effect(
         expectedRevision: 3,
       });
       expect(options.patches.at(-1)).toEqual({ expected_revision: 3, domain: "personal" });
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "projects active agent requests independently of run liveness and maps legacy autonomy writes",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options, writes, sql } = yield* setup;
+      options.rich = true;
+      const root = ThreadId.make("root");
+      const graph = () => ops.graph(true);
+      const before = yield* graph();
+      expect(before.factoryHealth).toBeUndefined();
+      expect(before.nodes.find((n) => n.id === "a")).toMatchObject({
+        autonomy: "human",
+        escalated: false,
+      });
+      expect(before.nodes.find((n) => n.id === "b")).toMatchObject({
+        autonomy: "auto",
+        gate: null,
+      });
+      yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES('root','liveness',${time})`;
+      expect((yield* graph()).nodes[0]?.escalated).toBe(false);
+      yield* ThreadAlerts.update(root, "needs_human", "Please review");
+      expect((yield* graph()).nodes[0]).toMatchObject({
+        threadStatus: "needs_human",
+        escalated: true,
+      });
+      expect((yield* ops.getTask({ environmentId, nodeId: "a" })).node.escalated).toBe(true);
+      yield* ThreadAlerts.update(root, "clear");
+      expect((yield* graph()).nodes[0]).toMatchObject({ threadStatus: "idle", escalated: false });
+      const change = {
+        environmentId,
+        action: "set_autonomy",
+        taskId: "a",
+        autonomy: "auto",
+        expectedRevision: 3,
+      } as const;
+      expect(yield* ops.graphAction(change)).toEqual({ environmentId, nodeId: "a" });
+      expect(options.patches).toContainEqual({ expected_revision: 3, mode: "ship" });
+      expect(yield* Effect.flip(ops.graphAction({ ...change, expectedRevision: 1 }))).toMatchObject(
+        { status: 409 },
+      );
+      yield* Effect.flip(
+        ops.graphAction({ environmentId, action: "resolve_gate", taskId: "a", optionId: "resume" }),
+      );
+      expect(writes).toEqual(["PATCH /a"]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "joins paged Factory work with personal goals and sends revision-checked operator actions",
+  () =>
+    Effect.gen(function* () {
+      const gate = {
+        kind: "andon",
+        question: "Resume?",
+        recommended: "go",
+        task_revision: 4,
+        raised_at: time,
+        options: [{ id: "go", effect: "resume" }],
+      };
+      const running = {
+        id: "eng",
+        title: "Build",
+        threadId: "root",
+        environmentId,
+        updatedAt: time,
+        parentId: null,
+        blockedBy: [],
+        unlocksIds: [],
+        display: { effectivePriority: "p0", escalated: true },
+        task: {
+          id: "eng",
+          title: "Build",
+          state: "running",
+          revision: 6,
+          priority: "p1",
+          lane: "repair",
+          autonomy: "auto",
+          gate,
+        },
+      };
+      const shipped = {
+        ...running,
+        id: "ship",
+        threadId: null,
+        environmentId: null,
+        parentId: "eng",
+        task: {
+          ...running.task,
+          id: "ship",
+          state: "shipped",
+          gate: null,
+          delivery_intent_id: "intent",
+        },
+      };
+      const done = {
+        ...shipped,
+        id: "past",
+        parentId: null,
+        task: { ...shipped.task, id: "past", state: "done", done: { outcome: "merged" } },
+      };
+      const lanes = [{ lane: "repair", occupied: 1, capacity: 4, runnable: 2 }];
+      const requests: { path: string; auth?: string | undefined; body: unknown }[] = [];
+      let offline = false;
+      const url = yield* serveFactory((req, text) => {
+        const path = req.method + " " + req.url;
+        requests.push({ path, auth: req.headers.authorization, body: JSON.parse(text || "{}") });
+        const send = HttpServerResponse.jsonUnsafe;
+        switch (path) {
+          case "GET /v1/graph":
+            return send({
+              nodes: [running],
+              completedNodes: [],
+              edges: [],
+              nextCursor: "next/page",
+            });
+          case "GET /v1/graph?cursor=next%2Fpage&limit=500":
+            return send({
+              nodes: [shipped],
+              completedNodes: [done],
+              edges: [{ from: "eng", to: "ship", kind: "parent" }],
+              nextCursor: null,
+            });
+          case "GET /v1/board":
+            return send({
+              needsYou: [running],
+              factoryRunning: [running],
+              lineup: { task_ids: ["eng"] },
+              lanes,
+              escalated: 1,
+              unlaunchableCount: 3,
+            });
+          case "GET /v1/health/factory":
+            if (offline) {
+              return send({}, { status: 503 });
+            }
+            return send({
+              lanes,
+              unlaunchable_count: 3,
+              doom_loop_warnings: ["eng"],
+              auto_no_commit_over_2h: ["eng"],
+            });
+          case "GET /v1/tasks/eng":
+            return send(running.task);
+          case "PATCH /v1/tasks/eng":
+            return send({ ...running.task, autonomy: "human" });
+          case "POST /v1/tasks/eng/gate/resolve":
+            return send({ ...running.task, gate: null });
+          default:
+            return send({}, { status: 404 });
+        }
+      });
+      const { ops, options, writes, sql } = yield* setup.pipe(
+        Effect.provide(Authority.layer),
+        Effect.provideService(HostProcess.Environment, {
+          GRAPHIDE_FACTORY_URL: url + "/",
+          GRAPHIDE_FACTORY_TOKEN: "worker",
+          GRAPHIDE_FACTORY_OPERATOR_TOKEN: "operator",
+        }),
+        Effect.provideService(ServerEnvironmentIdentity, {
+          getEnvironmentId: Effect.succeed(environmentId),
+        }),
+      );
+      options.peers = [
+        {
+          id: "personal",
+          title: "Follow up",
+          status: "open",
+          domain: "personal",
+          depends_on: ["eng"],
+        },
+      ];
+      options.active = [
+        {
+          id: "a",
+          domain: "factory",
+          title: "Legacy slot",
+          active_slot: 1,
+          status: "active",
+          t3_thread_id: "root",
+        },
+      ];
+      yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json,receipt_json)
+      VALUES ('root',${environmentId},'eng','lease',1,2,'auto','branch','active','{}',NULL),
+      ('prior',${environmentId},'ship','prior',2,3,'auto','branch','shipped','{}','{"intent_id":"intent","stage":"enqueued"}')`;
+      const graph = yield* ops.graph(true);
+      expect(isGraph(graph)).toBe(true);
+      expect(graph.nodes.map((n) => n.id).sort()).toEqual(["b", "c", "eng", "personal", "ship"]);
+      expect(graph.nodes.find((n) => n.id === "eng")).toMatchObject({
+        domain: "factory",
+        autonomy: "auto",
+        escalated: true,
+        mode: "ship",
+        lane: "repair",
+        attemptNum: 2,
+        gate: {
+          kind: "andon",
+          question: "Resume?",
+          raisedAt: time,
+          options: [{ id: "go", label: "go", effect: "resume", recommended: true }],
+        },
+      });
+      expect(graph.nodes.find((n) => n.id === "ship")).toMatchObject({
+        attemptNum: 3,
+        deliveryStage: "enqueued",
+        escalated: false,
+      });
+      expect(graph.completedNodes[0]?.deliveryStage).toBe("merged");
+      expect(graph.nodes.find((n) => n.id === "b")?.domain).toBe("personal");
+      expect(graph.nodes.find((n) => n.id === "eng")?.unlocksIds).toContain("personal");
+      expect(graph.edges).toContainEqual({ from: "eng", to: "personal", kind: "blocks" });
+      expect(graph.edges.filter((e) => e.kind === "parent")).toEqual([
+        { from: "ship", to: "eng", kind: "parent" },
+      ]);
+      expect(graph.factoryHealth).toMatchObject({
+        connected: true,
+        runningCount: 1,
+        queuedCount: 2,
+        unlaunchableCount: 3,
+        escalatedCount: 1,
+        shippedCount: 1,
+        doomLoopWarnings: 1,
+        longAutoWarnings: 1,
+        lanes: [{ lane: "repair", active: 1, cap: 4, queued: 2 }],
+        items: [
+          { taskId: "eng", severity: "warn" },
+          { taskId: "eng", severity: "warn" },
+        ],
+      });
+      const strip = yield* ops.strip();
+      expect(isBoard(strip)).toBe(true);
+      expect(strip.factoryHealth).toEqual(graph.factoryHealth);
+      expect(strip.factoryBoard).toEqual({ needsYou: ["eng"], running: ["eng"], lineup: ["eng"] });
+      expect(strip.activeSlots).toMatchObject({
+        used: 1,
+        cap: 4,
+        items: [{ id: "factory:eng", threadId: "root" }],
+      });
+      expect(strip.needsYou).toContainEqual(
+        expect.objectContaining({ id: "factory:eng", recommendation: "Resume?" }),
+      );
+      expect((yield* ops.getTask({ environmentId, nodeId: "eng" })).node.escalated).toBe(true);
+      expect(
+        (yield* ops.searchTasks({ environmentId, domain: "factory", q: "eng" })).items.map(
+          (n) => n.id,
+        ),
+      ).toEqual(["eng"]);
+      expect(requests).toHaveLength(4);
+      expect(requests.every((r) => r.auth === "Bearer worker")).toBe(true);
+      const decode = Schema.decodeUnknownEffect(FactoryGraphAction);
+      const change = {
+        environmentId,
+        action: "set_autonomy",
+        taskId: "eng",
+        autonomy: "human",
+        expectedRevision: 6,
+      };
+      expect(
+        yield* Effect.flip(ops.graphAction(yield* decode({ ...change, expectedRevision: 5 }))),
+      ).toMatchObject({ status: 409 });
+      expect(yield* ops.graphAction(yield* decode(change))).toEqual({
+        environmentId,
+        nodeId: "eng",
+      });
+      expect(requests.at(-1)).toEqual({
+        path: "PATCH /v1/tasks/eng",
+        auth: "Bearer operator",
+        body: { expected_revision: 6, autonomy: "human" },
+      });
+      const resolve = {
+        environmentId,
+        action: "resolve_gate",
+        taskId: "eng",
+        optionId: "go",
+        note: "Verified",
+      };
+      yield* Effect.flip(ops.graphAction(yield* decode({ ...resolve, optionId: "missing" })));
+      expect(yield* ops.graphAction(yield* decode(resolve))).toEqual({
+        environmentId,
+        nodeId: "eng",
+      });
+      expect(requests.at(-1)).toEqual({
+        path: "POST /v1/tasks/eng/gate/resolve",
+        auth: "Bearer operator",
+        body: {
+          expected_revision: 6,
+          task_revision: 4,
+          option: "go",
+          note: "Verified",
+        },
+      });
+      expect(writes).toEqual([]);
+      offline = true;
+      const partial = yield* ops.graph(true);
+      expect(partial.factoryHealth).toMatchObject({
+        connected: false,
+        items: [{ severity: "critical" }],
+      });
+      expect(partial.nodes.some((n) => n.id === "eng")).toBe(true);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

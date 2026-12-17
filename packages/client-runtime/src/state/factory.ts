@@ -136,6 +136,7 @@ export function matchesGraphAction(input: FactoryGraphAction, result: FactoryGra
   if (result.environmentId !== input.environmentId) return false;
   if (input.action === "triage") return !!result.runId;
   if ("generation" in input) return result.nodeId === null;
+  if ("taskId" in input) return result.nodeId === input.taskId;
   if ("title" in input) return !!result.nodeId;
   return (
     result.nodeId === input.nodeId &&

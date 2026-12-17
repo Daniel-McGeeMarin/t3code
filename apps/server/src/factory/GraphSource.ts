@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as FactoryProjection from "./FactoryProjection.ts";
 import { compact } from "./ThreadLedger.ts";
 import { record } from "./CheckInSource.ts";
 import { decode, type SourceIO } from "./SourceIO.ts";
@@ -160,7 +161,9 @@ export const load = Effect.fn("FactoryGraph.load")(function* (
     );
 });
 
-export type Source = Effect.Success<ReturnType<typeof load>>;
+export type Source = Effect.Success<ReturnType<typeof load>> & {
+  readonly factory?: FactoryProjection.Snapshot;
+};
 
 export function threadLandmark(title: string) {
   const name = compact(title, 32).trim();
@@ -327,6 +330,8 @@ export function project(
   const next = new Map<string, Set<string>>();
   const previous = new Map<string, Set<string>>();
   function add(from: string, to: string, kind: FactoryGraphEdge["kind"]) {
+    if (kind === "blocks" && source.factory?.nodes.has(to) && !source.factory.nodes.has(from))
+      return;
     if (from === to || (!neighborhood && (!indexed.has(from) || !indexed.has(to)))) return;
     edges.set(JSON.stringify([from, to, kind]), { from, to, kind });
     if (kind !== "blocks") return;
@@ -360,8 +365,7 @@ export function project(
     const link =
       ownerLink ??
       links.find(
-        (l) =>
-          (!l.environment_id || l.environment_id === environmentId) && local.has(l.thread_id),
+        (l) => (!l.environment_id || l.environment_id === environmentId) && local.has(l.thread_id),
       ) ??
       links[0];
     const topLevelTitle = t.thread_title || t.t3_thread_title || null;
@@ -404,6 +408,11 @@ export function project(
     }
     (complete ? completedNodes : nodes).push({
       ...taskFields(t),
+      ...FactoryProjection.fields(
+        source.factory?.nodes.get(t.id),
+        t.mode,
+        thread?.status === "needs_human",
+      ),
       detailLoaded: t.detail_loaded !== false,
       hasStarterPrompt: Boolean(
         t.has_starter_prompt || t.starter_prompt?.trim() || t.context_packet?.trim(),
@@ -435,16 +444,18 @@ export function project(
         : {}),
       unlocksIds,
       unlocksCount: complete ? unlocksIds.length : (t.unlocks_count ?? unlocksIds.length),
-      blockedBy: complete
-        ? []
-        : [
-            ...new Set([
-              ...(previous.get(t.id) ?? []),
-              ...(t.blocked_by ?? [])
-                .map((b) => (typeof b === "string" ? b : b.id))
-                .filter((id) => indexed.get(id)?.status !== "done"),
+      blockedBy:
+        source.factory?.nodes.get(t.id)?.blockedBy ??
+        (complete
+          ? []
+          : [
+              ...new Set([
+                ...(previous.get(t.id) ?? []),
+                ...(t.blocked_by ?? [])
+                  .map((b) => (typeof b === "string" ? b : b.id))
+                  .filter((id) => indexed.get(id)?.status !== "done"),
+              ]),
             ]),
-          ],
       parentId: t.parent_todo_id ?? null,
       project: t.project || thread?.project || null,
       description: t.description || t.notes || t.detail || t.summary || t.t3_summary || "",
@@ -476,6 +487,7 @@ export function project(
     });
   }
   return {
+    ...(source.factory ? { factoryHealth: source.factory.health } : {}),
     nodes,
     completedNodes,
     ...(source.open_total !== undefined ? { openTotal: source.open_total } : {}),

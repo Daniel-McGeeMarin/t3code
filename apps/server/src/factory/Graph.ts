@@ -15,6 +15,8 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { FactoryAuthority } from "./FactoryAuthority.ts";
+import * as FactoryProjection from "./FactoryProjection.ts";
 import * as FactoryLineup from "./FactoryLineup.ts";
 import * as GraphActions from "./GraphActions.ts";
 import {
@@ -56,6 +58,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   environmentId: EnvironmentId,
 ) {
   const sql = yield* SqlClient.SqlClient;
+  const factory = yield* FactoryAuthority;
   const briefs = yield* ReviewBriefs.make;
   const stageStore = yield* ThreadStages.make;
   const lock = yield* Semaphore.make(1);
@@ -70,7 +73,20 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     const ids =
       roster?.locked.flatMap((key) => /^node:([a-zA-Z0-9_-]{1,128})$/.exec(key)?.slice(1) ?? []) ??
       [];
-    return { ...(yield* load(io, ids)), lockedIds: new Set(ids) };
+    const source: Source = factory
+      ? yield* Effect.all(
+          [
+            load(io, ids),
+            FactoryProjection.read(factory.client).pipe(
+              Effect.provideService(SqlClient.SqlClient, sql),
+            ),
+          ],
+          { concurrency: 2 },
+        ).pipe(
+          Effect.map(([personal, engineering]) => FactoryProjection.join(personal, engineering)),
+        )
+      : yield* load(io, ids);
+    return { ...source, lockedIds: new Set(ids) };
   });
   const [snapshot, clear] = yield* Effect.cachedInvalidateWithTTL(loadSnapshot, "15 seconds");
   const apply = yield* GraphActions.make(
@@ -144,6 +160,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       ? yield* sql<LocalThread>`
       SELECT t.thread_id id,t.title title,p.title project,t.updated_at updatedAt,s.stage,t.is_factory isFactory,
         CASE WHEN t.archived_at IS NOT NULL THEN 'archived'
+          WHEN EXISTS (SELECT 1 FROM thread_alerts a WHERE a.thread_id=t.thread_id AND a.source='agent') THEN 'needs_human'
           WHEN json_extract(t.payload_json,'$.settledOverride')='settled' OR json_extract(t.payload_json,'$.settledAt') IS NOT NULL THEN 'settled'
           WHEN json_extract(t.payload_json,'$.snoozedUntil')>${now} THEN 'snoozed'
           ELSE coalesce((SELECT r.status FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1),'idle') END status
@@ -162,10 +179,28 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   });
   const getTask = Effect.fn("FactoryGraph.getTask")(function* (nodeId: string) {
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(nodeId)) return yield* invalid("Choose a task.");
+    if (factory) {
+      const data = yield* snapshot;
+      if (data.factory?.nodes.has(nodeId)) {
+        const view = yield* enrich(data);
+        const node = [...view.nodes, ...view.completedNodes].find((n) => n.id === nodeId)!;
+        return {
+          environmentId,
+          node,
+          edges: view.edges.filter((e) => e.from === nodeId || e.to === nodeId),
+        };
+      }
+    }
     const { todo } = yield* io.todo("GET", "/" + nodeId).pipe(Effect.flatMap(receipt));
+    if (factory && !FactoryProjection.personal(todo))
+      return yield* new FactoryError({ status: 404, message: "Factory task not found." });
     if (todo.id !== nodeId) return yield* invalid("Unexpected task identity.");
     const view = yield* enrich(
-      { ok: true, nodes: [{ ...todo, detail_loaded: true }], edges: [] },
+      {
+        ok: true,
+        nodes: [{ ...(factory ? FactoryProjection.asPersonal(todo) : todo), detail_loaded: true }],
+        edges: [],
+      },
       true,
       true,
     );
@@ -176,21 +211,30 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   ) {
     if (input.environmentId !== environmentId) return yield* invalid("Choose this server.");
     const { q = "", status = "all", domain = "all", cluster, limit = 50, cursor } = input;
-    const params = new URLSearchParams({ q, status, domain, limit: String(limit), summary: "1" });
-    if (cluster) params.set("cluster", cluster);
-    if (cursor) params.set("cursor", cursor);
-    const page = yield* io.todo("GET", "/search?" + params).pipe(
-      Effect.flatMap(searchPage),
-      Effect.catchIf(
-        (error) => error.status === 404,
-        () => Effect.succeed(null),
-      ),
-    );
-    // Older servers offered opaque completed cursors before they supported search.
     const offset = /^local:(\d+)$/.exec(cursor ?? "");
+    const search = (scope: string, size: number, after?: string) => {
+      const params = new URLSearchParams({
+        q,
+        status,
+        domain: scope,
+        limit: String(size),
+        summary: "1",
+      });
+      if (cluster) params.set("cluster", cluster);
+      if (after) params.set("cursor", after);
+      return io.todo("GET", "/search?" + params).pipe(
+        Effect.flatMap(searchPage),
+        Effect.catchIf(
+          (error) => error.status === 404,
+          () => Effect.succeed(null),
+        ),
+      );
+    };
+    const page = factory ? null : yield* search(domain, limit, cursor);
+    // Older servers offered opaque completed cursors before they supported search.
     const source: Source = page
       ? { ok: true, nodes: page.items, edges: [] }
-      : status === "done" && !offset && (cursor || limit !== 50)
+      : !factory && status === "done" && !offset && (cursor || limit !== 50)
         ? yield* load(io, [], cursor, limit)
         : yield* snapshot;
     const view = yield* enrich(source, true, true);
@@ -219,9 +263,49 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         ),
     );
     const start = Number(offset?.[1] ?? 0);
+    if (source.factory && domain !== "factory") {
+      // Emit Factory results first, then paginate Check-In with its own opaque cursor.
+      const engineering = matches.filter((n) => source.factory?.nodes.has(n.id));
+      const after = cursor && !offset ? cursor : undefined;
+      const items = after ? [] : engineering.slice(start, start + limit);
+      const remaining = limit - items.length;
+      const personal = yield* search(
+        "personal",
+        Math.max(1, remaining),
+        after === "personal:" ? undefined : after,
+      );
+      if (personal) {
+        if (remaining) {
+          const rows = personal.items.filter(
+            (t) => FactoryProjection.personal(t) && !source.factory?.nodes.has(t.id),
+          );
+          const result = yield* enrich(
+            { ok: true, nodes: rows.map(FactoryProjection.asPersonal), edges: [] },
+            true,
+            true,
+          );
+          const byId = new Map([...result.nodes, ...result.completedNodes].map((n) => [n.id, n]));
+          items.push(...rows.map((t) => byId.get(t.id)!));
+        }
+        return {
+          environmentId,
+          items,
+          total: engineering.length + personal.total,
+          query: q,
+          nextCursor: remaining
+            ? personal.next_cursor
+            : start + limit < engineering.length
+              ? "local:" + (start + limit)
+              : personal.total
+                ? "personal:"
+                : null,
+        };
+      }
+    }
+    const items = matches.slice(start, start + limit);
     return {
       environmentId,
-      items: matches.slice(start, start + limit),
+      items,
       total:
         status === "done" && !query && domain === "all" && !cluster
           ? (source.completed_total ?? matches.length)
@@ -229,7 +313,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       nextCursor:
         start + limit < matches.length
           ? "local:" + (start + limit)
-          : status === "done"
+          : status === "done" && !source.factory
             ? (source.completed_cursor ?? null)
             : null,
       query: q,
@@ -257,7 +341,10 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     const { used, cap, incidentBorrowed } = board.activeSlots;
     const slots = data.active_slots ?? { used, cap };
     const matched =
-      board.sources.checkin.status === "fresh" && slots.used === used && slots.cap === cap;
+      !factory &&
+      board.sources.checkin.status === "fresh" &&
+      slots.used === used &&
+      slots.cap === cap;
     return {
       ...view,
       primaryOwner: yield* io.primaryOwner,
@@ -390,6 +477,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         };
         if (
           domain === "factory" &&
+          (!data.value.factory || data.value.factory.nodes.get(t.id)?.display.runnable) &&
           allLinks.length === 0 &&
           active &&
           t.status !== "snoozed" &&
@@ -447,6 +535,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       (t, i) => Boolean(t.crammedAt || t.queueTopAt) || i < 48,
     );
     return {
+      factorySnapshot: data._tag === "Some" ? data.value.factory : undefined,
       linked,
       taskLinks: [...links.values()],
       readyTasks: surfacedTasks,
@@ -456,8 +545,15 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     };
   });
   const focus = Effect.fn("FactoryGraph.focus")(function* () {
-    const { linked, taskLinks, readyTasks, readyTotalCount, personalTasks, fixes } =
-      yield* readLinks();
+    const {
+      linked,
+      taskLinks,
+      readyTasks,
+      readyTotalCount,
+      personalTasks,
+      fixes,
+      factorySnapshot,
+    } = yield* readLinks();
     const [stages, factoryRows] = yield* Effect.all(
       [
         stageStore.list(),
@@ -479,6 +575,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     const factoryThreadIds = [...factoryIdSet];
     const reviews = yield* briefs.summaries(linked, reports, stages);
     return {
+      factorySnapshot,
       reviews,
       stages,
       taskLinks,
@@ -509,6 +606,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   }, lock.withPermits(1));
   return {
     read,
+    factoryEnabled: !!factory,
     lineup,
     linkedTaskId,
     getTask,

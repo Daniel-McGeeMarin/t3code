@@ -1,5 +1,4 @@
-import { createServer } from "node:http";
-import { once } from "node:events";
+import { HttpServerResponse } from "effect/http";
 import { expect, it } from "@effect/vitest";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as Layer from "effect/Layer";
@@ -22,6 +21,7 @@ import { FactorySession, sessionEnvironment } from "./FactorySession.ts";
 import * as Pull from "./FactoryPullRunner.ts";
 import * as ThreadAlerts from "./ThreadAlerts.ts";
 import {
+  serveFactory,
   threadLaunchLayer,
   thread,
   deadline,
@@ -71,15 +71,11 @@ const setup = Effect.gen(function* () {
     shipped: false,
     commands: [] as API["Command"][],
   };
-  const server = createServer(async (req, res) => {
-    let text = "";
-    for await (const chunk of req) text += chunk;
+  const url = yield* serveFactory((req, text) => {
     const body = JSON.parse(text || "{}");
     const path = req.url!;
     requests.push({ path, body, auth: req.headers.authorization });
-    const send = (value: object) => {
-      res.end(JSON.stringify(value));
-    };
+    const send = HttpServerResponse.jsonUnsafe;
     if (path.endsWith("/reconcile"))
       return send({
         draining: body.draining,
@@ -92,16 +88,13 @@ const setup = Effect.gen(function* () {
       });
     if (path.endsWith("/claim")) {
       if (control.noWork) {
-        res.statusCode = 204;
-        res.end();
-        return;
+        return HttpServerResponse.empty({ status: 204 });
       }
       return send(lease);
     }
     if (path.endsWith("/heartbeat")) {
       if (control.failHeartbeat) {
-        res.statusCode = 503;
-        return send({ code: "down", message: "offline" });
+        return send({ code: "down", message: "offline" }, { status: 503 });
       }
       return send({
         accepted_seq: body.seq,
@@ -122,21 +115,7 @@ const setup = Effect.gen(function* () {
       });
     return send(lease.task);
   });
-  yield* Effect.acquireRelease(
-    Effect.promise(async () => {
-      server.listen(0, "127.0.0.1");
-      await once(server, "listening");
-    }),
-    () =>
-      Effect.promise(async () => {
-        server.close();
-        server.closeAllConnections();
-        await once(server, "close");
-      }),
-  );
-  const address = server.address();
-  if (!address || typeof address === "string") return yield* Effect.die("No HTTP listener");
-  const client = new FactoryClient("http://127.0.0.1:" + address.port, "test-token");
+  const client = new FactoryClient(url, "test-token");
   const factory = yield* Authority.make(client, environmentId);
   const launched: Authority.Binding[] = [];
   const commands: object[] = [];
@@ -302,9 +281,10 @@ it.effect("raises a fenced andon and records only an accepted shipped receipt", 
       GRAPHIDE_FACTORY_TOKEN: "worker-secret",
       PATH: "/bin",
     };
-    expect(yield* sessionEnvironment(env)).toEqual({ PATH: "/bin" });
+    const serverEnv = { ...env, GRAPHIDE_FACTORY_OPERATOR_TOKEN: "operator-secret" };
+    expect(yield* sessionEnvironment(serverEnv)).toEqual({ PATH: "/bin" });
     expect(
-      yield* sessionEnvironment(env).pipe(Effect.provideService(FactorySession, vars)),
+      yield* sessionEnvironment(serverEnv).pipe(Effect.provideService(FactorySession, vars)),
     ).toEqual({ ...env, ...vars });
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
