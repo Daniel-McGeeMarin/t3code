@@ -34,6 +34,9 @@ export function useOlderSettledShelf(input: {
   const scopes = useMemo(() => sortOlderSettledScopes(input.scopes), [input.scopes]);
   const scopeKey = JSON.stringify(scopes);
   const [requested, setRequested] = useState({ scopeKey, pages: NO_PAGES });
+  if ((requested.scopeKey !== scopeKey || !input.expanded) && requested.pages.size > 0) {
+    setRequested({ scopeKey, pages: NO_PAGES });
+  }
   const pages = requested.scopeKey === scopeKey && input.expanded ? requested.pages : NO_PAGES;
   const shelfScopes = scopes.map((scope) => ({
     scope,
@@ -41,6 +44,18 @@ export function useOlderSettledShelf(input: {
   }));
   const shelfKey = JSON.stringify(shelfScopes);
   const shelf = useAtomValue(olderSettledThreads.shelfAtom(shelfScopes));
+  // Keep older-settled count atoms mounted across page increments so swapping shelfAtom(k -> k+1)
+  // never drops subscribers to zero and refires countReadAtom (limit: 0) on every page.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pins olderSettledAtom subscriptions for the active scope independent of page count
+  useEffect(() => {
+    const parsed = JSON.parse(scopeKey) as ReadonlyArray<OlderSettledScope>;
+    const unmounts = parsed.map((scope) =>
+      appAtomRegistry.mount(olderSettledThreads.olderSettledAtom(scope.environmentId)),
+    );
+    return () => {
+      for (const unmount of unmounts) unmount();
+    };
+  }, [scopeKey]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mounts older settled thread pages into the shared thread registry while the shelf shows them
   useEffect(() => {
     const releases = (JSON.parse(shelfKey) as typeof shelfScopes).flatMap(({ scope, pages }) =>
@@ -97,12 +112,14 @@ export function showMoreOlderSettled(
 export function useOlderSettledShelfGrowth(
   shelf: ReturnType<typeof useOlderSettledShelf>,
   listedSettledThreads: ReadonlyArray<EnvironmentThreadShell>,
+  options?: { readonly maxPagesPerEnvironment?: number | undefined },
 ) {
   const wanted = wantedOlderSettledPages({
     requested: shelf.pages,
     environments: shelf.environments,
     listedCount: listedSettledThreads.length,
     visibleCount: shelf.visibleCount,
+    maxPagesPerEnvironment: options?.maxPagesPerEnvironment,
   });
   const { grow, pages } = shelf;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests more shelf pages when the loaded rows list fewer threads than the shelf shows

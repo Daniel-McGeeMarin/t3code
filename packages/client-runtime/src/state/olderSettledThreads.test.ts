@@ -195,6 +195,15 @@ describe("wantedOlderSettledPages", () => {
     expect(wanted({ requested, environments: one(full(before)), listed: 0, visible: 0 })).toBe(
       requested,
     );
+    expect(
+      wantedOlderSettledPages({
+        requested: new Map([[environmentId, 5]]),
+        environments: new Map([[environmentId, { older, pages: full(before) }]]),
+        listedCount: 0,
+        visibleCount: 10,
+        maxPagesPerEnvironment: 5,
+      }),
+    ).toEqual(new Map([[environmentId, 5]]));
   });
 });
 

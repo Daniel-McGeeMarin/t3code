@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { CustomerWatchItem } from "@t3tools/client-runtime/state/focus";
+import type { CustomerWatchItem } from "@t3tools/client-runtime/state/war-room";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useRef, useState } from "react";

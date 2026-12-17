@@ -1,7 +1,6 @@
 import { secondTick } from "@t3tools/client-runtime/clock";
+import { focusCountdown, focusTime } from "@t3tools/client-runtime/state/focus";
 import {
-  focusCountdown,
-  focusTime,
   watchBottomLine,
   watchClock,
   watchFixStatusLabel,
@@ -11,7 +10,7 @@ import {
   watchStatusLabel,
   type CustomerWatchItem,
   type WatchHealth,
-} from "@t3tools/client-runtime/state/focus";
+} from "@t3tools/client-runtime/state/war-room";
 import {
   AuthOrchestrationOperateScope,
   type FocusItem,

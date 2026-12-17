@@ -4,7 +4,7 @@ import {
   selectCustomerWatch,
   watchStartedAt,
   type CustomerWatchItem,
-} from "@t3tools/client-runtime/state/focus";
+} from "@t3tools/client-runtime/state/war-room";
 import { useGT } from "gt-react";
 import { cn } from "../../lib/utils";
 import { focusEnvironment } from "../../state/focus";

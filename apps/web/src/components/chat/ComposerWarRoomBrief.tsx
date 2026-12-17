@@ -1,12 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
+import { focusCountdown } from "@t3tools/client-runtime/state/focus";
 import {
-  focusCountdown,
   selectCustomerWatchHistory,
   watchBottomLine,
   watchStartedAt,
   type CustomerWatchItem,
-} from "@t3tools/client-runtime/state/focus";
+} from "@t3tools/client-runtime/state/war-room";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { ShieldAlertIcon } from "lucide-react";

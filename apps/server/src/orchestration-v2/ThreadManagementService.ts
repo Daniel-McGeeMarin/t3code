@@ -442,6 +442,7 @@ export interface ThreadManagementServiceShape {
   readonly ensureLegacyTranscript: (
     threadId: ThreadId,
   ) => Effect.Effect<void, LegacyV1ThreadImporter.LegacyV1ThreadImportError>;
+  readonly promoteToFactory: (threadId: ThreadId) => Effect.Effect<void, ThreadManagementFailure>;
   readonly dispatch: (
     command: OrchestrationV2ServerCommand,
   ) => Effect.Effect<
@@ -2139,6 +2140,13 @@ const make = Effect.gen(function* () {
       );
     }),
     dispatch,
+    promoteToFactory: Effect.fn("ThreadManagementService.promoteToFactory")(function (threadId) {
+      return dispatch({
+        type: "thread.factory.promote",
+        commandId: CommandId.make("factory:promote:" + threadId),
+        threadId,
+      }).pipe(Effect.asVoid);
+    }),
     getThreadHistoryPage: Effect.fn("ThreadManagementService.getThreadHistoryPage")(
       function (threadId, cursor, throughEntryId, conversationOnly, workMode) {
         return ensureProjectionTranscript(threadId).pipe(

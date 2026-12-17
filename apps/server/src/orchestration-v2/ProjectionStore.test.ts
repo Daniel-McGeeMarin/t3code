@@ -3200,6 +3200,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
       readonly settledDay: number | null;
       readonly project?: string;
       readonly subagent?: boolean;
+      readonly workflowStep?: boolean;
       readonly archived?: boolean;
       readonly snoozedUntilDay?: number;
     }) =>
@@ -3225,6 +3226,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
             parentThreadId: input.subagent === true ? id("b") : null,
             relationshipToParent: input.subagent === true ? "subagent" : null,
             rootThreadId: input.subagent === true ? id("b") : id(input.name),
+            ...(input.workflowStep === true ? { workflowStep: true } : {}),
           },
           forkedFrom: null,
           createdAt: now,
@@ -3245,6 +3247,8 @@ it.effect("SQL list older settled threads below a cursor", () =>
     yield* createThread({ name: "recent", settledDay: 20 });
     yield* createThread({ name: "unsettled", settledDay: null });
     yield* createThread({ name: "child", settledDay: 1, subagent: true });
+    yield* createThread({ name: "workflow-settled", settledDay: 9, workflowStep: true });
+    yield* createThread({ name: "workflow-unsettled", settledDay: null, workflowStep: true });
     yield* createThread({ name: "archived", settledDay: 1, archived: true });
 
     const list = (

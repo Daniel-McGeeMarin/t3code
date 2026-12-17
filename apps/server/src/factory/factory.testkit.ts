@@ -1,5 +1,17 @@
+import * as DateTime from "effect/DateTime";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
-import { ProjectId, EnvironmentId, ThreadId, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  ProjectId,
+  EnvironmentId,
+  ThreadId,
+  ProviderInstanceId,
+  EventId,
+  MessageId,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ConversationMessage,
+} from "@t3tools/contracts";
 import * as Ref from "effect/Ref";
 import {
   makeCapturingCodexAdapter,
@@ -64,4 +76,40 @@ export const successfulProcess = {
   stderrTruncated: false,
   stdoutInvalidUtf8: false,
   stderrInvalidUtf8: false,
+};
+
+const projectionLayer = ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest));
+export const projectEvent = (event: OrchestrationV2DomainEvent) =>
+  ProjectionStore.ProjectionStoreV2.use((store) => store.apply(event)).pipe(
+    Effect.provide(projectionLayer),
+  );
+
+export const projectMessage = (
+  threadId: ThreadId,
+  id: string,
+  text: string,
+  fields: Partial<OrchestrationV2ConversationMessage> = {},
+) => {
+  const now = DateTime.makeUnsafe(time);
+  return projectEvent({
+    id: EventId.make(id),
+    threadId,
+    occurredAt: now,
+    type: "message.updated",
+    payload: {
+      id: MessageId.make(id),
+      threadId,
+      text,
+      role: "user",
+      createdBy: "user",
+      creationSource: "web",
+      runId: null,
+      nodeId: null,
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+      ...fields,
+    },
+  });
 };

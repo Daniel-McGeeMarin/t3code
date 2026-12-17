@@ -857,8 +857,16 @@ export const make = Effect.fn("GraphActions.make")(function* (
         )
           return yield* conflict();
         if (taskDomain(result) === "factory")
-          yield* sql`UPDATE orchestration_v2_projection_threads SET is_factory=1
-            WHERE thread_id=${threadId} AND deleted_at IS NULL`;
+          yield* threads.promoteToFactory(threadId).pipe(
+            Effect.mapError(
+              (cause) =>
+                new FactoryError({
+                  status: 409,
+                  cause,
+                  message: "Task linked. Retry to sync Factory mode.",
+                }),
+            ),
+          );
         return { environmentId, nodeId, threadId };
       }
       case "rename": {

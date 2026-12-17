@@ -23,7 +23,7 @@ export const update = Effect.fn("ThreadAlerts.update")(function* (
 });
 
 // Liveness is a property of a run, never a replacement for an agent's ask.
-// The projection trigger also clears it during restart recovery.
+// The run projection also clears it during restart recovery.
 export const makeLivenessReporter = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   return (threadId: ThreadId, runId: RunId, reason: string | null) =>

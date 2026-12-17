@@ -6,8 +6,10 @@ import {
   supportsFocus,
   taskPriorityTag,
   type FocusLane,
+  type FocusServer,
   type FocusThreadRow,
 } from "@t3tools/client-runtime/state/focus";
+import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
 import {
   ChatsTasks,
   FocusShelves,
@@ -507,8 +509,23 @@ function routeThreadOnly(
 }
 
 // Separate hooks cache maps independently of later Sidebar hooks and preserve dnd-kit inputs.
+function useWorldThreads(
+  threads: readonly EnvironmentThreadShell[],
+  servers: readonly FocusServer[],
+  chatOnly: boolean,
+): readonly EnvironmentThreadShell[] {
+  const next = chatOnly ? selectChatThreads(threads, servers) : threads;
+  const [retained, setRetained] = useState(next);
+  if (!arrayElementsEqual(retained, next)) {
+    setRetained(next);
+    return next;
+  }
+  return retained;
+}
+
 function useSidebarThreads(input: {
   readonly factory: boolean;
+  readonly chatOnly: boolean;
   readonly projectScopeKey: string | null;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   readonly serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>;
@@ -598,12 +615,14 @@ function useSidebarThreads(input: {
     partition;
   const [factorySettledLimit, setFactorySettledLimit] = useState(0);
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
+  // Keep pages mounted across Factory <-> Chat switches while either shelf is expanded so
+  // switching tabs never evicts and refetches loaded pages; Factory sets visibleCount to 0.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
       environmentIds: [...serverConfigs.keys()],
       scopedProjectKeys,
     }),
-    expanded: input.factory ? factorySettledLimit > 0 : settledShelfExpanded,
+    expanded: settledShelfExpanded || factorySettledLimit > 0,
     visibleCount: input.factory ? 0 : settledVisibleCount,
   });
   const unloadedSettledCount = olderSettledShelf.unloadedCount(partition.visibleThreads);
@@ -620,7 +639,13 @@ function useSidebarThreads(input: {
     isListedSettled: olderSettledShelf.isListed,
     unloadedSettledCount,
   });
-  useOlderSettledShelfGrowth(olderSettledShelf, shelves.listedSettledThreads);
+  useOlderSettledShelfGrowth(olderSettledShelf, shelves.listedSettledThreads, {
+    // Older pages mix Chats and Factory threads; cap automatic pagination per visible step
+    // so a dense Factory history never loops unboundedly to fill the Chat Settled shelf.
+    maxPagesPerEnvironment: input.chatOnly
+      ? Math.ceil(settledVisibleCount / THREAD_LIST_SETTLED_PAGE_COUNT) + 4
+      : undefined,
+  });
   const {
     settledCount,
     hiddenSettledCount,
@@ -1304,10 +1329,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // The Chats tab lists only threads outside the Factory. A search spans both worlds.
   const focusServers = useAtomValue(focusEnvironment.servers);
   const [factoryTabSelected] = useFocusPreference();
-  const worldThreads =
-    supportsFocus(focusServers) && !factoryTabSelected && !isSearchingThreads
-      ? selectChatThreads(threads, focusServers)
-      : threads;
+  const chatOnly = supportsFocus(focusServers) && !factoryTabSelected && !isSearchingThreads;
+  const worldThreads = useWorldThreads(threads, focusServers, chatOnly);
   const listedThreads =
     promotingDraftThreadKeys.length === 0
       ? worldThreads
@@ -1520,6 +1543,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     activeKeysById,
   } = useSidebarThreads({
     factory: factoryTabSelected && supportsFocus(focusServers) && !isSearchingThreads,
+    chatOnly,
     projectScopeKey,
     scopedProjectKeys,
     serverConfigs,

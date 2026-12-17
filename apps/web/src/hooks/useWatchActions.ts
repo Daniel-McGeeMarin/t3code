@@ -1,8 +1,6 @@
 import { useRouter } from "@tanstack/react-router";
-import {
-  preferredWeightedEnvironment,
-  type CustomerWatchItem,
-} from "@t3tools/client-runtime/state/focus";
+import { preferredWeightedEnvironment } from "@t3tools/client-runtime/state/focus";
+import { type CustomerWatchItem } from "@t3tools/client-runtime/state/war-room";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
   isAtomCommandInterrupted,

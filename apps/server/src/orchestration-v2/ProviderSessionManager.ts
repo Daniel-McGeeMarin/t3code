@@ -2847,7 +2847,9 @@ export const layerWithOptions = (
             return runtime.providerSession;
           },
           subscribeEvents,
-          probeProcess: (threadId) => processActivity(fileSystem, runtime.processId?.(), threadId),
+          probeProcess:
+            runtime.probeProcess ??
+            ((threadId) => processActivity(fileSystem, runtime.processId?.(), threadId)),
           retryPending: (turn) => retryTimers.get(runtime)?.has(turn.id) === true,
           sessionClosed: () =>
             Ref.getUnsafe(sessions).get(sessionKey(providerSessionId))?.runtime !== runtime,

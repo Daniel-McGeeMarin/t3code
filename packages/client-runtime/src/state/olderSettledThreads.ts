@@ -199,10 +199,12 @@ export function wantedOlderSettledPages(input: {
   readonly environments: ReadonlyMap<EnvironmentId, OlderSettledShelfEnvironment>;
   readonly listedCount: number;
   readonly visibleCount: number;
+  readonly maxPagesPerEnvironment?: number | undefined;
 }): ReadonlyMap<EnvironmentId, number> {
   if (input.listedCount >= input.visibleCount) return input.requested;
   const frontier = settledShelfFrontier([...input.environments.values()]);
   if (frontier === null) return input.requested;
+  const cap = input.maxPagesPerEnvironment;
   let next: Map<EnvironmentId, number> | null = null;
   for (const [environmentId, { older, pages }] of input.environments) {
     if (older === null || pages.status !== "ready" || pages.frontier === null) continue;
@@ -212,8 +214,10 @@ export function wantedOlderSettledPages(input: {
     ) {
       continue;
     }
+    const current = input.requested.get(environmentId) ?? 0;
+    if (cap !== undefined && current >= cap) continue;
     next ??= new Map(input.requested);
-    next.set(environmentId, (input.requested.get(environmentId) ?? 0) + 1);
+    next.set(environmentId, current + 1);
   }
   return next ?? input.requested;
 }

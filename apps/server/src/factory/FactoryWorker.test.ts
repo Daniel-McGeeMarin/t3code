@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { RunId } from "@t3tools/contracts";
+import { EventId, RunId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -12,7 +12,15 @@ import * as FactoryWorker from "./FactoryWorker.ts";
 import * as ThreadLedger from "./ThreadLedger.ts";
 import * as ThreadStages from "./ThreadStages.ts";
 import * as WorkflowSource from "./WorkflowSource.ts";
-import { deadline, environmentId, successfulProcess, thread, time } from "./factory.testkit.ts";
+import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import {
+  deadline,
+  environmentId,
+  successfulProcess,
+  thread,
+  time,
+  projectEvent,
+} from "./factory.testkit.ts";
 
 function harness(loseFirstReceipt = false) {
   const todos = new Map<string, string>();
@@ -313,6 +321,22 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+const updateThread = (id: string, title?: string) => {
+  const threadId = ThreadId.make(id);
+  const now = DateTime.makeUnsafe(deadline);
+  return projectEvent({
+    type: title ? "thread.metadata-updated" : "thread.settled",
+    id: EventId.make("update:" + id),
+    threadId,
+    occurredAt: now,
+    payload: {
+      ...idleThreadProjection(liveThreadShell(threadId)).thread,
+      worktreePath: "/repo",
+      ...(title ? { title } : { settledOverride: "settled" as const, settledAt: now }),
+    },
+  });
+};
+
 const wait = {
   producerThreadId: "producer",
   name: "report",
@@ -329,7 +353,7 @@ it.effect("records open ledger notes in the settle receipt without creating Chec
     const ledger = yield* ThreadLedger.make;
     yield* ledger.note("root", { kind: "open", text: "Follow up" });
     yield* ledger.note("root", { kind: "decision", text: "Ship" });
-    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"settledOverride":"settled","settledAt":"2099-01-01","worktreePath":"/repo"}'`;
+    yield* updateThread("root");
     const test = harness(true);
     const worker = yield* test.worker;
     yield* worker.drain();
@@ -413,7 +437,7 @@ it.effect("reports a breach once, keeps the todo open, and wakes separately on l
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect("completes only owned primary links, once, after the requested shipment settles", () =>
+it.effect("drains previously queued shipments once and leaves ordinary settlements alone", () =>
   Effect.gen(function* () {
     const test = harness();
     const worker = yield* test.worker;
@@ -441,11 +465,13 @@ it.effect("completes only owned primary links, once, after the requested shipmen
         t3_threads: [{ thread_id: "ship", role: "related" }],
       },
     );
-    yield* sql`INSERT INTO review_decisions(thread_id,choice,updated_at,token) VALUES('ship','finish',${time},'decision')`;
+
     yield* sql`INSERT INTO thread_stages(thread_id,stage,updated_at) VALUES('ship','shipping',${time})`;
     yield* worker.drain();
     expect(test.finished).toEqual([]);
-    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"settledOverride":"settled","settledAt":"2099-01-01"}'`;
+    yield* sql`INSERT INTO factory_settlements(thread_id,settled_at,finish_linked) VALUES('ship',${deadline},1)`;
+    yield* updateThread("ship");
+    yield* updateThread("normal");
     yield* worker.drain();
     yield* worker.drain();
     expect(test.finished).toEqual(["release"]);
@@ -468,7 +494,7 @@ it.effect("retains a pending rename until its primary task confirms the write", 
       t3_thread_id: "primary",
       t3_environment_id: environmentId,
     });
-    yield* sql`UPDATE orchestration_v2_projection_threads SET title='Updated chat title'`;
+    yield* updateThread("primary", "Updated chat title");
     test.failPatch = true;
     yield* worker.drain();
     expect(yield* sql`SELECT title FROM factory_pending_renames`).toEqual([
@@ -485,7 +511,6 @@ it.effect("coalesces real title changes, clips landmarks, and never echoes a Gra
   Effect.gen(function* () {
     const test = harness();
     const worker = yield* test.worker;
-    const sql = yield* SqlClient.SqlClient;
     yield* thread("primary");
     const task = {
       id: "original",
@@ -509,12 +534,12 @@ it.effect("coalesces real title changes, clips landmarks, and never echoes a Gra
         t3_threads: [{ thread_id: "primary", role: "related" }],
       },
     );
-    yield* sql`UPDATE orchestration_v2_projection_threads SET title='Task name'`;
+    yield* updateThread("primary", "Task name");
     yield* worker.drain();
     expect(test.requests).toEqual([]);
-    yield* sql`UPDATE orchestration_v2_projection_threads SET title='Other name'`;
+    yield* updateThread("primary", "Other name");
     const title = "A long but descriptive task name for the release";
-    yield* sql`UPDATE orchestration_v2_projection_threads SET title=${title}`;
+    yield* updateThread("primary", title);
     yield* worker.drain();
     yield* worker.drain();
     expect(test.requests).toEqual([

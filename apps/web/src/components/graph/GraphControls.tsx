@@ -154,7 +154,7 @@ export function GraphSearch({
   const gt = useGT();
   const input = useRef<HTMLInputElement>(null);
   const search = useContext(GraphSearchContext);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Debounce the network query while each skin filters its loaded nodes immediately.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Debounce the network query while the graph filters its loaded nodes immediately.
   useEffect(() => {
     const q = value.trim();
     const timer = setTimeout(() => search?.(q.length >= 2 ? q : ""), q.length >= 2 ? 200 : 0);

@@ -8,7 +8,9 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
 import {
+  THREAD_LIST_SETTLED_PAGE_COUNT,
   resolveOlderSettledScopes,
   type ThreadListV2ProjectFolders,
 } from "@t3tools/client-runtime/state/thread-list";
@@ -211,10 +213,17 @@ export function useThreadListV2(input: {
   const messages = useMessages();
   const { workingShelfEnabled, projectFolders = null } = input;
   const chatServers = input.chats?.servers;
-  const threads = useMemo(
+  const filteredThreads = useMemo(
     () => (chatServers ? selectChatThreads(input.threads, chatServers) : input.threads),
     [input.threads, chatServers],
   );
+  const [retainedThreads, setRetainedThreads] = useState(filteredThreads);
+  const threads = arrayElementsEqual(retainedThreads, filteredThreads)
+    ? retainedThreads
+    : filteredThreads;
+  if (threads !== retainedThreads) {
+    setRetainedThreads(threads);
+  }
   const personalTasks = useMemo(
     () =>
       chatServers
@@ -327,7 +336,7 @@ export function useThreadListV2(input: {
   const recent = input.focus?.recent;
   const olderSettledShelf = useOlderSettledShelf({
     scopes,
-    expanded: input.focus ? recent?.expanded === true : input.settledShelfExpanded,
+    expanded: input.settledShelfExpanded || recent?.expanded === true,
     // A search lists only matches, so the shelf would page forever; loaded pages stay.
     visibleCount: input.focus || input.searchQuery.trim() ? 0 : input.settledLimit,
   });
@@ -420,6 +429,11 @@ export function useThreadListV2(input: {
   useOlderSettledShelfGrowth(
     initialPage ? { ...olderSettledShelf, visibleCount: recent.limit } : olderSettledShelf,
     layout.focus?.view.settled ?? layout.listedSettledThreads,
+    {
+      maxPagesPerEnvironment: chatServers
+        ? Math.ceil(input.settledLimit / THREAD_LIST_SETTLED_PAGE_COUNT) + 4
+        : undefined,
+    },
   );
   const contentOnlyThreadKeys = useKeySet([...layout.contentOnlyThreadKeys].sort().join("\n"));
   const pendingTasks = useMemo(() => {

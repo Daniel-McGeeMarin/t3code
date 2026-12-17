@@ -2,22 +2,24 @@ import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
-  customerWatchSummary,
   defaultFocusExpansion,
-  groupWatchByPhase,
   focusBadgeLabel,
   focusTime,
   rosterHasOpenSlot,
-  selectCustomerWatch,
   supportsFocus,
   taskPriorityTag,
   type FocusLane,
   type FocusMode,
   type FocusShelf,
   type FocusTaskRow,
+} from "@t3tools/client-runtime/state/focus";
+import {
+  customerWatchSummary,
+  groupWatchByPhase,
+  selectCustomerWatch,
   type CustomerWatchItem,
   type WatchHealth,
-} from "@t3tools/client-runtime/state/focus";
+} from "@t3tools/client-runtime/state/war-room";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,

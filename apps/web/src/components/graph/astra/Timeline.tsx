@@ -1,4 +1,4 @@
-// oxlint-disable t3code/no-untranslated-copy -- Astra graph skin uses English copy.
+// oxlint-disable t3code/no-untranslated-copy -- Astra graph uses English copy.
 import { focusCountdown, focusTime, type FocusRoster } from "@t3tools/client-runtime/state/focus";
 import {
   landmark,
@@ -33,7 +33,7 @@ import {
 import { createContext, memo, useContext, useId, useLayoutEffect, useRef } from "react";
 import { observeResize } from "../../../lib/observeResize";
 import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
-import { ClusterDot } from "../GraphCanvas";
+import { ClusterDot } from "../GraphPrimitives";
 import { PipelineBlockingPill } from "../PipelineBlockingPill";
 import { Button } from "../../ui/button";
 import { lineupState, type Branch, type Card, type Entry, type Flow } from "./flow";

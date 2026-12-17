@@ -52,7 +52,7 @@ import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { randomUUID } from "../../lib/utils";
-import { FactoryProgress, Phase, TaskIcon, OwnerPill } from "./GraphCanvas";
+import { FactoryProgress, Phase, TaskIcon, OwnerPill } from "./GraphPrimitives";
 import {
   Choice,
   openTaskChat,

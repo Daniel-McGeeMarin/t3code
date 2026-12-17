@@ -20,7 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import {
-  time,
+  projectMessage,
   deadline,
   thread,
   threadManagementLayer,
@@ -53,12 +53,12 @@ import * as SplitTools from "./SplitTools.ts";
 import * as Queries from "./FactoryQueries.ts";
 
 const isRecall = Schema.is(FactoryRecall);
-const message = (id: string, text: string, role = "user", actor = "user") =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json,search_text)
-    VALUES(${id},'root','r',${role},0,${time},${time},${JSON.stringify({ text, createdBy: actor })},${text})`;
-  });
+const message = (
+  id: string,
+  text: string,
+  role: "user" | "assistant" = "user",
+  createdBy: "user" | "agent" = "user",
+) => projectMessage(ThreadId.make("root"), id, text, { role, createdBy });
 it.effect(
   "preserves v0, requires human evidence, pairs answers, supersedes constraints and bounds dense capsules",
   () =>
@@ -67,6 +67,10 @@ it.effect(
       const ledger = yield* ThreadLedger.make;
       const goal = "Keep the old scope. Use v1. " + "🦊".repeat(900);
       yield* message("first", goal);
+      expect((yield* ledger.entries("root"))[0]).toMatchObject({
+        kind: "charter",
+        evidenceMessageId: "first",
+      });
       yield* message("answer", "Acknowledged.", "assistant", "agent");
       yield* message("bot", "New scope", "user", "agent");
       expect((yield* ledger.read("root")).capsule.latestCharter).toEqual(goal);
@@ -183,8 +187,6 @@ it.effect("review rounds are serialized and receipt replays cost nothing", () =>
     });
     expect(results.filter((r) => r === "reserved")).toHaveLength(2);
     expect(yield* reviews.reserve("root", "a")).toBe("replay");
-    const sql = yield* SqlClient.SqlClient;
-    expect(yield* sql`SELECT 1 FROM review_decisions`).toEqual([]);
     expect(yield* reviews.reserve("root", "d")).toBe("exhausted");
     yield* reviews.release("root", "b");
     expect(yield* reviews.reserve("root", "d")).toBe("reserved");
@@ -386,6 +388,7 @@ it.effect(
       yield* message("next", "Check one more thing");
       expect(yield* reviews.reserve("root", "f")).toBe("reserved");
       expect(yield* reviews.reserve("root", "g")).toBe("reserved");
+      yield* message("next", "Edit the same message");
       expect(yield* reviews.reserve("root", "h")).toBe("exhausted");
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
@@ -509,8 +512,33 @@ it.effect(
         });
         yield* stages.initialize(chatId, "working");
         expect(yield* stages.instructions(chatId)).toBe("");
+        // Failing the hook must also roll back the appended metadata event and projection.
+        yield* sql`CREATE TEMP TRIGGER reject_rename BEFORE INSERT ON factory_pending_renames
+          BEGIN SELECT RAISE(ABORT,'rename rejected'); END`;
+        const rejected = yield* Effect.exit(
+          engine.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make("chat:rejected"),
+            threadId: chatId,
+            title: "Rejected rename",
+          }),
+        );
+        expect(rejected._tag).toBe("Failure");
+        yield* sql`DROP TRIGGER reject_rename`;
+        expect(
+          yield* sql`SELECT title FROM orchestration_v2_projection_threads WHERE thread_id=${chatId}`,
+        ).toEqual([{ title: "Normal chat" }]);
+        expect(
+          yield* sql`SELECT 1 FROM orchestration_events WHERE command_id='chat:rejected'`,
+        ).toEqual([]);
         // A task can be linked after creation. Later thread events must keep its mode.
-        yield* sql`UPDATE orchestration_v2_projection_threads SET is_factory=1 WHERE thread_id=${chatId}`;
+        const manager = yield* ThreadManagementService;
+        yield* manager.promoteToFactory(chatId);
+        yield* manager.promoteToFactory(chatId);
+        expect(
+          yield* sql`SELECT event_type,json_type(payload_json,'$.isFactory') mode
+          FROM orchestration_events WHERE stream_id=${chatId} AND event_type='thread.metadata-updated'`,
+        ).toEqual([{ event_type: "thread.metadata-updated", mode: "true" }]);
         yield* engine.dispatch({
           type: "thread.metadata.update",
           commandId: CommandId.make("chat:rename"),
@@ -518,8 +546,8 @@ it.effect(
           title: "Linked chat",
         });
         expect(
-          yield* sql`SELECT is_factory FROM orchestration_v2_projection_threads WHERE thread_id=${chatId}`,
-        ).toEqual([{ is_factory: 1 }]);
+          yield* sql`SELECT is_factory, json_type(payload_json, '$.isFactory') mode FROM orchestration_v2_projection_threads WHERE thread_id=${chatId}`,
+        ).toEqual([{ is_factory: 1, mode: "true" }]);
         expect(
           (yield* engine.getThreadProjection(threadId)).messages
             .filter((m) => m.role === "user")

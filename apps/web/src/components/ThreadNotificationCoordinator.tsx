@@ -1,10 +1,10 @@
 import {
   createFocusInterruptTracker,
-  createWatchTransitionTracker,
   isFactoryThread,
   isThreadMutedByRoster,
   selectFocus,
 } from "@t3tools/client-runtime/state/focus";
+import { createWatchTransitionTracker } from "@t3tools/client-runtime/state/war-room";
 import { factoryRosterSettingsAtom } from "../hooks/useFactoryRoster";
 import { focusEnvironment } from "../state/focus";
 import { msg } from "gt-react";

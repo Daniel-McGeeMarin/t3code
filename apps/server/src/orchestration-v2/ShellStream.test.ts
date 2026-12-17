@@ -219,6 +219,49 @@ describe("omitIdleSubagentShells", () => {
       "grandchild",
     ]);
   });
+
+  it("drops idle workflow-step threads while keeping live ones and those above a live subagent", () => {
+    const workflow = (id: string, overrides: Partial<OrchestrationV2ThreadShell> = {}) =>
+      shellFixture({
+        id: ThreadId.make(id),
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make(id),
+          workflowStep: true,
+        },
+        status: "completed",
+        activityRunStatus: null,
+        pendingRuntimeRequest: null,
+        pendingBackgroundTasks: [],
+        ...overrides,
+      });
+    const liveChildOfWorkflow = shellFixture({
+      id: ThreadId.make("wf-live-child"),
+      lineage: {
+        parentThreadId: ThreadId.make("wf-with-live-child"),
+        relationshipToParent: "subagent",
+        rootThreadId: ThreadId.make("wf-with-live-child"),
+      },
+      status: "completed",
+      activityRunStatus: "running",
+      pendingRuntimeRequest: null,
+      pendingBackgroundTasks: [],
+    });
+    const threads = [
+      row("root", null),
+      workflow("wf-idle"),
+      workflow("wf-running", { activityRunStatus: "running" }),
+      workflow("wf-with-live-child"),
+      liveChildOfWorkflow,
+    ];
+    expect(omitIdleSubagentShells(threads).map((thread) => thread.id)).toEqual([
+      "root",
+      "wf-running",
+      "wf-with-live-child",
+      "wf-live-child",
+    ]);
+  });
 });
 
 describe("guardShellChains", () => {

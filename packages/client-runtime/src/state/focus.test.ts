@@ -25,15 +25,6 @@ import {
   pinToQueueTop,
   unpinFromQueue,
   reorderQueuePinned,
-  customerWatchSummary,
-  findWatchItem,
-  groupWatchByPhase,
-  selectWatchCoverage,
-  selectWatchHealth,
-  watchBottomLine,
-  watchClock,
-  watchStartedAt,
-  watchHealthLabel,
   lineupAttentionState,
   fillRoster,
   isThreadMutedByRoster,
@@ -58,9 +49,6 @@ import {
   supportsFocus,
   focusCountdown,
   createFocusInterruptTracker,
-  createWatchTransitionTracker,
-  selectCustomerWatch,
-  selectCustomerWatchHistory,
   preferredGraphEnvironment,
   defaultFocusExpansion,
   visibleFocusRows,
@@ -70,6 +58,20 @@ import {
   type FocusServer,
   type FocusThreadRow,
 } from "./focus.ts";
+import {
+  customerWatchSummary,
+  findWatchItem,
+  groupWatchByPhase,
+  selectWatchCoverage,
+  selectWatchHealth,
+  watchBottomLine,
+  watchClock,
+  watchStartedAt,
+  watchHealthLabel,
+  createWatchTransitionTracker,
+  selectCustomerWatch,
+  selectCustomerWatchHistory,
+} from "./warRoom.ts";
 
 const rowId = (row: FocusRow) => (row.kind === "task" ? row.nodeId : row.thread.id);
 const lineup = DEFAULT_FACTORY_ROSTER_SETTINGS;

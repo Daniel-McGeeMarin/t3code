@@ -1,6 +1,6 @@
 /* The workspace glass otherwise resamples the entire wallpaper on each scroll frame.
-   Keep its theme tint and opacity, with no blur while this skin is mounted. */
-:global(.surface-glass):has(> [data-graph-skin-view="astra"]) {
+   Keep its theme tint and opacity, with no blur while the graph is mounted. */
+:global(.surface-glass):has(> [data-graph-view]) {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }

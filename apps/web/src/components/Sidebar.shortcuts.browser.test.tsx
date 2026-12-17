@@ -42,7 +42,6 @@ import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 import { readComposerDraftPrompt } from "../composerDraftStore";
 import { graphApi, graphTask } from "../../test/graphFixture";
 import { openFocus } from "../../test/openFocus";
-import { writeStoredGraphSkin } from "./graph/graphSkin";
 import "~/index.css";
 
 // The socket is the only fake layer.
@@ -617,8 +616,6 @@ const button = (name: string) => page.getByRole("button", { name, exact: true })
 // A graph card is a container around its button, so its subtask rows are never nested buttons.
 const cardOf = (name: string) => button(name).element().closest<HTMLElement>("[data-task-card]")!;
 const openGraph = async () => {
-  // Existing graph regression tests exercise the retired Original canvas; Astra is tested explicitly.
-  writeStoredGraphSkin("original");
   appAtomRegistry.refresh(environmentSession.sessionStateAtom(environmentId));
   appAtomRegistry.refresh(focusEnvironment.graph({ environmentId }));
   await userEvent.keyboard("{Alt>}e{/Alt}");
@@ -833,7 +830,7 @@ it("paginates both task windows, searches by chat and hydrates off-page task lin
   await expect.element(page.getByText("Earlier build chat", { exact: true }).last()).toBeVisible();
 });
 
-it("focuses graph search with slash, centers direct matches and restores the graph on clear", async () => {
+it("focuses graph search with slash, shows direct matches first and restores the graph on clear", async () => {
   const { focusApi, state } = graphApi();
   state.graph = {
     ...state.graph,
@@ -852,17 +849,10 @@ it("focuses graph search with slash, centers direct matches and restores the gra
   const viewport = screen.container.querySelector<HTMLElement>("[data-task-viewport]")!;
   const result = button("Release controls");
   await expect.element(result).toBeVisible();
-  await vi.waitFor(() => {
-    const rect = result.element().getBoundingClientRect();
-    expect(
-      Math.abs(
-        rect.y + rect.height / 2 - viewport.getBoundingClientRect().y - viewport.clientHeight / 2,
-      ),
-    ).toBeLessThan(40);
-  });
+  expect(viewport.scrollTop).toBe(0);
   await userEvent.keyboard("/");
   await expect.element(input).toHaveValue("release gates/");
-  expect(viewport.textContent).toContain("No tasks match these filters.");
+  expect(viewport.textContent).toContain("No tasks match this view.");
   expect(count()).toBe(0);
   await input.fill("shared build");
   await expect.element(button("Shared build cache")).toBeVisible();
@@ -876,33 +866,40 @@ it("focuses graph search with slash, centers direct matches and restores the gra
   await vi.waitFor(() => expect(count()).toBe(14));
 });
 
-it("opens a task-only graph with Alt+G, traces both directions, filters and returns to the thread", async () => {
-  const { focusApi } = graphApi();
+it("opens the task timeline by keyboard, traces both directions, filters and returns to the thread", async () => {
+  const { focusApi, state } = graphApi();
+  state.graph = {
+    ...state.graph,
+    nodes: state.graph.nodes.map((node) => {
+      if (node.id === "inspect") return { ...node, blockedBy: ["latency"] };
+      if (node.id === "coverage") return { ...node, deadlineAt: "2000-01-01T00:00:00Z" };
+      return node;
+    }),
+  };
   await using screen = await openFocus(268, { focusApi });
   await openGraph();
   await expect.element(button("Archive migration")).toBeInTheDocument();
-  await expect.element(button("Reset zoom")).toHaveTextContent("85%");
-  const height = () => button("Shared build cache").element().getBoundingClientRect().height;
-  expect(Math.abs(height() - 156 * 0.85)).toBeLessThan(1);
-  await button("Zoom in").click();
-  await vi.waitFor(() => expect(height()).toBe(156));
-  await button("Zoom out").click();
-  await button("Zoom out").click();
-  await expect.element(button("Zoom out")).toBeDisabled();
-  await button("Reset zoom").click();
-  await expect.element(button("Reset zoom")).toHaveTextContent("85%");
+  await expect.element(page.getByRole("region", { name: "Task timeline" })).toBeVisible();
   await expect.element(button("Changelog review")).toBeVisible();
   expect(screen.container.querySelectorAll("[data-task-node]")).toHaveLength(14);
   await userEvent.hover(button("Faster feedback"));
-  await vi.waitFor(() =>
-    expect(screen.container.querySelectorAll("[data-highlight=true]")).toHaveLength(4),
+  await vi.waitFor(() => {
+    expect(cardOf("Shared build cache").hasAttribute("data-upstream")).toBe(true);
+    expect(cardOf("Queue analysis").hasAttribute("data-downstream")).toBe(true);
+    expect(cardOf("Capacity forecast").hasAttribute("data-downstream")).toBe(true);
+    expect(cardOf("Mobile readiness").hasAttribute("data-downstream")).toBe(false);
+  });
+  await userEvent.unhover(button("Faster feedback"));
+  expect(cardOf("Shared build cache").hasAttribute("data-upstream")).toBe(false);
+  const tiers = screen.container.querySelectorAll<HTMLElement>(
+    '[data-task-band="frontier"] [data-priority-tier]',
   );
-  expect(
-    screen.container
-      .querySelector('[data-task-edge="cache-mobile"]')
-      ?.getAttribute("data-highlight"),
-  ).toBe("false");
-  // One toolbar row: no server picker, no title bar of its own and no Core & goals filter.
+  expect([...tiers].map((tier) => tier.dataset.priorityTier)).toEqual(["p0", "p1", "p2"]);
+  await button("Overdue 1").click();
+  expect(screen.container.querySelectorAll("[data-task-node]")).toHaveLength(1);
+  await expect.element(button("Recovery drills")).toBeVisible();
+  await button("Overdue 1").click();
+  await expect.element(button("Shared build cache")).toBeVisible();
   const toolbars = screen.container.querySelectorAll("[data-graph-toolbar]");
   expect(toolbars).toHaveLength(1);
   expect(toolbars[0]!.querySelector('[data-graph-domain="factory"]')).not.toBeNull();
@@ -911,15 +908,9 @@ it("opens a task-only graph with Alt+G, traces both directions, filters and retu
     .not.toBeInTheDocument();
   await expect.element(button("Core & goals")).not.toBeInTheDocument();
   await expect.element(button("Manager")).toBeVisible();
-  const skinSelect = page.getByRole("combobox", { name: "Graph skin" });
-  await expect.element(skinSelect).toHaveTextContent("Original");
-  await skinSelect.click();
-  await expect.element(page.getByRole("option", { name: "Original", exact: true })).toBeVisible();
-  await expect.element(page.getByRole("option", { name: "Original+", exact: true })).toBeVisible();
-  await expect.element(page.getByRole("option", { name: "Fable", exact: true })).toBeVisible();
-  await expect.element(page.getByRole("option", { name: "Astra", exact: true })).toBeVisible();
+  await button("Filter tasks").click();
+  await page.getByRole("checkbox", { name: "Include parked" }).click();
   await userEvent.keyboard("{Escape}");
-  await button("Include parked").click();
   await expect.element(button("Archive migration")).not.toBeInTheDocument();
   await userEvent.keyboard("{Alt>}e{/Alt}");
   await vi.waitFor(() =>
@@ -1002,13 +993,7 @@ it("opens a linked chat's inspector, reads the original Markdown report and acce
   expect(drawer.element().querySelector("ul li strong")?.textContent).toBe("38 seconds");
   await expect.element(drawer.getByRole("table")).toBeVisible();
   await expect.element(drawer.getByRole("link", { name: "Review the checklist" })).toBeVisible();
-  await button("Zoom in").click();
-  const viewport = screen.container.querySelector<HTMLElement>("[data-task-viewport]")!;
-  await vi.waitFor(() => {
-    const card = button("Release controls").element().getBoundingClientRect();
-    const center = card.top + card.height / 2 - viewport.getBoundingClientRect().top;
-    expect(Math.abs(center - viewport.clientHeight / 2)).toBeLessThan(2);
-  });
+  await expect.element(button("Release controls")).toHaveAttribute("aria-pressed", "true");
   await drawer.getByRole("button", { name: "Accept prereqs" }).click();
   await expect.element(button("Check rollback capacity").first()).toBeInTheDocument();
   expect(state.actions).toEqual([
@@ -1040,11 +1025,14 @@ it("opens a task's chat in one click from its card, without opening the inspecto
   await openGraph();
   const card = () => screen.container.querySelector<HTMLElement>('[data-task-card="coverage"]')!;
   await vi.waitFor(() => expect(card().querySelector("[data-task-chat]")).not.toBeNull());
-  expect(card().dataset.cardState).toBe("live");
+  expect(card().dataset.phase).toBe("working");
   expect(card().querySelector("[data-task-chat]")!.textContent).toBe("Chat");
   // A task without a chat has nothing to open.
   expect(screen.container.querySelector('[data-task-card="notes"] [data-task-chat]')).toBeNull();
-  await button("Open chat: Recovery drills").click();
+  await page
+    .elementLocator(card())
+    .getByRole("button", { name: "Open chat for Recovery drills" })
+    .click();
   await vi.waitFor(() =>
     expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${chatThreadId}`),
   );
@@ -1257,8 +1245,6 @@ it("lists the pipeline tasks waiting on you in the sidebar, opens their chats an
     ...state.graph,
     nodes: [...state.graph.nodes, ...Object.values(pipelineTasks())],
   };
-  // The skin the Graph opens in by default.
-  writeStoredGraphSkin("astra");
   await using screen = await openFocus(268, { focusApi });
   // An earlier test's board and graph are still cached for this server.
   refresh();
@@ -1788,18 +1774,18 @@ it("scrolls from completed history to Now, shows the lineup control, runs Plan T
       .parentElement!.querySelector("[data-roster-stepper]")?.textContent,
   ).toBe("4");
   const viewport = screen.container.querySelector<HTMLElement>("[data-task-viewport]")!;
-  const checkNow = () => {
-    const band = viewport.querySelector('[data-task-band="frontier"]')!;
-    const offset = band.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
-    expect(Math.abs(offset - Math.min(viewport.clientHeight * 0.26, 240))).toBeLessThan(2);
-  };
-  await vi.waitFor(checkNow);
-  for (const control of ["Zoom in", "Reset zoom"]) {
-    viewport.scrollTo({ top: 0, behavior: "instant" });
-    await button(control).click();
-    await button("Jump to Now").click();
-    await vi.waitFor(checkNow);
-  }
+  const now = viewport.querySelector<HTMLElement>('[data-task-band="frontier"] h2')!;
+  await vi.waitFor(() => {
+    expect(viewport.scrollTop).toBeGreaterThan(0);
+    const offset = now.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+    expect(offset).toBeGreaterThanOrEqual(0);
+    expect(offset).toBeLessThan(viewport.clientHeight);
+  });
+  const history = page.elementLocator(
+    viewport.querySelector<HTMLElement>('[data-task-band="completed"]')!,
+  );
+  await history.getByRole("button", { name: "Back to now" }).click();
+  await expect.element(now).toHaveFocus();
   await button("Intake (2)").click();
   await button("Run Plan Triage").click();
   await expect.element(page.getByText("Plan Triage started")).toBeVisible();
@@ -1813,7 +1799,11 @@ it("scrolls from completed history to Now, shows the lineup control, runs Plan T
   }
   await button("Create task").click();
   await expect
-    .element(page.getByRole("heading", { name: "Cross-platform smoke tests" }))
+    .element(
+      page
+        .getByRole("complementary", { name: "Task inspector" })
+        .getByRole("heading", { name: "Cross-platform smoke tests" }),
+    )
     .toBeVisible();
   expect(state.actions).toMatchObject([
     { action: "triage", environmentId },
@@ -1869,7 +1859,7 @@ it("keeps Factory and Personal in separate tabs, links a personal goal to its Fa
   await clusters.getByRole("button", { name: /^Core/ }).click();
   await vi.waitFor(() => expect(cards()).toBe(1));
   await expect.element(button("Shared build cache")).toBeVisible();
-  await clusters.getByRole("button", { name: "All clusters" }).click();
+  await clusters.getByRole("button", { name: /^All clusters/ }).click();
   await vi.waitFor(() => expect(cards()).toBe(all));
 
   tab("personal").click();
@@ -1878,7 +1868,7 @@ it("keeps Factory and Personal in separate tabs, links a personal goal to its Fa
   expect(cards()).toBe(2);
   await expect.element(clusters).not.toBeInTheDocument();
   expect(cardOf("Public beta").textContent).toContain("Factory 1/2");
-  expect(screen.container.querySelectorAll("[data-task-edge]")).toHaveLength(0);
+  expect(screen.container.querySelectorAll("[data-graph-source]")).toHaveLength(0);
 
   await button("Public beta").click();
   const drawer = page.getByRole("complementary", { name: "Task inspector" });
@@ -1896,7 +1886,7 @@ it("keeps Factory and Personal in separate tabs, links a personal goal to its Fa
   await button("New task").click();
   await page.getByRole("textbox", { name: "Task title" }).fill("Plan the offsite");
   await button("Create task").click();
-  await expect.element(page.getByRole("heading", { name: "Plan the offsite" })).toBeVisible();
+  await expect.element(drawer.getByRole("heading", { name: "Plan the offsite" })).toBeVisible();
   expect(state.actions).toMatchObject([{ action: "create", domain: "personal" }]);
   expect(tab("personal").getAttribute("aria-pressed")).toBe("true");
   await expect.element(button("Book the venue")).toBeVisible();
@@ -1974,17 +1964,15 @@ it("keeps a direct external blocker visible and limits the inspector to a bump a
   await openGraph();
   await expect.element(button("Signing access")).toBeVisible();
   await expect.element(button("Unrelated work")).not.toBeInTheDocument();
-  expect(getComputedStyle(cardOf("Signing access")).borderStyle).toBe("dashed");
   expect(cardOf("Signing access").textContent).toContain("Teammate");
-  // The card keeps its mode for assistive tech and leaves the pill out.
-  expect(cardOf("Shared build cache").textContent).not.toContain("Auto-ship");
-  expect(button("Shared build cache").element().getAttribute("aria-description")).toContain(
-    "Auto-ship",
-  );
-  await button("All owners").click();
+  expect(cardOf("Signing access").querySelector("[data-task-chat]")).toBeNull();
+  await button("Filter tasks").click();
+  const owners = page.getByRole("checkbox", { name: "All owners" });
+  await owners.click();
   await expect.element(button("Unrelated work")).toBeVisible();
-  await button("All owners").click();
+  await owners.click();
   await expect.element(button("Unrelated work")).not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
   await button("Signing access").click();
   const drawer = page.getByRole("complementary", { name: "Task inspector" });
   await expect.element(drawer.getByText("Review first")).toBeVisible();
@@ -2092,7 +2080,7 @@ it("queues a Factory task and offers the lineup in place of cram", async () => {
   ]);
 });
 
-it("shows the lineup as slot cards above the graph, clears a slot in place and locks a card into it", async () => {
+it("shows the lineup as slot cards above the graph, clears a slot in place and fills it by searching", async () => {
   const { focusApi, state } = graphApi();
   state.board = {
     ...state.board,
@@ -2126,22 +2114,22 @@ it("shows the lineup as slot cards above the graph, clears a slot in place and l
   expect(filled + slots("empty")).toBe(size);
   expect(tray().querySelector("[data-graph-lineup]")!.textContent).toBe(`Lineup ${filled}/${size}`);
   // One click on the slot card removes the task and leaves a dashed empty slot in its place.
-  await button("Remove Recovery drills from the lineup").click();
+  const remove = { name: "Remove Recovery drills from the lineup" };
+  await page.elementLocator(tray()).getByRole("button", remove).click();
   await vi.waitFor(() => expect(slots("filled")).toBe(filled - 1));
   expect(slots("empty")).toBe(size - filled + 1);
   await vi.waitFor(() => expect(card().querySelector('[data-lineup-toggle="add"]')).not.toBeNull());
   expect(card().querySelector("[data-in-lineup]")).toBeNull();
-  // Choosing the empty slot asks for a card, and the card's own button fills it.
-  const empty = tray().querySelector<HTMLElement>('[data-lineup-slot="empty"] button')!;
-  empty.click();
-  await vi.waitFor(() => expect(empty.getAttribute("aria-pressed")).toBe("true"));
-  expect(card().querySelector('[data-lineup-toggle="add"]')!.textContent).toBe("Lock in");
-  await button("Add Recovery drills to the lineup").click();
+  await page
+    .elementLocator(tray())
+    .getByRole("button", { name: /^Fill slot/ })
+    .first()
+    .click();
+  await page.getByRole("textbox", { name: "Find a task" }).fill("Recovery");
+  await page.getByRole("button", { name: /P1.*Recovery drills/i }).click();
   await vi.waitFor(() => expect(slots("filled")).toBe(filled));
   expect(card().querySelector("[data-in-lineup]")).not.toBeNull();
-  expect(empty.isConnected && empty.getAttribute("aria-pressed") === "true").toBe(false);
-  // The card's own pill takes it back out, with no inspector open.
-  await button("Recovery drills is in the lineup. Remove it.").click();
+  await page.elementLocator(card()).getByRole("button", remove).click();
   await vi.waitFor(() => expect(slots("filled")).toBe(filled - 1));
   await expect
     .element(page.getByRole("complementary", { name: "Task inspector" }))
@@ -2196,23 +2184,15 @@ it("nests subtasks in their parent card, offers the parent chat or a linked agen
     ),
   ).toEqual(["probe", "warm"]);
   expect(screen.container.querySelector("button button")).toBeNull();
-  expect(screen.container.querySelector('[data-task-edge^="warm-"]')).toBeNull();
-  // The card grows by its two rows, and its own subtask does not lock it.
-  const height = button("Shared build cache").element().getBoundingClientRect().height;
-  expect(Math.abs(height - (156 + 10 + 2 * 26) * 0.85)).toBeLessThan(1);
   expect(status('[data-task-card="cache"]')).toBe("working");
   expect(q('[data-task-card="cache"] [data-task-chat]')).not.toBeNull();
-  // Started and unstarted work never look alike.
   expect(status('[data-subtask="probe"]')).toBe("working");
-  expect(status('[data-subtask="warm"]')).toBe("unstarted");
-  expect(q('[data-subtask="warm"]')!.textContent).toContain("Not started");
-  expect(status('[data-task-card="notes"]')).toBe("unstarted");
-  expect(q('[data-task-card="notes"]')!.textContent).toContain("Starter ready");
+  expect(status('[data-subtask="warm"]')).toBe("starter");
+  expect(status('[data-task-card="notes"]')).toBe("starter");
   expect(q('[data-task-card="notes"] [data-task-chat]')).toBeNull();
-  expect(status('[data-task-card="docs"]')).toBe("unstarted");
-  // What can run sits above what waits on it.
-  expect(q('[data-task-band="frontier"]')!.textContent).toContain("Ready & Active");
-  expect(q('[data-task-band="blocked"]')!.textContent).toContain("Locked / Downstream");
+  expect(status('[data-task-card="docs"]')).toBe("ready");
+  expect(q('[data-task-band="frontier"] h2')!.textContent).toContain("Now");
+  expect(q('[data-task-band="blocked"] h2')!.textContent).toContain("Downstream");
   expect(status('[data-task-card="latency"]')).toBe("blocked");
   expect(q('[data-task-card="latency"]')!.textContent).toContain("Blocked by 1");
   expect(q('[data-task-card="mobile"]')!.textContent).toContain("Blocked by 2");
@@ -2228,50 +2208,38 @@ it("nests subtasks in their parent card, offers the parent chat or a linked agen
       ?.getAttribute("data-cluster-tone");
   expect(chipTone("Core")).toBe("emerald");
   expect(chipTone("Research")).toBe("violet");
-  expect(q('[data-task-card="cache"] [data-cluster-header]')!.dataset.clusterHeader).toBe(
-    "emerald",
-  );
-  expect(q('[data-task-card="notes"] [data-cluster-header]')!.dataset.clusterHeader).toBe("violet");
-  expect(q('[data-task-card="docs"] [data-cluster-header]')!.dataset.clusterHeader).toBe(
-    chipTone("render"),
-  );
-  // Hovering separates what blocks a card from what it unlocks.
-  await userEvent.hover(button("Faster feedback"));
-  await vi.waitFor(() =>
-    expect(q('[data-task-edge="cache-latency"]')?.getAttribute("data-direction")).toBe("upstream"),
-  );
-  expect(q('[data-task-edge="latency-inspect"]')?.getAttribute("data-direction")).toBe(
-    "downstream",
-  );
-  expect(q('[data-task-card="cache"]')!.dataset.spotlight).toBe("upstream");
-  expect(q('[data-task-card="inspect"]')!.dataset.spotlight).toBe("downstream");
-  expect(q('[data-task-card="docs"]')!.dataset.spotlight).toBe("dim");
-  await userEvent.unhover(button("Faster feedback"));
-
+  for (const [id, cluster] of [
+    ["cache", "Core"],
+    ["notes", "Research"],
+    ["docs", "render"],
+  ] as const) {
+    expect(q(`[data-task-card="${id}"] [data-cluster-tone]`)!.dataset.clusterTone).toBe(
+      chipTone(cluster),
+    );
+  }
+  const subtask = (id: string) => page.elementLocator(q(`[data-subtask="${id}"] button`)!);
   const drawer = page.getByRole("complementary", { name: "Task inspector" });
   const choice = (name: string) => page.getByRole("button", { name: new RegExp("^" + name) });
   // A started subtask and a subtask whose parent has no chat both open in the inspector.
-  await button("Probe cold starts").click();
+  await subtask("probe").click();
   await expect.element(drawer.getByRole("heading", { name: "Probe cold starts" })).toBeVisible();
   await expect.element(choice("Send to parent chat")).not.toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
-  await button("Loose end").click();
+  await subtask("loose").click();
   await expect.element(drawer.getByRole("heading", { name: "Loose end" })).toBeVisible();
   await expect.element(choice("Send to parent chat")).not.toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
   // An unstarted subtask of a task with a chat asks which way to start.
-  await button("Warm the cache").click();
+  await subtask("warm").click();
   await expect.element(choice("Send to parent chat")).toBeVisible();
   await expect.element(choice("Start as linked agent")).toBeVisible();
-  await expect.element(drawer).not.toBeInTheDocument();
+  await expect.element(drawer).toBeVisible();
   await choice("Send to parent chat").click();
   await vi.waitFor(() =>
     expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[0]!.id}`),
   );
   await openGraph();
-  // The inspector offers the same two choices.
-  await button("Warm the cache").click();
-  await button("Open details").click();
+  await subtask("warm").click();
   await expect.element(drawer.getByRole("heading", { name: "Warm the cache" })).toBeVisible();
   expect(q("[data-task-inspector] [data-parent-chat]")).not.toBeNull();
   await drawer.getByRole("button", { name: /^Start as linked agent/ }).click();

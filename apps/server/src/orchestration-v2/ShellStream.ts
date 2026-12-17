@@ -311,9 +311,21 @@ function omitIdleSubagentShellsWith(
     threads,
     (thread) => isLiveSubagentShell(thread) || facts.remoteTaskParentIds.has(thread.id),
   );
-  return threads.filter(
-    (thread) => thread.lineage.relationshipToParent !== "subagent" || kept.has(thread.id),
+  const keptAncestors = hiddenChildAncestorIds(
+    threads.filter((thread) => kept.has(thread.id) || thread.lineage.sideChat === true),
   );
+  return threads.filter((thread) => {
+    if (thread.lineage.relationshipToParent === "subagent") return kept.has(thread.id);
+    // Idle workflow-step threads have no sidebar row; clients mount them on demand via thread families.
+    if (thread.lineage.workflowStep === true) {
+      return (
+        isLiveSubagentShell(thread) ||
+        facts.remoteTaskParentIds.has(thread.id) ||
+        keptAncestors.has(thread.id)
+      );
+    }
+    return true;
+  });
 }
 
 function omitOlderSettledShellsWith(
@@ -427,17 +439,24 @@ function shellSubscriberThreadIds(
       ? keptSubagentIds.has(entry.id)
         ? [entry.id]
         : []
-      : !options.omitOlderSettled ||
-          beforeMs === undefined ||
-          !isOlderSettledThreadShell(entry, beforeMs) ||
-          entry.pinnedAt != null ||
-          entry.snoozedUntil != null ||
+      : entry.lineage.workflowStep === true
+        ? !options.omitIdleSubagents ||
           entry.mayBeLive ||
           entry.hasRemoteTasks ||
-          ancestorIds.has(entry.id) ||
-          facts.nestedSubagentAncestorIds.has(entry.id)
-        ? [entry.id]
-        : [],
+          ancestorIds.has(entry.id)
+          ? [entry.id]
+          : []
+        : !options.omitOlderSettled ||
+            beforeMs === undefined ||
+            !isOlderSettledThreadShell(entry, beforeMs) ||
+            entry.pinnedAt != null ||
+            entry.snoozedUntil != null ||
+            entry.mayBeLive ||
+            entry.hasRemoteTasks ||
+            ancestorIds.has(entry.id) ||
+            facts.nestedSubagentAncestorIds.has(entry.id)
+          ? [entry.id]
+          : [],
   );
 }
 

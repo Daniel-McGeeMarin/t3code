@@ -20,13 +20,17 @@ import { useThreadListV2, useThreadListV2SnoozePresets } from "./useThreadListV2
 vi.mock("../../state/threads", () => ({
   olderSettledThreads: {
     shelfAtom: vi.fn(),
+    olderSettledAtom: () => Atom.make(0),
     rowsKey: vi.fn(),
     pageRowsAtom: vi.fn(),
     retryPages: vi.fn(),
   },
   threadFamilies: { mountRows: () => () => {} },
 }));
-vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: undefined }));
+vi.mock("../../state/atom-registry", async () => {
+  const { AtomRegistry } = await import("effect/reactivity");
+  return { appAtomRegistry: AtomRegistry.make() };
+});
 
 it("reuses a large thread list across tab renders and updates when its inputs change", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

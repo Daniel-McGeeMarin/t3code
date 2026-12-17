@@ -98,6 +98,13 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
           .status,
       ).toBe("ready");
 
+      // Upstream can advance below the fork's high migration id.
+      const nextUpstream =
+        Math.max(...migrationManifest.map(([id]) => (id < 10001 ? Math.abs(id) : 0))) + 1;
+      insert.run(nextUpstream, "NewUpstream");
+      expect(preflight().status).toBe("blocked");
+      db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id = ?").run(nextUpstream);
+
       const newerId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
       insert.run(newerId, "FromNightly");
       db.close();

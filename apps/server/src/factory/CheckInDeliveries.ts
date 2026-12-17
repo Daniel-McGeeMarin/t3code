@@ -106,12 +106,12 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
         status: "ready",
       })
       .pipe(Effect.flatMap(receipt));
-    yield* sql`UPDATE orchestration_v2_projection_threads SET is_factory=1 WHERE thread_id=${threadId} AND deleted_at IS NULL`;
+    // Manual intake only enrolls existing Factory threads. Recheck after network I/O.
     const [threadRow] = yield* sql<{
       interaction_mode: string;
-      is_factory: number;
-    }>`SELECT interaction_mode, is_factory FROM orchestration_v2_projection_threads WHERE thread_id=${threadId}`;
-    if (threadRow?.is_factory) {
+    }>`SELECT interaction_mode FROM orchestration_v2_projection_threads WHERE thread_id=${threadId}
+      AND is_factory=1 AND deleted_at IS NULL AND archived_at IS NULL`;
+    if (threadRow) {
       yield* stages.initialize(
         ThreadId.make(threadId),
         kind === "errand" || threadRow.interaction_mode !== "plan" ? "working" : "plan",

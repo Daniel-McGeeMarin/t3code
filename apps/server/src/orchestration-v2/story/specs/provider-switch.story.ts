@@ -113,6 +113,8 @@ describe("Spec: Provider Switch & Context Handoff", () => {
         Story.projection(t1, (p) => {
           const handoff = p.contextHandoffs.at(-1);
           assert.isDefined(handoff);
+          assert.include(handoff.summaryText, "Charter v0 · clean slate task");
+          assert.notInclude(handoff.summaryText, "secret earlier turn");
           assert.notInclude(handoff.summaryText, "TOP_SECRET_EARLIER_CONTEXT");
         }),
       );

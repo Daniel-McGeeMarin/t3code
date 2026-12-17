@@ -2,6 +2,8 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
+  EventId,
+  ScheduledTaskId,
   EnvironmentId,
   MessageId,
   ProjectId,
@@ -15,6 +17,7 @@ import {
   type FocusItem,
   type WorkflowQuestion,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -44,6 +47,8 @@ import { nowIso } from "./ThreadLedger.ts";
 import {
   environmentId,
   successfulProcess,
+  projectEvent,
+  projectMessage,
   thread,
   threadLaunchLayer,
   threadManagementLayer,
@@ -815,9 +820,50 @@ it.effect("scopes uncertainty to its live run independently of a human request",
     expect(yield* kinds()).toEqual(["indeterminate", "needs_human"]);
     yield* ThreadAlerts.update(threadId, "clear");
     expect(yield* kinds()).toEqual(["indeterminate"]);
-    yield* sql`UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id=${runId}`;
+    const now = DateTime.makeUnsafe(time);
+    yield* projectEvent({
+      id: EventId.make("complete"),
+      threadId,
+      runId,
+      occurredAt: now,
+      type: "run.updated",
+      payload: {
+        id: runId,
+        threadId,
+        ordinal: 1,
+        providerInstanceId: globalModel.instanceId,
+        modelSelection: globalModel,
+        providerThreadId: null,
+        userMessageId: MessageId.make("input"),
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "completed",
+        requestedAt: now,
+        startedAt: now,
+        completedAt: now,
+        checkpointId: null,
+        contextHandoffId: null,
+      },
+    });
     yield* report(threadId, runId, "Late probe");
     expect(yield* kinds()).toEqual([]);
+    expect(yield* sql`SELECT source FROM thread_alerts WHERE thread_id=${threadId}`).toEqual([]);
+
+    for (const type of ["thread.archived", "thread.deleted"] as const) {
+      const { threadId: id } = yield* thread(type);
+      yield* ThreadAlerts.update(id, "needs_human", "Check");
+      yield* projectEvent({
+        type,
+        id: EventId.make(type),
+        threadId: id,
+        occurredAt: now,
+        payload: {
+          ...idleThreadProjection(liveThreadShell(id)).thread,
+          ...(type === "thread.archived" ? { archivedAt: now } : { deletedAt: now }),
+        },
+      });
+      expect(yield* sql`SELECT source FROM thread_alerts WHERE thread_id=${id}`).toEqual([]);
+    }
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
@@ -1083,22 +1129,15 @@ it.effect("records only human web and mobile chat with the review packet at inse
       { creationSource: "server" },
       { createdBy: "agent" },
       { createdBy: "system" },
-      { senderThreadId: "other" },
-      { linkedSender: {} },
-      { scheduledTaskId: "timer" },
-      { notification: {} },
-      { delegatedCompletion: {} },
+      { senderThreadId: ThreadId.make("other") },
+      { linkedSender: { environmentId, threadId, title: "Peer" } },
+      { scheduledTaskId: ScheduledTaskId.make("timer") },
+      { notification: { source: { kind: "system" }, outcome: "updated", summary: "Notice" } },
+      { delegatedCompletion: { parentRunId: RunId.make("parent"), generation: 1, taskIds: [] } },
       { idleCompaction: "onReturn" },
       { workflowScript: true },
-    ]) {
-      const payload = JSON.stringify({
-        text: "Synthetic",
-        createdBy: "user",
-        creationSource: "web",
-        ...fields,
-      });
-      yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,role,streaming,created_at,updated_at,payload_json)
-        VALUES(${JSON.stringify(fields)},${threadId},'user',0,${time},${time},${payload})`;
+    ] as const) {
+      yield* projectMessage(threadId, JSON.stringify(fields), "Synthetic", fields);
     }
     expect(yield* stages.current(threadId)).toEqual(saved);
     yield* stages.set(threadId, { stage: "working" });
@@ -1264,10 +1303,9 @@ it.effect("renames only the linked primary chat on Graph edits", () =>
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect("ignores historical review decisions and rejects stale composer actions", () =>
+it.effect("rejects stale composer actions after retirement of review decisions", () =>
   Effect.gen(function* () {
-    const { ops, sql, threadId } = yield* decisionThread;
-    yield* sql`INSERT INTO review_decisions(thread_id,choice,updated_at,token) VALUES(${threadId},NULL,${time},'pending')`;
+    const { ops, threadId } = yield* decisionThread;
     const board = yield* ops.strip();
     expect(board.needsYou.filter((item) => item.threadId === threadId)).toEqual([]);
     expect(

@@ -1,10 +1,13 @@
 import {
   LedgerEntry,
+  OrchestrationV2RunJson,
+  OrchestrationV2TurnItemJson,
   type ArtifactAwaitInput,
   type ArtifactPublishInput,
   type FactoryCapsule,
   type LedgerNoteInput,
 } from "@t3tools/contracts";
+import { contextBoundaryOrdinal } from "../orchestration-v2/contextBoundary.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -110,9 +113,22 @@ export const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 const decodeEntry = Schema.decodeUnknownSync(LedgerEntry);
 export const humanMessage = (
   sql: SqlClient.SqlClient,
-) => sql`m.role='user' AND json_extract(m.payload_json,'$.createdBy')='user'
+) => sql`m.role='user' AND json_valid(m.payload_json) AND json_extract(m.payload_json,'$.createdBy')='user'
     AND json_extract(m.payload_json,'$.senderThreadId') IS NULL AND json_extract(m.payload_json,'$.linkedSender') IS NULL
     AND json_extract(m.payload_json,'$.scheduledTaskId') IS NULL AND json_extract(m.payload_json,'$.notification') IS NULL`;
+export function seedCharter(sql: SqlClient.SqlClient, id: string) {
+  // A thread imported before charter capture may already have older human input.
+  return sql`INSERT INTO thread_ledger(thread_id,seq,kind,text,evidence_message_id,evidence_turn,basis,check_json,created_at)
+      SELECT m.thread_id,(SELECT coalesce(max(seq),0)+1 FROM thread_ledger WHERE thread_id=${id}),
+        'charter',substr(json_extract(m.payload_json,'$.text'),1,240),m.message_id,
+        (SELECT ordinal FROM orchestration_v2_projection_runs WHERE run_id=m.run_id),'human_ratified','{"version":0}',m.created_at
+      FROM orchestration_v2_projection_messages m WHERE m.thread_id=${id} AND ${humanMessage(sql)}
+        AND NOT EXISTS (SELECT 1 FROM thread_ledger WHERE thread_id=${id} AND kind='charter')
+      ORDER BY m.created_at,m.rowid LIMIT 1`;
+}
+const decodeRun = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2RunJson));
+const decodePrompt = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2TurnItemJson));
+
 const trim240 = (text: string) => clip(text, 240);
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -125,13 +141,18 @@ export const make = Effect.gen(function* () {
     if (!row) return yield* new FactoryError({ message: "Thread not found", status: 404 });
     return row;
   });
-  const spine = Effect.fn("ThreadLedger.humanSpine")(function* (id: string, preview = false) {
+  const spine = Effect.fn("ThreadLedger.humanSpine")(function* (
+    id: string,
+    preview = false,
+    boundary = 0,
+  ) {
     const rows =
       yield* sql<MessageRow>`SELECT m.message_id AS messageId,m.run_id AS runId,m.role,r.ordinal AS turn,
       ${preview ? sql`substr(json_extract(m.payload_json,'$.text'),1,160)` : sql`json_extract(m.payload_json,'$.text')`} AS text,
       m.created_at AS createdAt FROM orchestration_v2_projection_messages m
       LEFT JOIN orchestration_v2_projection_runs r ON m.run_id=r.run_id
       WHERE m.thread_id=${id} AND m.streaming=0 AND ((${human}) OR m.role='assistant')
+        AND (${boundary}=0 OR r.ordinal >= ${boundary})
       ORDER BY m.created_at,m.rowid`;
     return pairHumanSpine(rows);
   });
@@ -160,10 +181,9 @@ export const make = Effect.gen(function* () {
       check?: LedgerEntry["check"] | undefined;
       supersedes?: string | undefined;
       revisitIf?: string | undefined;
-      createdAt?: string;
     },
   ) {
-    const now = entry.createdAt ?? (yield* nowIso);
+    const now = yield* nowIso;
     const [row] = yield* sql<{
       id: string;
     }>`INSERT INTO thread_ledger(thread_id,seq,kind,text,evidence_message_id,evidence_turn,basis,check_json,supersedes,revisit_if,created_at)
@@ -174,19 +194,7 @@ export const make = Effect.gen(function* () {
   });
   const seed = Effect.fn("ThreadLedger.seed")(function* (id: string) {
     yield* workspace(id);
-    const [existing] =
-      yield* sql`SELECT 1 FROM thread_ledger WHERE thread_id=${id} AND kind='charter' LIMIT 1`;
-    if (existing) return;
-    const first = yield* evidence(id);
-    if (first)
-      yield* append(id, {
-        kind: "charter",
-        text: trim240(first.text),
-        source: first,
-        basis: "human_ratified",
-        createdAt: first.createdAt,
-        check: { version: 0 },
-      });
+    yield* seedCharter(sql, id);
   });
   const note = (id: string, input: LedgerNoteInput) =>
     sql.withTransaction(
@@ -253,15 +261,21 @@ export const make = Effect.gen(function* () {
       ? "Binding human constraints\n" + rows.map((r) => "- " + r.text).join("\n") + "\n\n"
       : "";
   });
-  const read = Effect.fn("ThreadLedger.read")(function* (id: string) {
+  const read = Effect.fn("ThreadLedger.read")(function* (id: string, boundary = 0) {
     const location = yield* workspace(id);
-    const all = yield* entries(id);
+    const all = (yield* entries(id)).filter(
+      (entry) => boundary === 0 || (entry.evidenceTurn ?? 0) >= boundary,
+    );
     const active = all.filter((e) => e.status === "active");
     const charters = all.filter((e) => e.kind === "charter");
     const version = Math.max(0, charters.length - 1);
+    const turns = yield* spine(id, true, boundary);
     const latestCharter =
-      version === 0 ? ((yield* evidence(id))?.text ?? null) : charters.at(-1)!.text;
-    const turns = yield* spine(id, true);
+      boundary > 0
+        ? (charters.at(-1)?.text ?? turns[0]?.text ?? null)
+        : version === 0
+          ? ((yield* evidence(id))?.text ?? null)
+          : charters.at(-1)!.text;
     const capsule: FactoryCapsule = {
       charterVersion: version,
       latestCharter,
@@ -276,7 +290,22 @@ export const make = Effect.gen(function* () {
     return { capsule, turns, location };
   });
   const render = Effect.fn("ThreadLedger.render")(function* (id: string, delta: string) {
-    const { capsule, turns, location } = yield* read(id);
+    // Only provider handoffs are context-limited. The human-facing ledger remains complete.
+    const resets = yield* sql<{ run: string; prompt: string | null }>`
+      SELECT r.payload_json AS run,
+        (SELECT i.payload_json FROM orchestration_v2_projection_turn_items i
+          WHERE i.thread_id=r.thread_id AND i.run_id=r.run_id AND i.type='user_message'
+          ORDER BY i.ordinal LIMIT 1) AS prompt
+      FROM orchestration_v2_projection_runs r
+      WHERE r.thread_id=${id} AND json_extract(r.payload_json,'$.freshContext')=1`;
+    const boundary = contextBoundaryOrdinal({
+      runs: yield* Effect.forEach(resets, (row) => decodeRun(row.run)),
+      turnItems: yield* Effect.forEach(
+        resets.flatMap((row) => (row.prompt ? [row.prompt] : [])),
+        (prompt) => decodePrompt(prompt),
+      ),
+    });
+    const { capsule, turns, location } = yield* read(id, boundary);
     return (
       renderDecisionCapsule(
         capsule,

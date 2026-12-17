@@ -38,7 +38,6 @@ import {
   isFocusThreadRow,
   PERSONAL_TASK_PREVIEW_COUNT,
   rosterHasOpenSlot,
-  selectCustomerWatch,
   selectFocus,
   selectPersonalTasks,
   supportsFocus,
@@ -51,6 +50,7 @@ import {
   type FocusTaskRow,
   type FocusThreadRow,
 } from "@t3tools/client-runtime/state/focus";
+import { selectCustomerWatch } from "@t3tools/client-runtime/state/war-room";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,

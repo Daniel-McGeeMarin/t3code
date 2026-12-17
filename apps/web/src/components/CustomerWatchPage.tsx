@@ -5,7 +5,7 @@ import {
   groupWatchByPhase,
   selectCustomerWatchHistory,
   selectWatchCoverage,
-} from "@t3tools/client-runtime/state/focus";
+} from "@t3tools/client-runtime/state/war-room";
 import { T, useGT } from "gt-react";
 import { XIcon } from "lucide-react";
 import { useState } from "react";

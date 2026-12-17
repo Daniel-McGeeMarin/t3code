@@ -179,6 +179,14 @@ export const make = (input: {
           lastError: null,
         },
         events: Stream.fromQueue(events),
+        // A stub turn awaiting the next scripted event is observable and idle.
+        probeProcess: () => Effect.succeed("quiet" as const),
+        probeTurn: (turn) =>
+          Effect.succeed(
+            Array.from(turns.values()).some((current) => current.providerTurnId === turn.id)
+              ? ("active" as const)
+              : ("unknown" as const),
+          ),
         ensureThread: ({ threadId }) => Effect.succeed(newProviderThread(threadId, now, null)),
         resumeThread: Effect.fn("Story.StubAdapter.resumeThread")(function* ({ providerThread }) {
           if (input.config.scriptResumeThread) {

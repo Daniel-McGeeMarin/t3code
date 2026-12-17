@@ -1,5 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as Layer from "effect/Layer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -10,16 +12,20 @@ import * as Ref from "effect/Ref";
 import * as Logger from "effect/Logger";
 import * as Console from "effect/Console";
 import * as NodeUtil from "node:util";
-import type { DatabaseMigrationProgress as Progress } from "@t3tools/contracts";
+import { type DatabaseMigrationProgress as Progress, ThreadId, EventId } from "@t3tools/contracts";
 import {
   databaseMigrationProgress,
   DATABASE_MIGRATION_PROGRESS_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
-import { migrationManifest, runMigrations } from "./Migrations.ts";
+import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import * as ProjectionReplay from "../orchestration-v2/testkit/ProjectionReplay.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as EventStore from "../orchestration-v2/EventStore.ts";
+import { migrationHeads, migrationManifest, runMigrations } from "./Migrations.ts";
 
-const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
+const v2Migrations = migrationManifest.filter(([id]) => Math.abs(id) >= 55);
 const newerMigrationId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
 
 const history = Effect.gen(function* () {
@@ -38,7 +44,110 @@ const v2TableCount = Effect.gen(function* () {
   return rows.length;
 });
 
+const checkTriggers = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const triggers = yield* sql<{
+    name: string;
+    tbl_name: string;
+  }>`SELECT name, tbl_name FROM sqlite_master
+    WHERE type='trigger' AND tbl_name LIKE 'orchestration_v2_projection_%'`;
+  assert.deepStrictEqual(
+    triggers.filter((row) => !row.name.startsWith("orchestration_v2_")),
+    [],
+  );
+});
+
 describe("runMigrations", () => {
+  it("keeps upstream migrations pending after a higher fork receipt", () => {
+    const recorded = [{ id: 10001, name: "FactoryUpstreamSeamCleanup" }];
+    const reached = migrationHeads(recorded);
+    assert.isTrue(reached(135));
+    assert.isTrue(reached(144));
+    assert.isFalse(reached(-136));
+    assert.isFalse(reached(145));
+    const upgraded = migrationHeads([...recorded, { id: -136, name: "NextUpstream" }]);
+    assert.isTrue(upgraded(-136));
+    assert.isFalse(upgraded(-137));
+    assert.isFalse(upgraded(10002));
+  });
+
+  it.effect(
+    "removes Factory projection triggers on a fresh database and rejects missing shared history",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations();
+        yield* checkTriggers;
+        yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id=135`;
+        const exit = yield* Effect.exit(runMigrations());
+        assert.isTrue(Exit.isFailure(exit));
+        assert.include(String(exit), "135_ScheduledTaskGateScript (recorded: nothing)");
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "keeps legacy Factory links through migration and a full replay without projection triggers",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 144 });
+        const before = yield* history;
+        const threadId = ThreadId.make("linked-chat");
+        const { thread } = idleThreadProjection(liveThreadShell(threadId));
+        const events = yield* EventStore.EventStoreV2;
+        yield* events.append({
+          events: [
+            {
+              type: "thread.created",
+              threadId,
+              id: EventId.make("create"),
+              occurredAt: thread.createdAt,
+              payload: thread,
+            },
+            {
+              type: "thread.metadata-updated",
+              threadId,
+              id: EventId.make("rename"),
+              occurredAt: thread.updatedAt,
+              payload: { ...thread, title: "Updated" },
+            },
+          ],
+        });
+        yield* sql`INSERT INTO orchestration_v2_projection_threads
+        (thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,is_factory,created_at,updated_at,payload_json)
+        SELECT stream_id, 'project', 'Updated', 'codex', 'default', 'default', 1, occurred_at, occurred_at, payload_json
+        FROM orchestration_events WHERE event_id='rename'`;
+        yield* runMigrations();
+        assert.deepStrictEqual((yield* history).slice(0, before.length), before);
+        yield* checkTriggers;
+        assert.deepStrictEqual(
+          yield* sql`SELECT name FROM sqlite_master WHERE name IN ('review_decisions','capture_requested_shipment')`,
+          [],
+        );
+        const check = Effect.gen(function* () {
+          const [row] =
+            yield* sql`SELECT title,is_factory,json_type(payload_json,'$.isFactory') mode
+          FROM orchestration_v2_projection_threads WHERE thread_id=${threadId}`;
+          assert.deepStrictEqual(row, { title: "Updated", is_factory: 1, mode: "true" });
+        });
+        yield* check;
+        assert.isTrue((yield* (yield* ProjectionReplay.ProjectionReplay).rebuild).valid);
+        yield* check;
+        assert.deepStrictEqual(yield* runMigrations(), []);
+      }).pipe(
+        Effect.provide(
+          ProjectionReplay.layer.pipe(
+            Layer.provideMerge(
+              Layer.merge(
+                EventStore.layer,
+                ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
+              ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" }))),
+            ),
+          ),
+        ),
+      ),
+  );
+
   it.effect("refuses to start when another migration took a V2 id", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -75,7 +184,7 @@ describe("runMigrations", () => {
         }
       });
       assert.deepStrictEqual(
-        yield* runMigrations().pipe(
+        (yield* runMigrations().pipe(
           Effect.provideService(DatabaseMigrationProgress.DatabaseMigrationProgress, { current }),
           Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
           Effect.provideService(Console.Console, {
@@ -84,7 +193,7 @@ describe("runMigrations", () => {
               output += `${NodeUtil.format(...args)}\n`;
             },
           }),
-        ),
+        )).toSorted(([a], [b]) => a - b),
         v2Migrations,
       );
       assert.deepStrictEqual(
@@ -127,7 +236,7 @@ describe("runMigrations", () => {
       assert.isNull(yield* Ref.get(current));
       assert.deepStrictEqual(
         yield* history,
-        migrationManifest.filter(([id]) => id <= 84),
+        migrationManifest.filter(([id]) => Math.abs(id) <= 84),
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
@@ -212,8 +321,8 @@ it.effect("registers every migration file", () =>
       return match ? [[Number(match[1]), match[2]] as const] : [];
     });
     assert.deepStrictEqual(
-      files.toSorted(([a], [b]) => a - b),
-      migrationManifest,
+      files.map(([id, name]) => `${id}_${name}`).sort(),
+      migrationManifest.map(([id, name]) => `${Math.abs(id)}_${name}`).sort(),
     );
   }).pipe(Effect.provide(NodeServices.layer)),
 );

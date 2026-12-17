@@ -4,7 +4,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as SqlClient from "effect/sql/SqlClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { McpSchema, McpServer } from "effect/ai";
 import { ServerEnvironmentIdentity } from "../../../environment/ServerEnvironment.ts";
@@ -42,6 +41,7 @@ const client = McpSchema.McpServerClient.of({
 const harness = (rejectSettlement = false) => {
   const writes: Array<{ path: string; body: unknown }> = [];
   const settlements: unknown[] = [];
+  const promotions: ThreadId[] = [];
   const tasks = new Map<string, Record<string, unknown>>();
   for (const id of ["first", "middle", "last", "next", "personal", "blocked"]) {
     tasks.set(id, {
@@ -97,6 +97,10 @@ const harness = (rejectSettlement = false) => {
     Layer.provideMerge(
       Layer.mergeAll(
         makeLiveThreadsLayer({
+          promoteToFactory: (id) =>
+            Effect.sync(() => {
+              promotions.push(id);
+            }),
           settleThread: (input) =>
             Effect.gen(function* () {
               settlements.push(input);
@@ -144,7 +148,7 @@ const harness = (rejectSettlement = false) => {
     call("t3_factory_lineup", { action, ...params });
   const task = (action: string, params: object = {}) =>
     call("t3_factory_task", { action, ...params });
-  return { layer, writes, lineup, task, call, tasks, settlements };
+  return { layer, writes, lineup, task, call, tasks, settlements, promotions };
 };
 
 it.effect("rejects related and foreign links before reporting, completing or settling", () => {
@@ -349,9 +353,8 @@ it.effect("adopts, creates, filters, parks and reports through the Check-In grap
 });
 
 it.effect("links locally, promotes only Factory threads and optionally locks the task", () => {
-  const { layer, task, writes } = harness();
+  const { layer, task, writes, promotions } = harness();
   return Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
     yield* thread(caller, false);
     yield* thread("other", false);
     expect(
@@ -366,8 +369,6 @@ it.effect("links locally, promotes only Factory threads and optionally locks the
       path: "/next/threads",
       body: { thread_id: caller, environment_id: environmentId },
     });
-    expect(
-      yield* sql`SELECT thread_id FROM orchestration_v2_projection_threads WHERE is_factory=1`,
-    ).toEqual([{ thread_id: caller }]);
+    expect(promotions).toEqual([caller]);
   }).pipe(Effect.provide(layer));
 });

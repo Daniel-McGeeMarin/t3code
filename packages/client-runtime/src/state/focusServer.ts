@@ -1,0 +1,18 @@
+import type { EnvironmentId, FactoryOpsStrip, FocusItem, FocusSlot } from "@t3tools/contracts";
+
+export interface FocusServer {
+  readonly environmentId: EnvironmentId;
+  readonly board: FactoryOpsStrip | null;
+  readonly status: "loading" | "live" | "stale" | "offline" | "unauthorized";
+}
+
+export function itemIsFresh(server: FocusServer, item: FocusItem | FocusSlot) {
+  const board = server.board;
+  return (
+    server.status === "live" &&
+    board?.environmentId === item.environmentId &&
+    board.sources[item.source].status === "fresh" &&
+    !("staleEvidence" in item && item.staleEvidence) &&
+    (!("incidentId" in item) || !item.incidentId || board.sources.pager.status === "fresh")
+  );
+}

@@ -1,4 +1,5 @@
-// oxlint-disable t3code/no-untranslated-copy -- Astra graph skin uses English copy.
+// oxlint-disable t3code/no-untranslated-copy -- Astra graph uses English copy.
+import { useRouter } from "@tanstack/react-router";
 import { taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
   graphSubject,
@@ -6,23 +7,40 @@ import {
   matchTaskProject,
   revealFilter,
   taskBand,
+  type GraphIndex,
   type Task,
 } from "@t3tools/client-runtime/state/task-graph";
+import type { FactoryGraphResponse, ScopedThreadRef } from "@t3tools/contracts";
+import type { useFactoryLineup } from "../../../hooks/useFactoryRoster";
 import { useEffect, useMemo, useState } from "react";
 import { useStableCallback } from "../../../hooks/useStableCallback";
 import { useProjects } from "../../../state/entities";
 import { SharedTooltipProvider } from "../../ui/shared-tooltip";
 import { Button } from "../../ui/button";
-import { openTaskChat, TaskDialog, type Creation } from "../GraphControls";
-import type { GraphSkinProps } from "../graphSkin";
+import { openTaskChat, TaskDialog, type Creation, type GraphCommands } from "../GraphControls";
+import { LineupTray } from "../LineupTray";
 import { TaskInspector } from "../TaskInspector";
 import { useClusterLink } from "../useClusterLink";
-import { FilterBar, GraphHeader, Lineup } from "./Controls";
+import { FilterBar, GraphHeader } from "./Controls";
 import { buildFlow, deadlineEpoch, deadlineKind, lineupState, type AstraFilter } from "./flow";
 import { DeadlineClock, Timeline } from "./Timeline";
 
-export function AstraGraphView(props: GraphSkinProps) {
+export interface AstraGraphViewProps {
+  readonly data: FactoryGraphResponse;
+  readonly index: GraphIndex;
+  readonly selected: string | null;
+  readonly readOnly: boolean;
+  readonly commands: GraphCommands;
+  readonly lineup: ReturnType<typeof useFactoryLineup>;
+  readonly onPick: (node?: string) => void;
+  readonly onOpenChat: (ref: ScopedThreadRef, draft?: string) => void;
+  readonly onOpenManager: () => void;
+  readonly onClose: () => void;
+}
+
+export function AstraGraphView(props: AstraGraphViewProps) {
   const { data, index, selected, commands, lineup, onOpenChat, onPick, onClose, readOnly } = props;
+  const router = useRouter();
   const task = selected ? index.tasks.get(selected) : undefined;
   const [now, setNow] = useState(() => new Date().toISOString());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep deadline labels current while the graph is open.
@@ -80,7 +98,7 @@ export function AstraGraphView(props: GraphSkinProps) {
       setTrail(trail.slice(0, -1));
       setFilter(last.filter);
       onPick(last.id);
-    } else if (reason === "escape" && window.history.state?.graphReturnOnEscape) onClose();
+    } else if (reason === "escape" && router.state.location.state.graphReturnOnEscape) onClose();
     else pick();
   };
   const change = (next: AstraFilter) => {
@@ -103,7 +121,7 @@ export function AstraGraphView(props: GraphSkinProps) {
   return (
     <div
       className="flex min-h-0 min-w-0 flex-1 flex-col text-foreground"
-      data-graph-skin-view="astra"
+      data-graph-view=""
       onKeyDown={(event) => {
         if (
           event.key !== "Escape" ||
@@ -141,7 +159,9 @@ export function AstraGraphView(props: GraphSkinProps) {
         create={() => create({ kind: "create", domain: filter.domainScope })}
       />
       <FilterBar flow={flow} filter={filter} change={change} />
-      {filter.domainScope === "factory" && <Lineup graph={graph} flow={flow} add={toggleLineup} />}
+      {filter.domainScope === "factory" && (
+        <LineupTray graph={graph} flow={flow} add={toggleLineup} />
+      )}
       <div className="relative flex min-h-0 flex-1">
         <SharedTooltipProvider>
           <DeadlineClock value={now}>
