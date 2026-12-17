@@ -109,6 +109,13 @@ export function StatusPill({ item }: { item: CustomerWatchItem }) {
   );
 }
 
+function monitoringState(coverage: WatchHealth | null, fresh: boolean) {
+  if (!fresh) return "offline";
+  if (!coverage) return "unknown";
+  if (coverage.degraded.length >= coverage.total) return "blind";
+  return coverage.degraded.length ? "degraded" : "clear";
+}
+
 /**
  * Detector coverage, not staleness: the incidents shown stay current while a
  * detector is blind. Healthy coverage is a quiet count. A blind detector is named.
@@ -125,7 +132,8 @@ export function WarRoomCoveragePill({
   const gt = useGT();
   const shell =
     "inline-flex h-5 min-w-0 items-center gap-1.5 rounded-sm border border-border px-1.5 text-2xs text-secondary-label";
-  if (!fresh)
+  const state = monitoringState(coverage, fresh);
+  if (state === "offline")
     return (
       <span role="status" data-war-room-health="offline" className={shell}>
         <span
@@ -138,7 +146,7 @@ export function WarRoomCoveragePill({
   if (!coverage) return null;
   const { total, degraded } = coverage;
   const healthy = Math.max(0, total - degraded.length);
-  if (!degraded.length)
+  if (state === "clear")
     return (
       <span
         role="status"
@@ -154,16 +162,19 @@ export function WarRoomCoveragePill({
       </span>
     );
   const names = degraded.map((name) => name.replaceAll("_", " ")).join(", ");
-  const blind = total > 0 && degraded.length >= total;
+  const blind = state === "blind";
+  const label = blind ? gt`Monitoring is blind` : names;
   return (
     <SharedTooltipTrigger
-      label={names}
+      label={names || label}
       side="bottom"
       render={
         <span
           role="status"
-          data-war-room-health="degraded"
-          aria-label={gt`Incident status is still live. Degraded detectors: ${{ names }}`}
+          data-war-room-health={state}
+          aria-label={
+            blind ? label : gt`Incident status is still live. Degraded detectors: ${{ names }}`
+          }
           className={cn(
             shell,
             blind
@@ -177,7 +188,7 @@ export function WarRoomCoveragePill({
       <span className="shrink-0 font-mono tabular-nums">
         {healthy}/{total}
       </span>
-      <span className="max-w-64 truncate">{names}</span>
+      <span className="max-w-64 truncate">{label}</span>
     </SharedTooltipTrigger>
   );
 }
@@ -1040,30 +1051,37 @@ export function WarRoomAllClear({
   const total = coverage?.total ?? 0;
   const healthy = Math.max(0, total - degraded.length);
   const names = degraded.map((name) => name.replaceAll("_", " ")).join(", ");
-  const Icon = fresh ? ShieldCheckIcon : ShieldOffIcon;
+  const state = monitoringState(coverage, fresh);
+  const Icon = state === "clear" ? ShieldCheckIcon : ShieldOffIcon;
   return (
     <div
       role="status"
-      data-war-room-empty={fresh ? "clear" : "offline"}
+      data-war-room-empty={state}
       className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6 py-10 text-center"
     >
       <span
         className={cn(
           "flex size-11 items-center justify-center rounded-lg border bg-card",
-          fresh && !degraded.length
+          state === "clear"
             ? "border-success-foreground/35 text-success-foreground"
-            : fresh
-              ? "border-status-attention/40 text-status-attention"
-              : "border-border text-muted-foreground",
+            : state === "blind"
+              ? "border-status-critical/40 text-status-critical"
+              : fresh
+                ? "border-status-attention/40 text-status-attention"
+                : "border-border text-muted-foreground",
         )}
       >
         <Icon aria-hidden className="size-5" />
       </span>
       <div className="space-y-1.5">
         <h2 className="text-base/6 font-semibold tracking-tight">
-          {fresh ? (
+          {state === "clear" ? (
             <T>All clear. Zero active fires.</T>
-          ) : loading ? (
+          ) : state === "blind" ? (
+            <T>Monitoring is blind</T>
+          ) : state === "degraded" ? (
+            <T>Monitoring is limited</T>
+          ) : state === "offline" && loading ? (
             <T>Loading incidents</T>
           ) : (
             <T>Incident status is not verified</T>
