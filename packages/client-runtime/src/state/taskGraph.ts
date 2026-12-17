@@ -225,17 +225,6 @@ export function bandLabel(band: TaskBand, m: M = mFallback) {
       return m(msg("Parked"));
   }
 }
-/** One line under a band title that says why its cards are there. */
-export function bandHint(band: TaskBand, m: M = mFallback) {
-  switch (band) {
-    case "frontier":
-      return m(msg("Unblocked. Can run now."));
-    case "blocked":
-      return m(msg("Waiting on the cards above."));
-    default:
-      return null;
-  }
-}
 
 export const clusterTones = [
   "emerald",
