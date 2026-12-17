@@ -1,3 +1,4 @@
+import { FactoryAuthority } from "../factory/FactoryAuthority.ts";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -334,6 +335,9 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         : note.settled
           ? noteText
           : `${noteText}\n\n${CONTINUE_PROMPT}`;
+    // The outbox can survive a shutdown, a disconnect, or an ownership change.
+    const factory = yield* FactoryAuthority;
+    if (factory && !(yield* factory.canContinue(input.threadId))) return;
     yield* threads
       .dispatch({
         type: "message.dispatch",

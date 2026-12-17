@@ -87,7 +87,9 @@ export class RunLivenessSupervisor {
     this.snapshots.set(key, value);
     return true;
   }
-  constructor(now: number) {
+  private readonly interruptOnSilence: boolean;
+  constructor(now: number, interruptOnSilence = true) {
+    this.interruptOnSilence = interruptOnSilence;
     this.lastSemanticAt = this.lastOutputAt = this.lastTick = now;
   }
   get phase(): Phase {
@@ -202,7 +204,8 @@ export class RunLivenessSupervisor {
       this.strikes++;
       if (this.strikes < 2 || quiet < thresholds[this.phase][1] * minute) return "keep" as const;
       // An unavailable probe is evidence of uncertainty, never of progress or death.
-      if (!repeated || result === "indeterminate") return "indeterminate" as const;
+      if (!this.interruptOnSilence || !repeated || result === "indeterminate")
+        return "indeterminate" as const;
       return "interrupt" as const;
     };
   }

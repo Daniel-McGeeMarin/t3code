@@ -1,3 +1,5 @@
+import * as FactoryPullRunner from "./FactoryPullRunner.ts";
+import { FactoryAuthority } from "./FactoryAuthority.ts";
 import { CommandId, type EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Cache from "effect/Cache";
@@ -19,6 +21,7 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
   dispatch: Orchestrator.OrchestratorV2Shape["dispatch"],
   environmentId: EnvironmentId,
 ) {
+  const factory = yield* FactoryAuthority;
   const sql = yield* SqlClient.SqlClient;
   const ledger = yield* ThreadLedger.make;
   const runner = yield* ProcessRunner.ProcessRunner;
@@ -37,7 +40,8 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
     finishLinked: boolean,
   ) {
     const { location } = yield* ledger.read(threadId);
-    if (finishLinked) yield* deliveries.finishLinked(threadId);
+    if (finishLinked && !(factory && (yield* factory.binding(threadId))))
+      yield* deliveries.finishLinked(threadId);
     const dirty = location.cwd
       ? yield* runner
           .run({
@@ -267,6 +271,15 @@ const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const identity = yield* ServerEnvironmentIdentity;
   const worker = yield* makeWithDispatch(engine.dispatch, yield* identity.getEnvironmentId);
+  const factory = yield* FactoryAuthority;
+  if (factory) {
+    const pull = yield* FactoryPullRunner.make(
+      factory,
+      engine.dispatch,
+      yield* FactoryPullRunner.makeLauncher,
+    );
+    yield* forkParked(pull.run);
+  }
   yield* forkParked(
     engine.streamDomainEvents.pipe(
       Stream.map((event) => {

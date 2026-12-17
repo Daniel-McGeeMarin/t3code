@@ -6,6 +6,13 @@ import { assessLiveness, RunLivenessSupervisor } from "./RunLivenessSupervisor.t
 import { terminalTurnAfterFailure } from "./RunExecutionService.ts";
 
 describe("RunLivenessSupervisor", () => {
+  it("keeps human-led runs alive through 40 hours of quiet probes", () => {
+    const watch = new RunLivenessSupervisor(0, false);
+    for (let now = 20000; now <= 40 * 3600000; now += 20000) {
+      expect(watch.tick(now)?.("quiet")).not.toBe("interrupt");
+    }
+    expect(watch.tick(40 * 3600000 + 20000)?.("dead")).toBe("dead");
+  });
   it("honors terminal provider evidence over a busy process or background children", () => {
     const signals = {
       turn: "running",

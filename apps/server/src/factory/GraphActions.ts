@@ -172,13 +172,14 @@ function taskModel(
 }
 
 // Resolve launch policy at click time. A previous chat's per-thread choices are never defaults.
-const makeLaunchDefaults = Effect.gen(function* () {
+export const makeLaunchDefaults = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const folders = yield* ManagedProjectFolders;
   const fs = yield* FileSystem.FileSystem;
   const settings = yield* ServerSettingsService;
   return Effect.fn("GraphActions.launchDefaults")(function* (task: {
     workspace: string;
+    requireWorkspace?: boolean;
     previousThreadId: string | undefined;
     projectId: ProjectId | undefined;
   }) {
@@ -208,6 +209,8 @@ const makeLaunchDefaults = Effect.gen(function* () {
         ),
       ),
     );
+    if (task.requireWorkspace && (!project || candidates.length !== 1))
+      return yield* invalid("Factory requires one matching local project for its worktree.");
     if (task.projectId && !project)
       return yield* invalid(
         "The selected workspace is unavailable. Choose an existing project directory.",

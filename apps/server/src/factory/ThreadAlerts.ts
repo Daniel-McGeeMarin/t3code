@@ -1,3 +1,4 @@
+import { FactoryAuthority } from "./FactoryAuthority.ts";
 import type { RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -13,6 +14,8 @@ export const update = Effect.fn("ThreadAlerts.update")(function* (
     yield* sql`DELETE FROM thread_alerts WHERE thread_id=${threadId} AND source='agent'`;
     return {};
   }
+  const factory = yield* FactoryAuthority;
+  if (factory) yield* factory.andon(threadId, reason?.trim() || "Human input required");
   // Rewording an open request must not generate another notification.
   const [alert] = yield* sql<{ triggeredAt: string }>`
     INSERT INTO thread_alerts(thread_id, source, reason, triggered_at)

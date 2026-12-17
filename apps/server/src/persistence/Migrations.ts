@@ -157,6 +157,7 @@ import Migration0143 from "./Migrations/143_FactoryModeSplit.ts";
 import Migration0144 from "./Migrations/144_IdempotentFactorySettlements.ts";
 
 import Migration10001 from "./Migrations/10001_FactoryUpstreamSeamCleanup.ts";
+import Migration10002 from "./Migrations/10002_FactoryLeases.ts";
 
 // Keep upstream filenames and ids through 9999. Existing installations already
 // recorded fork ids 136–144, so only incoming upstream ids in that span need
@@ -315,7 +316,10 @@ const legacyFork = [
 // All new fork migrations start at 10001. Effect's default Migrator uses a
 // single MAX(id), which would silently skip the next upstream release.
 const FIRST_FORK_ID = 10001;
-const fork = [[10001, "FactoryUpstreamSeamCleanup", Migration10001]] as const;
+const fork = [
+  [10001, "FactoryUpstreamSeamCleanup", Migration10001],
+  [10002, "FactoryLeases", Migration10002],
+] as const;
 // Store incoming upstream 136–144 as -136…-144. Only the ledger key
 // differs. Apply in upstream order, never in numeric ledger-key order.
 const isLegacyFork = (id: number) => id >= 136 && id <= 144;

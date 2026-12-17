@@ -1,3 +1,5 @@
+import { FactoryAuthority, variables } from "../factory/FactoryAuthority.ts";
+import { FactorySession } from "../factory/FactorySession.ts";
 import { processActivity } from "@t3tools/provider-core/server/processActivity";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -551,6 +553,7 @@ export const layerWithOptions = (
       const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+      const factory = yield* FactoryAuthority;
       const agentScope = yield* AgentScope;
       const portDiscovery = yield* Effect.serviceOption(PortScanner.PortDiscovery);
       const hasListeningAgentServerFor = (threadIds: ReadonlySet<ThreadId>) =>
@@ -3639,6 +3642,8 @@ export const layerWithOptions = (
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
               yield* agentScope.clear(input.threadId);
+              const binding =
+                factory && (yield* factory.binding(input.threadId).pipe(Effect.orDie));
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
@@ -3664,6 +3669,10 @@ export const layerWithOptions = (
                   }),
                 )
                 .pipe(
+                  Effect.provideService(
+                    FactorySession,
+                    factory && binding ? variables(binding, factory.client.url) : undefined,
+                  ),
                   Effect.provideService(Scope.Scope, sessionScope),
                   // Bound scope close after cleanup; a wedged finalizer must not hold the open lock or interrupter.
                   Effect.onError(() =>

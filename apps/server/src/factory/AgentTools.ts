@@ -1,3 +1,4 @@
+import { FactoryAuthority, proof, type Authority } from "./FactoryAuthority.ts";
 import {
   CommandId,
   EnvironmentId,
@@ -73,6 +74,14 @@ export const TaskInput = Schema.Struct({
   domain: Schema.optionalKey(TaskDomain),
   title: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(300))),
   description: Schema.optionalKey(Schema.String),
+  brief: Schema.optionalKey(TrimmedNonEmptyString),
+  acceptance: Schema.optionalKey(TrimmedNonEmptyString),
+  autonomy: Schema.optionalKey(Schema.Literals(["auto", "human", "unclassified"])),
+  lane: Schema.optionalKey(Schema.Literals(["repair", "product", "hardening"])),
+  source_key: Schema.optionalKey(TrimmedNonEmptyString),
+  intent_id: Schema.optionalKey(TrimmedNonEmptyString),
+  pr_number: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  pr_url: Schema.optionalKey(TrimmedNonEmptyString),
   priority: Schema.optionalKey(Schema.Literals(["p0", "p1", "p2", "p3"])),
   mode: Schema.optionalKey(FocusTask.fields.mode),
   project: Schema.optionalKey(TrimmedNonEmptyString),
@@ -123,7 +132,61 @@ function describe(factoryRoster: FactoryRosterSettings) {
 // across callers too, including the older whole-roster preferences tool.
 export const withRosterLock = Semaphore.makeUnsafe(1).withPermits(1);
 
+export const leasedTask = Effect.fn("Factory.leasedTask")(function* (
+  factory: Authority,
+  settleThread: ThreadManagementService["Service"]["settleThread"],
+  caller: ThreadId,
+  input: typeof TaskInput.Type,
+) {
+  const { action, parentTaskId } = input;
+  if (action === "complete" || action === "create_subtask") {
+    const binding = yield* factory.binding(caller);
+    if (binding) {
+      const taskId = binding.factory_task_id;
+      if (action === "complete") {
+        if (input.taskId && input.taskId !== taskId)
+          return yield* invalid("Complete only this lease's task.");
+        const receipt = yield* factory.complete(binding, input);
+        yield* settleThread({
+          commandId: CommandId.make("factory:shipped:" + binding.lease_id),
+          threadId: caller,
+          byOwnAgent: true,
+        }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new FactoryError({
+                cause,
+                status: 503,
+                message: "Shipment accepted. Retry complete to settle the thread.",
+              }),
+          ),
+        );
+        return { taskId, status: receipt.state };
+      }
+      if ((parentTaskId && parentTaskId !== taskId) || !input.title || !input.source_key)
+        return yield* invalid("Use this lease's parent, a title and a stable source_key.");
+      yield* factory.requireOwned(binding);
+      const child = yield* factory.client.subtask(taskId, {
+        proof: proof(binding),
+        source_kind: "t3",
+        source_key: input.source_key,
+        created_by: factory.actor,
+        title: input.title,
+        ...(input.brief ? { brief: input.brief } : {}),
+        ...(input.acceptance ? { acceptance: input.acceptance } : {}),
+        ...(input.autonomy ? { autonomy: input.autonomy } : {}),
+        ...(input.lane ? { lane: input.lane } : {}),
+        ...(input.priority ? { priority: input.priority } : {}),
+        ...(input.project ? { project: input.project } : {}),
+      });
+      return { taskId: child.id, parentTaskId: taskId };
+    }
+  }
+  return undefined;
+});
+
 export const make = Effect.gen(function* () {
+  const factory = yield* FactoryAuthority;
   const ops = yield* Operations.make;
   const environmentId = yield* (yield* ServerEnvironmentIdentity).getEnvironmentId;
   const threads = yield* ThreadManagementService;
@@ -178,6 +241,10 @@ export const make = Effect.gen(function* () {
     const { action, parentTaskId, domain, status } = input;
     if (input.environmentId && input.environmentId !== environmentId)
       return yield* invalid("Run this tool on the thread’s own server.");
+    if (factory) {
+      const result = yield* leasedTask(factory, threads.settleThread, caller, input);
+      if (result) return result;
+    }
     if (action === "list") {
       const page = yield* ops.searchTasks({
         environmentId,

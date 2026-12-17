@@ -1,3 +1,4 @@
+import { FactoryAuthority } from "../factory/FactoryAuthority.ts";
 import * as Clock from "effect/Clock";
 import { RunLivenessSupervisor } from "./RunLivenessSupervisor.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
@@ -756,6 +757,7 @@ export const layer: Layer.Layer<
   RunExecutionServiceV2,
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
+    const factory = yield* FactoryAuthority;
     const reportLiveness = yield* makeLivenessReporter;
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const eventSink = yield* EventSink.EventSinkV2;
@@ -1954,7 +1956,20 @@ export const layer: Layer.Layer<
           }
           yield* scheduleIdleFlush;
         });
-        const liveness = new RunLivenessSupervisor(yield* Clock.currentTimeMillis);
+        // For leased work only Factory decides whether to replace a quiet run.
+        // An open-ended personal chat has no automatic recovery deadline either.
+        const personal =
+          !input.appThread.isFactory &&
+          input.appThread.createdBy === "user" &&
+          !input.appThread.workflowRun &&
+          !input.message.scheduledTaskId;
+        const bound =
+          factory &&
+          (yield* factory.binding(input.run.threadId).pipe(Effect.orElseSucceed(() => true)));
+        const liveness = new RunLivenessSupervisor(
+          yield* Clock.currentTimeMillis,
+          !factory || (!personal && !bound),
+        );
         const ingestEvent = Effect.fnUntraced(function* ({
           event,
           accepted,
@@ -2473,7 +2488,19 @@ export const layer: Layer.Layer<
                             ),
                     ),
                   );
-        yield* Effect.andThen(shouldStart, startTurn).pipe(
+        const authorized =
+          factory && bound
+            ? factory
+                .canContinue(input.run.threadId)
+                .pipe(
+                  Effect.flatMap((owned) =>
+                    owned
+                      ? Effect.void
+                      : Effect.fail(new Error("Factory lease lost before provider start")),
+                  ),
+                )
+            : Effect.void;
+        yield* Effect.andThen(shouldStart, Effect.andThen(authorized, startTurn)).pipe(
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
           Effect.tap(() =>

@@ -1,0 +1,273 @@
+import { randomUUID } from "node:crypto";
+import { CommandId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Random from "effect/Random";
+import * as SqlClient from "effect/sql/SqlClient";
+import type { OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
+import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
+import { digest } from "./BoardProjection.ts";
+import { variables, type Authority, type Binding } from "./FactoryAuthority.ts";
+import type { API } from "./FactoryClient.ts";
+import * as Progress from "./FactoryProgress.ts";
+import { makeLaunchDefaults } from "./GraphActions.ts";
+import { invalid } from "./ThreadLedger.ts";
+
+export const makeLauncher = Effect.gen(function* () {
+  const launch = yield* ThreadLaunchService;
+  const defaults = yield* makeLaunchDefaults;
+  return Effect.fn("Factory.launch")(function* (b: Binding, url: string) {
+    const { task, previous_attempt } = JSON.parse(b.lease_json) as API["Lease"];
+    const workspace = task.repo?.split("/").at(-1) ?? task.project;
+    if (!workspace) return yield* invalid("Factory task requires a repository or project.");
+    const { launchOptions } = yield* defaults({
+      workspace,
+      requireWorkspace: true,
+      previousThreadId: undefined,
+      projectId: undefined,
+    });
+    const commandId = CommandId.make("factory:launch:" + b.thread_id);
+    const prior = previous_attempt?.last_verified_head ?? previous_attempt?.branch_name;
+    const workspaceStrategy = {
+      type: "worktree",
+      branch: b.branch_name,
+      baseRef: prior ?? "origin/main",
+      startFromOrigin: !prior,
+    } as const;
+    yield* launch.checkWorktreeBase({
+      commandId,
+      projectId: launchOptions.projectId,
+      workspaceStrategy,
+    });
+    yield* launch.launch({
+      ...launchOptions,
+      commandId,
+      workspaceStrategy,
+      isFactory: true,
+      title: task.landmark || task.title,
+      threadId: ThreadId.make(b.thread_id),
+      initialMessage: {
+        messageId: MessageId.make("factory:order:" + b.thread_id),
+        attachments: [],
+        text: [
+          "Execute this Factory work order in its isolated checkout. Preserve prior work and verify it before continuing.",
+          "After shipping, call t3_factory_task complete with the same intent_id, pr_number and pr_url. Factory verifies the receipt and owns merge reconciliation.",
+          JSON.stringify({
+            title: task.title,
+            brief: task.brief,
+            acceptance: task.acceptance,
+            autonomy: task.autonomy,
+            branch_name: b.branch_name,
+            prior_attempt_context: previous_attempt ?? null,
+            environment: variables(b, url),
+          }),
+        ].join("\n"),
+      },
+    });
+  });
+});
+
+export const make = Effect.fn("FactoryPullRunner.make")(function* (
+  factory: Authority,
+  dispatch: OrchestratorV2Shape["dispatch"],
+  launch: Effect.Success<typeof makeLauncher>,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const { client, identity } = factory;
+  const { observe, live } = yield* Progress.make;
+  const next = new Map<string, number>();
+  let claimId: string | undefined;
+
+  const stop = (b: Binding, id: string, reason: string) =>
+    dispatch({
+      type: "thread.stop",
+      threadId: ThreadId.make(b.thread_id),
+      commandId: CommandId.make(id),
+      reason,
+    });
+  const apply = Effect.fn("Factory.command")(function* (b: Binding, cmd: API["Command"]) {
+    const key = "factory:command:" + digest(b.lease_id, b.fencing_token, cmd.command_id);
+    const [seen] =
+      yield* sql`SELECT 1 FROM factory_commands WHERE lease_id=${b.lease_id} AND command_id=${cmd.command_id}`;
+    if (!seen) {
+      // The orchestrator's durable command receipt covers a crash between dispatch and INSERT.
+      if (cmd.kind === "cancel") {
+        yield* sql`UPDATE factory_leases SET state='cancelling' WHERE lease_id=${b.lease_id} AND state='active'`;
+        yield* stop(b, key, cmd.reason);
+      } else {
+        yield* factory.requireOwned(b);
+        const run = yield* live(b.thread_id);
+        const steer = run?.status === "running" && run.run_id;
+        yield* dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(key),
+          messageId: MessageId.make(key),
+          threadId: ThreadId.make(b.thread_id),
+          createdBy: "agent",
+          creationSource: "server",
+          text: cmd.instruction || cmd.reason,
+          attachments: [],
+          dispatchMode: steer
+            ? { type: "steer_active", targetRunId: RunId.make(steer) }
+            : { type: "queue_after_active" },
+        });
+      }
+    }
+    yield* sql`INSERT INTO factory_commands(lease_id,command_id) VALUES(${b.lease_id},${cmd.command_id})
+      ON CONFLICT(lease_id,command_id) DO UPDATE SET acknowledged=0`;
+  });
+  const heartbeat = Effect.fn("Factory.heartbeat")(function* (b: Binding) {
+    let body: API["Heartbeat"];
+    if (b.pending_json) {
+      body = JSON.parse(b.pending_json) as API["Heartbeat"];
+      body.boot_generation = identity.boot_generation;
+    } else {
+      const { activity, cycles, progress, diff, cursor, checkpoint, lastCommit } =
+        yield* observe(b);
+      const acks = yield* sql<{
+        command_id: string;
+      }>`SELECT command_id FROM factory_commands WHERE lease_id=${b.lease_id} AND acknowledged=0`;
+      body = {
+        ...factory.fence(b),
+        seq: b.seq + 1,
+        activity,
+        cycles,
+        checkpoint,
+        acknowledged_commands: acks.map((a) => a.command_id),
+        ...(lastCommit ? { last_commit_at: lastCommit } : {}),
+        ...(progress ? { last_progress_at: progress } : {}),
+      };
+      yield* sql`UPDATE factory_leases SET pending_json=${JSON.stringify(body)},cursor=${cursor},diff=${diff},progress=${progress} WHERE lease_id=${b.lease_id}`;
+    }
+    const reply = yield* client.heartbeat(b.lease_id, body);
+    if (
+      reply.accepted_seq !== body.seq ||
+      !(Date.parse(reply.lease_expires_at) > (yield* Clock.currentTimeMillis)) ||
+      !Array.isArray(reply.commands)
+    )
+      return yield* invalid("Invalid Factory heartbeat receipt.");
+    if (body.activity !== "stopped" && !factory.draining()) {
+      for (const cmd of reply.commands) {
+        if (!cmd?.command_id || !cmd.reason) return yield* invalid("Incomplete Factory command.");
+        if (cmd.kind !== "cancel" && cmd.kind !== "steer" && String(cmd.kind) !== "nudge")
+          return yield* invalid("Unknown Factory command.");
+        if (!factory.uncertain(b.lease_id) || cmd.kind === "cancel") yield* apply(b, cmd);
+      }
+    }
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        for (const id of body.acknowledged_commands) {
+          if (!reply.commands.some((cmd) => cmd.command_id === id))
+            yield* sql`UPDATE factory_commands SET acknowledged=1 WHERE lease_id=${b.lease_id} AND command_id=${id}`;
+        }
+        yield* sql`UPDATE factory_leases SET seq=${body.seq},pending_json=NULL,
+        state=CASE WHEN ${body.activity}='stopped' THEN 'stopped' ELSE state END WHERE lease_id=${b.lease_id}`;
+      }),
+    );
+    if (body.activity === "stopped") next.delete(b.lease_id);
+    else
+      next.set(
+        b.lease_id,
+        (yield* Clock.currentTimeMillis) + 45000 + Math.floor((yield* Random.next) * 10001),
+      );
+  });
+  const service = Effect.fn("Factory.serviceLease")(function* (b: Binding) {
+    if (b.state === "revoked") {
+      const row = yield* live(b.thread_id);
+      if (row) yield* stop(b, "factory:revoke:" + b.thread_id, "Factory revoked this lease.");
+      const after = yield* live(b.thread_id);
+      if (
+        !after ||
+        (!after.tool &&
+          !after.waiting &&
+          !["preparing", "starting", "running", "waiting"].includes(after.status ?? ""))
+      )
+        yield* sql`UPDATE factory_leases SET state='stopped' WHERE lease_id=${b.lease_id}`;
+      next.delete(b.lease_id);
+      return;
+    }
+    // Keep heartbeating to receive an operator cancellation during reconciliation.
+    if (factory.uncertain(b.lease_id) && b.state === "launching") return;
+    if (b.state === "launching") {
+      return yield* factory.launching(
+        b.thread_id,
+        Effect.gen(function* () {
+          yield* launch(b, client.url);
+          const [active] =
+            yield* sql<Binding>`UPDATE factory_leases SET state='active' WHERE lease_id=${b.lease_id} AND state='launching' RETURNING *`;
+          if (active) yield* heartbeat(active);
+        }),
+      );
+    }
+    if ((next.get(b.lease_id) ?? 0) <= (yield* Clock.currentTimeMillis)) yield* heartbeat(b);
+  });
+  const tick = Effect.fn("Factory.pull")(
+    function* () {
+      if (factory.draining()) return;
+      if (!factory.connected() || factory.hasUncertain()) {
+        yield* factory.reconcile();
+        if (!factory.connected()) return;
+        if (!factory.hasUncertain()) next.clear();
+      }
+      const rows = yield* factory.inventory;
+      for (const leaseId of next.keys())
+        if (!rows.some((row) => row.lease_id === leaseId)) next.delete(leaseId);
+      yield* Effect.forEach(rows, service, { concurrency: 4, discard: true });
+      if (rows.some((b) => factory.uncertain(b.lease_id))) return;
+      for (
+        let i = rows.length;
+        i < factory.slots && factory.connected() && !factory.draining();
+        i++
+      ) {
+        claimId ??= randomUUID();
+        const lease = yield* client
+          .claim({ ...identity, claim_id: claimId, lanes: ["repair", "product", "hardening"] })
+          .pipe(
+            Effect.tapError((e) =>
+              Effect.sync(() => {
+                if (e.status < 500) claimId = undefined;
+              }),
+            ),
+          );
+        if (!lease) {
+          claimId = undefined;
+          break;
+        }
+        if (
+          !(Date.parse(lease.lease_expires_at) > (yield* Clock.currentTimeMillis)) ||
+          !lease.lease_id ||
+          !lease.task?.id ||
+          !lease.task.brief ||
+          !lease.task.acceptance ||
+          !["auto", "human"].includes(lease.task.autonomy) ||
+          !Number.isSafeInteger(lease.fencing_token) ||
+          lease.fencing_token < 1 ||
+          lease.attempt_num < 1 ||
+          !Number.isSafeInteger(lease.attempt_num) ||
+          lease.phase !== "launch_pending" ||
+          lease.task.state !== "running"
+        )
+          return yield* invalid("Invalid Factory lease.");
+        const thread = "factory-" + digest(identity.environment_id, lease.lease_id);
+        const [b] =
+          yield* sql<Binding>`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,
+        fencing_token,attempt_num,autonomy,branch_name,lease_json) VALUES(${thread},${identity.environment_id},
+        ${lease.task.id},${lease.lease_id},${lease.fencing_token},${lease.attempt_num},${lease.task.autonomy},
+        ${lease.branch_name ?? "work/" + thread},${JSON.stringify(lease)}) ON CONFLICT(lease_id) DO NOTHING RETURNING *`;
+        claimId = undefined;
+        if (!b || !factory.connected() || factory.draining()) break;
+        yield* service(b);
+      }
+    },
+    Effect.onError(() => Effect.sync(factory.disconnect)),
+  );
+  const run = Effect.forever(
+    tick().pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Factory pull suspended until reconciliation", { error }),
+      ),
+      Effect.andThen(Effect.sleep("5 seconds")),
+    ),
+  );
+  return { tick, run };
+});

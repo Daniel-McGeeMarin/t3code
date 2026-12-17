@@ -1,3 +1,4 @@
+import { FactoryAuthority } from "../factory/FactoryAuthority.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
@@ -174,6 +175,7 @@ const cancelledItem = (
       };
 
 export const make = Effect.gen(function* () {
+  const factory = yield* FactoryAuthority;
   const settings = yield* ServerSettings.ServerSettingsService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const eventSink = yield* EventSink.EventSinkV2;
@@ -1116,6 +1118,16 @@ export const make = Effect.gen(function* () {
   const reconcile = Effect.fn("ProviderRuntimeRecoveryService.reconcile")(function* (
     trigger: "startup" | "shutdown",
   ) {
+    if (factory && !factory.draining())
+      yield* factory
+        .reconcile(trigger === "shutdown")
+        .pipe(
+          Effect.catch(() =>
+            Effect.logWarning(
+              "Factory reconciliation unavailable. Bound continuations are suspended.",
+            ),
+          ),
+        );
     const continueAfterRestart = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     const threadIds = yield* projections
       .getRecoveryThreadIds("runtime")
@@ -1149,6 +1161,7 @@ export const make = Effect.gen(function* () {
           );
           const enabled =
             continueAfterRestart !== null &&
+            (trigger !== "startup" || !factory || (yield* factory.canContinue(threadId))) &&
             resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
               .continueThreadsAfterServerUpdate;
           const result = yield* reconcileProjection(projection, trigger, enabled, stoppedThisPass);
@@ -1201,6 +1214,14 @@ export const make = Effect.gen(function* () {
   });
 
   const prepareForShutdown = Effect.gen(function* () {
+    if (factory)
+      yield* factory
+        .reconcile(true)
+        .pipe(
+          Effect.catch(() =>
+            Effect.logWarning("Could not report Factory draining before provider shutdown."),
+          ),
+        );
     const enabled = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     if (!enabled) return;
     const enabledProjects = Object.entries(enabled.projectSettingsOverrides)
