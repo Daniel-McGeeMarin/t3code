@@ -7,7 +7,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import {
+  BUILD_FORK_MIGRATION_HEAD,
   BUILD_MIGRATION_HEAD,
+  databaseForkMigrationHead,
   databaseMigrationHead,
 } from "../persistence/databaseMigrationHead.ts";
 import { migrationManifest } from "../persistence/Migrations.ts";
@@ -107,11 +109,13 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         Math.max(...migrationManifest.map(([id]) => (id < 10001 ? Math.abs(id) : 0))) + 1;
       insert.run(nextUpstream, "NewUpstream");
       expect(databaseMigrationHead(databasePath)).toBe(nextUpstream);
+      expect(databaseForkMigrationHead(databasePath)).toBe(BUILD_FORK_MIGRATION_HEAD);
       expect(preflight().status).toBe("blocked");
       db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id = ?").run(nextUpstream);
 
       const newerId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
       insert.run(newerId, "FromNightly");
+      expect(databaseForkMigrationHead(databasePath)).toBe(newerId);
       db.close();
       const result = preflight();
       expect(result.status).toBe("blocked");
@@ -122,6 +126,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       const unreadable = path.join(path.dirname(databasePath), "unreadable.sqlite");
       yield* fs.writeFileString(unreadable, "not a database");
       expect(databaseMigrationHead(unreadable)).toBeUndefined();
+      expect(databaseForkMigrationHead(unreadable)).toBeUndefined();
       expect(
         runServicePreflight({
           databasePath: unreadable,
@@ -129,9 +134,9 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         }).status,
       ).toBe("blocked");
       // A missing database is a fresh install.
-      expect(databaseMigrationHead(path.join(path.dirname(databasePath), "missing.sqlite"))).toBe(
-        BUILD_MIGRATION_HEAD,
-      );
+      const missing = path.join(path.dirname(databasePath), "missing.sqlite");
+      expect(databaseMigrationHead(missing)).toBe(BUILD_MIGRATION_HEAD);
+      expect(databaseForkMigrationHead(missing)).toBe(BUILD_FORK_MIGRATION_HEAD);
     }),
   );
 });

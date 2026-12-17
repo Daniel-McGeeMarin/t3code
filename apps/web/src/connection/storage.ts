@@ -20,6 +20,8 @@ import {
   makeStoredShellSnapshotEncoder,
   makeStoredThreadSnapshotEncoder,
   makeThreadCacheWriteOrder,
+  selectCachedThreadSnapshot,
+  threadCacheRecord,
 } from "@t3tools/client-runtime/platform";
 import { TokenStore } from "@t3tools/client-runtime/authorization";
 import { msg } from "gt-react";
@@ -1020,9 +1022,7 @@ export const layer = Layer.effectContext(
                 decodeStoredThreadSnapshot(raw).pipe(
                   Effect.mapError((cause) => persistenceError("load-thread", cause)),
                   Effect.map((stored) =>
-                    stored.environmentId === environmentId && stored.threadId === threadId
-                      ? Option.some(stored.snapshot)
-                      : Option.none(),
+                    selectCachedThreadSnapshot(stored, environmentId, threadId),
                   ),
                 ),
                 removeDatabaseValue(
@@ -1040,11 +1040,9 @@ export const layer = Layer.effectContext(
         function* (environmentId, snapshot) {
           const key = threadCacheKey(environmentId, snapshot.projection.thread.id);
           const isLatest = threadWriteOrder.beginSave(environmentId, snapshot.projection.thread.id);
-          const encoded = yield* encodeStoredThreadSnapshot({
-            environmentId,
-            threadId: snapshot.projection.thread.id,
-            snapshot,
-          }).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
+          const encoded = yield* encodeStoredThreadSnapshot(
+            threadCacheRecord(environmentId, snapshot),
+          ).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
           if (!isLatest()) return;
           // An older copy of a thread now too large to keep would paint stale on reopen.
           yield* Option.match(encoded, {

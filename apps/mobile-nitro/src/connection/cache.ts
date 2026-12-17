@@ -6,6 +6,8 @@ import {
   makeStoredShellSnapshotEncoder,
   makeStoredThreadSnapshotEncoder,
   makeThreadCacheWriteOrder,
+  selectCachedThreadSnapshot,
+  threadCacheRecord,
   yieldToHostTimer,
 } from "@t3tools/client-runtime/platform";
 import { EnvironmentQueryStore } from "@t3tools/client-runtime/state/query-persistence";
@@ -184,10 +186,7 @@ export const layer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
         path: paths.thread(environmentId, threadId),
         operation: "load-thread",
         decode: decodeStoredThreadSnapshot,
-        select: (stored) =>
-          stored.environmentId === environmentId && stored.threadId === threadId
-            ? Option.some(stored.snapshot)
-            : Option.none(),
+        select: (stored) => selectCachedThreadSnapshot(stored, environmentId, threadId),
       }),
     ),
     saveThread: Effect.fn("NitroCache.saveThread")(function* (environmentId, snapshot) {
@@ -195,7 +194,7 @@ export const layer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
       const isLatest = threadWriteOrder.beginSave(environmentId, threadId);
       yield* waitUntilScrollIdle;
       if (!isLatest()) return;
-      const encoded = yield* encodeThread({ environmentId, threadId, snapshot }).pipe(
+      const encoded = yield* encodeThread(threadCacheRecord(environmentId, snapshot)).pipe(
         Effect.mapError(persistenceError("save-thread")),
       );
       if (!isLatest()) return;

@@ -271,8 +271,10 @@ export const ExecutionEnvironmentDescriptor = Schema.Struct({
   platform: ExecutionEnvironmentPlatform,
   serverVersion: TrimmedNonEmptyString,
   orchestrationProtocolVersion: Schema.optionalKey(Schema.Int),
-  /** Highest migration this server's database holds; absent on older servers. */
+  /** Highest upstream migration, used for release compatibility. */
   databaseMigration: Schema.optionalKey(Schema.Int),
+  /** Fork migrations can also rewrite projections without advancing the event sequence. */
+  databaseForkMigration: Schema.optionalKey(Schema.Int),
   /**
    * Whether this machine stays online all day, measured by the server from its own uptime.
    * False marks a machine that is often offline, such as a laptop, so clients do not wait

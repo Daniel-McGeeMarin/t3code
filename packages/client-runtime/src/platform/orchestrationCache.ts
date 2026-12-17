@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  type ExecutionEnvironmentDescriptor,
   OrchestrationV2ShellSnapshotJson,
   OrchestrationV2ThreadDetailSnapshot,
   OrchestrationV2ThreadProjectionJson,
@@ -18,15 +19,49 @@ export const ORCHESTRATION_THREAD_CACHE_SCHEMA_VERSION = 7 as const;
  * The server snapshot the cached rows descend from. Written only for rows that have one, so a
  * cache from before it existed decodes and never resumes.
  */
-export const ShellCacheOrigin = Schema.Struct({
+export const ThreadCacheOrigin = Schema.Struct({
   serverVersion: Schema.String,
   databaseMigration: Schema.NullOr(Schema.Int),
-  omitIdleSubagents: Schema.Boolean,
-  omitOlderSettled: Schema.Boolean,
+  databaseForkMigration: Schema.optionalKey(Schema.NullOr(Schema.Int)),
   /** Epoch milliseconds of that snapshot; replay does not renew it. */
   snapshotAt: Schema.Number,
 });
+export type ThreadCacheOrigin = typeof ThreadCacheOrigin.Type;
+
+export const ShellCacheOrigin = Schema.Struct({
+  ...ThreadCacheOrigin.fields,
+  omitIdleSubagents: Schema.Boolean,
+  omitOlderSettled: Schema.Boolean,
+});
 export type ShellCacheOrigin = typeof ShellCacheOrigin.Type;
+
+type CacheIdentity = Omit<ThreadCacheOrigin, "snapshotAt">;
+
+export function cacheIdentity(
+  environment: Pick<ExecutionEnvironmentDescriptor, keyof CacheIdentity>,
+) {
+  return {
+    serverVersion: environment.serverVersion,
+    databaseMigration: environment.databaseMigration ?? null,
+    databaseForkMigration: environment.databaseForkMigration ?? null,
+  };
+}
+
+export function sameCacheIdentity(left: CacheIdentity, right: CacheIdentity): boolean {
+  return (
+    left.serverVersion === right.serverVersion &&
+    left.databaseMigration === right.databaseMigration &&
+    (left.databaseForkMigration ?? null) === (right.databaseForkMigration ?? null)
+  );
+}
+
+// Replay cannot refresh projections rebuilt without events.
+const CACHE_RESUME_MAX_AGE_MILLIS = 12 * 60 * 60 * 1000;
+
+export function isRecentSnapshot(origin: ThreadCacheOrigin, now: number): boolean {
+  const age = now - origin.snapshotAt;
+  return age >= 0 && age < CACHE_RESUME_MAX_AGE_MILLIS;
+}
 
 export const StoredOrchestrationShellSnapshot = Schema.Struct({
   schemaVersion: Schema.Literal(ORCHESTRATION_CACHE_SCHEMA_VERSION),
@@ -40,6 +75,7 @@ export const StoredOrchestrationThreadSnapshot = Schema.Struct({
   schemaVersion: Schema.Literals([5, ORCHESTRATION_THREAD_CACHE_SCHEMA_VERSION]),
   environmentId: EnvironmentId,
   threadId: ThreadId,
+  origin: Schema.optionalKey(ThreadCacheOrigin),
   snapshot: OrchestrationV2ThreadDetailSnapshot.mapFields((fields) => ({
     ...fields,
     projection: OrchestrationV2ThreadProjectionJson,

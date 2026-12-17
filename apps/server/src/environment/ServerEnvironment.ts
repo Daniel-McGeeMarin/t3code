@@ -25,7 +25,7 @@ import { readAgentActivityPublishingActive } from "../cloud/config.ts";
 import { resolveServerSelfUpdateCapability } from "../cloud/selfUpdate.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
-import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
+import { databaseMigrationHeads } from "../persistence/databaseMigrationHead.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { isSpeechPlatformSupported } from "../speech/platform.ts";
@@ -216,12 +216,11 @@ export const make = Effect.gen(function* () {
     serverConfig.desktopAppUpdate === true &&
     serverConfig.desktopTelemetryControlFd !== undefined;
 
-  const databaseMigration = databaseMigrationHead(serverConfig.dbPath);
   const baseDescriptor: Omit<ExecutionEnvironmentDescriptor, "label" | "platform"> = {
     environmentId,
     serverVersion: packageJson.version,
     orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
-    ...(databaseMigration === undefined ? {} : { databaseMigration }),
+    ...databaseMigrationHeads(serverConfig.dbPath),
     capabilities: {
       repositoryIdentity: true,
       focus: true,

@@ -5,9 +5,20 @@ import * as NodeSqlite from "node:sqlite";
 import { isFork, migrationManifest } from "./Migrations.ts";
 
 // Release tracks compare upstream versions. Preflight still checks every fork receipt by name.
-const upstreamHead = (ids: readonly number[]) =>
-  Math.max(0, ...ids.filter((id) => !isFork(id)).map(Math.abs));
-export const BUILD_MIGRATION_HEAD = upstreamHead(migrationManifest.map(([id]) => id));
+function heads(ids: readonly number[]) {
+  let databaseMigration = 0;
+  let databaseForkMigration = 0;
+  for (const id of ids) {
+    if (isFork(id)) databaseForkMigration = Math.max(databaseForkMigration, id);
+    else databaseMigration = Math.max(databaseMigration, Math.abs(id));
+  }
+  return { databaseMigration, databaseForkMigration };
+}
+
+export const {
+  databaseMigration: BUILD_MIGRATION_HEAD,
+  databaseForkMigration: BUILD_FORK_MIGRATION_HEAD,
+} = heads(migrationManifest.map(([id]) => id));
 
 /** Migrations the database records, read-only. A missing or new database records none; one that
  * exists but cannot be read is null, since its history is unknown. */
@@ -44,9 +55,20 @@ export function recordedMigrations(
 
 /** Highest migration the database holds once this build's startup migrations have run. A newer
  * build may have recorded more than this build knows. Undefined when the database is unreadable. */
-export function databaseMigrationHead(databasePath: string): number | undefined {
+export function databaseMigrationHeads(databasePath: string) {
   const recorded = recordedMigrations(databasePath);
-  return recorded === null
-    ? undefined
-    : Math.max(BUILD_MIGRATION_HEAD, upstreamHead(recorded.map(({ id }) => id)));
+  if (recorded === null) return undefined;
+  const applied = heads(recorded.map(({ id }) => id));
+  return {
+    databaseMigration: Math.max(BUILD_MIGRATION_HEAD, applied.databaseMigration),
+    databaseForkMigration: Math.max(BUILD_FORK_MIGRATION_HEAD, applied.databaseForkMigration),
+  };
+}
+
+export function databaseMigrationHead(databasePath: string): number | undefined {
+  return databaseMigrationHeads(databasePath)?.databaseMigration;
+}
+
+export function databaseForkMigrationHead(databasePath: string): number | undefined {
+  return databaseMigrationHeads(databasePath)?.databaseForkMigration;
 }

@@ -98,6 +98,7 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
   const session: RpcSession = {
     client,
     initialConfig: Effect.succeed({
+      environment: { serverVersion: "1.0.0" },
       threadResumeCompletionMarker: true,
       threadSnapshotPagination: true,
     } as never),

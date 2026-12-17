@@ -206,7 +206,9 @@ describe("makeEnvironmentThreadState text-delta resync", () => {
     httpBaseUrl: "https://delta.example.test",
     wsBaseUrl: "wss://delta.example.test",
   });
+  const ORIGIN = { serverVersion: "1.0.0", databaseMigration: null, snapshotAt: 0 };
   const CONFIG = {
+    environment: { serverVersion: ORIGIN.serverVersion },
     availableEditors: [],
     issues: [],
     keybindings: [],
@@ -306,6 +308,7 @@ describe("makeEnvironmentThreadState text-delta resync", () => {
         saveShell: () => Effect.void,
         loadThread: () =>
           Effect.succeedSome({
+            origin: ORIGIN,
             snapshotSequence: 10,
             projection: streamingProjection(options?.initialText ?? "Hel"),
           }),
@@ -775,6 +778,7 @@ describe("makeEnvironmentThreadState text-delta resync", () => {
             },
             sequence: 11,
             persisted: true,
+            origin: ORIGIN,
           },
         };
 

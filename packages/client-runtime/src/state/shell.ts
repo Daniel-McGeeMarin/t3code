@@ -33,6 +33,11 @@ import { connectionProjectionPhase, type PreparedConnection } from "../connectio
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
+import {
+  cacheIdentity,
+  sameCacheIdentity,
+  isRecentSnapshot,
+} from "../platform/orchestrationCache.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
 import {
@@ -136,12 +141,6 @@ export function shellErrorText(error: string, resolve: M = mFallback): string {
 }
 
 /**
- * Replay does not refresh the older-settled cut, rows that left the newest window, or
- * projections the server rebuilt, so drift grows with the age of the last server snapshot.
- */
-const CACHE_RESUME_MAX_AGE_MILLIS = 12 * 60 * 60 * 1000;
-
-/**
  * Maximum idle wait for a live session's shell subscription to emit `synchronized` before
  * reloading. Bounds stalls where the socket's ping/pong stays alive while `subscribeShell` hangs.
  */
@@ -179,14 +178,12 @@ interface ShellSubscription {
 }
 
 function shellIdentity(
-  environment: Pick<ExecutionEnvironmentDescriptor, "serverVersion" | "databaseMigration">,
+  environment: ExecutionEnvironmentDescriptor,
   flags: { readonly shellThreadFamilies?: boolean; readonly shellOlderSettled?: boolean },
 ): ShellOriginIdentity {
   const omitIdleSubagents = flags.shellThreadFamilies === true;
   return {
-    serverVersion: environment.serverVersion,
-    // Migrations rewrite projections without events, so a migrated server reloads.
-    databaseMigration: environment.databaseMigration ?? null,
+    ...cacheIdentity(environment),
     omitIdleSubagents,
     omitOlderSettled: flags.shellOlderSettled === true && omitIdleSubagents,
   };
@@ -207,8 +204,7 @@ function descriptorShellIdentity(
 
 function sameShellIdentity(left: ShellOriginIdentity, right: ShellOriginIdentity): boolean {
   return (
-    left.serverVersion === right.serverVersion &&
-    left.databaseMigration === right.databaseMigration &&
+    sameCacheIdentity(left, right) &&
     left.omitIdleSubagents === right.omitIdleSubagents &&
     left.omitOlderSettled === right.omitOlderSettled
   );
@@ -220,8 +216,7 @@ function canResumeFrom(
   now: number,
 ): boolean {
   if (origin === undefined || identity === null) return false;
-  const age = now - origin.snapshotAt;
-  return sameShellIdentity(origin, identity) && age >= 0 && age < CACHE_RESUME_MAX_AGE_MILLIS;
+  return sameShellIdentity(origin, identity) && isRecentSnapshot(origin, now);
 }
 
 type HttpShellOutcome =

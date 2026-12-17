@@ -6,6 +6,8 @@ import {
   makeStoredShellSnapshotEncoder,
   makeStoredThreadSnapshotEncoder,
   makeThreadCacheWriteOrder,
+  selectCachedThreadSnapshot,
+  threadCacheRecord,
   yieldToHostTimer,
 } from "@t3tools/client-runtime/platform";
 import { decodeStoredShellSnapshot } from "@t3tools/client-runtime/state/shell";
@@ -202,10 +204,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* () {
         cacheKey: threadId,
         operation: "load-thread",
         decode: decodeStoredThreadSnapshot,
-        select: (stored) =>
-          stored.environmentId === environmentId && stored.threadId === threadId
-            ? Option.some(stored.snapshot)
-            : Option.none(),
+        select: (stored) => selectCachedThreadSnapshot(stored, environmentId, threadId),
       }),
     ),
     saveThread: Effect.fn("MobileEnvironmentCache.saveThread")(function* (environmentId, snapshot) {
@@ -213,11 +212,9 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* () {
       const isLatest = threadWriteOrder.beginSave(environmentId, threadId);
       yield* waitUntilScrollIdle;
       if (!isLatest()) return;
-      const payload = yield* encodeStoredThreadSnapshot({
-        environmentId,
-        threadId,
-        snapshot,
-      }).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
+      const payload = yield* encodeStoredThreadSnapshot(
+        threadCacheRecord(environmentId, snapshot),
+      ).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
       if (!isLatest()) return;
       yield* waitUntilScrollIdle;
       if (!isLatest()) return;

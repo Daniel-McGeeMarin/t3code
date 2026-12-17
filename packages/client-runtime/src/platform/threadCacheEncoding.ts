@@ -1,4 +1,6 @@
 import {
+  type EnvironmentId,
+  type ThreadId,
   OrchestrationV2ProjectedTurnItemJson,
   OrchestrationV2ThreadProjectionJson,
   OrchestrationV2TurnItemJson,
@@ -12,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import type { CachedThreadSnapshot } from "./persistence.ts";
 import { yieldToHostTimer } from "./hostYield.ts";
 import {
   ORCHESTRATION_THREAD_CACHE_SCHEMA_VERSION,
@@ -103,9 +106,32 @@ const encodeVisibleRowChunk = Schema.encodeEffect(
 
 type StoredThread = Pick<
   typeof StoredOrchestrationThreadSnapshot.Type,
-  "environmentId" | "threadId" | "snapshot"
+  "environmentId" | "threadId" | "snapshot" | "origin"
 >;
 type Projection = StoredThread["snapshot"]["projection"];
+
+export function threadCacheRecord(
+  environmentId: EnvironmentId,
+  { origin, ...snapshot }: CachedThreadSnapshot,
+): StoredThread {
+  return {
+    environmentId,
+    threadId: snapshot.projection.thread.id,
+    snapshot,
+    ...(origin === undefined ? {} : { origin }),
+  };
+}
+
+export function selectCachedThreadSnapshot(
+  stored: StoredThread,
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+): Option.Option<CachedThreadSnapshot> {
+  if (stored.environmentId !== environmentId || stored.threadId !== threadId) return Option.none();
+  return Option.some(
+    stored.origin === undefined ? stored.snapshot : { ...stored.snapshot, origin: stored.origin },
+  );
+}
 
 interface EncodedRow {
   readonly encoded: unknown;

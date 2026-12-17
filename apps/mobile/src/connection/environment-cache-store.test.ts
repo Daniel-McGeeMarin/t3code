@@ -308,11 +308,18 @@ describe("mobile SQLite environment cache store", () => {
       const loaded = Option.getOrThrow(yield* store.loadThread(ENVIRONMENT_ID, THREAD_ID));
       expect(loaded).toEqual(snapshot);
       expect(memory.values.get(id)).toBe(raw);
-      yield* store.saveThread(ENVIRONMENT_ID, loaded);
+      const origin = {
+        serverVersion: "1.0.0",
+        databaseMigration: 70,
+        databaseForkMigration: 10002,
+        snapshotAt: 123,
+      };
+      yield* store.saveThread(ENVIRONMENT_ID, { ...loaded, origin });
       expect(memory.schemaVersions.get(id)).toBe(COMPACT_THREAD_CACHE_SCHEMA_VERSION);
-      expect(Option.getOrThrow(yield* store.loadThread(ENVIRONMENT_ID, THREAD_ID))).toEqual(
-        snapshot,
-      );
+      expect(Option.getOrThrow(yield* store.loadThread(ENVIRONMENT_ID, THREAD_ID))).toEqual({
+        ...snapshot,
+        origin,
+      });
       expect(memory.removed).toEqual([]);
     }),
   );

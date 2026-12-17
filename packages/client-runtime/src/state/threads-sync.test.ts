@@ -72,6 +72,8 @@ const TARGET = new PrimaryConnectionTarget({
 });
 const THREAD_ID = v2ThreadId;
 const CACHED_SNAPSHOT_SEQUENCE = 7;
+const ENVIRONMENT = { serverVersion: "1.0.0", databaseMigration: 70, databaseForkMigration: 10002 };
+const ORIGIN = { ...ENVIRONMENT, snapshotAt: 0 };
 const PREPARED: PreparedConnection = {
   environmentId: TARGET.environmentId,
   label: TARGET.label,
@@ -156,7 +158,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   const lastAcceptBoundedSnapshot = yield* Ref.make<true | undefined>(undefined);
   const lastAcceptCompactTurnItems = yield* Ref.make<true | undefined>(undefined);
   const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
-  const savedThreads = yield* Ref.make<ReadonlyArray<OrchestrationV2ThreadDetailSnapshot>>([]);
+  const savedThreads = yield* Ref.make<ReadonlyArray<Persistence.CachedThreadSnapshot>>([]);
   const removedThreads = yield* Ref.make<ReadonlyArray<ThreadId>>([]);
   const supervisorState = yield* SubscriptionRef.make<SupervisorConnectionState>(
     AVAILABLE_CONNECTION_STATE,
@@ -200,7 +202,10 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   } as unknown as WsRpcProtocolClient;
   const sessionConfig =
     options?.initialConfig ??
-    Effect.succeed(options?.socketSnapshots ? { threadSnapshotPagination: true } : {});
+    Effect.succeed({
+      environment: ENVIRONMENT,
+      threadSnapshotPagination: options?.socketSnapshots,
+    });
   const supervisorSession = yield* SubscriptionRef.make<Option.Option<RpcSession.RpcSession>>(
     Option.some(testSession(client, sessionConfig)),
   );
@@ -236,6 +241,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
       Effect.succeed(
         threadId === THREAD_ID && options?.cached !== undefined
           ? Option.some({
+              origin: ORIGIN,
               snapshotSequence: CACHED_SNAPSHOT_SEQUENCE,
               projection: options.cached,
               ...(options.cachedHistory === undefined
@@ -457,11 +463,12 @@ describe("EnvironmentThreads", () => {
           schemaVersion: ORCHESTRATION_THREAD_CACHE_SCHEMA_VERSION,
           environmentId: TARGET.environmentId,
           threadId: THREAD_ID,
+          origin: ORIGIN,
           snapshot: { snapshotSequence: CACHED_SNAPSHOT_SEQUENCE, projection },
         });
         const stored = yield* Schema.decodeEffect(schema)(encoded);
         const h = yield* makeHarness({
-          loadCached: Effect.succeedSome(stored.snapshot),
+          loadCached: Effect.succeedSome({ ...stored.snapshot, origin: stored.origin! }),
           ...(cacheKind === "retained"
             ? {
                 resumeCache: {
@@ -474,6 +481,7 @@ describe("EnvironmentThreads", () => {
                     },
                     sequence: CACHED_SNAPSHOT_SEQUENCE,
                     persisted: true,
+                    origin: ORIGIN,
                   },
                 },
               }
@@ -564,6 +572,7 @@ describe("EnvironmentThreads", () => {
       expect(yield* Ref.get(resumed.lastSubscribeAfterSequence)).toBe(CACHED_SNAPSHOT_SEQUENCE);
       expect(yield* Ref.get(first.savedThreads)).toEqual([
         {
+          origin: ORIGIN,
           projection: BASE_PROJECTION,
           snapshotSequence: CACHED_SNAPSHOT_SEQUENCE,
           historyCursor: null,
@@ -720,10 +729,74 @@ describe("EnvironmentThreads", () => {
       }),
   );
 
+  it.effect.each([
+    { label: "missing origin", origin: undefined },
+    { label: "old server", origin: { ...ORIGIN, serverVersion: "0.9.0" } },
+    { label: "old upstream migration", origin: { ...ORIGIN, databaseMigration: 69 } },
+    { label: "old fork migration", origin: { ...ORIGIN, databaseForkMigration: 10001 } },
+    { label: "expired snapshot", origin: { ...ORIGIN, snapshotAt: -12 * 60 * 60 * 1000 } },
+  ])("replaces cached rows after live config reveals an invalid cache ($label)", ({ origin }) =>
+    Effect.gen(function* () {
+      const config = yield* Deferred.make<object>();
+      const h = yield* makeHarness({
+        initialConfig: Deferred.await(config),
+        loadCached: Effect.succeedSome({
+          snapshotSequence: CACHED_SNAPSHOT_SEQUENCE,
+          projection: BASE_PROJECTION,
+          ...(origin === undefined ? {} : { origin }),
+        }),
+        completionMarker: true,
+      });
+      expect(Option.getOrThrow((yield* SubscriptionRef.get(h.threadState)).data)).toEqual(
+        BASE_PROJECTION,
+      );
+      expect(yield* SubscriptionRef.get(h.subscriptionCount)).toBe(0);
+      yield* Deferred.succeed(config, { environment: ENVIRONMENT, threadSnapshotPagination: true });
+      yield* awaitSubscriptionCount(h, 1);
+      expect(yield* Ref.get(h.lastSubscribeAfterSequence)).toBeUndefined();
+      expect(yield* Ref.get(h.removedThreads)).toEqual([THREAD_ID]);
+      expect((yield* SubscriptionRef.get(h.threadState)).sequence).toBe(0);
+      yield* Queue.offerAll(h.inputs, [
+        snapshot(v2Projection, CACHED_SNAPSHOT_SEQUENCE),
+        synchronized(),
+      ]);
+      const live = yield* awaitThreadState(h.observed, (state) => state.status === "live");
+      expect(Option.getOrThrow(live.data)).toEqual(v2Projection);
+      yield* TestClock.adjust("500 millis");
+      expect((yield* Ref.get(h.savedThreads)).at(-1)?.origin).toEqual(ORIGIN);
+    }),
+  );
+
+  it.effect(
+    "rechecks a live thread on reconnect and drops pending saves before a fork migration",
+    () =>
+      Effect.gen(function* () {
+        const environment = yield* Ref.make(ENVIRONMENT);
+        const h = yield* makeHarness({
+          cached: BASE_PROJECTION,
+          initialConfig: Ref.get(environment).pipe(Effect.map((environment) => ({ environment }))),
+          completionMarker: true,
+        });
+        yield* Queue.offerAll(h.inputs, [titleUpdated("Before migration", 8), synchronized()]);
+        yield* awaitThreadState(h.observed, (state) => state.status === "live");
+        expect(yield* Ref.get(h.lastSubscribeAfterSequence)).toBe(CACHED_SNAPSHOT_SEQUENCE);
+        yield* Ref.set(environment, { ...ENVIRONMENT, databaseForkMigration: 10003 });
+        yield* h.replaceSession;
+        yield* awaitSubscriptionCount(h, 2);
+        expect(yield* Ref.get(h.lastSubscribeAfterSequence)).toBeUndefined();
+        yield* TestClock.adjust("500 millis");
+        expect(yield* Ref.get(h.savedThreads)).toEqual([]);
+        yield* Queue.offerAll(h.inputs, [snapshot(v2Projection, 8), synchronized()]);
+        const live = yield* awaitThreadState(h.observed, (state) => state.status === "live");
+        expect(Option.getOrThrow(live.data)).toEqual(v2Projection);
+      }),
+  );
+
   it.effect("resumes a warm cache via afterSequence without an HTTP fetch", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({ cached: BASE_PROJECTION });
 
+      yield* TestClock.adjust("1 hour");
       yield* Queue.offer(harness.inputs, titleUpdated("Live title", CACHED_SNAPSHOT_SEQUENCE + 1));
       const live = yield* awaitThreadState(
         harness.observed,
@@ -735,6 +808,8 @@ describe("EnvironmentThreads", () => {
 
       // Readers compare this to a command's commit sequence; it moves with the data it describes.
       expect(live.sequence).toBe(CACHED_SNAPSHOT_SEQUENCE + 1);
+      yield* TestClock.adjust("500 millis");
+      expect((yield* Ref.get(harness.savedThreads)).at(-1)?.origin).toEqual(ORIGIN);
       expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBe(CACHED_SNAPSHOT_SEQUENCE);
       expect(yield* Ref.get(harness.loaderCalls)).toBe(0);
     }),
@@ -1890,6 +1965,7 @@ describe("EnvironmentThreads", () => {
         );
         const saved = (yield* Ref.get(cold.savedThreads)).at(-1);
         expect(saved).toMatchObject({
+          origin: ORIGIN,
           snapshotSequence: 5,
           historyCursor: null,
           hasMoreHistory: false,

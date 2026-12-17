@@ -519,7 +519,11 @@ describe("environment shell synchronization", () => {
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
           shellOlderSettled: true,
-          environment: { serverVersion: "1.0.0", databaseMigration: 70 },
+          environment: {
+            serverVersion: "1.0.0",
+            databaseMigration: 70,
+            databaseForkMigration: 10001,
+          },
         } as never),
       };
       const activeSession = yield* SubscriptionRef.make(Option.some(familySession));
@@ -607,21 +611,26 @@ describe("environment shell synchronization", () => {
       });
       expect(yield* Ref.get(loadOptions)).toHaveLength(1);
 
-      // A migrated server may have rewritten rows without events, so it reloads.
-      yield* SubscriptionRef.set(
-        activeSession,
-        Option.some({
-          ...familySession,
-          initialConfig: familySession.initialConfig.pipe(
-            Effect.map((config) => ({
-              ...config,
-              environment: { ...config.environment, databaseMigration: 71 },
-            })),
-          ),
-        }),
-      );
-      yield* Queue.take(subscribeInputs);
-      expect(yield* Ref.get(loadOptions)).toHaveLength(2);
+      // Either migration can rewrite rows without emitting events.
+      for (const [databaseMigration, databaseForkMigration, loads] of [
+        [71, 10001, 2],
+        [71, 10002, 3],
+      ] as const) {
+        yield* SubscriptionRef.set(
+          activeSession,
+          Option.some({
+            ...familySession,
+            initialConfig: familySession.initialConfig.pipe(
+              Effect.map((config) => ({
+                ...config,
+                environment: { ...config.environment, databaseMigration, databaseForkMigration },
+              })),
+            ),
+          }),
+        );
+        yield* Queue.take(subscribeInputs);
+        expect(yield* Ref.get(loadOptions)).toHaveLength(loads);
+      }
     }),
   );
 });
