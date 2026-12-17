@@ -1,15 +1,22 @@
+// oxlint-disable effecttsgo/node-builtin-import -- replace the lock synchronously inside SQLite acquisition.
+import * as NodeFS from "node:fs";
+import * as NodeSqlite from "node:sqlite";
+
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { SERVER_EXIT_CODE_STATE_DIR_OWNED } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as TestClock from "effect/testing/TestClock";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Runtime from "effect/Runtime";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { vi } from "vite-plus/test";
 
 import { renderBootServicePlist, renderBootServiceUnit } from "./cloud/bootService.ts";
 import { ServiceLauncherHostProcess } from "./cloud/serviceLauncherClient.ts";
@@ -183,7 +190,30 @@ describe("server ownership", () => {
     }).pipe(Effect.provide(layerOwnership)),
   );
 
-  it.effect("signals the running server when its ownership file disappears", () =>
+  it.effect("refuses a lock replaced while acquiring the exclusive transaction", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-owner-replaced-" });
+      const statePath = path.join(root, "server-runtime.json");
+      const lockPath = path.join(root, "server-owner.sqlite");
+      const exec = NodeSqlite.DatabaseSync.prototype.exec;
+      using _replace = vi
+        .spyOn(NodeSqlite.DatabaseSync.prototype, "exec")
+        .mockImplementationOnce(function (this: NodeSqlite.DatabaseSync, sql) {
+          exec.call(this, sql);
+          NodeFS.renameSync(lockPath, path.join(root, "old.sqlite"));
+          NodeFS.writeFileSync(lockPath, "");
+        });
+      const error = yield* ServerOwnership.acquireServerOwnership(statePath).pipe(Effect.flip);
+      assert.equal(error._tag, "ServerAlreadyRunningError");
+      assert.equal(Runtime.getErrorExitCode(error), SERVER_EXIT_CODE_STATE_DIR_OWNED);
+      assert.isFalse(yield* fs.exists(statePath));
+      yield* ServerOwnership.acquireServerOwnership(statePath);
+    }).pipe(Effect.provide(layerOwnership)),
+  );
+
+  it.effect("signals consumers and shuts down the server when its ownership file disappears", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -191,9 +221,21 @@ describe("server ownership", () => {
       const owner = yield* ServerOwnership.acquireServerOwnership(
         path.join(root, "server-runtime.json"),
       );
+      const ready = yield* Deferred.make<void>();
+      const stopped = yield* Deferred.make<void>();
+      const server = Layer.effectDiscard(
+        Effect.acquireRelease(Deferred.succeed(ready, undefined), () =>
+          Deferred.succeed(stopped, undefined),
+        ),
+      );
+      const running = yield* Layer.launch(server).pipe(owner.run, Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(ready);
       yield* fs.remove(path.join(root, "server-owner.sqlite"));
       yield* TestClock.adjust("6 seconds");
       yield* Deferred.await(owner.loss);
+      const error = yield* Fiber.join(running);
+      assert.equal(Runtime.getErrorExitCode(error), SERVER_EXIT_CODE_STATE_DIR_OWNED);
+      assert.isTrue(yield* Deferred.isDone(stopped));
     }).pipe(Effect.provide(layerOwnership)),
   );
 

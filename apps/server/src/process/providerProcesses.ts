@@ -44,6 +44,7 @@ export const ProviderProcesses = Context.Reference<{
 
 const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
+  // Both the boot ID and the process tree controller require Linux procfs.
   if (platform !== "linux") return { hasOtherLiveOwner: false };
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const processLauncher = yield* ProcessLauncher.ProcessLauncher;
@@ -60,13 +61,43 @@ const make = Effect.gen(function* () {
   };
   const matches = (expected: typeof ProcessIdentity.Type) =>
     identity(expected.pid)?.startTime === expected.startTime;
-  const kill = (survivor: typeof ProcessIdentity.Type) => {
+  const kill = (pid: number) => {
     try {
-      controller.signalProcess(survivor.pid, "SIGKILL");
+      controller.signalProcess(pid, "SIGKILL");
     } catch {}
   };
   const owner = identity(process.pid);
   if (owner === undefined) return yield* Effect.die(new Error("Cannot identify provider owner"));
+  const killTree = (root: (typeof OwnershipRecord.Type)["processes"][number]) => {
+    if (root.pid === process.pid || !matches(root)) return [];
+    const tree = new Map([[root.pid, root]]);
+    for (const parent of tree.values()) {
+      const children = controller.childPidsOf(parent.pid).map(identity);
+      // Recheck after reading the children so a reused parent cannot authorize a new tree.
+      if (!matches(parent)) continue;
+      for (const child of children) {
+        if (child === undefined || child.ppid !== parent.pid || child.pid === process.pid) continue;
+        if (!tree.has(child.pid)) tree.set(child.pid, child);
+      }
+    }
+
+    // Only a recorded leader that still leads its own group can authorize a group signal.
+    const leader = identity(root.pid);
+    if (
+      root.pgid === root.pid &&
+      root.pgid !== owner.pgid &&
+      leader?.startTime === root.startTime &&
+      leader.pgid === root.pgid
+    ) {
+      kill(-root.pgid);
+    }
+    // Detached tools may have their own groups. Node has no pidfd_send_signal,
+    // so a final read-to-signal race remains even with the start time check.
+    for (const member of tree.values()) {
+      if (matches(member)) kill(member.pid);
+    }
+    return [...tree.values()];
+  };
   NodeFS.mkdirSync(directory, { recursive: true });
 
   const writeRecord = (processes: (typeof OwnershipRecord.Type)["processes"]) => {
@@ -105,21 +136,13 @@ const make = Effect.gen(function* () {
       if (record.owner.pid !== process.pid) hasOtherLiveOwner = true;
       continue;
     }
-    let survived = false;
-    for (const survivor of record.processes) {
-      if (survivor.pid === process.pid || !matches(survivor)) continue;
-      // Never infer ownership from argv, executable names, or group membership.
-      // As in the ACP controller, starttime blocks reuse between observations.
-      // Node has no pidfd_send_signal, so the final read-to-signal race remains.
-      kill(survivor);
-      for (let attempt = 0; matches(survivor) && !survived; attempt++) {
-        survived = attempt === 100;
-        if (!survived) yield* Effect.sleep("10 millis");
-      }
+    const targets = record.processes.flatMap(killTree);
+    for (let attempt = 0; attempt < 100 && targets.some(matches); attempt++) {
+      yield* Effect.sleep("10 millis");
     }
     // Like a failed slice stop, an unkillable CLI must not keep the server down;
     // its record stays so the next start retries.
-    if (survived) {
+    if (targets.some(matches)) {
       yield* Effect.logWarning("Could not stop a provider left by a previous server", { file });
       continue;
     }

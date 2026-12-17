@@ -1069,11 +1069,10 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(ServerHttp.layerHttpCompression),
 );
 
-const layerMakeServer = Layer.unwrap(
-  Effect.gen(function* () {
+// As in the CLI, avoid parenting every request to a process-long span.
+const runOwnedServer = Effect.fnUntraced(
+  function* (ownership: Effect.Success<ReturnType<typeof ServerOwnership.acquireServerOwnership>>) {
     const config = yield* ServerConfig.ServerConfig;
-    // Before anything opens the database: one server per T3 home.
-    const ownership = yield* ServerOwnership.acquireServerOwnership(config.serverRuntimeStatePath);
     const activation = yield* Deferred.make<void>();
     const awaitActivation = Deferred.await(activation);
     const layerActivation = Layer.succeed(ServerActivation.ServerActivation, awaitActivation);
@@ -1439,12 +1438,21 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(FeatureFlags.layer),
       Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),
     );
-  }),
-).pipe(Layer.provide(ProcessRunner.layer));
+  },
+  (makeLayer, ownership) => makeLayer.pipe(Effect.flatMap(Layer.launch), ownership.run),
+);
 
-export const runServer = Layer.launch(
-  // For the layers above whose spawner requirement is not met by one of them.
-  layerMakeServer.pipe(
-    Layer.provide(ProcessLauncher.layerServer.pipe(Layer.provide(layerSpawner))),
+export const runServer = Effect.scoped(
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    // Before anything opens the database: one server per T3 home.
+    const ownership = yield* ServerOwnership.acquireServerOwnership(config.serverRuntimeStatePath);
+    return yield* runOwnedServer(ownership);
+  }),
+).pipe(
+  Effect.provide(
+    ProcessRunner.layer.pipe(
+      Layer.provideMerge(ProcessLauncher.layerServer.pipe(Layer.provide(layerSpawner))),
+    ),
   ),
 );

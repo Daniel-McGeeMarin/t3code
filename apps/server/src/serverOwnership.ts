@@ -54,6 +54,19 @@ export class ServerAlreadyRunningError extends Schema.TaggedError<ServerAlreadyR
   }
 }
 
+class ServerOwnershipLostError extends Schema.TaggedError<ServerOwnershipLostError>()(
+  "ServerOwnershipLostError",
+  { lockPath: Schema.String },
+) {
+  override readonly [Runtime.errorExitCode] = SERVER_EXIT_CODE_STATE_DIR_OWNED;
+
+  override readonly [Runtime.errorReported] = false;
+
+  override get message(): string {
+    return `Server ownership lock at ${this.lockPath} was deleted or replaced. Stop any other server using this home before restarting. Do not delete server-owner.sqlite while a server is running.`;
+  }
+}
+
 export class OlderBootServiceError extends Schema.TaggedError<OlderBootServiceError>()(
   "OlderBootServiceError",
   { baseDir: Schema.String },
@@ -84,6 +97,8 @@ export class ServerOwnershipError extends Schema.TaggedError<ServerOwnershipErro
     return `Could not acquire server ownership of ${this.stateDir}.`;
   }
 }
+
+const isServerAlreadyRunningError = Schema.is(ServerAlreadyRunningError);
 
 const isSqliteBusy = (cause: unknown) =>
   cause instanceof Error &&
@@ -239,21 +254,22 @@ const openOwnershipLock = (stateDir: string) =>
       try {
         // An idle service launcher probes this lock for a moment; wait out that probe.
         db.exec("PRAGMA busy_timeout = 250; BEGIN EXCLUSIVE;");
-        const identity = NodeFS.statSync(lockPath, { bigint: true });
-        return {
-          db,
-          identity,
-          replacedDuringAcquire: before.dev !== identity.dev || before.ino !== identity.ino,
-        };
+        const identity = NodeFS.statSync(lockPath, { bigint: true, throwIfNoEntry: false });
+        if (identity === undefined || before.dev !== identity.dev || before.ino !== identity.ino) {
+          throw new ServerAlreadyRunningError({ stateDir });
+        }
+        return { db, identity };
       } catch (cause) {
         db.close();
         throw cause;
       }
     },
-    catch: (cause) =>
-      isSqliteBusy(cause)
+    catch: (cause) => {
+      if (isServerAlreadyRunningError(cause)) return cause;
+      return isSqliteBusy(cause)
         ? new ServerAlreadyRunningError({ stateDir })
-        : new ServerOwnershipError({ stateDir, cause }),
+        : new ServerOwnershipError({ stateDir, cause });
+    },
   });
 
 /** Whether a running server holds the ownership lock. Read-only, so it never creates the lock file. */
@@ -321,11 +337,10 @@ export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(functi
   yield* checkBootService(service);
 
   const loss = yield* Deferred.make<void>();
-  if (lock.replacedDuringAcquire) yield* Deferred.succeed(loss, undefined);
+  const lossError = new ServerOwnershipLostError({ lockPath });
   yield* Effect.gen(function* () {
-    let lost = lock.replacedDuringAcquire;
     let statWarningLogged = false;
-    while (!lost) {
+    while (true) {
       yield* Effect.sleep("5 seconds");
       // Closing another descriptor for this inode releases SQLite's POSIX locks. Stat by path only.
       // Off the event loop: a synchronous stat freezes the server until the volume answers.
@@ -346,19 +361,22 @@ export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(functi
         continue;
       }
       statWarningLogged = false;
-      lost =
+      if (
         current === undefined ||
         current.dev !== lock.identity.dev ||
-        current.ino !== lock.identity.ino;
+        current.ino !== lock.identity.ino
+      ) {
+        break;
+      }
     }
     yield* Deferred.succeed(loss, undefined);
-    yield* Effect.logError(
-      `Server ownership lock at ${lockPath} was deleted or replaced. Another server may now share this T3 home. Stop any other server using this home, then restart this server. Do not delete server-owner.sqlite while a server is running.`,
-    );
+    yield* Effect.logError(lossError.message);
   }).pipe(Effect.forkScoped);
 
   return {
     loss,
+    run: <A, E, R>(server: Effect.Effect<A, E, R>) =>
+      Effect.raceFirst(Deferred.await(loss).pipe(Effect.andThen(lossError)), server),
     publish: (state: PersistedServerRuntimeState) =>
       persistServerRuntimeState({ path: statePath, state: { ...state, ownerId } }),
   };
