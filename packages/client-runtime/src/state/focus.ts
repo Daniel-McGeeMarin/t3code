@@ -202,8 +202,6 @@ export function lineupAttentionState(row: FocusRow): LineupAttentionState {
   if (row.wall || status === "approval" || status === "input" || status === "request")
     return "needs_you";
   if (
-    stage === "working" ||
-    stage === "shipping" ||
     stage === "waiting" ||
     row.externalWait ||
     row.waitingOn ||
@@ -395,10 +393,14 @@ export function focusRowLabel(row: FocusRow, resolve: M = mFallback) {
   if (row.wall === "decision") return resolve(msg("Decision"));
   if (row.wall === "needs_human") return resolve(msg("Input"));
   if (row.waitingOn) return resolve(msg`Waiting · ${{ reason: row.waitingOn }}`);
-  if (row.externalWait || (row.inRoster && row.thread.blockedOnThreadWait))
+  if (
+    row.stage === "waiting" ||
+    row.externalWait ||
+    (row.inRoster && row.thread.blockedOnThreadWait)
+  )
     return resolve(msg("Waiting"));
-  if (row.lineupState === "agent_busy") return resolve(msg("Working"));
-  if (row.stage === "working" || row.stage === "shipping") return resolve(msg("Working"));
+  if ((row.lineupState ?? lineupAttentionState(row)) === "agent_busy")
+    return resolve(msg("Working"));
   if (row.badgeKind) return null;
   if (row.slot) return resolve(msg`Slot ${{ slot: row.slot }}`);
   return null;

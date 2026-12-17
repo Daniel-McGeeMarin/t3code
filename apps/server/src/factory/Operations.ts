@@ -254,7 +254,7 @@ export const make = Effect.gen(function* () {
   });
   const sync = Effect.fn("Focus.sync")(function* () {
     const board = yield* strip();
-    yield* dependencyGraph.warm(board).pipe(Effect.ignore);
+    yield* dependencyGraph.sync(board).pipe(Effect.ignore);
     return board;
   });
   const graph = Effect.fn("Focus.graph")(function* (includeParked: boolean) {

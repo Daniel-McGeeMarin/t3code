@@ -461,6 +461,7 @@ it.effect(
         expect(working).toContain('t3_thread_stage(stage:"review"');
         expect(working).toContain("NEVER manage rollout");
         expect(working).toContain("waitingOnKind");
+        expect(yield* stages.current(threadId)).toBeUndefined();
         yield* stages.set(threadId, {
           stage: "waiting",
           waitingOn: "CI",
@@ -468,6 +469,10 @@ it.effect(
           waitingOnRef: "run-42",
         });
         expect(yield* send("Status")).toContain("Stay quiet");
+        expect(yield* stages.current(threadId)).toMatchObject({
+          stage: "waiting",
+          waitingOn: "CI",
+        });
         yield* stages.set(threadId, {
           stage: "review",
           verdict: "Ready",

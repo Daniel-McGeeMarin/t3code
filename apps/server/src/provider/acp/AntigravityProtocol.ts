@@ -69,18 +69,15 @@ const decodeToolCallContent = Schema.decodeUnknownOption(AcpWireSchema.ToolCallC
 // agy keeps its own `schedule` call in progress until the wake fires, then replies by itself.
 const ANTIGRAVITY_SCHEDULE_TITLES = new Set(["Run schedule", "Running schedule"]);
 
-/**
- * The agent goes on running a command or a scheduled wake after its prompt ends, and replies by
- * itself when it finishes. A daemon may never finish.
- */
-export function antigravityToolOutlivesPrompt(toolCall: AcpToolCallState): boolean {
-  if (toolCall.title !== undefined && ANTIGRAVITY_SCHEDULE_TITLES.has(toolCall.title)) return true;
-  return antigravityCommandOutlivesPrompt(toolCall);
+export function isAntigravitySchedule(toolCall: AcpToolCallState): boolean {
+  // Execute tools can have a generic display title. ACP keeps the original in data.
+  const title = toolCall.data.title ?? toolCall.title;
+  return typeof title === "string" && ANTIGRAVITY_SCHEDULE_TITLES.has(title);
 }
 
 /** A non-daemon command the agent awaits; unlike a schedule, it reports progress while it runs. */
 export function antigravityCommandOutlivesPrompt(toolCall: AcpToolCallState): boolean {
-  if (toolCall.title !== undefined && ANTIGRAVITY_SCHEDULE_TITLES.has(toolCall.title)) return false;
+  if (isAntigravitySchedule(toolCall)) return false;
   const input = toolCall.data.rawInput;
   return toolCall.kind === "execute" && !(Predicate.isObject(input) && input.IsDaemon === true);
 }

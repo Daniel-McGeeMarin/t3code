@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { FactoryAuthority } from "./FactoryAuthority.ts";
 import * as FactoryProjection from "./FactoryProjection.ts";
@@ -59,6 +60,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const factory = yield* FactoryAuthority;
+  const threads = yield* ThreadManagementService;
   const briefs = yield* ReviewBriefs.make;
   const stageStore = yield* ThreadStages.make;
   const lock = yield* Semaphore.make(1);
@@ -586,8 +588,27 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       factoryThreadIds,
     };
   });
-  // Warm immutable report bodies in the worker, never on the client read path.
-  const warm = Effect.fn("FactoryGraph.warm")(function* (board: FactoryOpsStrip) {
+  // Links can be made outside this server. Persist local ownership in the worker,
+  // before a completion ages out of the graph, keeping client reads side-effect free.
+  const sync = Effect.fn("FactoryGraph.sync")(function* (board: FactoryOpsStrip) {
+    const primaryIds = (board.taskLinks ?? [])
+      .filter(
+        (link) =>
+          link.domain === "factory" &&
+          link.primary !== false &&
+          (link.environmentId ?? board.environmentId) === environmentId,
+      )
+      .map((link) => link.threadId);
+    if (primaryIds.length) {
+      const missing = yield* sql<{ thread_id: string }>`
+        SELECT thread_id FROM orchestration_v2_projection_threads
+        WHERE thread_id IN (SELECT value FROM json_each(${encodeJson(primaryIds)}))
+          AND is_factory=0 AND deleted_at IS NULL`;
+      for (const row of missing)
+        yield* threads
+          .promoteToFactory(ThreadId.make(row.thread_id))
+          .pipe(Effect.catch(() => Effect.logWarning("Factory thread promotion pending")));
+    }
     if (!board.reviews?.length) return;
     const data = yield* snapshot;
     const pending = new Set(board.reviews.map((r) => String(r.threadId)));
@@ -614,7 +635,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     action,
     report,
     focus,
-    warm,
+    sync,
     taskLinks: readLinks(true).pipe(Effect.map((r) => r.taskLinks)),
   };
 });

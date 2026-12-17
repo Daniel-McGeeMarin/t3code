@@ -3459,9 +3459,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         );
         // Detached outliving commands that were still awaited when the turn settled post-reply.
         const detachedAwaitedToolIds = yield* Ref.make<ReadonlySet<string>>(new Set());
-        const isDetachableOpenPromptCommand = (tool: AcpToolCallState) =>
+        const isDetachableOpenPromptTool = (tool: AcpToolCallState) =>
           toolStatus(tool.status) === "running" &&
-          flavor.postSettleCommandHold?.isCommand(tool) === true;
+          (flavor.postSettleCommandHold?.isCommand(tool) === true ||
+            flavor.isPersistentBackgroundTool?.(tool) === true);
         const hasRunningDetachedOutlivingCommands = Effect.fnUntraced(function* (
           sessionId: string | null,
         ) {
@@ -6563,6 +6564,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 return next;
               });
             }
+          } else if (
+            toolStatus(toolCall.status) === "running" &&
+            flavor.isPersistentBackgroundTool?.(toolCall)
+          ) {
+            // A persistent tool without a task id keeps its session and original row for late wakes.
+            context.unawaitedToolCallIds.add(toolCall.toolCallId);
           }
 
           const backgroundCompletions =
@@ -7956,7 +7963,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   (update.status === undefined || update.status === "in_progress") &&
                   (() => {
                     const existing = context.tools.get(update.toolCallId);
-                    return existing !== undefined && isDetachableOpenPromptCommand(existing);
+                    return existing !== undefined && isDetachableOpenPromptTool(existing);
                   })();
                 if (!isRunningCommandProgress) {
                   context.replyOpen = true;
@@ -9299,7 +9306,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 (update.status === undefined || update.status === "in_progress") &&
                 (() => {
                   const existing = currentTurn.tools.get(update.toolCallId);
-                  return existing !== undefined && isDetachableOpenPromptCommand(existing);
+                  return existing !== undefined && isDetachableOpenPromptTool(existing);
                 })();
               if (!isSilentBackgroundCommandProgress) {
                 promptActivitySeq += 1;
@@ -11190,7 +11197,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const canDetachOpenPromptCommands =
           flavor.postSettleCommandHold !== undefined && steersWithPrompt;
         const ignoreDetachableCommand = canDetachOpenPromptCommands
-          ? isDetachableOpenPromptCommand
+          ? isDetachableOpenPromptTool
           : undefined;
 
         const retireFinishedSilentPrompt = Effect.fn("AcpAdapterV2.retireFinishedSilentPrompt")(
@@ -11258,7 +11265,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   return "skipped" as const;
                 }
                 const detachableCommands = canDetachOpenPromptCommands
-                  ? [...context.tools.values()].filter(isDetachableOpenPromptCommand)
+                  ? [...context.tools.values()].filter(isDetachableOpenPromptTool)
                   : [];
                 const hasPriorDetachedCommands =
                   canDetachOpenPromptCommands &&

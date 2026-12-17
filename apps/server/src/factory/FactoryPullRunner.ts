@@ -27,18 +27,30 @@ export const makeLauncher = Effect.gen(function* () {
       projectId: undefined,
     });
     const commandId = CommandId.make("factory:launch:" + b.thread_id);
-    const prior = previous_attempt?.last_verified_head ?? previous_attempt?.branch_name;
-    const workspaceStrategy = {
-      type: "worktree",
-      branch: b.branch_name,
-      baseRef: prior ?? "origin/main",
-      startFromOrigin: !prior,
-    } as const;
-    yield* launch.checkWorktreeBase({
-      commandId,
-      projectId: launchOptions.projectId,
-      workspaceStrategy,
-    });
+    const verified = previous_attempt?.last_verified_head;
+    const prior = verified ?? previous_attempt?.branch_name;
+    const checkBase = (ref?: string) => {
+      const workspaceStrategy = {
+        type: "worktree",
+        branch: b.branch_name,
+        baseRef: ref ?? "origin/main",
+        startFromOrigin: ref === undefined,
+      } as const;
+      return launch
+        .checkWorktreeBase({
+          commandId,
+          projectId: launchOptions.projectId,
+          workspaceStrategy,
+        })
+        .pipe(Effect.as(workspaceStrategy));
+    };
+    // Revocation can precede branch creation. Never silently abandon a verified commit.
+    const workspaceStrategy = yield* checkBase(prior).pipe(
+      Effect.catchTags({
+        ThreadLaunchBaseRefError: (error) =>
+          prior && !verified ? checkBase() : Effect.fail(error),
+      }),
+    );
     yield* launch.launch({
       ...launchOptions,
       commandId,

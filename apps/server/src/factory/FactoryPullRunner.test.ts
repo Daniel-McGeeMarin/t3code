@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as Sqlite from "../persistence/Sqlite.ts";
+import { ThreadLaunchBaseRefError } from "../orchestration-v2/ThreadLaunchService.ts";
 import { ProcessRunner } from "../processRunner.ts";
 import { leasedTask } from "./AgentTools.ts";
 import * as Authority from "./FactoryAuthority.ts";
@@ -336,6 +337,66 @@ it.effect("preserves the attempt workspace and private references without a scra
     yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
      VALUES('repo','repo',${import.meta.dirname},'[]',${time},${time})`;
     yield* launcher(b, factory.client.url);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("rechecks origin for an uncreated prior branch but preserves a verified head", () =>
+  Effect.gen(function* () {
+    const { runner, sql, launched, factory } = yield* setup;
+    yield* runner.tick();
+    const binding = launched[0]!;
+    yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+      VALUES('repo','repo',${import.meta.dirname},'[]',${time},${time})`;
+    const checked: string[] = [];
+    const launcher = yield* Pull.makeLauncher.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ServerSettingsService.layerTest({}),
+          NodeFileSystem.layer,
+          threadLaunchLayer(
+            (input) =>
+              Effect.sync(() => {
+                expect(input.workspaceStrategy).toEqual({
+                  type: "worktree",
+                  branch: lease.branch_name,
+                  baseRef: "origin/main",
+                  startFromOrigin: true,
+                });
+                return {
+                  threadId: input.threadId!,
+                  resumed: false,
+                  projection: idleThreadProjection(liveThreadShell(input.threadId!)),
+                };
+              }),
+            ({ projectId, workspaceStrategy }) => {
+              if (workspaceStrategy.type !== "worktree") return Effect.die("Expected worktree");
+              const { baseRef } = workspaceStrategy;
+              checked.push(baseRef);
+              return baseRef === "origin/main"
+                ? Effect.void
+                : Effect.fail(
+                    new ThreadLaunchBaseRefError({
+                      projectId,
+                      projectTitle: "repo",
+                      workspaceRoot: import.meta.dirname,
+                      baseRef,
+                    }),
+                  );
+            },
+          ),
+        ),
+      ),
+    );
+    const previous_attempt = { branch_name: lease.previous_attempt.branch_name };
+    yield* launcher(
+      { ...binding, lease_json: JSON.stringify({ ...lease, previous_attempt }) },
+      factory.client.url,
+    );
+    expect(checked).toEqual([previous_attempt.branch_name, "origin/main"]);
+    expect(yield* Effect.flip(launcher(binding, factory.client.url))).toMatchObject({
+      _tag: "ThreadLaunchBaseRefError",
+      baseRef: lease.previous_attempt.last_verified_head,
+    });
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 

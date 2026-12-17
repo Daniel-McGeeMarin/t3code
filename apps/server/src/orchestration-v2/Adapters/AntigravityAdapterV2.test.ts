@@ -2517,28 +2517,54 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
-  it.effect("bounds a lost non-command marker after the prompt settles", () =>
+  it.effect.each([
+    { title: "Run schedule", kind: "other" },
+    { title: "Running schedule", kind: "execute" },
+  ] as const)("settles the reply before $title wakes the session", ({ title, kind }) =>
     Effect.gen(function* () {
-      const session = yield* openSessionWithRunningCommand({}, undefined, undefined, {
+      const timer = { toolCallId: "timer", kind, title };
+      const run = yield* openSessionWithRunningCommand({}, undefined, undefined, {
         initialToolCalls: [
           {
             sessionUpdate: "tool_call",
-            toolCallId: "stale-timer",
-            kind: "other",
-            title: "Run schedule",
+            ...timer,
             status: "in_progress",
-            rawInput: {},
+            rawInput: { DurationSeconds: 7200 },
           },
         ],
       });
-      yield* session.startTurn(1, false);
-      yield* session.throughPromptSettled;
-      const terminal = yield* Effect.forkChild(session.throughTerminal);
-      yield* TestClock.adjust("14 minutes");
-      assert.isUndefined(terminal.pollUnsafe());
-      yield* TestClock.adjust("2 minutes");
-      const events = yield* Fiber.join(terminal);
-      assert.equal(events.at(-1)?.type, "turn.terminal");
+      yield* run.startTurn(1, false);
+      yield* Queue.take(run.promptCallbacks);
+      assert.isEmpty(yield* Queue.clear(run.promptSettledWithBackgroundWork));
+      const first = yield* run.throughTerminal;
+      assert.include(first.at(-1), { status: "completed" });
+      const thread = first.findLast((event) => event.type === "provider_thread.updated");
+      assert.isEmpty(thread?.providerThread.pendingBackgroundTasks ?? []);
+      assert.isTrue(
+        first.some(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.status === "completed",
+        ),
+      );
+      assert.isTrue(yield* run.session.hasPendingBackgroundWork!);
+      yield* TestClock.adjust("2 hours");
+      assert.lengthOf(run.offers, 0);
+      yield* run.send({ sessionUpdate: "tool_call_update", ...timer, status: "completed" });
+      assert.lengthOf(run.offers, 1);
+      yield* run.offers[0]!.dispatchIfCurrent!(Effect.void);
+      yield* run.startTurn(2, true);
+      yield* run.send({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Scheduled update." },
+      });
+      yield* run.send(run.usage);
+      yield* TestClock.adjust("3 seconds");
+      const wake = yield* run.throughTerminal;
+      assert.include(wake.at(-1), { status: "completed" });
+      assert.include(JSON.stringify(wake), "Scheduled update.");
+      assert.lengthOf(run.offers, 1);
     }).pipe(Effect.provide(layerSession)),
   );
 

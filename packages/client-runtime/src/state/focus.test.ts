@@ -1254,10 +1254,12 @@ describe("Focus", () => {
         thread: { ...thread, runtime: { ...sample.runtime!, status: "idle" } },
       }),
     ).toBe("your_turn");
-    for (const stage of ["review", "plan"] as const)
+    for (const stage of ["review", "plan", "working", "shipping"] as const) {
       expect(lineupAttentionState({ ...row, stage })).toBe("your_turn");
-    for (const stage of ["working", "shipping", "waiting"] as const)
-      expect(lineupAttentionState({ ...row, stage })).toBe("agent_busy");
+      expect(focusRowLabel({ ...row, stage })).toBeNull();
+    }
+    expect(lineupAttentionState({ ...row, stage: "waiting" })).toBe("agent_busy");
+    expect(focusRowLabel({ ...row, stage: "waiting" })).toBe("Waiting");
     for (const busy of [
       { ...row, externalWait: true },
       { ...row, thread: { ...thread, blockedOnThreadWait: true } },
@@ -1346,9 +1348,9 @@ describe("Focus", () => {
     const threads = [
       active,
       plan,
-      shell("working"),
+      { ...shell("working"), runtime: sample.runtime },
       { ...shell("waiting"), hasActionableProposedPlan: true },
-      shell("shipping"),
+      { ...shell("shipping"), remoteWorking: true },
       shell("review"),
     ];
     const roster = lockedRoster(
@@ -1371,6 +1373,23 @@ describe("Focus", () => {
     expect(shelves.working.rows).toEqual([]);
     expect(focusRowLabel(shelves.now.rows[2]!)).toBe("Working");
     expect(focusRowLabel(shelves.now.rows[3]!)).toBe("Waiting · CI checks");
+    const finished = selectFocus({
+      servers,
+      threads: threads.map((thread) => ({
+        ...thread,
+        runtime: null,
+        remoteWorking: false,
+        latestRun: { ...sample.latestRun!, status: "completed" as const, completedAt: now },
+      })),
+      now,
+      roster,
+    });
+    for (const index of [2, 4]) {
+      const row = finished.shelves.now.rows[index]!;
+      expect(row).toMatchObject({ lineupState: "your_turn", badgeKind: "your_turn" });
+      expect(focusRowLabel(row)).toBeNull();
+    }
+    expect(focusRowLabel(finished.shelves.now.rows[3]!)).toBe("Waiting · CI checks");
     const longPlan = {
       ...plan,
       latestRun: {
@@ -1663,7 +1682,14 @@ describe("Focus", () => {
         { threadId: ThreadId.make("r1"), stage: "working" as const, runId: null, updatedAt: now },
       ];
       const busy = { ...data, stages };
-      const view = select(fullRoster, { data: busy });
+      const view = selectFocus({
+        servers: [live(busy)],
+        threads: threads.map((thread) =>
+          thread.id === "r1" ? { ...thread, runtime: sample.runtime } : thread,
+        ),
+        now,
+        roster: fullRoster,
+      });
       expect(view.shelves.now.rows.map((row) => [row.slot, rowId(row), row.badgeKind])).toEqual([
         [1, "r1", undefined],
         [2, "r2", "review"],
@@ -2092,6 +2118,7 @@ describe("Focus", () => {
     // Chats lists the other world, and trusts the board over a shell that predates its flag.
     const stale = shell("factory-work", a, false);
     expect(selectChatThreads([factoryThread, normalChat, stale], servers)).toEqual([normalChat]);
+    expect(selectChatThreads([factoryThread, normalChat], [])).toEqual([normalChat]);
     const personal = selectPersonalTasks({ servers });
     expect(personal.map((t) => [t.nodeId, t.taskKind])).toEqual([
       ["p-cram", "task"],

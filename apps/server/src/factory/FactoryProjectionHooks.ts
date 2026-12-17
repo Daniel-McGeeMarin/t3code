@@ -58,6 +58,13 @@ export function make(sql: SqlClient.SqlClient) {
   });
 
   const afterRun = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+    if (run.status === "completed" && run.completedAt) {
+      // A late checkpoint update must not clear a newer turn's stage.
+      yield* sql`DELETE FROM thread_stages WHERE thread_id=${run.threadId} AND stage='working'
+        AND updated_at<=${DateTime.formatIso(run.completedAt)}
+        AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
+          WHERE thread_id=${run.threadId} AND ordinal>${run.ordinal})`;
+    }
     switch (run.status) {
       case "completed":
       case "failed":

@@ -309,6 +309,18 @@ export const make = Effect.fn("GraphActions.make")(function* (
         )
       : Effect.void;
 
+  const promoteLinkedThread = (threadId: ThreadId) =>
+    threads.promoteToFactory(threadId).pipe(
+      Effect.mapError(
+        (cause) =>
+          new FactoryError({
+            status: 409,
+            cause,
+            message: "Task linked. Retry to sync Factory mode.",
+          }),
+      ),
+    );
+
   const wakeLinkedThread = Effect.fn("GraphActions.wakeLinkedThread")(function* (
     nodeId: string,
     threadId: ThreadId,
@@ -903,17 +915,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
           )
         )
           return yield* conflict();
-        if (taskDomain(result) === "factory")
-          yield* threads.promoteToFactory(threadId).pipe(
-            Effect.mapError(
-              (cause) =>
-                new FactoryError({
-                  status: 409,
-                  cause,
-                  message: "Task linked. Retry to sync Factory mode.",
-                }),
-            ),
-          );
+        if (taskDomain(result) === "factory") yield* promoteLinkedThread(threadId);
         return { environmentId, nodeId, threadId };
       }
       case "rename": {
@@ -1011,6 +1013,9 @@ export const make = Effect.fn("GraphActions.make")(function* (
           return yield* invalid("Incidents always belong to the Factory domain.");
         result = yield* patch(nodeId, { ...expected, domain: input.domain });
         if (result.domain !== input.domain) return yield* conflict();
+        const primary = primaryTaskThread(result, environmentId);
+        if (input.domain === "factory" && primary)
+          yield* promoteLinkedThread(ThreadId.make(primary));
         break;
       }
       case "promote":

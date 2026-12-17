@@ -1285,6 +1285,78 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("persists externally linked Factory primaries when the worker syncs", () =>
+  Effect.gen(function* () {
+    const { ops, options, manager, sql } = yield* setup;
+    const threadId = ThreadId.make("adopted");
+    for (const id of [threadId, "related", "personal", "remote"]) {
+      yield* manager.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:" + id),
+        threadId: ThreadId.make(id),
+        projectId: ProjectId.make("project"),
+        title: "Build",
+        modelSelection: globalModel,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "server",
+      });
+    }
+    options.taskOverride = {
+      t3_thread_id: threadId,
+      t3_threads: [
+        { thread_id: threadId, role: "primary", environment_id: environmentId },
+        { thread_id: "related", role: "related", environment_id: environmentId },
+      ],
+    };
+    options.peers = [
+      {
+        id: "personal",
+        domain: "personal",
+        title: "Notes",
+        status: "ready",
+        t3_thread_id: "personal",
+      },
+      {
+        id: "remote",
+        domain: "factory",
+        title: "Elsewhere",
+        status: "ready",
+        t3_thread_id: "remote",
+        t3_environment_id: "other",
+      },
+    ];
+    yield* ops.strip();
+    expect((yield* manager.getThreadProjection(threadId)).thread.isFactory).not.toBe(true);
+    yield* ops.sync();
+    yield* ops.sync();
+    expect((yield* manager.getThreadProjection(threadId)).thread.isFactory).toBe(true);
+    expect(
+      yield* sql`SELECT stream_id FROM orchestration_events
+      WHERE event_type='thread.metadata-updated' AND json_extract(payload_json,'$.isFactory')=1`,
+    ).toEqual([{ stream_id: threadId }]);
+    options.taskOverride = { t3_thread_id: null };
+    yield* TestClock.adjust("31 seconds");
+    const board = yield* ops.strip();
+    expect(board.taskLinks?.some((link) => link.threadId === threadId)).toBe(false);
+    expect(board.factoryThreadIds).toContain(threadId);
+    options.taskOverride = { domain: "personal", t3_thread_id: "personal", revision: 3 };
+    yield* ops.graphAction({
+      action: "set_domain",
+      environmentId,
+      nodeId: "a",
+      domain: "factory",
+      expectedRevision: 3,
+    });
+    expect((yield* manager.getThreadProjection(ThreadId.make("personal"))).thread.isFactory).toBe(
+      true,
+    );
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("renames only the linked primary chat on Graph edits", () =>
   Effect.gen(function* () {
     const { ops, options, manager, sql } = yield* setup;

@@ -44,7 +44,10 @@ export const threadManagementLayer = layerWithRegistry(
   { runEffectWorker: false },
 );
 
-export const threadLaunchLayer = (launch: ThreadLaunchService["Service"]["launch"]) =>
+export const threadLaunchLayer = (
+  launch: ThreadLaunchService["Service"]["launch"],
+  checkWorktreeBase: ThreadLaunchService["Service"]["checkWorktreeBase"] = () => Effect.void,
+) =>
   Layer.merge(
     Layer.mock(ManagedProjectFolders)({
       namedProjectsRoot: "/projects",
@@ -52,7 +55,7 @@ export const threadLaunchLayer = (launch: ThreadLaunchService["Service"]["launch
     }),
     Layer.succeed(ThreadLaunchService, {
       launch,
-      checkWorktreeBase: () => Effect.void,
+      checkWorktreeBase,
       isNonGitProject: () => Effect.succeed(false),
       childWorktreeRepositories: () => Effect.undefined,
       resolveClientWorkspaceStrategy: (input) => Effect.succeed(input.workspaceStrategy),

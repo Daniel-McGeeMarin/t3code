@@ -10,7 +10,7 @@ import {
   antigravityApprovalOptions,
   antigravityApprovalPresentation,
   antigravitySubagentOutput,
-  antigravityToolOutlivesPrompt,
+  antigravityCommandOutlivesPrompt,
   classifyAntigravitySubagentToolCall,
   isAntigravityUserInputRequest,
   makeAntigravityUserInputResponse,
@@ -807,11 +807,11 @@ describe("Antigravity tool results", () => {
   );
 
   it.each([
-    { name: "a command", update: commandStarted.update, outlives: true },
+    { name: "a command", update: commandStarted.update, holdsTurn: true },
     {
       name: "a daemon",
       update: { ...commandStarted.update, rawInput: { CommandLine: "serve", IsDaemon: true } },
-      outlives: false,
+      holdsTurn: false,
     },
     // agy 1.5.13 keeps this call in progress until the wake fires.
     {
@@ -824,7 +824,7 @@ describe("Antigravity tool results", () => {
         title: "Run schedule",
         rawInput: { DurationSeconds: 30, Prompt: "Reply only with the word DONE." },
       },
-      outlives: true,
+      holdsTurn: false,
     },
     {
       name: "another native tool",
@@ -836,16 +836,16 @@ describe("Antigravity tool results", () => {
         title: "Run list_dir",
         rawInput: { DirectoryPath: "/workspace" },
       },
-      outlives: false,
+      holdsTurn: false,
     },
   ] satisfies ReadonlyArray<{
     name: string;
     update: EffectAcpSchema.SessionNotification["update"];
-    outlives: boolean;
-  }>)("knows whether $name outlives the prompt", ({ update, outlives }) => {
+    holdsTurn: boolean;
+  }>)("knows whether $name holds the turn open", ({ update, holdsTurn }) => {
     const event = parseToolUpdate({ sessionId: "session-1", update });
-    expect(antigravityToolOutlivesPrompt(normalizeAntigravityToolCall(event.toolCall))).toBe(
-      outlives,
+    expect(antigravityCommandOutlivesPrompt(normalizeAntigravityToolCall(event.toolCall))).toBe(
+      holdsTurn,
     );
   });
 

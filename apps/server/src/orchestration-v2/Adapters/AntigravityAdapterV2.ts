@@ -50,7 +50,7 @@ import {
   antigravitySwarmAddChildSessionId,
   antigravitySwarmAddModel,
   antigravityToolMayChangeOutlivingSubagents,
-  antigravityToolOutlivesPrompt,
+  isAntigravitySchedule,
   antigravityCommandOutlivesPrompt,
   antigravitySubagentOutput,
   classifyAntigravitySubagentToolCall,
@@ -325,7 +325,8 @@ export function makeAntigravityAcpAdapterFlavor(
     deferFinalizeForBackgroundWork: true,
     wakeOnDetachedRequest: true,
     replyEndsWithUsageUpdate: true,
-    toolOutlivesPrompt: antigravityToolOutlivesPrompt,
+    toolOutlivesPrompt: antigravityCommandOutlivesPrompt,
+    isPersistentBackgroundTool: isAntigravitySchedule,
     // agy sometimes loses the terminal update or wake for a background command, which would
     // hold the turn in Working forever. 30 minutes still leaves long commands room.
     postSettleCommandHold: {
