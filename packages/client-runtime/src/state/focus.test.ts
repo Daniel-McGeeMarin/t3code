@@ -22,6 +22,7 @@ import { matchesGraphAction, readFocusServer, FocusRequestError } from "./factor
 import {
   addToRoster,
   boardRoster,
+  factoryRosterServer,
   lineupChange,
   factoryRegeneration,
   pinToQueueTop,
@@ -325,6 +326,49 @@ describe("Focus", () => {
     } finally {
       registry.dispose();
     }
+  });
+
+  it("routes graph and lineup edits to the live Factory even with a different primary", () => {
+    const local = live();
+    const factory = live({
+      ...board(b),
+      factoryBoard: { running: [], needsYou: [], lineup: ["first"] },
+    });
+    const policy = { loadBalancingEnabled: true, loadBalancingWeights: { [a]: 100 } };
+    const configs = new Map([[a, { environment: { alwaysOn: true } }]]);
+    const servers = [local, factory];
+    expect(preferredGraphEnvironment(servers, a, policy, configs)).toBe(b);
+    const server = factoryRosterServer(servers, a)!;
+    const saved = boardRoster(lineup, server.board);
+    expect(saved.locked).toEqual(["node:first"]);
+    expect(lineupChange(server.environmentId, saved, addToRoster(saved, "node:next"))).toEqual({
+      action: "set_lineup",
+      environmentId: b,
+      before: ["first"],
+      after: ["first", "next"],
+    });
+
+    const cached = { ...factory, status: "stale" as const };
+    expect(preferredGraphEnvironment([local, cached], a, policy, configs)).toBe(b);
+    const other = live({
+      ...board(),
+      factoryHealth: {
+        connected: true,
+        unlaunchableCount: 0,
+        runningCount: 0,
+        queuedCount: 0,
+        escalatedCount: 0,
+        shippedCount: 0,
+        doomLoopWarnings: 0,
+        longAutoWarnings: 0,
+        lanes: [],
+        items: [],
+      },
+    });
+    const disabled = { ...policy, loadBalancingEnabled: false };
+    expect(preferredGraphEnvironment([cached, other], b, disabled)).toBe(a);
+    expect(factoryRosterServer([other, factory], b)).toBe(factory);
+    expect(factoryRosterServer([local], a)).toBe(local);
   });
 
   it("breaks graph ties in favor of a live always-on server, then a registered one", () => {
@@ -1976,6 +2020,35 @@ describe("Focus", () => {
       selectFocus({ ...input, allThreads: [{ ...child, archivedAt: now }] }).shelves.blocked.status,
     ).toBe("partial");
   });
+  it("ignores offline workflows only when a live server in scope supplies them", () => {
+    const offline = { status: "offline", asOf: null } as const;
+    const local = board();
+    const sources = { ...local.sources, workflows: offline };
+    const secondary = live({ ...local, sources });
+    const primary = live(board(b));
+    const input = { servers: [secondary, primary], threads: [], now };
+    const merged = selectFocus(input);
+    expect(merged.shelves.blocked.status).toBe("live");
+    expect(merged.retry).toEqual([]);
+
+    const scoped = selectFocus({ ...input, environmentId: a });
+    expect(scoped.shelves.blocked.status).toBe("partial");
+    expect(scoped.retry).toEqual([a]);
+    const both = selectFocus({ ...input, servers: [secondary, live({ ...board(b), sources })] });
+    expect(both.shelves.blocked.status).toBe("partial");
+    expect(both.retry).toEqual([a, b]);
+    const cached = selectFocus({ ...input, servers: [secondary, { ...primary, status: "stale" }] });
+    expect(cached.retry).toEqual([a, b]);
+
+    for (const source of ["threads", "pager", "checkin", "workflows"] as const) {
+      const failure = source === "workflows" ? { ...fresh, status: "stale" as const } : offline;
+      const failed = live({ ...local, sources: { ...sources, [source]: failure } });
+      const view = selectFocus({ ...input, servers: [failed, primary] });
+      expect(view.shelves.blocked.status).toBe("partial");
+      expect(view.retry).toEqual([a]);
+    }
+  });
+
   it("has no counts during loading, cached failure, 401 or partial data and never verifies a false empty", () => {
     const ready = board();
     expect(readFocusServer(a, AsyncResult.initial(), true)?.status).toBe("loading");

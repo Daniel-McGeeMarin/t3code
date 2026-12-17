@@ -2,6 +2,7 @@
 import {
   addToRoster,
   boardRoster,
+  factoryRosterServer,
   lineupChange,
   fillRoster,
   pinToQueueTop,
@@ -29,18 +30,23 @@ import { defaultGraphEnvironmentAtom, focusEnvironment } from "../state/focus";
 import { useQuietThreadShells } from "../state/entities";
 import { useUpdateEnvironmentSettings } from "./useSettings";
 
-const factoryRosterEnvironmentAtom = Atom.make((get): EnvironmentId | null => {
+const factoryRosterServerAtom = Atom.make((get) => {
   const graphEnv = get(defaultGraphEnvironmentAtom);
-  if (graphEnv && get(environmentServerConfigsAtom).has(graphEnv)) return graphEnv;
-  return get(primaryEnvironmentIdAtom);
-}).pipe(Atom.withLabel("web-factory-roster-environment"));
+  const preferred =
+    graphEnv && get(environmentServerConfigsAtom).has(graphEnv)
+      ? graphEnv
+      : get(primaryEnvironmentIdAtom);
+  return (
+    factoryRosterServer(get(focusEnvironment.servers), preferred) ?? {
+      environmentId: preferred,
+      board: null,
+    }
+  );
+}).pipe(Atom.withLabel("web-factory-roster-server"));
 
 export const factoryRosterSettingsAtom = Atom.make((get): FactoryRosterSettings => {
-  const envId = get(factoryRosterEnvironmentAtom);
-  const config = envId ? get(environmentServerConfigsAtom).get(envId) : undefined;
-  const board = get(focusEnvironment.servers).find(
-    (server) => server.environmentId === envId,
-  )?.board;
+  const { environmentId, board } = get(factoryRosterServerAtom);
+  const config = environmentId ? get(environmentServerConfigsAtom).get(environmentId) : undefined;
   return boardRoster(
     config?.settings.factoryRoster ?? get(primaryServerSettingsAtom).factoryRoster,
     board,
@@ -85,7 +91,7 @@ export const queuePinLabel = (pinned: boolean) =>
 export function useFactoryRosterSettings() {
   useAtomMount(lockedThreads);
   const graphAction = useAtomCommand(focusEnvironment.graphAction);
-  const rosterEnvId = useAtomValue(factoryRosterEnvironmentAtom);
+  const { environmentId: rosterEnvId } = useAtomValue(factoryRosterServerAtom);
   const saved = useAtomValue(factoryRosterSettingsAtom);
   const servers = useAtomValue(focusEnvironment.servers);
   const update = useUpdateEnvironmentSettings(rosterEnvId);

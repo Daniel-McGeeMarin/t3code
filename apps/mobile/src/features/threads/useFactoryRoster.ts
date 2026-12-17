@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   addToRoster,
   boardRoster,
+  factoryRosterServer,
   lineupChange,
   fillRoster,
   pinToQueueTop,
@@ -28,12 +29,14 @@ import { useAtomCommand } from "../../state/use-atom-command";
 const noSettings = Atom.make(null);
 
 export function useFactoryRoster(fallback: EnvironmentId | null) {
-  const environmentId = useAtomValue(defaultGraphEnvironmentAtom) ?? fallback;
+  const preferred = useAtomValue(defaultGraphEnvironmentAtom) ?? fallback;
   const servers = useAtomValue(focusEnvironment.servers);
+  const server = factoryRosterServer(servers, preferred);
+  const environmentId = server?.environmentId ?? preferred;
   const local =
     useAtomValue(environmentId ? serverEnvironment.settingsValueAtom(environmentId) : noSettings)
       ?.factoryRoster ?? DEFAULT_FACTORY_ROSTER_SETTINGS;
-  const board = servers.find((s) => s.environmentId === environmentId)?.board;
+  const board = server?.board;
   const saved = useMemo(() => boardRoster(local, board), [local, board]);
   const update = useAtomCommand(serverEnvironment.updateSettings, {
     label: "factory lineup update",

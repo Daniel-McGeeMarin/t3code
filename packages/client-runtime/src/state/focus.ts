@@ -1,5 +1,6 @@
 import {
   DEFAULT_FACTORY_ROSTER_SETTINGS,
+  FocusSource,
   hasChangeSummary,
   isIncidentClosed,
   MAX_FACTORY_ROSTER_SIZE,
@@ -13,7 +14,6 @@ import type {
   FocusItem,
   FocusOverview,
   FocusSlot,
-  FocusSource,
   FocusStage,
   ScopedThreadRef,
   TaskDomain,
@@ -73,8 +73,23 @@ export function preferredWeightedEnvironment(
   return best;
 }
 
-export function preferredGraphEnvironment(
+function factoryServers(servers: readonly FocusServer[]) {
+  const capable = servers.filter((s) => s.board?.factoryBoard || s.board?.factoryHealth);
+  const live = capable.filter((s) => s.status === "live");
+  return live.length ? live : capable;
+}
+
+export function factoryRosterServer(
   servers: readonly FocusServer[],
+  environmentId: EnvironmentId | null,
+) {
+  const candidates = factoryServers(servers);
+  const preferred = (s: FocusServer) => s.environmentId === environmentId;
+  return candidates.find(preferred) ?? candidates[0] ?? servers.find(preferred);
+}
+
+export function preferredGraphEnvironment(
+  allServers: readonly FocusServer[],
   fallback: EnvironmentId | null,
   settings: {
     readonly loadBalancingEnabled: boolean;
@@ -82,6 +97,8 @@ export function preferredGraphEnvironment(
   },
   configs?: ReadonlyMap<EnvironmentId, { readonly environment: { readonly alwaysOn?: boolean } }>,
 ) {
+  const factory = factoryServers(allServers);
+  const servers = factory.length ? factory : allServers;
   const alwaysOn = servers.filter((s) => configs?.get(s.environmentId)?.environment.alwaysOn);
   const primary =
     alwaysOn.find((s) => s.status === "live")?.environmentId ??
@@ -607,15 +624,23 @@ export function decisionSummary(item: FocusItem, resolve: M = mFallback, hasDraf
 }
 
 const dependsOn: Record<FocusLane, readonly FocusSource[]> = {
-  blocked: ["threads", "workflows", "pager"],
+  blocked: ["threads", "workflows", "pager", "checkin"],
   now: ["threads", "checkin"],
   waiting: ["threads", "checkin", "outgoing"],
   working: ["checkin", "outgoing", "threads"],
 };
+function sourceDegraded(server: FocusServer, source: FocusSource, hasLiveWorkflows: boolean) {
+  const status = server.board?.sources[source].status;
+  return (
+    status !== "fresh" && !(source === "workflows" && status === "offline" && hasLiveWorkflows)
+  );
+}
+
 function shelfStatus(
   servers: readonly FocusServer[],
   lane: FocusLane,
   missing: boolean,
+  hasLiveWorkflows: boolean,
 ): FocusShelf["status"] {
   if (!servers.length || servers.every((s) => s.status === "loading")) return "loading";
   if (servers.every((s) => s.status === "unauthorized")) return "unauthorized";
@@ -626,7 +651,7 @@ function shelfStatus(
     servers.some(
       (s) =>
         s.status !== "live" ||
-        dependsOn[lane].some((key) => s.board?.sources[key].status !== "fresh"),
+        dependsOn[lane].some((key) => sourceDegraded(s, key, hasLiveWorkflows)),
     )
   )
     return "partial";
@@ -1241,9 +1266,12 @@ export function selectFocus(input: {
   };
   if (missing.has("working")) missing.add("waiting");
   const asOf = servers.flatMap((s) => (s.board ? [s.board.updatedAt] : [])).sort()[0] ?? null;
+  const hasLiveWorkflows = servers.some(
+    (s) => s.status === "live" && s.board?.sources.workflows.status === "fresh",
+  );
   const shelf = (lane: FocusLane): FocusShelf => ({
     rows: rows[lane],
-    status: shelfStatus(servers, lane, missing.has(lane)),
+    status: shelfStatus(servers, lane, missing.has(lane), hasLiveWorkflows),
     asOf,
   });
   const shelves = {
@@ -1268,7 +1296,7 @@ export function selectFocus(input: {
         (s) =>
           s.status === "offline" ||
           s.status === "stale" ||
-          (s.board && Object.values(s.board.sources).some((v) => v.status !== "fresh")),
+          (s.board && FocusSource.literals.some((key) => sourceDegraded(s, key, hasLiveWorkflows))),
       )
       .map((s) => s.environmentId),
   };
