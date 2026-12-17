@@ -256,6 +256,48 @@ it.each(["Unlock from roster", "Unlock & settle"])(
   },
 );
 
+it("pages completed Factory tasks and finds an older task by chat name in the sidebar", async () => {
+  const { focusApi } = graphApi();
+  await using screen = await openFocus(268, {
+    focusApi: async (request) => {
+      const { pathname, searchParams } = new URL(request.url);
+      if (!pathname.endsWith("/graph/search")) return focusApi(request);
+      expect(searchParams.get("domain")).toBe("factory");
+      expect(searchParams.get("status")).toBe("done");
+      const query = searchParams.get("q") ?? "";
+      const older = searchParams.get("cursor") === "older" || query === "compiler";
+      return Response.json({
+        environmentId,
+        items: [
+          older
+            ? graphTask("task-older", "Earlier release", {
+                status: "done",
+                threadTitle: "Compiler review",
+              })
+            : graphTask("task-latest", "Latest release", { status: "done" }),
+        ],
+        query,
+        total: query ? 1 : 2,
+        nextCursor: older ? null : "older",
+      });
+    },
+  });
+  const sidebar = page.elementLocator(
+    screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!,
+  );
+  await sidebar.getByRole("button", { name: /^Recently done/ }).click();
+  const latest = sidebar.getByRole("link", { name: "Latest release" });
+  await expect.element(latest).toBeVisible();
+  await sidebar.getByRole("button", { name: "Show more tasks" }).click();
+  const older = sidebar.getByRole("link", { name: /Compiler review/ });
+  await expect
+    .element(older)
+    .toHaveAttribute("href", "/graph?env=" + environmentId + "&node=task-older");
+  await sidebar.getByRole("searchbox", { name: "Search completed tasks" }).fill("compiler");
+  await expect.element(latest).not.toBeInTheDocument();
+  await expect.element(older).toBeVisible();
+});
+
 it("opens recently completed Factory chats below the clean state and keeps collapsed rows out of navigation", async () => {
   const history = Array.from({ length: 26 }, (_, index) => ({
     ...threadWithHistory("past-" + String(index).padStart(2, "0"), 1),
@@ -721,6 +763,76 @@ it("keeps four lineup members visible and exposes the other nine in Queue on dem
   );
 });
 
+it("paginates both task windows, searches by chat and hydrates off-page task links", async () => {
+  const { focusApi, state } = graphApi();
+  state.graph = {
+    ...state.graph,
+    openTotal: 10000,
+    completedTotal: 6400,
+    openCursor: "open-next",
+    completedCursor: "done-next",
+  };
+  const pages = new Set<string>();
+  const older = graphTask("task-older", "Archived build", {
+    status: "done",
+    detailLoaded: false,
+    threadTitle: "Earlier build chat",
+  });
+  const pending = graphTask("task-pending", "Future build", { detailLoaded: false });
+  const hidden = graphTask("task-hidden", "Search outside this window", {
+    threadTitle: "Compiler review",
+    detailLoaded: false,
+  });
+  await using screen = await openFocus(268, {
+    focusApi: async (request) => {
+      const { pathname, searchParams } = new URL(request.url);
+      if (pathname.endsWith("/graph/task")) {
+        const id = searchParams.get("nodeId");
+        const node = id === hidden.id ? hidden : older;
+        return Response.json({
+          environmentId,
+          node: { ...node, detailLoaded: true, description: "Full details from history" },
+          edges: [],
+        });
+      }
+      if (pathname.endsWith("/graph/search")) {
+        const cursor = searchParams.get("cursor") ?? "";
+        const query = searchParams.get("q") ?? "";
+        pages.add(cursor || query);
+        const items =
+          cursor === "open-next"
+            ? [pending]
+            : cursor === "done-next"
+              ? [older]
+              : query === "compiler"
+                ? [hidden]
+                : [];
+        return Response.json({
+          environmentId,
+          items,
+          total: items.length,
+          nextCursor: null,
+          query,
+        });
+      }
+      return focusApi(request);
+    },
+  });
+  await openGraph();
+  const more = page.getByRole("button", { name: "Load more" });
+  await expect.element(more).toHaveLength(2);
+  await more.first().click();
+  await expect.element(button("Future build")).toBeInTheDocument();
+  await more.last().click();
+  await expect.element(button("Archived build")).toBeInTheDocument();
+  await page.getByRole("searchbox", { name: "Search tasks…" }).fill("compiler");
+  await button("Search outside this window").click();
+  await expect.element(page.getByText("Compiler review", { exact: true }).last()).toBeVisible();
+  expect(pages).toEqual(new Set(["open-next", "done-next", "compiler"]));
+  await screen.router.navigate({ to: "/graph", search: { env: environmentId, node: older.id } });
+  await expect.element(page.getByText("Earlier build chat", { exact: true }).last()).toBeVisible();
+});
+
 it("focuses graph search with slash, centers direct matches and restores the graph on clear", async () => {
   const { focusApi, state } = graphApi();
   state.graph = {
@@ -1168,6 +1280,19 @@ it("lists the pipeline tasks waiting on you in the sidebar, opens their chats an
   await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
   await toggle.click();
   await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(getComputedStyle(strip).isolation).toBe("isolate");
+  const list = strip.querySelector("ul")!;
+  const pixel = document.createElement("canvas").getContext("2d")!;
+  for (const sidebar of ["#111", "#fff", "rgb(20 30 40 / 0.35)"]) {
+    strip.style.setProperty("--sidebar", sidebar);
+    for (const surface of [strip, list.parentElement!, list, list.nextElementSibling!]) {
+      pixel.clearRect(0, 0, 1, 1);
+      pixel.fillStyle = getComputedStyle(surface).backgroundColor;
+      pixel.fillRect(0, 0, 1, 1);
+      expect(pixel.getImageData(0, 0, 1, 1).data[3]).toBe(255);
+    }
+  }
+  strip.style.removeProperty("--sidebar");
   // The list opens in the sidebar, blocking work first, each row with why it waits.
   const rows = [...strip.querySelectorAll<HTMLElement>("[data-pipeline-task]")];
   expect(rows.map((row) => row.dataset.pipelineTask)).toEqual(["gate", "remake"]);

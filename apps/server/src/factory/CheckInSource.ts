@@ -50,7 +50,13 @@ export const record = Schema.Struct({
   t3_threads: Schema.optional(
     Schema.NullOr(
       Schema.Array(
-        Schema.Struct({ thread_id: Schema.String, environment_id: text, role: text, url: text }),
+        Schema.Struct({
+          thread_id: Schema.String,
+          environment_id: text,
+          role: text,
+          thread_title: text,
+          url: text,
+        }),
       ),
     ),
   ),

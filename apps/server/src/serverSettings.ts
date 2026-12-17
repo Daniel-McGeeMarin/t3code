@@ -25,6 +25,8 @@ import {
   type SecretReference,
   withIdleCompaction,
 } from "@t3tools/contracts";
+import * as FactoryLineup from "./factory/FactoryLineup.ts";
+import * as SourceIO from "./factory/SourceIO.ts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -361,6 +363,7 @@ function ensureProviderInstanceMutationAllowed(
 export class ServerSettingsService extends Context.Service<
   ServerSettingsService,
   {
+    readonly factoryLineup?: FactoryLineup.FactoryLineup | undefined;
     readonly start: Effect.Effect<void, ServerSettingsError>;
 
     readonly ready: Effect.Effect<void, ServerSettingsError>;
@@ -944,7 +947,7 @@ function foldLegacyProjectSettings(
   };
 }
 
-const make = Effect.gen(function* () {
+const make = Effect.fn("ServerSettings.make")(function* (io?: SourceIO.SourceIO) {
   const { settingsPath, logsDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
@@ -1537,11 +1540,14 @@ const make = Effect.gen(function* () {
     );
   };
 
+  let factoryLineup: FactoryLineup.FactoryLineup | undefined;
   const updateAndPersistSettings = (
     patch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
-  ): Effect.Effect<ServerSettings, ServerSettingsError> =>
-    writeSemaphore.withPermits(1)(
+    mirror = false,
+  ): Effect.Effect<ServerSettings, ServerSettingsError> => {
+    const lineup = !mirror && patch.factoryRoster ? factoryLineup : undefined;
+    const write = writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
         const { settings: current, parseFailure } = yield* reloadSettings;
         if (Option.isSome(parseFailure)) {
@@ -1588,10 +1594,26 @@ const make = Effect.gen(function* () {
             managedBy: managedPolicy?.organization,
           });
         }
+        const confirmed = lineup
+          ? yield* lineup
+              .resolve(
+                current.factoryRoster,
+                FactoryLineup.edit(current.factoryRoster, vettedProviders.settings.factoryRoster),
+              )
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ServerSettingsError({ settingsPath, operation: "write-file", cause }),
+                ),
+              )
+          : vettedProviders.settings.factoryRoster;
         // After vetting, which can keep stored variables a policy hides from clients.
         const persisted = yield* persistSettingsSecrets(
           current,
-          withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
+          withoutRemovedSecretProviderReferences(current, {
+            ...vettedProviders.settings,
+            factoryRoster: confirmed,
+          }),
         );
         const next = yield* normalizeServerSettings(persisted.settings);
         const resolved = yield* Effect.uninterruptibleMask(() =>
@@ -1620,6 +1642,17 @@ const make = Effect.gen(function* () {
         yield* emitChange(resolved);
         return resolved;
       }),
+    );
+
+    return lineup ? lineup.serialized(write) : write;
+  };
+  if (io)
+    factoryLineup = yield* FactoryLineup.make(io, getMaterializedSettings, (factoryRoster) =>
+      updateAndPersistSettings(
+        { factoryRoster },
+        (current) => Effect.succeed({ ...current, factoryRoster }),
+        true,
+      ),
     );
 
   const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (use) =>
@@ -1778,6 +1811,7 @@ const make = Effect.gen(function* () {
     managedPolicy,
     start,
     ready: Deferred.await(startedDeferred),
+    factoryLineup,
     getSettings: getMaterializedSettings,
     updateSettings: (patch) =>
       updateAndPersistSettings(patch, (current) =>
@@ -1810,7 +1844,11 @@ const make = Effect.gen(function* () {
   } satisfies ServerSettingsService["Service"];
 });
 
-export const layer = Layer.effect(ServerSettingsService, make);
+export const layer = Layer.effect(ServerSettingsService, make());
+export const layerWithFactory = Layer.effect(
+  ServerSettingsService,
+  Effect.flatMap(SourceIO.make, make),
+);
 
 /**
  * Whether the user turned off `server`'s MCP sign-in notice on this environment, or turned the

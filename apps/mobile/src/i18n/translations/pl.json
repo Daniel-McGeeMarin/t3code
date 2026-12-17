@@ -15559,5 +15559,7 @@
   "fff0c93a039dac1d": [["hours"], "h ", ["minutes"], "m"],
   "fff1c3d17603f394": "Ten dostawca przyjmuje identyfikator recenzenta, ale nie może wyświetlić listy kandydatów.",
   "fff5e69a22e33d9f": "A new agent that reports back to the parent chat.",
-  "fffee9da1a1944db": "Preferencja urządzenia została zapisana. Zaktualizuj starsze serwery środowisk, aby zastosować tam to ustawienie."
+  "fffee9da1a1944db": "Preferencja urządzenia została zapisana. Zaktualizuj starsze serwery środowisk, aby zastosować tam to ustawienie.",
+  "30c2f663667ff184": "Search completed tasks",
+  "7c61e51cfc93c4b2": "Show more tasks"
 }

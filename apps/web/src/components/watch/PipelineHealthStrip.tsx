@@ -30,7 +30,7 @@ import { useSidebarMobile } from "../ui/sidebar";
 
 const DISMISSALS_KEY = "t3code:pipeline-health-dismissals:v2";
 const frame =
-  "mx-1 mb-1.5 overflow-hidden rounded-md border border-status-attention/30 bg-status-attention/5";
+  "mx-1 mb-1.5 overflow-hidden rounded-md border border-status-attention/30 isolate bg-sidebar pipeline-surface";
 const focusRing =
   "outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
@@ -155,8 +155,8 @@ export function PipelineHealthStrip() {
         </SharedTooltipTrigger>
       </div>
       {expanded ? (
-        <div id={listId} className="border-t border-status-attention/20">
-          <ul className="max-h-[min(40dvh,18rem)] divide-y divide-status-attention/10 overflow-y-auto">
+        <div id={listId} className="bg-inherit border-t border-status-attention/20">
+          <ul className="bg-inherit max-h-[min(40dvh,18rem)] divide-y divide-status-attention/10 overflow-y-auto">
             {waiting.map((row) => (
               <WaitingRow
                 key={row.task.id}
@@ -167,7 +167,7 @@ export function PipelineHealthStrip() {
               />
             ))}
           </ul>
-          <div className="flex min-h-6 items-center justify-between gap-2 border-t border-status-attention/20 px-2 py-1 text-2xs text-sidebar-muted-foreground">
+          <div className="bg-inherit flex min-h-6 items-center justify-between gap-2 border-t border-status-attention/20 px-2 py-1 text-2xs text-sidebar-muted-foreground">
             <InlineButton tone="muted" data-pipeline-open-all="" onClick={() => openGraph()}>
               <T>Open all in Pipeline graph</T>
             </InlineButton>

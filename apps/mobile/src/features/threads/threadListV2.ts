@@ -816,7 +816,7 @@ export function buildThreadListV2ListItems(input: {
         result.push(row("extraBlocked"));
     }
     if (view.signIn.length || view.retry.length) result.push(row("actions"));
-    if (recentCount || recent?.older || recent?.expanded) {
+    if (recentCount || recent) {
       result.push(row("recent"));
       const shown = recent?.expanded ? Math.min(recentCount, recent.limit) : 0;
       for (let at = 0; at < shown; at++) {

@@ -3,6 +3,8 @@ import {
   ThreadId,
   taskDomain,
   type FactoryGraphNode,
+  type FactorySearchTasksInput,
+  type FactorySearchTasksResult,
   type FactoryGraphReport,
   type FactoryGraphResponse,
   type FactoryOpsStrip,
@@ -13,9 +15,13 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ServerSettingsService } from "../serverSettings.ts";
+import * as FactoryLineup from "./FactoryLineup.ts";
 import * as GraphActions from "./GraphActions.ts";
 import {
   load,
+  byThread,
+  searchPage,
+  type Source,
   project,
   receipt,
   primaryTaskThread,
@@ -54,35 +60,17 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   const stageStore = yield* ThreadStages.make;
   const lock = yield* Semaphore.make(1);
   const settings = yield* ServerSettingsService;
-  // A node lock outlives the completed window. Keep its primary thread identifiable even on a cold start.
+  const lineup =
+    settings.factoryLineup ??
+    (yield* FactoryLineup.make(io, settings.getSettings, (factoryRoster) =>
+      settings.updateSettings({ factoryRoster }),
+    ));
   const loadSnapshot = Effect.gen(function* () {
-    const data = yield* load(io);
-    const roster = yield* settings.getSettings.pipe(
-      Effect.map((value) => value.factoryRoster),
-      Effect.orElseSucceed(() => null),
-    );
-    if (!roster?.locked.length) return data;
-    const present = new Set(tasks(data).map((task) => task.id));
-    const missing = new Set<string>();
-    for (const key of roster.locked.slice(0, roster.size)) {
-      const id = /^node:([a-zA-Z0-9_-]{1,128})$/.exec(key)?.[1];
-      if (id && !present.has(id)) missing.add(id);
-    }
-    if (!missing.size) return data;
-    const extra = yield* Effect.forEach(
-      missing,
-      (id) =>
-        io.todo("GET", "/" + id).pipe(
-          Effect.flatMap(receipt),
-          Effect.map(({ todo }) => (todo.id === id && todo.status === "done" ? [todo] : [])),
-          Effect.orElseSucceed(() => []),
-        ),
-      { concurrency: 4 },
-    );
-    return {
-      ...data,
-      completed: [...(data.completed ?? data.completed_nodes ?? []), ...extra.flat()],
-    };
+    const roster = yield* lineup.read.pipe(Effect.orElseSucceed(() => null));
+    const ids =
+      roster?.locked.flatMap((key) => /^node:([a-zA-Z0-9_-]{1,128})$/.exec(key)?.slice(1) ?? []) ??
+      [];
+    return { ...(yield* load(io, ids)), lockedIds: new Set(ids) };
   });
   const [snapshot, clear] = yield* Effect.cachedInvalidateWithTTL(loadSnapshot, "15 seconds");
   const apply = yield* GraphActions.make(
@@ -144,18 +132,17 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     );
   });
 
-  const read = Effect.fn("FactoryGraph.read")(function* (
-    board: FactoryOpsStrip,
-    handoffs: number,
-    includeParked: boolean,
+  const enrich = Effect.fn("FactoryGraph.enrich")(function* (
+    data: Source,
+    includeParked = true,
+    neighborhood = false,
   ) {
-    const data = yield* snapshot;
     const now = yield* nowIso;
     const items = tasks(data);
     const ids = [...new Set(items.flatMap(localIds))];
     const rows = ids.length
       ? yield* sql<LocalThread>`
-      SELECT t.thread_id id,p.title project,t.updated_at updatedAt,s.stage,t.is_factory isFactory,
+      SELECT t.thread_id id,t.title title,p.title project,t.updated_at updatedAt,s.stage,t.is_factory isFactory,
         CASE WHEN t.archived_at IS NOT NULL THEN 'archived'
           WHEN json_extract(t.payload_json,'$.settledOverride')='settled' OR json_extract(t.payload_json,'$.settledAt') IS NOT NULL THEN 'settled'
           WHEN json_extract(t.payload_json,'$.snoozedUntil')>${now} THEN 'snoozed'
@@ -164,13 +151,109 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       LEFT JOIN thread_stages s ON s.thread_id=t.thread_id
       WHERE t.deleted_at IS NULL AND t.thread_id IN (SELECT value FROM json_each(${encodeJson(ids)}))`
       : [];
-    const view = project(
+    return project(
       data,
       environmentId,
       now,
       new Map(rows.map((t) => [t.id, t])),
       includeParked,
+      neighborhood,
     );
+  });
+  const getTask = Effect.fn("FactoryGraph.getTask")(function* (nodeId: string) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(nodeId)) return yield* invalid("Choose a task.");
+    const { todo } = yield* io.todo("GET", "/" + nodeId).pipe(Effect.flatMap(receipt));
+    if (todo.id !== nodeId) return yield* invalid("Unexpected task identity.");
+    const view = yield* enrich(
+      { ok: true, nodes: [{ ...todo, detail_loaded: true }], edges: [] },
+      true,
+      true,
+    );
+    return { environmentId, node: (view.nodes[0] ?? view.completedNodes[0])!, edges: view.edges };
+  });
+  const searchTasks = Effect.fn("FactoryGraph.searchTasks")(function* (
+    input: FactorySearchTasksInput,
+  ) {
+    if (input.environmentId !== environmentId) return yield* invalid("Choose this server.");
+    const { q = "", status = "all", domain = "all", cluster, limit = 50, cursor } = input;
+    const params = new URLSearchParams({ q, status, domain, limit: String(limit), summary: "1" });
+    if (cluster) params.set("cluster", cluster);
+    if (cursor) params.set("cursor", cursor);
+    const page = yield* io.todo("GET", "/search?" + params).pipe(
+      Effect.flatMap(searchPage),
+      Effect.catchIf(
+        (error) => error.status === 404,
+        () => Effect.succeed(null),
+      ),
+    );
+    // Older servers offered opaque completed cursors before they supported search.
+    const offset = /^local:(\d+)$/.exec(cursor ?? "");
+    const source: Source = page
+      ? { ok: true, nodes: page.items, edges: [] }
+      : status === "done" && !offset && (cursor || limit !== 50)
+        ? yield* load(io, [], cursor, limit)
+        : yield* snapshot;
+    const view = yield* enrich(source, true, true);
+    const nodes = [...view.nodes, ...view.completedNodes];
+    if (page) {
+      const index = new Map(nodes.map((node) => [node.id, node]));
+      return {
+        environmentId,
+        items: page.items.map((t) => index.get(t.id)!),
+        total: page.total,
+        nextCursor: page.next_cursor,
+        query: page.query,
+      } satisfies FactorySearchTasksResult;
+    }
+    const query = q.trim().toLowerCase();
+    const matches = nodes.filter(
+      (node) =>
+        (domain === "all" || taskDomain(node) === domain) &&
+        (!cluster || cluster.toLowerCase() === node.project?.toLowerCase()) &&
+        (status === "all" ||
+          (status === "done"
+            ? node.status === "done"
+            : node.status !== "done" && (status === "open" || node.triageState === "parked"))) &&
+        [node.title, node.threadTitle, node.landmark, node.description, node.project, node.id].some(
+          (v) => v?.toLowerCase().includes(query),
+        ),
+    );
+    const start = Number(offset?.[1] ?? 0);
+    return {
+      environmentId,
+      items: matches.slice(start, start + limit),
+      total:
+        status === "done" && !query && domain === "all" && !cluster
+          ? (source.completed_total ?? matches.length)
+          : matches.length,
+      nextCursor:
+        start + limit < matches.length
+          ? "local:" + (start + limit)
+          : status === "done"
+            ? (source.completed_cursor ?? null)
+            : null,
+      query: q,
+    };
+  });
+  const linkedTaskId = Effect.fn("FactoryGraph.linkedTaskId")(function* (thread: ThreadId) {
+    const owner = yield* io.primaryOwner;
+    const { todos } = yield* byThread(io, thread, environmentId);
+    const primary = todos.filter(
+      (t) => t.owner === owner && primaryTaskThread(t, environmentId) === thread,
+    );
+    const active = primary.filter((t) => t.status !== "done");
+    const matches = active.length ? active : primary;
+    return matches.length === 1 ? matches[0]?.id : undefined;
+  });
+
+  const read = Effect.fn("FactoryGraph.read")(function* (
+    board: FactoryOpsStrip,
+    handoffs: number,
+    includeParked: boolean,
+  ) {
+    const data = yield* snapshot;
+    const now = yield* nowIso;
+    const view = yield* enrich(data, includeParked);
     const { used, cap, incidentBorrowed } = board.activeSlots;
     const slots = data.active_slots ?? { used, cap };
     const matched =
@@ -217,10 +300,11 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         : "task";
     if (data._tag === "Some") {
       const items = tasks(data.value);
+      const itemsById = new Set(items.map((t) => t.id));
       const openIds = new Set(items.filter((t) => t.status !== "done").map((t) => t.id));
       const blocked = new Set<string>();
       const markBlocked = (from: string, to: string) => {
-        if (from !== to && openIds.has(from)) blocked.add(to);
+        if (from !== to && (openIds.has(from) || !itemsById.has(from))) blocked.add(to);
       };
       for (const edge of data.value.edges)
         if (edge.kind === "blocks") markBlocked(edge.from, edge.to);
@@ -254,7 +338,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
           links.set(mapKey, {
             ...(linkEnv !== environmentId ? { environmentId: linkEnv } : {}),
             ...(settlement ? { settlement } : {}),
-            ...(primary && primary !== id ? { primary: false } : {}),
+            ...(primary !== id ? { primary: false } : {}),
             threadId: ThreadId.make(id),
             nodeId: t.id,
             domain,
@@ -296,7 +380,9 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
           ...(t.crammed_at ? { crammedAt: t.crammed_at } : {}),
           ...(t.queue_top_at ? { queueTopAt: t.queue_top_at } : {}),
           mode: t.mode === "ship" ? "ship" : "probe",
-          starterReady: Boolean(t.starter_prompt?.trim() || t.context_packet?.trim()),
+          starterReady: Boolean(
+            t.has_starter_prompt || t.starter_prompt?.trim() || t.context_packet?.trim(),
+          ),
           project: t.project ?? null,
           deadlineAt: t.deadline || t.due_at || null,
           updatedAt: t.updated_at ?? data.value.generated_at ?? now,
@@ -353,8 +439,9 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         priorityOrder(a.priority) - priorityOrder(b.priority) ||
         b.updatedAt.localeCompare(a.updatedAt),
     );
+    const lockedIds = data._tag === "Some" ? data.value.lockedIds : undefined;
     const surfacedTasks = readyTasks.filter(
-      (t, i) => Boolean(t.crammedAt || t.queueTopAt) || i < 64,
+      (t, i) => Boolean(t.crammedAt || t.queueTopAt) || i < 128 || lockedIds?.has(t.nodeId),
     );
     const surfacedPersonalTasks = personalTasks.filter(
       (t, i) => Boolean(t.crammedAt || t.queueTopAt) || i < 48,
@@ -363,12 +450,14 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       linked,
       taskLinks: [...links.values()],
       readyTasks: surfacedTasks,
+      readyTotalCount: readyTasks.length,
       personalTasks: surfacedPersonalTasks,
       fixes,
     };
   });
   const focus = Effect.fn("FactoryGraph.focus")(function* () {
-    const { linked, taskLinks, readyTasks, personalTasks, fixes } = yield* readLinks();
+    const { linked, taskLinks, readyTasks, readyTotalCount, personalTasks, fixes } =
+      yield* readLinks();
     const [stages, factoryRows] = yield* Effect.all(
       [
         stageStore.list(),
@@ -379,29 +468,26 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       { concurrency: 2 },
     );
     const factoryIdSet = new Set<ThreadId>(factoryRows.map((row) => ThreadId.make(row.thread_id)));
-    const unpromotedFactoryIds: ThreadId[] = [];
     for (const link of taskLinks) {
       if (
         link.domain === "factory" &&
         (!link.environmentId || link.environmentId === environmentId)
       ) {
-        if (!factoryIdSet.has(link.threadId)) unpromotedFactoryIds.push(link.threadId);
         factoryIdSet.add(link.threadId);
       }
     }
-    if (unpromotedFactoryIds.length > 0) {
-      yield* Effect.forEach(
-        unpromotedFactoryIds,
-        (threadId) =>
-          sql`UPDATE orchestration_v2_projection_threads
-              SET is_factory = 1
-              WHERE thread_id = ${threadId} AND is_factory = 0`.pipe(Effect.ignore),
-        { discard: true },
-      );
-    }
     const factoryThreadIds = [...factoryIdSet];
     const reviews = yield* briefs.summaries(linked, reports, stages);
-    return { reviews, stages, taskLinks, readyTasks, personalTasks, fixes, factoryThreadIds };
+    return {
+      reviews,
+      stages,
+      taskLinks,
+      readyTasks,
+      readyTotalCount,
+      personalTasks,
+      fixes,
+      factoryThreadIds,
+    };
   });
   // Warm immutable report bodies in the worker, never on the client read path.
   const warm = Effect.fn("FactoryGraph.warm")(function* (board: FactoryOpsStrip) {
@@ -423,6 +509,10 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   }, lock.withPermits(1));
   return {
     read,
+    lineup,
+    linkedTaskId,
+    getTask,
+    searchTasks,
     action,
     report,
     focus,

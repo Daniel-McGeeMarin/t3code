@@ -65,6 +65,7 @@ export const make = Effect.fn("ManualIntake.make")(function* (
           description,
           first.errand ? "errand" : "task",
           threadLandmark(first.title),
+          first.title || title,
         )
         .pipe(Effect.onError(() => Effect.sync(() => linked.delete(threadId))));
     },

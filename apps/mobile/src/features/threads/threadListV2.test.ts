@@ -338,6 +338,7 @@ it("holds a finished lineup member until it is unlocked, then lists it under Rec
     { key: "focus-empty-slot-0" },
     { key: "focus-empty-slot-1" },
     { key: "focus-empty-slot-2" },
+    { key: "focus-recent" },
   ]);
   expect(rows([`thread:${environmentId}:${shipped.id}`], false)).toEqual(
     rows(["node:ship"], false),

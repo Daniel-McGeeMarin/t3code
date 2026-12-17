@@ -1,3 +1,4 @@
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
@@ -63,8 +64,10 @@ const action = ({ threadId, id, revision }: FocusItem, optionId: string, reason?
 const globalModel = { instanceId: ProviderInstanceId.make("codex"), model: "global-model" };
 const setup = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const fs = yield* FileSystem.FileSystem.pipe(Effect.provide(NodeFileSystem.layer));
+  const root = yield* fs.makeTempDirectoryScoped();
   yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
-    VALUES('project','Project','/sample','[]',${time},${time})`;
+    VALUES('project','Project',${root},'[]',${time},${time})`;
   yield* thread("root");
   const launched: ThreadLaunchService.ThreadLaunchInput[] = [];
   const answers: unknown[] = [];
@@ -96,6 +99,7 @@ const setup = Effect.gen(function* () {
     priority: "p0",
     incidentStatus: "active",
     graphParent: null as string | null,
+    searchPage: null as object | null,
     peers: [] as object[],
     rich: false,
     legacyTodos: undefined as object[] | undefined,
@@ -162,6 +166,7 @@ const setup = Effect.gen(function* () {
         ),
         Path.layer,
         FileSystem.layerNoop({
+          stat: fs.stat,
           readFileString: (path) =>
             options.pipelineHealth
               ? Effect.succeed(JSON.stringify(options.pipelineHealth))
@@ -177,39 +182,39 @@ const setup = Effect.gen(function* () {
                 stdout: JSON.stringify({ ok: true, ...data }),
                 code: ChildProcessSpawner.ExitCode(code),
               });
+              if (args[5] === "/api/dag/board?summary=1")
+                return respond(
+                  {
+                    owner: "alice",
+                    generated_at: now,
+                    slot_cap: options.capacity,
+                    now_slots: [
+                      ...options.active,
+                      {
+                        id: "task",
+                        title: "Investigate",
+                        kind: "incident",
+                        active_slot: "incident",
+                        incident_capacity: options.overflow ? "overflow" : "reserved",
+                        priority: options.priority,
+                        status: options.incidentStatus,
+                        source_key: "pager:" + generationOf("one", options.token),
+                        t3_thread_id: options.link,
+                        t3_threads: options.diagnosisThreads.map((thread_id) => ({
+                          thread_id,
+                          environment_id: options.owner,
+                        })),
+                        t3_environment_id: options.owner,
+                      },
+                    ],
+                    blocked_countdowns: [],
+                    needs_you: options.needs,
+                  },
+                  options.checkinExit,
+                );
               if (command === "hub") {
                 if (args[0] === "todos" && args[1] === "list")
                   return respond({ todos: options.legacyTodos ?? [] });
-                if (args[0] === "todos")
-                  return respond(
-                    {
-                      owner: "alice",
-                      generated_at: now,
-                      slot_cap: options.capacity,
-                      now_slots: [
-                        ...options.active,
-                        {
-                          id: "task",
-                          title: "Investigate",
-                          kind: "incident",
-                          active_slot: "incident",
-                          incident_capacity: options.overflow ? "overflow" : "reserved",
-                          priority: options.priority,
-                          status: options.incidentStatus,
-                          source_key: "pager:" + generationOf("one", options.token),
-                          t3_thread_id: options.link,
-                          t3_threads: options.diagnosisThreads.map((thread_id) => ({
-                            thread_id,
-                            environment_id: options.owner,
-                          })),
-                          t3_environment_id: options.owner,
-                        },
-                      ],
-                      blocked_countdowns: [],
-                      needs_you: options.needs,
-                    },
-                    options.checkinExit,
-                  );
                 return respond({
                   todos: [],
                   handoffs: Array.from({ length: 22 }, (_, i) => ({
@@ -219,6 +224,7 @@ const setup = Effect.gen(function* () {
                   })),
                 });
               }
+              if (args[5] === "/api/factory/lineup") return respond({}, 66);
               if (args[3] === "hub") {
                 const [method, path] = args.slice(4);
                 const a = {
@@ -272,8 +278,20 @@ const setup = Effect.gen(function* () {
                       }
                     : {}),
                 };
+                if (path?.startsWith("/search?"))
+                  return options.searchPage ? respond(options.searchPage) : respond({}, 66);
+                if (path?.endsWith("&completed_cursor=older%2Fpage")) {
+                  return respond({
+                    nodes: [],
+                    edges: [],
+                    completed: [{ id: "task-1", title: "Old task", status: "done" }],
+                    completed_cursor: "older/next",
+                  });
+                }
                 if (path?.startsWith("/graph")) {
-                  expect(path).toBe("/graph?include_parked=1&completed_limit=250");
+                  expect(path).toContain(
+                    "/graph?include_parked=1&summary=1&open_limit=500&completed_limit=50",
+                  );
                   if (options.legacyTodos) return respond({}, 66);
                   return respond({
                     generated_at: now,
@@ -491,7 +509,20 @@ const setup = Effect.gen(function* () {
   );
   const manager = yield* ThreadManagementService.pipe(Effect.provide(management));
   const config = yield* ServerSettingsService.pipe(Effect.provide(settings));
-  return { ops, tools, options, launched, answers, writes, external, sql, manager, config };
+  return {
+    ops,
+    tools,
+    options,
+    launched,
+    answers,
+    writes,
+    external,
+    sql,
+    manager,
+    config,
+    fs,
+    root,
+  };
 });
 
 it.effect(
@@ -1457,6 +1488,13 @@ it.effect(
         status: "done",
         updated_at: time,
       }));
+      options.legacyTodos.push({
+        id: "a",
+        title: "First",
+        status: "done",
+        t3_thread_id: "root",
+        t3_environment_id: environmentId,
+      });
       options.taskOverride = { status: "done" };
       const threadKey = `thread:${environmentId}:root`;
       const roster = {
@@ -1467,7 +1505,7 @@ it.effect(
       };
       yield* config.updateSettings({ factoryRoster: roster });
       const completed = (yield* ops.graph(false)).completedNodes;
-      expect(completed).toHaveLength(251);
+      expect(completed).toHaveLength(252);
       expect(completed.at(-1)?.id).toBe("a");
       expect(yield* ops.taskLinks).toContainEqual(
         expect.objectContaining({ threadId: "root", nodeId: "a" }),
@@ -1482,6 +1520,52 @@ it.effect(
         const result = yield* tools.lineup(caller, { action: "remove", ...input });
         expect(result.factoryRoster).toMatchObject({ locked: ["node:b"], emptySlots: 1 });
       }
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "enriches search summaries and hydrates an off-page neighborhood without promoting on read",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options } = yield* setup;
+      const sql = yield* SqlClient.SqlClient;
+      yield* thread("chat", false);
+      const task = {
+        id: "task-older",
+        title: "Older task",
+        status: "done",
+        t3_thread_id: "chat",
+        thread_title: "Previous name",
+        has_starter_prompt: true,
+        detail_loaded: false,
+        blocks: ["task-next"],
+        parent_todo_id: "task-parent",
+      };
+      options.peers = [{ ...task, description: "Detail" }];
+      options.searchPage = { items: [task], total: 10000, query: "chat", next_cursor: "next" };
+      expect(yield* ops.searchTasks({ environmentId, status: "done", q: "chat" })).toMatchObject({
+        items: [{ id: task.id, threadTitle: "chat", detailLoaded: false, hasStarterPrompt: true }],
+        nextCursor: "next",
+        total: 10000,
+      });
+      expect(yield* ops.getTask({ environmentId, nodeId: task.id })).toMatchObject({
+        node: { id: task.id, threadTitle: "chat", description: "Detail", detailLoaded: true },
+        edges: [
+          { kind: "blocks", from: task.id, to: "task-next" },
+          { kind: "parent", from: task.id, to: "task-parent" },
+        ],
+      });
+      options.searchPage = null;
+      expect(
+        yield* ops.searchTasks({ environmentId, status: "done", cursor: "older/page" }),
+      ).toMatchObject({
+        items: [{ id: "task-1" }],
+        nextCursor: "older/next",
+      });
+      yield* ops.strip();
+      expect(
+        yield* sql`SELECT is_factory FROM orchestration_v2_projection_threads WHERE thread_id='chat'`,
+      ).toEqual([{ is_factory: 0 }]);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
@@ -1692,19 +1776,27 @@ it.effect.each(["errand", "lever", "task", "goal", "commitment"] as const)(
 );
 
 it.effect.each([
-  { workspace: "missing", override: undefined, expected: "project" },
+  { workspace: "missing", override: undefined, expected: "scratch" },
+  { workspace: "Release Ops", override: undefined, expected: "scratch" },
+  { workspace: "removed", override: undefined, expected: "scratch" },
+  { workspace: "file", override: undefined, expected: "scratch" },
+  { workspace: "extra", override: undefined, expected: "second" },
   { workspace: "other", override: undefined, expected: "second" },
   { workspace: "other", override: "project", expected: "project" },
 ] as const)(
   "launches in $expected for $workspace with override $override using its defaults",
   ({ workspace, override, expected }) =>
     Effect.gen(function* () {
-      const { ops, options, launched, sql } = yield* setup;
+      const { ops, options, launched, sql, root, fs } = yield* setup;
+      yield* fs.makeDirectory(root + "/extra");
+      yield* fs.writeFileString(root + "/file", "");
       options.rich = true;
       options.project = workspace;
       const model = { instanceId: "codex", model: "project-model" };
       yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at,default_model_selection_json,archived_at)
-        VALUES('second','Other','/extra','[]',${time},${time},${JSON.stringify(model)},NULL),
+        VALUES('removed','Removed',${root + "/removed"},'[]',${time},${time},NULL,NULL),
+              ('file','File',${root + "/file"},'[]',${time},${time},NULL,NULL),
+              ('second','Other',${root + "/extra"},'[]',${time},${time},${JSON.stringify(model)},NULL),
               ('archived','Missing','/old','[]',${time},${time},NULL,${time})`;
       yield* ops.graphAction({
         action: "start",
@@ -1718,6 +1810,28 @@ it.effect.each([
         runtimeMode: "full-access",
       });
     }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("rejects a deleted explicit workspace before reserving or launching", () =>
+  Effect.gen(function* () {
+    const { ops, options, launched, writes, fs, root } = yield* setup;
+    options.rich = true;
+    yield* fs.remove(root, { recursive: true });
+    const result = yield* Effect.flip(
+      ops.graphAction({
+        action: "start",
+        environmentId,
+        nodeId: "b",
+        projectId: ProjectId.make("project"),
+      }),
+    );
+    expect(result).toMatchObject({
+      status: 400,
+      message: expect.stringContaining("existing project directory"),
+    });
+    expect(launched).toEqual([]);
+    expect(writes).toEqual([]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect(
@@ -1754,7 +1868,7 @@ it.effect(
       expect(launched).toHaveLength(1);
       expect(launched[0]).toMatchObject({
         title: "Test plan",
-        projectId: "project",
+        projectId: "scratch",
         modelSelection: globalModel,
         runtimeMode: "full-access",
         initialMessage: { text: "Run the check\n\nQueued work" },
@@ -1840,6 +1954,7 @@ it.effect.each(["ship", "probe"] as const)(
       expect(launched).toHaveLength(1);
       expect(launched[0]).toMatchObject({
         threadId: result.threadId,
+        projectId: "project",
         title: "Build cache",
         isFactory: true,
         interactionMode: ship ? "default" : "plan",

@@ -24,7 +24,7 @@ import {
   SearchIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { randomUUID } from "../../lib/utils";
 import { Button } from "../ui/button";
 import {
@@ -143,6 +143,7 @@ export function ParentChatChoices({
   );
 }
 
+export const GraphSearchContext = createContext<((query: string) => void) | null>(null);
 export function GraphSearch({
   value,
   onChange,
@@ -152,6 +153,13 @@ export function GraphSearch({
 }) {
   const gt = useGT();
   const input = useRef<HTMLInputElement>(null);
+  const search = useContext(GraphSearchContext);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Debounce the network query while each skin filters its loaded nodes immediately.
+  useEffect(() => {
+    const q = value.trim();
+    const timer = setTimeout(() => search?.(q.length >= 2 ? q : ""), q.length >= 2 ? 200 : 0);
+    return () => clearTimeout(timer);
+  }, [value, search]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Listen while the Graph route owns the workspace, including before the first card receives focus.
   useEffect(() => {
     const field = input.current;

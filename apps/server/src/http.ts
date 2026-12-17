@@ -1,4 +1,9 @@
-import { FactoryGraphAction, FactoryOpsAction } from "@t3tools/contracts";
+import {
+  FactoryGraphAction,
+  FactoryOpsAction,
+  FactorySearchTasksInput,
+  FactoryGetTaskInput,
+} from "@t3tools/contracts";
 import * as FactoryOperations from "./factory/Operations.ts";
 import * as FactoryQueries from "./factory/FactoryQueries.ts";
 import * as ThreadLedger from "./factory/ThreadLedger.ts";
@@ -1073,6 +1078,8 @@ export const layerStaticAndDevRoute = Layer.unwrap(
   ),
 );
 
+const decodeTaskSearch = Schema.decodeUnknownEffect(FactorySearchTasksInput);
+const decodeTaskLookup = Schema.decodeUnknownEffect(FactoryGetTaskInput);
 const decodeGraphAction = Schema.decodeUnknownEffect(FactoryGraphAction);
 const decodeFactoryAction = Schema.decodeUnknownEffect(FactoryOpsAction);
 const isFactoryError = Schema.is(ThreadLedger.FactoryError);
@@ -1098,6 +1105,20 @@ const factoryRoute =
               return yield* (yield* FactoryQueries.make).recall(url?.searchParams.get("q") ?? "");
             case "/api/factory/graph":
               return yield* ops.graph(url?.searchParams.get("includeParked") !== "0");
+            case "/api/factory/graph/search": {
+              const params = Object.fromEntries(url?.searchParams ?? []);
+              const input = yield* decodeTaskSearch({
+                ...params,
+                ...(params.limit === undefined ? {} : { limit: Number(params.limit) }),
+              }).pipe(Effect.mapError(() => ThreadLedger.invalid("Invalid task search.")));
+              return yield* ops.searchTasks(input);
+            }
+            case "/api/factory/graph/task": {
+              const input = yield* decodeTaskLookup(
+                Object.fromEntries(url?.searchParams ?? []),
+              ).pipe(Effect.mapError(() => ThreadLedger.invalid("Invalid task lookup.")));
+              return yield* ops.getTask(input);
+            }
             case "/api/factory/graph/report":
               return yield* ops.graphReport(url?.searchParams.get("nodeId") ?? "");
             case "/api/factory/ops-strip":
@@ -1158,6 +1179,8 @@ export const layerFactoryRoutes = Layer.unwrap(
     return Layer.mergeAll(
       route("GET", "/api/factory/graph"),
       route("GET", "/api/factory/graph/report"),
+      route("GET", "/api/factory/graph/search"),
+      route("GET", "/api/factory/graph/task"),
       route("POST", "/api/factory/graph/action"),
       route("GET", "/api/factory/ops-strip"),
       route("POST", "/api/factory/ops-action"),

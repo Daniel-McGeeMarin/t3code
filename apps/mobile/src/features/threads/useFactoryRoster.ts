@@ -18,18 +18,15 @@ import {
 import { Atom } from "effect/reactivity";
 import { useState } from "react";
 
-import { focusEnvironment } from "../../state/focus";
+import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
 import { serverEnvironment } from "../../state/server";
 import { steadyFocusThreadShellsAtom } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 const noSettings = Atom.make(null);
 
-/**
- * The synced Factory lineup, read from one server and saved to every live one.
- * An edit shows at once and falls back if a save fails.
- */
-export function useFactoryRoster(environmentId: EnvironmentId | null) {
+export function useFactoryRoster(fallback: EnvironmentId | null) {
+  const environmentId = useAtomValue(defaultGraphEnvironmentAtom) ?? fallback;
   const servers = useAtomValue(focusEnvironment.servers);
   const saved =
     useAtomValue(environmentId ? serverEnvironment.settingsValueAtom(environmentId) : noSettings)
@@ -45,24 +42,17 @@ export function useFactoryRoster(environmentId: EnvironmentId | null) {
   } | null>(null);
   const settings = resolveFactoryRoster(draft?.base === saved ? draft.next : saved, servers);
   const write = (next: FactoryRosterSettings, onSaved?: () => void) => {
+    if (!environmentId) return;
     setDraft({ base: saved, next });
-    const targets = new Set(
-      servers.filter((server) => server.status === "live").map((server) => server.environmentId),
-    );
-    if (environmentId) targets.add(environmentId);
-    void Promise.all(
-      [...targets].map((target) =>
-        update({ environmentId: target, input: { patch: { factoryRoster: next } } }),
-      ),
-    ).then((results) => {
-      if (results.some((result) => result._tag === "Failure")) setDraft(null);
+    void update({ environmentId, input: { patch: { factoryRoster: next } } }).then((result) => {
+      if (result._tag !== "Success") setDraft(null);
       else onSaved?.();
     });
   };
   return {
     settings,
     add: (key: string) => write(addToRoster(settings, key)),
-    /** `onSaved` runs once every live server holds the change, such as settling an unlocked chat. */
+    /** `onSaved` runs once the server confirms the change, such as settling an unlocked chat. */
     remove: (key: string, onSaved?: () => void) => write(removeFromRoster(settings, key), onSaved),
     pinToQueue: (key: string) => write(pinToQueueTop(settings, key)),
     /** A Check-In promotion also pins a task. Pass it to clear that pin at its source. */

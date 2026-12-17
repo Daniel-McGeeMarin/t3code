@@ -20,6 +20,8 @@ import {
   WorkflowIcon,
   XIcon,
 } from "lucide-react";
+import { Input } from "../ui/input";
+import { useTaskPages } from "../../hooks/useTaskPages";
 import { TaskMarkdown } from "../graph/TaskMarkdown";
 import { TaskPriorityPill } from "../graph/TaskPriorityPill";
 import { toggleTaskGraph } from "../graph/navigation";
@@ -733,6 +735,68 @@ export function FocusShelves({
   );
 }
 
+function DoneTasks({
+  environmentId,
+  visible,
+}: {
+  environmentId: EnvironmentId;
+  visible: readonly EnvironmentThreadShell[];
+}) {
+  const gt = useGT();
+  const [text, setText] = useState("");
+  const [q, search] = useState("");
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Debounce the history request while typing.
+  useEffect(() => {
+    const timer = setTimeout(() => search(text.trim()), 200);
+    return () => clearTimeout(timer);
+  }, [text]);
+  const page = useTaskPages({ environmentId, status: "done", domain: "factory", q, limit: 20 });
+  const tasks = page.items.filter(
+    (node) =>
+      q ||
+      !visible.some(
+        (thread) =>
+          thread.id === node.threadId &&
+          thread.environmentId === (node.environmentId ?? environmentId),
+      ),
+  );
+  return (
+    <li data-thread-selection-safe className="mx-1 space-y-1 py-1">
+      <Input
+        type="search"
+        aria-label={gt`Search completed tasks`}
+        placeholder={gt`Search completed tasks`}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+      />
+      {tasks.map((node) => (
+        <Link
+          key={node.id}
+          to="/graph"
+          search={{ env: environmentId, node: node.id }}
+          className="block truncate rounded-md px-2 py-1 text-xs hover:bg-foreground/5"
+        >
+          {node.landmark || node.title}
+          {node.threadTitle && node.threadTitle !== node.title && (
+            <span className="block truncate text-sidebar-muted-foreground">{node.threadTitle}</span>
+          )}
+        </Link>
+      ))}
+      {page.error ? (
+        <button type="button" className={actionStyle} onClick={page.retry}>{gt`Retry`}</button>
+      ) : (
+        page.more && (
+          <button
+            type="button"
+            className={actionStyle}
+            onClick={page.more}
+          >{gt`Show more tasks`}</button>
+        )
+      )}
+    </li>
+  );
+}
+
 function FactorySettled({
   focus,
   renderRow,
@@ -745,7 +809,8 @@ function FactorySettled({
   const count = view?.settled.length ?? 0;
   const { limit, hasOlder, loading, failed, show } = factorySettled;
   const expanded = limit > 0;
-  if (!expanded && !count && !hasOlder) return null;
+  const environmentId = useAtomValue(defaultGraphEnvironmentAtom);
+  if (!environmentId && !expanded && !count && !hasOlder) return null;
   return (
     <>
       <li data-thread-selection-safe className="mx-0.5 mt-1">
@@ -765,6 +830,9 @@ function FactorySettled({
           {factoryRosterLabels.recent}
         </CollapsibleSectionHeader>
       </li>
+      {expanded && environmentId && (
+        <DoneTasks key={environmentId} environmentId={environmentId} visible={visibleSettled} />
+      )}
       {visibleSettled.map(renderRow)}
       {expanded && (count > limit || hasOlder) ? (
         <li data-thread-selection-safe>

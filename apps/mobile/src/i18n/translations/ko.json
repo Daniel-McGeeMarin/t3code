@@ -13621,5 +13621,7 @@
   "fff0c93a039dac1d": [["hours"], "h ", ["minutes"], "m"],
   "fff1c3d17603f394": "이 제공자는 검토자 ID를 받지만 후보를 나열할 수 없습니다.",
   "fff5e69a22e33d9f": "A new agent that reports back to the parent chat.",
-  "fffee9da1a1944db": "기기 설정이 저장되었습니다. 이전 환경 서버에도 설정을 적용하려면 해당 서버를 업데이트하세요."
+  "fffee9da1a1944db": "기기 설정이 저장되었습니다. 이전 환경 서버에도 설정을 적용하려면 해당 서버를 업데이트하세요.",
+  "30c2f663667ff184": "Search completed tasks",
+  "7c61e51cfc93c4b2": "Show more tasks"
 }

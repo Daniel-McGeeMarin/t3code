@@ -28,6 +28,7 @@ export const defaultGraphEnvironmentAtom = Atom.make((get) =>
     get(focusEnvironment.servers),
     get(primaryEnvironmentIdAtom),
     get(graphSettingsAtom),
+    get(environmentServerConfigsAtom),
   ),
 );
 

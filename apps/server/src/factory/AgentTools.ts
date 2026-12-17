@@ -23,7 +23,6 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
-import { ServerSettingsService } from "../serverSettings.ts";
 import * as Operations from "./Operations.ts";
 import { compact, FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
 
@@ -67,6 +66,9 @@ export const TaskInput = Schema.Struct({
   threadId: Schema.optionalKey(ThreadId),
   environmentId: Schema.optionalKey(EnvironmentId),
   includeParked: Schema.optionalKey(Schema.Boolean),
+  q: Schema.optionalKey(Schema.String),
+  cursor: Schema.optionalKey(Schema.String),
+  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
   status: Schema.optionalKey(TrimmedNonEmptyString),
   domain: Schema.optionalKey(TaskDomain),
   title: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(300))),
@@ -123,36 +125,16 @@ export const withRosterLock = Semaphore.makeUnsafe(1).withPermits(1);
 
 export const make = Effect.gen(function* () {
   const ops = yield* Operations.make;
-  const settings = yield* ServerSettingsService;
   const environmentId = yield* (yield* ServerEnvironmentIdentity).getEnvironmentId;
   const threads = yield* ThreadManagementService;
-  const linkedTaskId = (thread: ThreadId) =>
-    ops.taskLinks.pipe(
-      Effect.map(
-        (links) =>
-          links.find(
-            (link) =>
-              link.threadId === thread &&
-              (!link.environmentId || link.environmentId === environmentId),
-          )?.nodeId,
-      ),
-    );
-  const update = Effect.fn("Factory.updateRoster")(function* (
-    change: (current: FactoryRosterSettings) => FactoryRosterSettings | string,
-    saved?: FactoryRosterSettings,
-  ) {
-    const current = saved ?? (yield* settings.getSettings).factoryRoster;
-    const next = change(current);
-    if (typeof next === "string") return yield* invalid(next);
-    if (next === current) return describe(current);
-    return describe((yield* settings.updateSettings({ factoryRoster: next })).factoryRoster);
-  });
+  const update = (change: (current: FactoryRosterSettings) => FactoryRosterSettings | string) =>
+    ops.lineup.update(change).pipe(Effect.map(describe));
   const lineup = Effect.fn("Factory.lineup")(function* (
     caller: ThreadId,
     input: typeof LineupInput.Type,
   ) {
     const { action, size } = input;
-    const saved = (yield* settings.getSettings).factoryRoster;
+    const saved = yield* ops.lineup.read;
     const rawKey = (id?: string, thread?: ThreadId, key?: string) =>
       id ? nodeKey(id) : (key ?? (thread && threadLockKey(environmentId, thread)));
     const key =
@@ -177,18 +159,16 @@ export const make = Effect.gen(function* () {
     if (action === "read") return describe(roster);
     if (action === "resize") {
       if (size === undefined) return yield* invalid("Resize requires size.");
-      return yield* update(() => setRosterSize(roster, size), saved);
+      return yield* update((current) => setRosterSize(resolveRosterLocks(current, aliases), size));
     }
     if (!key) return yield* invalid("Specify a task, thread or roster key.");
-    return yield* update(
-      () =>
-        changeRoster(
-          roster,
-          action,
-          aliases.get(key) ?? key,
-          oldKey && (aliases.get(oldKey) ?? oldKey),
-        ),
-      saved,
+    return yield* update((current) =>
+      changeRoster(
+        resolveRosterLocks(current, aliases),
+        action,
+        aliases.get(key) ?? key,
+        oldKey && (aliases.get(oldKey) ?? oldKey),
+      ),
     );
   }, withRosterLock);
   const task = Effect.fn("Factory.task")(function* (
@@ -199,18 +179,28 @@ export const make = Effect.gen(function* () {
     if (input.environmentId && input.environmentId !== environmentId)
       return yield* invalid("Run this tool on the thread’s own server.");
     if (action === "list") {
-      const graph = yield* ops.graph(input.includeParked ?? false);
+      const page = yield* ops.searchTasks({
+        environmentId,
+        status: status === "done" || status === "parked" || status === "open" ? status : "all",
+        ...(domain ? { domain } : {}),
+        ...(input.q ? { q: input.q } : {}),
+        ...(input.cursor ? { cursor: input.cursor } : {}),
+        limit: input.limit ?? 50,
+      });
       return {
-        tasks: [...graph.nodes, ...graph.completedNodes]
+        nextCursor: page.nextCursor,
+        tasks: page.items
           .filter(
             (t) =>
               (!domain || domain === t.domain) &&
-              (!status || status === t.status) &&
+              (input.includeParked || status === "parked" || t.triageState !== "parked") &&
+              (!status || ["open", "all", "parked"].includes(status) || status === t.status) &&
               (!parentTaskId || parentTaskId === t.parentId),
           )
           .map((t) => ({
             taskId: t.id,
             title: t.title,
+            threadTitle: t.threadTitle ?? null,
             domain: t.domain,
             status: t.status,
             triageState: t.triageState,
@@ -267,7 +257,7 @@ export const make = Effect.gen(function* () {
       return { taskId: created.nodeId!, parentTaskId };
     }
     const nodeId =
-      input.taskId ?? (action === "complete" ? yield* linkedTaskId(caller) : undefined);
+      input.taskId ?? (action === "complete" ? yield* ops.linkedTaskId(caller) : undefined);
     if (!nodeId)
       return yield* invalid(
         action === "complete"
@@ -281,6 +271,7 @@ export const make = Effect.gen(function* () {
         yield* ops.graphAction({
           ...target,
           action: "submit_report",
+          primaryCaller: caller,
           tier: "1m",
           summary: summary ?? compact(reportBody, 240),
           body: reportBody,
@@ -291,6 +282,8 @@ export const make = Effect.gen(function* () {
         yield* ops.graphAction({
           ...target,
           action: "done",
+          primaryCaller: caller,
+          unlockFromLineup: input.unlockFromLineup !== false,
           ...(summary ? { completionNote: summary } : {}),
         });
         const settle = Effect.gen(function* () {
@@ -299,15 +292,31 @@ export const make = Effect.gen(function* () {
             threadId: caller,
             byOwnAgent: true,
           });
-        }).pipe(Effect.ignoreCause({ log: true }));
+        }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new FactoryError({
+                status: 503,
+                cause,
+                message:
+                  "Task completed, but the chat could not settle. Retry completion to finish.",
+              }),
+          ),
+        );
+        // Refresh the mirror after atomic completion. Older servers and retries
+        // of an already completed task may still have a lock to release.
         const unlock =
           input.unlockFromLineup === false
             ? Effect.succeed({})
             : update((roster) => {
-                const locked = roster.locked.filter(
-                  (key) => key !== nodeKey(nodeId) && key !== threadLockKey(environmentId, caller),
-                );
-                return locked.length === roster.locked.length ? roster : { ...roster, locked };
+                const remove = (key: string) =>
+                  key !== nodeKey(nodeId) && key !== threadLockKey(environmentId, caller);
+                const locked = roster.locked.filter(remove);
+                return {
+                  ...roster,
+                  locked,
+                  queuePinned: (roster.queuePinned ?? []).filter(remove),
+                };
               }).pipe(
                 Effect.mapError(
                   (cause) =>
@@ -319,7 +328,8 @@ export const make = Effect.gen(function* () {
                     }),
                 ),
               );
-        const result = yield* unlock.pipe(Effect.ensuring(settle));
+        const result = yield* unlock;
+        yield* settle;
         return { taskId: nodeId, status: "done", ...result };
       });
       return yield* withRosterLock(Effect.uninterruptible(complete));

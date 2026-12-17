@@ -24,7 +24,7 @@ import { AsyncResult } from "effect/reactivity";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
+import { focusEnvironment } from "../../state/focus";
 import { serverEnvironment } from "../../state/server";
 import { shellEnvironment } from "../../state/shell";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
@@ -209,8 +209,7 @@ function FactoryThreadBar(props: {
 }) {
   const gt = useGT();
   const { environmentId, threadId, finished } = props;
-  const preferred = useAtomValue(defaultGraphEnvironmentAtom);
-  const lineup = useFactoryLineup(preferred ?? environmentId);
+  const lineup = useFactoryLineup(environmentId);
   // Only whether the task can be finished is drawn. The request itself is read at the tap.
   const canFinish = useAtomValue(
     focusEnvironment.servers,
@@ -270,18 +269,14 @@ function FactoryThreadBar(props: {
         onPress: async () => {
           if (regenerating) return;
           setRegenerating(true);
-          try {
-            const result = await graphAction(regeneration);
-            if (result._tag === "Success" && result.value.threadId) {
-              openThread({
-                environmentId: result.value.environmentId,
-                threadId: result.value.threadId,
-              });
-            } else {
-              Dialog.alert("Couldn’t regenerate the task chat. Check the latest graph.");
-            }
-          } finally {
-            setRegenerating(false);
+          const result = await graphAction(regeneration).finally(() => setRegenerating(false));
+          if (result._tag === "Success" && result.value.threadId) {
+            openThread({
+              environmentId: result.value.environmentId,
+              threadId: result.value.threadId,
+            });
+          } else {
+            Dialog.alert("Couldn’t regenerate the task chat. Check the latest graph.");
           }
         },
       });

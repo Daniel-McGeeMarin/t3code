@@ -22,6 +22,7 @@ function harness(loseFirstReceipt = false) {
   const existing: Array<Record<string, unknown>> = [];
   const tags: object[] = [];
   let lookups = 0;
+  let failPatch = false;
   const finished: string[] = [];
   const worker = FactoryWorker.makeWithDispatch((cmd) => {
     commands.push(cmd.commandId);
@@ -33,7 +34,7 @@ function harness(loseFirstReceipt = false) {
     Effect.provideService(ProcessRunner.ProcessRunner, {
       run: ({ command, args, stdin }) => {
         if (command === "git") return Effect.succeed({ ...successfulProcess, stdout: " M file" });
-        if (command === "hub" && args[1] === "board")
+        if (args[5] === "/api/dag/board?summary=1")
           return Effect.succeed({
             ...successfulProcess,
             stdout: JSON.stringify({ ok: true, owner: "alice" }),
@@ -68,7 +69,12 @@ function harness(loseFirstReceipt = false) {
         }
         if (args[5]?.endsWith("/done")) {
           const id = args[5].split("/")[1]!;
-          expect(JSON.parse(stdin!)).toEqual({ expected_revision: 3, notify_requester: false });
+          expect(JSON.parse(stdin!)).toEqual({
+            expected_revision: 3,
+            notify_requester: false,
+            thread_id: "ship",
+            environment_id: environmentId,
+          });
           finished.push(id);
           return Effect.succeed({
             ...successfulProcess,
@@ -78,6 +84,8 @@ function harness(loseFirstReceipt = false) {
         if (args[4] === "PATCH") {
           const patch = JSON.parse(stdin!);
           requests.push({ path: args[5], ...patch });
+          if (failPatch)
+            return Effect.succeed({ ...successfulProcess, code: ChildProcessSpawner.ExitCode(1) });
           return Effect.succeed({
             ...successfulProcess,
             stdout: JSON.stringify({
@@ -121,6 +129,9 @@ function harness(loseFirstReceipt = false) {
     todos,
     tags,
     existing,
+    set failPatch(value: boolean) {
+      failPatch = value;
+    },
     get lookups() {
       return lookups;
     },
@@ -222,7 +233,13 @@ it.effect("admits real work once, ignoring a short Q&A and synthetic messages", 
       },
     ]);
     expect(test.tags).toEqual([
-      { thread_id: "chat", environment_id: environmentId, role: "primary", status: "ready" },
+      {
+        thread_id: "chat",
+        thread_title: "  Plan   work ",
+        environment_id: environmentId,
+        role: "primary",
+        status: "ready",
+      },
     ]);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
@@ -285,7 +302,13 @@ it.effect(
       yield* worker.enroll((yield* manual("older", 150_000)).run);
       expect(test.requests).toHaveLength(1);
       expect(test.tags).toEqual([
-        { thread_id: "lost", environment_id: environmentId, role: "primary", status: "ready" },
+        {
+          thread_id: "lost",
+          thread_title: "  Plan   work ",
+          environment_id: environmentId,
+          role: "primary",
+          status: "ready",
+        },
       ]);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
@@ -430,6 +453,34 @@ it.effect("completes only owned primary links, once, after the requested shipmen
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("retains a pending rename until its primary task confirms the write", () =>
+  Effect.gen(function* () {
+    const test = harness();
+    const worker = yield* test.worker;
+    const sql = yield* SqlClient.SqlClient;
+    yield* thread("primary");
+    test.existing.push({
+      id: "original",
+      title: "Task",
+      owner: "alice",
+      status: "active",
+      revision: 1,
+      t3_thread_id: "primary",
+      t3_environment_id: environmentId,
+    });
+    yield* sql`UPDATE orchestration_v2_projection_threads SET title='Updated chat title'`;
+    test.failPatch = true;
+    yield* worker.drain();
+    expect(yield* sql`SELECT title FROM factory_pending_renames`).toEqual([
+      { title: "Updated chat title" },
+    ]);
+    test.failPatch = false;
+    yield* worker.drain();
+    expect(yield* sql`SELECT title FROM factory_pending_renames`).toEqual([]);
+    expect(test.requests).toHaveLength(2);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("coalesces real title changes, clips landmarks, and never echoes a Graph rename", () =>
   Effect.gen(function* () {
     const test = harness();
@@ -445,6 +496,7 @@ it.effect("coalesces real title changes, clips landmarks, and never echoes a Gra
       t3_thread_id: "primary",
       t3_environment_id: environmentId,
       landmark: "Task name",
+      thread_title: "Task name",
     };
     test.existing.push(
       task,
@@ -466,7 +518,12 @@ it.effect("coalesces real title changes, clips landmarks, and never echoes a Gra
     yield* worker.drain();
     yield* worker.drain();
     expect(test.requests).toEqual([
-      { path: "/original", landmark: title.slice(0, 32).trim(), expected_revision: 3 },
+      {
+        path: "/original",
+        landmark: title.slice(0, 32).trim(),
+        thread_title: title,
+        expected_revision: 3,
+      },
     ]);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

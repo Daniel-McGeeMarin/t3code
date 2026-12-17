@@ -56,17 +56,19 @@ const harness = (rejectSettlement = false) => {
     });
   }
   const runner = Layer.succeed(ProcessRunner, {
-    run: ({ args, stdin, command }) =>
+    run: ({ args, stdin }) =>
       Effect.sync(() => {
         const respond = (data: object, code = 0) => ({
           ...successfulProcess,
           code: ChildProcessSpawner.ExitCode(code),
           stdout: JSON.stringify({ ok: true, ...data }),
         });
-        if (command === "hub") return respond({ owner: "owner" });
+        if (args[5] === "/api/dag/board?summary=1") return respond({ owner: "owner" });
         if (args[3] !== "hub") return respond({});
         const method = args[4],
           path = args[5]!;
+        if (path === "/api/factory/lineup" || path.startsWith("/search?")) return respond({}, 66);
+        if (path.startsWith("/by-thread?")) return respond({ todos: [...tasks.values()] });
         if (path.startsWith("/graph?")) return respond({ nodes: [...tasks.values()], edges: [] });
         const id = path.split("/")[1] || "new";
         const current = tasks.get(id);
@@ -145,6 +147,23 @@ const harness = (rejectSettlement = false) => {
   return { layer, writes, lineup, task, call, tasks, settlements };
 };
 
+it.effect("rejects related and foreign links before reporting, completing or settling", () => {
+  const { layer, tasks, task, writes, settlements } = harness();
+  return Effect.gen(function* () {
+    const current = tasks.get("middle")!;
+    current.t3_thread_id = caller;
+    current.t3_threads = [{ thread_id: caller, environment_id: environmentId, role: "related" }];
+    expect((yield* task("complete")).isError).toBe(true);
+    expect((yield* task("complete", { taskId: "middle", reportBody: "Proof" })).isError).toBe(true);
+    current.t3_thread_id = caller;
+    current.t3_threads = [];
+    current.t3_environment_id = "another";
+    expect((yield* task("complete")).isError).toBe(true);
+    expect(writes).toEqual([]);
+    expect(settlements).toEqual([]);
+  }).pipe(Effect.provide(layer));
+});
+
 it.effect("completes the caller’s linked task before releasing both locks and settling", () => {
   const { layer, task, lineup, writes, tasks, settlements } = harness();
   return Effect.gen(function* () {
@@ -161,6 +180,11 @@ it.effect("completes the caller’s linked task before releasing both locks and 
       status: "done",
       factoryRoster: { locked: ["node:first"] },
     });
+    expect(writes.at(-1)?.body).toMatchObject({
+      thread_id: caller,
+      environment_id: environmentId,
+      unlock_from_lineup: true,
+    });
     expect(writes.slice(-2).map(({ path }) => path)).toEqual(["/middle/report", "/middle/done"]);
     expect(settlements).toMatchObject([{ threadId: caller, byOwnAgent: true }]);
     tasks.delete("middle");
@@ -168,14 +192,12 @@ it.effect("completes the caller’s linked task before releasing both locks and 
   }).pipe(Effect.provide(layer));
 });
 
-it.effect("keeps the confirmed completion when settling fails, even with a retained lock", () => {
-  const { layer, lineup, task, settlements } = harness(true);
+it.effect("reports a failed settlement after confirmed completion with a retained lock", () => {
+  const { layer, lineup, task, settlements, writes } = harness(true);
   return Effect.gen(function* () {
     yield* lineup("add", { taskId: "middle" });
-    expect((yield* task("complete", { unlockFromLineup: false })).structuredContent).toMatchObject({
-      taskId: "middle",
-      status: "done",
-    });
+    expect((yield* task("complete", { unlockFromLineup: false })).isError).toBe(true);
+    expect(writes.at(-1)?.body).not.toHaveProperty("unlock_from_lineup");
     expect(settlements).toHaveLength(1);
     expect((yield* lineup("read")).structuredContent).toMatchObject({
       factoryRoster: { locked: ["node:middle"] },
@@ -200,7 +222,7 @@ it.effect("finds native tools by roster, queue and task vocabulary", () => {
 it.effect(
   "serializes concurrent edits, replaces the caller in order and distinguishes removal from completion",
   () => {
-    const { layer, lineup, task } = harness();
+    const { layer, lineup, task, tasks } = harness();
     return Effect.gen(function* () {
       yield* lineup("add", { taskId: "first" });
       yield* lineup("add", { threadId: caller });
@@ -231,6 +253,7 @@ it.effect(
       yield* lineup("add", { taskId: "blocked" });
       expect((yield* task("complete", { taskId: "blocked" })).isError).toBe(true);
       yield* task("complete", { taskId: "first", unlockFromLineup: false });
+      tasks.get("last")!.t3_thread_id = caller;
       yield* task("complete", { taskId: "last" });
       expect((yield* lineup("read")).structuredContent).toMatchObject({
         factoryRoster: { locked: ["node:first", "node:blocked"], emptySlots: 0 },
@@ -263,7 +286,7 @@ it.effect(
 );
 
 it.effect("adopts, creates, filters, parks and reports through the Check-In graph actions", () => {
-  const { layer, writes, task } = harness();
+  const { layer, writes, task, tasks } = harness();
   return Effect.gen(function* () {
     expect(
       (yield* task("adopt_subtasks", { parentTaskId: "first", childTaskIds: ["middle", "last"] }))
@@ -312,6 +335,7 @@ it.effect("adopts, creates, filters, parks and reports through the Check-In grap
       ]),
     });
     yield* task("unpark", { taskId: "last" });
+    tasks.get("new")!.t3_thread_id = caller;
     yield* task("complete", { taskId: "new", summary: "Passed", reportBody: "All checks passed." });
     expect(writes.slice(-3)).toMatchObject([
       { path: "/last", body: { triage_state: "placed" } },

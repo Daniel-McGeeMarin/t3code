@@ -2,6 +2,7 @@ import {
   taskDomain,
   type EnvironmentId,
   type FactoryGraphEdge,
+  type FactoryGetTaskResult,
   type FactoryGraphNode,
   type FactoryGraphResponse,
   type ProjectId,
@@ -14,6 +15,36 @@ import { workflowOneLine } from "../workflows.ts";
 const taskBands = ["completed", "frontier", "blocked", "parked"] as const;
 export type TaskBand = (typeof taskBands)[number];
 export type Task = FactoryGraphNode;
+
+export function mergeTaskPages(
+  graph: FactoryGraphResponse,
+  pages: readonly Task[],
+  detail?: FactoryGetTaskResult | null,
+): FactoryGraphResponse {
+  if (!pages.length && !detail) return graph;
+  const nodes = new Map([...graph.nodes, ...graph.completedNodes].map((n) => [n.id, n]));
+  for (const node of pages) if (!nodes.has(node.id)) nodes.set(node.id, node);
+  const edges = new Map<string, FactoryGraphEdge>();
+  const add = (edge: FactoryGraphEdge) =>
+    edges.set(JSON.stringify([edge.kind, edge.from, edge.to]), edge);
+  for (const edge of graph.edges) add(edge);
+  for (const node of pages) {
+    if (node.parentId) add({ from: node.id, to: node.parentId, kind: "parent" });
+    for (const from of node.blockedBy) add({ from, to: node.id, kind: "blocks" });
+  }
+  if (detail) {
+    nodes.set(detail.node.id, detail.node);
+    for (const edge of detail.edges) add(edge);
+  }
+  const all = [...nodes.values()];
+  return {
+    ...graph,
+    nodes: all.filter((n) => n.status !== "done"),
+    completedNodes: all.filter((n) => n.status === "done"),
+    edges: [...edges.values()],
+  };
+}
+
 export const taskPriorities = ["p0", "p1", "p2", "p3"] as const;
 export type GraphFilter = {
   readonly query?: string;
@@ -77,7 +108,7 @@ export function taskPhase(node: Task, blocked = node.blockedBy.length > 0): Task
     return "blocked";
   if (phase === "working" && !status) return "working";
   if (node.triageState === "intake") return "intake";
-  return node.starterPrompt || node.contextPacket ? "starter" : "ready";
+  return node.hasStarterPrompt || node.starterPrompt || node.contextPacket ? "starter" : "ready";
 }
 export function phaseLabel(phase: TaskPhase, m: M = mFallback) {
   switch (phase) {
@@ -456,9 +487,15 @@ export function visibleTask(node: Task, index: GraphIndex, filter: GraphFilter) 
   const query = filter.query?.trim().toLowerCase();
   if (
     query &&
-    ![node.landmark, node.title, node.description, node.project, node.owner, node.id].some(
-      (value) => value?.toLowerCase().includes(query),
-    )
+    ![
+      node.landmark,
+      node.title,
+      node.threadTitle,
+      node.description,
+      node.project,
+      node.owner,
+      node.id,
+    ].some((value) => value?.toLowerCase().includes(query))
   )
     return false;
   if (filter.allOwners || !external) return true;

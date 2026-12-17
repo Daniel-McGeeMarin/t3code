@@ -880,6 +880,13 @@ export function Inspector({
         ) : null}
       </div>
       <div className={css.insBody}>
+        {node.threadTitle &&
+        node.threadTitle !== node.title &&
+        node.threadTitle !== landmark(node) ? (
+          <p dir="auto" className="text-xs wrap-anywhere text-muted-foreground">
+            {node.threadTitle}
+          </p>
+        ) : null}
         {title !== node.title ? (
           <p className="wrap-anywhere text-muted-foreground" dir="auto">
             {node.title}

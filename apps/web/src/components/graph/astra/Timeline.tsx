@@ -352,10 +352,16 @@ const TaskCard = memo(function TaskCard({
               >
                 {title}
               </h3>
-              {card.preview && (
+              {task.threadTitle && task.threadTitle !== task.title && task.threadTitle !== title ? (
                 <p dir="auto" className={s.preview}>
-                  {card.preview}
+                  {task.threadTitle}
                 </p>
+              ) : (
+                card.preview && (
+                  <p dir="auto" className={s.preview}>
+                    {card.preview}
+                  </p>
+                )
               )}
             </div>
             <div className={s.caption}>

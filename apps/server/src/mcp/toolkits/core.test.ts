@@ -334,7 +334,7 @@ it.effect("captures send_to_user results for providers that drop MCP outputs", (
   ),
 );
 
-it.effect("blocks settle only for a locally linked open Factory task", () => {
+it.effect("allows native settle independently of task ownership", () => {
   const target = ThreadId.make("workflow:step");
   const task = {
     id: "task",
@@ -356,11 +356,7 @@ it.effect("blocks settle only for a locally linked open Factory task", () => {
         Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
         Effect.provideService(McpSchema.McpServerClient, client),
       );
-    expect(declaredFailure(yield* settle)).toMatchObject({
-      code: "invalid_request",
-      message: expect.stringContaining("t3_factory_task"),
-    });
-    expect(settled).toEqual([]);
+    expect((yield* settle).structuredContent).toMatchObject({ sequence: 1 });
     for (nodes of [
       [],
       [{ ...task, domain: "personal" }],
@@ -370,7 +366,7 @@ it.effect("blocks settle only for a locally linked open Factory task", () => {
     ]) {
       expect((yield* settle).structuredContent).toMatchObject({ sequence: 1 });
     }
-    expect(settled).toEqual(Array(5).fill(target));
+    expect(settled).toEqual(Array(6).fill(target));
   }).pipe(
     Effect.provide(
       layerThreadToolkit.pipe(

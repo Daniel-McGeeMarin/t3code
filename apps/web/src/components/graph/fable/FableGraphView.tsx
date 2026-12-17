@@ -152,7 +152,7 @@ export function FableGraphView({
     const result = await commands.submit({
       ...graphSubject(environmentId, task),
       action: "start",
-      starterPrompt: task.starterPrompt?.trim() || null,
+      ...(task.detailLoaded === false ? {} : { starterPrompt: task.starterPrompt?.trim() || null }),
       ...(projectId ? { projectId } : {}),
     });
     if (result?.threadId) onOpenChat({ environmentId, threadId: result.threadId }, result.draft);

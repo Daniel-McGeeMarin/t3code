@@ -22814,5 +22814,10 @@
   "a27970606fd91a24": "Nothing applied",
   "24f7d2e3830e9f1d": "Open incident chat",
   "1c4c24a933eda655": "Open in the War Room",
-  "c41bee72cf9ef220": ["Active fire: ", ["title"], ". Open incident chat"]
+  "c41bee72cf9ef220": ["Active fire: ", ["title"], ". Open incident chat"],
+  "4fe2e7eaec4b8f59": "Loading tasks…",
+  "189f0ba3e3edc4ca": "Search results",
+  "7b0aa21dde485b57": "Open",
+  "30c2f663667ff184": "Search completed tasks",
+  "7c61e51cfc93c4b2": "Show more tasks"
 }

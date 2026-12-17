@@ -304,12 +304,37 @@ describe("Focus", () => {
     }
   });
 
+  it("breaks graph ties in favor of a live always-on server, then a registered one", () => {
+    const local = live();
+    const cloud = live(board(b));
+    const configs = new Map([[b, { environment: { alwaysOn: true } }]]);
+    const policy = { loadBalancingEnabled: true, loadBalancingWeights: {} };
+    expect(preferredGraphEnvironment([local, cloud], a, policy, configs)).toBe(b);
+    const disabled = { ...policy, loadBalancingEnabled: false };
+    expect(
+      preferredGraphEnvironment([local, { ...cloud, status: "offline" }], a, disabled, configs),
+    ).toBe(b);
+    configs.set(a, { environment: { alwaysOn: true } });
+    expect(
+      preferredGraphEnvironment([{ ...local, status: "loading" }, cloud], a, disabled, configs),
+    ).toBe(b);
+  });
+
   it("routes the graph to the highest-weighted live host and honors primary fallback", () => {
     const local = live();
     const cloud = live(board(b));
     const policy = { loadBalancingEnabled: true, loadBalancingWeights: { [a]: 0, [b]: 100 } };
     expect(preferredGraphEnvironment([local, cloud], a, policy)).toBe(b);
-    expect(preferredGraphEnvironment([{ ...cloud, status: "offline" }, local], a, policy)).toBe(a);
+    for (const status of ["offline", "loading"] as const) {
+      const servers = [local, { ...cloud, status }];
+      expect(preferredGraphEnvironment(servers, a, policy)).toBe(b);
+      expect(
+        preferredGraphEnvironment(servers, a, {
+          ...policy,
+          loadBalancingWeights: { [a]: 1, [b]: 100 },
+        }),
+      ).toBe(a);
+    }
     expect(
       preferredGraphEnvironment([cloud, local], a, { ...policy, loadBalancingEnabled: false }),
     ).toBe(a);

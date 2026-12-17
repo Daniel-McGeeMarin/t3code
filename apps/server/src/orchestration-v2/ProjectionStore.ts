@@ -2984,7 +2984,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 provider_instance_id = excluded.provider_instance_id,
                 runtime_mode = excluded.runtime_mode,
                 interaction_mode = excluded.interaction_mode,
-                is_factory = excluded.is_factory,
+                -- A task link can promote an existing chat after creation. Metadata events
+                -- without an explicit mode must preserve that link.
+                is_factory = CASE WHEN ${event.payload.isFactory === undefined ? 1 : 0}
+                  THEN is_factory ELSE excluded.is_factory END,
                 active_provider_thread_id = excluded.active_provider_thread_id,
                 created_at = excluded.created_at,
                 updated_at = excluded.updated_at,

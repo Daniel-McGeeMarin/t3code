@@ -123,7 +123,7 @@ function StatusMark({ node, phase }: { node: Task; phase: TaskPhase }) {
 
 export function Phase({
   node,
-  blockers = node.blockedBy.length,
+  blockers: blockerCount,
   short = false,
   markOnly = false,
   className,
@@ -137,6 +137,7 @@ export function Phase({
   className?: string;
 }) {
   const m = useMessages();
+  const blockers = blockerCount ?? node.blockedBy.length;
   const phase = taskPhase(node, blockers > 0);
   const unstarted =
     !taskStarted(node, phase) && phase !== "blocked" && phase !== "parked" && phase !== "completed";
@@ -424,7 +425,12 @@ function TaskCard({
     ? gt`${{ done: finished }} of ${{ total: subtasks.length }} subtasks done`
     : null;
   // One quiet line under the title: what the task opens up, then what it is about.
-  const preview = done || subtaskCount ? null : taskPreview(node);
+  const preview =
+    done || subtaskCount
+      ? null
+      : node.threadTitle && node.threadTitle !== node.title && node.threadTitle !== landmark(node)
+        ? node.threadTitle
+        : taskPreview(node);
   const detail = subtaskCount ?? (preview && preview !== cluster ? preview : null);
   // A teammate's chat is theirs. The inspector offers a separate one about the task.
   const chat = !owner && !!node.threadId;

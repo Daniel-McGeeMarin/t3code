@@ -14,6 +14,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   graphIndex,
+  mergeTaskPages,
   graphResumeInput,
   graphSubject,
   initialGraphFilter,
@@ -107,7 +108,17 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const [filter, setFilter] = useState<FlowFilter>(initialGraphFilter);
   const [intake, setIntake] = useState(false);
   const openThread = useOpenLinkedThread();
-  const data = query.data;
+  const base = query.data;
+  const summary =
+    base && selected
+      ? [...base.nodes, ...base.completedNodes].find((node) => node.id === selected)
+      : null;
+  const detail = useEnvironmentQuery(
+    server && selected && (!summary || summary.detailLoaded === false)
+      ? focusEnvironment.getTask({ environmentId, input: { environmentId, nodeId: selected } })
+      : null,
+  );
+  const data = base ? mergeTaskPages(base, [], detail.data) : null;
   const index = data ? graphIndex(data) : null;
   const task = selected ? index?.tasks.get(selected) : null;
   // Opening a task from Chats, or a linked Factory prerequisite, switches to the task's own tab.
@@ -236,6 +247,13 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
                   actions.pick(id);
                 }}
               />
+            ) : selected && (!task || task.detailLoaded === false) ? (
+              <Body>
+                <Text className="text-sm text-foreground-muted">
+                  {detail.error ?? gt`Loading tasks…`}
+                </Text>
+                {detail.error ? <Button label={gt`Retry`} onPress={detail.refresh} /> : null}
+              </Body>
             ) : task ? (
               <NativeInspector
                 key={task.id}
@@ -1109,6 +1127,11 @@ function NativeInspector({
         <Text className="font-t3-bold text-xl text-foreground">{landmark(node)}</Text>
         {landmark(node) !== node.title ? (
           <Text className="text-sm text-foreground-muted">{node.title}</Text>
+        ) : null}
+        {node.threadTitle &&
+        node.threadTitle !== node.title &&
+        node.threadTitle !== landmark(node) ? (
+          <Text className="text-sm text-foreground-muted">{node.threadTitle}</Text>
         ) : null}
         <Text className="text-sm text-foreground-muted">
           {[

@@ -157,6 +157,7 @@ describe("Task graph", () => {
         task("t-42", {
           landmark: "Green lane",
           title: "Speed up builds",
+          threadTitle: "Compiler cleanup",
           project: "Demo",
           description: "Nightly batch",
           owner: "local",
@@ -171,7 +172,15 @@ describe("Task graph", () => {
       graphLayers(data, index, { ...initialGraphFilter, query }).flatMap((layer) =>
         layer.rows.flat().map((n) => n.id),
       );
-    for (const query of [" GREEN ", "builds", "demo", "nightly", "local", "T-42"])
+    for (const query of [
+      " GREEN ",
+      "builds",
+      "compiler CLEANUP",
+      "demo",
+      "nightly",
+      "local",
+      "T-42",
+    ])
       expect(results(query)).toEqual(["t-42"]);
     expect(results("remote")).toEqual(["blocker"]);
     expect(results("unknown")).toEqual([]);

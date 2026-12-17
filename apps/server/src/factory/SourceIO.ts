@@ -35,7 +35,7 @@ try:
     if sys.argv[1]=="hub":
         hub=runpy.run_path(shutil.which("hub"))
         method,path=sys.argv[2:4]
-        print(json.dumps(hub["hub_api"](method,"/api/v1/checkin/todos"+path,None if method=="GET" else json.load(sys.stdin),timeout=5)))
+        print(json.dumps(hub["hub_api"](method,"/api/v1/checkin/"+(path[5:] if path.startswith("/api/") else "todos"+path),None if method=="GET" else json.load(sys.stdin),timeout=5)))
     else:
         ops=runpy.run_path(shutil.which("gcb-ops"))
         url,token=ops["_resolve_incident_api"]()
@@ -84,12 +84,16 @@ export const make = Effect.gen(function* () {
         if (result.code === 64)
           return yield* new FactoryError({
             status: 400,
-            message: detail ? `${label} rejected the request: ${detail}` : `${label} rejected the requested change.`,
+            message: detail
+              ? `${label} rejected the request: ${detail}`
+              : `${label} rejected the requested change.`,
           });
         if (result.code === 66)
           return yield* new FactoryError({
             status: 404,
-            message: detail ? `${label}: ${detail}` : `${label} could not find this item or action.`,
+            message: detail
+              ? `${label}: ${detail}`
+              : `${label} could not find this item or action.`,
           });
         if (result.code === 75) {
           const message =
@@ -109,11 +113,16 @@ export const make = Effect.gen(function* () {
     }
     return result.stdout;
   });
+  const checkin = (
+    method: "GET" | "PUT",
+    path: "/api/factory/lineup" | "/api/dag/board?summary=1",
+    body?: object,
+  ) => run("python3", ["-I", "-c", request, "hub", method, path], body ? encodeJson(body) : "");
   const todo = (method: "GET" | "POST" | "PATCH", path: string, body?: object) =>
     run("python3", ["-I", "-c", request, "hub", method, path], body ? encodeJson(body) : "");
   const hub = (...args: string[]) => run("hub", [...args, "--json"]);
   const [board, clearBoard] = yield* Effect.cachedInvalidateWithTTL(
-    hub("todos", "board"),
+    checkin("GET", "/api/dag/board?summary=1"),
     "30 seconds",
   );
   const primaryOwner = board.pipe(
@@ -122,6 +131,7 @@ export const make = Effect.gen(function* () {
   );
   return {
     todo,
+    checkin,
     hub,
     board,
     clearBoard,

@@ -2,7 +2,7 @@ import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { list, primaryTaskThread, taskLinks, threadLandmark } from "./GraphSource.ts";
+import { byThread, primaryTaskThread, taskLinks, threadLandmark } from "./GraphSource.ts";
 import { digest } from "./BoardProjection.ts";
 import { decode, type SourceIO } from "./SourceIO.ts";
 import { decodeFields, invalid } from "./ThreadLedger.ts";
@@ -69,10 +69,11 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
     description: string,
     kind: "task" | "errand",
     landmark?: string,
+    threadTitle = title,
   ) {
     const key = "t3-thread:" + threadId;
     // The graph only includes recent completions. Older links still own their threads.
-    const { todos } = yield* io.todo("GET", "?owner=all&status=all").pipe(Effect.flatMap(list));
+    const { todos } = yield* byThread(io, threadId, environmentId, key);
     const prior = todos.find((t) => t.source_key === key);
     if (todos.some((t) => t !== prior && taskLinks(t).some((link) => link.thread_id === threadId)))
       return;
@@ -99,11 +100,13 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
     yield* io
       .todo("POST", "/" + encodeURIComponent(id) + "/threads", {
         thread_id: threadId,
+        thread_title: threadTitle.slice(0, 300),
         environment_id: environmentId,
         role: "primary",
         status: "ready",
       })
       .pipe(Effect.flatMap(receipt));
+    yield* sql`UPDATE orchestration_v2_projection_threads SET is_factory=1 WHERE thread_id=${threadId} AND deleted_at IS NULL`;
     const [threadRow] = yield* sql<{
       interaction_mode: string;
       is_factory: number;
@@ -119,31 +122,50 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
     const rows = yield* sql<{
       thread_id: string;
       title: string;
-    }>`DELETE FROM factory_pending_renames RETURNING thread_id,title`;
+    }>`SELECT thread_id,title FROM factory_pending_renames`;
     if (!rows.length) return;
-    const names = new Map(rows.map((r) => [r.thread_id, threadLandmark(r.title)]));
     const owner = yield* io.primaryOwner;
-    const { todos } = yield* io
-      .todo("GET", "?owner=" + encodeURIComponent(owner) + "&status=all")
-      .pipe(Effect.flatMap(list));
-    for (const t of todos) {
-      if (t.owner !== owner || t.status === "done" || typeof t.revision !== "number") continue;
-      const id = primaryTaskThread(t, environmentId);
-      if (!id) continue;
-      const landmark = names.get(id);
-      if (!landmark || t.landmark?.trim() === landmark) continue;
-      const [thread] = yield* sql<{
-        title: string;
-      }>`SELECT title FROM orchestration_v2_projection_threads
-        WHERE thread_id=${id} AND deleted_at IS NULL AND archived_at IS NULL`;
-      if (!thread || threadLandmark(thread.title) !== landmark) continue;
-      yield* io
-        .todo("PATCH", "/" + encodeURIComponent(t.id), { expected_revision: t.revision, landmark })
-        .pipe(
-          Effect.flatMap(receipt),
-          Effect.catch(() => Effect.logDebug("Task title sync skipped")),
-        );
-    }
+    yield* Effect.forEach(
+      rows,
+      ({ thread_id: id, title }) =>
+        Effect.gen(function* () {
+          const [thread] = yield* sql<{
+            title: string;
+          }>`SELECT title FROM orchestration_v2_projection_threads
+        WHERE thread_id=${id} AND deleted_at IS NULL`;
+          if (thread) {
+            if (thread.title !== title) return;
+            const { todos } = yield* byThread(io, id, environmentId);
+            const landmark = threadLandmark(title);
+            const thread_title = title.slice(0, 300);
+            for (const t of todos) {
+              if (
+                t.owner !== owner ||
+                t.status === "done" ||
+                primaryTaskThread(t, environmentId) !== id
+              )
+                continue;
+              if (typeof t.revision !== "number") return yield* invalid("Missing task revision.");
+              if (
+                (!landmark || landmark === t.landmark) &&
+                thread_title === (t.thread_title ?? t.t3_thread_title)
+              )
+                continue;
+              const { todo } = yield* io
+                .todo("PATCH", "/" + encodeURIComponent(t.id), {
+                  expected_revision: t.revision,
+                  landmark,
+                  thread_title,
+                })
+                .pipe(Effect.flatMap(receipt));
+              if (todo.id !== t.id || todo.owner !== owner)
+                return yield* invalid("Unexpected rename receipt.");
+            }
+          }
+          yield* sql`DELETE FROM factory_pending_renames WHERE thread_id=${id} AND title=${title}`;
+        }).pipe(Effect.catch(() => Effect.logDebug("Task title sync pending"))),
+      { concurrency: 4, discard: true },
+    );
   });
   const register = Effect.fn("CheckInDeliveries.register")(function* (w: Wait) {
     const key = "t3:await:" + digest(environmentId, w.consumer, w.producer, w.name);
@@ -183,9 +205,7 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
   });
   const finishLinked = Effect.fn("CheckInDeliveries.finishLinked")(function* (threadId: string) {
     const primaryOwner = yield* io.primaryOwner;
-    const { todos } = yield* io
-      .todo("GET", "?owner=" + encodeURIComponent(primaryOwner) + "&status=all")
-      .pipe(Effect.flatMap(list));
+    const { todos } = yield* byThread(io, threadId, environmentId);
     for (const task of todos) {
       if (task.owner !== primaryOwner || task.status === "done") continue;
       if (primaryTaskThread(task, environmentId) !== threadId) continue;
@@ -194,6 +214,8 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
         .todo("POST", "/" + encodeURIComponent(task.id) + "/done", {
           expected_revision: task.revision,
           notify_requester: false,
+          thread_id: threadId,
+          environment_id: environmentId,
         })
         .pipe(Effect.flatMap(receipt));
       if (todo.id !== task.id || todo.owner !== primaryOwner || todo.status !== "done")

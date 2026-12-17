@@ -187,6 +187,11 @@ vi.mock("../state/projects", () => ({
     fileMetadata: (input: unknown) => input,
   },
 }));
+vi.mock("../state/focus", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const empty = Atom.make(new Map());
+  return { taskLinks: { forMarkdown: () => empty } };
+});
 vi.mock("../state/server", () => ({ serverEnvironment: {} }));
 vi.mock("../state/session", () => ({
   readEnvironmentScope: () => true,

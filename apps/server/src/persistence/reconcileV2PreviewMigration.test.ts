@@ -114,6 +114,15 @@ describe("V2 preview upgrade", () => {
         [133, "StripStoredToolOutputImageBytes"],
         [134, "RefreshLinkLabelSearchText"],
         [135, "ScheduledTaskGateScript"],
+        [136, "ThreadLedger"],
+        [137, "ThreadAttention"],
+        [138, "ReviewBudget"],
+        [139, "ReviewCycles"],
+        [140, "ThreadStages"],
+        [141, "StageFollowupsAndWaitDeadline"],
+        [142, "SingleWriterFocusAndEventWaits"],
+        [143, "FactoryModeSplit"],
+        [144, "IdempotentFactorySettlements"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

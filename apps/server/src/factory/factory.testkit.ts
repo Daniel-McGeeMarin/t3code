@@ -32,7 +32,7 @@ export const threadLaunchLayer = (launch: ThreadLaunchService["Service"]["launch
   Layer.merge(
     Layer.mock(ManagedProjectFolders)({
       namedProjectsRoot: "/projects",
-      ensureScratchProject: Effect.succeed({ projectId: ProjectId.make("project") }),
+      ensureScratchProject: Effect.succeed({ projectId: ProjectId.make("scratch") }),
     }),
     Layer.succeed(ThreadLaunchService, {
       launch,

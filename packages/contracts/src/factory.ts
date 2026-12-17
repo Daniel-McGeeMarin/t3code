@@ -477,6 +477,7 @@ export const FactoryOpsStrip = Schema.Struct({
   planning: Schema.optionalKey(Schema.Array(ThreadId)),
   shipping: Schema.optionalKey(Schema.Array(ThreadId)),
   reviewActions: Schema.optionalKey(Schema.Array(FocusItem)),
+  readyTotalCount: Schema.optionalKey(Schema.Int),
   readyTasks: Schema.optionalKey(Schema.Array(FocusTask)),
   personalTasks: Schema.optionalKey(Schema.Array(FocusTask)),
   taskLinks: Schema.optionalKey(
@@ -529,6 +530,9 @@ const taskFields = {
   starterPrompt: nullable,
 };
 export const FactoryGraphNode = Schema.Struct({
+  threadTitle: Schema.optionalKey(nullable),
+  detailLoaded: Schema.optionalKey(Schema.Boolean),
+  hasStarterPrompt: Schema.optionalKey(Schema.Boolean),
   owner: Schema.optionalKey(Schema.String),
   domain: Schema.optionalKey(TaskDomain),
   ...taskFields,
@@ -572,7 +576,21 @@ export const FactoryGraphEdge = Schema.Struct({
   kind: Schema.Literals(["blocks", "parent", "retires"]),
 });
 export type FactoryGraphEdge = typeof FactoryGraphEdge.Type;
+export const FactoryClusterCounts = Schema.Record(
+  Schema.String,
+  Schema.Struct({
+    open: Schema.Int,
+    done: Schema.Int,
+    p0: Schema.Int,
+    p1: Schema.Int,
+  }),
+);
 export const FactoryGraphResponse = Schema.Struct({
+  openTotal: Schema.optionalKey(Schema.Int),
+  openCursor: Schema.optionalKey(nullable),
+  completedTotal: Schema.optionalKey(Schema.Int),
+  completedCursor: Schema.optionalKey(nullable),
+  clusterCounts: Schema.optionalKey(FactoryClusterCounts),
   primaryOwner: Schema.optionalKey(Schema.String),
   environmentId: EnvironmentId,
   updatedAt: Schema.String,
@@ -585,6 +603,36 @@ export const FactoryGraphResponse = Schema.Struct({
   sources: FactoryOpsStrip.fields.sources,
 });
 export type FactoryGraphResponse = typeof FactoryGraphResponse.Type;
+
+export const FactorySearchTasksInput = Schema.Struct({
+  environmentId: EnvironmentId,
+  q: Schema.optionalKey(Schema.String),
+  status: Schema.optionalKey(Schema.Literals(["open", "done", "parked", "all"])),
+  domain: Schema.optionalKey(Schema.Literals(["factory", "personal", "all"])),
+  cluster: Schema.optionalKey(Schema.String),
+  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
+  cursor: Schema.optionalKey(Schema.String),
+});
+export type FactorySearchTasksInput = typeof FactorySearchTasksInput.Type;
+export const FactorySearchTasksResult = Schema.Struct({
+  environmentId: EnvironmentId,
+  items: Schema.Array(FactoryGraphNode),
+  total: Schema.Int,
+  nextCursor: nullable,
+  query: Schema.String,
+});
+export type FactorySearchTasksResult = typeof FactorySearchTasksResult.Type;
+export const FactoryGetTaskInput = Schema.Struct({
+  environmentId: EnvironmentId,
+  nodeId: Schema.NonEmptyString,
+});
+export type FactoryGetTaskInput = typeof FactoryGetTaskInput.Type;
+export const FactoryGetTaskResult = Schema.Struct({
+  environmentId: EnvironmentId,
+  node: FactoryGraphNode,
+  edges: Schema.Array(FactoryGraphEdge),
+});
+export type FactoryGetTaskResult = typeof FactoryGetTaskResult.Type;
 
 const tier = Schema.Literals(["1m", "5m", "15m"]);
 export const FactoryGraphReport = Schema.Struct({

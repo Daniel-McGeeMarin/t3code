@@ -7,6 +7,7 @@ import {
   domainCounts,
   factoryClusters,
   graphIndex,
+  mergeTaskPages,
   initialGraphFilter,
   nestedSubtasks,
   revealFilter,
@@ -39,7 +40,7 @@ import {
   WorkflowIcon,
   XIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { readComposerDraftPrompt, useComposerDraftStore } from "../../composerDraftStore";
 import { isElectron } from "../../env";
 import { cn, randomUUID } from "../../lib/utils";
@@ -62,7 +63,14 @@ import { LineupTray } from "./LineupTray";
 import { AstraGraphView } from "./astra/AstraGraphView";
 import { FableGraphView } from "./fable/FableGraphView";
 import { OriginalPlusGraphView } from "./originalPlus/OriginalPlusGraphView";
-import { GraphSearch, TaskDialog, type Creation, type GraphCommands } from "./GraphControls";
+import { useTaskPages } from "../../hooks/useTaskPages";
+import {
+  GraphSearchContext,
+  GraphSearch,
+  TaskDialog,
+  type Creation,
+  type GraphCommands,
+} from "./GraphControls";
 import { GraphSkinSelect } from "./GraphSkinSelect";
 import {
   readStoredGraphSkin,
@@ -310,7 +318,7 @@ function GraphSession({
       </>
     );
   return (
-    <LoadedGraph
+    <PagedGraph
       data={data}
       readOnly={
         !operate || !connected.includes(environmentId) || data.sources.checkin.status !== "fresh"
@@ -331,6 +339,111 @@ function memoGraphIndex(data: FactoryGraphResponse): GraphIndex {
   const built = graphIndex(data);
   graphIndexCache.set(data, built);
   return built;
+}
+
+function PagedGraph(props: Parameters<typeof LoadedGraph>[0]) {
+  const gt = useGT();
+  const { data, selected } = props;
+  const { environmentId } = data;
+  const [q, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const [done, setDone] = useState(false);
+  const openPage = useTaskPages(
+    { environmentId, status: "open", limit: 100 },
+    open ? (data.openCursor ?? "") : null,
+  );
+  const donePage = useTaskPages(
+    { environmentId, status: "done", limit: 100 },
+    done ? (data.completedCursor ?? "") : null,
+  );
+  const results = useTaskPages({ environmentId, q, status: "all" }, q ? "" : null);
+  const initial = selected ? memoGraphIndex(data).tasks.get(selected) : null;
+  const needsDetail = !!selected && (!initial || initial.detailLoaded === false);
+  const detail = useEnvironmentQuery(
+    needsDetail && selected
+      ? focusEnvironment.getTask({ environmentId, input: { environmentId, nodeId: selected } })
+      : null,
+  );
+  // oxlint-disable-next-line t3code/no-manual-memo -- Keep the graph index stable during inspector-only changes.
+  const graph = useMemo(
+    () =>
+      mergeTaskPages(data, [...openPage.items, ...donePage.items, ...results.items], detail.data),
+    [data, openPage.items, donePage.items, results.items, detail.data],
+  );
+  const controls = (
+    label: string,
+    total: number | undefined,
+    page: ReturnType<typeof useTaskPages>,
+    start?: () => void,
+  ) => (
+    <div className="flex shrink-0 items-center gap-1.5">
+      <span>
+        {label} {total}
+      </span>
+      {page.error ? (
+        <Button size="xs" variant="ghost" onClick={page.retry}>{gt`Retry`}</Button>
+      ) : start || page.more || page.loading ? (
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={page.loading}
+          onClick={start ?? page.more ?? undefined}
+        >
+          {page.loading ? gt`Loading` : gt`Load more`}
+        </Button>
+      ) : null}
+    </div>
+  );
+  return (
+    <GraphSearchContext.Provider value={setQuery}>
+      <LoadedGraph
+        {...props}
+        data={graph}
+        selected={needsDetail && !detail.data ? null : selected}
+      />
+      {needsDetail && !detail.data ? (
+        <div role="status" className="flex shrink-0 items-center justify-center gap-2 p-2 text-xs">
+          {detail.error ?? gt`Loading tasks…`}
+          {detail.error && <Button size="xs" onClick={detail.refresh}>{gt`Retry`}</Button>}
+          <Button size="xs" variant="ghost" onClick={() => props.onPick()}>{gt`Dismiss`}</Button>
+        </div>
+      ) : null}
+      {q ||
+      data.openTotal !== undefined ||
+      data.completedTotal !== undefined ||
+      data.openCursor ||
+      data.completedCursor ? (
+        <div
+          data-graph-pages=""
+          className="flex shrink-0 items-center justify-center gap-4 overflow-x-auto border-t border-border px-2 py-1 text-xs text-muted-foreground tabular-nums"
+        >
+          {q ? (
+            controls(gt`Search results`, results.total, results)
+          ) : (
+            <>
+              {controls(
+                gt`Open`,
+                data.openTotal ?? data.nodes.length,
+                openPage,
+                !open && (data.openCursor || (data.openTotal ?? 0) > data.nodes.length)
+                  ? () => setOpen(true)
+                  : undefined,
+              )}
+              {controls(
+                gt`Done`,
+                data.completedTotal ?? data.completedNodes.length,
+                donePage,
+                !done &&
+                  (data.completedCursor || (data.completedTotal ?? 0) > data.completedNodes.length)
+                  ? () => setDone(true)
+                  : undefined,
+              )}
+            </>
+          )}
+        </div>
+      ) : null}
+    </GraphSearchContext.Provider>
+  );
 }
 
 function LoadedGraph({

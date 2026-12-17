@@ -14450,5 +14450,7 @@
   "fff0c93a039dac1d": [["hours"], "h ", ["minutes"], "m"],
   "fff1c3d17603f394": "Este provedor aceita um ID de revisor, mas não consegue listar candidatos.",
   "fff5e69a22e33d9f": "A new agent that reports back to the parent chat.",
-  "fffee9da1a1944db": "A preferência do dispositivo foi salva. Atualize os servidores de ambientes antigos para aplicar a configuração neles."
+  "fffee9da1a1944db": "A preferência do dispositivo foi salva. Atualize os servidores de ambientes antigos para aplicar a configuração neles.",
+  "30c2f663667ff184": "Search completed tasks",
+  "7c61e51cfc93c4b2": "Show more tasks"
 }

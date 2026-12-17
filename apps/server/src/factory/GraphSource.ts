@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   FactoryGraphEdge,
+  FactoryClusterCounts,
   FactoryGraphResponse,
   ThreadId,
   taskDomain,
@@ -34,6 +35,10 @@ export const todo = Schema.Struct({
   summary: text,
   notes: text,
   t3_summary: text,
+  thread_title: text,
+  t3_thread_title: text,
+  detail_loaded: Schema.optional(Schema.Boolean),
+  has_starter_prompt: Schema.optional(Schema.Boolean),
   t3_status: text,
   done_at: text,
   completed_at: text,
@@ -63,6 +68,12 @@ const readGraph = decode(
   Schema.Struct({
     ok: Schema.Literal(true),
     generated_at: text,
+    summary: Schema.optional(Schema.Boolean),
+    open_total: Schema.optional(Schema.Int),
+    open_cursor: text,
+    completed_total: Schema.optional(Schema.Int),
+    completed_cursor: text,
+    cluster_counts: Schema.optional(FactoryClusterCounts),
     nodes: Schema.Array(todo),
     completed: Schema.optional(Schema.Array(todo)),
     completed_nodes: Schema.optional(Schema.Array(todo)),
@@ -79,31 +90,77 @@ export const list = decode(
 );
 export const receipt = decode("Check-In", Schema.Struct({ ok: Schema.Literal(true), todo }));
 
-export const load = Effect.fn("FactoryGraph.load")(function* (io: SourceIO) {
-  return yield* io.todo("GET", "/graph?include_parked=1&completed_limit=250").pipe(
-    Effect.flatMap(readGraph),
+export const searchPage = decode(
+  "Check-In search",
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    items: Schema.Array(todo),
+    total: Schema.Int,
+    next_cursor: Schema.NullOr(Schema.String),
+    query: Schema.String,
+  }),
+);
+
+export const byThread = (
+  io: SourceIO,
+  threadId: string,
+  environmentId: EnvironmentId,
+  sourceKey?: string,
+) => {
+  const params = new URLSearchParams({
+    thread_id: threadId,
+    environment_id: environmentId,
+    include_done: "1",
+  });
+  if (sourceKey) params.set("source_key", sourceKey);
+  return io.todo("GET", "/by-thread?" + params).pipe(
     Effect.catchIf(
-      (error) => error.status !== 401,
-      () =>
-        io.hub("todos", "list", "--owner", "all", "--status", "all").pipe(
-          Effect.flatMap(list),
-          Effect.map(({ todos }): Effect.Success<ReturnType<typeof readGraph>> => ({
-            ok: true,
-            nodes: todos.filter((t) => t.status !== "done"),
-            completed: todos
-              .filter((t) => t.status === "done")
-              .toSorted((a, b) =>
-                (b.done_at ?? b.updated_at ?? "").localeCompare(a.done_at ?? a.updated_at ?? ""),
-              )
-              .slice(0, 250),
-            edges: [],
-          })),
-        ),
+      (error) => error.status === 404,
+      () => io.todo("GET", "?owner=all&status=all"),
     ),
+    Effect.flatMap(list),
   );
+};
+
+export const load = Effect.fn("FactoryGraph.load")(function* (
+  io: SourceIO,
+  includeIds: readonly string[] = [],
+  completedCursor?: string,
+  completedLimit = 50,
+) {
+  const include = includeIds.length ? "&include_ids=" + includeIds.join(",") : "";
+  const cursor = completedCursor ? "&completed_cursor=" + encodeURIComponent(completedCursor) : "";
+  return yield* io
+    .todo(
+      "GET",
+      "/graph?include_parked=1&summary=1&open_limit=500&completed_limit=" +
+        completedLimit +
+        include +
+        cursor,
+    )
+    .pipe(
+      Effect.flatMap(readGraph),
+      Effect.catchIf(
+        (error) => error.status === 404,
+        () =>
+          io.hub("todos", "list", "--owner", "all", "--status", "all").pipe(
+            Effect.flatMap(list),
+            Effect.map(({ todos }): Effect.Success<ReturnType<typeof readGraph>> => ({
+              ok: true,
+              nodes: todos.filter((t) => t.status !== "done"),
+              completed: todos
+                .filter((t) => t.status === "done")
+                .toSorted((a, b) =>
+                  (b.done_at ?? b.updated_at ?? "").localeCompare(a.done_at ?? a.updated_at ?? ""),
+                ),
+              edges: [],
+            })),
+          ),
+      ),
+    );
 });
 
-type Source = Effect.Success<ReturnType<typeof load>>;
+export type Source = Effect.Success<ReturnType<typeof load>>;
 
 export function threadLandmark(title: string) {
   const name = compact(title, 32).trim();
@@ -124,11 +181,13 @@ export function taskLinks(t: Todo) {
 // Only the current execution (or its legacy primary link) owns completion.
 // A thread in the related list may belong to a different machine or a past cycle.
 export function primaryTaskThread(t: Todo, environmentId: EnvironmentId) {
-  const link = t.execution?.thread_id
-    ? t.execution
-    : t.t3_thread_id
+  const explicit = t.t3_threads?.find((l) => l.role === "primary");
+  const legacy =
+    t.t3_thread_id &&
+    !t.t3_threads?.some((l) => l.thread_id === t.t3_thread_id && l.role && l.role !== "primary")
       ? { thread_id: t.t3_thread_id, environment_id: t.t3_environment_id }
-      : t.t3_threads?.find((l) => l.role === "primary");
+      : null;
+  const link = t.execution?.thread_id ? t.execution : (explicit ?? legacy);
   if (!link?.thread_id) return null;
   const machine =
     link.environment_id ??
@@ -157,6 +216,7 @@ export function tasks(source: Source) {
 
 export interface LocalThread {
   id: string;
+  title?: string;
   project: string | null;
   status: string;
   stage: ThreadStage | null;
@@ -187,6 +247,7 @@ export function project(
   updatedAt: string,
   local: ReadonlyMap<string, LocalThread>,
   includeParked: boolean,
+  neighborhood = false,
 ) {
   const records = tasks(source).filter(
     (t) => t.status === "done" || includeParked || t.triage_state !== "parked",
@@ -196,7 +257,7 @@ export function project(
   const next = new Map<string, Set<string>>();
   const previous = new Map<string, Set<string>>();
   function add(from: string, to: string, kind: FactoryGraphEdge["kind"]) {
-    if (from === to || !indexed.has(from) || !indexed.has(to)) return;
+    if (from === to || (!neighborhood && (!indexed.has(from) || !indexed.has(to)))) return;
     edges.set(JSON.stringify([from, to, kind]), { from, to, kind });
     if (kind !== "blocks") return;
     const targets = next.get(from) ?? new Set<string>();
@@ -227,7 +288,8 @@ export function project(
     const primary = primaryTaskThread(t, environmentId);
     const link = attempt?.thread_id
       ? links[0]
-      : (links.find((l) => l.thread_id === primary && local.has(l.thread_id)) ??
+      : (t.t3_threads?.find((l) => l.role === "primary") ??
+        links.find((l) => l.thread_id === primary && local.has(l.thread_id)) ??
         links.find(
           (l) =>
             (!l.environment_id || l.environment_id === environmentId) && local.has(l.thread_id),
@@ -257,6 +319,16 @@ export function project(
     }
     (complete ? completedNodes : nodes).push({
       ...taskFields(t),
+      detailLoaded: t.detail_loaded !== false,
+      hasStarterPrompt: Boolean(
+        t.has_starter_prompt || t.starter_prompt?.trim() || t.context_packet?.trim(),
+      ),
+      threadTitle:
+        thread?.title ||
+        t.thread_title ||
+        t.t3_thread_title ||
+        t.t3_threads?.find((l) => l.role === "primary")?.thread_title ||
+        null,
       domain: taskDomain(t),
       ...(t.owner ? { owner: t.owner } : {}),
       status: t.status,
@@ -317,6 +389,11 @@ export function project(
   return {
     nodes,
     completedNodes,
+    ...(source.open_total !== undefined ? { openTotal: source.open_total } : {}),
+    ...(source.open_cursor !== undefined ? { openCursor: source.open_cursor } : {}),
+    ...(source.completed_total !== undefined ? { completedTotal: source.completed_total } : {}),
+    ...(source.completed_cursor !== undefined ? { completedCursor: source.completed_cursor } : {}),
+    ...(source.cluster_counts ? { clusterCounts: source.cluster_counts } : {}),
     edges: [...edges.values()],
     leverageRanking: (
       source.leverage_ranking ??

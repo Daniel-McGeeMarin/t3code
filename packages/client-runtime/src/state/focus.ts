@@ -72,17 +72,28 @@ export function preferredWeightedEnvironment(
 
 export function preferredGraphEnvironment(
   servers: readonly FocusServer[],
-  primary: EnvironmentId | null,
+  fallback: EnvironmentId | null,
   settings: {
     readonly loadBalancingEnabled: boolean;
     readonly loadBalancingWeights: Readonly<Record<string, number>>;
   },
+  configs?: ReadonlyMap<EnvironmentId, { readonly environment: { readonly alwaysOn?: boolean } }>,
 ) {
+  const alwaysOn = servers.filter((s) => configs?.get(s.environmentId)?.environment.alwaysOn);
+  const primary =
+    alwaysOn.find((s) => s.status === "live")?.environmentId ??
+    alwaysOn[0]?.environmentId ??
+    fallback;
   const live = servers
     .filter((server) => server.status === "live")
     .map((server) => server.environmentId);
   const preferred = settings.loadBalancingEnabled
-    ? preferredWeightedEnvironment(live, settings.loadBalancingWeights, primary)
+    ? (preferredWeightedEnvironment(live, settings.loadBalancingWeights, primary) ??
+      preferredWeightedEnvironment(
+        servers.map((s) => s.environmentId),
+        settings.loadBalancingWeights,
+        primary,
+      ))
     : null;
   return (
     preferred ??

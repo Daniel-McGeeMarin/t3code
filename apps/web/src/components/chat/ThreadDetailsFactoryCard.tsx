@@ -43,7 +43,7 @@ export function useFactoryRegenerateButton(thread: EnvironmentThreadShell | null
   const regenerate = async () => {
     if (busy) return;
     setBusy(true);
-    try {
+    const run = async () => {
       const result = await command(request);
       if (result._tag === "Success" && result.value.threadId) {
         await navigate({
@@ -61,9 +61,8 @@ export function useFactoryRegenerateButton(thread: EnvironmentThreadShell | null
           ? failure.message
           : "Check the latest graph before trying again.",
       });
-    } finally {
-      setBusy(false);
-    }
+    };
+    await run().finally(() => setBusy(false));
   };
   return (
     <Button type="button" size="xs" variant="outline" disabled={busy} onClick={regenerate}>
@@ -95,6 +94,17 @@ export function ThreadDetailsFactoryCard({
     link ? focusEnvironment.graph({ environmentId: graphEnvId }) : null,
   );
 
+  const summary =
+    graphResult.data?.nodes.find((node) => node.id === link?.nodeId) ??
+    graphResult.data?.completedNodes.find((node) => node.id === link?.nodeId);
+  const detail = useEnvironmentQuery(
+    link && !summary
+      ? focusEnvironment.getTask({
+          environmentId: graphEnvId,
+          input: { environmentId: graphEnvId, nodeId: link.nodeId },
+        })
+      : null,
+  );
   if (!link && (!thread || !isFactoryThread(thread, servers))) return null;
 
   const rosterKey = threadRosterKey(
@@ -105,7 +115,7 @@ export function ThreadDetailsFactoryCard({
   const canAdd = !inLineup && rosterHasOpenSlot(lineup.roster);
   const graph = graphResult.data;
   const allNodes = graph ? [...graph.nodes, ...graph.completedNodes] : [];
-  const node = allNodes.find((entry) => entry.id === link?.nodeId);
+  const node = summary ?? detail.data?.node;
   const children = graph && link ? allNodes.filter((entry) => entry.parentId === link.nodeId) : [];
   const openChildren = children.filter((entry) => entry.status !== "done").length;
   const doneChildren = children.length - openChildren;

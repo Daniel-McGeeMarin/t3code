@@ -1,5 +1,6 @@
 import { CommandId, type EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Cache from "effect/Cache";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
@@ -23,7 +24,12 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
   const runner = yield* ProcessRunner.ProcessRunner;
   const io = yield* SourceIO.make;
   const deliveries = yield* CheckInDeliveries.make(environmentId, io);
-  const [graphSnapshot] = yield* Effect.cachedInvalidateWithTTL(GraphSource.load(io), "15 seconds");
+
+  const graphSnapshots = yield* Cache.make({
+    capacity: 1,
+    timeToLive: "15 seconds",
+    lookup: (ids: string) => GraphSource.load(io, ids.split(",")),
+  });
   const enroll = yield* ManualIntake.make(deliveries);
   const settle = Effect.fn("FactoryWorker.settle")(function* (
     threadId: string,
@@ -168,8 +174,13 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
         AND json_extract(t.payload_json, '$.settledAt') IS NULL
       ORDER BY s.updated_at, s.rowid LIMIT 50`;
     if (stageWaits.length > 0) {
-      const doneTodos = stageWaits.some((w) => w.waiting_on_kind === "todo")
-        ? yield* graphSnapshot.pipe(
+      const ids = stageWaits.flatMap((w) =>
+        w.waiting_on_kind === "todo" && /^[a-zA-Z0-9_-]{1,128}$/.test(w.waiting_on_ref.trim())
+          ? [w.waiting_on_ref.trim()]
+          : [],
+      );
+      const doneTodos = ids.length
+        ? yield* Cache.get(graphSnapshots, ids.join(",")).pipe(
             Effect.map(
               (data) =>
                 new Set(

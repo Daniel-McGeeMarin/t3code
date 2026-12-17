@@ -4289,7 +4289,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             insetIsNative: usesNativeAutomaticInsets,
           });
     const previous = reportedReplyTopRef.current;
-    if (previous?.rowId === next?.rowId && previous?.viewOffset === next?.viewOffset) return;
+    const sameRow = previous?.rowId === next?.rowId;
+    const sameOffset = previous?.viewOffset === next?.viewOffset;
+    if (sameRow && sameOffset) return;
     reportedReplyTopRef.current = next;
     onReplyTopChange?.(next);
   };

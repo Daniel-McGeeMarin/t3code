@@ -5,6 +5,10 @@ import {
   FactoryCapsule,
   FactoryGraphResponse,
   FactoryGraphReport,
+  FactorySearchTasksResult,
+  type FactorySearchTasksInput,
+  FactoryGetTaskResult,
+  type FactoryGetTaskInput,
   type FactoryGraphAction,
   FactoryGraphActionResult,
   type FactoryOpsAction,
@@ -267,6 +271,45 @@ export function createFocusEnvironmentAtoms<R, E>(
           includeParked: input?.includeParked ?? true,
         },
       }),
+    searchTasks: createEnvironmentQueryAtomFamily(runtime, {
+      label: "focus:searchTasks",
+      staleTimeMs: 15_000,
+      refreshTrigger: ({ environmentId }) => graphVersion(environmentId),
+      execute: (input: FactorySearchTasksInput) => {
+        const params = new URLSearchParams();
+        for (const [key, value] of Object.entries(input))
+          if (value !== undefined) params.set(key, String(value));
+        return requestFocus("graph/search?" + params, FactorySearchTasksResult).pipe(
+          Effect.filterOrFail(
+            (result) => result.environmentId === input.environmentId,
+            () =>
+              new FocusRequestError({
+                status: 409,
+                message: "The results belong to another server.",
+              }),
+          ),
+        );
+      },
+    }),
+    getTask: createEnvironmentQueryAtomFamily(runtime, {
+      label: "focus:getTask",
+      staleTimeMs: 15_000,
+      refreshTrigger: ({ environmentId }) => graphVersion(environmentId),
+      execute: ({ environmentId, nodeId }: FactoryGetTaskInput) =>
+        requestFocus(
+          "graph/task?" + new URLSearchParams({ environmentId, nodeId }),
+          FactoryGetTaskResult,
+        ).pipe(
+          Effect.filterOrFail(
+            (result) => result.environmentId === environmentId && result.node.id === nodeId,
+            () =>
+              new FocusRequestError({
+                status: 409,
+                message: "The detail belongs to another task.",
+              }),
+          ),
+        ),
+    }),
     graphReport: createEnvironmentQueryAtomFamily(runtime, {
       label: "focus:graphReport",
       staleTimeMs: 15_000,

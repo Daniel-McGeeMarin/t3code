@@ -69,7 +69,7 @@ export function AstraGraphView(props: GraphSkinProps) {
     const result = await commands.submit({
       ...graphSubject(environmentId, node),
       action: "start",
-      starterPrompt: node.starterPrompt?.trim() || null,
+      ...(node.detailLoaded === false ? {} : { starterPrompt: node.starterPrompt?.trim() || null }),
       ...(projectId ? { projectId } : {}),
     });
     if (result?.threadId) onOpenChat({ environmentId, threadId: result.threadId }, result.draft);

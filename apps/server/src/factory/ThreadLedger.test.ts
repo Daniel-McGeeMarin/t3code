@@ -1,3 +1,4 @@
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { it, expect } from "@effect/vitest";
 import {
   AuthOrchestrationReadScope,
@@ -9,6 +10,8 @@ import {
   AuthOrchestrationOperateScope,
   DecisionHits,
   FactoryGraphResponse,
+  FactoryGetTaskResult,
+  FactorySearchTasksResult,
   FactoryOpsStrip,
   FactoryRecall,
 } from "@t3tools/contracts";
@@ -206,25 +209,31 @@ const layer = Layer.mergeAll(
     run: ({ args }) =>
       Effect.succeed({
         ...successfulProcess,
+        code:
+          args[3] === "hub" && args[5] !== "/a" && args[5] !== "/api/dag/board?summary=1"
+            ? ChildProcessSpawner.ExitCode(66)
+            : successfulProcess.code,
         stdout:
-          args[1] === "board"
-            ? JSON.stringify({ ok: true, owner: "alice" })
-            : args[1] === "list"
-              ? JSON.stringify({
-                  ok: true,
-                  todos: [
-                    { id: "a", title: "First", kind: "lever", status: "ready" },
-                    {
-                      id: "b",
-                      title: "Second",
-                      kind: "goal",
-                      priority: "p0",
-                      status: "ready",
-                      blocked_by: [{ id: "a", title: "First" }],
-                    },
-                  ],
-                })
-              : "{}",
+          args[5] === "/a"
+            ? JSON.stringify({ ok: true, todo: { id: "a", title: "First", status: "ready" } })
+            : args[5] === "/api/dag/board?summary=1"
+              ? JSON.stringify({ ok: true, owner: "alice" })
+              : args[1] === "list"
+                ? JSON.stringify({
+                    ok: true,
+                    todos: [
+                      { id: "a", title: "First", kind: "lever", status: "ready" },
+                      {
+                        id: "b",
+                        title: "Second",
+                        kind: "goal",
+                        priority: "p0",
+                        status: "ready",
+                        blocked_by: [{ id: "a", title: "First" }],
+                      },
+                    ],
+                  })
+                : "{}",
       }),
   }),
   layerEnvironmentAuth("factory-routes-"),
@@ -325,6 +334,18 @@ it.effect(
       const board = yield* Effect.promise(() => strip.json()).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(FactoryOpsStrip)),
       );
+      const scope = "?environmentId=" + encodeURIComponent(board.environmentId);
+      for (const [path, schema] of [
+        ["graph/search" + scope + "&q=First&limit=1", FactorySearchTasksResult],
+        ["graph/task" + scope + "&nodeId=a", FactoryGetTaskResult],
+      ] as const) {
+        expect((yield* call(path, undefined, null)).status).toBe(401);
+        const response = yield* call(path);
+        expect(response.status).toBe(200);
+        expect(Schema.is(schema)(yield* Effect.promise(() => response.json()))).toBe(true);
+      }
+      expect((yield* call("graph/task" + scope + "&nodeId=..")).status).toBe(400);
+      expect((yield* call("graph/search" + scope + "&limit=0")).status).toBe(400);
       const item = board.needsYou[0]!;
       const action = {
         environmentId: board.environmentId,
@@ -488,6 +509,17 @@ it.effect(
         });
         yield* stages.initialize(chatId, "working");
         expect(yield* stages.instructions(chatId)).toBe("");
+        // A task can be linked after creation. Later thread events must keep its mode.
+        yield* sql`UPDATE orchestration_v2_projection_threads SET is_factory=1 WHERE thread_id=${chatId}`;
+        yield* engine.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("chat:rename"),
+          threadId: chatId,
+          title: "Linked chat",
+        });
+        expect(
+          yield* sql`SELECT is_factory FROM orchestration_v2_projection_threads WHERE thread_id=${chatId}`,
+        ).toEqual([{ is_factory: 1 }]);
         expect(
           (yield* engine.getThreadProjection(threadId)).messages
             .filter((m) => m.role === "user")

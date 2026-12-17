@@ -2944,3 +2944,11 @@ code {
     animation: none;
   }
 }
+
+/* A scrolling layer in the fixed header needs opaque pixels even with a glass sidebar. */
+.pipeline-surface {
+  background-color: rgb(
+    from color-mix(in srgb, var(--sidebar) 94%, var(--color-status-attention, currentColor) 6%) r g
+      b / 1
+  );
+}

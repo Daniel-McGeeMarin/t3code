@@ -31,8 +31,10 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { steadyFocusThreadShellsAtom } from "../../state/threads";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
 import { useGT, useMessages } from "gt-react-native";
-import { useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { useEnvironmentQuery } from "../../state/query";
+import type { FactoryGraphNode } from "@t3tools/contracts";
+import { Pressable, Text, TextInput, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { cn } from "../../lib/cn";
@@ -366,22 +368,31 @@ export function ThreadFocusShelf({
   }
   if (kind === "recent")
     return (
-      <ThreadShelfButton
-        pane={pane}
-        label={gt`Recently done`}
-        accessibilityHint={
-          item.recent?.expanded
-            ? gt`Collapses the finished Factory chats.`
-            : gt`Expands the finished Factory chats.`
-        }
-        count={
-          view.settled.length || !item.recent?.older
-            ? `(${view.settled.length}${item.recent?.older ? "+" : ""})`
-            : null
-        }
-        expanded={item.recent?.expanded === true}
-        onToggle={focus.toggleRecent}
-      />
+      <View>
+        <ThreadShelfButton
+          pane={pane}
+          label={gt`Recently done`}
+          accessibilityHint={
+            item.recent?.expanded
+              ? gt`Collapses the finished Factory chats.`
+              : gt`Expands the finished Factory chats.`
+          }
+          count={
+            view.settled.length || !item.recent?.older
+              ? `(${view.settled.length}${item.recent?.older ? "+" : ""})`
+              : null
+          }
+          expanded={item.recent?.expanded === true}
+          onToggle={focus.toggleRecent}
+        />
+        {item.recent?.expanded && focus.environmentId ? (
+          <DoneTasks
+            key={focus.environmentId}
+            environmentId={focus.environmentId}
+            visible={view.settled.slice(0, item.recent.limit)}
+          />
+        ) : null}
+      </View>
     );
   if (kind === "recentMore") {
     const hidden = view.settled.length - (item.recent?.limit ?? 0);
@@ -886,6 +897,97 @@ function MobileTask({
         <Text accessibilityLiveRegion="polite" className="pb-2 text-xs text-danger-foreground">
           {failure}
         </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function DoneTasks({
+  environmentId,
+  visible,
+}: {
+  environmentId: EnvironmentId;
+  visible: readonly EnvironmentThreadShell[];
+}) {
+  const gt = useGT();
+  const navigation = useNavigation();
+  const [text, setText] = useState("");
+  const [{ q, cursor, previous }, setPage] = useState<{
+    q: string;
+    cursor: string | null;
+    previous: readonly FactoryGraphNode[];
+  }>({ q: "", cursor: null, previous: [] });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Debounce the history request while typing.
+  useEffect(() => {
+    if (q === text.trim()) return;
+    const timer = setTimeout(() => setPage({ q: text.trim(), cursor: null, previous: [] }), 200);
+    return () => clearTimeout(timer);
+  }, [text, q]);
+  const page = useEnvironmentQuery(
+    focusEnvironment.searchTasks({
+      environmentId,
+      input: {
+        environmentId,
+        status: "done",
+        domain: "factory",
+        limit: 20,
+        q,
+        ...(cursor ? { cursor } : {}),
+      },
+    }),
+  );
+  const items = [...previous, ...(page.data?.items ?? [])];
+  const next = page.data?.nextCursor;
+  return (
+    <View className="px-3">
+      <TextInput
+        value={text}
+        onChangeText={setText}
+        placeholder={gt`Search completed tasks`}
+        accessibilityLabel={gt`Search completed tasks`}
+        className="min-h-[44px] rounded-lg bg-secondary px-3 text-sm text-foreground"
+      />
+      {items
+        .filter(
+          (node) =>
+            q ||
+            !visible.some(
+              (thread) =>
+                thread.id === node.threadId &&
+                thread.environmentId === (node.environmentId ?? environmentId),
+            ),
+        )
+        .map((node) => (
+          <Pressable
+            key={node.id}
+            accessibilityRole="button"
+            className="min-h-[44px] justify-center px-2 active:bg-secondary"
+            onPress={() =>
+              navigation.navigate("TaskGraph", { environmentId, nodeId: node.id, explicit: true })
+            }
+          >
+            <Text numberOfLines={1} className="text-sm text-foreground">
+              {node.landmark || node.title}
+            </Text>
+            {node.threadTitle && node.threadTitle !== node.title && (
+              <Text numberOfLines={1} className="text-xs text-foreground-muted">
+                {node.threadTitle}
+              </Text>
+            )}
+          </Pressable>
+        ))}
+      {page.error || (next && next !== cursor) ? (
+        <Pressable
+          accessibilityRole="button"
+          className="min-h-[44px] justify-center"
+          onPress={() =>
+            page.error ? page.refresh() : setPage({ q, cursor: next ?? null, previous: items })
+          }
+        >
+          <Text className="text-xs text-foreground-muted">
+            {page.error ? gt`Retry` : gt`Show more tasks`}
+          </Text>
+        </Pressable>
       ) : null}
     </View>
   );

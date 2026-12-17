@@ -1013,7 +1013,7 @@ export function TaskGraphTimeline({
     const result = await actions.submit({
       ...graphSubject(environmentId, node),
       action: "start",
-      starterPrompt: node.starterPrompt?.trim() || null,
+      ...(node.detailLoaded === false ? {} : { starterPrompt: node.starterPrompt?.trim() || null }),
       ...(projectId ? { projectId } : {}),
     });
     if (result?.threadId) actions.open({ environmentId, threadId: result.threadId }, result.draft);

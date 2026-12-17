@@ -14,6 +14,7 @@ import {
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -40,6 +41,8 @@ import { compact, encodeJson, FactoryError, invalid, nowIso } from "./ThreadLedg
 export type GraphAction =
   | (Exclude<FactoryGraphAction, { generation: string }> & {
       completionNote?: string;
+      primaryCaller?: ThreadId;
+      unlockFromLineup?: boolean;
       reparent?: boolean;
     })
   | {
@@ -172,6 +175,7 @@ function taskModel(
 const makeLaunchDefaults = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const folders = yield* ManagedProjectFolders;
+  const fs = yield* FileSystem.FileSystem;
   const settings = yield* ServerSettingsService;
   return Effect.fn("GraphActions.launchDefaults")(function* (task: {
     workspace: string;
@@ -185,21 +189,30 @@ const makeLaunchDefaults = Effect.gen(function* () {
     );
     const selected = task.projectId ?? null;
     const workspace = task.workspace;
-    const [project] = yield* sql<{ id: string; model: string | null }>`
-      SELECT p.project_id id, p.default_model_selection_json model
+    const candidates = yield* sql<{ id: string; root: string; model: string | null }>`
+      SELECT p.project_id id, p.workspace_root root, p.default_model_selection_json model,
+        (${workspace} <> '' AND (lower(p.title)=lower(${workspace}) OR p.workspace_root=${workspace} OR
+          (instr(${workspace},'/')=0 AND instr(${workspace},char(92))=0 AND
+           lower(substr(replace(p.workspace_root,char(92),'/'),-length(${workspace})-1))=lower('/'||${workspace})))) AS matches_workspace,
+        p.project_id=(SELECT project_id FROM orchestration_v2_projection_threads
+          WHERE thread_id=${task.previousThreadId ?? null} AND deleted_at IS NULL) AS matches_previous
       FROM projection_projects p
       WHERE p.deleted_at IS NULL AND p.archived_at IS NULL
-        AND (${selected} IS NULL OR p.project_id=${selected})
-      ORDER BY (${workspace} <> '' AND (lower(p.title)=lower(${workspace}) OR p.workspace_root=${workspace} OR
-        lower(substr(p.workspace_root,-length(${workspace})-1))=lower('/'||${workspace}))) DESC,
-        (p.project_id=(SELECT project_id FROM orchestration_v2_projection_threads
-          WHERE thread_id=${task.previousThreadId ?? null} AND deleted_at IS NULL)) DESC,
-        p.created_at,p.project_id LIMIT 1`;
+        AND (p.project_id=${selected} OR (${selected} IS NULL AND (matches_workspace OR matches_previous)))
+      ORDER BY matches_workspace DESC, matches_previous DESC, p.created_at, p.project_id`;
+    const project = Option.getOrUndefined(
+      yield* Effect.findFirst(candidates, ({ root }) =>
+        fs.stat(root).pipe(
+          Effect.map((info) => info.type === "Directory"),
+          Effect.orElseSucceed(() => false),
+        ),
+      ),
+    );
     if (task.projectId && !project)
-      return yield* invalid("The selected workspace is no longer available.");
-    const projectId = project
-      ? ProjectId.make(project.id)
-      : (selected ?? (yield* scratch).projectId);
+      return yield* invalid(
+        "The selected workspace is unavailable. Choose an existing project directory.",
+      );
+    const projectId = project ? ProjectId.make(project.id) : (yield* scratch).projectId;
     const current = yield* settings.getSettings.pipe(
       Effect.mapError(
         (cause) =>
@@ -237,6 +250,12 @@ export const make = Effect.fn("GraphActions.make")(function* (
   const stages = yield* ThreadStages.make;
   const defaults = yield* makeLaunchDefaults;
   const workflows = yield* Workflows.Workflows;
+  const linkedTitle = Effect.fn("GraphActions.linkedTitle")(function* (threadId: ThreadId) {
+    const [row] = yield* sql<{
+      title: string;
+    }>`SELECT title FROM orchestration_v2_projection_threads WHERE thread_id=${threadId} AND deleted_at IS NULL`;
+    return row?.title.slice(0, 300);
+  });
   const get = Effect.fn("GraphActions.get")(function* (id: string) {
     const r = yield* io.todo("GET", "/" + id).pipe(Effect.flatMap(receipt));
     if (r.todo.id !== id) return yield* conflict();
@@ -263,7 +282,13 @@ export const make = Effect.fn("GraphActions.make")(function* (
     task: Todo,
     environmentId: FactoryGraphAction["environmentId"],
   ) {
-    const graph = projectGraph(yield* load(io), environmentId, yield* nowIso, new Map(), true);
+    const graph = projectGraph(
+      yield* load(io, [task.id]),
+      environmentId,
+      yield* nowIso,
+      new Map(),
+      true,
+    );
     const node = graph.nodes.find((n) => n.id === task.id);
     if (!node && task.status !== "done") return yield* conflict();
     const ids = new Set(node?.unlocksIds);
@@ -533,11 +558,14 @@ export const make = Effect.fn("GraphActions.make")(function* (
     }
     const working = regenerate ? task.mode === "ship" : !!prompt;
     const status = working ? "working" : "ready";
+    const thread_title =
+      (yield* linkedTitle(threadId)) ?? (task.landmark || task.title).slice(0, 300);
     let linkedTask = task;
     if (regenerate) {
       const { todo } = yield* io
         .todo("POST", "/" + nodeId + "/threads", {
           ...currentRevision(task),
+          thread_title,
           thread_id: threadId,
           environment_id: environmentId,
           role: working ? "primary" : "prep",
@@ -580,6 +608,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
             },
           }
         : {}),
+      thread_title,
       t3_thread_id: threadId,
       t3_environment_id: environmentId,
       t3_status: status,
@@ -681,6 +710,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
       .todo("POST", "/" + nodeId + "/threads", {
         thread_id: threadId,
         environment_id: environmentId,
+        thread_title: yield* linkedTitle(threadId),
         role: "related",
         status: "working",
       })
@@ -774,6 +804,12 @@ export const make = Effect.fn("GraphActions.make")(function* (
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(nodeId)) return yield* invalid("Choose a task.");
     const primaryOwner = yield* io.primaryOwner;
     const current = yield* get(nodeId);
+    if (
+      "primaryCaller" in input &&
+      input.primaryCaller &&
+      primaryTaskThread(current, environmentId) !== input.primaryCaller
+    )
+      return yield* invalid("Only the primary task thread can complete this task.");
     const external = !!current.owner && current.owner !== primaryOwner;
     if (action !== "bump" && action !== "discuss") yield* requireOwned(current, primaryOwner);
     if (action === "start") return yield* start(input, current);
@@ -801,10 +837,10 @@ export const make = Effect.fn("GraphActions.make")(function* (
     switch (input.action) {
       case "link_thread": {
         const { threadId } = input;
-        const [thread] = yield* sql`SELECT 1 FROM orchestration_v2_projection_threads
-          WHERE thread_id=${threadId} AND deleted_at IS NULL`;
+        const thread = yield* linkedTitle(threadId);
         if (!thread) return yield* invalid("Choose a thread on this server.");
         result = yield* post("threads", {
+          thread_title: thread,
           thread_id: threadId,
           environment_id: environmentId,
           role:
@@ -982,10 +1018,17 @@ export const make = Effect.fn("GraphActions.make")(function* (
         }
         if (current.status === "done") return { environmentId, nodeId };
         result = yield* post("done", {
+          ...(input.primaryCaller || input.settlement
+            ? {
+                thread_id: input.primaryCaller ?? input.settlement?.threadId,
+                environment_id: environmentId,
+              }
+            : {}),
+          ...(input.unlockFromLineup ? { unlock_from_lineup: true } : {}),
           ...(input.settlement ? { notify_requester: false } : {}),
           ...(input.completionNote ? { completion_note: input.completionNote } : {}),
         });
-        if (result.status !== "done") return yield* conflict();
+        if (result.id !== nodeId || result.status !== "done") return yield* conflict();
         break;
       case "save_prompt": {
         const prompt = input.starterPrompt?.trim() || null;

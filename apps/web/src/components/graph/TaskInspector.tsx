@@ -702,6 +702,13 @@ export function TaskInspector({
           >
             {landmark(node)}
           </h2>
+          {node.threadTitle &&
+          node.threadTitle !== node.title &&
+          node.threadTitle !== landmark(node) ? (
+            <p dir="auto" className="text-xs wrap-anywhere text-muted-foreground">
+              {node.threadTitle}
+            </p>
+          ) : null}
           {landmark(node) !== node.title ? (
             <p className="wrap-anywhere text-muted-foreground" dir="auto">
               {node.title}
