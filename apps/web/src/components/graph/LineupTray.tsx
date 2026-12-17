@@ -9,6 +9,7 @@ import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { openTaskChat } from "./GraphControls";
 import type { AstraGraphViewProps } from "./astra/AstraGraphView";
+import { FactoryStrip } from "./astra/FactoryStrip";
 import { lineupState, type Flow } from "./astra/flow";
 import s from "./astra/timeline.module.css";
 
@@ -210,6 +211,10 @@ export function LineupTray({
           <ListPlusIcon className="@sm/tray:hidden" />
         </Button>
       )}
+      {/* The seats hold a person's focus. What runs without one is summed up beside them. */}
+      <div className="flex shrink-0 items-center border-l border-border/80 pl-3">
+        <FactoryStrip stats={flow.factory} index={index} onPick={onPick} />
+      </div>
     </section>
   );
 }

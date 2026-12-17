@@ -52,12 +52,22 @@ import {
   buildFlow,
   deadlineEpoch,
   lineupState,
+  ownerFilterOf,
   type Card,
   type Deadline,
   type Entry,
   type Flow,
   type FlowFilter,
 } from "./taskGraphFlow";
+import {
+  FactoryHealthSheet,
+  FactoryStrip,
+  OwnerBadge,
+  TaskAsk,
+  useOwnerLabel,
+  useProgressDetail,
+} from "./TaskGraphOwnership";
+import { factoryStats, gateQuestion, ownerFilters } from "./taskOwnership";
 import { RosterStepper } from "./ThreadFocus";
 import type { FactoryLineupControls } from "./useFactoryRoster";
 
@@ -478,6 +488,9 @@ function ChildRow({ entry, now, pick }: { entry: Entry; now: string; pick: CardH
           <DeadlinePill at={task.deadlineAt} kind={entry.deadline} now={now} />
         ) : null}
       </View>
+      {entry.ownership === "escalated" && entry.phase !== "completed" ? (
+        <OwnerBadge owner="escalated" compact />
+      ) : null}
       <StatusLine node={task} blockers={entry.blockers.length} short />
       {entry.phase === "completed" ? null : <PriorityPill task={task} />}
     </Pressable>
@@ -507,8 +520,16 @@ function TaskCard({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { task, phase, children, owner, factory, deadline } = card;
+  const ownerLabel = useOwnerLabel();
+  const progressDetail = useProgressDetail();
+  const { task, phase, children, owner, ownership, factory, deadline } = card;
   const done = phase === "completed";
+  const escalated = ownership === "escalated";
+  // Personal work is always a person's. Only an escalation says something new there.
+  const owned = escalated || taskDomain(task) === "factory";
+  // The question a task waits on says more than its description does.
+  const gated = escalated || !!task.gate;
+  const detail = progressDetail(task);
   const title = landmark(task);
   const project = task.project?.trim();
   const cluster = taskDomain(task) === "factory" ? project : null;
@@ -558,7 +579,7 @@ function TaskCard({
         "mx-3 mb-2 overflow-hidden rounded-2xl border bg-card",
         deadline === "overdue"
           ? "border-adaptive-rose-600-400/55"
-          : deadline === "due_soon"
+          : deadline === "due_soon" || escalated
             ? "border-adaptive-amber-700-300/45"
             : livePhase(phase)
               ? "border-primary/45"
@@ -617,8 +638,10 @@ function TaskCard({
             accessibilityLabel={[
               task.title,
               task.effectivePriority.toUpperCase(),
+              owned ? ownerLabel(ownership) : "",
               label,
               taskStatusLabel(task, { phase, blockers: card.blockers.length }, m),
+              gateQuestion(task),
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -628,6 +651,7 @@ function TaskCard({
           >
             <View className="flex-row items-center gap-1.5">
               <PriorityPill task={task} />
+              {owned ? <OwnerBadge owner={ownership} /> : null}
               {kindIcon ? (
                 <SymbolView
                   name={kindIcon}
@@ -660,7 +684,9 @@ function TaskCard({
             >
               {title}
             </Text>
-            {card.preview ? (
+            {gated ? (
+              <TaskAsk task={task} escalated={escalated} teammateName={owner} />
+            ) : card.preview ? (
               <Text numberOfLines={2} className="text-xs leading-[17px] text-foreground-muted">
                 {card.preview}
               </Text>
@@ -727,6 +753,11 @@ function TaskCard({
                   {gt`Unlocks ${{ count: opens }}`}
                 </Text>
               </View>
+            ) : null}
+            {detail ? (
+              <Text numberOfLines={1} className="shrink text-xs text-foreground-muted">
+                {detail}
+              </Text>
             ) : null}
             <View className="min-w-0 flex-1" />
             {lineupButton}
@@ -962,8 +993,10 @@ export function TaskGraphTimeline({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const ownerLabel = useOwnerLabel();
   const insets = useSafeAreaInsets();
   const clusterColor = useClusterColor();
+  const [healthOpen, setHealthOpen] = useState(false);
   const search = useRef<TextInputInstance>(null);
   const focused = useIsFocused();
   useHardwareKeyboardCommand(focused ? ["graphSearch", "focusSearch"] : [], () =>
@@ -983,6 +1016,10 @@ export function TaskGraphTimeline({
   const factory = scope === "factory";
   const query = filter.query ?? "";
   const searching = query.trim().length > 0;
+  const ownerFilter = ownerFilterOf(filter);
+  // A search, a deadline or an owner is a hunt for specific tasks, so nothing stays folded away.
+  const hunting = searching || !!filter.deadline || !!ownerFilter;
+  const stats = factory ? factoryStats(data, index) : null;
   const other: TaskDomain = factory ? "personal" : "factory";
   const selectedCluster = filter.cluster?.trim().toLowerCase();
   const clusters =
@@ -995,6 +1032,7 @@ export function TaskGraphTimeline({
     filter.allOwners ||
     !filter.includeParked ||
     !!filter.deadline ||
+    !!ownerFilter ||
     (factory && !!filter.cluster);
   const label = gt`Search tasks…`;
 
@@ -1040,8 +1078,7 @@ export function TaskGraphTimeline({
     const section = flow.sections.find((candidate) => candidate.band === band);
     if (!section) continue;
     rows.push({ kind: "section", key: "section-" + band, band, count: section.count });
-    // A search or deadline filter is a hunt for specific tasks, so nothing stays folded away.
-    if (closed[band] && !searching && !filter.deadline) continue;
+    if (closed[band] && !hunting) continue;
     // Finished work lists newest first.
     const lines = band === "completed" ? [...section.rows].reverse() : section.rows;
     for (const line of lines) {
@@ -1085,6 +1122,37 @@ export function TaskGraphTimeline({
               }}
             />
           ))}
+        </ScrollView>
+      ) : null}
+      {stats ? <FactoryStrip stats={stats} onPress={() => setHealthOpen(true)} /> : null}
+      {factory ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          contentContainerClassName="items-center gap-1.5 px-3"
+        >
+          <FilterPill
+            label={gt({ context: "filter: tasks of every owner" })`All`}
+            count={flow.ownerTotal}
+            active={!ownerFilter}
+            onPress={() => onFilter({ ...filter, owner: null })}
+          />
+          {ownerFilters.map((owner) => {
+            const count = flow.ownerCounts[owner];
+            const active = ownerFilter === owner;
+            return (
+              <FilterPill
+                key={owner}
+                // Amber only while something is escalated, so a calm Factory keeps a calm row.
+                tone={owner === "escalated" && (count > 0 || active) ? "soon" : "neutral"}
+                label={ownerLabel(owner)}
+                count={count}
+                active={active}
+                onPress={() => onFilter({ ...filter, owner: active ? null : owner })}
+              />
+            );
+          })}
         </ScrollView>
       ) : null}
       <ScrollView
@@ -1148,7 +1216,7 @@ export function TaskGraphTimeline({
           onPress={() => onFilter({ ...filter, coreOnly: !filter.coreOnly })}
         />
       </ScrollView>
-      {factory && !searching && !filter.deadline ? (
+      {factory && !hunting ? (
         <LineupStrip actions={actions} flow={flow} index={index} onChat={handlers.chat} />
       ) : null}
     </View>
@@ -1175,6 +1243,7 @@ export function TaskGraphTimeline({
                 cluster: null,
                 coreOnly: false,
                 deadline: null,
+                owner: null,
               });
             }}
           />
@@ -1261,7 +1330,13 @@ export function TaskGraphTimeline({
                     : gt`Show Factory (${{ count: flow.counts.factory }})`
                 }
                 onPress={() =>
-                  onFilter({ ...filter, domainScope: other, cluster: null, deadline: null })
+                  onFilter({
+                    ...filter,
+                    domainScope: other,
+                    cluster: null,
+                    deadline: null,
+                    owner: null,
+                  })
                 }
               />
             ) : null}
@@ -1269,7 +1344,7 @@ export function TaskGraphTimeline({
         }
         renderItem={({ item }) => {
           if (item.kind === "section") {
-            const open = !closed[item.band] || searching || !!filter.deadline;
+            const open = !closed[item.band] || hunting;
             return (
               <Pressable
                 accessibilityRole="button"
@@ -1348,6 +1423,17 @@ export function TaskGraphTimeline({
           );
         }}
       />
+      {stats && healthOpen ? (
+        <FactoryHealthSheet
+          stats={stats}
+          index={index}
+          onClose={() => setHealthOpen(false)}
+          onPick={(id) => {
+            setHealthOpen(false);
+            actions.pick(id);
+          }}
+        />
+      ) : null}
     </View>
   );
 }

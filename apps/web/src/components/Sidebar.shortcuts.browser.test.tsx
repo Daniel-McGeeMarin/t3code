@@ -892,10 +892,15 @@ it("opens the task timeline by keyboard, traces both directions, filters and ret
   });
   await userEvent.unhover(button("Faster feedback"));
   expect(cardOf("Shared build cache").hasAttribute("data-upstream")).toBe(false);
-  const tiers = screen.container.querySelectorAll<HTMLElement>(
-    '[data-task-band="frontier"] [data-priority-tier]',
-  );
-  expect([...tiers].map((tier) => tier.dataset.priorityTier)).toEqual(["p0", "p1", "p2"]);
+  // Now reads as two halves, each with its own priority tiers.
+  const tiers = (group: string) =>
+    [
+      ...screen.container.querySelectorAll<HTMLElement>(
+        `[data-task-band="frontier"] [data-board-group="${group}"] [data-priority-tier]`,
+      ),
+    ].map((tier) => tier.dataset.priorityTier);
+  expect(tiers("needs_you")).toEqual(["p0", "p1"]);
+  expect(tiers("factory")).toEqual(["p0", "p2"]);
   await button("Overdue 1").click();
   expect(screen.container.querySelectorAll("[data-task-node]")).toHaveLength(1);
   await expect.element(button("Recovery drills")).toBeVisible();
@@ -2365,13 +2370,111 @@ it("renders the lineup with Review, Plan, and threadless Start tasks and starts 
   );
 });
 
+it("splits Now by owner, answers an escalation's gate and hands the task back to a person", async () => {
+  const { focusApi, state } = graphApi();
+  state.graph = {
+    ...state.graph,
+    factoryHealth: {
+      connected: true,
+      unlaunchableCount: 1,
+      runningCount: 1,
+      queuedCount: 2,
+      escalatedCount: 1,
+      shippedCount: 0,
+      doomLoopWarnings: 0,
+      longAutoWarnings: 0,
+      lanes: [{ lane: "repair", active: 1, cap: 2, queued: 2 }],
+      items: [],
+    },
+    nodes: state.graph.nodes.map((n) =>
+      n.id === "notes"
+        ? {
+            ...n,
+            autonomy: "auto",
+            escalated: true,
+            lane: "repair",
+            gate: {
+              kind: "andon",
+              question: "The notes disagree with the changelog. Retry or park?",
+              raisedAt: focusTime,
+              options: [
+                { id: "park", label: "park", effect: "park" },
+                { id: "retry_once", label: "retry_once", effect: "resume", recommended: true },
+              ],
+            },
+          }
+        : n,
+    ),
+  };
+  await using screen = await openFocus(268, { focusApi });
+  await openGraph();
+  const group = (name: string) =>
+    cardOf(name).closest("[data-board-group]")?.getAttribute("data-board-group");
+  // The Factory stopped and asked, so its own task now leads the half that waits on a person.
+  await vi.waitFor(() => expect(group("Changelog review")).toBe("needs_you"));
+  expect(group("Release controls")).toBe("needs_you");
+  expect(group("Shared build cache")).toBe("factory");
+  expect(cardOf("Changelog review").getAttribute("data-task-owner")).toBe("escalated");
+  expect(cardOf("Changelog review").textContent).toContain(
+    "The notes disagree with the changelog. Retry or park?",
+  );
+  // An autonomous task takes no lineup seat once the Factory launches it.
+  expect(cardOf("Shared build cache").querySelector("[data-lineup-toggle]")).toBeNull();
+  expect(cardOf("Release controls").querySelector("[data-lineup-toggle]")).not.toBeNull();
+  const strip = screen.container.querySelector<HTMLElement>("[data-factory-strip]")!;
+  expect(strip.getAttribute("data-factory-strip")).toBe("critical");
+  expect(strip.getAttribute("aria-label")).toBe(
+    "Factory health. Auto: 1 running, 2 queued, 1 escalated, 1 unlaunchable",
+  );
+
+  const escalated = page.getByRole("button", { name: /^Escalated\s*1$/ });
+  await escalated.click();
+  expect(screen.container.querySelectorAll("[data-task-node]")).toHaveLength(1);
+  await escalated.click();
+  await expect.element(button("Shared build cache")).toBeVisible();
+
+  await button("Changelog review").click();
+  const drawer = page.getByRole("complementary", { name: "Task inspector" });
+  await expect.element(drawer.getByText("Repair lane")).toBeVisible();
+  await drawer.getByRole("textbox", { name: "Note for the agent" }).fill("rebase first");
+  await drawer.getByRole("button", { name: /^Retry once/ }).click();
+  await vi.waitFor(() =>
+    expect(state.actions).toContainEqual({
+      environmentId,
+      taskId: "notes",
+      expectedRevision: 3,
+      action: "resolve_gate",
+      optionId: "retry_once",
+      note: "rebase first",
+    }),
+  );
+  // The answer clears the gate, and the task goes back to the Factory's half.
+  await expect.element(drawer.getByRole("button", { name: /^Retry once/ })).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(group("Changelog review")).toBe("factory"));
+
+  await drawer.getByRole("button", { name: /^Human/ }).click();
+  await vi.waitFor(() =>
+    expect(state.actions).toContainEqual({
+      environmentId,
+      taskId: "notes",
+      expectedRevision: 4,
+      action: "set_autonomy",
+      autonomy: "human",
+    }),
+  );
+  await vi.waitFor(() => expect(group("Changelog review")).toBe("needs_you"));
+  expect(cardOf("Changelog review").getAttribute("data-task-owner")).toBe("human");
+});
+
 it("edits personal priorities against the current revision and refreshes the graph", async () => {
   const { focusApi, state } = graphApi();
   await using _screen = await openFocus(268, { focusApi });
   await openGraph();
   await button("Changelog review").click();
   const drawer = page.getByRole("complementary", { name: "Task inspector" });
-  await expect.element(drawer.getByText("Auto-ship")).toBeVisible();
+  await expect
+    .element(drawer.getByRole("button", { name: /^Auto/ }))
+    .toHaveAttribute("aria-pressed", "true");
   for (const [i, priority] of ["p1", "p2", "p3", "p0"].entries()) {
     const toggle = drawer.getByRole("button", { name: priority.toUpperCase(), exact: true });
     await toggle.click();

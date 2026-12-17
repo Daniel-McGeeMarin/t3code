@@ -1,22 +1,25 @@
 // oxlint-disable t3code/no-untranslated-copy -- Astra graph uses English copy.
 import { landmark } from "@t3tools/client-runtime/state/task-graph";
 import {
+  BotIcon,
   ChevronDownIcon,
   ClockAlertIcon,
   ClockIcon,
   EllipsisIcon,
   FactoryIcon,
+  HandIcon,
   InboxIcon,
   LayersIcon,
   MessagesSquareIcon,
   PlusIcon,
   SlidersHorizontalIcon,
+  TriangleAlertIcon,
   UserRoundIcon,
   XIcon,
 } from "lucide-react";
 import { useState } from "react";
 import { isElectron } from "../../../env";
-import { randomUUID } from "../../../lib/utils";
+import { cn, randomUUID } from "../../../lib/utils";
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
@@ -25,6 +28,8 @@ import { WorkspacePageHeader } from "../../WorkspacePageHeader";
 import { ClusterDot } from "../GraphPrimitives";
 import { GraphSearch } from "../GraphControls";
 import type { AstraGraphViewProps } from "./AstraGraphView";
+import { laneOrder, type Ownership } from "./factory";
+import { laneName } from "./FactoryControls";
 import { type AstraFilter, type Flow } from "./flow";
 import s from "./timeline.module.css";
 
@@ -124,7 +129,8 @@ export function FilterBar({ flow, filter, change }: FilterProps) {
   const showDeadlines = overdue || due_soon || filter.deadline;
   if (!factory && !showDeadlines) return null;
   return (
-    <div className="@container/filters shrink-0 border-b border-border/80 px-3 py-1.5 sm:px-5">
+    <div className="@container/filters shrink-0 space-y-1 border-b border-border/80 px-3 py-1.5 sm:px-5">
+      {factory && <OwnerBar flow={flow} filter={filter} change={change} />}
       <div className="flex items-center gap-2 @max-xl/filters:flex-col @max-xl/filters:items-stretch">
         {factory && <ClusterBar flow={flow} filter={filter} change={change} />}
         {showDeadlines ? (
@@ -164,6 +170,94 @@ export function FilterBar({ flow, filter, change }: FilterProps) {
   );
 }
 
+const pill =
+  "inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-pressed:border-info/25 aria-pressed:bg-info/10 aria-pressed:font-medium aria-pressed:text-info-foreground";
+
+const owners = [
+  ["human", "For you", HandIcon],
+  ["auto", "Autonomous", BotIcon],
+  ["escalated", "Escalated", TriangleAlertIcon],
+] as const satisfies readonly (readonly [Ownership, string, typeof BotIcon])[];
+
+/** Who moves next, across the whole Factory. Lanes follow, quieter, once any task has one. */
+function OwnerBar({ flow, filter, change }: FilterProps) {
+  const owner = filter.owner ?? null;
+  const lane = filter.lane ?? null;
+  // A chosen lane stays on the bar after its last task leaves, so it can still be cleared.
+  const lanes = laneOrder.filter((name) => flow.lanes.has(name) || name === lane);
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+      <div role="group" aria-label="Owner" data-graph-owners="" className="flex items-center gap-1">
+        <button
+          type="button"
+          className={pill}
+          aria-pressed={!owner}
+          onClick={() => change({ ...filter, owner: null })}
+        >
+          All
+        </button>
+        {owners.map(([kind, name, Icon]) => {
+          const active = owner === kind;
+          const count = flow.owners[kind];
+          const raised = kind === "escalated";
+          return (
+            <button
+              type="button"
+              key={kind}
+              className={cn(
+                pill,
+                raised &&
+                  "aria-pressed:border-warning/30 aria-pressed:bg-warning/12 aria-pressed:text-warning-foreground",
+                raised && count > 0 && "text-warning-foreground hover:text-warning-foreground",
+              )}
+              aria-pressed={active}
+              data-graph-owner={kind}
+              onClick={() => change({ ...filter, owner: active ? null : kind })}
+            >
+              <Icon aria-hidden size={14} />
+              {name}
+              <span className="font-normal tabular-nums">{count}</span>
+            </button>
+          );
+        })}
+      </div>
+      {lanes.length > 0 && (
+        <div
+          role="group"
+          aria-label="Lane"
+          data-graph-lanes=""
+          className="ml-auto flex items-center gap-0.5 @max-xl/filters:ml-0"
+        >
+          <button
+            type="button"
+            className={cn(pill, "min-h-6 px-2 text-2xs")}
+            aria-pressed={!lane}
+            onClick={() => change({ ...filter, lane: null })}
+          >
+            All lanes
+          </button>
+          {lanes.map((name) => {
+            const active = lane === name;
+            return (
+              <button
+                type="button"
+                key={name}
+                className={cn(pill, "min-h-6 px-2 text-2xs")}
+                aria-pressed={active}
+                data-graph-lane={name}
+                onClick={() => change({ ...filter, lane: active ? null : name })}
+              >
+                {laneName[name]}
+                <span className="font-normal tabular-nums">{flow.lanes.get(name) ?? 0}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ClusterBar({ flow, filter, change }: FilterProps) {
   const selected = filter.cluster?.trim().toLowerCase();
   const clusters = flow.clusters;
@@ -171,8 +265,6 @@ function ClusterBar({ flow, filter, change }: FilterProps) {
     filter.cluster && !clusters.some(({ name }) => name.toLowerCase() === selected)
       ? [{ name: filter.cluster, count: 0 }, ...clusters]
       : clusters;
-  const pill =
-    "inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-pressed:border-info/25 aria-pressed:bg-info/10 aria-pressed:font-medium aria-pressed:text-info-foreground";
   return (
     <div
       role="group"
@@ -306,6 +398,8 @@ export function GraphHeader({ graph, flow, filter, change, create }: HeaderProps
                 cluster: null,
                 coreOnly: false,
                 deadline: null,
+                owner: null,
+                lane: null,
               });
           }}
         >

@@ -24,9 +24,27 @@ import {
   type TaskNesting,
 } from "@t3tools/client-runtime/state/task-graph";
 import { taskDomain, type FactoryGraphResponse } from "@t3tools/contracts";
+import {
+  autoState,
+  factoryStats,
+  matchesBoard,
+  ownership,
+  type BoardFilter,
+  type Lane,
+  type Ownership,
+} from "./factory";
 
 type Deadline = "overdue" | "due_soon" | "upcoming";
-export type AstraFilter = GraphFilter & { deadline?: Exclude<Deadline, "upcoming"> | null };
+/** `owner` and `lane` apply to the Factory world only. */
+export type AstraFilter = GraphFilter &
+  BoardFilter & { deadline?: Exclude<Deadline, "upcoming"> | null };
+
+/** The board filter in force. Personal work has neither an owner axis nor lanes. */
+function boardFilter(filter: AstraFilter): BoardFilter {
+  return filter.domainScope === "factory"
+    ? { owner: filter.owner ?? null, lane: filter.lane ?? null }
+    : {};
+}
 const day = 86_400_000;
 
 export function deadlineKind(task: Task, now: number): Deadline | undefined {
@@ -54,6 +72,7 @@ export interface Entry {
   phase: TaskPhase;
   blockers: string[];
   owner: string | null;
+  ownership: Ownership;
   level: number;
 }
 
@@ -73,20 +92,45 @@ export interface Branch {
   cards: Card[];
 }
 
+/** The two halves of Now in the Factory world: work waiting on a person, and work the Factory runs. */
+export type BoardGroup = "needs_you" | "factory";
+
+export interface Row {
+  priority?: string;
+  group?: BoardGroup;
+  /** The escalations tier, which leads Needs you whatever its tasks' priorities. */
+  escalated?: boolean;
+  cards: Card[];
+  branches?: Branch[];
+}
+
+export interface BoardSummary {
+  needsYou: number;
+  escalated: number;
+  factory: number;
+  running: number;
+  queued: number;
+  shipped: number;
+}
+
 export interface Section {
   band: TaskBand;
   count: number;
-  rows: { priority?: string; cards: Card[]; branches?: Branch[] }[];
+  rows: Row[];
+  /** Present when Now is split into Needs you and Factory running. */
+  board?: BoardSummary;
 }
 
-function lineupCandidate(task: Task, primaryOwner: string | undefined) {
+// Once the Factory launches autonomous work itself, a lineup seat is a person's attention.
+function lineupCandidate(task: Task, primaryOwner: string | undefined, humanSeats: boolean) {
   return (
     taskDomain(task) === "factory" &&
     task.owner === primaryOwner &&
     task.kind !== "incident" &&
     task.kind !== "errand" &&
     task.triageState !== "intake" &&
-    taskBand(task) !== "completed"
+    taskBand(task) !== "completed" &&
+    !(humanSeats && ownership(task) === "auto")
   );
 }
 
@@ -157,28 +201,75 @@ function priorityRows(cards: Card[], groupProjects: boolean) {
 const deadlineRank = (kind: Deadline | undefined) =>
   kind === "overdue" ? 0 : kind === "due_soon" ? 1 : 2;
 
+// Escalations lead, then work that is a person's by design. The Factory's own work follows.
+function boardRows(cards: Card[]): { rows: Row[]; board: BoardSummary } {
+  const escalated: Card[] = [];
+  const human: Card[] = [];
+  const auto: Card[] = [];
+  const board = { needsYou: 0, escalated: 0, factory: 0, running: 0, queued: 0, shipped: 0 };
+  for (const card of cards) {
+    if (card.ownership === "auto") {
+      auto.push(card);
+      board[autoState(card.phase)]++;
+    } else (card.ownership === "escalated" ? escalated : human).push(card);
+  }
+  board.escalated = escalated.length;
+  board.needsYou = escalated.length + human.length;
+  board.factory = auto.length;
+  const group = (group: BoardGroup, rows: Row[]) => rows.map((row) => ({ ...row, group }));
+  return {
+    board,
+    rows: [
+      ...(escalated.length
+        ? [{ group: "needs_you" as const, escalated: true, cards: escalated }]
+        : []),
+      ...group("needs_you", priorityRows(human, true)),
+      ...group("factory", priorityRows(auto, true)),
+    ],
+  };
+}
+
 export function buildFlow(
   data: FactoryGraphResponse,
   index: GraphIndex,
   filter: AstraFilter,
   epoch: number,
 ) {
+  const factory = filter.domainScope === "factory";
+  const board = boardFilter(filter);
   const deadlineCounts = { overdue: 0, due_soon: 0 };
   const deadlines = new Map<string, Deadline>();
+  // Open Factory tasks under every filter except the facet being counted.
+  const owners: Record<Ownership, number> = { human: 0, auto: 0, escalated: 0 };
+  const lanes = new Map<Lane, number>();
   for (const task of index.tasks.values()) {
     const kind = deadlineKind(task, epoch);
-    if (!kind) continue;
-    deadlines.set(task.id, kind);
-    if (kind !== "upcoming" && visibleTask(task, index, filter)) deadlineCounts[kind]++;
+    if (kind) deadlines.set(task.id, kind);
+    const urgent = kind === "overdue" || kind === "due_soon" ? kind : null;
+    const open = factory && taskBand(task) !== "completed";
+    if ((!urgent && !open) || !visibleTask(task, index, filter)) continue;
+    if (urgent && matchesBoard(task, board)) deadlineCounts[urgent]++;
+    if (!open || (filter.deadline && urgent !== filter.deadline)) continue;
+    const owner = ownership(task);
+    if (!board.lane || task.lane === board.lane) owners[owner]++;
+    if (task.lane && (!board.owner || owner === board.owner))
+      lanes.set(task.lane, (lanes.get(task.lane) ?? 0) + 1);
   }
-  // A matching subtask needs its own card even when its parent has no deadline.
-  const nesting: TaskNesting = filter.deadline
+  const narrowed = !!(filter.deadline || board.owner || board.lane);
+  // A matching subtask needs its own card even when its parent does not match.
+  const nesting: TaskNesting = narrowed
     ? { host: new Map(), subtasks: new Map(), graph: index }
     : nestedSubtasks(index, filter);
   const layers = graphLayers(data, index, filter, nesting).map((layer) => {
-    if (!filter.deadline) return layer;
+    if (!narrowed) return layer;
     const rows = layer.rows
-      .map((row) => row.filter((task) => deadlines.get(task.id) === filter.deadline))
+      .map((row) =>
+        row.filter(
+          (task) =>
+            (!filter.deadline || deadlines.get(task.id) === filter.deadline) &&
+            matchesBoard(task, board),
+        ),
+      )
       .filter((row) => row.length > 0);
     return { band: layer.band, rows, count: rows.reduce((count, row) => count + row.length, 0) };
   });
@@ -191,61 +282,74 @@ export function buildFlow(
       blockers,
       phase: taskPhase(task, blockers.length > 0),
       owner: teammate(task, index),
+      ownership: ownership(task),
     };
   };
+  // Check-In sends no Factory health, and there a lineup seat is still how any task launches.
+  const humanSeats = !!data.factoryHealth;
   const cards = new Map<string, Card>();
-  const sections: Section[] = layers.map(({ band, count, rows }) => ({
-    band,
-    count,
-    rows: (band === "frontier" ? [rows.flat()] : rows).flatMap((row) => {
-      const line = row.map((task) => {
-        const levels = new Map<string, number>();
-        const children = (nesting.subtasks.get(task.id) ?? []).map((child) => {
-          const level = (levels.get(child.parentId ?? "") ?? 0) + 1;
-          levels.set(child.id, level);
-          return entry(child, level);
-        });
-        const preview =
-          band === "completed" ? null : task.description?.trim() ? taskPreview(task) : task.title;
-        const card: Card = {
-          ...entry(task),
-          deadlineRank: children.reduce(
-            (rank, child) => Math.min(rank, deadlineRank(child.deadline)),
-            deadlineRank(deadlines.get(task.id)),
-          ),
-          children,
-          preview:
-            preview && preview !== task.project && preview !== landmark(task) ? preview : null,
-          eligible: lineupCandidate(task, data.primaryOwner),
-          factory: linkedFactoryProgress(task, index),
-          upstream: [],
-          downstream: [],
-        };
-        return card;
+  const line = (band: TaskBand, row: readonly Task[]) => {
+    const built = row.map((task) => {
+      const levels = new Map<string, number>();
+      const children = (nesting.subtasks.get(task.id) ?? []).map((child) => {
+        const level = (levels.get(child.parentId ?? "") ?? 0) + 1;
+        levels.set(child.id, level);
+        return entry(child, level);
       });
-      if (band !== "completed") {
-        line.sort(
-          (a, b) =>
-            a.task.effectivePriority
-              .toLowerCase()
-              .localeCompare(b.task.effectivePriority.toLowerCase()) ||
-            a.deadlineRank - b.deadlineRank ||
-            b.task.unlocksCount - a.task.unlocksCount ||
-            urgency(a) - urgency(b),
-        );
-      }
-      for (const card of line) cards.set(card.task.id, card);
-      if (band === "frontier") return priorityRows(line, filter.domainScope === "factory");
-      return band === "blocked"
-        ? [{ cards: line, branches: branches(line, index, nesting) }]
-        : [{ cards: line }];
-    }),
-  }));
+      const preview =
+        band === "completed" ? null : task.description?.trim() ? taskPreview(task) : task.title;
+      const card: Card = {
+        ...entry(task),
+        deadlineRank: children.reduce(
+          (rank, child) => Math.min(rank, deadlineRank(child.deadline)),
+          deadlineRank(deadlines.get(task.id)),
+        ),
+        children,
+        preview: preview && preview !== task.project && preview !== landmark(task) ? preview : null,
+        eligible: lineupCandidate(task, data.primaryOwner, humanSeats),
+        factory: linkedFactoryProgress(task, index),
+        upstream: [],
+        downstream: [],
+      };
+      return card;
+    });
+    if (band !== "completed") {
+      built.sort(
+        (a, b) =>
+          a.task.effectivePriority
+            .toLowerCase()
+            .localeCompare(b.task.effectivePriority.toLowerCase()) ||
+          a.deadlineRank - b.deadlineRank ||
+          b.task.unlocksCount - a.task.unlocksCount ||
+          urgency(a) - urgency(b),
+      );
+    }
+    for (const card of built) cards.set(card.task.id, card);
+    return built;
+  };
+  const sections: Section[] = layers.map(({ band, count, rows }) => {
+    if (band === "frontier") {
+      const now = line(band, rows.flat());
+      return factory
+        ? { band, count, ...boardRows(now) }
+        : { band, count, rows: priorityRows(now, false) };
+    }
+    return {
+      band,
+      count,
+      rows: rows.map((row) => {
+        const built = line(band, row);
+        return band === "blocked"
+          ? { cards: built, branches: branches(built, index, nesting) }
+          : { cards: built };
+      }),
+    };
+  });
   for (const card of cards.values()) {
     for (const id of card.upstream) cards.get(id)?.downstream.push(card.task.id);
   }
   const candidates = data.nodes
-    .filter((task) => lineupCandidate(task, data.primaryOwner))
+    .filter((task) => lineupCandidate(task, data.primaryOwner, humanSeats))
     .sort((a, b) => a.effectivePriority.localeCompare(b.effectivePriority));
   return {
     sections: sections.filter((section) => section.count > 0),
@@ -255,6 +359,9 @@ export function buildFlow(
     nesting,
     candidates,
     counts: domainCounts(index, filter),
+    owners,
+    lanes,
+    factory: factoryStats(data, index),
     clusters: filter.domainScope === "factory" ? factoryClusters(index, filter) : [],
     intake: data.nodes.filter((task) => task.triageState === "intake"),
   };

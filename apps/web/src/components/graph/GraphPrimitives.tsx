@@ -11,6 +11,7 @@ import {
 } from "@t3tools/client-runtime/state/task-graph";
 import { useMessages } from "gt-react";
 import {
+  BotIcon,
   CheckCircle2Icon,
   CheckIcon,
   CircleDashedIcon,
@@ -18,13 +19,16 @@ import {
   Clock3Icon,
   FlameIcon,
   CircleIcon,
+  HandIcon,
   LockIcon,
   ShieldCheckIcon,
   TargetIcon,
+  TriangleAlertIcon,
   ZapIcon,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
+import type { Ownership } from "./astra/factory";
 
 const symbols: Record<ReturnType<typeof taskIcon>, LucideIcon> = {
   target: TargetIcon,
@@ -129,6 +133,54 @@ export function OwnerPill({ owner }: { owner: string }) {
     <bdi className="max-w-[42%] truncate rounded-full bg-warning/15 px-2 py-0.5 text-2xs font-semibold text-warning-foreground">
       {owner}
     </bdi>
+  );
+}
+
+// The Astra graph speaks English only, like the rest of that skin.
+export const ownershipName: Record<Ownership, string> = {
+  auto: "Auto",
+  human: "For you",
+  escalated: "Escalated",
+};
+const ownershipIcon: Record<Ownership, LucideIcon> = {
+  auto: BotIcon,
+  human: HandIcon,
+  escalated: TriangleAlertIcon,
+};
+const ownershipTone: Record<Ownership, string> = {
+  auto: "bg-foreground/5 text-muted-foreground",
+  human: "bg-foreground/8 text-foreground/85",
+  escalated: "bg-warning/15 font-semibold text-warning-foreground",
+};
+
+/**
+ * Who moves a task next, beside its progress: the Factory, a person by design,
+ * or a person because the Factory stopped and asked.
+ */
+export function OwnershipPill({
+  owner,
+  compact = false,
+  className,
+}: {
+  owner: Ownership;
+  /** The icon alone, for a row too narrow for the word. */
+  compact?: boolean;
+  className?: string;
+}) {
+  const Icon = ownershipIcon[owner];
+  return (
+    <span
+      data-ownership={owner}
+      className={cn(
+        "inline-flex h-4.5 shrink-0 items-center gap-1 rounded-full text-2xs leading-none font-medium whitespace-nowrap",
+        compact ? "w-4.5 justify-center" : "px-1.5",
+        ownershipTone[owner],
+        className,
+      )}
+    >
+      <Icon aria-hidden className="size-3 shrink-0" strokeWidth={2} />
+      <span className={compact ? "sr-only" : undefined}>{ownershipName[owner]}</span>
+    </span>
   );
 }
 

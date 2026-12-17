@@ -448,6 +448,16 @@
   border-color: color-mix(in srgb, var(--info) 39%, var(--border));
 }
 
+/* An escalation outranks the running tint: the Factory stopped and asked. */
+.node[data-task-owner="escalated"] {
+  background: color-mix(
+    in srgb,
+    var(--warning) 6%,
+    color-mix(in srgb, var(--card) var(--glass-opacity), transparent)
+  );
+  border-color: color-mix(in srgb, var(--warning-foreground) 44%, var(--border));
+}
+
 .node[data-deadline="overdue"],
 .child[data-deadline="overdue"] {
   border-color: color-mix(in srgb, var(--destructive-foreground) 42%, var(--border));
@@ -719,4 +729,98 @@
   font-size: 0.6875rem;
   line-height: 1.125rem;
   min-width: 1.625rem;
+}
+
+/* Now, split by who moves next: work waiting on a person, then work the Factory runs. */
+.group + .group {
+  margin-top: 26px;
+}
+
+.groupHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 2px 0 10px;
+  font-size: 0.75rem;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.groupHead h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--foreground);
+}
+
+.groupHead h3 svg {
+  color: var(--faint);
+}
+
+.groupHead h3 span {
+  font-weight: 500;
+  color: var(--faint);
+}
+
+.groupHead p[data-escalated] {
+  font-weight: 600;
+  color: var(--warning-foreground);
+}
+
+.group[data-board-group="needs_you"]:has([data-task-owner="escalated"]) .groupHead h3 svg {
+  color: var(--warning-foreground);
+}
+
+.clear {
+  padding: 2px 0 4px;
+  font-size: 0.8125rem;
+  color: var(--faint);
+}
+
+.layer[data-priority-tier="escalated"] .tier strong {
+  display: flex;
+  align-items: center;
+  min-height: 1.25rem;
+  color: var(--warning-foreground);
+}
+
+/* Why a task waits on a person, in one line under its title. */
+.ask {
+  --ink: var(--faint);
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  margin-top: 2px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  color: color-mix(in srgb, var(--ink) 62%, var(--foreground));
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+}
+
+.ask[data-task-ask="escalated"] {
+  --ink: var(--warning-foreground);
+}
+
+.ask strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--ink) 88%, var(--foreground));
+}
+
+.ask bdi {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

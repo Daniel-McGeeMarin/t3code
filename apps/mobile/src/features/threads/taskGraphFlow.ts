@@ -28,9 +28,19 @@ import {
   type TaskNesting,
 } from "@t3tools/client-runtime/state/task-graph";
 import { taskDomain, type FactoryGraphResponse } from "@t3tools/contracts";
+import { emptyOwnerCounts, taskOwner, type OwnerFilter, type TaskOwner } from "./taskOwnership";
 
 export type Deadline = "overdue" | "due_soon" | "upcoming";
-export type FlowFilter = GraphFilter & { deadline?: Exclude<Deadline, "upcoming"> | null };
+export type FlowFilter = GraphFilter & {
+  deadline?: Exclude<Deadline, "upcoming"> | null;
+  /** Open Factory work of one owner. Finished work has no owner left to wait on. */
+  owner?: OwnerFilter | null;
+};
+
+/** The owner filter in force. Personal work is always a person's, so it has no Owner axis. */
+export function ownerFilterOf(filter: FlowFilter): OwnerFilter | null {
+  return filter.domainScope === "factory" ? (filter.owner ?? null) : null;
+}
 const day = 86_400_000;
 
 export function deadlineKind(task: Task, now: number): Deadline | undefined {
@@ -57,7 +67,10 @@ export interface Entry {
   deadline: Deadline | undefined;
   phase: TaskPhase;
   blockers: string[];
+  /** The teammate who holds the task, or null for the viewer's own. */
   owner: string | null;
+  /** Who moves the task next: the viewer, the Factory, or whoever answers its escalation. */
+  ownership: TaskOwner;
   level: number;
 }
 
@@ -169,33 +182,48 @@ export function buildFlow(
   epoch: number,
 ) {
   const deadlineCounts = { overdue: 0, due_soon: 0 };
+  const ownerCounts = emptyOwnerCounts();
+  let ownerTotal = 0;
   const deadlines = new Map<string, Deadline>();
+  const ownerFilter = ownerFilterOf(filter);
+  const ownerOf = (task: Task) => taskOwner(task, !!teammate(task, index));
+  // Each chip counts what a tap on it would show, so the two filters count inside each other.
   for (const task of index.tasks.values()) {
+    if (taskBand(task) === "completed") continue;
     const kind = deadlineKind(task, epoch);
-    if (!kind) continue;
-    deadlines.set(task.id, kind);
-    if (kind !== "upcoming" && visibleTask(task, index, filter)) deadlineCounts[kind]++;
+    if (kind) deadlines.set(task.id, kind);
+    if (!visibleTask(task, index, filter)) continue;
+    const owner = ownerOf(task);
+    if (kind && kind !== "upcoming" && (!ownerFilter || owner === ownerFilter))
+      deadlineCounts[kind]++;
+    if (filter.deadline && kind !== filter.deadline) continue;
+    ownerTotal++;
+    if (owner !== "teammate") ownerCounts[owner]++;
   }
-  // A matching subtask needs its own card even when its parent has no deadline.
-  const nesting: TaskNesting = filter.deadline
+  // A matching subtask needs its own card even when its parent does not match.
+  const hunting = !!filter.deadline || !!ownerFilter;
+  const nesting: TaskNesting = hunting
     ? { host: new Map(), subtasks: new Map(), graph: index }
     : nestedSubtasks(index, filter);
+  const matches = (task: Task) =>
+    (!filter.deadline || deadlines.get(task.id) === filter.deadline) &&
+    (!ownerFilter || (taskBand(task) !== "completed" && ownerOf(task) === ownerFilter));
   const layers = graphLayers(data, index, filter, nesting).map((layer) => {
-    if (!filter.deadline) return layer;
-    const rows = layer.rows
-      .map((row) => row.filter((task) => deadlines.get(task.id) === filter.deadline))
-      .filter((row) => row.length > 0);
+    if (!hunting) return layer;
+    const rows = layer.rows.map((row) => row.filter(matches)).filter((row) => row.length > 0);
     return { band: layer.band, rows, count: rows.reduce((count, row) => count + row.length, 0) };
   });
   const entry = (task: Task, level = 0): Entry => {
     const blockers = openBlockers(task, index, nesting);
+    const owner = teammate(task, index);
     return {
       task,
       deadline: deadlines.get(task.id),
       level,
       blockers,
       phase: taskPhase(task, blockers.length > 0),
-      owner: teammate(task, index),
+      owner,
+      ownership: taskOwner(task, !!owner),
     };
   };
   const cards = new Map<string, Card>();
@@ -256,6 +284,8 @@ export function buildFlow(
     sections: sections.filter((section) => section.count > 0),
     deadlines,
     deadlineCounts,
+    ownerCounts,
+    ownerTotal,
     cards,
     nesting,
     candidates,

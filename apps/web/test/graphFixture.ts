@@ -294,6 +294,20 @@ export function graphApi() {
           });
         if (action.action === "triage")
           return Response.json({ environmentId, nodeId: null, runId: "triage-1" });
+        if ("taskId" in action) {
+          // The Factory answers both by task id: who runs it, and the stop it was waiting at.
+          const change: Partial<FactoryGraphNode> =
+            action.action === "set_autonomy"
+              ? { autonomy: action.autonomy, mode: action.autonomy === "auto" ? "ship" : "probe" }
+              : { gate: null, escalated: false };
+          state.graph = {
+            ...state.graph,
+            nodes: state.graph.nodes.map((n) =>
+              n.id === action.taskId ? { ...n, ...change, revision: Number(n.revision) + 1 } : n,
+            ),
+          };
+          return Response.json({ environmentId, nodeId: action.taskId });
+        }
         if ("title" in action) {
           const created = graphTask("new", action.title, {
             description: action.description ?? "",

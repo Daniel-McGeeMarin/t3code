@@ -4,14 +4,15 @@ import {
   landmark,
   phaseLabel,
   taskBand,
-  type GraphFilter,
   type Task,
   type TaskPhase,
 } from "@t3tools/client-runtime/state/task-graph";
 import { taskDomain } from "@t3tools/contracts";
 import {
   ArrowDownIcon,
+  ArrowRightIcon,
   ArrowUpIcon,
+  BotIcon,
   CheckIcon,
   CircleAlertIcon,
   CircleCheckIcon,
@@ -21,22 +22,36 @@ import {
   CornerDownRightIcon,
   FlameIcon,
   GitForkIcon,
+  HandIcon,
   LockKeyholeIcon,
   MessageSquareIcon,
   PlayIcon,
   PlusIcon,
   ScanEyeIcon,
   TargetIcon,
+  TriangleAlertIcon,
   XIcon,
   ZapIcon,
 } from "lucide-react";
 import { createContext, memo, useContext, useId, useLayoutEffect, useRef } from "react";
 import { observeResize } from "../../../lib/observeResize";
 import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
-import { ClusterDot } from "../GraphPrimitives";
+import { ClusterDot, OwnershipPill, ownershipName } from "../GraphPrimitives";
 import { PipelineBlockingPill } from "../PipelineBlockingPill";
 import { Button } from "../../ui/button";
-import { lineupState, type Branch, type Card, type Entry, type Flow } from "./flow";
+import { autonomyOf } from "./factory";
+import { gateKindName } from "./FactoryControls";
+import {
+  lineupState,
+  type AstraFilter,
+  type BoardGroup,
+  type BoardSummary,
+  type Branch,
+  type Card,
+  type Entry,
+  type Flow,
+  type Row,
+} from "./flow";
 import s from "./timeline.module.css";
 
 const symbols = {
@@ -71,8 +86,11 @@ function Status({ entry, compact = false }: { entry: Entry; compact?: boolean })
                 ? "Shipping"
                 : task.threadStage === "waiting"
                   ? "Waiting"
-                  : task.threadStatus === "needs_human"
-                    ? "Needs you"
+                  : task.threadStatus === "needs_human" || entry.ownership === "escalated"
+                    ? // An escalation waits on a person, not on another task.
+                      entry.owner
+                      ? `Needs ${entry.owner}`
+                      : "Needs you"
                     : phaseLabel(phase);
   return (
     <span className={s.status} data-task-status={phase}>
@@ -153,6 +171,32 @@ function Deadline({ entry, pick }: { entry: Entry; pick?: Actions["pick"] }) {
   );
 }
 
+/** One line on why a task waits on a person: the gate's question, or the agent's raised hand. */
+function Ask({ entry }: { entry: Entry }) {
+  const { task } = entry;
+  const gate = task.gate ?? null;
+  const escalated = entry.ownership === "escalated";
+  if (!gate && !escalated) return null;
+  return (
+    <p className={s.ask} data-task-ask={escalated ? "escalated" : "gate"}>
+      <strong>
+        {!escalated ? (
+          gate && gateKindName[gate.kind]
+        ) : entry.owner ? (
+          `Needs ${entry.owner}`
+        ) : autonomyOf(task) === "auto" ? (
+          <>
+            Auto <ArrowRightIcon aria-label="to" size={11} /> Needs you
+          </>
+        ) : (
+          "Needs you"
+        )}
+      </strong>
+      <bdi>{gate?.question.trim() || "The agent is waiting on your answer."}</bdi>
+    </p>
+  );
+}
+
 function Chat({
   entry,
   busy,
@@ -210,6 +254,7 @@ const Child = memo(function Child({
               <bdi className="w-full truncate">{landmark(task)}</bdi>
               {entry.deadline && <Deadline entry={entry} />}
             </span>
+            {entry.ownership === "escalated" && <OwnershipPill owner="escalated" compact />}
             <PipelineBlockingPill task={task} />
             <Priority task={task} />
           </button>
@@ -267,6 +312,11 @@ const TaskCard = memo(function TaskCard({
     [owner, project].filter(Boolean).join(" · ") ||
     (task.kind === "goal" ? "Goal" : task.kind === "lever" ? "Core lever" : "");
   const inLineup = slot === "in";
+  // Personal work is always a person's, and a teammate's card already carries their name.
+  // Only an escalation says something new there.
+  const owned =
+    card.ownership === "escalated" ||
+    (taskDomain(task) === "factory" && !(owner && card.ownership === "human"));
   const due = card.deadline && task.deadlineAt ? focusTime(task.deadlineAt, true) : null;
   const opens = Math.max(task.unlocksCount, downstream.length);
   const trace = (document: Document, active: boolean) => {
@@ -290,6 +340,7 @@ const TaskCard = memo(function TaskCard({
       data-phase={phase}
       data-selected={selected !== null || undefined}
       data-task-kind={task.kind}
+      data-task-owner={done ? undefined : card.ownership}
       data-deadline={card.deadline}
     >
       <div className={s.face}>
@@ -305,6 +356,7 @@ const TaskCard = memo(function TaskCard({
               aria-description={[
                 task.effectivePriority.toUpperCase(),
                 phaseLabel(phase),
+                owned && !done && ownershipName[card.ownership],
                 label,
                 due && `Due ${due}`,
               ]
@@ -342,6 +394,7 @@ const TaskCard = memo(function TaskCard({
               >
                 {label}
               </bdi>
+              {owned && <OwnershipPill owner={card.ownership} />}
               <Status entry={card} />
             </div>
             {card.deadline && <Deadline entry={card} pick={pick} />}
@@ -364,6 +417,7 @@ const TaskCard = memo(function TaskCard({
                 )
               )}
             </div>
+            <Ask entry={card} />
             <div className={s.caption}>
               {factory && (
                 <span data-factory-progress="" className="shrink-0 text-personal-foreground">
@@ -474,6 +528,43 @@ const names = {
   parked: "Parked",
 };
 
+function GroupHeading({
+  id,
+  group,
+  board,
+}: {
+  id: string;
+  group: BoardGroup;
+  board: BoardSummary;
+}) {
+  const needs = group === "needs_you";
+  const Icon = needs ? HandIcon : BotIcon;
+  const work = [
+    [board.running, "running"],
+    [board.queued, "queued"],
+    [board.shipped, "shipped"],
+  ] as const;
+  return (
+    <div className={s.groupHead}>
+      <h3 id={id}>
+        <Icon aria-hidden size={14} />
+        {needs ? "Needs you" : "Factory running"}
+        <span>{needs ? board.needsYou : board.factory}</span>
+      </h3>
+      {needs ? (
+        board.escalated > 0 && <p data-escalated="">{board.escalated} escalated</p>
+      ) : (
+        <p>
+          {work
+            .filter(([count]) => count > 0)
+            .map(([count, state]) => `${count} ${state}`)
+            .join(" · ")}
+        </p>
+      )}
+    </div>
+  );
+}
+
 interface TimelineProps extends Actions {
   flow: Flow;
   selected: string | null;
@@ -481,7 +572,7 @@ interface TimelineProps extends Actions {
   toggleLineup: CardProps["toggleLineup"];
   readOnly: boolean;
   reset: () => void;
-  filter: GraphFilter;
+  filter: AstraFilter;
 }
 
 export function Timeline({
@@ -528,22 +619,70 @@ export function Timeline({
         )
         ?.scrollIntoView({ block: "nearest" });
   }, [selected]);
-  const leaf = (card: Card) => (
-    <div className={s.leaf} key={card.task.id}>
-      <TaskCard
-        scope={scope}
-        card={card}
-        selected={selectedCard === card.task.id ? selected : null}
-        slot={card.eligible ? lineupState(card.task, roster) : null}
-        toggleLineup={toggleLineup}
-        readOnly={readOnly}
-        cards={flow.cards}
-        pick={pick}
-        chat={chat}
-        busy={busy}
-      />
-    </div>
-  );
+  const leaf = (card: Card) => {
+    const seat = lineupState(card.task, roster);
+    return (
+      <div className={s.leaf} key={card.task.id}>
+        <TaskCard
+          scope={scope}
+          card={card}
+          selected={selectedCard === card.task.id ? selected : null}
+          // A seated task keeps its way out even after it stops being a candidate.
+          slot={card.eligible || seat === "in" ? seat : null}
+          toggleLineup={toggleLineup}
+          readOnly={readOnly}
+          cards={flow.cards}
+          pick={pick}
+          chat={chat}
+          busy={busy}
+        />
+      </div>
+    );
+  };
+  const layer = ({ priority, escalated, group, cards, branches }: Row) => {
+    const tier = escalated ? "escalated" : priority;
+    // Inside a board group the tier sits one heading level below the group's own.
+    const Tier = group ? "h4" : "h3";
+    return (
+      <div className={s.layer} key={tier ?? cards[0]!.task.id} data-priority-tier={tier}>
+        {tier && (
+          <Tier className={s.tier}>
+            <strong>
+              {escalated ? (
+                <>
+                  <TriangleAlertIcon aria-hidden size={16} />
+                  <span className="sr-only">Escalated</span>
+                </>
+              ) : (
+                tier.toUpperCase()
+              )}
+            </strong>
+            <span>
+              {cards.length} {cards.length === 1 ? "task" : "tasks"}
+            </span>
+          </Tier>
+        )}
+        <div className={s.row}>
+          {branches
+            ? branches.map((branch) => {
+                const linked = branch.sources.length > 0 || branch.unknown > 0;
+                return (
+                  <div
+                    className={s.branch}
+                    key={branch.cards[0]!.task.id}
+                    data-size={branch.cards.length}
+                    data-linked={linked || undefined}
+                  >
+                    {linked && <Sources branch={branch} pick={pick} />}
+                    <div className={s.leaves}>{branch.cards.map(leaf)}</div>
+                  </div>
+                );
+              })
+            : cards.map(leaf)}
+        </div>
+      </div>
+    );
+  };
   return (
     <div
       className={s.viewport}
@@ -554,7 +693,7 @@ export function Timeline({
       aria-label="Task timeline"
     >
       <div className={s.flow}>
-        {sections.map(({ band, count, rows }) => (
+        {sections.map(({ band, count, rows, board }) => (
           <section data-task-band={band} data-current={band === active || undefined} key={band}>
             <div className={s.horizon}>
               <h2 tabIndex={-1}>
@@ -581,40 +720,31 @@ export function Timeline({
                 );
               })}
             </div>
-            {rows.map(({ priority, cards, branches }) => (
-              <div
-                className={s.layer}
-                key={priority ?? cards[0]!.task.id}
-                data-priority-tier={priority}
-              >
-                {priority && (
-                  <h3 className={s.tier}>
-                    <strong>{priority.toUpperCase()}</strong>
-                    <span>
-                      {cards.length} {cards.length === 1 ? "task" : "tasks"}
-                    </span>
-                  </h3>
-                )}
-                <div className={s.row}>
-                  {branches
-                    ? branches.map((branch) => {
-                        const linked = branch.sources.length > 0 || branch.unknown > 0;
-                        return (
-                          <div
-                            className={s.branch}
-                            key={branch.cards[0]!.task.id}
-                            data-size={branch.cards.length}
-                            data-linked={linked || undefined}
-                          >
-                            {linked && <Sources branch={branch} pick={pick} />}
-                            <div className={s.leaves}>{branch.cards.map(leaf)}</div>
-                          </div>
-                        );
-                      })
-                    : cards.map(leaf)}
-                </div>
-              </div>
-            ))}
+            {board
+              ? (["needs_you", "factory"] as const).map((group) => {
+                  const own = rows.filter((row) => row.group === group);
+                  // An empty half stays quiet unless it is the good news that nothing waits on a person.
+                  if (!own.length && (group === "factory" || filter.owner)) return null;
+                  return (
+                    <div
+                      key={group}
+                      role="group"
+                      aria-labelledby={scope + group}
+                      className={s.group}
+                      data-board-group={group}
+                    >
+                      <GroupHeading id={scope + group} group={group} board={board} />
+                      {own.length ? (
+                        own.map(layer)
+                      ) : (
+                        <p className={s.clear}>
+                          Nothing needs you here. The Factory is running on its own.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })
+              : rows.map(layer)}
           </section>
         ))}
         {sections.length === 0 && (

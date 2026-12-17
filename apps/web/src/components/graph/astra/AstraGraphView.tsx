@@ -22,6 +22,7 @@ import { LineupTray } from "../LineupTray";
 import { TaskInspector } from "../TaskInspector";
 import { useClusterLink } from "../useClusterLink";
 import { FilterBar, GraphHeader } from "./Controls";
+import { matchesBoard } from "./factory";
 import { buildFlow, deadlineEpoch, deadlineKind, lineupState, type AstraFilter } from "./flow";
 import { DeadlineClock, Timeline } from "./Timeline";
 
@@ -58,9 +59,13 @@ export function AstraGraphView(props: AstraGraphViewProps) {
   if (revealed !== selected) {
     setRevealed(selected);
     if (task) {
-      const next = revealFilter(task, index, filter);
-      if (filter.deadline && deadlineKind(task, Date.parse(now)) !== filter.deadline)
-        setFilter({ ...next, deadline: null });
+      // A picked task always shows. Drop whichever narrowing filter would hide it.
+      const shown: AstraFilter = revealFilter(task, index, filter);
+      const late = filter.deadline && deadlineKind(task, Date.parse(now)) !== filter.deadline;
+      const hidden = shown.domainScope !== "factory" || !matchesBoard(task, shown);
+      const next =
+        hidden && (shown.owner || shown.lane) ? { ...shown, owner: null, lane: null } : shown;
+      if (late) setFilter({ ...next, deadline: null });
       else if (next !== filter) setFilter(next);
     }
   }
@@ -143,6 +148,8 @@ export function AstraGraphView(props: AstraGraphViewProps) {
           filter.query ||
           filter.cluster ||
           filter.deadline ||
+          filter.owner ||
+          filter.lane ||
           filter.coreOnly ||
           filter.allOwners ||
           !filter.includeParked
@@ -186,6 +193,7 @@ export function AstraGraphView(props: AstraGraphViewProps) {
               node={task}
               commands={commands}
               lineup={lineup}
+              humanSeats={!!data.factoryHealth}
               index={index}
               nesting={flow.nesting}
               onPick={pick}

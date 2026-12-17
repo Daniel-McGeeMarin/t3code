@@ -52,7 +52,9 @@ import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { randomUUID } from "../../lib/utils";
-import { FactoryProgress, Phase, TaskIcon, OwnerPill } from "./GraphPrimitives";
+import { FactoryProgress, OwnershipPill, Phase, TaskIcon, OwnerPill } from "./GraphPrimitives";
+import { autonomyOf, ownership } from "./astra/factory";
+import { AutonomyToggle, FactoryMeta, GateCard } from "./astra/FactoryControls";
 import {
   Choice,
   openTaskChat,
@@ -584,6 +586,7 @@ export function TaskInspector({
   nesting,
   commands,
   lineup,
+  humanSeats = false,
   onPick,
   onClose,
   onOpen,
@@ -594,6 +597,8 @@ export function TaskInspector({
   nesting: TaskNesting;
   commands: GraphCommands;
   lineup: ReturnType<typeof useFactoryLineup>;
+  /** The Factory launches autonomous work itself, so the lineup seats a person's focus only. */
+  humanSeats?: boolean;
   onPick: (id: string) => void;
   onClose: (reason: "button" | "escape") => void;
   onOpen: (ref: ScopedThreadRef, draft?: string) => void;
@@ -627,6 +632,9 @@ export function TaskInspector({
   const domain = taskDomain(node);
   // An incident always belongs to the Factory, and a finished task keeps the world it ran in.
   const canMoveDomain = !readOnly && !done && node.kind !== "incident";
+  // Who runs a task is a Factory question. An incident is run from the War Room.
+  const owned = ownership(node);
+  const canSetAutonomy = canMoveDomain && domain === "factory";
   // Shown to every viewer, since a read-only one has no buttons to read the state from.
   // The lineup covers live Factory work. A personal task keeps its own cram.
   const rosterKey = taskRosterKey(node.id);
@@ -637,6 +645,7 @@ export function TaskInspector({
     !done &&
     !inLineup &&
     !owner &&
+    !(humanSeats && owned === "auto") &&
     node.kind !== "errand" &&
     node.kind !== "incident";
   const lineupOpen = rosterHasOpenSlot(lineup.roster);
@@ -679,9 +688,15 @@ export function TaskInspector({
           <span aria-hidden className="text-border">
             /
           </span>
-          <span className="truncate rounded-full bg-foreground/5 px-2 py-0.5 text-2xs">
-            {node.mode === "ship" ? gt`Auto-ship` : gt`Review first`}
-          </span>
+          {canSetAutonomy ? (
+            <AutonomyToggle node={node} commands={commands} />
+          ) : domain === "factory" && !owner ? (
+            <OwnershipPill owner={autonomyOf(node)} />
+          ) : (
+            <span className="truncate rounded-full bg-foreground/5 px-2 py-0.5 text-2xs">
+              {node.mode === "ship" ? gt`Auto-ship` : gt`Review first`}
+            </span>
+          )}
           {owner ? <OwnerPill owner={owner} /> : null}
         </div>
         <Button
@@ -716,6 +731,8 @@ export function TaskInspector({
           ) : null}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <Phase node={node} blockers={blockers} />
+            {owned === "escalated" ? <OwnershipPill owner="escalated" /> : null}
+            <FactoryMeta node={node} />
             {slotStatus ? (
               <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-2xs font-medium text-foreground">
                 {slotStatus}
@@ -733,6 +750,14 @@ export function TaskInspector({
             ) : null}
           </div>
         </div>
+        {done ? null : (
+          <GateCard
+            node={node}
+            commands={commands}
+            locked={!!owner}
+            onOpenChat={chat ? () => void openTaskChat(node, commands, onOpen) : undefined}
+          />
+        )}
         {owner ? (
           <AgentControls external node={node} commands={commands} agent={agent} />
         ) : !readOnly && !done ? (

@@ -64,8 +64,16 @@ import { uuidv4 } from "../../lib/uuid";
 import { TaskMarkdown } from "./TaskMarkdown";
 import { useProjects } from "../../state/entities";
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
-import { deadlineKind, lineupCandidate, lineupState, type FlowFilter } from "./taskGraphFlow";
+import {
+  deadlineKind,
+  lineupCandidate,
+  lineupState,
+  ownerFilterOf,
+  type FlowFilter,
+} from "./taskGraphFlow";
+import { GateCard, OwnerBadge, useOwnerLabel, useProgressDetail } from "./TaskGraphOwnership";
 import { Chip, TaskGraphTimeline, type Creation, type GraphActions } from "./TaskGraphTimeline";
+import { autonomyAction, gateAction, taskAutonomy, taskOwner } from "./taskOwnership";
 import { useFactoryLineup } from "./useFactoryRoster";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
@@ -127,9 +135,16 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   if (index && task && revealed !== task.id) {
     setRevealed(task.id);
     const next = revealFilter(task, index, filter);
-    // A deadline filter would hide a task opened from elsewhere, so it lifts for one that misses it.
-    if (filter.deadline && deadlineKind(task, nowMs) !== filter.deadline)
-      setFilter({ ...next, deadline: null });
+    // A deadline or owner filter would hide a task opened from elsewhere, so it lifts for one that misses it.
+    const missesDeadline = !!filter.deadline && deadlineKind(task, nowMs) !== filter.deadline;
+    const shownOwner = ownerFilterOf(next);
+    const missesOwner = !!shownOwner && taskOwner(task, !!teammate(task, index)) !== shownOwner;
+    if (missesDeadline || missesOwner)
+      setFilter({
+        ...next,
+        ...(missesDeadline ? { deadline: null } : {}),
+        ...(missesOwner ? { owner: null } : {}),
+      });
     else if (next !== filter) setFilter(next);
   }
   const readOnly =
@@ -918,8 +933,12 @@ function NativeInspector({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const ownerLabel = useOwnerLabel();
+  const progressDetail = useProgressDetail();
   const { environmentId, disabled } = actions;
   const owner = teammate(node, index);
+  const ownership = taskOwner(node, !!owner);
+  const autonomy = taskAutonomy(node);
   const readOnly = actions.readOnly || !!owner;
   const [requestId] = useState(() => uuidv4());
   const subject = graphSubject(environmentId, node);
@@ -1119,9 +1138,15 @@ function NativeInspector({
             {[
               taskKindLabel(node.kind, m),
               node.priority.toUpperCase(),
-              node.mode === "ship" ? gt`Auto-ship` : gt`Review first`,
-            ].join("  ·  ")}
+              // Who runs a task is a Factory question. Personal work keeps its mode.
+              domain === "factory" ? null : node.mode === "ship" ? gt`Auto-ship` : gt`Review first`,
+            ]
+              .filter(Boolean)
+              .join("  ·  ")}
           </Text>
+          {!done && (ownership === "escalated" || domain === "factory") ? (
+            <OwnerBadge owner={ownership} />
+          ) : null}
           {owner ? <OwnerPill owner={owner} /> : null}
         </View>
         <Text className="font-t3-bold text-xl text-foreground">{landmark(node)}</Text>
@@ -1136,6 +1161,7 @@ function NativeInspector({
         <Text className="text-sm text-foreground-muted">
           {[
             taskStatusLabel(node, { phase, blockers }, m),
+            progressDetail(node, true),
             canMoveDomain ? null : taskDomainLabel(domain, m),
             leverage,
             node.project,
@@ -1150,10 +1176,50 @@ function NativeInspector({
           </Text>
         ) : null}
       </View>
+      {done ? null : (
+        <GateCard
+          task={node}
+          teammateName={owner}
+          disabled={disabled || readOnly}
+          readOnly={readOnly}
+          onResolve={async (optionId, note) => {
+            const input = gateAction(environmentId, node, optionId, note);
+            return !!input && !!(await actions.submit(input));
+          }}
+        />
+      )}
       {owner && !actions.readOnly ? (
         workspace
       ) : !done && !readOnly ? (
         <>
+          {domain === "factory" && node.kind !== "incident" ? (
+            <View className="gap-1">
+              <ChoiceRow
+                inline
+                label={gt`Owner`}
+                disabled={disabled}
+                choices={[
+                  { id: "auto", label: ownerLabel("auto") },
+                  {
+                    id: "human",
+                    label: gt({ context: "task owner choice: a person runs this task" })`Human`,
+                  },
+                ]}
+                value={node.autonomy === "unclassified" ? null : autonomy}
+                onSelect={(next) => {
+                  const input = autonomyAction(environmentId, node, next);
+                  if (input) void actions.submit(input);
+                }}
+              />
+              <Text className="text-xs text-foreground-muted">
+                {node.autonomy === "unclassified"
+                  ? gt`Not sorted yet. Choose who runs it.`
+                  : autonomy === "auto"
+                    ? gt`The Factory runs and ships it, and escalates when it needs you.`
+                    : gt`It waits for you at plan and review.`}
+              </Text>
+            </View>
+          ) : null}
           <ChoiceRow
             label={gt`Priority`}
             disabled={disabled}
