@@ -55,6 +55,7 @@ export const TaskInput = Schema.Struct({
     "adopt_subtasks",
     "create_subtask",
     "complete",
+    "already_fixed",
     "link",
     "park",
     "unpark",
@@ -78,6 +79,7 @@ export const TaskInput = Schema.Struct({
   lane: Schema.optionalKey(Schema.Literals(["repair", "product", "hardening"])),
   source_key: Schema.optionalKey(TrimmedNonEmptyString),
   intent_id: Schema.optionalKey(TrimmedNonEmptyString),
+  prNumber: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   pr_number: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   pr_url: Schema.optionalKey(TrimmedNonEmptyString),
   priority: Schema.optionalKey(Schema.Literals(["p0", "p1", "p2", "p3"])),
@@ -133,14 +135,28 @@ export const leasedTask = Effect.fn("Factory.leasedTask")(function* (
   input: typeof TaskInput.Type,
 ) {
   const { action, parentTaskId } = input;
-  if (action === "complete" || action === "create_subtask") {
+  if (action === "complete" || action === "already_fixed" || action === "create_subtask") {
     const binding = yield* factory.binding(caller);
     if (binding) {
       const taskId = binding.factory_task_id;
-      if (action === "complete") {
+      if (action === "complete" || action === "already_fixed") {
         if (input.taskId && input.taskId !== taskId)
           return yield* invalid("Complete only this lease's task.");
-        const receipt = yield* factory.complete(binding, input);
+        let result;
+        if (action === "already_fixed") {
+          const { prNumber, summary } = input;
+          if (!prNumber || !summary) return yield* invalid("Provide prNumber and summary.");
+          const receipt = yield* factory.alreadyFixed(binding, { prNumber, summary });
+          result = {
+            ok: true,
+            prNumber: receipt.pr_number,
+            prUrl: receipt.pr_url,
+            mergedSha: receipt.merged_sha,
+          };
+        } else {
+          const receipt = yield* factory.complete(binding, input);
+          result = { taskId, status: receipt.state };
+        }
         yield* settleThread({
           commandId: CommandId.make("factory:shipped:" + binding.lease_id),
           threadId: caller,
@@ -151,11 +167,11 @@ export const leasedTask = Effect.fn("Factory.leasedTask")(function* (
               new FactoryError({
                 cause,
                 status: 503,
-                message: "Shipment accepted. Retry complete to settle the thread.",
+                message: `Task accepted. Retry ${action} to settle the thread.`,
               }),
           ),
         );
-        return { taskId, status: receipt.state };
+        return result;
       }
       if ((parentTaskId && parentTaskId !== taskId) || !input.title || !input.source_key)
         return yield* invalid("Use this lease's parent, a title and a stable source_key.");
@@ -233,6 +249,8 @@ export const make = Effect.gen(function* () {
       const result = yield* leasedTask(factory, threads.settleThread, caller, input);
       if (result) return result;
     }
+    if (action === "already_fixed")
+      return yield* invalid("Already fixed requires this thread’s Factory lease.");
     if (action === "list") {
       const page = yield* ops.searchTasks({
         environmentId,

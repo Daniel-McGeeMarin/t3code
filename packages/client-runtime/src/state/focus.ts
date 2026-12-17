@@ -177,7 +177,7 @@ export interface FocusThreadRow {
 
 export interface FocusTaskRow {
   readonly kind: "task";
-  readonly badgeKind: "start";
+  readonly badgeKind: "start" | "needs_you";
   readonly taskKind?: FactoryGraphNode["kind"];
   readonly domain?: TaskDomain;
   readonly environmentId: EnvironmentId;
@@ -213,7 +213,7 @@ function hasBackgroundWork(thread: EnvironmentThreadShell) {
 }
 
 export function lineupAttentionState(row: FocusRow): LineupAttentionState {
-  if (row.kind === "task") return "unstarted";
+  if (row.kind === "task") return row.badgeKind === "needs_you" ? "needs_you" : "unstarted";
   const { thread, stage } = row;
   const status = resolveThreadListStatus(thread);
   if (row.wall || status === "approval" || status === "input" || status === "request")
@@ -425,7 +425,8 @@ export function focusBadgeLabel(badgeKind: FocusBadgeKind, resolve: M = mFallbac
 /** A completed turn can still be waiting for a decision. Show the live
  * obligation before the last-turn badge on both clients. */
 export function focusRowLabel(row: FocusRow, resolve: M = mFallback) {
-  if (row.kind === "task") return null;
+  if (row.kind === "task" || row.badgeKind === "needs_you" || row.badgeKind === "approval")
+    return null;
   if (row.wall === "decision") return resolve(msg("Decision"));
   if (row.wall === "needs_human") return resolve(msg("Input"));
   if (row.waitingOn) return resolve(msg`Waiting · ${{ reason: row.waitingOn }}`);
@@ -1118,8 +1119,15 @@ export function selectFocus(input: {
                 ? "now"
                 : null;
     if (!phase) continue;
-    const badgeKind: FocusBadgeKind | undefined =
-      phase === "now" ? (ready ? "review" : "plan") : undefined;
+    const badgeKind: FocusBadgeKind | undefined = human
+      ? status === "approval"
+        ? "approval"
+        : "needs_you"
+      : phase === "now"
+        ? ready
+          ? "review"
+          : "plan"
+        : undefined;
     const rank =
       phase === "blocked"
         ? explicit
@@ -1167,14 +1175,16 @@ export function selectFocus(input: {
     for (const s of orderServersForSharedTasks(servers, input.preferredEnvironmentId)) {
       const { board, environmentId } = s;
       if (!board || board.environmentId !== environmentId) continue;
-      for (const task of board.readyTasks ?? []) {
+      const gates = new Set(s.status === "live" ? board.gatedTasks : undefined);
+      for (const task of [...gates, ...(board.readyTasks ?? [])]) {
         if (task.domain === "personal") continue;
         if (linkedNodeIds.has(task.nodeId) || seenTasks.has(task.nodeId)) continue;
         seenTasks.add(task.nodeId);
+        const gated = gates.has(task);
         const priority = focusPriority(task.priority);
         const row: FocusTaskRow = {
           kind: "task",
-          badgeKind: "start",
+          badgeKind: gated ? "needs_you" : "start",
           ...(task.kind ? { taskKind: task.kind } : {}),
           domain: task.domain ?? "factory",
           environmentId,
@@ -1198,7 +1208,7 @@ export function selectFocus(input: {
         };
         candidates.push({
           row,
-          state: "now",
+          state: gated ? "blocked" : "now",
           queueTopAt: task.queueTopAt ?? "",
           priority: priority ? priorities.indexOf(priority) : priorities.length,
           unlocksCount: task.unlocksCount,
@@ -1213,8 +1223,6 @@ export function selectFocus(input: {
   const finishedAt = (thread: EnvironmentThreadShell) =>
     Date.parse(thread.settledAt ?? thread.latestRun?.completedAt ?? thread.updatedAt);
   settled.sort((a, b) => finishedAt(b) - finishedAt(a));
-  // Attention gate: only a lineup member reaches Blocked or the lineup itself.
-  const blocked: FocusThreadRow[] = [];
   const lineup: FocusRow[] = [];
   dealt.members.forEach((member, index) => {
     const row = { ...member.row, inRoster: true, slot: index + 1 };
@@ -1233,27 +1241,44 @@ export function selectFocus(input: {
       // Older boards report shipping and planning separately from explicit stages.
       if (!row.stage && member.state === "working" && shipping.has(key)) row.stage = "shipping";
       row.lineupState = lineupAttentionState(row);
-      if (row.lineupState === "needs_you") {
-        row.badgeKind =
-          resolveThreadListStatus(row.thread) === "approval" ? "approval" : "needs_you";
-        blocked.push(row);
-        return;
-      }
       if (row.lineupState === "agent_busy") delete row.badgeKind;
-      else if (row.badgeKind !== "review" && row.thread.latestRun?.status === "completed") {
+      else if (
+        row.lineupState === "your_turn" &&
+        row.badgeKind !== "review" &&
+        row.thread.latestRun?.status === "completed"
+      ) {
         const plan = row.stage === "plan" || planning.has(key) || tasks.get(key)?.planReady;
         row.badgeKind = plan ? "plan" : "your_turn";
       }
     }
     lineup.push(row);
   });
-  blocked.sort((a, b) => a.rank - b.rank);
+  const attentionKey = (row: FocusRow) => {
+    const task = row.kind === "thread" && tasks.get(keyOf(row.thread));
+    return task ? taskRosterKey(task.nodeId) : row.rosterKey;
+  };
+  const represented = new Set(dealt.members.map(({ row }) => attentionKey(row)));
+  const blocked: FocusRow[] = [];
+  const queued: RosterCandidate[] = [];
+  for (const candidate of dealt.off) {
+    const { row, state } = candidate;
+    if (!inScope(row)) continue;
+    if (state !== "blocked") {
+      queued.push(candidate);
+      continue;
+    }
+    const key = attentionKey(row);
+    if (represented.has(key)) continue;
+    represented.add(key);
+    blocked.push(row);
+  }
+  const rank = (row: FocusRow) => (row.kind === "thread" ? row.rank : 0);
+  blocked.sort((a, b) => rank(a) - rank(b));
   const extraBlocked = blocked.splice(2);
   // Queue order never displaces a current member. Check-In promotions lead the automatic order.
   const pins = new Map(rosterSettings.queuePinned?.map((key, index) => [key, index]));
   const pinRank = (row: FocusRow) => pins.get(row.rosterKey) ?? pins.size;
-  const queue = dealt.off
-    .filter(({ row }) => inScope(row))
+  const queue = queued
     .sort((a, b) => pinRank(a.row) - pinRank(b.row) || compareImportance(a, b))
     .map(({ row }) =>
       pins.has(row.rosterKey) || row.queueTopAt ? { ...row, queuePinned: true } : row,

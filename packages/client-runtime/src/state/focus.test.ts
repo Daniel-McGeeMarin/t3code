@@ -459,14 +459,6 @@ describe("Focus", () => {
       threads: [...threads, shell("agent", b)],
       servers,
       now,
-      roster: lockedRoster(
-        chatKey("agent"),
-        chatKey("agent", b),
-        chatKey("approval"),
-        chatKey("choice"),
-        chatKey("input"),
-        chatKey("guest"),
-      ),
     });
     expect(
       view.shelves.blocked.rows.map((r) =>
@@ -481,6 +473,76 @@ describe("Focus", () => {
     expect(view.shelves.working.rows).toEqual([]);
     expect(pendingDecisions(servers, b, ThreadId.make("agent"))[0]?.item.kind).toBe("needs_human");
     expect(selectFocus({ servers, threads: [], now }).shelves.blocked.status).toBe("partial");
+  });
+  it("deduplicates a worker gate and a related request by task across the lineup boundary", () => {
+    const worker = shell("worker");
+    const related = shell("related");
+    const gate = {
+      ...item("worker", "needs_human"),
+      id: "factory:job",
+      source: "checkin" as const,
+    };
+    const servers = [
+      live({
+        ...board(a, [gate, item("related", "needs_human")]),
+        factoryBoard: { needsYou: ["job"], running: ["job"], lineup: [] },
+        taskLinks: [worker, related].map((thread) => ({
+          threadId: thread.id,
+          nodeId: "job",
+          domain: "factory" as const,
+          mode: "ship" as const,
+          phase: "working" as const,
+          primary: thread === worker,
+        })),
+      }),
+    ];
+    const input = { servers, threads: [worker, related], now };
+    const off = selectFocus(input);
+    expect(off.shelves.blocked.rows).toMatchObject([
+      { thread: worker, inRoster: false, badgeKind: "needs_you" },
+    ]);
+    expect(off.shelves.waiting.rows).toEqual([]);
+    const on = selectFocus({ ...input, roster: lockedRoster("node:job") });
+    expect(on.shelves.blocked.rows).toEqual([]);
+    expect(on.shelves.now.rows).toMatchObject([
+      { thread: worker, lineupState: "needs_you", badgeKind: "needs_you" },
+    ]);
+  });
+  it("shows a threadless gate once across boards, even if the task is also ready", () => {
+    const gate = {
+      environmentId: a,
+      nodeId: "triage",
+      title: "Choose a priority",
+      priority: "p2",
+      unlocksCount: 0,
+      mode: "probe" as const,
+      starterReady: false,
+      project: null,
+      deadlineAt: null,
+      updatedAt: now,
+      revision: 1,
+    };
+    const servers = [a, b].map((environmentId) =>
+      live({
+        ...board(environmentId),
+        readyTasks: [gate],
+        factoryBoard: {
+          needsYou: ["triage", "intake"],
+          running: [],
+          lineup: [],
+        },
+        gatedTasks: [gate],
+      }),
+    );
+    const input = { servers, threads: [], now };
+    const { shelves } = selectFocus(input);
+    expect(shelves.blocked.rows).toMatchObject([{ nodeId: "triage", badgeKind: "needs_you" }]);
+    expect(shelves.waiting.rows).toEqual([]);
+    const locked = selectFocus({ ...input, roster: lockedRoster("node:triage") });
+    expect(locked.shelves.now.rows).toMatchObject([
+      { nodeId: "triage", slot: 1, badgeKind: "needs_you" },
+    ]);
+    expect(locked.shelves.blocked.rows).toEqual([]);
   });
   it("shows decision before Clear request and suppresses retired plan/review composer bars", () => {
     const clear = {
@@ -561,9 +623,10 @@ describe("Focus", () => {
     expect(shelves.now.rows.map((r) => [rowId(r), r.badgeKind])).toEqual([
       [staged.id, "plan"],
       [linked.id, "review"],
+      [blocked.id, "needs_you"],
     ]);
     expect(shelves.working.rows).toEqual([]);
-    expect(shelves.blocked.rows.map(rowId)).toEqual([blocked.id]);
+    expect(shelves.blocked.rows).toEqual([]);
   });
   it("surfaces new approvals after settlement while respecting a snoozed question", () => {
     const view = selectFocus({
@@ -582,8 +645,10 @@ describe("Focus", () => {
       servers: [live()],
       now,
     });
-    expect(view.shelves.blocked.rows.map(rowId)).toEqual(["approval"]);
-    expect(view.shelves.now.rows).toEqual([]);
+    expect(view.shelves.blocked.rows).toEqual([]);
+    expect(view.shelves.now.rows).toMatchObject([
+      { slot: 1, lineupState: "needs_you", badgeKind: "approval", thread: { id: "approval" } },
+    ]);
   });
   it("lists completed Factory tasks newest first without duplicating requests or locked members", () => {
     const older = { ...shell("older"), settledAt: "2026-12-12T12:00:00.000Z", updatedAt: now };
@@ -644,8 +709,8 @@ describe("Focus", () => {
       "linked",
       "older",
     ]);
-    expect(view.shelves.blocked.rows.map(rowId)).toEqual(["approval"]);
-    expect(view.shelves.now.rows.map(rowId)).toEqual(["locked", "active"]);
+    expect(view.shelves.blocked.rows).toEqual([]);
+    expect(view.shelves.now.rows.map(rowId)).toEqual(["locked", "active", "approval"]);
     const clean = selectFocus({
       servers: [live({ ...board(), taskLinks: taskLinks.filter((t) => t.threadId === recent.id) })],
       now,
@@ -676,7 +741,8 @@ describe("Focus", () => {
     });
     expect(view.settled.map((thread) => thread.id)).toEqual(["recent", "old"]);
     expect(view.shelves.now.rows.map(rowId)).toEqual(["locked"]);
-    expect(view.shelves.waiting.rows.map(rowId)).toEqual(["busy", "help", "approval"]);
+    expect(view.shelves.blocked.rows.map(rowId)).toEqual(["help", "approval"]);
+    expect(view.shelves.waiting.rows.map(rowId)).toEqual(["busy"]);
   });
   it("separates every live customer generation from personal slots and ignores closed or unauthorized evidence", () => {
     const notices = Array.from({ length: 7 }, (_, i) => item("issue" + i, "incident"));
@@ -1129,13 +1195,11 @@ describe("Focus", () => {
     };
     const input = { servers: [live(data)], threads, now };
     const queue = selectFocus(input).shelves.waiting.rows;
-    const unlinked = queue.find((row) => rowId(row) === "approval")!;
-    const roster = fillRoster(lineup, [unlinked, ...queue]);
+    const roster = fillRoster(lineup, queue);
     const view = selectFocus({ ...input, roster });
     expect(focusLanes).toEqual(["blocked", "now", "waiting", "working"]);
-    // The lineup is full of more important work, so the request stays quiet in the queue.
-    expect(view.shelves.blocked.rows).toEqual([]);
-    expect(view.shelves.waiting.rows.map(rowId)).toContain("approval");
+    expect(view.shelves.blocked.rows.map(rowId)).toEqual(["approval"]);
+    expect(view.shelves.waiting.rows.map(rowId)).not.toContain("approval");
     expect(view.roster).toMatchObject({ size: 4, filled: 4, emptySlots: 0 });
     expect(view.shelves.now.rows.map((r) => [r.slot, rowId(r), r.badgeKind])).toEqual([
       [1, "review5", "review"],
@@ -1151,7 +1215,7 @@ describe("Focus", () => {
     expect(focusBadgeLabel("start")).toBe("Start");
     expect(visibleFocusRows(view, "waiting", defaultFocusExpansion)).toEqual([]);
     const waiting = visibleFocusRows(view, "waiting", { ...defaultFocusExpansion, waiting: true });
-    expect(waiting).toHaveLength(5);
+    expect(waiting).toHaveLength(4);
     expect(waiting.every((row) => row.slot === undefined)).toBe(true);
     const next = selectFocus({
       roster,
@@ -1162,7 +1226,7 @@ describe("Focus", () => {
       now,
     });
     // Shipping and snoozing both preserve the saved slot.
-    expect(next.shelves.waiting.rows.map(rowId)).toContain("approval");
+    expect(next.shelves.blocked.rows.map(rowId)).toEqual(["approval"]);
     expect(next.shelves.now.rows.map((r) => [rowId(r), r.badgeKind])).toEqual([
       ["review5", undefined],
       ["task-unstarted", "start"],
@@ -1506,8 +1570,9 @@ describe("Focus", () => {
     });
     expect(later.shelves.now.rows.map((r) => [rowId(r), r.badgeKind])).toEqual([
       ["plan", undefined],
+      ["working", "approval"],
     ]);
-    expect(later.shelves.blocked.rows.map(rowId)).toEqual(["working"]);
+    expect(later.shelves.blocked.rows).toEqual([]);
     expect(later.shelves.working.rows).toEqual([]);
   });
   it("uses the lineup size as the exact cap and keeps the queue collapsed", () => {
@@ -1725,7 +1790,7 @@ describe("Focus", () => {
       );
     });
 
-    it("mutes a benched chat that asks for input, approval or review and surfaces a member at once", () => {
+    it("shows off-lineup requests in Blocked and keeps members in their slots without changing notifications", () => {
       const asking = (roster: typeof lineup, kind: "needs_human" | "approval" | "review") => {
         const servers = [
           live({
@@ -1743,18 +1808,22 @@ describe("Focus", () => {
       const benched = removeFromRoster(fullRoster, taskRosterKey("r2"));
       for (const kind of ["needs_human", "approval", "review"] as const) {
         const { view, muted } = asking(benched, kind);
-        expect(ids(view.shelves.blocked.rows)).toEqual([]);
+        expect(ids(view.shelves.blocked.rows)).toEqual(kind === "review" ? [] : ["r2"]);
         expect(ids(view.extraBlocked)).toEqual([]);
         expect(ids(view.shelves.now.rows)).not.toContain("r2");
-        expect(view.shelves.waiting.rows.find((row) => rowId(row) === "r2")?.inRoster).toBe(false);
+        expect(ids(view.shelves.waiting.rows).includes("r2")).toBe(kind === "review");
         expect(muted).toBe(true);
       }
       for (const kind of ["needs_human", "approval"] as const) {
         const { view, muted } = asking(fullRoster, kind);
-        expect(view.shelves.blocked.rows.map((row) => [rowId(row), row.inRoster])).toEqual([
-          ["r2", true],
-        ]);
-        expect(ids(view.shelves.now.rows)).toEqual(["r1", "r3", "r4"]);
+        expect(view.shelves.blocked.rows).toEqual([]);
+        expect(ids(view.shelves.now.rows)).toEqual(["r1", "r2", "r3", "r4"]);
+        expect(view.shelves.now.rows[1]).toMatchObject({
+          inRoster: true,
+          slot: 2,
+          lineupState: "needs_you",
+          badgeKind: kind === "approval" ? "approval" : "needs_you",
+        });
         expect(view.roster.filled).toBe(4);
         expect(muted).toBe(false);
       }
@@ -2012,7 +2081,7 @@ describe("Focus", () => {
       now,
     };
     const scope = new Set([a + ":" + child.projectId]);
-    const scopedRow = selectFocus({ ...input, scopedProjectKeys: scope }).shelves.blocked.rows[0];
+    const scopedRow = selectFocus({ ...input, scopedProjectKeys: scope }).shelves.now.rows[0];
     expect(scopedRow && isFocusThreadRow(scopedRow) ? scopedRow.thread : null).toBe(child);
     expect(selectFocus({ ...input, environmentId: b }).empty).toBe(true);
     expect(selectFocus({ ...input, scopedProjectKeys: new Set(["one:other"]) }).empty).toBe(true);

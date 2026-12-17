@@ -104,7 +104,7 @@ export function useFactoryLineup(environmentId: EnvironmentId | null) {
   const [now] = useState(() => new Date().toISOString());
   const view = selectFocus({ servers, threads, roster: controls.settings, now });
   const { roster } = view;
-  const rows = [...view.shelves.now.rows, ...view.shelves.blocked.rows, ...view.extraBlocked];
+  const rows = view.shelves.now.rows;
   // One entry per filled slot, in slot order. A member outside this client's reach has no row.
   const members = [...roster.keys].map((key) => ({
     key,

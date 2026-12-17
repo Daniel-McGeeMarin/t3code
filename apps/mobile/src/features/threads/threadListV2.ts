@@ -427,7 +427,7 @@ function focusFootersEqual(
 export type FactoryRosterAction = "add" | "remove" | "unlock";
 
 export interface FactoryRowState {
-  readonly shelf: "lineup" | "queue" | "recent";
+  readonly shelf: "lineup" | "blocked" | "queue" | "recent";
   /** The linked task is finished. In the lineup the row waits to be unlocked. */
   readonly taskDone: boolean;
   /** The user locked this member in, so finishing its chat has to release the slot too. */
@@ -1119,7 +1119,7 @@ export function buildThreadListV2Items(input: {
                   ? "add"
                   : undefined,
               factory: {
-                shelf: row.inRoster ? "lineup" : "queue",
+                shelf: row.inRoster ? "lineup" : lane === "blocked" ? "blocked" : "queue",
                 taskDone,
                 locked: row.inRoster,
                 queuePinned: !row.inRoster && row.queuePinned === true,

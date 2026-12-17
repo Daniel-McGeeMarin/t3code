@@ -29,9 +29,13 @@ const nullable = Schema.NullOr(Schema.String);
 const task = Tool.make("t3_factory_task", {
   ...shared,
   description:
-    "List by q (task/chat name), domain, status or parentTaskId. Create/adopt subtasks with parentTaskId + title/childTaskIds. Complete posts reportBody, closes this chat’s primary task, unlocks by default and settles.",
+    "List by q (task/chat name), domain, status or parentTaskId. Create/adopt subtasks with parentTaskId + title/childTaskIds. Complete posts reportBody, closes this chat’s primary task, unlocks by default and settles. For a leased task already fixed on the default branch, use already_fixed with the merged prNumber and summary.",
   parameters: TaskInput,
   success: Schema.Struct({
+    ok: Schema.optionalKey(Schema.Boolean),
+    prNumber: Schema.optionalKey(Schema.Int),
+    prUrl: Schema.optionalKey(Schema.String),
+    mergedSha: Schema.optionalKey(Schema.String),
     nextCursor: Schema.optionalKey(nullable),
     tasks: Schema.optionalKey(
       Schema.Array(

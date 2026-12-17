@@ -31,6 +31,7 @@ import { MAX_FACTORY_ROSTER_SIZE, MIN_FACTORY_ROSTER_SIZE } from "@t3tools/contr
 import { AsyncResult, Atom } from "effect/reactivity";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { steadyFocusThreadShellsAtom } from "../../state/threads";
+import { FocusBadgePill } from "./FocusBadgePill";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
 import { useGT, useMessages } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
@@ -344,7 +345,11 @@ export function ThreadFocusShelf({
           item.task.inRoster ? "remove" : rosterHasOpenSlot(view.roster) ? "add" : undefined
         }
         onRosterAction={focus.changeRoster}
-        onQueuePin={item.task.inRoster ? undefined : focus.toggleQueuePin}
+        onQueuePin={
+          item.task.inRoster || item.task.badgeKind === "needs_you"
+            ? undefined
+            : focus.toggleQueuePin
+        }
       />
     ) : null;
   if (kind === "emptySlot") {
@@ -841,20 +846,26 @@ function MobileTask({
             </Text>
           ) : null}
         </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityHint={name}
-          accessibilityState={{ disabled, busy }}
-          disabled={disabled}
-          className="min-h-[44px] min-w-[44px] items-center justify-center px-1.5 active:opacity-70"
-          onPress={() => void start()}
-        >
-          <View className={cn("rounded-full bg-secondary px-3.5 py-1.5", disabled && "opacity-50")}>
-            <Text className="text-sm font-t3-medium text-foreground">
-              {focusBadgeLabel("start", m)}
-            </Text>
-          </View>
-        </Pressable>
+        {row.badgeKind === "needs_you" ? (
+          <FocusBadgePill kind={row.badgeKind} inLineup={row.inRoster} />
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityHint={name}
+            accessibilityState={{ disabled, busy }}
+            disabled={disabled}
+            className="min-h-[44px] min-w-[44px] items-center justify-center px-1.5 active:opacity-70"
+            onPress={() => void start()}
+          >
+            <View
+              className={cn("rounded-full bg-secondary px-3.5 py-1.5", disabled && "opacity-50")}
+            >
+              <Text className="text-sm font-t3-medium text-foreground">
+                {focusBadgeLabel("start", m)}
+              </Text>
+            </View>
+          </Pressable>
+        )}
         {onQueuePin && actions.canOperate(environmentId) ? (
           <Pressable
             accessibilityRole="button"

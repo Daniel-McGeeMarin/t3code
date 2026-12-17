@@ -168,6 +168,8 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
   const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
   expect(sidebar.getBoundingClientRect().width).toBe(208);
   expect(sidebar.querySelector('[data-lineup-state="needs_you"]')).toBeNull();
+  await expect.element(needs).toBeVisible();
+  expect(sidebar.querySelectorAll('[data-focus-badge="needs_you"]')).toHaveLength(2);
   // The sidebar's resize handle intentionally extends past its right edge.
   const bounds = sidebar.getBoundingClientRect();
   for (const row of sidebar.querySelectorAll<HTMLElement>(
@@ -349,7 +351,11 @@ it("uses the visible Focus order for keyboard navigation, linked threads and dec
         ),
       ),
       focusApi: (request) =>
-        decisionData(new URL(request.url).pathname) ?? Response.json(linkedBoard()),
+        decisionData(new URL(request.url).pathname) ??
+        Response.json({
+          ...linkedBoard(),
+          factoryBoard: factoryBoard(...withoutRequest.map(({ id }) => id)),
+        }),
       ...roomy,
     },
     threads.map((thread, index) => (index === 1 ? { ...thread, olderSettled: true } : thread)),
@@ -360,7 +366,7 @@ it("uses the visible Focus order for keyboard navigation, linked threads and dec
   await expect.element(page.getByText("Blocked", { exact: true })).toBeVisible();
   const primary = page.getByRole("button", { name: "Hold rollout" });
   await expect.element(primary).toBeVisible();
-  await expect.element(lineupHeader()).toHaveTextContent("Lineup8/12");
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup7/12");
   await expect.element(page.getByRole("group", { name: "Lineup size" })).toBeVisible();
   await userEvent.keyboard("{Alt>}a{/Alt}");
   await expect.element(page.getByText("Blocked", { exact: true })).not.toBeInTheDocument();
@@ -420,9 +426,11 @@ it("opens the actual side chat for a child request missing from the initial shel
   const sidebar = page.elementLocator(
     screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!,
   );
-  await expect.element(sidebar.getByText("Blocked", { exact: true })).toBeVisible();
   const row = sidebar.getByRole("button", { name: /Choose a release window/ });
   await expect.element(row).toBeVisible();
+  await expect.element(sidebar.getByText("Blocked", { exact: true })).not.toBeInTheDocument();
+  await expect.element(row).toHaveAttribute("data-lineup-state", "needs_you");
+  await expect.element(row.getByText("Needs you", { exact: true })).toBeVisible();
   using _clock = afterSidebarShift();
   await userEvent.click(row);
   await vi.waitFor(() =>
@@ -711,6 +719,7 @@ it("keeps four lineup members visible and exposes the other nine in Queue on dem
   state.board = {
     ...state.board,
     incidents: [],
+    needsYou: [],
     activeSlots: { ...state.board.activeSlots, items: state.board.activeSlots.items.slice(0, 2) },
     factoryBoard: factoryBoard(),
     taskLinks: [
@@ -2511,7 +2520,13 @@ it("renders the lineup with Review, Plan, and threadless Start tasks and starts 
       },
     ],
   };
-  state.board = { ...state.board, factoryBoard: factoryBoard("notes", "rollout", "coverage") };
+  state.board = {
+    ...state.board,
+    factoryBoard: factoryBoard("notes", "rollout", "coverage"),
+    gatedTasks: [
+      { ...state.board.readyTasks![0]!, nodeId: "triage", landmark: "Choose a priority" },
+    ],
+  };
   await using screen = await openFocus(296, { focusApi });
   refresh();
   const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
@@ -2520,6 +2535,9 @@ it("renders the lineup with Review, Plan, and threadless Start tasks and starts 
     expect(sidebar.querySelector('[data-focus-badge="plan"]')).not.toBeNull();
     expect(sidebar.querySelector('[data-focus-task="coverage"]')).not.toBeNull();
     expect(sidebar.querySelector('[data-focus-task="coverage"] [data-task-priority]')).toBeNull();
+    const gate = sidebar.querySelector('[data-focus-task="triage"]');
+    expect(gate?.querySelector('[data-focus-badge="needs_you"]')?.textContent).toBe("Needs you");
+    expect(gate?.querySelector("[data-sidebar-action-for]")).toBeNull();
   });
   const startButton = page.getByRole("button", { name: "Start Recovery drills" });
   await expect.element(startButton).toBeEnabled();

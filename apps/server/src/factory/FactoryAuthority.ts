@@ -132,15 +132,14 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     for (const id of pending) uncertainLeases.add(id);
     connected = !uncertain && result.ownership_uncertain === false && result.draining === draining;
   });
+  const active = (b: Binding) =>
+    b.state === "active" &&
+    b.environment_id === environment_id &&
+    isConnected() &&
+    !uncertainLeases.has(b.lease_id);
   const validate = Effect.fn("Factory.validate")(
     function* (b: Binding) {
-      if (
-        !isConnected() ||
-        uncertainLeases.has(b.lease_id) ||
-        b.environment_id !== environment_id ||
-        b.state !== "active"
-      )
-        return false;
+      if (!active(b)) return false;
       const check = yield* client.validate(b.lease_id, fence(b));
       if (
         check.ownership !== "owned" ||
@@ -205,7 +204,6 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
         kind: "andon",
         question,
         options: [{ id: "resume", effect: "resume" }],
-        recommended: "resume",
       },
     });
   });
@@ -246,17 +244,69 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     if (!resume) return yield* invalid("Resolve this gate in the graph.");
     yield* resolve(task, resume.id);
   });
+  const fixedReceipt = Schema.Struct({
+    task_id: Schema.String,
+    pr_number: Schema.Int,
+    pr_url: Schema.NonEmptyString,
+    merged_sha: Schema.NonEmptyString,
+  });
+  const decodeFixed = Schema.decodeUnknownEffect(fixedReceipt);
   const decodeReceipt = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
+  const alreadyFixed = Effect.fn("Factory.alreadyFixed")(function* (
+    b: Binding,
+    { prNumber, summary }: { prNumber: number; summary: string },
+  ) {
+    const badReceipt = () => invalid("Factory did not confirm this merged pull request.");
+    if (b.receipt_json) {
+      const stored = yield* decodeReceipt(b.receipt_json).pipe(
+        Effect.flatMap(decodeFixed),
+        Effect.mapError(badReceipt),
+      );
+      if (stored.task_id !== b.factory_task_id || stored.pr_number !== prNumber)
+        return yield* badReceipt();
+      return stored;
+    }
+    // As with /ship, the fenced endpoint can replay a lost response after the remote lease closes.
+    if (!active(b)) return yield* invalid("Factory lease is not active.");
+    const result = yield* client.alreadyFixed(b.factory_task_id, {
+      proof: proof(b),
+      pr_number: prNumber,
+      summary,
+    });
+    if (
+      result.task?.id !== b.factory_task_id ||
+      result.task.state !== "done" ||
+      result.pr_number !== prNumber
+    )
+      return yield* badReceipt();
+    const receipt = yield* decodeFixed({ ...result, task_id: result.task.id }).pipe(
+      Effect.mapError(badReceipt),
+    );
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* checkOwner;
+        const saved =
+          yield* sql`UPDATE factory_leases SET receipt_json=${encodeJson(receipt)},state='shipped'
+        WHERE lease_id=${b.lease_id} AND state='active' RETURNING lease_id`;
+        if (!saved.length) return yield* invalid("Factory lease is no longer active.");
+        yield* sql`DELETE FROM thread_alerts WHERE source='agent' AND thread_id=${b.thread_id}`;
+      }),
+    );
+    return receipt;
+  });
   const complete = Effect.fn("Factory.complete")(function* (
     b: Binding,
     input: { intent_id?: string; pr_number?: number; pr_url?: string },
   ) {
-    if (b.receipt_json)
-      return (yield* decodeReceipt(b.receipt_json).pipe(
+    if (b.receipt_json) {
+      const stored = (yield* decodeReceipt(b.receipt_json).pipe(
         Effect.mapError(() => invalid("Invalid stored Factory ship receipt.")),
       )) as API["ShipReceipt"];
-    if (b.state !== "active" || uncertainLeases.has(b.lease_id) || !isConnected())
-      return yield* invalid("Factory lease is not active.");
+      if (stored?.state !== "shipped" || stored.task_id !== b.factory_task_id)
+        return yield* invalid("Invalid stored Factory ship receipt.");
+      return stored;
+    }
+    if (!active(b)) return yield* invalid("Factory lease is not active.");
     let { intent_id, pr_number, pr_url } = input;
     if (!intent_id) {
       const task = yield* client.task(b.factory_task_id);
@@ -312,6 +362,7 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     andon,
     clearAndon,
     resolve,
+    alreadyFixed,
     complete,
     uncertain: (lease: string) => uncertainLeases.has(lease),
     hasUncertain: () => uncertainLeases.size > 0,

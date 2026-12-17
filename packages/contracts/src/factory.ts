@@ -517,6 +517,7 @@ export const FactoryOpsStrip = Schema.Struct({
   shipping: Schema.optionalKey(Schema.Array(ThreadId)),
   reviewActions: Schema.optionalKey(Schema.Array(FocusItem)),
   readyTotalCount: Schema.optionalKey(Schema.Int),
+  gatedTasks: Schema.optionalKey(Schema.Array(FocusTask)),
   readyTasks: Schema.optionalKey(Schema.Array(FocusTask)),
   personalTasks: Schema.optionalKey(Schema.Array(FocusTask)),
   taskLinks: Schema.optionalKey(

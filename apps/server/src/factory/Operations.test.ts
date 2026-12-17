@@ -3561,6 +3561,23 @@ it.effect(
         parentId: null,
         task: { ...shipped.task, id: "past", state: "done", done: { outcome: "merged" } },
       };
+      const triage = {
+        ...running,
+        id: "decide",
+        threadId: null,
+        environmentId: null,
+        task: {
+          ...running.task,
+          id: "decide",
+          state: "received",
+          gate: { ...gate, kind: "triage" },
+        },
+      };
+      const intake = {
+        ...triage,
+        id: "intake",
+        task: { ...triage.task, id: "intake", gate: null },
+      };
       const lanes = [{ lane: "repair", occupied: 1, capacity: 4, runnable: 2 }];
       const requests: { path: string; auth?: string | undefined; body: unknown }[] = [];
       let offline = false;
@@ -3587,7 +3604,7 @@ it.effect(
           case "GET /v1/board":
             if (offline) return send({}, { status: 503 });
             return send({
-              needsYou: [running],
+              needsYou: [running, triage, intake],
               factoryRunning: [running],
               lineup: { task_ids: seats },
               lanes,
@@ -3658,7 +3675,15 @@ it.effect(
       ('prior',${environmentId},'ship','prior',2,3,'auto','branch','shipped','{}','{"intent_id":"intent","stage":"enqueued"}')`;
       const graph = yield* ops.graph(true);
       expect(isGraph(graph)).toBe(true);
-      expect(graph.nodes.map((n) => n.id).sort()).toEqual(["b", "c", "eng", "personal", "ship"]);
+      expect(graph.nodes.map((n) => n.id).sort()).toEqual([
+        "b",
+        "c",
+        "decide",
+        "eng",
+        "intake",
+        "personal",
+        "ship",
+      ]);
       expect(graph.nodes.find((n) => n.id === "eng")).toMatchObject({
         domain: "factory",
         autonomy: "auto",
@@ -3703,7 +3728,12 @@ it.effect(
       const strip = yield* ops.strip();
       expect(isBoard(strip)).toBe(true);
       expect(strip.factoryHealth).toEqual(graph.factoryHealth);
-      expect(strip.factoryBoard).toEqual({ needsYou: ["eng"], running: ["eng"], lineup: ["eng"] });
+      expect(strip.factoryBoard).toEqual({
+        needsYou: ["eng", "decide", "intake"],
+        running: ["eng"],
+        lineup: ["eng"],
+      });
+      expect(strip.gatedTasks?.map((task) => task.nodeId)).toEqual(["decide"]);
       expect(strip.activeSlots).toMatchObject({
         used: 1,
         cap: 4,
@@ -3896,6 +3926,6 @@ it.effect(
       offline = false;
       yield* TestClock.adjust("16 seconds");
       expect((yield* ops.strip()).factoryHealth?.escalatedCount).toBe(0);
-      expect((yield* ops.strip()).factoryBoard?.needsYou).toEqual([]);
+      expect((yield* ops.strip()).factoryBoard?.needsYou).toEqual(["decide", "intake"]);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

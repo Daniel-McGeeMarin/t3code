@@ -115,6 +115,13 @@ const setup = Effect.gen(function* () {
     }
     if (path.endsWith("/validate"))
       return send({ ownership: control.validate, lease_expires_at: control.expires });
+    if (path.endsWith("/already-fixed"))
+      return send({
+        task: { ...lease.task, state: "done" },
+        pr_number: ship.pr_number,
+        pr_url: ship.pr_url,
+        merged_sha: "b".repeat(40),
+      });
     if (path.endsWith("/ship"))
       return send({
         intent_id: "intent",
@@ -238,6 +245,36 @@ it.effect("fences restart continuations on boot, ambiguity, expiration and revoc
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("records only a matching merged PR and replays its receipt without another request", () =>
+  Effect.gen(function* () {
+    const { factory, runner, requests, sql } = yield* setup;
+    yield* runner.tick();
+    const [b] = yield* factory.inventory;
+    const id = b!.thread_id;
+    const input = { prNumber: 1, summary: "Verified the fix on the default branch" };
+    yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES(${id},'agent',${time}),(${id},'liveness',${time})`;
+    yield* Effect.flip(factory.alreadyFixed({ ...b!, state: "revoked" }, input));
+    expect(requests.some((r) => r.path.endsWith("/already-fixed"))).toBe(false);
+    yield* Effect.flip(factory.alreadyFixed(b!, { ...input, prNumber: 2 }));
+    expect((yield* factory.binding(id))?.state).toBe("active");
+    expect(yield* sql`SELECT source FROM thread_alerts`).toHaveLength(2);
+    const receipt = yield* factory.alreadyFixed(b!, input);
+    expect(requests.at(-1)).toMatchObject({
+      path: "/v1/tasks/example/already-fixed",
+      body: { proof: Authority.proof(b!), pr_number: 1, summary: input.summary },
+    });
+    expect(yield* sql`SELECT source FROM thread_alerts`).toEqual([{ source: "liveness" }]);
+    const shipped = (yield* factory.binding(id))!;
+    expect(shipped.state).toBe("shipped");
+    expect(JSON.parse(shipped.receipt_json!)).toEqual(receipt);
+    const count = requests.length;
+    expect(yield* factory.alreadyFixed(shipped, input)).toEqual(receipt);
+    yield* Effect.flip(factory.alreadyFixed(shipped, { ...input, prNumber: 2 }));
+    yield* Effect.flip(factory.complete(shipped, ship));
+    expect(requests).toHaveLength(count);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("raises a fenced andon and records only an accepted shipped receipt", () =>
   Effect.gen(function* () {
     const { factory, runner, control, requests } = yield* setup;
@@ -255,6 +292,7 @@ it.effect("raises a fenced andon and records only an accepted shipped receipt", 
         decision: { kind: "andon", question: "Check this" },
       },
     });
+    expect(requests.at(-1)?.body.decision).not.toHaveProperty("recommended");
     const settled: string[] = [];
     const settle = ({ threadId }: { threadId: ThreadId }) =>
       Effect.sync(() => {
@@ -333,6 +371,9 @@ it.effect("preserves the attempt workspace and private references without a scra
                 startFromOrigin: false,
               });
               expect(input.initialMessage?.text).toContain(JSON.stringify(lease.previous_attempt));
+              expect(input.initialMessage?.text).toContain(
+                't3_factory_task(action:"already_fixed", prNumber:',
+              );
               expect(input.initialMessage?.text).toContain("FACTORY_FENCING_TOKEN");
               expect(input.initialMessage?.text).not.toContain("test-token");
               return {

@@ -81,7 +81,12 @@ export class FactoryClient {
   edit(task: string, body: API["TaskEdit"]) {
     return this.request<API["Task"]>(`tasks/${id(task)}`, body, "PATCH");
   }
-  gate(task: string, body: API["RaiseGate"]) {
+  gate(
+    task: string,
+    body: Omit<API["RaiseGate"], "decision"> & {
+      decision: API["Decision"] | (Omit<API["Decision"], "recommended"> & { kind: "andon" });
+    },
+  ) {
     return this.request<API["Task"]>(`tasks/${id(task)}/gate`, body);
   }
   resolveGate(task: string, body: API["ResolveGate"]) {
@@ -89,6 +94,14 @@ export class FactoryClient {
   }
   ship(task: string, body: API["Ship"]) {
     return this.request<API["ShipReceipt"]>(`tasks/${id(task)}/ship`, body);
+  }
+  alreadyFixed(task: string, body: { proof: API["Proof"]; pr_number: number; summary: string }) {
+    return this.request<{
+      task: API["Task"];
+      pr_number: number;
+      pr_url: string;
+      merged_sha: string;
+    }>(`tasks/${id(task)}/already-fixed`, body);
   }
   create(body: API["NewTask"]) {
     return this.request<API["Task"]>("tasks", body);

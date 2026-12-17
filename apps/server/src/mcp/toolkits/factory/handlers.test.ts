@@ -5,10 +5,15 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as SqlClient from "effect/sql/SqlClient";
+import { HttpServerResponse } from "effect/http";
+import * as Authority from "../../../factory/FactoryAuthority.ts";
+import { FactoryClient } from "../../../factory/FactoryClient.ts";
 import { McpSchema, McpServer } from "effect/ai";
 import { ServerEnvironmentIdentity } from "../../../environment/ServerEnvironment.ts";
 import {
   environmentId,
+  serveFactory,
   successfulProcess,
   thread,
   threadLaunchLayer,
@@ -171,6 +176,10 @@ it.effect("rejects related and foreign links before reporting, completing or set
 it.effect("completes the caller’s linked task and settles without a lineup service", () => {
   const { layer, task, writes, tasks, settlements } = harness();
   return Effect.gen(function* () {
+    expect(
+      (yield* task("already_fixed", { taskId: "middle", prNumber: 7, summary: "Verified" }))
+        .isError,
+    ).toBe(true);
     expect((yield* task("complete", { taskId: "blocked" })).isError).toBe(true);
     expect(settlements).toEqual([]);
     expect(
@@ -190,6 +199,53 @@ it.effect("completes the caller’s linked task and settles without a lineup ser
     expect((yield* task("complete")).isError).toBe(true);
   }).pipe(Effect.provide(layer));
 });
+
+it.effect("settles a leased task through already_fixed and retries only settlement", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const prUrl = "https://example.test/org/repo/pull/7";
+    const mergedSha = "c".repeat(40);
+    let posts = 0;
+    const url = yield* serveFactory((request) => {
+      const send = HttpServerResponse.jsonUnsafe;
+      if (request.url?.endsWith("/reconcile"))
+        return send({ leases: [], ownership_uncertain: false, draining: false });
+      if (request.method === "POST" && request.url === "/v1/tasks/example/already-fixed") {
+        posts++;
+        return send({
+          task: { id: "example", state: "done" },
+          pr_number: 7,
+          pr_url: prUrl,
+          merged_sha: mergedSha,
+        });
+      }
+      return HttpServerResponse.empty({ status: 404 });
+    });
+    const factory = yield* Authority.make(new FactoryClient(url, "worker"), environmentId);
+    yield* factory.reconcile();
+    yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
+      VALUES(${caller},${environmentId},'example','lease',1,1,'auto','work','active','{}')`;
+    const input = { prNumber: 7, summary: "Verified" };
+    for (const reject of [true, false]) {
+      const { task, layer, settlements } = harness(reject);
+      yield* Effect.gen(function* () {
+        if (reject) {
+          expect((yield* task("already_fixed", { summary: "Verified" })).isError).toBe(true);
+          expect((yield* task("already_fixed", { ...input, taskId: "other" })).isError).toBe(true);
+          expect(posts).toBe(0);
+        }
+        const response = yield* task("already_fixed", input);
+        if (reject) expect(response.isError).toBe(true);
+        else
+          expect(response.structuredContent).toEqual({ ok: true, prNumber: 7, prUrl, mergedSha });
+        expect(settlements).toMatchObject([
+          { threadId: caller, byOwnAgent: true, commandId: "factory:shipped:lease" },
+        ]);
+        expect(posts).toBe(1);
+      }).pipe(Effect.provide(layer), Effect.provideService(Authority.FactoryAuthority, factory));
+    }
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
 
 it.effect("reports a failed settlement after confirmed completion", () => {
   const { layer, task, settlements } = harness(true);

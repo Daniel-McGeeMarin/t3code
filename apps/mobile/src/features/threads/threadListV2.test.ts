@@ -183,28 +183,44 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     });
   };
   expect(rows(false).map((i) => i.key)).toEqual([
-    "focus-blocked",
-    "v2-thread:environment-1:child",
-    "v2-thread:environment-1:ask",
     "focus-now",
+    "v2-thread:environment-1:child",
     "v2-thread:environment-1:wait",
+    "v2-thread:environment-1:ask",
     "focus-empty-slot-0",
   ]);
   // The unused slot stays visible even without a Queue.
   expect(rows(false).map((i) => (i.type === "v2-focus" ? i.kind : i.type))).toEqual([
-    "blocked",
-    "v2-thread",
-    "v2-thread",
     "now",
+    "v2-thread",
+    "v2-thread",
     "v2-thread",
     "emptySlot",
   ]);
-  // A blocked row says what it needs on its badge, so it carries no footer.
+  const worker = makeThread({
+    id: ThreadId.make("worker"),
+    title: "Worker",
+    isFactory: true,
+    hasPendingApprovals: true,
+  });
+  expect(
+    rows(false, [
+      makeThread({ id: ThreadId.make("fourth"), title: "Fourth", isFactory: true }),
+      worker,
+    ]).slice(0, 3),
+  ).toMatchObject([
+    { key: "focus-blocked" },
+    { item: { thread: worker, focusBadgeKind: "approval", factory: { shelf: "blocked" } } },
+    { key: "focus-now" },
+  ]);
+  // A request says what it needs on its badge, so it carries no footer.
   expect(rows(false)[1]).toMatchObject({ item: { focusFooter: undefined } });
   expect(rows(false)[1]).toMatchObject({
     item: {
       rosterAction: "remove",
       rosterKey: "node:feedback",
+      lineupState: "needs_you",
+      focusBadgeKind: "needs_you",
       // Factory rows never carry the Chats list's pin or High Priority.
       pinned: false,
       highPriority: false,

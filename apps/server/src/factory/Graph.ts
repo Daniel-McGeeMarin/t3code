@@ -467,6 +467,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     const linked = new Map<string, Todo>();
     const links = new Map<string, NonNullable<FactoryOpsStrip["taskLinks"]>[number]>();
     const readyTasks: FocusTask[] = [];
+    const gatedTasks: FocusTask[] = [];
     const personalTasks: FocusTask[] = [];
     const normalizeKind = (value?: string | null): FactoryGraphNode["kind"] =>
       value === "goal" || value === "lever" || value === "incident" || value === "errand"
@@ -474,6 +475,10 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         : "task";
     if (data._tag === "Some") {
       const items = tasks(data.value);
+      // The board also lists intake tasks that have no decision gate.
+      const gatedIds = new Set(
+        data.value.factory?.board?.needsYou.filter((node) => node.task.gate).map((node) => node.id),
+      );
       const itemsById = new Set(items.map((t) => t.id));
       const openIds = new Set(items.filter((t) => t.status !== "done").map((t) => t.id));
       const blocked = new Set<string>();
@@ -562,7 +567,9 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
           updatedAt: t.updated_at ?? data.value.generated_at ?? now,
           revision: t.revision ?? null,
         };
-        if (
+        if (domain === "factory" && allLinks.length === 0 && gatedIds.has(t.id)) {
+          gatedTasks.push(taskRow);
+        } else if (
           domain === "factory" &&
           (data.value.lockedIds.has(t.id) ||
             ((!data.value.factory || data.value.factory.nodes.get(t.id)?.display.runnable) &&
@@ -633,6 +640,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
           : undefined,
       linked,
       taskLinks: [...links.values()],
+      gatedTasks,
       readyTasks: surfacedTasks,
       readyTotalCount: readyTasks.length,
       personalTasks: surfacedPersonalTasks,
@@ -643,6 +651,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     const {
       linked,
       taskLinks,
+      gatedTasks,
       readyTasks,
       readyTotalCount,
       personalTasks,
@@ -674,6 +683,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       reviews,
       stages,
       taskLinks,
+      ...(gatedTasks.length ? { gatedTasks } : {}),
       readyTasks,
       readyTotalCount,
       personalTasks,

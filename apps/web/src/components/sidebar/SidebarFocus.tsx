@@ -21,6 +21,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { Input } from "../ui/input";
+import { FocusBadgePill } from "./FocusBadgePill";
 import { useTaskPages } from "../../hooks/useTaskPages";
 import { TaskMarkdown } from "../graph/TaskMarkdown";
 import { TaskPriorityPill } from "../graph/TaskPriorityPill";
@@ -536,6 +537,7 @@ export function FocusShelves({
       {(view.empty ? [] : focusLanes).map((lane) => {
         const shelf = view.shelves[lane];
         if (lane === "working") return null;
+        if (lane === "blocked" && shelf.status === "live" && !shelf.rows.length) return null;
         const pending = shelf.status === "loading";
         const content = (
           <Fragment key={lane}>
@@ -559,7 +561,6 @@ export function FocusShelves({
                         {lane === "waiting" && shelf.status === "live" ? (
                           `(${shelf.rows.length})`
                         ) : lane === "now" && shelf.status === "live" ? (
-                          // Members asking for you sit in Blocked and still hold their slots.
                           <span
                             aria-label={gt`${{ filled: view.roster.filled }} of ${{ size: view.roster.size }} lineup slots filled`}
                           >
@@ -931,7 +932,7 @@ function FocusTask({
     <li
       data-thread-selection-safe
       data-focus-task={nodeId}
-      data-focus-badge="start"
+      data-focus-badge={row.badgeKind === "start" ? "start" : undefined}
       className="list-none py-0.5"
     >
       <div
@@ -973,18 +974,22 @@ function FocusTask({
             </span>
           ) : null}
         </button>
-        <button
-          type="button"
-          id={id + "-start"}
-          data-sidebar-action-for={rowKey}
-          aria-labelledby={`${id}-start ${id}-title`}
-          aria-busy={busy || undefined}
-          disabled={row.receded || !actions.canOperate(environmentId) || busy}
-          className="inline-flex h-6 shrink-0 items-center rounded-md border border-sidebar-border bg-sidebar-foreground/4 px-2 text-xs font-medium text-sidebar-foreground outline-none hover:bg-sidebar-foreground/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45"
-          onClick={() => void start()}
-        >
-          {focusBadgeLabel("start", m)}
-        </button>
+        {row.badgeKind === "needs_you" ? (
+          <FocusBadgePill kind={row.badgeKind} inLineup={row.inRoster} />
+        ) : (
+          <button
+            type="button"
+            id={id + "-start"}
+            data-sidebar-action-for={rowKey}
+            aria-labelledby={`${id}-start ${id}-title`}
+            aria-busy={busy || undefined}
+            disabled={row.receded || !actions.canOperate(environmentId) || busy}
+            className="inline-flex h-6 shrink-0 items-center rounded-md border border-sidebar-border bg-sidebar-foreground/4 px-2 text-xs font-medium text-sidebar-foreground outline-none hover:bg-sidebar-foreground/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45"
+            onClick={() => void start()}
+          >
+            {focusBadgeLabel("start", m)}
+          </button>
+        )}
         {rosterAction && onRosterAction ? (
           <button
             type="button"

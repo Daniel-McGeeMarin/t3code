@@ -1294,10 +1294,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     ids.has(thread.environmentId),
   );
   const syncing = !props.preview && liveSyncing;
-  const lineupBadge =
-    lineupState && props.focusBadgeKind ? focusBadgeLabel(props.focusBadgeKind, m) : null;
+  const focusBadge =
+    props.focusBadgeKind &&
+    (lineupState || props.focusBadgeKind === "needs_you" || props.focusBadgeKind === "approval")
+      ? focusBadgeLabel(props.focusBadgeKind, m)
+      : null;
   const statusEntry =
-    lineupBadge && status !== "failed" && status !== "limited"
+    focusBadge && status !== "failed" && status !== "limited"
       ? undefined
       : threadRowStatusLabel(status, {
           goalActive: thread.goal?.status === "active",
@@ -1350,7 +1353,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       title: thread.title,
       variant,
       woke: !pendingSync && showsWoke,
-      statusLabel: pendingSync ? undefined : (lineupBadge ?? statusLabel?.label ?? undefined),
+      statusLabel: pendingSync ? undefined : (focusBadge ?? statusLabel?.label ?? undefined),
       timeLabel,
       snoozeWakeLabel: snoozedRow && !pendingSync ? snoozeWakeLabelText : undefined,
       providerNameLabel,

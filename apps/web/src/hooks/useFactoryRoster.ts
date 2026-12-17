@@ -161,7 +161,7 @@ export function useFactoryLineup() {
   const { roster } = view;
   // oxlint-disable-next-line t3code/no-manual-memo -- preserve lineup card identities across unrelated graph updates
   const members = useMemo(() => {
-    const rows = [...view.shelves.now.rows, ...view.shelves.blocked.rows, ...view.extraBlocked];
+    const rows = view.shelves.now.rows;
     // One entry per filled slot, in slot order. A member out of the current scope has no row.
     return [...roster.keys].map((key) => ({
       key,

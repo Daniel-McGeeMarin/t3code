@@ -72,6 +72,7 @@ export const makeLauncher = Effect.gen(function* () {
         attachments: [],
         text: [
           "Execute this Factory work order in its isolated checkout. Preserve prior work and verify it before continuing.",
+          'If a PR merged into the default branch already fixed this task, call t3_factory_task(action:"already_fixed", prNumber:<N>, summary:"...") instead of raising an Andon gate.',
           "After shipping, call t3_factory_task complete with the same intent_id, pr_number and pr_url. Factory verifies the receipt and owns merge reconciliation.",
           encodeJson({
             title: task.title,

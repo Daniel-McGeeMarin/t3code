@@ -1065,10 +1065,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         : props.focusWaiting && runStatus?.icon === "done"
           ? null
           : runStatus;
-  const lineupBadge =
-    lineupState && props.focusBadgeKind ? focusBadgeLabel(props.focusBadgeKind, messages) : null;
+  const focusBadge =
+    props.focusBadgeKind &&
+    (lineupState || props.focusBadgeKind === "needs_you" || props.focusBadgeKind === "approval")
+      ? focusBadgeLabel(props.focusBadgeKind, messages)
+      : null;
   const topStatus =
-    lineupBadge && status !== "failed" && status !== "limited"
+    focusBadge && status !== "failed" && status !== "limited"
       ? null
       : (props.focusMuted || lineupState === "agent_busy") && liveStatus
         ? { ...liveStatus, className: "text-sidebar-muted-foreground" }
@@ -1328,7 +1331,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
     statusLabel:
-      lineupBadge ??
+      focusBadge ??
       props.countdown?.text ??
       (pendingSync ? gt`Pending` : (topStatus?.label ?? null)),
     projectDisplayName: props.projectDisplayName,
