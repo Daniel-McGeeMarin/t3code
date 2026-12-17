@@ -1735,6 +1735,142 @@ it.effect("offers Check-In completion only for an open owned primary link on thi
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect(
+  "treats lead, prep, agent, and legacy-owned thread links as primary while excluding related links",
+  () =>
+    Effect.gen(function* () {
+      const { ops, options } = yield* setup;
+      const base = {
+        title: "Example",
+        status: "blocked",
+        kind: "task",
+        domain: "factory",
+        owner: "alice",
+        revision: 4,
+      };
+      options.peers = [
+        {
+          ...base,
+          id: "lead-task",
+          landmark: "Lead work",
+          t3_thread_id: "lead-thread",
+          t3_environment_id: environmentId,
+          t3_threads: [
+            {
+              thread_id: "lead-thread",
+              environment_id: environmentId,
+              role: "lead",
+              thread_title: "Lead Chat Title",
+            },
+          ],
+        },
+        {
+          ...base,
+          id: "prep-task",
+          landmark: "Prep work",
+          t3_thread_id: "prep-thread",
+          t3_environment_id: environmentId,
+          t3_threads: [{ thread_id: "prep-thread", environment_id: environmentId, role: "prep" }],
+        },
+        {
+          ...base,
+          id: "agent-task",
+          landmark: "Agent work",
+          t3_threads: [{ thread_id: "agent-thread", environment_id: environmentId, role: "agent" }],
+        },
+        {
+          ...base,
+          id: "source-task",
+          landmark: "Source work",
+          t3_thread_id: "source-thread",
+          t3_environment_id: environmentId,
+          t3_threads: [
+            { thread_id: "source-thread", environment_id: environmentId, role: "source" },
+          ],
+        },
+        {
+          ...base,
+          id: "source-and-lead-task",
+          landmark: "Source and lead",
+          t3_thread_id: "source-legacy-thread",
+          t3_environment_id: environmentId,
+          thread_title: "Source Chat",
+          t3_threads: [
+            {
+              thread_id: "source-legacy-thread",
+              environment_id: environmentId,
+              role: "source",
+              thread_title: "Source Chat",
+            },
+            {
+              thread_id: "lead-beats-source-thread",
+              environment_id: environmentId,
+              role: "lead",
+              thread_title: "Lead Chat Wins",
+            },
+          ],
+        },
+        {
+          ...base,
+          id: "cross-env-related-task",
+          landmark: "Local owner",
+          t3_thread_id: "shared-id",
+          t3_environment_id: environmentId,
+          thread_title: "Remote Related Title",
+          t3_threads: [
+            {
+              thread_id: "shared-id",
+              environment_id: "other-env",
+              role: "related",
+              thread_title: "Remote Related Title",
+            },
+          ],
+        },
+        {
+          ...base,
+          id: "related-only-task",
+          landmark: "Related only",
+          t3_thread_id: "related-only-thread",
+          t3_environment_id: environmentId,
+          t3_threads: [
+            {
+              thread_id: "related-only-thread",
+              environment_id: environmentId,
+              role: "related",
+            },
+          ],
+        },
+      ];
+      const { nodes } = yield* ops.graph(false);
+      expect(nodes.find((n) => n.id === "lead-task")?.threadTitle).toBe("Lead Chat Title");
+      expect(nodes.find((n) => n.id === "source-and-lead-task")).toMatchObject({
+        threadId: "lead-beats-source-thread",
+        threadTitle: "Lead Chat Wins",
+      });
+      expect(nodes.find((n) => n.id === "cross-env-related-task")?.threadTitle).toBeNull();
+      const board = yield* ops.strip();
+      const linkFor = (threadId: string) =>
+        board.taskLinks?.find((link) => link.threadId === threadId && !link.environmentId);
+      expect(linkFor("lead-thread")).toBeDefined();
+      expect(linkFor("lead-thread")?.primary).toBeUndefined();
+      expect(linkFor("lead-thread")?.settlement).toMatchObject({ landmark: "Lead work" });
+      expect(linkFor("prep-thread")).toBeDefined();
+      expect(linkFor("prep-thread")?.primary).toBeUndefined();
+      expect(linkFor("agent-thread")).toBeDefined();
+      expect(linkFor("agent-thread")?.primary).toBeUndefined();
+      expect(linkFor("source-thread")).toBeDefined();
+      expect(linkFor("source-thread")?.primary).toBeUndefined();
+      expect(linkFor("lead-beats-source-thread")).toBeDefined();
+      expect(linkFor("lead-beats-source-thread")?.primary).toBeUndefined();
+      expect(linkFor("source-legacy-thread")?.primary).toBe(false);
+      expect(linkFor("shared-id")).toBeDefined();
+      expect(linkFor("shared-id")?.primary).toBeUndefined();
+      expect(linkFor("related-only-thread")).toBeDefined();
+      expect(linkFor("related-only-thread")?.primary).toBe(false);
+      expect(linkFor("related-only-thread")?.settlement).toBeUndefined();
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect.each(["errand", "lever", "task", "goal", "commitment"] as const)(
   "revalidates settlement, primary link, revision and kind before completing a linked %s",
   (kind) =>

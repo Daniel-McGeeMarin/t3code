@@ -178,16 +178,86 @@ export function taskLinks(t: Todo) {
   return [...links, ...(t.t3_threads ?? [])].filter((link) => !!link.thread_id);
 }
 
-// Only the current execution (or its legacy primary link) owns completion.
-// A thread in the related list may belong to a different machine or a past cycle.
-export function primaryTaskThread(t: Todo, environmentId: EnvironmentId) {
-  const explicit = t.t3_threads?.find((l) => l.role === "primary");
-  const legacy =
+const NON_OWNING_THREAD_ROLES = new Set([
+  "related",
+  "reference",
+  "reviewer",
+  "watcher",
+  "secondary",
+]);
+
+function sameLinkEnvironment(a?: string | null, b?: string | null) {
+  return !a || !b || a === b;
+}
+
+function isNonOwningRole(role?: string | null) {
+  return Boolean(role && NON_OWNING_THREAD_ROLES.has(role.trim().toLowerCase()));
+}
+
+function owningRoleRank(role?: string | null) {
+  switch (role?.trim().toLowerCase()) {
+    case "primary":
+      return 3;
+    case "lead":
+      return 2;
+    case "agent":
+    case "prep":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+// Single source of truth for the task's owning thread link (shared by completion, Lineup, and graph display).
+// Priority: active execution > explicit primary > lead > agent/prep > legacy t3_thread_id (unless marked non-owning).
+function owningTaskLink(t: Todo): { thread_id: string; environment_id?: string | null } | null {
+  if (t.execution?.thread_id) {
+    return {
+      thread_id: t.execution.thread_id,
+      environment_id: t.execution.environment_id ?? null,
+    };
+  }
+  const threads = t.t3_threads ?? [];
+  let best: (typeof threads)[number] | null = null;
+  let bestRank = 0;
+  for (const link of threads) {
+    if (!link.thread_id) continue;
+    const rank = owningRoleRank(link.role);
+    if (rank > bestRank) {
+      best = link;
+      bestRank = rank;
+    } else if (
+      rank > 0 &&
+      rank === bestRank &&
+      link.thread_id === t.t3_thread_id &&
+      sameLinkEnvironment(link.environment_id, t.t3_environment_id) &&
+      best?.thread_id !== t.t3_thread_id
+    ) {
+      best = link;
+    }
+  }
+  if (best) {
+    return { thread_id: best.thread_id, environment_id: best.environment_id ?? null };
+  }
+  if (
     t.t3_thread_id &&
-    !t.t3_threads?.some((l) => l.thread_id === t.t3_thread_id && l.role && l.role !== "primary")
-      ? { thread_id: t.t3_thread_id, environment_id: t.t3_environment_id }
-      : null;
-  const link = t.execution?.thread_id ? t.execution : (explicit ?? legacy);
+    !threads.some(
+      (l) =>
+        l.thread_id === t.t3_thread_id &&
+        sameLinkEnvironment(l.environment_id, t.t3_environment_id) &&
+        isNonOwningRole(l.role),
+    )
+  ) {
+    return { thread_id: t.t3_thread_id, environment_id: t.t3_environment_id ?? null };
+  }
+  return null;
+}
+
+// Only the current execution (or its primary/owning thread link) owns completion and Lineup identity.
+// Links marked related/reference/reviewer/watcher/secondary never own completion, and a link on
+// another machine never owns local completion.
+export function primaryTaskThread(t: Todo, environmentId: EnvironmentId) {
+  const link = owningTaskLink(t);
   if (!link?.thread_id) return null;
   const machine =
     link.environment_id ??
@@ -285,16 +355,31 @@ export function project(
   for (const t of records) {
     const links = taskLinks(t);
     const attempt = t.execution;
+    const ownerLink = owningTaskLink(t);
     const primary = primaryTaskThread(t, environmentId);
-    const link = attempt?.thread_id
-      ? links[0]
-      : (t.t3_threads?.find((l) => l.role === "primary") ??
-        links.find((l) => l.thread_id === primary && local.has(l.thread_id)) ??
-        links.find(
-          (l) =>
-            (!l.environment_id || l.environment_id === environmentId) && local.has(l.thread_id),
-        ) ??
-        links[0]);
+    const link =
+      ownerLink ??
+      links.find(
+        (l) =>
+          (!l.environment_id || l.environment_id === environmentId) && local.has(l.thread_id),
+      ) ??
+      links[0];
+    const topLevelTitle = t.thread_title || t.t3_thread_title || null;
+    const topLevelTitleMatchesLink =
+      !link ||
+      (attempt?.thread_id
+        ? link.thread_id === attempt.thread_id &&
+          sameLinkEnvironment(link.environment_id, attempt.environment_id)
+        : !t.t3_thread_id ||
+          (link.thread_id === t.t3_thread_id &&
+            sameLinkEnvironment(link.environment_id, t.t3_environment_id) &&
+            !t.t3_threads?.some(
+              (l) =>
+                l.thread_id === link.thread_id &&
+                !sameLinkEnvironment(l.environment_id, link.environment_id) &&
+                Boolean(topLevelTitle) &&
+                l.thread_title === topLevelTitle,
+            )));
     const machine = link
       ? link.environment_id
         ? EnvironmentId.make(link.environment_id)
@@ -325,9 +410,13 @@ export function project(
       ),
       threadTitle:
         thread?.title ||
-        t.thread_title ||
-        t.t3_thread_title ||
-        t.t3_threads?.find((l) => l.role === "primary")?.thread_title ||
+        t.t3_threads?.find(
+          (l) =>
+            l.thread_id === link?.thread_id &&
+            sameLinkEnvironment(l.environment_id, link?.environment_id) &&
+            l.thread_title,
+        )?.thread_title ||
+        (topLevelTitleMatchesLink ? topLevelTitle : null) ||
         null,
       domain: taskDomain(t),
       ...(t.owner ? { owner: t.owner } : {}),
