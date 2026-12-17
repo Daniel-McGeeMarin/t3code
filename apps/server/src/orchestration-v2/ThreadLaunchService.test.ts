@@ -1348,7 +1348,7 @@ it.effect.each([
   }).pipe(Effect.provide(harness.layer));
 });
 
-it.effect.each(["stable", "upstream/release"])(
+it.effect.each(["stable", "upstream/release", "origin/HEAD"])(
   "launches from %s with the fetched commit and remote PR base",
   (baseRef) =>
     Effect.gen(function* () {
@@ -1366,7 +1366,7 @@ it.effect.each(["stable", "upstream/release"])(
       yield* command(cwd, ["config", "user.email", "test@example.test"]);
       yield* command(cwd, ["commit", "--allow-empty", "-m", "initial"]);
       const localHead = (yield* command(cwd, ["rev-parse", "HEAD"])).stdout.trim();
-      yield* command(cwd, ["init", "--bare", remote]);
+      yield* command(cwd, ["init", "--bare", "-b", "release", remote]);
       yield* command(cwd, ["remote", "add", "upstream", remote]);
       yield* command(cwd, ["push", "-u", "upstream", "stable:release"]);
       yield* command(cwd, ["commit", "--allow-empty", "-m", "remote advance"]);
@@ -1374,6 +1374,16 @@ it.effect.each(["stable", "upstream/release"])(
       const remoteHead = (yield* command(cwd, ["rev-parse", "HEAD"])).stdout.trim();
       yield* command(cwd, ["reset", "--hard", localHead]);
       yield* command(cwd, ["update-ref", "-d", "refs/remotes/upstream/release"]);
+
+      if (baseRef === "origin/HEAD") {
+        yield* command(cwd, ["remote", "add", "origin", remote]);
+        yield* command(cwd, ["update-ref", "refs/remotes/origin/main", localHead]);
+        yield* command(cwd, [
+          "symbolic-ref",
+          "refs/remotes/origin/HEAD",
+          "refs/remotes/origin/main",
+        ]);
+      }
 
       const setupStarted = yield* Deferred.make<void>();
       const harness = makeHarness({

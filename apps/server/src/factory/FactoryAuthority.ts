@@ -117,6 +117,22 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     let uncertain = result.leases.length !== rows.length;
     for (const row of rows) {
       const directive = result.leases.find((l) => l.lease_id === row.lease_id);
+      const seq = typeof directive?.accepted_seq === "number" ? directive.accepted_seq : null;
+      const cancel = directive?.cancel_requested === true;
+      if (
+        (seq !== null && (seq > row.seq || row.pending_json !== null)) ||
+        (cancel && row.state !== "cancelling")
+      ) {
+        // Compare against the durable payload, including a final stop whose reply was lost.
+        yield* sql`UPDATE factory_leases SET
+          seq=MAX(seq,coalesce(${seq},seq)),
+          pending_json=CASE WHEN json_extract(pending_json,'$.seq') <= ${seq} THEN NULL ELSE pending_json END,
+          state=CASE
+            WHEN json_extract(pending_json,'$.seq') <= ${seq} AND json_extract(pending_json,'$.activity')='stopped' THEN 'stopped'
+            WHEN ${cancel ? 1 : 0} THEN 'cancelling'
+            ELSE state END
+          WHERE lease_id=${row.lease_id} AND state IN ('launching','active','cancelling')`;
+      }
       if (directive?.ownership === "revoked" || String(directive?.ownership) === "abandoned") {
         yield* sql`UPDATE factory_leases SET state='revoked' WHERE lease_id=${row.lease_id} AND state NOT IN ('shipped','stopped')`;
       } else if (directive?.ownership === "ownership_uncertain") {

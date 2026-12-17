@@ -716,6 +716,10 @@ export interface components {
             /** @enum {unknown} */
             ownership: "owned" | "ownership_uncertain" | "revoked";
             lease_expires_at?: components["schemas"]["Time"];
+            /** @description Last accepted heartbeat for a matching inventory entry. Zero means no heartbeat was accepted. */
+            accepted_seq?: components["schemas"]["Count"];
+            /** @description A matching worker must stop even if its launch is still pending. */
+            cancel_requested?: boolean;
         };
         Cycle: {
             action_fingerprint: components["schemas"]["Text"];

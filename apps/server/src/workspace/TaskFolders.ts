@@ -837,7 +837,8 @@ const make = Effect.gen(function* () {
         : ((yield* gitDriver.resolveDefaultBranchName(cwd, "origin")) ??
           (yield* git.currentBranch(cwd)));
     let baseRef = "HEAD";
-    if (defaultBranch !== null) {
+    if (startFromOrigin && baseBranch === "origin/HEAD") baseRef = baseBranch;
+    else if (defaultBranch !== null) {
       if (yield* git.hasCommit({ cwd, refName: `refs/heads/${defaultBranch}` }))
         baseRef = defaultBranch;
       else if (yield* git.hasCommit({ cwd, refName: `refs/remotes/origin/${defaultBranch}` }))

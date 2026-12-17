@@ -75,6 +75,7 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
     gate: false,
     revision: 5,
     ownership: "owned",
+    receipt: {} as Pick<API["Ownership"], "accepted_seq" | "cancel_requested">,
     validate: "owned",
     expires: deadline,
     failHeartbeat: false,
@@ -95,6 +96,7 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
         leases: body.leases.map((l: API["Proof"]) => ({
           lease_id: l.lease_id,
           ownership: control.ownership,
+          ...control.receipt,
           lease_expires_at: deadline,
         })),
       });
@@ -125,6 +127,8 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
       return send(lease);
     }
     if (path.endsWith("/heartbeat")) {
+      if (body.seq <= (control.receipt.accepted_seq ?? 0))
+        return send({ message: "Changed heartbeat replay" }, { status: 409 });
       if (control.failHeartbeat) {
         return send({ code: "down", message: "offline" }, { status: 503 });
       }
@@ -400,6 +404,93 @@ it.effect("binds before launch, replays a lost heartbeat and applies each comman
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+const restartRunner = Effect.fn("FactoryTest.restart")(function* (client: FactoryClient) {
+  const factory = yield* Authority.make(client, environmentId);
+  const runner = yield* Pull.make(
+    factory,
+    () => Effect.die("Unexpected command after restart"),
+    () => Effect.die("Unexpected launch after restart"),
+  ).pipe(Effect.provideService(ProcessRunner, { run: () => Effect.succeed(successfulProcess) }));
+  yield* factory.reconcile();
+  return { factory, runner };
+});
+
+it.effect("resumes after an accepted heartbeat loses its reply across boots", () =>
+  Effect.gen(function* () {
+    const { factory, runner, client, control, requests } = yield* setup;
+    control.failHeartbeat = true;
+    yield* runner.tick();
+    const [row] = yield* factory.inventory;
+    expect(row?.seq).toBe(0);
+    expect(JSON.parse(row!.pending_json!)).toMatchObject({ seq: 1, boot_generation: 1 });
+
+    control.failHeartbeat = false;
+    control.receipt = { accepted_seq: 1 };
+    const restart = yield* restartRunner(client);
+    expect(yield* restart.factory.binding(row!.thread_id)).toMatchObject({
+      seq: 1,
+      pending_json: null,
+    });
+    yield* restart.runner.tick();
+    expect(requests.filter((r) => r.path.endsWith("/heartbeat")).map((r) => r.body)).toMatchObject([
+      { seq: 1, boot_generation: 1 },
+      { seq: 2, boot_generation: 2 },
+    ]);
+    expect(yield* restart.factory.binding(row!.thread_id)).toMatchObject({
+      seq: 2,
+      pending_json: null,
+    });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("settles a cancelled launch after restart without creating a thread", () =>
+  Effect.gen(function* () {
+    const { sql, client, control, requests } = yield* setup;
+    yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,lease_json)
+      VALUES('unstarted',${environmentId},'example','lease-2',49,2,'auto','work/example-2',${JSON.stringify(lease)})`;
+    control.ownership = "ownership_uncertain";
+    control.receipt = { accepted_seq: 0, cancel_requested: true };
+    const { factory, runner } = yield* restartRunner(client);
+    expect((yield* factory.binding("unstarted"))?.state).toBe("cancelling");
+    yield* runner.tick();
+    expect(requests.at(-1)?.body).toMatchObject({
+      boot_generation: 2,
+      seq: 1,
+      activity: "stopped",
+    });
+    expect(yield* factory.binding("unstarted")).toMatchObject({
+      state: "stopped",
+      seq: 1,
+      pending_json: null,
+    });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("keeps an unaccepted stop pending and settles it once confirmed", () =>
+  Effect.gen(function* () {
+    const { runner, client, control, launched } = yield* setup;
+    control.commands = [{ command_id: "stop", kind: "cancel", reason: "Operator stopped" }];
+    yield* runner.tick();
+    control.failHeartbeat = true;
+    yield* TestClock.adjust("60 seconds");
+    yield* runner.tick();
+    control.ownership = "ownership_uncertain";
+    control.receipt = { accepted_seq: 0, cancel_requested: true };
+    const { factory } = yield* restartRunner(client);
+    const id = launched[0]!.thread_id;
+    const row = yield* factory.binding(id);
+    expect(row).toMatchObject({ state: "cancelling", seq: 1 });
+    expect(JSON.parse(row!.pending_json!)).toMatchObject({ activity: "stopped", seq: 2 });
+    control.receipt.accepted_seq = 2;
+    yield* factory.reconcile();
+    expect(yield* factory.binding(id)).toMatchObject({
+      state: "stopped",
+      seq: 2,
+      pending_json: null,
+    });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("fences restart continuations on boot, ambiguity, expiration and revocation", () =>
   Effect.gen(function* () {
     const { runner, client, control, launched, requests } = yield* setup;
@@ -556,8 +647,8 @@ it.effect("preserves the attempt workspace and private references without a scra
               expect(input.workspaceStrategy).toEqual({
                 type: "worktree",
                 branch: lease.branch_name,
-                baseRef: lease.previous_attempt.last_verified_head,
-                startFromOrigin: false,
+                baseRef: "origin/HEAD",
+                startFromOrigin: true,
               });
               expect(input.initialMessage?.text).toContain(JSON.stringify(lease.previous_attempt));
               expect(input.initialMessage?.text).toContain(
@@ -582,7 +673,7 @@ it.effect("preserves the attempt workspace and private references without a scra
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect("rechecks origin for an uncreated prior branch but preserves a verified head", () =>
+it.effect("preserves verified human work and starts autonomous retries at the remote default", () =>
   Effect.gen(function* () {
     const { runner, sql, launched, factory } = yield* setup;
     yield* runner.tick();
@@ -601,7 +692,7 @@ it.effect("rechecks origin for an uncreated prior branch but preserves a verifie
                 expect(input.workspaceStrategy).toEqual({
                   type: "worktree",
                   branch: lease.branch_name,
-                  baseRef: "origin/main",
+                  baseRef: "origin/HEAD",
                   startFromOrigin: true,
                 });
                 return {
@@ -614,7 +705,7 @@ it.effect("rechecks origin for an uncreated prior branch but preserves a verifie
               if (workspaceStrategy.type !== "worktree") return Effect.die("Expected worktree");
               const { baseRef } = workspaceStrategy;
               checked.push(baseRef);
-              return baseRef === "origin/main"
+              return baseRef === "origin/HEAD"
                 ? Effect.void
                 : Effect.fail(
                     new ThreadLaunchBaseRefError({
@@ -630,12 +721,15 @@ it.effect("rechecks origin for an uncreated prior branch but preserves a verifie
       ),
     );
     const previous_attempt = { branch_name: lease.previous_attempt.branch_name };
-    yield* launcher(
-      { ...binding, lease_json: JSON.stringify({ ...lease, previous_attempt }) },
-      factory.client.url,
-    );
-    expect(checked).toEqual([previous_attempt.branch_name, "origin/main"]);
-    expect(yield* Effect.flip(launcher(binding, factory.client.url))).toMatchObject({
+    const retry = { ...binding, lease_json: JSON.stringify({ ...lease, previous_attempt }) };
+    yield* launcher(retry, factory.client.url);
+    expect(checked).toEqual(["origin/HEAD"]);
+    checked.length = 0;
+    yield* launcher({ ...retry, autonomy: "human" }, factory.client.url);
+    expect(checked).toEqual([previous_attempt.branch_name, "origin/HEAD"]);
+    expect(
+      yield* Effect.flip(launcher({ ...binding, autonomy: "human" }, factory.client.url)),
+    ).toMatchObject({
       _tag: "ThreadLaunchBaseRefError",
       baseRef: lease.previous_attempt.last_verified_head,
     });

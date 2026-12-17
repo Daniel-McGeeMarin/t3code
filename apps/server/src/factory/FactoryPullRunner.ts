@@ -38,12 +38,13 @@ export const makeLauncher = Effect.gen(function* () {
     });
     const commandId = CommandId.make("factory:launch:" + b.thread_id);
     const verified = previous_attempt?.last_verified_head;
-    const prior = verified ?? previous_attempt?.branch_name;
+    // Autonomous retries carry prior work in the order, never in their checkout base.
+    const prior = b.autonomy === "auto" ? undefined : (verified ?? previous_attempt?.branch_name);
     const checkBase = (ref?: string) => {
       const workspaceStrategy = {
         type: "worktree",
         branch: b.branch_name,
-        baseRef: ref ?? "origin/main",
+        baseRef: ref ?? "origin/HEAD",
         startFromOrigin: ref === undefined,
       } as const;
       return launch

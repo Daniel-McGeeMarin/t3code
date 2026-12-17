@@ -9518,6 +9518,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const remoteNames = (yield* listRemoteNames(input.cwd)).toSorted(
         (left, right) => right.length - left.length,
       );
+      // An explicit remote HEAD must follow the server even when a local ref shadows it.
+      if (input.refName.endsWith("/HEAD")) {
+        const remoteName = input.refName.slice(0, -"/HEAD".length);
+        if (remoteNames.includes(remoteName)) return { remoteName, branchName: "HEAD" };
+        if (remoteName === "origin")
+          return yield* new GitCommandError({
+            operation: "GitVcsDriver.resolveWorktreeBaseRemote",
+            command: "git remote",
+            cwd: input.cwd,
+            detail: "The project has no origin remote.",
+          });
+      }
       // Upstream atoms read config even before the tracking ref has been fetched.
       // Match the exact local ref: for-each-ref also returns its descendants.
       const localBranch = yield* runGitStdout("GitVcsDriver.resolveWorktreeBaseRemote", input.cwd, [
@@ -9547,8 +9559,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         remoteName: "origin",
         branchName: input.refName,
       };
-      // `<remote>/HEAD` is the remote's default-branch pointer, not a branch it can serve, and
-      // a revision expression such as `HEAD~1`, `@{-1}` or `:/text` is no branch name at all.
+      // A bare HEAD or revision expression such as `HEAD~1` names a local revision.
       return remoteNames.includes(remoteName) &&
         branchName !== "HEAD" &&
         !branchName.startsWith("-") &&
@@ -9562,6 +9573,28 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const target = input.remote ?? (yield* resolveWorktreeBaseRemote(input));
       if (target === null) return null;
       const { remoteName, branchName } = target;
+      if (branchName === "HEAD") {
+        const cwd = input.cwd;
+        const args = ["ls-remote", "--symref", "--", remoteName, "HEAD"];
+        const operation = "GitVcsDriver.fetchWorktreeBaseCommit";
+        const head = yield* runGitStdoutWithOptions(operation, cwd, args, {
+          env: STATUS_UPSTREAM_REFRESH_ENV,
+          timeoutMs: FETCH_REMOTE_TIMEOUT_MS,
+        });
+        const remoteBranch = /^ref: refs\/heads\/(.+)\tHEAD$/m.exec(head)?.[1];
+        if (!remoteBranch)
+          return yield* new GitCommandError({
+            ...gitCommandContext({ operation, cwd, args }),
+            detail: "The remote did not advertise a default branch.",
+          });
+        yield* fetchRemoteTrackingBranch({ cwd, remoteName, remoteBranch });
+        const remoteRefName = `${remoteName}/${remoteBranch}`;
+        const { commitSha } = yield* resolveCommit({
+          cwd,
+          revision: `refs/remotes/${remoteRefName}`,
+        });
+        return { commitSha, remoteRefName };
+      }
       const remoteRefName = `${remoteName}/${branchName}`;
       // A missing remote branch can leave a stale tracking ref; never resolve it.
       if (!(yield* fetchRemote({ cwd: input.cwd, remoteName, refName: remoteRefName }))) {
