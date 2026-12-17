@@ -125,7 +125,7 @@ const clockDay = new Intl.DateTimeFormat("en-US", {
 });
 
 /** Seconds matter for a finished outage. A running one is read to the minute. */
-export function watchDuration(milliseconds: number, precise: boolean, resolve: M = mFallback) {
+function watchDuration(milliseconds: number, precise: boolean, resolve: M = mFallback) {
   const total = Math.max(0, Math.floor(milliseconds / 1000));
   const days = String(Math.floor(total / 86_400));
   const hours = String(Math.floor((total % 86_400) / 3600));
@@ -286,7 +286,7 @@ export function watchHealthLabel(health: WatchHealth, resolve: M = mFallback) {
 
 const severity = { red: 0, amber: 1, green: 2 };
 const undoPrefix = "mitigation:";
-export function isActiveWatchItem(item: CustomerWatchItem) {
+function isActiveWatchItem(item: CustomerWatchItem) {
   return item.phase !== "closed";
 }
 

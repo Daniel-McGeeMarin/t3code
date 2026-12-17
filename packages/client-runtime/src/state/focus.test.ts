@@ -171,7 +171,8 @@ it("uses the Factory seat order, including an empty lineup, and sends only task 
     after: [],
   });
   expect(matchesGraphAction(edit, { environmentId: a, nodeId: null })).toBe(true);
-  expect(boardRoster(local, null)).toBe(local);
+  expect(boardRoster(local, null).locked).toEqual([]);
+  expect(boardRoster(local, board()).locked).toEqual([]);
 });
 
 const live = (data = board()): FocusServer => ({
@@ -1083,7 +1084,9 @@ describe("Focus", () => {
       ],
     };
     const input = { servers: [live(data)], threads, now };
-    const roster = fillRoster(lineup, selectFocus(input).shelves.waiting.rows);
+    const queue = selectFocus(input).shelves.waiting.rows;
+    const unlinked = queue.find((row) => rowId(row) === "approval")!;
+    const roster = fillRoster(lineup, [unlinked, ...queue]);
     const view = selectFocus({ ...input, roster });
     expect(focusLanes).toEqual(["blocked", "now", "waiting", "working"]);
     // The lineup is full of more important work, so the request stays quiet in the queue.

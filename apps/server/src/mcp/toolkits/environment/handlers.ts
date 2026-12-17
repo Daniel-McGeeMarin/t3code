@@ -10,7 +10,6 @@ import {
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
-import { withRosterLock } from "../../../factory/AgentTools.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
@@ -331,10 +330,9 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
           yield* settings.updateSettings(patch).pipe(Effect.mapError(unavailable)),
         );
       });
-      const save = patch.factoryRoster ? withRosterLock(update) : update;
       return yield* scope.thread === undefined
-        ? save
-        : executor.withLock(scope.thread.threadId, save);
+        ? update
+        : executor.withLock(scope.thread.threadId, update);
     }),
   ),
   t3_mcp_servers_read: McpToolAccess.reads(({ projectId }) =>

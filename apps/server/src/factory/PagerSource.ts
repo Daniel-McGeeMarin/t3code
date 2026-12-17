@@ -198,7 +198,7 @@ function isObservation(row: { phase?: unknown; fire_at?: unknown; fault_class: s
 }
 
 /** Quiets the outage siren for one incident generation. The response box makes it idempotent. */
-export const silence = (io: SourceIO, incidentKey: string, generation?: string | number) =>
+const silence = (io: SourceIO, incidentKey: string, generation?: string | number) =>
   io
     .pager("incidents/" + encodeURIComponent(incidentKey) + "/silence", {
       reason: "silenced_in_t3_war_room",

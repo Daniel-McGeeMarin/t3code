@@ -12,7 +12,6 @@ import {
   addToRoster,
   pinToQueueTop,
   removeFromRoster,
-  resolveRosterLocks,
   rosterAliases,
   taskRosterKey as nodeKey,
   threadLockKey,
@@ -21,7 +20,6 @@ import {
 } from "@t3tools/shared/factoryRoster";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import * as Operations from "./Operations.ts";
@@ -128,10 +126,6 @@ function describe(factoryRoster: FactoryRosterSettings) {
   };
 }
 
-// ServerSettings serializes writes. Keep the read and transform in the same critical section
-// across callers too, including the older whole-roster preferences tool.
-export const withRosterLock = Semaphore.makeUnsafe(1).withPermits(1);
-
 export const leasedTask = Effect.fn("Factory.leasedTask")(function* (
   factory: Authority,
   settleThread: ThreadManagementService["Service"]["settleThread"],
@@ -191,13 +185,17 @@ export const make = Effect.gen(function* () {
   const environmentId = yield* (yield* ServerEnvironmentIdentity).getEnvironmentId;
   const threads = yield* ThreadManagementService;
   const update = (change: (current: FactoryRosterSettings) => FactoryRosterSettings | string) =>
-    ops.lineup.update(change).pipe(Effect.map(describe));
+    ops.lineup(change).pipe(Effect.map(describe));
   const lineup = Effect.fn("Factory.lineup")(function* (
     caller: ThreadId,
     input: typeof LineupInput.Type,
   ) {
     const { action, size } = input;
-    const saved = yield* ops.lineup.read;
+    if (action === "read") return describe(yield* ops.lineup(undefined));
+    if (action === "resize") {
+      if (size === undefined) return yield* invalid("Resize requires size.");
+      return yield* update((current) => setRosterSize(current, size));
+    }
     const rawKey = (id?: string, thread?: ThreadId, key?: string) =>
       id ? nodeKey(id) : (key ?? (thread && threadLockKey(environmentId, thread)));
     const key =
@@ -210,30 +208,20 @@ export const make = Effect.gen(function* () {
           );
     const oldKey =
       action === "replace" ? rawKey(input.removeTaskId, input.removeThreadId ?? caller) : undefined;
-    const needsLinks = [key, oldKey, ...saved.locked].some((value) => value?.startsWith("thread:"));
-    // Reading settings still works offline. Mutations need the mapping before touching a thread lock.
-    const links = !needsLinks
-      ? []
-      : action === "read"
-        ? yield* ops.taskLinks.pipe(Effect.orElseSucceed(() => []))
-        : yield* ops.taskLinks;
-    const aliases = rosterAliases([{ environmentId, taskLinks: links }]);
-    const roster = resolveRosterLocks(saved, aliases);
-    if (action === "read") return describe(roster);
-    if (action === "resize") {
-      if (size === undefined) return yield* invalid("Resize requires size.");
-      return yield* update((current) => setRosterSize(resolveRosterLocks(current, aliases), size));
-    }
+    const needsLinks = [key, oldKey].some((value) => value?.startsWith("thread:"));
+    const aliases = rosterAliases([
+      { environmentId, taskLinks: needsLinks ? yield* ops.taskLinks : [] },
+    ]);
     if (!key) return yield* invalid("Specify a task, thread or roster key.");
     return yield* update((current) =>
       changeRoster(
-        resolveRosterLocks(current, aliases),
+        current,
         action,
         aliases.get(key) ?? key,
         oldKey && (aliases.get(oldKey) ?? oldKey),
       ),
     );
-  }, withRosterLock);
+  });
   const task = Effect.fn("Factory.task")(function* (
     caller: ThreadId,
     input: typeof TaskInput.Type,
@@ -361,7 +349,6 @@ export const make = Effect.gen(function* () {
           ...target,
           action: "done",
           primaryCaller: caller,
-          unlockFromLineup: input.unlockFromLineup !== false,
           ...(summary ? { completionNote: summary } : {}),
         });
         const settle = Effect.gen(function* () {
@@ -381,10 +368,8 @@ export const make = Effect.gen(function* () {
               }),
           ),
         );
-        // Refresh the mirror after atomic completion. Older servers and retries
-        // of an already completed task may still have a lock to release.
         const unlock =
-          input.unlockFromLineup === false
+          !factory || input.unlockFromLineup === false
             ? Effect.succeed({})
             : update((roster) => {
                 const remove = (key: string) =>
@@ -410,20 +395,14 @@ export const make = Effect.gen(function* () {
         yield* settle;
         return { taskId: nodeId, status: "done", ...result };
       });
-      return yield* withRosterLock(Effect.uninterruptible(complete));
+      return yield* Effect.uninterruptible(complete);
     }
     if (action === "link") {
       const threadId = input.threadId ?? caller;
+      if (input.addToLineup && !factory) return yield* invalid("Factory is unavailable.");
       yield* ops.graphAction({ ...target, action: "link_thread", threadId });
       const result = input.addToLineup
-        ? yield* withRosterLock(
-            update((roster) => {
-              const threadKey = threadLockKey(environmentId, threadId);
-              return roster.locked.includes(threadKey)
-                ? changeRoster(roster, "replace", nodeKey(nodeId), threadKey)
-                : changeRoster(roster, "add", nodeKey(nodeId));
-            }),
-          ).pipe(
+        ? yield* update((roster) => changeRoster(roster, "add", nodeKey(nodeId))).pipe(
             Effect.mapError(
               (cause) =>
                 new FactoryError({

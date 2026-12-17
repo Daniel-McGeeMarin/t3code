@@ -104,12 +104,13 @@ const layerEnvironment = (overrides: {
     }),
   );
 
-it.effect("updates and reads the full Factory roster through environment preferences", () =>
+it.effect("updates and reads queue preferences without assigning seats", () =>
   Effect.gen(function* () {
     const toolkit = yield* EnvironmentToolkit;
     const factoryRoster = {
       size: 3,
-      locked: ["node:first"],
+      locked: [],
+      queuePinned: ["node:first"],
       benched: ["node:second"],
       emptySlots: 1,
     };

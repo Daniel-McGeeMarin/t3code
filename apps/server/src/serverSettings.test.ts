@@ -1,6 +1,3 @@
-import { ProcessRunner } from "./processRunner.ts";
-import { successfulProcess } from "./factory/factory.testkit.ts";
-import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -166,67 +163,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }),
     ).pipe(Effect.provide(layerServerSettings())),
   );
-  it.effect(
-    "respects an empty remote lineup and rebases settings changes on a concurrent remote edit",
-    () => {
-      let revision = 0;
-      let lineup = DEFAULT_SERVER_SETTINGS.factoryRoster;
-      const writes: number[] = [];
-      const runner = Layer.succeed(ProcessRunner, {
-        run: ({ args, stdin }) =>
-          Effect.sync(() => {
-            assert.equal(args[5], "/api/factory/lineup");
-            if (args[4] === "PUT") {
-              const body = JSON.parse(stdin!);
-              writes.push(body.expected_revision);
-              assert.equal(body.expected_revision, revision);
-              if (revision === 1) {
-                lineup = { ...lineup, locked: [...lineup.locked, "node:task-remote"] };
-                revision++;
-                return {
-                  ...successfulProcess,
-                  code: ChildProcessSpawner.ExitCode(75),
-                  stdout: JSON.stringify({ code: "revision_conflict", revision, lineup }),
-                };
-              }
-              revision++;
-              lineup = body.lineup;
-            }
-            return { ...successfulProcess, stdout: JSON.stringify({ ok: true, revision, lineup }) };
-          }),
+  it.effect("ignores saved seats and rejects seat changes through settings", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const factoryRoster = {
+        ...DEFAULT_SERVER_SETTINGS.factoryRoster,
+        locked: ["node:old"],
+        queuePinned: ["node:next"],
+      };
+      yield* fs.writeFileString(config.settingsPath, JSON.stringify({ factoryRoster }));
+      yield* service.start;
+      assert.deepEqual((yield* service.getSettings).factoryRoster, {
+        ...factoryRoster,
+        locked: [],
       });
-      return Effect.gen(function* () {
-        const service = yield* ServerSettingsModule.ServerSettingsService;
-        const config = yield* ServerConfig.ServerConfig;
-        const fs = yield* FileSystem.FileSystem;
-        const local = { ...lineup, locked: ["node:task-local"] };
-        yield* fs.writeFileString(config.settingsPath, JSON.stringify({ factoryRoster: local }));
-        yield* service.start;
-        assert.deepEqual((yield* service.factoryLineup!.read).locked, []);
-        assert.deepEqual(writes, []);
-        yield* service.updateSettings({ factoryRoster: local });
-        const result = yield* service.updateSettings({
-          factoryRoster: { ...local, queuePinned: ["node:task-pin"] },
-        });
-        assert.deepEqual(writes, [0, 1, 2]);
-        assert.deepEqual(lineup.locked, ["node:task-local", "node:task-remote"]);
-        assert.deepEqual(lineup.queuePinned, ["node:task-pin"]);
-        assert.deepEqual(result.factoryRoster, lineup);
-        assert.deepEqual((yield* service.getSettings).factoryRoster, lineup);
-      }).pipe(
-        Effect.provide(
-          ServerSettingsModule.layerWithFactory.pipe(
-            Layer.provide(runner),
-            Layer.provide(ServerSecretStore.layer),
-            Layer.provide(ManagedPolicy.layerTest()),
-            Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
-            Layer.provideMerge(
-              Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "factory-settings-" })),
-            ),
-          ),
-        ),
-      );
-    },
+      const error = yield* Effect.flip(service.updateSettings({ factoryRoster }));
+      assert.equal(error.cause, "Manage seats through Factory.");
+    }).pipe(Effect.provide(layerServerSettings())),
   );
 
   it.effect("persists atomic factoryRoster edits even when sub-keys match defaults", () =>

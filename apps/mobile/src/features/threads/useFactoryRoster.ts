@@ -48,22 +48,20 @@ export function useFactoryRoster(fallback: EnvironmentId | null) {
   const write = (next: FactoryRosterSettings, onSaved?: () => void) => {
     if (!environmentId) return;
     setDraft({ base: saved, next });
-    if (board?.factoryBoard || board?.factoryHealth) {
-      if (
-        settings.locked.length !== next.locked.length ||
-        settings.locked.some((key, i) => key !== next.locked[i])
-      ) {
-        void graphAction({
-          environmentId,
-          input: lineupChange(environmentId, settings, next),
-        }).then((result) => {
-          if (result._tag !== "Success") setDraft(null);
-          else onSaved?.();
-        });
-        return;
-      }
-      next = { ...next, locked: [] };
+    if (
+      settings.locked.length !== next.locked.length ||
+      settings.locked.some((key, i) => key !== next.locked[i])
+    ) {
+      void graphAction({
+        environmentId,
+        input: lineupChange(environmentId, settings, next),
+      }).then((result) => {
+        if (result._tag !== "Success") setDraft(null);
+        else onSaved?.();
+      });
+      return;
     }
+    next = { ...next, locked: [] };
     void update({ environmentId, input: { patch: { factoryRoster: next } } }).then((result) => {
       if (result._tag !== "Success") setDraft(null);
       else onSaved?.();

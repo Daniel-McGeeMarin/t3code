@@ -332,7 +332,13 @@ export function graphApi() {
                 : n,
             ),
           };
-        if (action.action === "set_lineup") return Response.json({ environmentId, nodeId: null });
+        if (action.action === "set_lineup") {
+          state.board = {
+            ...state.board,
+            factoryBoard: { needsYou: [], running: [], lineup: action.after },
+          };
+          return Response.json({ environmentId, nodeId: null });
+        }
         if (action.action === "send_to_parent")
           return Response.json({ environmentId, nodeId: action.nodeId, threadId: threads[0]!.id });
         if (action.action === "start")

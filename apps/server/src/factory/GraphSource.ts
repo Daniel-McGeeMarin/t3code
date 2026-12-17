@@ -86,7 +86,7 @@ const readGraph = decode(
     active_slots: Schema.optional(FactoryGraphResponse.fields.activeSlots),
   }),
 );
-export const list = decode(
+const list = decode(
   "Check-In list",
   Schema.Struct({ ok: Schema.Literal(true), todos: Schema.Array(todo) }),
 );

@@ -27,7 +27,7 @@ export type Binding = API["Proof"] & {
   receipt_json: string | null;
 };
 
-export const terminal = (b: Binding) => b.state === "stopped" || b.state === "shipped";
+const terminal = (b: Binding) => b.state === "stopped" || b.state === "shipped";
 
 export const proof = ({ lease_id, fencing_token, attempt_num }: Binding): API["Proof"] => ({
   lease_id,
@@ -332,9 +332,9 @@ export class FactoryAuthority extends Context.Reference<Authority | undefined>(
   },
 ) {}
 
-export const configuration = Effect.flatMap(
+const configuration = Effect.flatMap(
   HostProcess.Environment,
-  // Settings must detect cutover without starting a worker or advancing its boot.
+  // An unconfigured server can still serve personal tasks.
   (env) => {
     const url = env.GRAPHIDE_FACTORY_URL?.trim().replace(/\/+$/, "");
     if (!url) return Effect.undefined;

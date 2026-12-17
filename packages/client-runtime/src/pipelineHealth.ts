@@ -74,7 +74,7 @@ export function dismissPipelineNotice(
 }
 
 /** Why a Pipeline task is waiting on the person, strongest claim first. */
-export const pipelineWaits = [
+const pipelineWaits = [
   "needs_you",
   "review",
   "plan",

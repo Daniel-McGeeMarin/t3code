@@ -25,9 +25,6 @@ import {
   type SecretReference,
   withIdleCompaction,
 } from "@t3tools/contracts";
-import { configuration } from "./factory/FactoryAuthority.ts";
-import * as FactoryLineup from "./factory/FactoryLineup.ts";
-import * as SourceIO from "./factory/SourceIO.ts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -365,7 +362,6 @@ function ensureProviderInstanceMutationAllowed(
 export class ServerSettingsService extends Context.Service<
   ServerSettingsService,
   {
-    readonly factoryLineup?: FactoryLineup.FactoryLineup | undefined;
     readonly start: Effect.Effect<void, ServerSettingsError>;
 
     readonly ready: Effect.Effect<void, ServerSettingsError>;
@@ -652,7 +648,7 @@ function decodeSettingsFile(
       : undefined;
   const settings: ServerSettings =
     Exit.isSuccess(decoded) && failure === undefined
-      ? decoded.value
+      ? { ...decoded.value, factoryRoster: { ...decoded.value.factoryRoster, locked: [] } }
       : // The file may hold choices we can no longer read, so opt-in behaviour stays off.
         {
           ...managed.defaults,
@@ -949,10 +945,7 @@ function foldLegacyProjectSettings(
   };
 }
 
-const make = Effect.fn("ServerSettings.make")(function* (
-  io?: SourceIO.SourceIO,
-  factoryEnabled = false,
-) {
+const make = Effect.fn("ServerSettings.make")(function* () {
   const { settingsPath, logsDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
@@ -1559,13 +1552,11 @@ const make = Effect.fn("ServerSettings.make")(function* (
     );
   };
 
-  let factoryLineup: FactoryLineup.FactoryLineup | undefined;
   const updateAndPersistSettings = (
     patch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
-    mirror = false,
   ): Effect.Effect<ServerSettings, ServerSettingsError> => {
-    if (factoryEnabled && patch.factoryRoster?.locked.length)
+    if (patch.factoryRoster?.locked.length)
       return Effect.fail(
         new ServerSettingsError({
           settingsPath,
@@ -1573,8 +1564,7 @@ const make = Effect.fn("ServerSettings.make")(function* (
           cause: "Manage seats through Factory.",
         }),
       );
-    const lineup = !mirror && patch.factoryRoster ? factoryLineup : undefined;
-    const write = writeSemaphore.withPermits(1)(
+    return writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
         // Read directly under the lock. A cache miss would try to acquire it again.
         yield* Cache.invalidate(settingsCache, cacheKey);
@@ -1625,26 +1615,10 @@ const make = Effect.fn("ServerSettings.make")(function* (
             managedBy: managedPolicy?.organization,
           });
         }
-        const confirmed = lineup
-          ? yield* lineup
-              .resolve(
-                current.factoryRoster,
-                FactoryLineup.edit(current.factoryRoster, vettedProviders.settings.factoryRoster),
-              )
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ServerSettingsError({ settingsPath, operation: "write-file", cause }),
-                ),
-              )
-          : vettedProviders.settings.factoryRoster;
         // After vetting, which can keep stored variables a policy hides from clients.
         const persisted = yield* persistSettingsSecrets(
           current,
-          withoutRemovedSecretProviderReferences(current, {
-            ...vettedProviders.settings,
-            factoryRoster: confirmed,
-          }),
+          withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
         );
         const next = yield* normalizeServerSettings(persisted.settings);
         const resolved = yield* Effect.uninterruptibleMask(() =>
@@ -1674,17 +1648,7 @@ const make = Effect.fn("ServerSettings.make")(function* (
         return resolved;
       }).pipe(withFileLock),
     );
-
-    return lineup ? lineup.serialized(write) : write;
   };
-  if (io && !factoryEnabled)
-    factoryLineup = yield* FactoryLineup.make(io, getMaterializedSettings, (factoryRoster) =>
-      updateAndPersistSettings(
-        { factoryRoster },
-        (current) => Effect.succeed({ ...current, factoryRoster }),
-        true,
-      ),
-    );
 
   const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (use) =>
     writeSemaphore.withPermits(1)(getMaterializedSettings.pipe(Effect.flatMap(use)));
@@ -1842,7 +1806,6 @@ const make = Effect.fn("ServerSettings.make")(function* (
     managedPolicy,
     start,
     ready: Deferred.await(startedDeferred),
-    factoryLineup,
     getSettings: getMaterializedSettings,
     updateSettings: (patch) =>
       updateAndPersistSettings(patch, (current) =>
@@ -1876,13 +1839,6 @@ const make = Effect.fn("ServerSettings.make")(function* (
 });
 
 export const layer = Layer.effect(ServerSettingsService, make());
-export const layerWithFactory = Layer.effect(
-  ServerSettingsService,
-  Effect.gen(function* () {
-    return yield* make(yield* SourceIO.make, !!(yield* configuration));
-  }),
-);
-
 /**
  * Whether the user turned off `server`'s MCP sign-in notice on this environment, or turned the
  * agent's own server of that name off.

@@ -47,7 +47,6 @@ export type GraphAction =
       intakeFields?: Pick<API["NewTask"], "lane" | "autonomy"> & { source_key?: string };
       completionNote?: string;
       primaryCaller?: ThreadId;
-      unlockFromLineup?: boolean;
       reparent?: boolean;
     })
   | {
@@ -1309,7 +1308,6 @@ export const make = Effect.fn("GraphActions.make")(function* (
                 environment_id: environmentId,
               }
             : {}),
-          ...(input.unlockFromLineup ? { unlock_from_lineup: true } : {}),
           ...(input.settlement ? { notify_requester: false } : {}),
           ...(input.completionNote ? { completion_note: input.completionNote } : {}),
         });

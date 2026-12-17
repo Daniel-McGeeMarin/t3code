@@ -1,5 +1,4 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory roster labels stay in English.
-import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   addToRoster,
   boardRoster,
@@ -30,14 +29,12 @@ import { defaultGraphEnvironmentAtom, focusEnvironment } from "../state/focus";
 import { useQuietThreadShells } from "../state/entities";
 import { useUpdateEnvironmentSettings } from "./useSettings";
 
-/** Authoritative environment that owns the shared Factory Lineup (the active Check-In host, else primary). */
-export const factoryRosterEnvironmentAtom = Atom.make((get): EnvironmentId | null => {
+const factoryRosterEnvironmentAtom = Atom.make((get): EnvironmentId | null => {
   const graphEnv = get(defaultGraphEnvironmentAtom);
   if (graphEnv && get(environmentServerConfigsAtom).has(graphEnv)) return graphEnv;
   return get(primaryEnvironmentIdAtom);
 }).pipe(Atom.withLabel("web-factory-roster-environment"));
 
-/** Shared Factory Lineup settings read from the authoritative Factory server so Desktop, Mobile, and agents stay in sync. */
 export const factoryRosterSettingsAtom = Atom.make((get): FactoryRosterSettings => {
   const envId = get(factoryRosterEnvironmentAtom);
   const config = envId ? get(environmentServerConfigsAtom).get(envId) : undefined;
@@ -59,11 +56,6 @@ const lockedThreads = Atom.make((get) => {
     if (shell && !shell.threads.some((thread) => thread.id === threadId))
       get(threadFamilies.mountAtom(environmentId, threadId, "focus"));
   };
-  for (const key of locked) {
-    if (!key.startsWith("thread:")) continue;
-    const ref = parseScopedThreadKey(key.slice("thread:".length));
-    if (ref) mount(ref.environmentId, ref.threadId);
-  }
   for (const { board, environmentId } of get(focusEnvironment.servers)) {
     if (!board || board.environmentId !== environmentId) continue;
     for (const link of board.taskLinks ?? []) {
@@ -103,25 +95,22 @@ export function useFactoryRosterSettings() {
   } | null>(null);
   const settings = resolveFactoryRoster(draft?.base === saved ? draft.next : saved, servers);
   const write = (next: FactoryRosterSettings, onSaved?: () => void) => {
+    if (!rosterEnvId) return;
     setDraft({ base: saved, next });
-    const board = servers.find((s) => s.environmentId === rosterEnvId)?.board;
-    if (rosterEnvId && (board?.factoryBoard || board?.factoryHealth)) {
-      if (
-        settings.locked !== next.locked &&
-        (settings.locked.length !== next.locked.length ||
-          settings.locked.some((key, i) => key !== next.locked[i]))
-      ) {
-        void graphAction({
-          environmentId: rosterEnvId,
-          input: lineupChange(rosterEnvId, settings, next),
-        }).then((result) => {
-          if (result._tag !== "Success") setDraft(null);
-          else onSaved?.();
-        });
-        return;
-      }
-      next = { ...next, locked: [] };
+    if (
+      settings.locked.length !== next.locked.length ||
+      settings.locked.some((key, i) => key !== next.locked[i])
+    ) {
+      void graphAction({
+        environmentId: rosterEnvId,
+        input: lineupChange(rosterEnvId, settings, next),
+      }).then((result) => {
+        if (result._tag !== "Success") setDraft(null);
+        else onSaved?.();
+      });
+      return;
     }
+    next = { ...next, locked: [] };
     update(
       { factoryRoster: next },
       { onFailed: () => setDraft(null), ...(onSaved ? { onSaved } : {}) },
@@ -150,7 +139,6 @@ export function useFactoryRosterSettings() {
     fill: (queue: readonly FocusRow[]) => write(fillRoster(settings, queue)),
   };
 }
-export type FactoryRosterControls = ReturnType<typeof useFactoryRosterSettings>;
 
 /** The lineup across every Factory chat and task, for surfaces outside the sidebar. */
 export function useFactoryLineup() {

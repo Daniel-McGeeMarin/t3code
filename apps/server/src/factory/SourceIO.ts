@@ -113,16 +113,11 @@ export const make = Effect.gen(function* () {
     }
     return result.stdout;
   });
-  const checkin = (
-    method: "GET" | "PUT",
-    path: "/api/factory/lineup" | "/api/dag/board?summary=1",
-    body?: object,
-  ) => run("python3", ["-I", "-c", request, "hub", method, path], body ? encodeJson(body) : "");
   const todo = (method: "GET" | "POST" | "PATCH", path: string, body?: object) =>
     run("python3", ["-I", "-c", request, "hub", method, path], body ? encodeJson(body) : "");
   const hub = (...args: string[]) => run("hub", [...args, "--json"]);
   const [board, clearBoard] = yield* Effect.cachedInvalidateWithTTL(
-    checkin("GET", "/api/dag/board?summary=1"),
+    todo("GET", "/api/dag/board?summary=1"),
     "30 seconds",
   );
   const primaryOwner = board.pipe(
@@ -131,7 +126,6 @@ export const make = Effect.gen(function* () {
   );
   return {
     todo,
-    checkin,
     hub,
     board,
     clearBoard,

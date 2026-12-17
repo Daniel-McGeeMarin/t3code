@@ -7,7 +7,7 @@ import { parseTaskLinkHref, TASK_LINK_PROTOCOL } from "./appLinks.ts";
 import { markdownLinkLabel } from "./markdownLinks.ts";
 import { scanRawHtmlAnchors } from "./markdownHast.ts";
 
-export { parseTaskLinkHref, TASK_LINK_PROTOCOL };
+export { parseTaskLinkHref };
 
 const bareId = /\b[a-z]{1,4}-[0-9a-f]{6,12}\b/;
 const candidates = new RegExp(

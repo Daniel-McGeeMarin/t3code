@@ -233,8 +233,7 @@ export function boardRoster(
   local: FactoryRosterSettings,
   board: FactoryOpsStrip | null | undefined,
 ) {
-  if (!board?.factoryBoard && !board?.factoryHealth) return local;
-  const locked = (board.factoryBoard?.lineup ?? []).map(taskRosterKey);
+  const locked = (board?.factoryBoard?.lineup ?? []).map(taskRosterKey);
   return { ...local, locked, size: Math.max(local.size, locked.length) };
 }
 
@@ -265,7 +264,7 @@ export function resolveFactoryRoster(
 
 type BoardTaskLink = NonNullable<FactoryOpsStrip["taskLinks"]>[number];
 
-export function taskLinkEnvironmentId(board: FactoryOpsStrip, link: BoardTaskLink): EnvironmentId {
+function taskLinkEnvironmentId(board: FactoryOpsStrip, link: BoardTaskLink): EnvironmentId {
   return link.environmentId ?? board.environmentId;
 }
 
@@ -338,10 +337,6 @@ export function threadRosterKey(
   return linkedRosterKey(thread, match?.link);
 }
 
-export function focusRosterKey(row: FocusRow) {
-  return row.rosterKey;
-}
-
 export {
   addToRoster,
   pinToQueueTop,
@@ -367,7 +362,8 @@ export function fillRoster(
   for (const fromBench of [false, true]) {
     for (const { rosterKey } of queue) {
       if (next.locked.length >= next.size) break;
-      if (benched.has(rosterKey) === fromBench) next = addToRoster(next, rosterKey);
+      if (rosterKey.startsWith("node:") && benched.has(rosterKey) === fromBench)
+        next = addToRoster(next, rosterKey);
     }
   }
   return { ...next, emptySlots: 0 };

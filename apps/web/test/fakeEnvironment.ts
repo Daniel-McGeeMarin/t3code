@@ -445,10 +445,20 @@ const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
       : {}),
   },
 });
-const publishSnapshots = () => {
+const publishConfig = () => {
   for (const subscriber of configSubscribers) {
     Effect.runSync(Queue.offer(subscriber, configSnapshot()));
   }
+};
+
+export function publishServerSettings(patch: Partial<ServerConfig["settings"]>) {
+  baseServerConfig = { ...baseServerConfig, settings: { ...baseServerConfig.settings, ...patch } };
+  publishConfig();
+  return baseServerConfig.settings;
+}
+
+const publishSnapshots = () => {
+  publishConfig();
   if (shellSubscriber !== null) {
     sequence += 1;
     Effect.runSync(Queue.offerAll(shellSubscriber, [shellSnapshot(), { kind: "synchronized" }]));

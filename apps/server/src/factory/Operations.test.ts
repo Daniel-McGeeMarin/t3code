@@ -234,7 +234,6 @@ const setup = Effect.gen(function* () {
                   })),
                 });
               }
-              if (args[5] === "/api/factory/lineup") return respond({}, 66);
               if (args[3] === "hub") {
                 const [method, path] = args.slice(4);
                 const a = {
@@ -1608,50 +1607,19 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect(
-  "retains a locked completion beyond the graph window and releases both keys in one slot",
-  () =>
-    Effect.gen(function* () {
-      const { ops, tools, options, config } = yield* setup;
-      options.legacyTodos = Array.from({ length: 251 }, (_, index) => ({
-        id: "past-" + index,
-        title: "Finished",
-        status: "done",
-        updated_at: time,
-      }));
-      options.legacyTodos.push({
-        id: "a",
-        title: "First",
-        status: "done",
-        t3_thread_id: "root",
-        t3_environment_id: environmentId,
-      });
-      options.taskOverride = { status: "done" };
-      const threadKey = `thread:${environmentId}:root`;
-      const roster = {
-        size: 3,
-        locked: ["node:a", threadKey, "node:b"],
-        benched: [],
-        emptySlots: 0,
-      };
-      yield* config.updateSettings({ factoryRoster: roster });
-      const completed = (yield* ops.graph(false)).completedNodes;
-      expect(completed).toHaveLength(252);
-      expect(completed.at(-1)?.id).toBe("a");
-      expect(yield* ops.taskLinks).toContainEqual(
-        expect.objectContaining({ threadId: "root", nodeId: "a" }),
-      );
-      const caller = ThreadId.make("root");
-      expect((yield* tools.lineup(caller, { action: "read" })).factoryRoster.locked).toEqual([
-        "node:a",
-        "node:b",
-      ]);
-      for (const input of [{}, { taskId: "a" }, { key: threadKey }]) {
-        yield* config.updateSettings({ factoryRoster: roster });
-        const result = yield* tools.lineup(caller, { action: "remove", ...input });
-        expect(result.factoryRoster).toMatchObject({ locked: ["node:b"], emptySlots: 1 });
-      }
-    }).pipe(Effect.provide(Sqlite.layerMemory)),
+it.effect("never uses local seats when Factory is unavailable", () =>
+  Effect.gen(function* () {
+    const { ops, tools, config } = yield* setup;
+    const caller = ThreadId.make("root");
+    yield* config.updateSettings({
+      factoryRoster: { size: 3, locked: ["node:a"], benched: [], emptySlots: 0 },
+    });
+    yield* Effect.flip(tools.lineup(caller, { action: "read" }));
+    yield* Effect.flip(tools.lineup(caller, { action: "add", taskId: "b" }));
+    yield* Effect.flip(
+      ops.graphAction({ action: "set_lineup", environmentId, before: [], after: ["b"] }),
+    );
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect(
@@ -3596,6 +3564,7 @@ it.effect(
       const lanes = [{ lane: "repair", occupied: 1, capacity: 4, runnable: 2 }];
       const requests: { path: string; auth?: string | undefined; body: unknown }[] = [];
       let offline = false;
+      let seats = ["eng"];
       const url = yield* serveFactory((req, text) => {
         const path = req.method + " " + req.url;
         requests.push({ path, auth: req.headers.authorization, body: JSON.parse(text || "{}") });
@@ -3616,10 +3585,11 @@ it.effect(
               nextCursor: null,
             });
           case "GET /v1/board":
+            if (offline) return send({}, { status: 503 });
             return send({
               needsYou: [running],
               factoryRunning: [running],
-              lineup: { task_ids: ["eng"] },
+              lineup: { task_ids: seats },
               lanes,
               escalated: 1,
               unlaunchableCount: 3,
@@ -3635,7 +3605,8 @@ it.effect(
               auto_no_commit_over_2h: ["eng"],
             });
           case "PUT /v1/lineup":
-            return send(JSON.parse(text));
+            seats = JSON.parse(text).task_ids;
+            return send({ task_ids: seats });
           case "POST /v1/tasks":
           case "POST /v1/tasks/eng/subtasks":
             return send({ ...running.task, ...JSON.parse(text), id: "new", blocked_by: [] });
@@ -3651,7 +3622,7 @@ it.effect(
             return send({}, { status: 404 });
         }
       });
-      const { ops, tools, options, writes, sql } = yield* setup.pipe(
+      const { ops, tools, options, writes, sql, config } = yield* setup.pipe(
         Effect.provide(Authority.layer),
         Effect.provideService(HostProcess.Environment, {
           GRAPHIDE_FACTORY_URL: url + "/",
@@ -3840,11 +3811,39 @@ it.effect(
         path: "POST /v1/tasks/eng/transition",
         body: { state: "parked" },
       });
-      expect((yield* tools.lineup(unleased, { action: "read" })).factoryRoster.locked).toEqual([
-        "node:eng",
-      ]);
-      yield* tools.lineup(unleased, { action: "remove", taskId: "eng" });
+      yield* config.updateSettings({
+        factoryRoster: { size: 3, locked: ["node:old"], benched: [], emptySlots: 0 },
+      });
+      expect((yield* tools.lineup(unleased, { action: "read" })).factoryRoster.locked).toEqual([]);
+      expect(requests.at(-1)?.path).toBe("GET /v1/board");
+      yield* Effect.flip(
+        ops.graphAction({ action: "set_lineup", environmentId, before: ["eng"], after: ["ship"] }),
+      );
+      expect(seats).toEqual([]);
+      yield* tools.lineup(unleased, { action: "add", taskId: "eng" });
+      expect(requests.at(-1)).toMatchObject({
+        path: "PUT /v1/lineup",
+        auth: "Bearer operator",
+        body: { task_ids: ["eng"] },
+      });
+      expect((yield* config.getSettings).factoryRoster.locked).toEqual([]);
+      yield* tools.lineup(ThreadId.make("root"), { action: "remove" });
       expect(requests.at(-1)).toMatchObject({ path: "PUT /v1/lineup", body: { task_ids: [] } });
+      yield* Effect.forEach(
+        ["eng", "ship"],
+        (taskId) => tools.lineup(unleased, { action: "add", taskId }),
+        { concurrency: 2, discard: true },
+      );
+      expect(seats.toSorted()).toEqual(["eng", "ship"]);
+      const replaced = yield* tools.lineup(unleased, {
+        action: "replace",
+        removeTaskId: "eng",
+        addTaskId: "past",
+      });
+      expect(replaced.factoryRoster.locked).toEqual(seats.map((id) => "node:" + id));
+      expect(seats.toSorted()).toEqual(["past", "ship"]);
+      yield* tools.lineup(unleased, { action: "resize", size: 1 });
+      expect(seats).toHaveLength(1);
       for (const [action, state] of [
         ["promote", "ready"],
         ["park", "parked"],
@@ -3881,6 +3880,9 @@ it.effect(
         status: "open",
       });
       offline = true;
+      yield* Effect.flip(tools.lineup(unleased, { action: "read" }));
+      yield* Effect.flip(tools.lineup(unleased, { action: "remove", taskId: seats[0]! }));
+      expect(seats).toHaveLength(1);
       const partial = yield* ops.graph(true);
       expect(partial.factoryHealth).toMatchObject({
         connected: false,

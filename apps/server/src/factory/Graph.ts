@@ -8,6 +8,7 @@ import {
   type FactoryGraphReport,
   type FactoryGraphResponse,
   type FactoryOpsStrip,
+  type FactoryRosterSettings,
   type FocusTask,
 } from "@t3tools/contracts";
 import {
@@ -17,6 +18,7 @@ import {
   taskRosterKey,
 } from "@t3tools/shared/factoryRoster";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -24,7 +26,6 @@ import { ThreadManagementService } from "../orchestration-v2/ThreadManagementSer
 import { ServerSettingsService } from "../serverSettings.ts";
 import { FactoryAuthority } from "./FactoryAuthority.ts";
 import * as FactoryProjection from "./FactoryProjection.ts";
-import * as FactoryLineup from "./FactoryLineup.ts";
 import * as GraphActions from "./GraphActions.ts";
 import {
   load,
@@ -60,6 +61,9 @@ const reportReceipt = decode(
   }),
 );
 
+// Graph actions and agent tools construct separate graphs in the same server.
+const withLineupLock = Semaphore.makeUnsafe(1).withPermits(1);
+
 export const make = Effect.fn("FactoryGraph.make")(function* (
   io: SourceIO,
   environmentId: EnvironmentId,
@@ -71,25 +75,11 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   const stageStore = yield* ThreadStages.make;
   const lock = yield* Semaphore.make(1);
   const settings = yield* ServerSettingsService;
-  const lineup =
-    (!factory ? settings.factoryLineup : undefined) ??
-    (yield* FactoryLineup.make(
-      io,
-      settings.getSettings,
-      (factoryRoster) => settings.updateSettings({ factoryRoster }),
-      factory,
-    ));
   const loadSnapshot = Effect.gen(function* () {
-    const roster = factory ? null : yield* lineup.read.pipe(Effect.orElseSucceed(() => null));
-    const ids =
-      roster?.locked.flatMap((key) => /^node:([a-zA-Z0-9_-]{1,128})$/.exec(key)?.slice(1) ?? []) ??
-      [];
     const source: Source = factory
       ? yield* Effect.all(
           [
-            load(io, ids).pipe(
-              Effect.orElseSucceed((): Source => ({ ok: true, nodes: [], edges: [] })),
-            ),
+            load(io).pipe(Effect.orElseSucceed((): Source => ({ ok: true, nodes: [], edges: [] }))),
             FactoryProjection.read(factory.client).pipe(
               Effect.provideService(SqlClient.SqlClient, sql),
             ),
@@ -98,10 +88,40 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         ).pipe(
           Effect.map(([personal, engineering]) => FactoryProjection.join(personal, engineering)),
         )
-      : yield* load(io, ids);
-    return { ...source, lockedIds: new Set(source.factory?.board?.lineup.task_ids ?? ids) };
+      : yield* load(io);
+    return { ...source, lockedIds: new Set(source.factory?.board?.lineup.task_ids) };
   });
   const [snapshot, clear] = yield* Effect.cachedInvalidateWithTTL(loadSnapshot, "15 seconds");
+  const lineup = Effect.fn("FactoryGraph.lineup")(
+    function* (
+      change: ((current: FactoryRosterSettings) => FactoryRosterSettings | string) | undefined,
+    ) {
+      if (!factory) return yield* invalid("Factory is unavailable.");
+      const { task_ids } = (yield* factory.client.board()).lineup;
+      const preferences = (yield* settings.getSettings).factoryRoster;
+      const current = {
+        ...preferences,
+        size: Math.max(preferences.size, task_ids.length),
+        locked: task_ids.map(taskRosterKey),
+      };
+      if (!change) return current;
+      const next = change(current);
+      if (typeof next === "string") return yield* invalid(next);
+      if (!Equal.equals(next.locked, current.locked)) {
+        if (next.locked.some((key) => !/^node:[a-zA-Z0-9_-]{1,128}$/.test(key)))
+          return yield* invalid("Only Factory tasks can hold a seat.");
+        const ids = next.locked.map((key) => key.slice("node:".length));
+        const saved = yield* (yield* factory.operator).setLineup(ids);
+        if (!Equal.equals(saved.task_ids, ids))
+          return yield* invalid("Factory did not confirm the lineup.");
+      }
+      const factoryRoster = { ...next, locked: [] };
+      if (!Equal.equals(factoryRoster, preferences))
+        yield* settings.updateSettings({ factoryRoster });
+      return next;
+    },
+    (effect, change) => withLineupLock(change ? effect.pipe(Effect.ensuring(clear)) : effect),
+  );
   const apply = yield* GraphActions.make(
     io,
     snapshot.pipe(
@@ -544,7 +564,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         };
         if (
           domain === "factory" &&
-          (data.value.factory?.board?.lineup.task_ids.includes(t.id) ||
+          (data.value.lockedIds.has(t.id) ||
             ((!data.value.factory || data.value.factory.nodes.get(t.id)?.display.runnable) &&
               active &&
               t.status !== "snoozed" &&
@@ -697,33 +717,29 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   });
   const action = Effect.fn("FactoryGraph.action")(function* (input: GraphActions.GraphAction) {
     if (input.action === "set_lineup") {
-      if (!factory) return yield* invalid("Factory is unavailable.");
-      yield* lineup
-        .update((current) => {
-          if (
-            current.locked.length !== input.before.length ||
-            current.locked.some((key, i) => key !== "node:" + input.before[i])
-          )
-            return "The lineup changed. Refresh before editing.";
-          const locked = input.after.map(taskRosterKey);
-          const size = Math.max(input.size ?? current.size, locked.length);
-          let next = setRosterSize(current, size);
-          for (const key of current.locked)
-            if (!locked.includes(key)) next = removeFromRoster(next, key);
-          for (const key of locked) next = addToRoster(next, key);
-          return { ...next, locked };
-        })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new FactoryError({
-                cause,
-                status: 409,
-                message: "Could not confirm the Factory lineup. Refresh before editing.",
-              }),
-          ),
-          Effect.ensuring(clear),
-        );
+      yield* lineup((current) => {
+        if (
+          current.locked.length !== input.before.length ||
+          current.locked.some((key, i) => key !== "node:" + input.before[i])
+        )
+          return "The lineup changed. Refresh before editing.";
+        const locked = input.after.map(taskRosterKey);
+        const size = Math.max(input.size ?? current.size, locked.length);
+        let next = setRosterSize(current, size);
+        for (const key of current.locked)
+          if (!locked.includes(key)) next = removeFromRoster(next, key);
+        for (const key of locked) next = addToRoster(next, key);
+        return { ...next, locked };
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new FactoryError({
+              cause,
+              status: 409,
+              message: "Could not confirm the Factory lineup. Refresh before editing.",
+            }),
+        ),
+      );
       return { environmentId, nodeId: null };
     }
     return yield* apply(input).pipe(Effect.ensuring(clear), Effect.ensuring(io.clearBoard));
