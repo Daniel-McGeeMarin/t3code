@@ -943,6 +943,32 @@ it.effect("fences ownership loss before pulls, shutdown and another boot", () =>
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("rejects late agent requests without disturbing run liveness", () =>
+  Effect.gen(function* () {
+    const { factory, runner, sql, launched } = yield* setup;
+    yield* runner.tick();
+    const id = ThreadId.make(launched[0]!.thread_id);
+    yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES(${id},'liveness',${time})`;
+    for (const state of ["cancelling", "revoked", "stopped", "completed", "shipped"]) {
+      yield* sql`UPDATE factory_leases SET state=${state} WHERE thread_id=${id}`;
+      yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES(${id},'agent',${time})`;
+      const error = yield* Effect.flip(
+        ThreadAlerts.update(id, "needs_human", "Late request").pipe(
+          Effect.provideService(Authority.FactoryAuthority, factory),
+        ),
+      );
+      expect(error).toMatchObject({
+        _tag: "FactoryError",
+        status: 409,
+        message: "This Factory lease is no longer active.",
+      });
+      expect(yield* sql`SELECT source FROM thread_alerts WHERE thread_id=${id}`).toEqual([
+        { source: "liveness" },
+      ]);
+    }
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect(
   "refuses a request Factory cannot record and allows only human followups on terminal leases",
   () =>

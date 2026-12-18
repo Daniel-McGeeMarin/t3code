@@ -4,13 +4,12 @@ import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
   defaultFocusExpansion,
   focusBadgeLabel,
-  focusTime,
+  focusShelfStatus,
   rosterHasOpenSlot,
   supportsFocus,
   taskPriorityTag,
   type FocusLane,
   type FocusMode,
-  type FocusShelf,
   type FocusTaskRow,
 } from "@t3tools/client-runtime/state/focus";
 import {
@@ -246,25 +245,6 @@ export function ThreadFocusSwitch({
   );
 }
 
-function useShelfStatus() {
-  const gt = useGT();
-  return (shelf: FocusShelf) => {
-    switch (shelf.status) {
-      case "loading":
-      case "unauthorized":
-        return null;
-      case "partial":
-        return gt`Partial`;
-      case "offline":
-        return gt`Offline`;
-      case "stale":
-        return shelf.asOf ? gt`as of ${{ time: focusTime(shelf.asOf) }}` : gt`Offline`;
-      case "live":
-        return shelf.rows.length;
-    }
-  };
-}
-
 export function ThreadFocusShelf({
   item,
   focus,
@@ -277,7 +257,7 @@ export function ThreadFocusShelf({
 }) {
   const gt = useGT();
   const navigation = useNavigation();
-  const status = useShelfStatus();
+  const m = useMessages();
   const { kind, view, expanded } = item;
   const onToggle = focus.toggle;
   if (kind === "empty") {
@@ -458,9 +438,7 @@ export function ThreadFocusShelf({
       pane={pane}
       label={label}
       warning={kind === "blocked" && shelf.rows.length > 0}
-      count={
-        kind === "waiting" && shelf.status === "live" ? `(${shelf.rows.length})` : status(shelf)
-      }
+      count={focusShelfStatus(view, kind, m)}
       expanded={expanded[kind]}
       onToggle={() => onToggle(kind)}
     />
@@ -493,7 +471,7 @@ export function ThreadFocusShelf({
             />
             {shelf.status === "live" ? null : (
               <Text numberOfLines={1} className={cn("shrink text-xs", muted)}>
-                {status(shelf)}
+                {focusShelfStatus(view, kind, m)}
               </Text>
             )}
           </Pressable>

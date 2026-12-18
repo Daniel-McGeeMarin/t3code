@@ -101,3 +101,17 @@ it.effect("updates one open request without changing human priority or raising i
     expect(settings.highPriorityThreads[h.threadId]).toBe(true);
   }).pipe(Effect.provide(Layer.merge(Sqlite.layerMemory, ServerSettings.layerTest()))),
 );
+
+it.effect("reports an ended Factory lease to the caller even without a connector", () =>
+  Effect.gen(function* () {
+    const h = makeHarness();
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
+      VALUES (${h.threadId},'env','task','lease',1,1,'auto','branch','revoked','{}')`;
+    expect(yield* h.callAlert({ state: "needs_human" })).toMatchObject({
+      code: "invalid_request",
+      message: "This Factory lease is no longer active.",
+    });
+    expect(yield* sql`SELECT * FROM thread_alerts`).toEqual([]);
+  }).pipe(Effect.provide(Layer.merge(Sqlite.layerMemory, ServerSettings.layerTest()))),
+);

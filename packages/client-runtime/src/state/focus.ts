@@ -475,6 +475,26 @@ export const defaultFocusExpansion: FocusExpansion = {
   waiting: false,
   working: false,
 };
+export function focusShelfStatus(view: FocusView, lane: FocusLane, resolve: M = mFallback) {
+  const shelf = view.shelves[lane];
+  switch (shelf.status) {
+    case "loading":
+    case "unauthorized":
+      return null;
+    case "partial":
+      return resolve(msg("Partial"));
+    case "offline":
+      return resolve(msg("Offline"));
+    case "stale":
+      return shelf.asOf
+        ? resolve(msg`as of ${{ time: focusTime(shelf.asOf) }}`)
+        : resolve(msg("Offline"));
+    case "live":
+      if (lane === "waiting") return `(${shelf.rows.length})`;
+      return shelf.rows.length + (lane === "blocked" ? view.extraBlocked.length : 0);
+  }
+}
+
 export function visibleFocusRows(view: FocusView, lane: FocusLane, expanded: FocusExpansion) {
   const shelf = view.shelves[lane];
   if (

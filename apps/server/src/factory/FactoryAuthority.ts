@@ -27,6 +27,11 @@ export type Binding = API["Proof"] & {
   receipt_json: string | null;
 };
 
+export const threadBinding = (sql: SqlClient.SqlClient, thread: string) =>
+  sql<Binding>`SELECT * FROM factory_leases WHERE thread_id=${thread}`.pipe(
+    Effect.map((rows) => rows[0]),
+  );
+
 const terminal = (b: Binding) => b.state === "stopped" || b.state === "shipped";
 
 export const proof = ({ lease_id, fencing_token, attempt_num }: Binding): API["Proof"] => ({
@@ -74,10 +79,7 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     }),
   );
   const identity = { environment_id, boot_generation: boot!.generation };
-  const binding = (thread: string) =>
-    sql<Binding>`SELECT * FROM factory_leases WHERE thread_id=${thread}`.pipe(
-      Effect.map((rows) => rows[0]),
-    );
+  const binding = (thread: string) => threadBinding(sql, thread);
   const inventory = sql<Binding>`SELECT * FROM factory_leases WHERE environment_id=${environment_id}
       AND state NOT IN ('stopped','shipped')`;
   const fence = (b: Binding) => ({

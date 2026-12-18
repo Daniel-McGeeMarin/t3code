@@ -35,7 +35,7 @@ import {
   focusRowKey,
   focusRowLabel,
   focusWaitingReason,
-  focusTime,
+  focusShelfStatus,
   isFocusThreadRow,
   PERSONAL_TASK_PREVIEW_COUNT,
   rosterHasOpenSlot,
@@ -47,7 +47,6 @@ import {
   defaultFocusExpansion,
   type FocusLane,
   type FocusRow,
-  type FocusShelf,
   type FocusTaskRow,
   type FocusThreadRow,
 } from "@t3tools/client-runtime/state/focus";
@@ -407,24 +406,6 @@ export function FocusSwitch({
   );
 }
 
-function ShelfStatus({ shelf }: { shelf: FocusShelf }) {
-  const gt = useGT();
-  switch (shelf.status) {
-    case "loading":
-      return null;
-    case "partial":
-      return gt`Partial`;
-    case "offline":
-      return gt`Offline`;
-    case "unauthorized":
-      return null;
-    case "stale":
-      return shelf.asOf ? gt`as of ${{ time: focusTime(shelf.asOf) }}` : gt`Offline`;
-    case "live":
-      return shelf.rows.length;
-  }
-}
-
 const actionStyle =
   "inline-flex min-h-7 items-center rounded-md px-2 text-xs font-medium text-sidebar-foreground hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 function ConnectSignIn() {
@@ -577,16 +558,14 @@ export function FocusShelves({
                   accessory={
                     pending || shelf.status === "unauthorized" ? undefined : (
                       <span className="shrink-0 font-normal tabular-nums">
-                        {lane === "waiting" && shelf.status === "live" ? (
-                          `(${shelf.rows.length})`
-                        ) : lane === "now" && shelf.status === "live" ? (
+                        {lane === "now" && shelf.status === "live" ? (
                           <span
                             aria-label={gt`${{ filled: view.roster.filled }} of ${{ size: view.roster.size }} lineup slots filled`}
                           >
                             {view.roster.filled}/{view.roster.size}
                           </span>
                         ) : (
-                          <ShelfStatus shelf={shelf} />
+                          focusShelfStatus(view, lane, m)
                         )}
                       </span>
                     )

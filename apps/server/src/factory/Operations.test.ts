@@ -46,6 +46,7 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import * as AgentTools from "./AgentTools.ts";
 import * as Operations from "./Operations.ts";
 import { generationOf } from "./PagerSource.ts";
+import * as WorkflowSource from "./WorkflowSource.ts";
 import * as ThreadStages from "./ThreadStages.ts";
 import * as ThreadAlerts from "./ThreadAlerts.ts";
 import { nowIso } from "./ThreadLedger.ts";
@@ -3460,6 +3461,34 @@ it.effect(
       });
       expect(options.patches.at(-1)).toEqual({ expected_revision: 3, domain: "personal" });
     }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("keeps local agent requests off the board and graph after a Factory lease ends", () =>
+  Effect.gen(function* () {
+    const { ops, options, sql } = yield* setup;
+    options.rich = true;
+    const root = ThreadId.make("root");
+    const { threadId: personal } = yield* thread("personal", false);
+    yield* ThreadAlerts.update(personal, "needs_human", "Personal request");
+    yield* ThreadAlerts.update(root, "needs_human", "Old request");
+    expect((yield* ops.graph(true)).nodes[0]?.threadStatus).toBe("needs_human");
+    yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,lease_json)
+      VALUES ('root',${environmentId},'a','lease',1,1,'auto','branch','{}')`;
+    for (const state of ["cancelling", "revoked", "stopped", "completed", "shipped"]) {
+      yield* sql`UPDATE factory_leases SET state=${state} WHERE thread_id=${root}`;
+      expect((yield* WorkflowSource.local).rows).toMatchObject([
+        { kind: "needs_human", links: [{ threadId: personal }] },
+      ]);
+      expect((yield* ops.graph(true)).nodes[0]).toMatchObject({
+        threadStatus: "idle",
+        escalated: false,
+      });
+    }
+    expect(yield* Effect.flip(ThreadAlerts.update(root, "needs_human"))).toMatchObject({
+      status: 409,
+    });
+    expect(yield* sql`SELECT thread_id FROM thread_alerts`).toEqual([{ thread_id: personal }]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect(

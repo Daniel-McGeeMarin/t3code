@@ -45,6 +45,7 @@ import {
   focusLanes,
   focusRowKey,
   focusRowLabel,
+  focusShelfStatus,
   isFactoryThread,
   isFocusTaskRow,
   isFocusThreadRow,
@@ -449,6 +450,18 @@ describe("Focus", () => {
     expect(tracker([server])).toEqual([request]);
   });
 
+  it("counts every blocked request in the web and mobile header before expansion", () => {
+    const view = selectFocus({
+      threads: ["a", "b", "c", "d"].map((id) => ({ ...shell(id), hasPendingUserInput: true })),
+      servers: [live()],
+      now,
+    });
+    expect(view.shelves.blocked.rows).toHaveLength(2);
+    expect(view.extraBlocked).toHaveLength(2);
+    expect(focusShelfStatus(view, "blocked")).toBe(4);
+    expect(focusShelfStatus(view, "waiting")).toBe("(0)");
+  });
+
   it("keeps genuine requests, including overflow, and ignores passive alerts", () => {
     const decision = { ...item("choice", "decision"), options: item("action", "incident").options };
     const requests = [
@@ -482,7 +495,9 @@ describe("Focus", () => {
     ).toEqual(["agent", "agent", "approval", "choice", "input", "guest"]);
     expect(view.shelves.working.rows).toEqual([]);
     expect(pendingDecisions(servers, b, ThreadId.make("agent"))[0]?.item.kind).toBe("needs_human");
-    expect(selectFocus({ servers, threads: [], now }).shelves.blocked.status).toBe("partial");
+    const partial = selectFocus({ servers, threads: [], now });
+    expect(partial.shelves.blocked.status).toBe("partial");
+    expect(focusShelfStatus(partial, "blocked")).toBe("Partial");
   });
   it("deduplicates a worker gate and a related request by task across the lineup boundary", () => {
     const worker = shell("worker");

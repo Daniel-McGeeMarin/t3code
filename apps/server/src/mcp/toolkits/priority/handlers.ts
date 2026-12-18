@@ -1,3 +1,4 @@
+import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import * as ThreadAlerts from "../../../factory/ThreadAlerts.ts";
@@ -36,7 +37,11 @@ export const layer = McpToolAccess.toLayer(PriorityToolkit, {
           context: { caller },
         } = yield* readThreadShell(input.threadId);
         const alert = yield* ThreadAlerts.update(threadId, input.state, input.reason).pipe(
-          Effect.mapError(unavailable),
+          Effect.mapError((error) =>
+            error._tag === "FactoryError" && error.status === 409
+              ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
+              : unavailable(),
+          ),
         );
         yield* Effect.logInfo("thread.alert.mcp", {
           threadId,
