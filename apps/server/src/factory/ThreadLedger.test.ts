@@ -461,6 +461,9 @@ it.effect(
         expect(working).toContain('t3_thread_stage(stage:"review"');
         expect(working).toContain("NEVER manage rollout");
         expect(working).toContain("waitingOnKind");
+        expect(working).toContain("opening this thread cold");
+        expect(working).toContain("concrete Option A versus Option B behavior");
+        expect(working).toContain("decisionNeeded");
         expect(yield* stages.current(threadId)).toBeUndefined();
         yield* stages.set(threadId, {
           stage: "waiting",
@@ -483,6 +486,9 @@ it.effect(
         expect(review).toContain("Wait for the human");
         expect(review).toContain("stay in review");
         expect(review).toContain("Do not edit code");
+        expect(review).toContain("opening this thread cold");
+        expect(review).toContain("concrete Option A versus Option B behavior");
+        expect(review).toContain("whatChanged");
         expect(review).toContain('t3_thread_stage(stage:"shipping")');
         expect(review).toContain('t3_thread_stage(stage:"working")');
         const questions = sql`SELECT question_text FROM review_followups WHERE thread_id=${threadId} ORDER BY id`;

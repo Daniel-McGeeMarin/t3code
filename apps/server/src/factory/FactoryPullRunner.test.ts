@@ -768,15 +768,41 @@ it.effect("preserves the attempt workspace and private references without a scra
                 baseRef: "origin/HEAD",
                 startFromOrigin: true,
               });
-              expect(input.initialMessage?.text).toContain(JSON.stringify(lease.previous_attempt));
-              expect(input.initialMessage?.text).toContain(
-                't3_factory_task(action:"already_fixed", prNumber:',
+              const starter = input.initialMessage?.text ?? "";
+              const metadataHeading =
+                "## Technical metadata (internal for worker, do not mirror verbatim when messaging the human)";
+              expect(starter).toContain(
+                "## Task\nTitle: Restore build\nBrief: Repair\nAcceptance: Tests pass\n" +
+                  metadataHeading,
               );
-              expect(input.initialMessage?.text).toContain(
-                't3_factory_task(action:"close_no_change"',
+              expect(starter).toContain("Whenever you pause for a human");
+              const metadata = JSON.parse(
+                starter.slice(starter.indexOf(metadataHeading) + metadataHeading.length).trim(),
               );
-              expect(input.initialMessage?.text).toContain("FACTORY_FENCING_TOKEN");
-              expect(input.initialMessage?.text).not.toContain("test-token");
+              expect(Object.keys(metadata).sort()).toEqual(
+                [
+                  "acceptance",
+                  "autonomy",
+                  "branch_name",
+                  "brief",
+                  "environment",
+                  "prior_attempt_context",
+                  "title",
+                ].sort(),
+              );
+              expect(metadata).toEqual({
+                title: lease.task.title,
+                brief: lease.task.brief,
+                acceptance: lease.task.acceptance,
+                autonomy: lease.task.autonomy,
+                branch_name: b.branch_name,
+                prior_attempt_context: lease.previous_attempt,
+                environment: Authority.variables(b, factory.client.url),
+              });
+              expect(starter).toContain('t3_factory_task(action:"already_fixed", prNumber:');
+              expect(starter).toContain('t3_factory_task(action:"close_no_change"');
+              expect(starter).toContain("FACTORY_FENCING_TOKEN");
+              expect(starter).not.toContain("test-token");
               return {
                 threadId: input.threadId!,
                 resumed: false,

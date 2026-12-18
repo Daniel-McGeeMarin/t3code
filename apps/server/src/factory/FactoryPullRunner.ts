@@ -66,6 +66,15 @@ export const makeLauncher = Effect.gen(function* () {
           }),
         )
       : launchOptions.workspaceStrategy;
+    const metadata = {
+      title: task.title,
+      brief: task.brief,
+      acceptance: task.acceptance,
+      autonomy: task.autonomy,
+      branch_name: b.branch_name,
+      prior_attempt_context: previous_attempt ?? null,
+      environment: variables(b, url),
+    };
     yield* launch.launch({
       ...launchOptions,
       commandId,
@@ -83,15 +92,13 @@ export const makeLauncher = Effect.gen(function* () {
           'If a PR merged into the default branch already fixed this task, call t3_factory_task(action:"already_fixed", prNumber:<N>, summary:"...") instead of raising an Andon gate.',
           "After shipping, call t3_factory_task complete with the same intent_id, pr_number and pr_url. Factory verifies the receipt and owns merge reconciliation.",
           ...(Liveness.canCloseNoChange(task) ? [Liveness.closeNoChangeGuidance] : []),
-          encodeJson({
-            title: task.title,
-            brief: task.brief,
-            acceptance: task.acceptance,
-            autonomy: task.autonomy,
-            branch_name: b.branch_name,
-            prior_attempt_context: previous_attempt ?? null,
-            environment: variables(b, url),
-          }),
+          "Whenever you pause for a human (review, needs_human, or an Andon gate), assume they are opening this thread cold. Lead in plain English with what happened in real life, what you built or found and why you need them, then give numbered choices with concrete behavior and your recommendation. Keep real systems terms. Never mirror the technical metadata block or dump raw function names, config keys, SHAs, or bare task IDs in the lead summary. Put technical details below or provide them on request.",
+          "## Task",
+          `Title: ${task.title}`,
+          ...(task.brief?.trim() ? [`Brief: ${task.brief}`] : []),
+          ...(task.acceptance?.trim() ? [`Acceptance: ${task.acceptance}`] : []),
+          "## Technical metadata (internal for worker, do not mirror verbatim when messaging the human)",
+          encodeJson(metadata),
         ].join("\n"),
       },
     });
