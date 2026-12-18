@@ -200,6 +200,47 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
   await expect.element(needs).toBeVisible();
 });
 
+it("isolates Lineup Done from row gestures and shows the Factory rejection once", async () => {
+  const subject = threadWithHistory("pending-review", 1);
+  const { focusApi, state } = graphApi();
+  const board = data();
+  state.board = {
+    ...board,
+    factoryBoard: factoryBoard("release"),
+    needsYou: [],
+    activeSlots: { ...board.activeSlots, items: [] },
+    taskLinks: [
+      { threadId: subject.id, nodeId: "release", mode: "ship", domain: "factory", phase: null },
+    ],
+  };
+  const actions: unknown[] = [];
+  const api = async (request: Request) => {
+    if (!new URL(request.url).pathname.endsWith("/graph/action")) return focusApi(request);
+    actions.push(await request.json());
+    return Response.json({ error: "Operator approval required." }, { status: 409 });
+  };
+  await using _screen = await openFocus(268, { focusApi: api }, [subject], subject.id);
+  refresh();
+  using _clock = afterSidebarShift();
+  const done = button("Mark done and remove from lineup");
+  await expect.element(done).toBeInTheDocument();
+  const row = done.element().closest("[data-thread-item]")!;
+  await userEvent.hover(row);
+  const onPress = vi.fn();
+  document.addEventListener("pointerdown", onPress);
+  try {
+    await done.click();
+  } finally {
+    document.removeEventListener("pointerdown", onPress);
+  }
+  expect(onPress).not.toHaveBeenCalled();
+  await expect
+    .element(page.getByText("Operator approval required.", { exact: true }))
+    .toBeVisible();
+  expect(actions).toEqual([{ action: "done", environmentId, nodeId: "release" }]);
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup1/4");
+});
+
 it.each(["Unlock from roster", "Unlock & settle"])(
   "keeps a completed lock visible until %s",
   async (action) => {

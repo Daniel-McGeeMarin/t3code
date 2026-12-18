@@ -9,14 +9,31 @@ import type { API } from "./FactoryClient.ts";
 import type * as Progress from "./FactoryProgress.ts";
 import { compact, FactoryError, invalid } from "./ThreadLedger.ts";
 
-export const hardeningGuidance =
-  'If this hardening investigation needs no code change or PR, file any cross-repo follow-up via Factory subtasks or intake first, then call t3_factory_task(action:"close_no_change", summary:"...") with the evidence.';
+export const canCloseNoChange = (task: API["Task"]) =>
+  task.lane === "hardening" ||
+  ["post_merge_review", "post_merge_structural_smell", "flake_ledger"].includes(task.source_kind);
+
+export const closeNoChangeGuidance =
+  'If the investigation shows no code change or PR is needed, including a false-positive review or flake report, file any cross-repo follow-up via Factory subtasks or intake first, then call t3_factory_task(action:"close_no_change", summary:"...") with the evidence.';
+
+export const revocationStop = (threadId: string) => ({
+  type: "thread.stop" as const,
+  commandId: CommandId.make("factory:revoke:" + threadId),
+  threadId: ThreadId.make(threadId),
+  reason: "Factory revoked this lease.",
+});
 
 const nudge =
   'Your turn ended with an active Factory lease and no shipment or escalation. Either ship your changes and call `t3_factory_task(action:"complete", ...)`, cite an already-merged PR with `t3_factory_task(action:"already_fixed", prNumber, summary)`, or escalate via `t3_thread_alert(state:"needs_human", reason:"..." )`.';
 
 type Live = Effect.Success<typeof Progress.make>["live"];
 type Run = NonNullable<Effect.Success<ReturnType<Live>>>;
+export const needsStop = (run: Run | undefined) =>
+  !!run &&
+  (!!run.tool ||
+    !!run.waiting ||
+    ["preparing", "starting", "running", "waiting"].includes(run.status ?? ""));
+
 const idle = (run: Run) =>
   !run.tool &&
   !run.waiting &&
@@ -167,7 +184,7 @@ export const make = Effect.fn("FactoryLiveness.make")(function* (
       const [sent] =
         yield* sql`SELECT 1 FROM orchestration_command_receipts WHERE command_id=${key} AND status='accepted'`;
       if (!sent) {
-        yield* send(b, key, task.lane === "hardening" ? `${nudge}\n${hardeningGuidance}` : nudge);
+        yield* send(b, key, canCloseNoChange(task) ? `${nudge}\n${closeNoChangeGuidance}` : nudge);
         w.nudgedRunId = run.run_id;
         return;
       }

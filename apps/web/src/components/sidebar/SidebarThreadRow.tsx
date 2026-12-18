@@ -1188,7 +1188,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const handleActionPointerDown = (event: ReactPointerEvent) => {
     if (!event.isPrimary || event.button !== 0) return;
     event.stopPropagation();
-    onActionSweepStart(threadRef, variantAction, event.nativeEvent);
+    if (!props.onFactoryDone) onActionSweepStart(threadRef, variantAction, event.nativeEvent);
   };
   const handleUnsettleClick = (event: ReactMouseEvent) => {
     event.preventDefault();
@@ -2192,6 +2192,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                                   ? factoryRosterLabels.unlockDoneTooltip
                                   : factoryRosterLabels.markDoneTooltip
                               }
+                              onPointerDown={handleActionPointerDown}
                               onClick={handleFactoryDoneClick}
                               className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-2 text-xs text-muted-foreground hover:text-foreground"
                             />
@@ -2429,6 +2430,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                                   ? factoryRosterLabels.unlockDoneTooltip
                                   : factoryRosterLabels.markDoneTooltip
                               }
+                              onPointerDown={handleActionPointerDown}
                               onClick={handleFactoryDoneClick}
                               className="-mr-1 inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground"
                             />

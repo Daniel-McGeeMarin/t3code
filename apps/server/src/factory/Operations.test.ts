@@ -1,6 +1,7 @@
 import { HttpServerResponse } from "effect/http";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Authority from "./FactoryAuthority.ts";
+import { FactoryClient } from "./FactoryClient.ts";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { expect, it } from "@effect/vitest";
 import {
@@ -3505,6 +3506,68 @@ it.effect(
         ops.graphAction({ environmentId, action: "resolve_gate", taskId: "a", optionId: "resume" }),
       );
       expect(writes).toEqual(["PATCH /a"]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect.each(["active", "cancelling"] as const)(
+  "stops the local worker only after Factory confirms Done (lease state %s)",
+  (state) =>
+    Effect.gen(function* () {
+      const task = { id: "job", revision: 6, state: "running" };
+      const transitions: unknown[] = [];
+      const url = yield* serveFactory((req, text) => {
+        const send = HttpServerResponse.jsonUnsafe;
+        if (req.url === "/v1/tasks/job") return send(task);
+        if (req.url === "/v1/tasks/job/transition") {
+          transitions.push(JSON.parse(text));
+          if (transitions.length === 1)
+            return send({ message: "Operator approval required." }, { status: 409 });
+          task.state = "done";
+          return send(task);
+        }
+        return send({}, { status: 404 });
+      });
+      const client = new FactoryClient(url, "operator");
+      const factory = yield* Authority.make(client, environmentId, 1, environmentId, client);
+      const { ops, manager, threadId, sql } = yield* decisionThread.pipe(
+        Effect.provideService(Authority.FactoryAuthority, factory),
+      );
+      yield* manager.dispatch({
+        type: "message.dispatch",
+        threadId,
+        commandId: CommandId.make("send:job"),
+        messageId: MessageId.make("job"),
+        text: "Start work",
+        createdBy: "user",
+        creationSource: "web",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+      });
+      yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
+      VALUES (${threadId},${environmentId},'job','lease',1,1,'auto','branch',${state},'{}'),
+             ('other','remote','job','other',2,2,'auto','branch','active','{}')`;
+      const done = ops.graphAction({ action: "done", environmentId, nodeId: task.id });
+      expect(yield* Effect.flip(done)).toMatchObject({
+        status: 409,
+        message: "Operator approval required.",
+      });
+      expect((yield* factory.binding(threadId))?.state).toBe(state);
+      const runs = sql`SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=${threadId}`;
+      expect(yield* runs).toEqual([
+        { status: expect.stringMatching(/^(preparing|starting|running)$/) },
+      ]);
+      yield* done;
+      yield* done;
+      const body = {
+        expected_revision: 6,
+        state: "done",
+        outcome: "closed",
+        reason: "Operator marked task done",
+      };
+      expect(transitions).toEqual([body, body]);
+      expect((yield* factory.binding(threadId))?.state).toBe("revoked");
+      expect((yield* factory.binding("other"))?.state).toBe("active");
+      expect(yield* runs).toEqual([{ status: "interrupted" }]);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 

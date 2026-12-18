@@ -83,6 +83,7 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
     noWork: false,
     shipped: false,
     lane: "repair",
+    sourceKind: "manual",
     closedTask: { id: lease.task.id, state: "done", done: { outcome: "closed" } },
     commands: [] as API["Command"][],
   };
@@ -114,6 +115,7 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
         ...lease.task,
         revision: control.revision,
         lane: control.lane,
+        source_kind: control.sourceKind,
         gate: control.gate
           ? {
               kind: "andon",
@@ -127,7 +129,10 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
       if (control.noWork) {
         return HttpServerResponse.empty({ status: 204 });
       }
-      return send({ ...lease, task: { ...lease.task, lane: control.lane } });
+      return send({
+        ...lease,
+        task: { ...lease.task, lane: control.lane, source_kind: control.sourceKind },
+      });
     }
     if (path.endsWith("/heartbeat")) {
       if (body.seq <= (control.receipt.accepted_seq ?? 0))
@@ -699,6 +704,49 @@ it("coalesces consecutive normalized failures and resets on a successful action"
   expect(cycles[1]?.error_fingerprint).toBeNull();
   expect(JSON.stringify(cycles)).not.toContain("failed pid");
 });
+
+it.effect.each(["post_merge_review", "post_merge_structural_smell", "flake_ledger", "manual"])(
+  "offers evidence-based closure at launch and on idle for eligible %s tasks",
+  (sourceKind) =>
+    Effect.gen(function* () {
+      const { runner, sql, launched, factory, control, commands } = yield* setup;
+      control.sourceKind = sourceKind;
+      yield* runner.tick();
+      control.noWork = true;
+      const b = launched[0]!;
+      const messages: string[] = [];
+      const launcher = yield* Pull.makeLauncher.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ServerSettingsService.layerTest({}),
+            NodeFileSystem.layer,
+            threadLaunchLayer((input) =>
+              Effect.sync(() => {
+                messages.push(input.initialMessage!.text);
+                return {
+                  threadId: input.threadId!,
+                  resumed: false,
+                  projection: idleThreadProjection(liveThreadShell(input.threadId!)),
+                };
+              }),
+            ),
+          ),
+        ),
+      );
+      yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+      VALUES('repo','repo',${import.meta.dirname},'[]',${time},${time})`;
+      yield* launcher(b, factory.client.url);
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
+      VALUES('turn',${b.thread_id},1,'codex','completed',${time},'1970-01-01T00:00:00.000Z','{}')`;
+      yield* TestClock.adjust(100);
+      yield* runner.tick();
+      const guidance = expect.stringContaining('t3_factory_task(action:"close_no_change"');
+      const expected =
+        sourceKind === "manual" ? expect.not.stringContaining("close_no_change") : guidance;
+      expect(messages).toEqual([expected]);
+      expect(commands).toMatchObject([{ type: "message.dispatch", text: expected }]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
 
 it.effect("preserves the attempt workspace and private references without a scratch fallback", () =>
   Effect.gen(function* () {

@@ -26,6 +26,8 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import type { API } from "./FactoryClient.ts";
+import { needsStop, revocationStop } from "./FactoryLiveness.ts";
+import { makeLive } from "./FactoryProgress.ts";
 import { FactoryAuthority } from "./FactoryAuthority.ts";
 import { digest } from "./BoardProjection.ts";
 import * as ThreadStages from "./ThreadStages.ts";
@@ -253,6 +255,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const factory = yield* FactoryAuthority;
+  const live = yield* makeLive;
   const launch = yield* ThreadLaunchService.ThreadLaunchService;
   const threads = yield* ThreadManagementService;
   const stages = yield* ThreadStages.make;
@@ -1003,7 +1006,9 @@ export const make = Effect.fn("GraphActions.make")(function* (
             changed = yield* client.transition(nodeId, {
               expected_revision,
               state,
-              ...(state === "done" ? { outcome: "closed" as const } : {}),
+              ...(state === "done"
+                ? { outcome: "closed" as const, reason: "Operator marked task done" }
+                : {}),
             });
             if (changed.state !== state && !(state === "parked" && changed.state === "running"))
               return yield* invalid("Factory did not confirm the transition.");
@@ -1058,6 +1063,29 @@ export const make = Effect.fn("GraphActions.make")(function* (
             return yield* invalid("This action is unavailable for Factory work.");
         }
         if (changed.id !== nodeId) return yield* invalid("Unexpected Factory receipt.");
+        if (input.action === "done" && remote.state === "running") {
+          yield* factory.checkOwner;
+          const revoked = yield* sql<{
+            thread_id: string;
+          }>`UPDATE factory_leases SET state='revoked'
+            WHERE factory_task_id=${nodeId} AND environment_id=${factory.identity.environment_id}
+              AND state IN ('active','cancelling') RETURNING thread_id`;
+          for (const { thread_id } of revoked) {
+            const run = yield* live(thread_id);
+            if (needsStop(run)) {
+              yield* threads.dispatch(revocationStop(thread_id)).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new FactoryError({
+                      status: 503,
+                      cause,
+                      message: "Task closed, but the local worker could not be stopped.",
+                    }),
+                ),
+              );
+            }
+          }
+        }
         return done;
       }
     }

@@ -37,26 +37,9 @@ export function aggregate(actions: readonly Action[], diff_fingerprint: string) 
   return cycles;
 }
 
-// Read completed tool observations from the projection. Streaming output never enters
-// the heartbeat or its durable replay buffer.
-export const make = Effect.gen(function* () {
+export const makeLive = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const runner = yield* ProcessRunner;
-  const git = (cwd: string, args: string[]) =>
-    runner
-      .run({
-        command: "git",
-        args: ["--no-optional-locks", ...args],
-        cwd,
-        timeout: "3 seconds",
-        maxOutputBytes: 2 * 1024 * 1024,
-        outputMode: "truncate",
-      })
-      .pipe(
-        Effect.map((r) => (r.code === 0 ? r.stdout.trim() : null)),
-        Effect.orElseSucceed(() => null),
-      );
-  const live = Effect.fn("Factory.live")(function* (thread: string) {
+  return Effect.fn("Factory.live")(function* (thread: string) {
     const [row] = yield* sql<{
       run_id: string | null;
       status: string | null;
@@ -88,6 +71,28 @@ export const make = Effect.gen(function* () {
       WHERE t.thread_id=${thread}`;
     return row;
   });
+});
+
+// Read completed tool observations from the projection. Streaming output never enters
+// the heartbeat or its durable replay buffer.
+export const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const runner = yield* ProcessRunner;
+  const git = (cwd: string, args: string[]) =>
+    runner
+      .run({
+        command: "git",
+        args: ["--no-optional-locks", ...args],
+        cwd,
+        timeout: "3 seconds",
+        maxOutputBytes: 2 * 1024 * 1024,
+        outputMode: "truncate",
+      })
+      .pipe(
+        Effect.map((r) => (r.code === 0 ? r.stdout.trim() : null)),
+        Effect.orElseSucceed(() => null),
+      );
+  const live = yield* makeLive;
   const observe = Effect.fn("Factory.observe")(function* (b: Binding) {
     const row = yield* live(b.thread_id);
     const actions =

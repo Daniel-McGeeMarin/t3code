@@ -91,6 +91,25 @@ import { toggleWarRoom, WAR_ROOM_PATH } from "../watch/navigation";
 import { JumpHintBadge } from "./SidebarThreadRow";
 import { RosterStepper } from "./RosterStepper";
 
+function useGraphAction() {
+  const gt = useGT();
+  const command = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+  return async (input: Parameters<typeof command>[0]) => {
+    const result = await command(input);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const failure = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Couldn’t confirm the task update`,
+        description: isFocusRequestError(failure)
+          ? failure.message
+          : gt`Check the latest graph before trying again.`,
+      });
+    }
+    return result;
+  };
+}
+
 export function useSidebarFocus(input: {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly factorySettled: {
@@ -127,7 +146,7 @@ export function useSidebarFocus(input: {
       ? focusEnvironment.graph({ environmentId: preferredEnvironmentId })
       : focusEnvironment.inactive,
   );
-  const graphAction = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+  const graphAction = useGraphAction();
   const [expanded, setExpanded] = useState(defaultFocusExpansion);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the command exists only on a sidebar connected to a supporting server
   useEffect(() => {
@@ -894,7 +913,7 @@ function FocusTask({
   const id = useId();
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
-  const command = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+  const command = useGraphAction();
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const { environmentId, nodeId } = row;
@@ -917,15 +936,6 @@ function FocusTask({
     if (result._tag === "Success") {
       if (result.value.threadId)
         actions.onStartTask({ environmentId, threadId: result.value.threadId }, result.value.draft);
-    } else if (!isAtomCommandInterrupted(result)) {
-      const failure = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: gt`Couldn’t confirm the task update`,
-        description: isFocusRequestError(failure)
-          ? failure.message
-          : gt`Check the latest graph before trying again.`,
-      });
     }
   };
   return (

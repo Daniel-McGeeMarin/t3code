@@ -76,7 +76,7 @@ export const makeLauncher = Effect.gen(function* () {
           "Execute this Factory work order in its isolated checkout. Preserve prior work and verify it before continuing.",
           'If a PR merged into the default branch already fixed this task, call t3_factory_task(action:"already_fixed", prNumber:<N>, summary:"...") instead of raising an Andon gate.',
           "After shipping, call t3_factory_task complete with the same intent_id, pr_number and pr_url. Factory verifies the receipt and owns merge reconciliation.",
-          ...(task.lane === "hardening" ? [Liveness.hardeningGuidance] : []),
+          ...(Liveness.canCloseNoChange(task) ? [Liveness.closeNoChangeGuidance] : []),
           encodeJson({
             title: task.title,
             brief: task.brief,
@@ -210,14 +210,9 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
     yield* factory.checkOwner;
     if (b.state === "revoked") {
       const row = yield* live(b.thread_id);
-      if (row) yield* stop(b, "factory:revoke:" + b.thread_id, "Factory revoked this lease.");
+      if (row) yield* dispatch(Liveness.revocationStop(b.thread_id));
       const after = yield* live(b.thread_id);
-      if (
-        !after ||
-        (!after.tool &&
-          !after.waiting &&
-          !["preparing", "starting", "running", "waiting"].includes(after.status ?? ""))
-      )
+      if (!Liveness.needsStop(after))
         yield* sql`UPDATE factory_leases SET state='stopped' WHERE lease_id=${b.lease_id}`;
       next.delete(b.lease_id);
       return;
