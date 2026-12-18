@@ -5,6 +5,7 @@ import type {
 } from "@t3tools/source-control-core/server/driver";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -105,7 +106,7 @@ export const make = Effect.gen(function* () {
 
   return SourceControlDrivers.of({
     kinds,
-    get: Effect.fn("SourceControlDrivers.get")(function* (kind) {
+    get: Effect.fn("SourceControlDrivers.get", { attributes: routineSpan })(function* (kind) {
       const driver = drivers.get(kind);
       return driver === undefined ? null : yield* Cache.get(builds, driver);
     }),

@@ -4,6 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 
 import { envTrampoline, supportsEnvChdir } from "@t3tools/shared/envTrampoline";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -234,7 +235,7 @@ const make = Effect.gen(function* () {
         );
 
   return ChildProcessSpawner.make(
-    Effect.fn("NonBlockingSpawner.spawn")(function* (command) {
+    Effect.fn("NonBlockingSpawner.spawn", { attributes: routineSpan })(function* (command) {
       return yield* native.spawn(yield* prepare(command));
     }),
   );

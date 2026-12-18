@@ -1,3 +1,4 @@
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -382,6 +383,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
     ),
   );
 
+  if (exitCode === 0) yield* Effect.annotateCurrentSpan(routineSpan);
   return {
     stdout: stdout.text,
     stderr: stderr.text,

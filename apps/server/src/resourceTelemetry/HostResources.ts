@@ -104,7 +104,7 @@ function cpuIdleBetween(before: CpuReading | null, after: CpuReading | null): nu
   if (
     before === null ||
     after === null ||
-    after.at - before.at > CPU_SAMPLE_MAX_AGE_MS ||
+    after.at - before.at > ACTIVITY_SAMPLE_MAX_AGE_MS ||
     before.count !== after.count ||
     after.total <= before.total ||
     after.idle < before.idle
@@ -130,6 +130,25 @@ function cpuIdleBetween(before: CpuReading | null, after: CpuReading | null): nu
       ),
     ),
   );
+}
+
+interface DiskActivity {
+  readonly at: number;
+  readonly ticks: ReadonlyMap<string, number>;
+}
+
+function diskBusyBetween(before: DiskActivity | null, after: DiskActivity | null): number | null {
+  if (before === null || after === null) return null;
+  const elapsed = after.at - before.at;
+  if (elapsed <= 0 || elapsed > ACTIVITY_SAMPLE_MAX_AGE_MS) return null;
+  let busiest: number | null = null;
+  for (const [device, ticks] of after.ticks) {
+    const earlier = before.ticks.get(device);
+    if (earlier === undefined) continue;
+    if (ticks < earlier) return null;
+    busiest = Math.max(busiest ?? 0, ticks - earlier);
+  }
+  return busiest === null ? null : Math.min(1, busiest / elapsed);
 }
 
 function darwinAvailableMemory(output: string): number | null {
@@ -165,6 +184,8 @@ export interface PressureSample {
   readonly loadPerCpu: number | null;
   /** Share of CPU time idle since the previous sample. */
   readonly cpuIdle: number | null;
+  /** Share of elapsed time the busiest whole disk had I/O in progress. */
+  readonly diskBusy: number | null;
   readonly diskFreeBytes: number | null;
   readonly diskTotalBytes: number | null;
 }
@@ -182,6 +203,7 @@ const RANK = { none: 0, elevated: 1, severe: 2 } as const;
 // A level is left only well below where it was entered, so it does not flicker.
 const EXIT_RATIO = 0.4;
 const SATURATED_CPU_IDLE = 0.1;
+const SATURATED_DISK_BUSY = 0.5;
 const SHORT_MEMORY_SHARE = 0.1;
 const GiB = 1024 ** 3;
 
@@ -216,6 +238,21 @@ function whileCpusBusy(
 ): HostPressureLevel {
   const busy = (at: HostPressureLevel) =>
     idle < (RANK[previous] >= RANK[at] ? SATURATED_CPU_IDLE / EXIT_RATIO : SATURATED_CPU_IDLE);
+  if (level === "severe" && busy("severe")) return "severe";
+  return level !== "none" && busy("elevated") ? "elevated" : "none";
+}
+
+const ioPsiLevel = (previous: HostPressureLevel, ioFull: number) => grade(previous, ioFull, 10, 30);
+
+// A single task waiting on a lightly used disk can account for all runnable work in a cgroup.
+function whileDiskBusy(
+  previous: HostPressureLevel,
+  level: HostPressureLevel,
+  diskBusy: number | null,
+): HostPressureLevel {
+  if (diskBusy === null) return level;
+  const busy = (at: HostPressureLevel) =>
+    diskBusy >= SATURATED_DISK_BUSY * (RANK[previous] >= RANK[at] ? EXIT_RATIO : 1);
   if (level === "severe" && busy("severe")) return "severe";
   return level !== "none" && busy("elevated") ? "elevated" : "none";
 }
@@ -274,7 +311,10 @@ export function nextPressureLevels(
             sample.cpuIdle,
           )
         : previous.cpu;
-  const io = sample.ioFull === null ? previous.io : grade(previous.io, sample.ioFull, 10, 30);
+  const io =
+    sample.ioFull === null
+      ? previous.io
+      : whileDiskBusy(previous.io, ioPsiLevel(previous.io, sample.ioFull), sample.diskBusy);
   const disk =
     sample.diskFreeBytes === null || sample.diskTotalBytes === null
       ? previous.disk
@@ -287,7 +327,7 @@ const PRESSURE_INTERVAL = "5 seconds";
 const EPISODE_GAP_MS = 30_000;
 const MAX_UNREAD_PRESSURE_SAMPLES = 6;
 const HEAVIEST_AGENT_COUNT = 3;
-const CPU_SAMPLE_MAX_AGE_MS = 30_000;
+const ACTIVITY_SAMPLE_MAX_AGE_MS = 30_000;
 
 /** Up to about an eighth coarser, so ordinary growth does not push an update every sample. */
 function roundCoarsely(bytes: number): number {
@@ -643,12 +683,31 @@ const make = Effect.fn("makeHostResources")(function* () {
   const lastSampledAt = yield* Ref.make<number | null>(null);
   const unreadSamples = yield* Ref.make({ memory: 0, cpu: 0, io: 0, disk: 0 });
   const lastHostCpu = yield* Ref.make<CpuReading | null>(null);
+  const lastDiskActivity = yield* Ref.make<DiskActivity | null>(null);
   const lastAgentCpu = yield* Ref.make<{
     readonly at: number;
     readonly usage: ReadonlyMap<string, number>;
   } | null>(null);
 
   const readFile = (path: string) => fs.readFileString(path).pipe(Effect.orElseSucceed(() => ""));
+
+  const readDiskActivity = Effect.gen(function* () {
+    const stats = yield* readFile("/proc/diskstats");
+    const ticks = new Map<string, number>();
+    for (const line of stats.split("\n")) {
+      const fields = line.trim().split(/\s+/, 13);
+      const device = fields[2];
+      if (
+        !device ||
+        !/^(?:nvme\d+n\d+|(?:sd|hd|vd|xvd)[a-z]+|mmcblk\d+|dm-\d+|md\d+)$/.test(device)
+      )
+        continue;
+      // Field 13 is milliseconds doing I/O, not the weighted time in field 14.
+      const ms = Number(fields[12]);
+      if (Number.isSafeInteger(ms) && ms >= 0) ticks.set(device, ms);
+    }
+    return ticks.size === 0 ? null : { at: yield* Clock.currentTimeMillis, ticks };
+  });
 
   // cgroup v2 only; the server's own cgroup, which is `/` inside a container.
   const serverCgroup = Effect.gen(function* () {
@@ -1008,14 +1067,30 @@ const make = Effect.fn("makeHostResources")(function* () {
           ? yield* readServerCpu(cgroup, { ancestors: true })
           : null;
     let cpuIdle = cpuIdleBetween(yield* Ref.get(lastHostCpu), hostCpu);
-    if (cgroup !== undefined && cpuIdle === null) {
-      // No recent reading to compare with, as on the first sample: take a second one now.
-      const earlier = hostCpu;
+    const ioFull = psiAverage(ioPsi, "full", "avg60");
+    let activity =
+      ioFull !== null && ioPsiLevel(previous.io, ioFull) !== "none"
+        ? yield* readDiskActivity
+        : null;
+    let diskBusy = diskBusyBetween(yield* Ref.get(lastDiskActivity), activity);
+    const probeCpu = cgroup !== undefined && cpuIdle === null;
+    const probeDisk = activity !== null && diskBusy === null;
+    if (probeCpu || probeDisk) {
+      // Share the first sample interval when both resources need a second reading.
       yield* Effect.sleep("200 millis");
-      hostCpu = yield* readServerCpu(cgroup, { ancestors: true });
-      cpuIdle = cpuIdleBetween(earlier, hostCpu);
+      if (probeCpu) {
+        const earlier = hostCpu;
+        hostCpu = yield* readServerCpu(cgroup, { ancestors: true });
+        cpuIdle = cpuIdleBetween(earlier, hostCpu);
+      }
+      if (probeDisk) {
+        const earlier = activity;
+        activity = yield* readDiskActivity;
+        diskBusy = diskBusyBetween(earlier, activity);
+      }
     }
     yield* Ref.set(lastHostCpu, hostCpu);
+    yield* Ref.set(lastDiskActivity, activity);
     const disk = yield* diskSpace;
     const sample: PressureSample = {
       memorySome: psiAverage(memoryPsi, "some", "avg10"),
@@ -1027,9 +1102,10 @@ const make = Effect.fn("makeHostResources")(function* () {
           : Number(memoryAvailable) / Number(memoryTotal),
       darwinMemoryLevel,
       cpuSome,
-      ioFull: psiAverage(ioPsi, "full", "avg60"),
+      ioFull,
       loadPerCpu,
       cpuIdle,
+      diskBusy,
       diskFreeBytes: disk?.free ?? null,
       diskTotalBytes: disk?.total ?? null,
     };
@@ -1086,7 +1162,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       ),
     });
     const elapsedMicros =
-      previousCpu === null || now - previousCpu.at > CPU_SAMPLE_MAX_AGE_MS
+      previousCpu === null || now - previousCpu.at > ACTIVITY_SAMPLE_MAX_AGE_MS
         ? null
         : (now - previousCpu.at) * 1000;
     // The more pressured resource names the culprits; `hostPressureRanking` mirrors this.

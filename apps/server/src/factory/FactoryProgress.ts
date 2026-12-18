@@ -1,3 +1,4 @@
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ProcessRunner } from "../processRunner.ts";
@@ -39,7 +40,7 @@ export function aggregate(actions: readonly Action[], diff_fingerprint: string) 
 
 export const makeLive = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  return Effect.fn("Factory.live")(function* (thread: string) {
+  return Effect.fn("Factory.live", { attributes: routineSpan })(function* (thread: string) {
     const [row] = yield* sql<{
       run_id: string | null;
       status: string | null;

@@ -1,3 +1,4 @@
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -28,7 +29,7 @@ export function fromProviders(
 export const make = Effect.gen(function* () {
   const drivers = yield* BuiltInDrivers.SourceControlDrivers;
   return PullRequestProviderRegistry.of({
-    get: Effect.fn("PullRequestProviderRegistry.get")((kind) =>
+    get: Effect.fn("PullRequestProviderRegistry.get", { attributes: routineSpan })((kind) =>
       drivers.get(kind).pipe(Effect.map((instance) => instance?.pullRequests ?? null)),
     ),
     loaded: () => drivers.loaded().flatMap((instance) => instance.pullRequests ?? []),

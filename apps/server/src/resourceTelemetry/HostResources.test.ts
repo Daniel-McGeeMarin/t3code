@@ -503,6 +503,7 @@ const quiet: HostResources.PressureSample = {
   ioFull: 0,
   loadPerCpu: null,
   cpuIdle: null,
+  diskBusy: null,
   diskFreeBytes: 500 * GiB,
   diskTotalBytes: 1000 * GiB,
 };
@@ -516,6 +517,7 @@ const unread: HostResources.PressureSample = {
   ioFull: null,
   loadPerCpu: null,
   cpuIdle: null,
+  diskBusy: null,
   diskFreeBytes: null,
   diskTotalBytes: null,
 };
@@ -585,6 +587,22 @@ describe("pressure levels", () => {
     expect(HostResources.nextPressureLevels(levels(previous), sample)).toEqual(levels(expected));
   });
 
+  it.each([
+    ["none", 35, 0.08, "none"],
+    ["none", 35, 0.72, "severe"],
+    ["none", 15, 0.72, "elevated"],
+    ["severe", 15, 0.25, "severe"],
+    ["severe", 15, 0.15, "none"],
+    ["elevated", 35, 0.25, "elevated"],
+  ] as const)(
+    "grades I/O from %s at %i%% full stalls and %f busy as %s",
+    (io, ioFull, diskBusy, expected) => {
+      expect(
+        HostResources.nextPressureLevels(levels({ io }), { ...quiet, ioFull, diskBusy }).io,
+      ).toBe(expected);
+    },
+  );
+
   it("does not say memory is slowing agents while only a job outside T3 stalls at its own limit", () => {
     // Host-wide `full` tracks one cgroup throttled at its own limit while the agents never wait.
     const sample = { ...quiet, memorySome: 35, memoryFull: 33, agentsMemoryFull: 0 };
@@ -622,7 +640,7 @@ describe("HostResources pressure on Linux", () => {
       ),
     );
 
-  // A level CPU PSI would raise is checked against CPU time, read twice 200 ms apart at first.
+  // Elevated PSI can trigger a second activity reading after 200 ms on the first sample.
   const readPressure = Effect.gen(function* () {
     const fiber = yield* Effect.forkChild((yield* HostResources.HostResources).readPressure);
     yield* TestClock.adjust("200 millis");
@@ -666,6 +684,92 @@ describe("HostResources pressure on Linux", () => {
             "some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n",
             "some avg10=90.00 avg60=75.00\nfull avg10=0.00 avg60=0.00\n",
           ],
+        }),
+      ),
+    ),
+  );
+
+  const highIo = { "/sys/fs/cgroup/agents/io.pressure": ["full avg60=35.00\n"] };
+  const diskStats = (device: string, ticks: number) =>
+    `   8  0 ${device} 1 0 2 3 4 0 5 6 0 ${ticks} 9000\n`;
+
+  it.effect(
+    "shares the first CPU and I/O probe and ignores busy partitions and virtual devices",
+    () =>
+      Effect.gen(function* () {
+        setup(0.98);
+        const ignored = [
+          "nvme0n1p1",
+          "sda1",
+          "vda1",
+          "xvda1",
+          "mmcblk0p1",
+          "loop0",
+          "ram0",
+          "zram0",
+          "sr0",
+        ];
+        const stats = (ticks: number) =>
+          diskStats("nvme0n1", 100 + ticks * 0.08) +
+          ignored.map((name) => diskStats(name, ticks)).join("");
+        const pressure = yield* readPressure.pipe(
+          Effect.provide(
+            pressured({
+              ...highIo,
+              "/proc/diskstats": [stats(0), stats(200)],
+            }),
+          ),
+        );
+        expect(pressure).toMatchObject({ cpu: "severe", io: "none", severeSince: { cpu: 200 } });
+      }),
+  );
+
+  it.effect("checks the busiest whole disk after 200 ms and reuses the latest reading", () =>
+    Effect.gen(function* () {
+      setup();
+      expect((yield* readPressure).severeSince?.io).toBe(200);
+      yield* TestClock.adjust("5 seconds");
+      expect((yield* readPressure).io).toBe("none");
+    }).pipe(
+      Effect.provide(
+        pressured({
+          ...highIo,
+          "/proc/pressure/cpu": ["some avg60=0.00\n"],
+          "/proc/diskstats": [100, 244, 644, 844].map(
+            (ticks) => diskStats("sda", 0) + diskStats("dm-0", ticks) + diskStats("vda", 0),
+          ),
+        }),
+      ),
+    ),
+  );
+
+  it.effect("falls back on a counter reset and probes again after a long gap", () =>
+    Effect.gen(function* () {
+      setup();
+      expect((yield* readPressure).io).toBe("severe");
+      yield* TestClock.adjust("31 seconds");
+      expect((yield* readPressure).io).toBe("none");
+    }).pipe(
+      Effect.provide(
+        pressured({
+          ...highIo,
+          "/proc/pressure/cpu": ["some avg60=0.00\n"],
+          "/proc/diskstats": [500, 0, 31_000, 31_010].map((ticks) => diskStats("xvda", ticks)),
+        }),
+      ),
+    ),
+  );
+
+  it.effect("uses I/O PSI alone when diskstats is unavailable", () =>
+    Effect.gen(function* () {
+      setup();
+      const pressure = yield* (yield* HostResources.HostResources).readPressure;
+      expect(pressure.io).toBe("severe");
+    }).pipe(
+      Effect.provide(
+        pressured({
+          ...highIo,
+          "/proc/pressure/cpu": ["some avg60=0.00\n"],
         }),
       ),
     ),

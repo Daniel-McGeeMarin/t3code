@@ -1,3 +1,4 @@
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Arr from "effect/Array";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
@@ -3703,7 +3704,9 @@ export const make = Effect.gen(function* () {
   // Closed PR results can settle threads or remove worktrees; confirm fresh git state before
   // persisting, and before acting when a caller skipped confirmation (`confirmTerminal: false`).
   const prLookupGitStateByKey = new Map<string, RememberedPrLookupValue>();
-  const rememberPrLookupGitState = Effect.fn("GitManager.rememberPrLookupGitState")(function* <E>(
+  const rememberPrLookupGitState = Effect.fn("GitManager.rememberPrLookupGitState", {
+    attributes: routineSpan,
+  })(function* <E>(
     cwd: string,
     key: string,
     fresh: boolean,

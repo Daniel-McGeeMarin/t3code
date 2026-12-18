@@ -1,3 +1,4 @@
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Deferred from "effect/Deferred";
 import * as Schema from "effect/Schema";
 import { CommandId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
@@ -206,7 +207,10 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
       );
   });
   const failures = new Map<string, { count: number; retryAt: number }>();
-  const service = Effect.fn("Factory.serviceLease")(function* (b: Binding, claimed: boolean) {
+  const service = Effect.fn("Factory.serviceLease", { attributes: routineSpan })(function* (
+    b: Binding,
+    claimed: boolean,
+  ) {
     yield* factory.checkOwner;
     if (b.state === "revoked") {
       const row = yield* live(b.thread_id);
@@ -243,7 +247,10 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
     )
       yield* liveness.poll(b);
   });
-  const isolated = Effect.fn("Factory.serviceOne")(function* (b: Binding, claimed = false) {
+  const isolated = Effect.fn("Factory.serviceOne", { attributes: routineSpan })(function* (
+    b: Binding,
+    claimed = false,
+  ) {
     const prior = failures.get(b.lease_id);
     if (
       factory.draining() ||
