@@ -794,6 +794,81 @@ it.effect("preserves the attempt workspace and private references without a scra
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("launches a repo-less human task in scratch without checking a worktree base", () =>
+  Effect.gen(function* () {
+    const { runner, launched, factory } = yield* setup;
+    yield* runner.tick();
+    const binding = launched[0]!;
+    let checked = false;
+    let firstLine = "";
+    const launcher = yield* Pull.makeLauncher.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ServerSettingsService.layerTest({}),
+          NodeFileSystem.layer,
+          threadLaunchLayer(
+            (input) =>
+              Effect.sync(() => {
+                expect(input.projectId).toBe("scratch");
+                expect(input.workspaceStrategy).toEqual({ type: "root" });
+                firstLine = input.initialMessage!.text.split("\n", 1)[0]!;
+                return {
+                  threadId: input.threadId!,
+                  resumed: false,
+                  projection: idleThreadProjection(liveThreadShell(input.threadId!)),
+                };
+              }),
+            () =>
+              Effect.sync(() => {
+                checked = true;
+              }),
+          ),
+        ),
+      ),
+    );
+    const repoLessHuman = {
+      ...binding,
+      autonomy: "human" as const,
+      lease_json: JSON.stringify({
+        ...lease,
+        task: { ...lease.task, autonomy: "human", repo: null, project: null },
+      }),
+    };
+    yield* launcher(repoLessHuman, factory.client.url);
+    expect(checked).toBe(false);
+    expect(firstLine).toBe(
+      "Execute this Factory work order in this workspace. Preserve prior work and verify it before continuing.",
+    );
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("rejects a repo-less autonomous task before launch", () =>
+  Effect.gen(function* () {
+    const { runner, launched, factory } = yield* setup;
+    yield* runner.tick();
+    const binding = launched[0]!;
+    const launcher = yield* Pull.makeLauncher.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ServerSettingsService.layerTest({}),
+          NodeFileSystem.layer,
+          threadLaunchLayer(() => Effect.die("Unexpected launch")),
+        ),
+      ),
+    );
+    const repoLessAuto = {
+      ...binding,
+      lease_json: JSON.stringify({
+        ...lease,
+        task: { ...lease.task, repo: null, project: null },
+      }),
+    };
+    expect(yield* Effect.flip(launcher(repoLessAuto, factory.client.url))).toMatchObject({
+      message: "Factory task requires a repository or project.",
+    });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("preserves verified human work and starts autonomous retries at the remote default", () =>
   Effect.gen(function* () {
     const { runner, sql, launched, factory } = yield* setup;

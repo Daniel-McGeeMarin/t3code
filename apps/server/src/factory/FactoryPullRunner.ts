@@ -29,11 +29,12 @@ export const makeLauncher = Effect.gen(function* () {
           new FactoryError({ status: 400, message: "Invalid stored Factory lease data.", cause }),
       ),
     )) as API["Lease"];
-    const workspace = task.repo?.split("/").at(-1) ?? task.project;
-    if (!workspace) return yield* invalid("Factory task requires a repository or project.");
+    const workspace = task.repo?.split("/").at(-1) ?? task.project ?? "";
+    if (!workspace && b.autonomy !== "human")
+      return yield* invalid("Factory task requires a repository or project.");
     const { launchOptions } = yield* defaults({
       workspace,
-      requireWorkspace: true,
+      requireWorkspace: Boolean(workspace),
       previousThreadId: undefined,
       projectId: undefined,
     });
@@ -57,12 +58,14 @@ export const makeLauncher = Effect.gen(function* () {
         .pipe(Effect.as(workspaceStrategy));
     };
     // Revocation can precede branch creation. Never silently abandon a verified commit.
-    const workspaceStrategy = yield* checkBase(prior).pipe(
-      Effect.catchTags({
-        ThreadLaunchBaseRefError: (error) =>
-          prior && !verified ? checkBase() : Effect.fail(error),
-      }),
-    );
+    const workspaceStrategy = workspace
+      ? yield* checkBase(prior).pipe(
+          Effect.catchTags({
+            ThreadLaunchBaseRefError: (error) =>
+              prior && !verified ? checkBase() : Effect.fail(error),
+          }),
+        )
+      : launchOptions.workspaceStrategy;
     yield* launch.launch({
       ...launchOptions,
       commandId,
@@ -74,7 +77,9 @@ export const makeLauncher = Effect.gen(function* () {
         messageId: MessageId.make("factory:order:" + b.thread_id),
         attachments: [],
         text: [
-          "Execute this Factory work order in its isolated checkout. Preserve prior work and verify it before continuing.",
+          workspace
+            ? "Execute this Factory work order in its isolated checkout. Preserve prior work and verify it before continuing."
+            : "Execute this Factory work order in this workspace. Preserve prior work and verify it before continuing.",
           'If a PR merged into the default branch already fixed this task, call t3_factory_task(action:"already_fixed", prNumber:<N>, summary:"...") instead of raising an Andon gate.',
           "After shipping, call t3_factory_task complete with the same intent_id, pr_number and pr_url. Factory verifies the receipt and owns merge reconciliation.",
           ...(Liveness.canCloseNoChange(task) ? [Liveness.closeNoChangeGuidance] : []),
