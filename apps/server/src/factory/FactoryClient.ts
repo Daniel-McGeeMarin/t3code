@@ -95,6 +95,9 @@ export class FactoryClient {
   ship(task: string, body: API["Ship"]) {
     return this.request<API["ShipReceipt"]>(`tasks/${id(task)}/ship`, body);
   }
+  closeNoChange(task: string, body: API["CloseNoChange"]) {
+    return this.request<API["CloseNoChangeReceipt"]>(`tasks/${id(task)}/close-no-change`, body);
+  }
   alreadyFixed(task: string, body: { proof: API["Proof"]; pr_number: number; summary: string }) {
     return this.request<{
       task: API["Task"];

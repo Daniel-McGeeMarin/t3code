@@ -294,6 +294,48 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
   });
   const decodeFixed = Schema.decodeUnknownEffect(fixedReceipt);
   const decodeReceipt = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
+  const saveResolution = (b: Binding, receipt: object) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        yield* checkOwner;
+        const saved =
+          yield* sql`UPDATE factory_leases SET receipt_json=${encodeJson(receipt)},state='shipped'
+        WHERE lease_id=${b.lease_id} AND state='active' RETURNING lease_id`;
+        if (!saved.length) return yield* invalid("Factory lease is no longer active.");
+        yield* sql`DELETE FROM thread_alerts WHERE source='agent' AND thread_id=${b.thread_id}`;
+      }),
+    );
+  const decodeClosed = Schema.decodeEffect(
+    Schema.fromJsonString(
+      Schema.Struct({ task_id: Schema.String, outcome: Schema.Literal("closed") }),
+    ),
+  );
+  const closeNoChange = Effect.fn("Factory.closeNoChange")(function* (
+    b: Binding,
+    input: { summary: string },
+  ) {
+    const summary = input.summary.trim();
+    if ([...summary].length < 12)
+      return yield* invalid(
+        "Provide at least 12 characters of evidence for closing without changes.",
+      );
+    const badReceipt = () => invalid("Factory did not confirm closure without changes.");
+    if (b.receipt_json) {
+      const stored = yield* decodeClosed(b.receipt_json).pipe(Effect.mapError(badReceipt));
+      if (stored.task_id !== b.factory_task_id) return yield* badReceipt();
+    } else {
+      if (!active(b)) return yield* invalid("Factory lease is not active.");
+      const { task } = yield* client.closeNoChange(b.factory_task_id, { proof: proof(b), summary });
+      if (
+        task?.id !== b.factory_task_id ||
+        task.state !== "done" ||
+        task.done?.outcome !== "closed"
+      )
+        return yield* badReceipt();
+      yield* saveResolution(b, { task_id: task.id, outcome: task.done.outcome });
+    }
+    return { ok: true, outcome: "closed" } as const;
+  });
   const alreadyFixed = Effect.fn("Factory.alreadyFixed")(function* (
     b: Binding,
     { prNumber, summary }: { prNumber: number; summary: string },
@@ -324,16 +366,7 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     const receipt = yield* decodeFixed({ ...result, task_id: result.task.id }).pipe(
       Effect.mapError(badReceipt),
     );
-    yield* sql.withTransaction(
-      Effect.gen(function* () {
-        yield* checkOwner;
-        const saved =
-          yield* sql`UPDATE factory_leases SET receipt_json=${encodeJson(receipt)},state='shipped'
-        WHERE lease_id=${b.lease_id} AND state='active' RETURNING lease_id`;
-        if (!saved.length) return yield* invalid("Factory lease is no longer active.");
-        yield* sql`DELETE FROM thread_alerts WHERE source='agent' AND thread_id=${b.thread_id}`;
-      }),
-    );
+    yield* saveResolution(b, receipt);
     return receipt;
   });
   const complete = Effect.fn("Factory.complete")(function* (
@@ -408,6 +441,7 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     },
     resolve,
     alreadyFixed,
+    closeNoChange,
     complete,
     uncertain: (lease: string) => uncertainLeases.has(lease),
     hasUncertain: () => uncertainLeases.size > 0,

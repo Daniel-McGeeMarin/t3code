@@ -82,6 +82,8 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
     uncertain: false,
     noWork: false,
     shipped: false,
+    lane: "repair",
+    closedTask: { id: lease.task.id, state: "done", done: { outcome: "closed" } },
     commands: [] as API["Command"][],
   };
   const url = yield* serveFactory((req, text) => {
@@ -111,6 +113,7 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
       return send({
         ...lease.task,
         revision: control.revision,
+        lane: control.lane,
         gate: control.gate
           ? {
               kind: "andon",
@@ -124,7 +127,7 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
       if (control.noWork) {
         return HttpServerResponse.empty({ status: 204 });
       }
-      return send(lease);
+      return send({ ...lease, task: { ...lease.task, lane: control.lane } });
     }
     if (path.endsWith("/heartbeat")) {
       if (body.seq <= (control.receipt.accepted_seq ?? 0))
@@ -140,6 +143,10 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
     }
     if (path.endsWith("/validate"))
       return send({ ownership: control.validate, lease_expires_at: control.expires });
+    if (path.endsWith("/close-no-change"))
+      return control.lane === "hardening"
+        ? send({ task: control.closedTask })
+        : send({ message: "Hardening investigations only." }, { status: 409 });
     if (path.endsWith("/already-fixed"))
       return send({
         task: { ...lease.task, state: "done" },
@@ -221,7 +228,8 @@ const worker = Effect.gen(function* () {
 
 it.effect("nudges once per lease, waits for the next turn and gates its final verdict", () =>
   Effect.gen(function* () {
-    const { runner, turn, commands, gates, requests, id } = yield* worker;
+    const { runner, turn, commands, gates, requests, id, control } = yield* worker;
+    control.lane = "hardening";
     yield* turn(1, "completed", "1970-01-01T00:00:00.000Z");
     yield* TestClock.adjust(99);
     yield* runner.tick();
@@ -235,7 +243,7 @@ it.effect("nudges once per lease, waits for the next turn and gates its final ve
         type: "message.dispatch",
         threadId: id,
         commandId: "factory:nudge:lease-2:0",
-        text: expect.stringContaining("active Factory lease"),
+        text: expect.stringContaining('t3_factory_task(action:"close_no_change"'),
       },
     ]);
     yield* turn(2, "completed");
@@ -555,6 +563,58 @@ it.effect("records only a matching merged PR and replays its receipt without ano
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("closes only a confirmed investigation and replays its own receipt", () =>
+  Effect.gen(function* () {
+    const { factory, runner, control, requests, sql } = yield* setup;
+    control.lane = "hardening";
+    yield* runner.tick();
+    const [b] = yield* factory.inventory;
+    const id = b!.thread_id;
+    const input = { summary: "The regression test passes on the default branch." };
+    yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES(${id},'agent',${time}),(${id},'liveness',${time})`;
+    const count = requests.length;
+    yield* Effect.flip(factory.closeNoChange(b!, { summary: "  too short  " }));
+    yield* Effect.flip(factory.closeNoChange({ ...b!, state: "revoked" }, input));
+    expect(requests).toHaveLength(count);
+    control.closedTask.done.outcome = "waived";
+    yield* Effect.flip(factory.closeNoChange(b!, input));
+    expect(yield* factory.binding(id)).toMatchObject({ state: "active", receipt_json: null });
+    expect(yield* sql`SELECT source FROM thread_alerts`).toHaveLength(2);
+    control.closedTask.done.outcome = "closed";
+    const receipt = yield* factory.closeNoChange(b!, input);
+    expect(receipt).toEqual({ ok: true, outcome: "closed" });
+    expect(requests.at(-1)).toEqual({
+      path: "/v1/tasks/example/close-no-change",
+      auth: "Bearer test-token",
+      body: { proof: Authority.proof(b!), summary: input.summary },
+    });
+    expect(yield* sql`SELECT source FROM thread_alerts`).toEqual([{ source: "liveness" }]);
+    const shipped = (yield* factory.binding(id))!;
+    expect(shipped.state).toBe("shipped");
+    expect(JSON.parse(shipped.receipt_json!)).toEqual({ task_id: "example", outcome: "closed" });
+    expect(yield* factory.closeNoChange(shipped, input)).toEqual(receipt);
+    yield* Effect.flip(factory.closeNoChange({ ...shipped, factory_task_id: "other" }, input));
+    yield* Effect.flip(factory.complete(shipped, ship));
+    expect(requests).toHaveLength(count + 2);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("preserves the lease when Factory refuses a non-hardening closure", () =>
+  Effect.gen(function* () {
+    const { runner, factory } = yield* setup;
+    yield* runner.tick();
+    const [b] = yield* factory.inventory;
+    const error = yield* Effect.flip(
+      factory.closeNoChange(b!, { summary: "No regression reproduced." }),
+    );
+    expect(error).toMatchObject({ status: 409, message: "Hardening investigations only." });
+    expect(yield* factory.binding(b!.thread_id)).toMatchObject({
+      state: "active",
+      receipt_json: null,
+    });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("raises a fenced andon and records only an accepted shipped receipt", () =>
   Effect.gen(function* () {
     const { factory, runner, control, requests } = yield* setup;
@@ -633,7 +693,8 @@ it("coalesces consecutive normalized failures and resets on a successful action"
 
 it.effect("preserves the attempt workspace and private references without a scratch fallback", () =>
   Effect.gen(function* () {
-    const { runner, sql, launched, factory } = yield* setup;
+    const { runner, sql, launched, factory, control } = yield* setup;
+    control.lane = "hardening";
     yield* runner.tick();
     const b = launched[0]!;
     const launcher = yield* Pull.makeLauncher.pipe(
@@ -653,6 +714,9 @@ it.effect("preserves the attempt workspace and private references without a scra
               expect(input.initialMessage?.text).toContain(JSON.stringify(lease.previous_attempt));
               expect(input.initialMessage?.text).toContain(
                 't3_factory_task(action:"already_fixed", prNumber:',
+              );
+              expect(input.initialMessage?.text).toContain(
+                't3_factory_task(action:"close_no_change"',
               );
               expect(input.initialMessage?.text).toContain("FACTORY_FENCING_TOKEN");
               expect(input.initialMessage?.text).not.toContain("test-token");

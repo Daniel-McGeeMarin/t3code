@@ -29,10 +29,11 @@ const nullable = Schema.NullOr(Schema.String);
 const task = Tool.make("t3_factory_task", {
   ...shared,
   description:
-    "List by q (task/chat name), domain, status or parentTaskId. Create/adopt subtasks with parentTaskId + title/childTaskIds. Complete posts reportBody, closes this chat’s primary task, unlocks by default and settles. For a leased task already fixed on the default branch, use already_fixed with the merged prNumber and summary.",
+    "List by q (task/chat name), domain, status or parentTaskId. Create/adopt subtasks with parentTaskId + title/childTaskIds. Complete posts reportBody, closes this chat’s primary task, unlocks by default and settles. For a leased task already fixed on the default branch, use already_fixed with the merged prNumber and summary. Only for leased hardening investigations, use close_no_change with a summary of the evidence that no code change or PR is needed (at least 12 characters).",
   parameters: TaskInput,
   success: Schema.Struct({
     ok: Schema.optionalKey(Schema.Boolean),
+    outcome: Schema.optionalKey(Schema.Literal("closed")),
     prNumber: Schema.optionalKey(Schema.Int),
     prUrl: Schema.optionalKey(Schema.String),
     mergedSha: Schema.optionalKey(Schema.String),

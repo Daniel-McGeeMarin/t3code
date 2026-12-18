@@ -288,6 +288,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tasks/{id}/close-no-change": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description A worker with an active hardening lease may close an investigation without a PR.
+         *     Records the evidence as a report and clears an Andon gate. Other gates, delivery
+         *     intents, lost ownership and other lanes return 409. Only the same attempt and
+         *     environment can replay this closure. Closed tasks do not satisfy dependencies.
+         */
+        post: operations["closeNoChange"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tasks/{id}/gate": {
         parameters: {
             query?: never;
@@ -784,6 +808,23 @@ export interface components {
             pr_number: components["schemas"]["Positive"];
             /** Format: uri */
             pr_url: string;
+        };
+        CloseNoChange: {
+            proof: components["schemas"]["Proof"];
+            /** @description Evidence explaining why no change is needed, at least 12 characters after trimming. */
+            summary: string;
+        };
+        CloseNoChangeReceipt: {
+            task: components["schemas"]["Task"] & {
+                /** @constant */
+                lane: "hardening";
+                /** @constant */
+                state: "done";
+                done: {
+                    /** @constant */
+                    outcome: "closed";
+                };
+            };
         };
         ShipReceipt: {
             intent_id: components["schemas"]["Text"];
@@ -1492,6 +1533,36 @@ export interface operations {
                     "application/json": components["schemas"]["ShipReceipt"];
                 };
             };
+            default: components["responses"]["Error"];
+        };
+    };
+    closeNoChange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloseNoChange"];
+            };
+        };
+        responses: {
+            /** @description Investigation closed without a change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloseNoChangeReceipt"];
+                };
+            };
+            400: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
     };

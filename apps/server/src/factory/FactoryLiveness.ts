@@ -9,6 +9,9 @@ import type { API } from "./FactoryClient.ts";
 import type * as Progress from "./FactoryProgress.ts";
 import { compact, FactoryError, invalid } from "./ThreadLedger.ts";
 
+export const hardeningGuidance =
+  'If this hardening investigation needs no code change or PR, file any cross-repo follow-up via Factory subtasks or intake first, then call t3_factory_task(action:"close_no_change", summary:"...") with the evidence.';
+
 const nudge =
   'Your turn ended with an active Factory lease and no shipment or escalation. Either ship your changes and call `t3_factory_task(action:"complete", ...)`, cite an already-merged PR with `t3_factory_task(action:"already_fixed", prNumber, summary)`, or escalate via `t3_thread_alert(state:"needs_human", reason:"..." )`.';
 
@@ -164,7 +167,7 @@ export const make = Effect.fn("FactoryLiveness.make")(function* (
       const [sent] =
         yield* sql`SELECT 1 FROM orchestration_command_receipts WHERE command_id=${key} AND status='accepted'`;
       if (!sent) {
-        yield* send(b, key, nudge);
+        yield* send(b, key, task.lane === "hardening" ? `${nudge}\n${hardeningGuidance}` : nudge);
         w.nudgedRunId = run.run_id;
         return;
       }

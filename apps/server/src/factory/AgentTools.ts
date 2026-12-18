@@ -56,6 +56,7 @@ export const TaskInput = Schema.Struct({
     "create_subtask",
     "complete",
     "already_fixed",
+    "close_no_change",
     "link",
     "park",
     "unpark",
@@ -135,15 +136,23 @@ export const leasedTask = Effect.fn("Factory.leasedTask")(function* (
   input: typeof TaskInput.Type,
 ) {
   const { action, parentTaskId } = input;
-  if (action === "complete" || action === "already_fixed" || action === "create_subtask") {
+  if (
+    action === "complete" ||
+    action === "already_fixed" ||
+    action === "close_no_change" ||
+    action === "create_subtask"
+  ) {
     const binding = yield* factory.binding(caller);
     if (binding) {
       const taskId = binding.factory_task_id;
-      if (action === "complete" || action === "already_fixed") {
+      if (action !== "create_subtask") {
         if (input.taskId && input.taskId !== taskId)
           return yield* invalid("Complete only this lease's task.");
         let result;
-        if (action === "already_fixed") {
+        if (action === "close_no_change") {
+          if (!input.summary) return yield* invalid("Provide a summary of the evidence.");
+          result = yield* factory.closeNoChange(binding, { summary: input.summary });
+        } else if (action === "already_fixed") {
           const { prNumber, summary } = input;
           if (!prNumber || !summary) return yield* invalid("Provide prNumber and summary.");
           const receipt = yield* factory.alreadyFixed(binding, { prNumber, summary });
@@ -249,8 +258,8 @@ export const make = Effect.gen(function* () {
       const result = yield* leasedTask(factory, threads.settleThread, caller, input);
       if (result) return result;
     }
-    if (action === "already_fixed")
-      return yield* invalid("Already fixed requires this thread’s Factory lease.");
+    if (action === "already_fixed" || action === "close_no_change")
+      return yield* invalid(`${action} requires this thread’s Factory lease.`);
     if (action === "list") {
       const page = yield* ops.searchTasks({
         environmentId,
