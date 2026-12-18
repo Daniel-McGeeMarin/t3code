@@ -3765,14 +3765,14 @@ it.effect(
         requests.push({ path, auth: req.headers.authorization, body: JSON.parse(text || "{}") });
         const send = HttpServerResponse.jsonUnsafe;
         switch (path) {
-          case "GET /v1/graph":
+          case "GET /v1/graph?include_trashed=true":
             return send({
               nodes: [running],
               completedNodes: [],
               edges: [],
               nextCursor: "next/page",
             });
-          case "GET /v1/graph?cursor=next%2Fpage&limit=500":
+          case "GET /v1/graph?cursor=next%2Fpage&limit=500&include_trashed=true":
             return send({
               nodes: [shipped],
               completedNodes: [done],
