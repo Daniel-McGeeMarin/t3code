@@ -3673,6 +3673,8 @@ it.effect(
       yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json,receipt_json)
       VALUES ('root',${environmentId},'eng','lease',1,2,'auto','branch','active','{}',NULL),
       ('prior',${environmentId},'ship','prior',2,3,'auto','branch','shipped','{}','{"intent_id":"intent","stage":"enqueued"}')`;
+      // Factory owns the ask on a live lease. A leftover local row is not a second request.
+      yield* sql`INSERT INTO thread_alerts(thread_id,source,reason,triggered_at) VALUES('root','agent','Stale',${time})`;
       const graph = yield* ops.graph(true);
       expect(isGraph(graph)).toBe(true);
       expect(graph.nodes.map((n) => n.id).sort()).toEqual([
@@ -3739,9 +3741,11 @@ it.effect(
         cap: 4,
         items: [{ id: "factory:eng", threadId: "root" }],
       });
+      expect(strip.needsYou.filter((item) => item.source === "threads")).toEqual([]);
       expect(strip.needsYou).toContainEqual(
         expect.objectContaining({ id: "factory:eng", recommendation: "Resume?" }),
       );
+      expect(graph.nodes.find((n) => n.id === "eng")?.threadStatus).not.toBe("needs_human");
       expect((yield* ops.getTask({ environmentId, nodeId: "eng" })).node.escalated).toBe(true);
       expect(
         (yield* ops.searchTasks({ environmentId, domain: "factory", q: "eng" })).items.map(

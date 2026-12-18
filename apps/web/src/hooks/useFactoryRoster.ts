@@ -3,7 +3,6 @@ import {
   addToRoster,
   boardRoster,
   factoryRosterServer,
-  lineupChange,
   fillRoster,
   pinToQueueTop,
   unpinFromQueue,
@@ -12,6 +11,7 @@ import {
   removeFromRoster,
   resizeRoster,
   resolveFactoryRoster,
+  rosterWrite,
   selectFocus,
   type FocusRow,
 } from "@t3tools/client-runtime/state/focus";
@@ -103,24 +103,15 @@ export function useFactoryRosterSettings() {
   const write = (next: FactoryRosterSettings, onSaved?: () => void) => {
     if (!rosterEnvId) return;
     setDraft({ base: saved, next });
-    if (
-      settings.locked.length !== next.locked.length ||
-      settings.locked.some((key, i) => key !== next.locked[i])
-    ) {
-      void graphAction({
-        environmentId: rosterEnvId,
-        input: lineupChange(rosterEnvId, settings, next),
-      }).then((result) => {
-        if (result._tag !== "Success") setDraft(null);
-        else onSaved?.();
-      });
+    const target = rosterWrite(rosterEnvId, settings, next);
+    if (target.kind === "settings") {
+      update(target.patch, { onFailed: () => setDraft(null), ...(onSaved ? { onSaved } : {}) });
       return;
     }
-    next = { ...next, locked: [] };
-    update(
-      { factoryRoster: next },
-      { onFailed: () => setDraft(null), ...(onSaved ? { onSaved } : {}) },
-    );
+    void graphAction({ environmentId: rosterEnvId, input: target.input }).then((result) => {
+      if (result._tag !== "Success") setDraft(null);
+      else onSaved?.();
+    });
   };
   return {
     settings,

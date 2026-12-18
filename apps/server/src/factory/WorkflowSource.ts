@@ -103,6 +103,7 @@ export function question(q: WorkflowQuestion): Candidate {
 
 export const local = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  // Factory owns an agent's ask on a live lease (ThreadAlerts.factoryOwned) and projects it itself.
   const alerts = yield* sql<{
     threadId: string;
     title: string;
@@ -114,7 +115,10 @@ export const local = Effect.gen(function* () {
       FROM thread_alerts a JOIN orchestration_v2_projection_threads t ON t.thread_id=a.thread_id
       WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
       AND json_extract(t.payload_json,'$.settledOverride') IS NOT 'settled'
-      AND json_extract(t.payload_json,'$.settledAt') IS NULL ORDER BY a.triggered_at`;
+      AND json_extract(t.payload_json,'$.settledAt') IS NULL
+      AND NOT (a.source='agent' AND EXISTS (SELECT 1 FROM factory_leases l
+        WHERE l.thread_id=a.thread_id AND l.state IN ('launching','active')))
+      ORDER BY a.triggered_at`;
   const waits = yield* sql<{
     threadId: string;
     title: string;

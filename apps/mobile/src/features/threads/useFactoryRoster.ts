@@ -3,12 +3,12 @@ import {
   addToRoster,
   boardRoster,
   factoryRosterServer,
-  lineupChange,
   fillRoster,
   pinToQueueTop,
   removeFromRoster,
   resizeRoster,
   resolveFactoryRoster,
+  rosterWrite,
   selectFocus,
   unpinFromQueue,
   type FocusRow,
@@ -51,24 +51,16 @@ export function useFactoryRoster(fallback: EnvironmentId | null) {
   const write = (next: FactoryRosterSettings, onSaved?: () => void) => {
     if (!environmentId) return;
     setDraft({ base: saved, next });
-    if (
-      settings.locked.length !== next.locked.length ||
-      settings.locked.some((key, i) => key !== next.locked[i])
-    ) {
-      void graphAction({
-        environmentId,
-        input: lineupChange(environmentId, settings, next),
-      }).then((result) => {
-        if (result._tag !== "Success") setDraft(null);
-        else onSaved?.();
-      });
-      return;
-    }
-    next = { ...next, locked: [] };
-    void update({ environmentId, input: { patch: { factoryRoster: next } } }).then((result) => {
+    const settle = (result: { readonly _tag: string }) => {
       if (result._tag !== "Success") setDraft(null);
       else onSaved?.();
-    });
+    };
+    const target = rosterWrite(environmentId, settings, next);
+    if (target.kind === "lineup") {
+      void graphAction({ environmentId, input: target.input }).then(settle);
+      return;
+    }
+    void update({ environmentId, input: { patch: target.patch } }).then(settle);
   };
   return {
     settings,

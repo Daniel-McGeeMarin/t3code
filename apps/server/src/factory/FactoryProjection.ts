@@ -23,8 +23,10 @@ export function fields(node: FactoryNode | undefined, mode: Todo["mode"], status
       task?.state !== "done" &&
       status !== "settled" &&
       status !== "archived" &&
+      // An andon is an ask for a person, including one a bound thread raised on a human task.
       (status === "needs_human" ||
-        (autonomy === "auto" && (gate?.kind === "retry_limit" || gate?.kind === "andon"))),
+        gate?.kind === "andon" ||
+        (autonomy === "auto" && gate?.kind === "retry_limit")),
     gate: gate
       ? {
           kind: gate.kind,

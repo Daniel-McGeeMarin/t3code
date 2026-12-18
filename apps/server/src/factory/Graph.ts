@@ -196,7 +196,8 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       SELECT t.thread_id id,t.title title,p.title project,t.updated_at updatedAt,s.stage,t.is_factory isFactory,
         CASE WHEN t.archived_at IS NOT NULL THEN 'archived'
           WHEN json_extract(t.payload_json,'$.settledOverride')='settled' OR json_extract(t.payload_json,'$.settledAt') IS NOT NULL THEN 'settled'
-          WHEN EXISTS (SELECT 1 FROM thread_alerts a WHERE a.thread_id=t.thread_id AND a.source='agent') THEN 'needs_human'
+          WHEN EXISTS (SELECT 1 FROM thread_alerts a WHERE a.thread_id=t.thread_id AND a.source='agent'
+            AND NOT EXISTS (SELECT 1 FROM factory_leases l WHERE l.thread_id=t.thread_id AND l.state IN ('launching','active'))) THEN 'needs_human'
           WHEN json_extract(t.payload_json,'$.snoozedUntil')>${now} THEN 'snoozed'
           ELSE coalesce((SELECT r.status FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1),'idle') END status
       FROM orchestration_v2_projection_threads t LEFT JOIN projection_projects p ON t.project_id=p.project_id

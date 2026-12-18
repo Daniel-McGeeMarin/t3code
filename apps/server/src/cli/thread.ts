@@ -958,6 +958,22 @@ const messageArgument = Argument.String("message").pipe(
   Argument.withDescription("Message for the agent, or - to read it from stdin."),
 );
 const threadArgument = Argument.String("thread").pipe(Argument.withDescription("Thread id."));
+const environmentFlag = Flag.String("environment").pipe(
+  Flag.withDescription("Linked environment id that holds the thread. Defaults to this one."),
+  Flag.optional,
+);
+
+/** Every thread tool takes `environmentId`, so this server reaches a linked one's thread. */
+export const inEnvironment = (
+  tools: ThreadTools,
+  environment: Option.Option<string>,
+): ThreadTools => {
+  const environmentId = Option.getOrUndefined(environment)?.trim();
+  if (!environmentId) return tools;
+  return {
+    call: (tool, args, schema) => tools.call(tool, { ...args, environmentId }, schema),
+  };
+};
 
 const providerFlag = Flag.String("provider").pipe(
   Flag.withDescription("Provider instance id. Pass with --model."),
@@ -1151,6 +1167,7 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
 
 const threadSendCommand = Command.make("send", {
   ...projectLocationFlags,
+  environment: environmentFlag,
   thread: threadArgument,
   message: messageArgument,
   outputSchema: outputSchemaFlag,
@@ -1167,7 +1184,8 @@ const threadSendCommand = Command.make("send", {
       const output = yield* readOutputSchema(flags.outputSchema);
       yield* withThreadTools(
         flags,
-        Effect.fn("cli.thread.send")(function* (tools) {
+        Effect.fn("cli.thread.send")(function* (local) {
+          const tools = inEnvironment(local, flags.environment);
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
           const requestId = yield* answerPendingQuestion(tools, threadId, message);

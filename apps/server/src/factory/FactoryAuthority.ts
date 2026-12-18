@@ -217,7 +217,8 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     yield* requireOwned(b);
     const task = yield* client.task(b.factory_task_id);
     if (expectedRevision !== undefined && (task.gate || task.revision !== expectedRevision)) return;
-    if (task.gate?.kind === "andon" && task.gate.question === question) return;
+    // Factory holds one gate and cannot reword it, so an open andon already asks.
+    if (task.gate?.kind === "andon") return task;
     return yield* client.gate(b.factory_task_id, {
       expected_revision: task.revision,
       proof: proof(b),

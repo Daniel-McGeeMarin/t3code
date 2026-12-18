@@ -328,11 +328,8 @@ export function withFactory(
   for (const node of remote?.needsYou ?? []) {
     const item = local(node);
     const { gate } = node.task;
+    // Threadless gates reach clients as gatedTasks. Another machine's thread is on its own board.
     if (!item || !gate) continue;
-    const duplicate = needsYou.findIndex(
-      (i) => i.threadId === item.threadId && i.kind === "needs_human" && i.source === "threads",
-    );
-    if (duplicate >= 0 && gate.kind === "andon") needsYou.splice(duplicate, 1);
     needsYou.push({
       ...item,
       revision: String(node.task.revision),

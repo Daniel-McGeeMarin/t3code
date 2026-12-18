@@ -35,6 +35,7 @@ import {
   resizeRoster,
   resolveFactoryRoster,
   rosterHasOpenSlot,
+  rosterWrite,
   selectChatThreads,
   selectFocus,
   taskRosterKey,
@@ -341,11 +342,20 @@ describe("Focus", () => {
     const server = factoryRosterServer(servers, a)!;
     const saved = boardRoster(lineup, server.board);
     expect(saved.locked).toEqual(["node:first"]);
-    expect(lineupChange(server.environmentId, saved, addToRoster(saved, "node:next"))).toEqual({
-      action: "set_lineup",
-      environmentId: b,
-      before: ["first"],
-      after: ["first", "next"],
+    // Web and mobile both send seat edits to Factory, and never write seats to settings.
+    expect(rosterWrite(server.environmentId, saved, addToRoster(saved, "node:next"))).toEqual({
+      kind: "lineup",
+      input: {
+        action: "set_lineup",
+        environmentId: b,
+        before: ["first"],
+        after: ["first", "next"],
+      },
+    });
+    const wider = resizeRoster(saved, 1);
+    expect(rosterWrite(server.environmentId, saved, wider)).toEqual({
+      kind: "settings",
+      patch: { factoryRoster: { ...wider, locked: [] } },
     });
 
     const cached = { ...factory, status: "stale" as const };

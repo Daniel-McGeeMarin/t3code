@@ -1,12 +1,21 @@
-import { FactoryAuthority } from "./FactoryAuthority.ts";
+import { FactoryAuthority, type Authority, type Binding } from "./FactoryAuthority.ts";
 import type { RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { FactoryError, nowIso } from "./ThreadLedger.ts";
 
+/**
+ * A thread on a live Factory lease asks through its task's gate, which Factory
+ * alone stores and resolves. Feeds that read `thread_alerts` skip agent rows on
+ * these threads (the same lease states), so a row written before this rule, or
+ * left after the gate was resolved elsewhere, never shows a second request.
+ */
+export const factoryOwned = (b: Pick<Binding, "state"> | undefined) =>
+  b?.state === "launching" || b?.state === "active";
+
 export const clear = Effect.fn("ThreadAlerts.clear")(function* (
   sql: SqlClient.SqlClient,
-  factory: import("./FactoryAuthority.ts").Authority | undefined,
+  factory: Authority | undefined,
   threadId: ThreadId,
   expected?: string,
 ) {
@@ -37,20 +46,18 @@ export const update = Effect.fn("ThreadAlerts.update")(function* (
     yield* clear(sql, factory, threadId);
     return {};
   }
+  if (factory && factoryOwned(yield* factory.binding(threadId))) {
+    // No local fallback: a copy here would outlive a gate resolved through Factory.
+    const task = yield* factory.andon(threadId, reason?.trim() || "Human input required");
+    yield* sql`DELETE FROM thread_alerts WHERE thread_id=${threadId} AND source='agent'`;
+    return task?.gate ? { triggeredAt: task.gate.raised_at } : {};
+  }
   // Rewording an open request must not generate another notification.
   const [alert] = yield* sql<{ triggeredAt: string }>`
     INSERT INTO thread_alerts(thread_id, source, reason, triggered_at)
     VALUES(${threadId}, 'agent', ${reason?.trim() || null}, ${yield* nowIso})
     ON CONFLICT(thread_id, source) DO UPDATE SET reason=excluded.reason
     RETURNING triggered_at AS triggeredAt`;
-  if (factory)
-    yield* factory
-      .andon(threadId, reason?.trim() || "Human input required")
-      .pipe(
-        Effect.catch(() =>
-          Effect.logWarning("Factory gate unavailable. Kept local alert.", { threadId }),
-        ),
-      );
   return { triggeredAt: alert!.triggeredAt };
 });
 

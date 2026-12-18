@@ -268,6 +268,24 @@ export function lineupChange(
   };
 }
 
+/**
+ * Where a lineup edit goes. Factory alone stores seats, so a seat change is a
+ * `set_lineup` action. Only the display preferences (size, pins, bench) stay in
+ * that server's settings, and never with seats.
+ */
+export function rosterWrite(
+  environmentId: EnvironmentId,
+  current: FactoryRosterSettings,
+  next: FactoryRosterSettings,
+) {
+  const seatsChanged =
+    current.locked.length !== next.locked.length ||
+    current.locked.some((key, i) => key !== next.locked[i]);
+  return seatsChanged
+    ? ({ kind: "lineup", input: lineupChange(environmentId, current, next) } as const)
+    : ({ kind: "settings", patch: { factoryRoster: { ...next, locked: [] } } } as const);
+}
+
 export function resolveFactoryRoster(
   roster: FactoryRosterSettings,
   servers: readonly FocusServer[],

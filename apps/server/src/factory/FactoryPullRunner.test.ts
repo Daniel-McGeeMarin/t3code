@@ -617,13 +617,17 @@ it.effect("preserves the lease when Factory refuses a non-hardening closure", ()
 
 it.effect("raises a fenced andon and records only an accepted shipped receipt", () =>
   Effect.gen(function* () {
-    const { factory, runner, control, requests } = yield* setup;
+    const { factory, runner, control, requests, sql } = yield* setup;
     yield* runner.tick();
     const [b] = yield* factory.inventory;
     const id = ThreadId.make(b!.thread_id);
-    yield* ThreadAlerts.update(id, "needs_human", "Check this").pipe(
-      Effect.provideService(Authority.FactoryAuthority, factory),
-    );
+    // A row from before Factory owned these asks must not survive as a second copy.
+    yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES(${id},'agent',${time})`;
+    const raise = (reason: string) =>
+      ThreadAlerts.update(id, "needs_human", reason).pipe(
+        Effect.provideService(Authority.FactoryAuthority, factory),
+      );
+    yield* raise("Check this");
     expect(requests.at(-1)).toMatchObject({
       path: "/v1/tasks/example/gate",
       body: {
@@ -633,6 +637,11 @@ it.effect("raises a fenced andon and records only an accepted shipped receipt", 
       },
     });
     expect(requests.at(-1)?.body.decision).not.toHaveProperty("recommended");
+    expect(yield* sql`SELECT source FROM thread_alerts WHERE source='agent'`).toEqual([]);
+    const gates = requests.filter((r) => r.path.endsWith("/gate")).length;
+    yield* raise("Reworded");
+    expect(requests.filter((r) => r.path.endsWith("/gate"))).toHaveLength(gates);
+    expect(yield* sql`SELECT source FROM thread_alerts WHERE source='agent'`).toEqual([]);
     const settled: string[] = [];
     const settle = ({ threadId }: { threadId: ThreadId }) =>
       Effect.sync(() => {
@@ -887,7 +896,7 @@ it.effect("fences ownership loss before pulls, shutdown and another boot", () =>
 );
 
 it.effect(
-  "keeps local requests while offline and allows only human followups on terminal leases",
+  "refuses a request Factory cannot record and allows only human followups on terminal leases",
   () =>
     Effect.gen(function* () {
       const { factory, runner, sql, launched } = yield* setup;
@@ -895,10 +904,13 @@ it.effect(
       const id = ThreadId.make(launched[0]!.thread_id);
       factory.disconnect();
       expect((yield* Effect.flip(factory.operator)).status).toBe(403);
-      yield* ThreadAlerts.update(id, "needs_human", "Review").pipe(
-        Effect.provideService(Authority.FactoryAuthority, factory),
+      const refused = yield* Effect.flip(
+        ThreadAlerts.update(id, "needs_human", "Review").pipe(
+          Effect.provideService(Authority.FactoryAuthority, factory),
+        ),
       );
-      expect(yield* sql`SELECT reason FROM thread_alerts`).toEqual([{ reason: "Review" }]);
+      expect(refused).toMatchObject({ status: 409 });
+      expect(yield* sql`SELECT reason FROM thread_alerts`).toEqual([]);
       expect(yield* factory.canContinue(id, true)).toBe(false);
       for (const state of ["stopped", "shipped"]) {
         yield* sql`UPDATE factory_leases SET state=${state}`;

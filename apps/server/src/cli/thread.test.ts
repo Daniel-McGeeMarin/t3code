@@ -303,6 +303,34 @@ it.effect("send answers the question a thread waits on instead of queuing behind
       threadId,
       requestId: "request-1",
     });
+
+    // A linked environment's thread is reached through this server on every call.
+    questions = [{ id: "color" }];
+    calls.length = 0;
+    yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+      "send",
+      threadId,
+      "blue",
+      "--environment",
+      "linked-env",
+      "--base-dir",
+      baseDir,
+    ]);
+    assert.deepStrictEqual(calls.at(-1), {
+      tool: "t3_pending_request",
+      args: {
+        action: "respond",
+        threadId,
+        requestId: "request-1",
+        answers: { color: "blue" },
+        environmentId: "linked-env",
+      },
+    });
+    assert.isTrue(
+      calls.every(
+        ({ args }) => (args as { readonly environmentId?: string }).environmentId === "linked-env",
+      ),
+    );
   }).pipe(
     Effect.scoped,
     Effect.provide(
