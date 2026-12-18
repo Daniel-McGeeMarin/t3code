@@ -561,6 +561,7 @@ export const read = Effect.fn("PagerSource.read")(function* (
           }
         : {}),
       state,
+      ...(closeOutcome === "self_recovered" ? { verdict: "resolved" as const } : {}),
       ...(phase ? { phase } : {}),
       ...(closeOutcome ? { closeOutcome } : {}),
       ...(waitingForHuman === undefined ? {} : { waitingForHuman }),

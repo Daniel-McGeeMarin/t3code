@@ -40,6 +40,7 @@ import {
   XIcon,
   ZapIcon,
   ZapOffIcon,
+  Trash2Icon,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { queuePinLabel, type useFactoryLineup } from "../../hooks/useFactoryRoster";
@@ -51,6 +52,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { toastManager } from "../ui/toast";
 import { randomUUID } from "../../lib/utils";
 import { FactoryProgress, OwnershipPill, Phase, TaskIcon, OwnerPill } from "./GraphPrimitives";
 import { autonomyOf, ownership } from "./astra/factory";
@@ -635,6 +637,7 @@ export function TaskInspector({
   // Who runs a task is a Factory question. An incident is run from the War Room.
   const owned = ownership(node);
   const canSetAutonomy = canMoveDomain && domain === "factory";
+  const canTrash = !readOnly && !done && node.status !== "trashed";
   // Shown to every viewer, since a read-only one has no buttons to read the state from.
   // The lineup covers live Factory work. A personal task keeps its own cram.
   const rosterKey = taskRosterKey(node.id);
@@ -872,6 +875,42 @@ export function TaskInspector({
         ) : null}
         {!owner ? (
           <AgentControls external={false} node={node} commands={commands} agent={agent} />
+        ) : null}
+        {canTrash ? (
+          <section className="border-t border-border/65 pt-4">
+            <Button
+              size="sm"
+              variant="destructive-outline"
+              disabled={busy}
+              onClick={() =>
+                void commands
+                  .submit({ ...graphSubject(environmentId, node), action: "trash" })
+                  .then((result) => {
+                    if (!result) return;
+                    if (inLineup) lineup.remove(rosterKey);
+                    toastManager.add({
+                      type: "success",
+                      title: gt`Moved to Trash`,
+                      data: {
+                        secondaryActionProps: {
+                          children: gt`Undo`,
+                          onClick: () =>
+                            void commands.submit({
+                              environmentId,
+                              nodeId: node.id,
+                              action: "restore",
+                            }),
+                        },
+                      },
+                    });
+                    onClose("button");
+                  })
+              }
+            >
+              <Trash2Icon />
+              <T>Move to Trash</T>
+            </Button>
+          </section>
         ) : null}
         {subtasks.length ? (
           <section className="min-w-0 space-y-2" data-inspector-subtasks="">

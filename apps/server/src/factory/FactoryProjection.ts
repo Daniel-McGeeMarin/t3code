@@ -107,18 +107,30 @@ function asTodo(node: Node): Todo {
 }
 
 const readGraph = Effect.fn("FactoryProjection.graph")(function* (client: FactoryClient) {
-  const graph = yield* client.graph();
+  const graph = yield* client.graph(undefined, true);
+  const split = (value: API["Graph"]) => {
+    const all = [...value.nodes, ...value.completedNodes];
+    const trashed = all.filter((node) => node.task.state === "trashed");
+    return {
+      ...value,
+      nodes: value.nodes.filter((node) => node.task.state !== "trashed"),
+      completedNodes: value.completedNodes.filter((node) => node.task.state !== "trashed"),
+      trashedNodes: trashed,
+    };
+  };
+  const initial = split(graph);
   const seen = new Set<string>();
-  while (graph.nextCursor) {
-    if (seen.has(graph.nextCursor)) return yield* invalid("Factory repeated a graph cursor.");
-    seen.add(graph.nextCursor);
-    const next = yield* client.graph(graph.nextCursor);
-    graph.nodes.push(...next.nodes);
-    graph.completedNodes.push(...next.completedNodes);
-    graph.edges.push(...next.edges);
-    graph.nextCursor = next.nextCursor;
+  while (initial.nextCursor) {
+    if (seen.has(initial.nextCursor)) return yield* invalid("Factory repeated a graph cursor.");
+    seen.add(initial.nextCursor);
+    const next = split(yield* client.graph(initial.nextCursor, true));
+    initial.nodes.push(...next.nodes);
+    initial.completedNodes.push(...next.completedNodes);
+    initial.trashedNodes.push(...next.trashedNodes);
+    initial.edges.push(...next.edges);
+    initial.nextCursor = next.nextCursor;
   }
-  return graph;
+  return initial;
 });
 
 function healthView(
@@ -189,6 +201,10 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
     { concurrency: 3 },
   );
   const nodes = new Map<string, FactoryNode>();
+  const trashed = new Map<string, FactoryNode>();
+  for (const node of graph?.trashedNodes ?? []) {
+    if (!trashed.has(node.id)) trashed.set(node.id, node);
+  }
   for (const node of [
     ...(graph?.nodes ?? []),
     ...(graph?.completedNodes ?? []),
@@ -234,6 +250,7 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
     : { used: null, cap: null };
   return {
     nodes,
+    trashed,
     edges: graph?.edges ?? [],
     board,
     slots,
@@ -278,15 +295,16 @@ export const asPersonal = (t: Todo): Todo => ({
 
 export function join(checkin: Source, factory: Snapshot): Source {
   const moved = new Map(
-    [...factory.nodes.values()]
+    [...factory.nodes.values(), ...factory.trashed.values()]
       .filter(({ task }) => task.source_kind === "t3.personal")
       .map(({ task }) => [task.source_key, task.id]),
   );
   const originals = new Map(
-    [...checkin.nodes, ...(checkin.completed ?? checkin.completed_nodes ?? [])].map((t) => [
-      t.id,
-      t,
-    ]),
+    [
+      ...checkin.nodes,
+      ...(checkin.completed ?? checkin.completed_nodes ?? []),
+      ...(checkin.trashed ?? []),
+    ].map((t) => [t.id, t]),
   );
   const keep = (t: Todo) => fromCheckIn(t) && !factory.nodes.has(t.id) && !moved.has(t.id);
   const personalRows = (rows: readonly Todo[]): Todo[] =>
@@ -296,6 +314,7 @@ export function join(checkin: Source, factory: Snapshot): Source {
     }));
   const nodes = personalRows(checkin.nodes);
   const completed = personalRows(checkin.completed ?? checkin.completed_nodes ?? []);
+  const trashed = [...(checkin.trashed ?? [])].filter(keep).map(asPersonal);
   const personalIds = new Set([...nodes, ...completed].map((t) => t.id));
   for (const node of factory.nodes.values()) {
     const original =
@@ -304,6 +323,23 @@ export function join(checkin: Source, factory: Snapshot): Source {
         : undefined;
     const todo = asTodo(node);
     (node.task.state === "done" ? completed : nodes).push(
+      original
+        ? {
+            ...todo,
+            t3_thread_id: original.t3_thread_id,
+            t3_environment_id: original.t3_environment_id,
+            t3_threads: original.t3_threads,
+          }
+        : todo,
+    );
+  }
+  for (const node of factory.trashed.values()) {
+    const original =
+      node.task.source_kind === "t3.personal" && !node.threadId
+        ? originals.get(node.task.source_key)
+        : undefined;
+    const todo = asTodo(node);
+    trashed.push(
       original
         ? {
             ...todo,
@@ -330,6 +366,7 @@ export function join(checkin: Source, factory: Snapshot): Source {
     generated_at: checkin.generated_at,
     nodes,
     completed,
+    trashed,
     edges,
     factory,
     open_cursor: checkin.open_cursor,

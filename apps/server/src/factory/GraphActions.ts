@@ -33,6 +33,7 @@ import { digest } from "./BoardProjection.ts";
 import * as ThreadStages from "./ThreadStages.ts";
 import {
   load,
+  list,
   project as projectGraph,
   receipt,
   primaryTaskThread,
@@ -268,7 +269,22 @@ export const make = Effect.fn("GraphActions.make")(function* (
     return row?.title.slice(0, 300);
   });
   const get = Effect.fn("GraphActions.get")(function* (id: string) {
-    const r = yield* io.todo("GET", "/" + id).pipe(Effect.flatMap(receipt));
+    const r = yield* io.todo("GET", "/" + id).pipe(
+      Effect.flatMap(receipt),
+      Effect.catchIf(
+        (error) => error.status === 404,
+        () =>
+          io.todo("GET", "?owner=all&status=trashed").pipe(
+            Effect.flatMap(list),
+            Effect.flatMap(({ todos }) => {
+              const todo = todos.find((item) => item.id === id);
+              return todo
+                ? Effect.succeed({ ok: true as const, todo })
+                : Effect.fail(new FactoryError({ status: 404, message: "Task not found." }));
+            }),
+          ),
+      ),
+    );
     if (r.todo.id !== id) return yield* conflict();
     if (
       factory &&
@@ -964,7 +980,8 @@ export const make = Effect.fn("GraphActions.make")(function* (
         if (
           input.action === "start" &&
           known?.t3_thread_id &&
-          (!input.resumeThreadId || input.resumeThreadId === known.t3_thread_id)
+          (!input.resumeThreadId || input.resumeThreadId === known.t3_thread_id) &&
+          !(remote.autonomy === "human" && !remote.human_approved_at)
         )
           return {
             environmentId: known.t3_environment_id
@@ -989,6 +1006,8 @@ export const make = Effect.fn("GraphActions.make")(function* (
           case "start":
           case "park":
           case "unpark":
+          case "trash":
+          case "restore":
           case "done": {
             if (input.action === "start" && input.resumeThreadId)
               return yield* invalid("That chat is no longer linked.");
@@ -997,10 +1016,22 @@ export const make = Effect.fn("GraphActions.make")(function* (
                 ? "parked"
                 : input.action === "unpark"
                   ? "received"
-                  : input.action === "done"
-                    ? "done"
-                    : "ready";
-            if (remote.state === state) return done;
+                  : input.action === "trash"
+                    ? "trashed"
+                    : input.action === "restore"
+                      ? "parked"
+                      : input.action === "done"
+                        ? "done"
+                        : "ready";
+            if (
+              remote.state === state &&
+              !(
+                input.action === "start" &&
+                remote.autonomy === "human" &&
+                !remote.human_approved_at
+              )
+            )
+              return done;
             if (input.action === "done" && input.settlement)
               return yield* invalid("Finish Factory work through its task.");
             changed = yield* client.transition(nodeId, {
@@ -1008,7 +1039,13 @@ export const make = Effect.fn("GraphActions.make")(function* (
               state,
               ...(state === "done"
                 ? { outcome: "closed" as const, reason: "Operator marked task done" }
-                : {}),
+                : state === "trashed"
+                  ? { reason: "Operator moved task to trash" }
+                  : state === "parked" && input.action === "restore"
+                    ? { reason: "Operator restored task from trash" }
+                    : input.action === "start"
+                      ? { approve: true }
+                      : {}),
             });
             if (changed.state !== state && !(state === "parked" && changed.state === "running"))
               return yield* invalid("Factory did not confirm the transition.");
@@ -1063,7 +1100,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
             return yield* invalid("This action is unavailable for Factory work.");
         }
         if (changed.id !== nodeId) return yield* invalid("Unexpected Factory receipt.");
-        if (input.action === "done" && remote.state === "running") {
+        if ((input.action === "done" || input.action === "trash") && remote.state === "running") {
           yield* factory.checkOwner;
           const revoked = yield* sql<{
             thread_id: string;
@@ -1313,6 +1350,15 @@ export const make = Effect.fn("GraphActions.make")(function* (
           }
         }
         break;
+      case "trash":
+      case "restore": {
+        if (input.action === "trash" && current.status === "done") return yield* conflict();
+        const verb = input.action;
+        result = yield* post(verb);
+        const status = verb === "trash" ? "trashed" : "open";
+        if (result.id !== nodeId || result.status !== status) return yield* conflict();
+        break;
+      }
       case "done":
         if (input.settlement) {
           const { threadId, errand } = input.settlement;

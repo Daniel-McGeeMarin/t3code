@@ -143,7 +143,12 @@ export const read = Effect.fn("CheckInSource.read")(function* (
   const slots = new Map<number, string>();
   const countdowns = new Set(data.blocked_countdowns.map((row) => row.id));
   for (const row of [...data.now_slots, ...data.blocked_countdowns, ...data.needs_you]) {
-    if (row.triage_state === "parked" || row.status === "done" || row.status === "snoozed")
+    if (
+      row.triage_state === "parked" ||
+      row.status === "done" ||
+      row.status === "snoozed" ||
+      row.status === "trashed"
+    )
       continue;
     const entry = candidate(row, "todo");
     if (row.kind === "incident") {

@@ -26,6 +26,7 @@ import { useTaskPages } from "../../hooks/useTaskPages";
 import { TaskMarkdown } from "../graph/TaskMarkdown";
 import { TaskPriorityPill } from "../graph/TaskPriorityPill";
 import { toggleTaskGraph } from "../graph/navigation";
+import { isThreadRoutePathname } from "../../threadRoutes";
 import { useSidebar } from "../ui/sidebar";
 import { Link, useLocation, useRouter } from "@tanstack/react-router";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
@@ -50,6 +51,10 @@ import {
   type FocusTaskRow,
   type FocusThreadRow,
 } from "@t3tools/client-runtime/state/focus";
+import {
+  hasUnseenCompletion,
+  resolveThreadListStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import { selectCustomerWatch } from "@t3tools/client-runtime/state/war-room";
 import {
   isAtomCommandInterrupted,
@@ -205,6 +210,29 @@ export function useSidebarFocus(input: {
           .map((row) => ({ ...row, lane })),
       )
     : [];
+  const incidentChatStatus = (() => {
+    let working = false;
+    let done = false;
+    const pathname = router.state.location.pathname;
+    for (const item of selectCustomerWatch(servers)) {
+      const thread = item.thread
+        ? input.allThreads.find(
+            (candidate) =>
+              candidate.environmentId === item.thread?.environmentId &&
+              candidate.id === item.thread?.threadId,
+          )
+        : undefined;
+      if (!thread) continue;
+      const current = isThreadRoutePathname(pathname, {
+        environmentId: thread.environmentId,
+        threadId: thread.id,
+      });
+      const status = resolveThreadListStatus(thread);
+      if (!current && (item.incident.waitingForHuman || hasUnseenCompletion(thread))) done = true;
+      else if (!current && ["preparing", "working", "waiting"].includes(status)) working = true;
+    }
+    return done ? "done" : working ? "working" : null;
+  })();
   return {
     available,
     selected,
@@ -238,6 +266,7 @@ export function useSidebarFocus(input: {
       if (!graph) void toggleTaskGraph(router);
     },
     now: input.now,
+    incidentChatStatus,
     /** A member can leave the lineup. Anything else can join while a slot is open. */
     rosterActionFor: (row: FocusRow): "add" | "remove" | undefined =>
       row.inRoster ? "remove" : view && rosterHasOpenSlot(view.roster) ? "add" : undefined,
@@ -395,10 +424,25 @@ export function FocusSwitch({
           {alert ? (
             <span
               data-war-room-alert=""
-              aria-label={gt`An incident needs attention`}
-              role="img"
-              className="absolute end-0.5 top-0.5 size-1.5 rounded-full bg-status-critical"
-            />
+              aria-label={
+                focus.incidentChatStatus === "working"
+                  ? gt`Incident chat working`
+                  : focus.incidentChatStatus === "done"
+                    ? gt`Incident chat done`
+                    : gt`An incident needs attention`
+              }
+              role="status"
+              className={cn(
+                "absolute end-0.5 top-0.5 rounded-full bg-status-critical px-1.5 py-0.5 text-4xs leading-none text-white shadow-sm",
+                focus.incidentChatStatus === "done" && "motion-safe:animate-pulse",
+              )}
+            >
+              {focus.incidentChatStatus === "working"
+                ? gt`Working`
+                : focus.incidentChatStatus === "done"
+                  ? gt`Done`
+                  : null}
+            </span>
           ) : null}
         </SharedTooltipTrigger>
       </ToggleGroup>

@@ -1644,6 +1644,35 @@ it("keeps all shelves, the fire strip and a cached review accessible at the narr
   );
 });
 
+it("shows live incident chat work and a waiting-for-human completion on the fire pill", async () => {
+  const { focusApi, state } = graphApi();
+  const incidentThread = threads[3]!;
+  const activeRun = {
+    ...incidentThread.runs[0]!,
+    status: "running" as const,
+    completedAt: null,
+  };
+  const fixtures = threads.map((thread) =>
+    thread.id === incidentThread.id ? { ...thread, runs: [activeRun] } : thread,
+  );
+  await using screen = await openFocus(268, { focusApi }, fixtures);
+  refresh();
+  const alert = () => screen.container.querySelector<HTMLElement>("[data-war-room-alert]");
+  await vi.waitFor(() => expect(alert()?.textContent).toBe("Working"));
+  expect(alert()).not.toHaveClass("motion-safe:animate-pulse");
+
+  const fire = state.board.incidents[0]!;
+  state.board = {
+    ...state.board,
+    incidents: state.board.incidents.map((incident) =>
+      incident.id === fire.id ? { ...incident, waitingForHuman: true } : incident,
+    ),
+  };
+  refresh();
+  await vi.waitFor(() => expect(alert()?.textContent).toBe("Done"));
+  expect(alert()).toHaveClass("motion-safe:animate-pulse");
+});
+
 it("starts a missing escalation chat only on a deliberate click", async () => {
   const { focusApi, state } = graphApi();
   const fire = state.board.incidents[0]!;

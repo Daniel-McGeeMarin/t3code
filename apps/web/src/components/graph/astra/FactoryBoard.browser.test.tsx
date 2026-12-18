@@ -12,7 +12,8 @@ import "~/index.css";
 import { render } from "../../../../test/render";
 import { SharedTooltipProvider } from "../../ui/shared-tooltip";
 import type { GraphCommands } from "../GraphControls";
-import { FilterBar } from "./Controls";
+import { FilterBar, TrashBin } from "./Controls";
+import type { AstraGraphViewProps } from "./AstraGraphView";
 import { factoryStats } from "./factory";
 import { AutonomyToggle, FactoryMeta, GateCard } from "./FactoryControls";
 import { FactoryStrip } from "./FactoryStrip";
@@ -121,6 +122,38 @@ function commands(readOnly = false) {
   const graphCommands: GraphCommands = { environmentId, busy: false, readOnly, submit };
   return { submit, commands: graphCommands };
 }
+
+it("restores a task from the graph recycle bin", async () => {
+  const { submit, commands: graphCommands } = commands();
+  const data = graph([]);
+  const trashed = task("old", { title: "Old task", status: "trashed" });
+  const withTrash = { ...data, trashedNodes: [trashed] };
+  const graphProps = {
+    data: withTrash,
+    index: graphIndex(withTrash),
+    selected: null,
+    readOnly: false,
+    commands: graphCommands,
+    lineup: {} as AstraGraphViewProps["lineup"],
+    onPick: vi.fn(),
+    onOpenChat: vi.fn(),
+    onOpenManager: vi.fn(),
+    onClose: vi.fn(),
+  } satisfies Pick<AstraGraphViewProps, "data" | "index" | "readOnly" | "commands"> &
+    Partial<AstraGraphViewProps>;
+  await using screen = await render(<TrashBin graph={graphProps as AstraGraphViewProps} />);
+
+  await userEvent.click(screen.getByRole("button", { name: "Trash (1)" }));
+  const popup = page.getByRole("dialog", { name: "Trash" });
+  await expect.element(popup.getByText("Old task")).toBeVisible();
+  await userEvent.click(popup.getByRole("button", { name: "Restore" }));
+  expect(submit).toHaveBeenCalledExactlyOnceWith({
+    environmentId,
+    taskId: "old",
+    expectedRevision: 7,
+    action: "restore",
+  });
+});
 
 const raised = task("raised", {
   title: "Fix flaky deploy test",

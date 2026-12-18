@@ -161,6 +161,7 @@ export const IncidentCloseOutcome = Schema.Literals([
   "fixed",
   "merged",
   "dismissed_by_human",
+  "self_recovered",
 ]);
 export type IncidentCloseOutcome = typeof IncidentCloseOutcome.Type;
 export const FocusIncident = Schema.Struct({
@@ -669,6 +670,7 @@ export const FactoryGraphResponse = Schema.Struct({
   updatedAt: Schema.String,
   nodes: Schema.Array(FactoryGraphNode),
   completedNodes: Schema.Array(FactoryGraphNode),
+  trashedNodes: Schema.optionalKey(Schema.Array(FactoryGraphNode)),
   edges: Schema.Array(FactoryGraphEdge),
   leverageRanking: Schema.Array(Schema.String),
   intakeCount: Schema.Int,
@@ -792,6 +794,10 @@ export const FactoryGraphAction = Schema.Union([
   Schema.Struct({
     ...subject,
     action: Schema.Literals(["park", "unpark", "accept_prereqs", "cram", "uncram", "clear_queue"]),
+  }),
+  Schema.Struct({
+    ...subject,
+    action: Schema.Literals(["trash", "restore"]),
   }),
   Schema.Struct({
     ...subject,

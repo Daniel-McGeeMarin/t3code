@@ -79,6 +79,8 @@ const readGraph = decode(
     nodes: Schema.Array(todo),
     completed: Schema.optional(Schema.Array(todo)),
     completed_nodes: Schema.optional(Schema.Array(todo)),
+    trashed: Schema.optional(Schema.Array(todo)),
+    trashed_nodes: Schema.optional(Schema.Array(todo)),
     edges: Schema.Array(FactoryGraphEdge),
     completed_edges: Schema.optional(Schema.Array(FactoryGraphEdge)),
     leverage_ranking: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String }))),
@@ -86,7 +88,7 @@ const readGraph = decode(
     active_slots: Schema.optional(FactoryGraphResponse.fields.activeSlots),
   }),
 );
-const list = decode(
+export const list = decode(
   "Check-In list",
   Schema.Struct({ ok: Schema.Literal(true), todos: Schema.Array(todo) }),
 );
@@ -135,13 +137,34 @@ export const load = Effect.fn("FactoryGraph.load")(function* (
   return yield* io
     .todo(
       "GET",
-      "/graph?include_parked=1&summary=1&open_limit=500&completed_limit=" +
+      "/graph?include_parked=1&include_trashed=1&summary=1&open_limit=500&completed_limit=" +
         completedLimit +
         include +
         cursor,
     )
     .pipe(
       Effect.flatMap(readGraph),
+      Effect.map((graph) => {
+        const trashed = [
+          ...(graph.trashed ?? []),
+          ...(graph.trashed_nodes ?? []),
+          ...graph.nodes.filter((t) => t.status === "trashed"),
+          ...(graph.completed ?? []).filter((t) => t.status === "trashed"),
+          ...(graph.completed_nodes ?? []).filter((t) => t.status === "trashed"),
+        ];
+        const trashedIds = new Set(trashed.map((t) => t.id));
+        return {
+          ...graph,
+          nodes: graph.nodes.filter((t) => t.status !== "trashed"),
+          completed: graph.completed?.filter((t) => t.status !== "trashed"),
+          completed_nodes: graph.completed_nodes?.filter((t) => t.status !== "trashed"),
+          trashed: [...new Map(trashed.map((t) => [t.id, t])).values()],
+          edges: graph.edges.filter((e) => !trashedIds.has(e.from) && !trashedIds.has(e.to)),
+          completed_edges: graph.completed_edges?.filter(
+            (e) => !trashedIds.has(e.from) && !trashedIds.has(e.to),
+          ),
+        };
+      }),
       Effect.catchIf(
         (error) => error.status === 404,
         () =>
@@ -149,12 +172,13 @@ export const load = Effect.fn("FactoryGraph.load")(function* (
             Effect.flatMap(list),
             Effect.map(({ todos }): Effect.Success<ReturnType<typeof readGraph>> => ({
               ok: true,
-              nodes: todos.filter((t) => t.status !== "done"),
+              nodes: todos.filter((t) => t.status !== "done" && t.status !== "trashed"),
               completed: todos
                 .filter((t) => t.status === "done")
                 .toSorted((a, b) =>
                   (b.done_at ?? b.updated_at ?? "").localeCompare(a.done_at ?? a.updated_at ?? ""),
                 ),
+              trashed: todos.filter((t) => t.status === "trashed"),
               edges: [],
             })),
           ),
@@ -315,7 +339,7 @@ function taskFields(t: Pick<Todo, keyof typeof task>) {
   };
 }
 
-export function project(
+function projectRecords(
   source: Source,
   environmentId: EnvironmentId,
   updatedAt: string,
@@ -504,4 +528,33 @@ export function project(
       .filter((id) => indexed.has(id)),
     intakeCount: source.intake_count ?? nodes.filter((t) => t.triageState === "intake").length,
   };
+}
+
+export function project(
+  source: Source,
+  environmentId: EnvironmentId,
+  updatedAt: string,
+  local: ReadonlyMap<string, LocalThread>,
+  includeParked: boolean,
+  neighborhood = false,
+) {
+  const view = projectRecords(source, environmentId, updatedAt, local, includeParked, neighborhood);
+  if (!source.trashed?.length) return view;
+  const trashed = projectRecords(
+    {
+      ...source,
+      nodes: source.trashed,
+      completed: [],
+      completed_nodes: [],
+      trashed: [],
+      edges: [],
+      completed_edges: [],
+    },
+    environmentId,
+    updatedAt,
+    local,
+    true,
+    true,
+  ).nodes;
+  return { ...view, trashedNodes: trashed };
 }

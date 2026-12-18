@@ -127,10 +127,15 @@ export class FactoryClient {
   board() {
     return this.request<API["Board"]>("board");
   }
-  graph(cursor?: string) {
-    return this.request<API["Graph"]>(
-      cursor ? "graph?cursor=" + id(cursor) + "&limit=500" : "graph",
-    );
+  graph(cursor?: string, includeTrashed = false) {
+    const params = new URLSearchParams();
+    if (cursor) {
+      params.set("cursor", cursor);
+      params.set("limit", "500");
+    }
+    if (includeTrashed) params.set("include_trashed", "true");
+    const query = params.toString();
+    return this.request<API["Graph"]>(`graph${query ? "?" + query : ""}`);
   }
   health() {
     return this.request<API["Health"]>("health/factory");

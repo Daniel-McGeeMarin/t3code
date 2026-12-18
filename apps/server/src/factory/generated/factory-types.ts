@@ -11,7 +11,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Search engineering tasks. Cursor is opaque and bound to filters. */
+        /** @description Search engineering tasks. Trash is hidden unless state=trashed or include_trashed=true. Cursor is opaque and bound to filters. */
         get: operations["listTasks"];
         put?: never;
         /** @description Create received work. Replay the existing open task for the same source_kind and source_key. */
@@ -29,7 +29,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Personal Check-In reads only these IDs. Missing IDs are explicit. */
+        /** @description Personal Check-In reads only these IDs. Missing IDs are explicit. Folded legacy IDs resolve through coalesced_into, and their surviving tasks are included in items, even after the survivor is done. */
         get: operations["batchTasks"];
         put?: never;
         post?: never;
@@ -70,7 +70,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Operator admission, shelving, restoration or explicit disposition. Only the reconciler may record a merge. */
+        /** @description Trashing requires a reason, revokes the lease, clears the gate and retires pending delivery. Restore only to parked or received. Restore returns 409 if another task owns the source or cause. Done is terminal. Shipped dispositions require a reason. With a reason, the closed, superseded and waived outcomes clear the open gate and immediately revoke a live lease. An adopted merge requires a GitHub-verified pr_url. */
         post: operations["transitionTask"];
         delete?: never;
         options?: never;
@@ -221,8 +221,8 @@ export interface paths {
         put?: never;
         /**
          * @description Operator only. Match the lease, task revision and fencing token. Request cancellation.
-         *     Return revoked after verified stop and atomic settlement to ready. Return ownership_uncertain
-         *     while termination remains unconfirmed and retain the slot. Never revoke a replacement lease.
+         *     An ungated worker retains its slot until a confirmed stop. An operator may explicitly
+         *     fence an uncertain Auto worker using the current revision and reason. Never revoke a replacement lease.
          */
         post: operations["revokeLease"];
         delete?: never;
@@ -242,7 +242,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Compare complete local inventory with durable leases. Fence older boots and retain uncertain slots until reconciliation. */
+        /** @description Compare complete local inventory with durable leases. Fence older boots and preserve uncertain attempts until reconciliation. */
         post: operations["reconcileEnvironment"];
         delete?: never;
         options?: never;
@@ -288,6 +288,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tasks/{id}/already-fixed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Workers may complete a task with a GitHub-verified PR merged into the task repository's default branch. Retries for the same verified PR replay the result. Lost ownership and unverified merges return 409. GitHub outages return 503. */
+        post: operations["alreadyFixed"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tasks/{id}/close-no-change": {
         parameters: {
             query?: never;
@@ -300,10 +319,11 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * @description A worker with an active hardening lease may close an investigation without a PR.
-         *     Records the evidence as a report and clears an Andon gate. Other gates, delivery
-         *     intents, lost ownership and other lanes return 409. Only the same attempt and
-         *     environment can replay this closure. Closed tasks do not satisfy dependencies.
+         * @description A worker with an active lease may close an investigation without a PR in the hardening
+         *     lane or for a heuristic source (post_merge_review, post_merge_structural_smell or
+         *     flake_ledger) across all lanes. Records the evidence as a report and clears an Andon gate.
+         *     Other gates, delivery intents, lost ownership and ineligible tasks return 409. Only the
+         *     same attempt and environment can replay this closure. Closed tasks do not satisfy dependencies.
          */
         post: operations["closeNoChange"];
         delete?: never;
@@ -412,7 +432,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Server computes blockers and runnable counts. Needs You orders escalations first. Human approval waits consume zero slots. */
+        /** @description Server computes blockers and runnable counts. Needs You orders escalations first. Gated tasks consume no slots and are excluded from autoRunning. factoryRunning includes all running tasks. */
         get: operations["getBoard"];
         put?: never;
         post?: never;
@@ -429,7 +449,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Server computes T3 graph projections. Edges point from prerequisite to dependent or parent to child. */
+        /** @description Hide trashed tasks and their edges unless include_trashed=true or state=trashed. Edges point from prerequisite to dependent or parent to child. */
         get: operations["getGraph"];
         put?: never;
         post?: never;
@@ -449,6 +469,23 @@ export interface paths {
         /** @description Operational warnings and rates. Missing samples are null. Rates are fractions. */
         get: operations["getFactoryHealth"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/webhooks/outbound/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Operator registration or replacement of a signed subscriber. */
+        put: operations["putOutboundWebhook"];
         post?: never;
         delete?: never;
         options?: never;
@@ -484,7 +521,7 @@ export interface webhooks {
         };
         get?: never;
         put?: never;
-        /** @description Deliver task.done and task.gated at least once using MQ v1 signing with a per-subscriber secret. Deduplicate by event_id. */
+        /** @description Deliver task.done, task.parked and task.gated at least once using MQ v1 signing with a per-subscriber secret. Deduplicate by event_id. */
         post: operations["notifySubscriber"];
         delete?: never;
         options?: never;
@@ -503,7 +540,7 @@ export interface components {
         Time: string;
         NullableText: string | null;
         /** @enum {string} */
-        State: "received" | "ready" | "running" | "shipped" | "done" | "parked";
+        State: "received" | "ready" | "running" | "shipped" | "done" | "parked" | "trashed";
         /** @enum {string} */
         Outcome: "merged" | "closed" | "superseded" | "waived";
         /** @enum {string} */
@@ -523,7 +560,7 @@ export interface components {
             source_kind: components["schemas"]["Text"];
             source_key: components["schemas"]["Text"];
             title: components["schemas"]["Text"];
-            /** @description Must match authenticated actor or authorized producer attribution */
+            /** @description The server replaces the supplied creator with the authenticated actor on intake. */
             created_by: components["schemas"]["Text"];
             /** @default unclassified */
             autonomy?: components["schemas"]["Autonomy"];
@@ -562,11 +599,13 @@ export interface components {
             blocked_by: components["schemas"]["IDs"];
             created_at: components["schemas"]["Time"];
             updated_at: components["schemas"]["Time"];
-        } & (unknown & unknown & unknown & unknown)) & ({
+            trashed_at: components["schemas"]["Time"] | null;
+        } & (unknown & unknown & unknown & unknown & unknown)) & ({
             /** @constant */
             state: "done";
             done: components["schemas"]["Done"];
             gate: null;
+            delivery_intent_id?: components["schemas"]["Text"];
         } | {
             /** @constant */
             state: "parked";
@@ -576,6 +615,14 @@ export interface components {
             /** @constant */
             state: "received";
             done: null;
+        } | {
+            /** @constant */
+            state: "trashed";
+            done: null;
+            gate: null;
+            human_approved_at?: null;
+            human_approved_by?: null;
+            trashed_at: components["schemas"]["Time"];
         } | (components["schemas"]["WorkOrder"] & {
             /** @constant */
             state: "ready";
@@ -612,6 +659,10 @@ export interface components {
         Batch: {
             items: components["schemas"]["Tasks"];
             missing_ids: components["schemas"]["IDs"];
+            /** @description Requested legacy ID to the surviving task ID listed in items. */
+            coalesced_into: {
+                [key: string]: components["schemas"]["Text"];
+            };
         };
         TaskEdit: {
             expected_revision: components["schemas"]["Positive"];
@@ -628,10 +679,16 @@ export interface components {
         Transition: {
             expected_revision: components["schemas"]["Positive"];
             /** @enum {unknown} */
-            state: "received" | "ready" | "parked" | "done";
-            /** @enum {unknown} */
-            outcome?: "closed" | "superseded" | "waived";
-        };
+            state: "received" | "ready" | "parked" | "done" | "trashed";
+            outcome?: components["schemas"]["Outcome"];
+            /** @constant */
+            resolution?: "merged";
+            reason?: components["schemas"]["Text"];
+            /** Format: uri */
+            pr_url?: string;
+            /** @description Approve human work when setting it to ready. Only a plan_approval gate may be cleared. */
+            approve?: boolean;
+        } & (unknown & unknown);
         Dependencies: {
             expected_revision: components["schemas"]["Positive"];
             depends_on: components["schemas"]["IDs"];
@@ -660,13 +717,19 @@ export interface components {
             effect: "approve" | "reject" | "park" | "resume";
         };
         Decision: {
-            /** @enum {unknown} */
-            kind: "plan_approval" | "review" | "triage" | "retry_limit" | "andon";
             question: components["schemas"]["Text"];
             options: components["schemas"]["GateOption"][];
-            /** @description Must equal one option ID */
+        } & ({
+            /** @constant */
+            kind: "andon";
+            /** @description Must equal one option ID when provided. */
+            recommended?: components["schemas"]["Text"];
+        } | {
+            /** @enum {unknown} */
+            kind: "plan_approval" | "review" | "triage" | "retry_limit";
+            /** @description Must equal one option ID. */
             recommended: components["schemas"]["Text"];
-        };
+        });
         Gate: components["schemas"]["Decision"] & {
             raised_at: components["schemas"]["Time"];
             task_revision: components["schemas"]["Positive"];
@@ -695,6 +758,8 @@ export interface components {
             boot_generation: components["schemas"]["Positive"];
             lanes: components["schemas"]["Lane"][];
         };
+        /** @enum {string} */
+        AttemptEndReason: "shipped" | "approval_wait" | "failed" | "crashed" | "revoked" | "merged_elsewhere" | "no_change";
         Proof: {
             lease_id: components["schemas"]["Text"];
             attempt_num: components["schemas"]["Positive"];
@@ -708,6 +773,8 @@ export interface components {
             branch_name?: components["schemas"]["Text"];
             failure_fingerprint?: components["schemas"]["Text"];
             failure_summary?: components["schemas"]["Text"];
+            /** @description Full or abbreviated base commit from the previous merge conflict. */
+            conflicting_sha?: string;
         };
         Lease: components["schemas"]["Proof"] & {
             task: components["schemas"]["Task"] & {
@@ -809,15 +876,38 @@ export interface components {
             /** Format: uri */
             pr_url: string;
         };
+        AlreadyFixed: {
+            proof: components["schemas"]["Proof"];
+            pr_number: components["schemas"]["Positive"];
+            summary: components["schemas"]["Text"];
+        };
+        AlreadyFixedReceipt: {
+            task: components["schemas"]["Task"] & {
+                /** @constant */
+                state?: "done";
+                done?: {
+                    /** @constant */
+                    outcome?: "merged";
+                };
+            };
+            pr_number: components["schemas"]["Positive"];
+            /** Format: uri */
+            pr_url: string;
+            merged_sha: components["schemas"]["SHA"];
+        };
         CloseNoChange: {
             proof: components["schemas"]["Proof"];
             /** @description Evidence explaining why no change is needed, at least 12 characters after trimming. */
             summary: string;
         };
         CloseNoChangeReceipt: {
-            task: components["schemas"]["Task"] & {
+            task: components["schemas"]["Task"] & ({
                 /** @constant */
                 lane: "hardening";
+            } | {
+                /** @enum {string} */
+                source_kind: "post_merge_review" | "post_merge_structural_smell" | "flake_ledger";
+            }) & {
                 /** @constant */
                 state: "done";
                 done: {
@@ -908,17 +998,29 @@ export interface components {
             auto_completion_rate_7d: components["schemas"]["Rate"];
             escalation_rate_7d: components["schemas"]["Rate"];
         };
+        Subscription: {
+            /** Format: uri */
+            endpoint: string;
+            secret_ref: string;
+            kinds: ("task.done" | "task.gated" | "task.parked")[];
+            enabled: boolean;
+        };
         TaskEvent: {
             event_id: components["schemas"]["Text"];
             at: components["schemas"]["Time"];
             /** @enum {unknown} */
-            kind: "task.done" | "task.gated";
+            kind: "task.done" | "task.gated" | "task.parked";
             task_id: components["schemas"]["Text"];
             revision: components["schemas"]["Positive"];
         } & ({
             /** @constant */
             kind: "task.done";
             done: components["schemas"]["Done"];
+        } | {
+            /** @constant */
+            kind: "task.parked";
+            /** @constant */
+            state: "parked";
         } | {
             /** @constant */
             kind: "task.gated";
@@ -1045,6 +1147,8 @@ export interface components {
         LaneFilter: components["schemas"]["Lane"];
         Search: string;
         State: components["schemas"]["State"];
+        /** @description Include recycle-bin tasks in list and graph projections. */
+        IncludeTrashed: boolean;
         Limit: number;
         Cursor: components["schemas"]["Text"];
         Ids: components["schemas"]["Text"][];
@@ -1063,6 +1167,8 @@ export interface operations {
             query?: {
                 q?: components["parameters"]["Search"];
                 state?: components["parameters"]["State"];
+                /** @description Include recycle-bin tasks in list and graph projections. */
+                include_trashed?: components["parameters"]["IncludeTrashed"];
                 lane?: components["parameters"]["LaneFilter"];
                 limit?: components["parameters"]["Limit"];
                 cursor?: components["parameters"]["Cursor"];
@@ -1536,6 +1642,35 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    alreadyFixed: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlreadyFixed"];
+            };
+        };
+        responses: {
+            /** @description Verified merge */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlreadyFixedReceipt"];
+                };
+            };
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
     closeNoChange: {
         parameters: {
             query?: never;
@@ -1723,7 +1858,10 @@ export interface operations {
     getGraph: {
         parameters: {
             query?: {
+                state?: components["parameters"]["State"];
                 lane?: components["parameters"]["LaneFilter"];
+                /** @description Include recycle-bin tasks in list and graph projections. */
+                include_trashed?: components["parameters"]["IncludeTrashed"];
                 limit?: components["parameters"]["Limit"];
                 cursor?: components["parameters"]["Cursor"];
             };
@@ -1762,6 +1900,31 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Health"];
                 };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    putOutboundWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Subscription"];
+            };
+        };
+        responses: {
+            /** @description Subscriber saved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: components["responses"]["Error"];
         };

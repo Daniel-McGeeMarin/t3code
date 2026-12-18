@@ -1,6 +1,6 @@
 // oxlint-disable t3code/no-untranslated-copy -- Astra graph uses English copy.
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
-import { landmark, type Task } from "@t3tools/client-runtime/state/task-graph";
+import { graphSubject, landmark, type Task } from "@t3tools/client-runtime/state/task-graph";
 import {
   BotIcon,
   ChevronDownIcon,
@@ -16,6 +16,7 @@ import {
   PlusIcon,
   SlidersHorizontalIcon,
   TriangleAlertIcon,
+  Trash2Icon,
   UserRoundIcon,
   XIcon,
 } from "lucide-react";
@@ -131,6 +132,67 @@ function Intake({ graph, flow }: Pick<HeaderProps, "graph" | "flow">) {
           >
             Run Plan Triage
           </Button>
+        )}
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
+export function TrashBin({ graph }: { graph: AstraGraphViewProps }) {
+  const [open, setOpen] = useState(false);
+  const trashed = graph.data.trashedNodes ?? [];
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={`Trash (${trashed.length})`}
+            data-graph-trash={trashed.length ? "has-items" : "empty"}
+          />
+        }
+      >
+        <Trash2Icon />
+        <span className="@max-5xl/bar:sr-only">Trash</span>
+        {trashed.length > 0 ? <span className="text-xs tabular-nums">{trashed.length}</span> : null}
+      </PopoverTrigger>
+      <PopoverPopup width="md" align="end" aria-label="Trash">
+        <h2 className="mb-2 text-sm font-semibold">Trash</h2>
+        {trashed.length === 0 ? (
+          <p className="text-sm text-muted-foreground">The recycle bin is empty.</p>
+        ) : (
+          <ul className="max-h-[48dvh] space-y-1 overflow-y-auto">
+            {trashed.map((task) => (
+              <li key={task.id} className="flex items-start gap-2 rounded-md px-1 py-2">
+                <div className="min-w-0 flex-1">
+                  <p className="line-clamp-2 text-sm wrap-anywhere">{landmark(task)}</p>
+                  {task.description ? (
+                    <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+                      {task.description}
+                    </p>
+                  ) : null}
+                </div>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={graph.readOnly || graph.commands.busy}
+                  onClick={() =>
+                    void graph.commands
+                      .submit({
+                        ...graphSubject(graph.data.environmentId, task),
+                        action: "restore",
+                      })
+                      .then((result) => {
+                        if (result) setOpen(false);
+                      })
+                  }
+                >
+                  Restore
+                </Button>
+              </li>
+            ))}
+          </ul>
         )}
       </PopoverPopup>
     </Popover>
@@ -636,6 +698,7 @@ export function GraphHeader({ graph, flow, filter, change, create, addToLineup }
         </>
       )}
       <Intake graph={graph} flow={flow} />
+      <TrashBin graph={graph} />
       <Button
         size="icon-sm"
         variant="ghost"

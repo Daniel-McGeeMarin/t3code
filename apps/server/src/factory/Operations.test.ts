@@ -301,7 +301,7 @@ const setup = Effect.gen(function* () {
                 }
                 if (path?.startsWith("/graph")) {
                   expect(path).toContain(
-                    "/graph?include_parked=1&summary=1&open_limit=500&completed_limit=50",
+                    "/graph?include_parked=1&include_trashed=1&summary=1&open_limit=500&completed_limit=50",
                   );
                   if (options.legacyTodos) return respond({}, 66);
                   return respond({
@@ -392,6 +392,8 @@ const setup = Effect.gen(function* () {
                   return respond({ todo: { ...a, status: "active", ...payload } });
                 }
                 if (path === "/a/done") return respond({ todo: { ...a, status: "done" } });
+                if (path === "/a/trash") return respond({ todo: { ...a, status: "trashed" } });
+                if (path === "/a/restore") return respond({ todo: { ...a, status: "open" } });
                 if (method === "PATCH") {
                   options.patches.push(payload);
                   if ("priority" in payload && typeof payload.priority === "string")
@@ -2012,6 +2014,16 @@ it.effect.each(["errand", "lever", "task", "goal", "commitment"] as const)(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("moves a Personal task through the recycle bin endpoints", () =>
+  Effect.gen(function* () {
+    const { ops, options, writes } = yield* setup;
+    options.taskOverride = { domain: "personal", kind: "task", revision: 3 };
+    yield* ops.graphAction({ action: "trash", environmentId, nodeId: "a", expectedRevision: 3 });
+    yield* ops.graphAction({ action: "restore", environmentId, nodeId: "a", expectedRevision: 3 });
+    expect(writes).toEqual(["POST /a/trash", "POST /a/restore"]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect.each([
   { workspace: "missing", override: undefined, expected: "scratch" },
   { workspace: "Release Ops", override: undefined, expected: "scratch" },
@@ -2801,6 +2813,7 @@ it.effect(
           closed_at: null,
           last_seen: -60,
         },
+        { ...closed, id: 9, incident_key: "self-recovered", close_outcome: "self_recovered" },
         { ...closed, id: 8, incident_key: "old", close_outcome: "fixed", closed_at: -89999 },
       ];
       const board = yield* ops.strip();
@@ -2840,6 +2853,7 @@ it.effect(
       ).toEqual([
         ["dismissed", "CLOSED", "dismissed_by_human", "false_alarm"],
         ["fixed", "CLOSED", "fixed", "resolved"],
+        ["self-recovered", "CLOSED", "self_recovered", "resolved"],
       ]);
       expect(board.customerWatchHistory?.[0]).toMatchObject({
         closedAt: "1969-12-31T23:58:00.000Z",
@@ -3536,6 +3550,78 @@ it.effect(
       );
       expect(writes).toEqual(["PATCH /a"]);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("approves an unapproved human task when Start is requested", () =>
+  Effect.gen(function* () {
+    const task = {
+      id: "job",
+      revision: 6,
+      state: "ready",
+      autonomy: "human",
+      human_approved_at: null,
+      human_approved_by: null,
+    };
+    const transitions: unknown[] = [];
+    const url = yield* serveFactory((req, text) => {
+      const send = HttpServerResponse.jsonUnsafe;
+      if (req.url === "/v1/tasks/job") return send(task);
+      if (req.url === "/v1/tasks/job/transition") {
+        transitions.push(JSON.parse(text));
+        return send({ ...task, state: "ready", human_approved_at: time });
+      }
+      return send({}, { status: 404 });
+    });
+    const client = new FactoryClient(url, "operator");
+    const factory = yield* Authority.make(client, environmentId, 1, environmentId, client);
+    const { ops } = yield* setup.pipe(Effect.provideService(Authority.FactoryAuthority, factory));
+    yield* ops.graphAction({ action: "start", environmentId, nodeId: "job" });
+    expect(transitions).toEqual([{ expected_revision: 6, state: "ready", approve: true }]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("moves a running Factory task to trash, stops its worker, and restores it parked", () =>
+  Effect.gen(function* () {
+    const task = { id: "job", revision: 6, state: "running", autonomy: "auto" };
+    const transitions: unknown[] = [];
+    const url = yield* serveFactory((req, text) => {
+      const send = HttpServerResponse.jsonUnsafe;
+      if (req.url === "/v1/tasks/job") return send(task);
+      if (req.url === "/v1/tasks/job/transition") {
+        const body = JSON.parse(text) as { state: string };
+        transitions.push(body);
+        task.state = body.state;
+        task.revision++;
+        return send(task);
+      }
+      return send({}, { status: 404 });
+    });
+    const client = new FactoryClient(url, "operator");
+    const factory = yield* Authority.make(client, environmentId, 1, environmentId, client);
+    const { ops, threadId, sql } = yield* decisionThread.pipe(
+      Effect.provideService(Authority.FactoryAuthority, factory),
+    );
+    yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
+        VALUES (${threadId},${environmentId},'job','lease',1,1,'auto','branch','active','{}')`;
+    yield* ops.graphAction({ action: "trash", environmentId, nodeId: "job" });
+    expect((yield* factory.binding(threadId))?.state).toBe("revoked");
+    expect(transitions[0]).toMatchObject({
+      expected_revision: 6,
+      state: "trashed",
+      reason: "Operator moved task to trash",
+    });
+    yield* ops.graphAction({
+      action: "restore",
+      environmentId,
+      nodeId: "job",
+      expectedRevision: 7,
+    });
+    expect(transitions[1]).toMatchObject({
+      expected_revision: 7,
+      state: "parked",
+      reason: "Operator restored task from trash",
+    });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect.each(["active", "cancelling"] as const)(
