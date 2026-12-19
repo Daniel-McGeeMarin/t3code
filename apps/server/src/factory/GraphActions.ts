@@ -25,7 +25,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import { ServerSettingsService } from "../serverSettings.ts";
 import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
 import * as Workflows from "../workflows/Workflows.ts";
-import type { API } from "./FactoryClient.ts";
+import type { API, FactoryClient } from "./FactoryClient.ts";
 import { needsStop, revocationStop } from "./FactoryLiveness.ts";
 import { makeLive } from "./FactoryProgress.ts";
 import { FactoryAuthority } from "./FactoryAuthority.ts";
@@ -1030,11 +1030,29 @@ export const make = Effect.fn("GraphActions.make")(function* (
             return yield* invalid("Factory children must belong to Factory.");
           return yield* create({ ...input, domain: "factory" });
         }
+        let target = remote;
+        let expected_revision = remote.revision;
+        let operator: FactoryClient | undefined;
+        if (
+          input.action === "start" &&
+          remote.autonomy === "human" &&
+          input.starterPrompt !== undefined &&
+          input.starterPrompt !== null &&
+          input.starterPrompt.trim() !== (remote.brief ?? "").trim()
+        ) {
+          operator = yield* factory.operator;
+          target = yield* operator.edit(nodeId, {
+            expected_revision,
+            brief: input.starterPrompt.trim(),
+          });
+          if (target.id !== nodeId) return yield* invalid("Unexpected Factory receipt.");
+          expected_revision = target.revision;
+        }
         if (
           input.action === "start" &&
           known?.t3_thread_id &&
           (!input.resumeThreadId || input.resumeThreadId === known.t3_thread_id) &&
-          !(remote.autonomy === "human" && !remote.human_approved_at)
+          !(target.autonomy === "human" && !target.human_approved_at)
         )
           return {
             environmentId: known.t3_environment_id
@@ -1043,14 +1061,13 @@ export const make = Effect.fn("GraphActions.make")(function* (
             nodeId,
             threadId: ThreadId.make(known.t3_thread_id),
           };
-        const client = yield* factory.operator;
-        const expected_revision = remote.revision;
+        const client = operator ?? (yield* factory.operator);
         const done = {
           environmentId,
           nodeId,
           ...(input.action === "start" ? { queued: true } : {}),
         };
-        let changed: API["Task"];
+        let changed: API["Task"] = target;
         switch (input.action) {
           case "set_domain":
             if (input.domain === "factory") return done;
@@ -1076,15 +1093,10 @@ export const make = Effect.fn("GraphActions.make")(function* (
                       : input.action === "done"
                         ? "done"
                         : "ready";
-            if (
-              remote.state === state &&
-              !(
-                input.action === "start" &&
-                remote.autonomy === "human" &&
-                !remote.human_approved_at
-              )
-            )
-              return done;
+            if (target.state === state) {
+              if (input.action !== "start" || target.autonomy !== "human") return done;
+              if (target.human_approved_at) break;
+            }
             if (input.action === "done" && input.settlement)
               return yield* invalid("Finish Factory work through its task.");
             changed = yield* client.transition(nodeId, {
@@ -1170,6 +1182,10 @@ export const make = Effect.fn("GraphActions.make")(function* (
             return yield* invalid("This action is unavailable for Factory work.");
         }
         if (changed.id !== nodeId) return yield* invalid("Unexpected Factory receipt.");
+        if (input.action === "start" && target.autonomy === "human") {
+          const threadId = yield* factory.claimTask(nodeId).pipe(Effect.orElseSucceed(() => null));
+          return threadId ? { ...done, threadId } : done;
+        }
         if ((input.action === "done" || input.action === "trash") && remote.state === "running") {
           yield* factory.checkOwner;
           const revoked = yield* sql<{

@@ -294,8 +294,9 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
       (prior && b.state !== "revoked" && prior.retryAt > (yield* Clock.currentTimeMillis))
     )
       return;
-    yield* service(b, claimed).pipe(
+    return yield* service(b, claimed).pipe(
       Effect.tap(() => Effect.sync(() => failures.delete(b.lease_id))),
+      Effect.as(true),
       Effect.catchCause((cause) =>
         Effect.gen(function* () {
           if (factory.draining()) return;
@@ -335,10 +336,63 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
               ),
             );
           }
-        }),
+        }).pipe(Effect.as(false)),
       ),
     );
   });
+  const insertClaim = Effect.fn("Factory.insertClaim")(function* (lease: API["Lease"]) {
+    if (
+      !(Date.parse(lease.lease_expires_at) > (yield* Clock.currentTimeMillis)) ||
+      !lease.lease_id ||
+      !lease.task?.id ||
+      !lease.task.brief ||
+      !lease.task.acceptance ||
+      !["auto", "human"].includes(lease.task.autonomy) ||
+      !Number.isSafeInteger(lease.fencing_token) ||
+      lease.fencing_token < 1 ||
+      lease.attempt_num < 1 ||
+      !Number.isSafeInteger(lease.attempt_num) ||
+      lease.phase !== "launch_pending" ||
+      lease.task.state !== "running"
+    )
+      return yield* invalid("Invalid Factory lease.");
+    const thread = "factory-" + digest(identity.environment_id, lease.lease_id);
+    const [binding] =
+      yield* sql<Binding>`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,
+          fencing_token,attempt_num,autonomy,branch_name,lease_json) VALUES(${thread},${identity.environment_id},
+          ${lease.task.id},${lease.lease_id},${lease.fencing_token},${lease.attempt_num},${lease.task.autonomy},
+          ${lease.branch_name ?? "work/" + thread},${encodeJson(lease)}) ON CONFLICT(lease_id) DO NOTHING RETURNING *`;
+    return binding ?? null;
+  });
+
+  factory.registerClaimTask((taskId) =>
+    Effect.gen(function* () {
+      if (factory.draining() || !factory.connected() || factory.hasUncertain()) return null;
+      const inventoryRows = yield* factory.inventory;
+      if (inventoryRows.filter(liveness.occupied).length >= factory.slots) return null;
+      const lease = yield* client.claim({
+        ...identity,
+        claim_id: SecureRandom.uuidV4Unsafe(),
+        lanes: ["repair", "product", "hardening"],
+        task_id: taskId,
+      });
+      if (!lease || factory.draining() || !factory.connected()) return null;
+      yield* factory.checkOwner;
+      const binding = yield* insertClaim(lease);
+      if (!binding) return null;
+      const launchSucceeded = yield* isolated(binding, true);
+      const [currentBinding] = yield* sql<{
+        state: Binding["state"];
+        threadExists: number;
+      }>`SELECT l.state,
+          EXISTS(SELECT 1 FROM orchestration_v2_projection_threads t
+            WHERE t.thread_id=l.thread_id AND t.deleted_at IS NULL) threadExists
+        FROM factory_leases l WHERE l.lease_id=${binding.lease_id}`;
+      return launchSucceeded && (currentBinding?.state === "active" || currentBinding?.threadExists)
+        ? ThreadId.make(binding.thread_id)
+        : null;
+    }).pipe(Effect.orElseSucceed(() => null)),
+  );
   const tick = Effect.fn("Factory.pull")(
     function* () {
       if (factory.draining()) return;
@@ -378,27 +432,7 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
           claimId = undefined;
           break;
         }
-        if (
-          !(Date.parse(lease.lease_expires_at) > (yield* Clock.currentTimeMillis)) ||
-          !lease.lease_id ||
-          !lease.task?.id ||
-          !lease.task.brief ||
-          !lease.task.acceptance ||
-          !["auto", "human"].includes(lease.task.autonomy) ||
-          !Number.isSafeInteger(lease.fencing_token) ||
-          lease.fencing_token < 1 ||
-          lease.attempt_num < 1 ||
-          !Number.isSafeInteger(lease.attempt_num) ||
-          lease.phase !== "launch_pending" ||
-          lease.task.state !== "running"
-        )
-          return yield* invalid("Invalid Factory lease.");
-        const thread = "factory-" + digest(identity.environment_id, lease.lease_id);
-        const [b] =
-          yield* sql<Binding>`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,
-        fencing_token,attempt_num,autonomy,branch_name,lease_json) VALUES(${thread},${identity.environment_id},
-        ${lease.task.id},${lease.lease_id},${lease.fencing_token},${lease.attempt_num},${lease.task.autonomy},
-        ${lease.branch_name ?? "work/" + thread},${encodeJson(lease)}) ON CONFLICT(lease_id) DO NOTHING RETURNING *`;
+        const b = yield* insertClaim(lease);
         claimId = undefined;
         if (!b || !factory.connected() || factory.draining()) break;
         yield* isolated(b, true);

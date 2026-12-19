@@ -1,5 +1,5 @@
 import type { FactoryOpsStrip } from "@t3tools/contracts";
-import type { FactoryRosterSettings } from "@t3tools/contracts/settings";
+import { MAX_FACTORY_ROSTER_SIZE, type FactoryRosterSettings } from "@t3tools/contracts/settings";
 
 export function taskRosterKey(nodeId: string) {
   return `node:${nodeId}`;
@@ -86,6 +86,23 @@ export function addToRoster(roster: FactoryRosterSettings, key: string): Factory
     benched: without(roster.benched, key),
     queuePinned: without(roster.queuePinned ?? [], key),
     emptySlots: Math.max(0, roster.emptySlots - 1),
+  };
+}
+
+export function readdToRoster(roster: FactoryRosterSettings, key: string): FactoryRosterSettings {
+  if (roster.locked.includes(key)) return roster;
+  if (roster.locked.length >= roster.size && roster.size >= MAX_FACTORY_ROSTER_SIZE) return roster;
+  const size =
+    roster.locked.length >= roster.size
+      ? Math.min(MAX_FACTORY_ROSTER_SIZE, roster.size + 1)
+      : roster.size;
+  return {
+    ...roster,
+    size,
+    locked: [...roster.locked, key],
+    benched: without(roster.benched, key),
+    queuePinned: without(roster.queuePinned ?? [], key),
+    emptySlots: Math.max(0, size - roster.locked.length - 1),
   };
 }
 

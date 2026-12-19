@@ -1,9 +1,15 @@
-import { taskDomain, type FactoryHealth, type FactoryGraphNode } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ThreadId,
+  taskDomain,
+  type FactoryHealth,
+  type FactoryGraphNode,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { API, FactoryClient } from "./FactoryClient.ts";
 import type { Source, Todo, LocalThread } from "./GraphSource.ts";
-import { invalid } from "./ThreadLedger.ts";
+import { encodeJson, invalid } from "./ThreadLedger.ts";
 
 type Node = API["GraphNode"];
 export type FactoryNode = Node & {
@@ -13,14 +19,14 @@ export type FactoryNode = Node & {
 };
 
 function restoreThreadAttachment(node: FactoryNode): FactoryNode {
-  if (node.threadId || !node.task.source_kind?.startsWith("t3.thread:")) return node;
+  if (!node.task.source_kind?.startsWith("t3.thread:")) return node;
   const origin = node.task.origin;
   if (origin?.kind === "chat" && origin.thread_id && origin.environment_id) {
-    node.threadId = origin.thread_id;
-    node.environmentId = origin.environment_id;
+    node.threadId ??= origin.thread_id;
+    node.environmentId ??= origin.environment_id;
   } else if (!origin) {
-    node.threadId = node.task.source_key;
-    node.environmentId = node.task.source_kind.slice("t3.thread:".length);
+    node.threadId ??= node.task.source_key;
+    node.environmentId ??= node.task.source_kind.slice("t3.thread:".length);
   }
   return node;
 }
@@ -93,6 +99,7 @@ export function detail(task: API["Task"]): FactoryNode {
 
 function asTodo(node: Node): Todo {
   const { task, threadId, environmentId } = node;
+  const doneAt = (task as API["Task"] & { done_at?: string | null }).done_at;
   return {
     id: task.id,
     factoryTask: task,
@@ -134,8 +141,15 @@ function asTodo(node: Node): Todo {
           }
         : null,
     updated_at: node.updatedAt,
+    done_at: doneAt ?? (task.state === "done" ? node.updatedAt : null),
     revision: task.revision,
   };
+}
+
+function latestTimestamp(values: readonly (string | null | undefined)[]) {
+  return values
+    .filter((value): value is string => !!value)
+    .toSorted((a, b) => (Date.parse(b) || 0) - (Date.parse(a) || 0))[0];
 }
 
 const readGraph = Effect.fn("FactoryProjection.graph")(function* (client: FactoryClient) {
@@ -271,6 +285,78 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
       node.deliveryStage = b.stage;
     }
   }
+  const bindingByTask = new Map(bindings.map((binding) => [binding.taskId, binding]));
+  const historyEntries = board?.lineup.history ?? [];
+  const historyNodes = historyEntries.flatMap((entry) => {
+    const node = nodes.get(entry.task_id) ?? trashed.get(entry.task_id);
+    if (!node) return [];
+    restoreThreadAttachment(node);
+    const binding = bindingByTask.get(entry.task_id);
+    if (!node.threadId && binding) {
+      node.threadId = binding.threadId;
+      node.environmentId = binding.environmentId;
+    }
+    return [{ entry, node }];
+  });
+  const threadIds = [
+    ...new Set(
+      historyNodes.flatMap(({ node }) =>
+        node.threadId && node.environmentId ? [node.threadId] : [],
+      ),
+    ),
+  ];
+  const threadActivity = threadIds.length
+    ? yield* sql<{
+        threadId: string;
+        lastMessageAt: string | null;
+        threadUpdatedAt: string | null;
+      }>`SELECT t.thread_id threadId, max(m.created_at) lastMessageAt, t.updated_at threadUpdatedAt
+        FROM orchestration_v2_projection_threads t
+        LEFT JOIN orchestration_v2_projection_messages m ON m.thread_id=t.thread_id
+        WHERE t.thread_id IN (SELECT value FROM json_each(${encodeJson(threadIds)}))
+        GROUP BY t.thread_id, t.updated_at`
+    : [];
+  const activityByThread = new Map(threadActivity.map((row) => [row.threadId, row]));
+  const lineupHistory = historyNodes
+    .map(({ entry, node }) => {
+      const thread =
+        node.threadId && node.environmentId ? activityByThread.get(node.threadId) : undefined;
+      const lastMessageAt = latestTimestamp([thread?.lastMessageAt, thread?.threadUpdatedAt]);
+      const task = node.task;
+      const lastActivityAt =
+        latestTimestamp([
+          lastMessageAt,
+          node.updatedAt,
+          entry.last_removed_at,
+          entry.last_added_at,
+        ]) ?? node.updatedAt;
+      return {
+        nodeId: node.id,
+        title: node.title,
+        ...(task.landmark ? { landmark: task.landmark } : {}),
+        state: task.state,
+        ...(task.done?.outcome ? { doneOutcome: task.done.outcome } : {}),
+        ...(task.autonomy ? { autonomy: task.autonomy } : {}),
+        ...(task.lane !== undefined ? { lane: task.lane } : {}),
+        priority: task.priority,
+        project: task.project ?? task.repo ?? null,
+        starterPrompt: task.brief ?? null,
+        threadId: node.threadId ? ThreadId.make(node.threadId) : null,
+        environmentId: node.environmentId ? EnvironmentId.make(node.environmentId) : null,
+        firstAddedAt: entry.first_added_at,
+        lastAddedAt: entry.last_added_at,
+        lastRemovedAt: entry.last_removed_at,
+        lastReason: entry.last_reason,
+        lastActivityAt,
+        updatedAt: node.updatedAt,
+        revision: task.revision,
+      };
+    })
+    .toSorted(
+      (a, b) =>
+        (Date.parse(b.lastActivityAt) || 0) - (Date.parse(a.lastActivityAt) || 0) ||
+        a.nodeId.localeCompare(b.nodeId),
+    );
   const slots = board
     ? {
         used: board.lanes.reduce((n, l) => n + l.occupied, 0),
@@ -282,6 +368,7 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
     trashed,
     edges: graph?.edges ?? [],
     board,
+    lineupHistory,
     slots,
     health: healthView(graph, board, health),
   };

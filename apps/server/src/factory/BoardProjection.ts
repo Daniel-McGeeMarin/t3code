@@ -353,6 +353,7 @@ export function withFactory(
     intakeCount:
       [...factory.nodes.values()].filter((n) => n.task.state === "received").length + handoffs,
     factoryHealth: factory.health,
+    lineupHistory: factory.lineupHistory,
     ...(remote
       ? {
           factoryBoard: {

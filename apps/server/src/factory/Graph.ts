@@ -332,12 +332,18 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
           (v) => v?.toLowerCase().includes(query),
         ),
     );
+    const newestFactoryFirst = (a: FactoryGraphNode, b: FactoryGraphNode) =>
+      (Date.parse(b.doneAt ?? b.updatedAt) || 0) - (Date.parse(a.doneAt ?? a.updatedAt) || 0) ||
+      a.id.localeCompare(b.id);
+    const orderedMatches =
+      source.factory && domain === "factory" ? matches.toSorted(newestFactoryFirst) : matches;
     const start = Number(offset?.[1] ?? 0);
     if (source.factory && domain !== "factory") {
       // Emit Factory results first, then paginate Check-In with its own opaque cursor.
       const engineering = matches.filter(
         (n) => source.factory?.nodes.has(n.id) || n.kind === "incident",
       );
+      engineering.sort(newestFactoryFirst);
       const after = cursor && !offset ? cursor : undefined;
       const items = after ? [] : engineering.slice(start, start + limit);
       const remaining = limit - items.length;
@@ -380,16 +386,16 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         };
       }
     }
-    const items = matches.slice(start, start + limit);
+    const items = orderedMatches.slice(start, start + limit);
     return {
       environmentId,
       items,
       total:
         status === "done" && !query && domain === "all" && !cluster
           ? (source.completed_total ?? matches.length)
-          : matches.length,
+          : orderedMatches.length,
       nextCursor:
-        start + limit < matches.length
+        start + limit < orderedMatches.length
           ? "local:" + (start + limit)
           : status === "done" && !source.factory
             ? (source.completed_cursor ?? null)
@@ -554,6 +560,12 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
           ...(t.landmark?.trim() ? { landmark: t.landmark.trim() } : {}),
           kind: normalizeKind(t.kind),
           domain,
+          ...(t.factoryTask?.autonomy ? { autonomy: t.factoryTask.autonomy } : {}),
+          ...(t.factoryTask?.lane !== undefined ? { lane: t.factoryTask.lane } : {}),
+          starterPrompt: t.starter_prompt ?? t.description ?? null,
+          ...(data.value.factory?.nodes.get(t.id)?.display.runnable === undefined
+            ? {}
+            : { runnable: data.value.factory.nodes.get(t.id)!.display.runnable }),
           priority: t.effective_priority ?? t.priority ?? "p2",
           unlocksCount: t.unlocks_count ?? t.unlocks_ids?.length ?? 0,
           ...(t.kind === "lever" ? { coreLever: true } : {}),

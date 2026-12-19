@@ -10,6 +10,7 @@ import type {
   EnvironmentId,
   FactoryRosterSettings,
   FactoryGraphNode,
+  FactoryLineupHistoryItem,
   FactoryOpsStrip,
   FocusItem,
   FocusOverview,
@@ -21,6 +22,7 @@ import type {
 } from "@t3tools/contracts";
 import {
   addToRoster,
+  readdToRoster,
   setRosterSize,
   taskRosterKey,
   threadLockKey,
@@ -48,7 +50,14 @@ export * from "./warRoom.ts";
 const QUICK_TURN_MS = 120_000;
 export const focusLanes = ["blocked", "now", "waiting", "working"] as const;
 export type FocusLane = (typeof focusLanes)[number];
-export type FocusBadgeKind = "review" | "plan" | "start" | "approval" | "needs_you" | "your_turn";
+export type FocusBadgeKind =
+  | "review"
+  | "plan"
+  | "start"
+  | "queued"
+  | "approval"
+  | "needs_you"
+  | "your_turn";
 export type LineupAttentionState = "needs_you" | "your_turn" | "agent_busy" | "unstarted";
 export type FocusMode = "focus" | "all";
 export function preferredWeightedEnvironment(
@@ -177,9 +186,13 @@ export interface FocusThreadRow {
 
 export interface FocusTaskRow {
   readonly kind: "task";
-  readonly badgeKind: "start" | "needs_you";
+  readonly badgeKind: "start" | "queued" | "needs_you";
   readonly taskKind?: FactoryGraphNode["kind"];
   readonly domain?: TaskDomain;
+  readonly autonomy?: FactoryLineupHistoryItem["autonomy"];
+  readonly lane?: FactoryLineupHistoryItem["lane"];
+  readonly starterPrompt?: string | null;
+  readonly runnable?: boolean;
   readonly environmentId: EnvironmentId;
   readonly nodeId: string;
   readonly rosterKey: string;
@@ -244,7 +257,7 @@ export function focusRowKey(row: FocusRow) {
     : scopedThreadKey({ environmentId: row.thread.environmentId, threadId: row.thread.id });
 }
 
-export { taskRosterKey };
+export { readdToRoster, taskRosterKey };
 
 export function boardRoster(
   local: FactoryRosterSettings,
@@ -431,6 +444,8 @@ export function focusBadgeLabel(badgeKind: FocusBadgeKind, resolve: M = mFallbac
       return resolve(msg("Plan"));
     case "start":
       return resolve(msg("Start"));
+    case "queued":
+      return resolve(msg("Queued"));
     case "approval":
       return resolve(msg("Approval"));
     case "needs_you":
@@ -520,6 +535,14 @@ export interface FocusRoster {
 export function rosterHasOpenSlot(roster: FocusRoster) {
   return roster.filled < roster.size;
 }
+export interface FocusLineupHistoryRow extends Omit<
+  FactoryLineupHistoryItem,
+  "environmentId" | "threadId"
+> {
+  readonly environmentId?: EnvironmentId | null;
+  readonly threadId?: ThreadId | null;
+  readonly thread?: EnvironmentThreadShell;
+}
 export interface FocusView {
   readonly roster: FocusRoster;
   readonly watch: readonly CustomerWatchItem[];
@@ -530,6 +553,7 @@ export interface FocusView {
   readonly empty: boolean;
   readonly signIn: readonly EnvironmentId[];
   readonly retry: readonly EnvironmentId[];
+  readonly lineupHistory: readonly FocusLineupHistoryRow[];
 }
 export function pendingDecisions(
   servers: readonly FocusServer[],
@@ -856,6 +880,10 @@ export function selectPersonalTasks(input: {
         badgeKind: "start",
         ...(task.kind ? { taskKind: task.kind } : {}),
         domain: task.domain ?? "personal",
+        ...(task.autonomy ? { autonomy: task.autonomy } : {}),
+        ...(task.lane !== undefined ? { lane: task.lane } : {}),
+        ...(task.starterPrompt !== undefined ? { starterPrompt: task.starterPrompt } : {}),
+        ...(task.runnable !== undefined ? { runnable: task.runnable } : {}),
         environmentId,
         nodeId: task.nodeId,
         rosterKey: taskRosterKey(task.nodeId),
@@ -1222,9 +1250,13 @@ export function selectFocus(input: {
         const priority = focusPriority(task.priority);
         const row: FocusTaskRow = {
           kind: "task",
-          badgeKind: gated ? "needs_you" : "start",
+          badgeKind: gated ? "needs_you" : task.autonomy === "auto" ? "queued" : "start",
           ...(task.kind ? { taskKind: task.kind } : {}),
           domain: task.domain ?? "factory",
+          ...(task.autonomy ? { autonomy: task.autonomy } : {}),
+          ...(task.lane !== undefined ? { lane: task.lane } : {}),
+          ...(task.starterPrompt !== undefined ? { starterPrompt: task.starterPrompt } : {}),
+          ...(task.runnable !== undefined ? { runnable: task.runnable } : {}),
           environmentId,
           nodeId: task.nodeId,
           rosterKey: taskRosterKey(task.nodeId),
@@ -1257,6 +1289,50 @@ export function selectFocus(input: {
     }
   }
   const dealt = dealRoster(candidates, rosterSettings);
+  const historyByNode = new Map<string, FocusLineupHistoryRow>();
+  const historyTimestamp = (values: readonly (string | undefined | null)[]) =>
+    [...values]
+      .filter((value): value is string => !!value)
+      .sort((a, b) => (Date.parse(b) || 0) - (Date.parse(a) || 0))[0];
+  for (const server of input.servers) {
+    if (input.environmentId && server.environmentId !== input.environmentId) continue;
+    for (const item of server.board?.lineupHistory ?? []) {
+      const environmentId = item.environmentId ?? server.environmentId;
+      if (input.environmentId && environmentId !== input.environmentId) continue;
+      if (dealt.roster.keys.has(taskRosterKey(item.nodeId))) continue;
+      const thread = item.threadId
+        ? known.get(
+            scopedThreadKey({
+              environmentId,
+              threadId: item.threadId,
+            }),
+          )
+        : undefined;
+      const lastActivityAt =
+        historyTimestamp([
+          item.lastActivityAt,
+          thread?.latestRun?.completedAt,
+          thread?.updatedAt,
+        ]) ?? item.lastActivityAt;
+      const next: FocusLineupHistoryRow = {
+        ...item,
+        environmentId,
+        ...(thread ? { thread } : {}),
+        lastActivityAt,
+      };
+      const prior = historyByNode.get(item.nodeId);
+      if (
+        !prior ||
+        (Date.parse(next.lastActivityAt) || 0) > (Date.parse(prior.lastActivityAt) || 0)
+      )
+        historyByNode.set(item.nodeId, next);
+    }
+  }
+  const lineupHistory = [...historyByNode.values()].sort(
+    (a, b) =>
+      (Date.parse(b.lastActivityAt) || 0) - (Date.parse(a.lastActivityAt) || 0) ||
+      a.nodeId.localeCompare(b.nodeId),
+  );
   // Task links carry phase but no completion timestamp. Prefer settlement or the last finished run.
   const finishedAt = (thread: EnvironmentThreadShell) =>
     Date.parse(thread.settledAt ?? thread.latestRun?.completedAt ?? thread.updatedAt);
@@ -1362,6 +1438,7 @@ export function selectFocus(input: {
           (s.board && FocusSource.literals.some((key) => sourceDegraded(s, key, hasLiveWorkflows))),
       )
       .map((s) => s.environmentId),
+    lineupHistory,
   };
 }
 

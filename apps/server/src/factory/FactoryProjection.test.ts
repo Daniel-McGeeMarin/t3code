@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import type { API, FactoryClient } from "./FactoryClient.ts";
 import * as FactoryProjection from "./FactoryProjection.ts";
@@ -124,4 +125,67 @@ it.effect("keeps the legacy t3.thread source fallback for pre-origin tasks", () 
       environmentId: "legacy-env",
     });
   }),
+);
+
+it.effect("projects lineup history with thread activity ordering", () =>
+  Effect.gen(function* () {
+    const oldTask = {
+      ...task("old-task", "t3", { kind: "legacy" }),
+      state: "done" as const,
+      done: { outcome: "closed" as const },
+    } as unknown as API["Task"];
+    const newTask = task("new-task", "t3", { kind: "legacy" });
+    const client = {
+      graph: () =>
+        Effect.succeed({
+          nodes: [
+            { ...node(oldTask), threadId: "history-thread", environmentId: "env" },
+            node(newTask),
+          ],
+          completedNodes: [],
+          edges: [],
+          nextCursor: null,
+          updatedAt: time,
+        }),
+      board: () =>
+        Effect.succeed({
+          lineup: {
+            task_ids: [],
+            history: [
+              {
+                task_id: "old-task",
+                first_added_at: "2026-01-01T08:00:00.000Z",
+                last_added_at: "2026-01-01T08:10:00.000Z",
+                last_removed_at: "2026-01-01T09:00:00.000Z",
+                last_reason: "done",
+              },
+              {
+                task_id: "new-task",
+                first_added_at: "2026-01-01T10:00:00.000Z",
+                last_added_at: "2026-01-01T11:00:00.000Z",
+                last_removed_at: null,
+                last_reason: "removed",
+              },
+            ],
+          },
+          lanes: [],
+          factoryRunning: [],
+          autoQueued: 0,
+          escalated: 0,
+          unlaunchableCount: 0,
+        } as unknown as API["Board"]),
+      health: () => Effect.succeed(null),
+    } as unknown as FactoryClient;
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,is_factory,created_at,updated_at,payload_json)
+      VALUES('history-thread','project','history-thread','codex','default','default',1,${time},'2026-01-01T10:30:00.000Z','{}')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+      VALUES('history-message','history-thread',NULL,'user',0,'2026-01-01T10:45:00.000Z','2026-01-01T10:45:00.000Z','{}')`;
+    const snapshot = yield* FactoryProjection.read(client);
+    expect(snapshot.lineupHistory.map((entry) => entry.nodeId)).toEqual(["new-task", "old-task"]);
+    expect(snapshot.lineupHistory[1]).toMatchObject({
+      threadId: "history-thread",
+      lastActivityAt: "2026-01-01T10:45:00.000Z",
+    });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

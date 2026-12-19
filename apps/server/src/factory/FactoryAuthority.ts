@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type { ThreadId } from "@t3tools/contracts";
 import { OwnershipLoss } from "../serverActivation.ts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { FactoryClient, type API } from "./FactoryClient.ts";
@@ -239,6 +240,8 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     note?: string,
   ) => Resolution;
   let resolveAndon: AndonHandler | undefined;
+  type ClaimTask = (taskId: string) => Effect.Effect<ThreadId | null, FactoryError>;
+  let claimTask: ClaimTask | undefined;
   const resolve = Effect.fn("Factory.resolveGate")(function* (
     current: API["Task"],
     option: string,
@@ -442,6 +445,10 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     onAndonResolution: (handler: AndonHandler) => {
       resolveAndon = handler;
     },
+    registerClaimTask: (handler: ClaimTask) => {
+      claimTask = handler;
+    },
+    claimTask: (taskId: string) => (claimTask ? claimTask(taskId) : Effect.succeed(null)),
     resolve,
     alreadyFixed,
     closeNoChange,

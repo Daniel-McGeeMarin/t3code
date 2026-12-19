@@ -185,6 +185,73 @@ const live = (data = board()): FocusServer => ({
 });
 
 describe("Focus", () => {
+  it("labels automatic tasks queued and merges lineup history outside the active roster", () => {
+    const historyThread = {
+      ...shell("history-thread"),
+      updatedAt: "2026-12-14T10:20:00.000Z",
+    };
+    const history = {
+      nodeId: "history-task",
+      title: "History task",
+      state: "done" as const,
+      autonomy: "human" as const,
+      lane: "repair" as const,
+      priority: "p1",
+      project: null,
+      starterPrompt: null,
+      threadId: historyThread.id,
+      environmentId: a,
+      firstAddedAt: "2026-12-14T09:00:00.000Z",
+      lastAddedAt: "2026-12-14T09:10:00.000Z",
+      lastRemovedAt: "2026-12-14T09:30:00.000Z",
+      lastReason: "done" as const,
+      lastActivityAt: "2026-12-14T09:30:00.000Z",
+      updatedAt: "2026-12-14T09:20:00.000Z",
+      revision: 1,
+    };
+    const task = (nodeId: string, autonomy: "auto" | "human") => ({
+      environmentId: a,
+      nodeId,
+      title: nodeId,
+      domain: "factory" as const,
+      kind: "task" as const,
+      autonomy,
+      lane: "product" as const,
+      starterPrompt: "Prompt",
+      runnable: true,
+      priority: "p1",
+      unlocksCount: 0,
+      mode: "ship" as const,
+      starterReady: true,
+      project: null,
+      deadlineAt: null,
+      updatedAt: now,
+      revision: 1,
+    });
+    const view = selectFocus({
+      servers: [
+        live({
+          ...board(),
+          readyTasks: [task("automatic", "auto"), task("interactive", "human")],
+          lineupHistory: [history],
+        }),
+        live({ ...board(b), lineupHistory: [history] }),
+      ],
+      threads: [historyThread],
+      now,
+      roster: { ...lineup, size: 1, locked: [taskRosterKey("interactive")] },
+    });
+    const rows = [...view.shelves.now.rows, ...view.shelves.waiting.rows];
+    expect(rows.find((row) => row.kind === "task" && row.nodeId === "automatic")?.badgeKind).toBe(
+      "queued",
+    );
+    expect(rows.find((row) => row.kind === "task" && row.nodeId === "interactive")?.badgeKind).toBe(
+      "start",
+    );
+    expect(view.lineupHistory.map((row) => row.nodeId)).toEqual(["history-task"]);
+    expect(view.lineupHistory[0]?.thread?.id).toBe(historyThread.id);
+  });
+
   it("offers regeneration only for idle automatically started open Factory chats", () => {
     const chat = shell("chat");
     const automatic = {

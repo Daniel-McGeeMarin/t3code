@@ -434,6 +434,10 @@ export const FocusTask = Schema.Struct({
   landmark: Schema.optionalKey(Schema.String),
   kind: Schema.optionalKey(kind),
   domain: Schema.optionalKey(TaskDomain),
+  autonomy: Schema.optionalKey(Schema.Literals(["auto", "human", "unclassified"])),
+  lane: Schema.optionalKey(Schema.NullOr(Schema.Literals(["repair", "product", "hardening"]))),
+  starterPrompt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  runnable: Schema.optionalKey(Schema.Boolean),
   priority: Schema.String,
   unlocksCount: Schema.Int,
   coreLever: Schema.optionalKey(Schema.Boolean),
@@ -446,6 +450,36 @@ export const FocusTask = Schema.Struct({
   revision: Schema.NullOr(Schema.Union([Schema.Int, Schema.String])),
 });
 export type FocusTask = typeof FocusTask.Type;
+export const FactoryLineupHistoryReason = Schema.Literals([
+  "added",
+  "removed",
+  "done",
+  "parked",
+  "trashed",
+]);
+export type FactoryLineupHistoryReason = typeof FactoryLineupHistoryReason.Type;
+export const FactoryLineupHistoryItem = Schema.Struct({
+  nodeId: Schema.NonEmptyString,
+  title: Schema.String,
+  landmark: Schema.optionalKey(Schema.String),
+  state: Schema.Literals(["received", "ready", "running", "shipped", "done", "parked", "trashed"]),
+  doneOutcome: Schema.optionalKey(Schema.Literals(["merged", "closed", "superseded", "waived"])),
+  autonomy: Schema.optionalKey(Schema.Literals(["auto", "human", "unclassified"])),
+  lane: Schema.optionalKey(Schema.NullOr(Schema.Literals(["repair", "product", "hardening"]))),
+  priority: Schema.optionalKey(Schema.String),
+  project: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  starterPrompt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  threadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
+  environmentId: Schema.optionalKey(Schema.NullOr(EnvironmentId)),
+  firstAddedAt: Schema.String,
+  lastAddedAt: Schema.String,
+  lastRemovedAt: Schema.NullOr(Schema.String),
+  lastReason: FactoryLineupHistoryReason,
+  lastActivityAt: Schema.String,
+  updatedAt: Schema.String,
+  revision: Schema.NullOr(Schema.Union([Schema.Int, Schema.String])),
+});
+export type FactoryLineupHistoryItem = typeof FactoryLineupHistoryItem.Type;
 export const PipelineHealthItem = Schema.Struct({
   key: Schema.NonEmptyString,
   title: Schema.String,
@@ -510,6 +544,7 @@ export const FactoryOpsStrip = Schema.Struct({
       lineup: Schema.Array(Schema.String),
     }),
   ),
+  lineupHistory: Schema.optionalKey(Schema.Array(FactoryLineupHistoryItem)),
   stages: Schema.optionalKey(Schema.Array(FocusStage)),
   factoryThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
   planActions: Schema.optionalKey(Schema.Array(FocusItem)),

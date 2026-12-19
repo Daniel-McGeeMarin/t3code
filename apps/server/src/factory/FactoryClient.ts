@@ -130,6 +130,21 @@ export class FactoryClient {
   board() {
     return this.request<API["Board"]>("board");
   }
+  lineupHistory(params?: {
+    q?: string;
+    limit?: number;
+    cursor?: string;
+    include_active?: boolean;
+  }) {
+    const query = new URLSearchParams();
+    if (params?.q !== undefined) query.set("q", params.q);
+    if (params?.limit !== undefined) query.set("limit", String(params.limit));
+    if (params?.cursor !== undefined) query.set("cursor", params.cursor);
+    if (params?.include_active !== undefined)
+      query.set("include_active", String(params.include_active));
+    const suffix = query.toString();
+    return this.request<API["LineupHistoryPage"]>(`lineup/history${suffix ? "?" + suffix : ""}`);
+  }
   graph(cursor?: string, includeTrashed = false) {
     const params = new URLSearchParams();
     if (cursor) {

@@ -3580,6 +3580,50 @@ it.effect("approves an unapproved human task when Start is requested", () =>
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("edits a human starter prompt and claims the task immediately", () =>
+  Effect.gen(function* () {
+    const task = {
+      id: "interactive",
+      revision: 6,
+      state: "received",
+      autonomy: "human",
+      brief: "Old prompt",
+      human_approved_at: null,
+      human_approved_by: null,
+    };
+    const edits: unknown[] = [];
+    const transitions: unknown[] = [];
+    const url = yield* serveFactory((req, text) => {
+      const send = HttpServerResponse.jsonUnsafe;
+      if (req.url === "/v1/tasks/interactive" && req.method === "PATCH") {
+        edits.push(JSON.parse(text));
+        task.brief = "New prompt";
+        task.revision++;
+        return send(task);
+      }
+      if (req.url === "/v1/tasks/interactive") return send(task);
+      if (req.url === "/v1/tasks/interactive/transition") {
+        transitions.push(JSON.parse(text));
+        return send({ ...task, state: "ready", human_approved_at: time });
+      }
+      return send({}, { status: 404 });
+    });
+    const client = new FactoryClient(url, "operator");
+    const factory = yield* Authority.make(client, environmentId, 1, environmentId, client);
+    factory.registerClaimTask(() => Effect.succeed(ThreadId.make("claimed-thread")));
+    const { ops } = yield* setup.pipe(Effect.provideService(Authority.FactoryAuthority, factory));
+    const result = yield* ops.graphAction({
+      action: "start",
+      environmentId,
+      nodeId: "interactive",
+      starterPrompt: " New prompt ",
+    });
+    expect(result).toMatchObject({ nodeId: "interactive", threadId: "claimed-thread" });
+    expect(edits).toEqual([{ expected_revision: 6, brief: "New prompt" }]);
+    expect(transitions).toEqual([{ expected_revision: 7, state: "ready", approve: true }]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("moves a running Factory task to trash, stops its worker, and restores it parked", () =>
   Effect.gen(function* () {
     const task = { id: "job", revision: 6, state: "running", autonomy: "auto" };
@@ -3738,6 +3782,14 @@ it.effect(
         id: "past",
         parentId: null,
         task: { ...shipped.task, id: "past", state: "done", done: { outcome: "merged" } },
+        updatedAt: "2026-01-01T09:00:00.000Z",
+      };
+      const doneNew = {
+        ...done,
+        id: "past-new",
+        title: "Past new",
+        task: { ...done.task, id: "past-new" },
+        updatedAt: "2026-01-01T10:00:00.000Z",
       };
       const triage = {
         ...running,
@@ -3775,7 +3827,7 @@ it.effect(
           case "GET /v1/graph?cursor=next%2Fpage&limit=500&include_trashed=true":
             return send({
               nodes: [shipped],
-              completedNodes: [done],
+              completedNodes: [done, doneNew],
               edges: [{ from: "eng", to: "ship", kind: "parent" }],
               nextCursor: null,
             });
@@ -3930,6 +3982,14 @@ it.effect(
           (n) => n.id,
         ),
       ).toEqual(["eng"]);
+      expect(
+        (yield* ops.searchTasks({
+          environmentId,
+          domain: "factory",
+          status: "done",
+          q: "past",
+        })).items.map((n) => n.id),
+      ).toEqual(["past-new", "past"]);
       expect(requests).toHaveLength(4);
       expect(requests.every((r) => r.auth === "Bearer worker")).toBe(true);
       const decode = Schema.decodeUnknownEffect(FactoryGraphAction);
