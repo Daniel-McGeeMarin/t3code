@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { OwnershipLoss } from "../serverActivation.ts";
 import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import { invalid } from "./ThreadLedger.ts";
 import * as TestClock from "effect/testing/TestClock";
 import * as Sqlite from "../persistence/Sqlite.ts";
@@ -69,6 +70,11 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
   operator = false,
   engine?: OrchestratorV2Shape,
   slots = 1,
+  launchProbe?: {
+    started: Deferred.Deferred<void>;
+    release: Deferred.Deferred<void>;
+    current: { value: number; max: number };
+  },
 ) {
   const sql = yield* SqlClient.SqlClient;
   const requests: { path: string; body: Record<string, unknown>; auth: string | undefined }[] = [];
@@ -84,6 +90,8 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
     uncertain: false,
     noWork: false,
     claimLeaseId: lease.lease_id,
+    claimLeaseIds: [] as string[],
+    batchStatus: 200,
     shipped: false,
     lane: "repair",
     sourceKind: "manual",
@@ -106,6 +114,30 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
           lease_expires_at: deadline,
         })),
       });
+    if (path.startsWith("/v1/tasks/batch")) {
+      if (control.batchStatus !== 200)
+        return send({ message: "Batch endpoint unavailable" }, { status: control.batchStatus });
+      if (control.failTask) return send({ message: "Factory task unavailable" }, { status: 503 });
+      return send({
+        items: [
+          {
+            ...lease.task,
+            revision: control.revision,
+            lane: control.lane,
+            source_kind: control.sourceKind,
+            gate: control.gate
+              ? {
+                  kind: "andon",
+                  task_revision: control.revision,
+                  options: [{ id: "go", effect: "resume" }],
+                }
+              : null,
+          },
+        ],
+        missing_ids: [],
+        coalesced_into: {},
+      });
+    }
     if (path.endsWith("/gate") || path.endsWith("/gate/resolve")) {
       control.gate = path.endsWith("/gate");
       control.revision++;
@@ -136,7 +168,7 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
       }
       return send({
         ...lease,
-        lease_id: control.claimLeaseId,
+        lease_id: control.claimLeaseIds.shift() ?? control.claimLeaseId,
         task: { ...lease.task, lane: control.lane, source_kind: control.sourceKind },
       });
     }
@@ -196,6 +228,14 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
     (b) =>
       Effect.gen(function* () {
         launched.push(b);
+        if (launchProbe) {
+          launchProbe.current.value++;
+          launchProbe.current.max = Math.max(launchProbe.current.max, launchProbe.current.value);
+          if (launchProbe.current.value === 2)
+            yield* Deferred.succeed(launchProbe.started, undefined);
+          yield* Deferred.await(launchProbe.release);
+          launchProbe.current.value--;
+        }
         expect((yield* factory.binding(b.thread_id))?.state).toBe("launching");
         if (engine) {
           yield* engine
@@ -322,6 +362,49 @@ it.effect("keeps an un-gated active lease enforcing its slot after restart", () 
     const before = requests.filter((r) => r.path.endsWith("/claim")).length;
     yield* restart.runner.tick();
     expect(requests.filter((r) => r.path.endsWith("/claim"))).toHaveLength(before);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("uses one batch task read for active leases", () =>
+  Effect.gen(function* () {
+    const fixture = yield* setup;
+    yield* fixture.runner.tick();
+    yield* TestClock.adjust("44 seconds");
+    const before = fixture.requests.length;
+    yield* fixture.runner.tick();
+    const requests = fixture.requests.slice(before);
+    expect(requests.filter((r) => r.path.startsWith("/v1/tasks/batch"))).toHaveLength(1);
+    expect(requests.filter((r) => r.path === "/v1/tasks/example")).toHaveLength(0);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect.each([403, 404] as const)("falls back to a task read when batch returns %s", (status) =>
+  Effect.gen(function* () {
+    const fixture = yield* setup;
+    yield* fixture.runner.tick();
+    fixture.control.batchStatus = status;
+    yield* TestClock.adjust("44 seconds");
+    const before = fixture.requests.length;
+    yield* fixture.runner.tick();
+    const requests = fixture.requests.slice(before);
+    expect(requests.filter((r) => r.path.startsWith("/v1/tasks/batch"))).toHaveLength(1);
+    expect(requests.filter((r) => r.path === "/v1/tasks/example")).toHaveLength(1);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("launches multiple claimed leases concurrently", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const current = { value: 0, max: 0 };
+    const fixture = yield* makeSetup(false, undefined, 2, { started, release, current });
+    fixture.control.claimLeaseIds = ["lease-a", "lease-b"];
+    const fiber = yield* Effect.forkChild(fixture.runner.tick());
+    yield* Deferred.await(started);
+    expect(current.max).toBe(2);
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(fiber);
+    expect(fixture.launched).toHaveLength(2);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
@@ -477,7 +560,7 @@ it.effect("binds before launch, replays a lost heartbeat and applies each comman
     expect(commands).toMatchObject([{ type: "message.dispatch", text: "Inspect dependencies." }]);
     yield* TestClock.adjust("44 seconds");
     yield* runner.tick();
-    expect(requests.slice(4).map((r) => r.path)).toEqual(["/v1/tasks/example"]);
+    expect(requests.slice(4).map((r) => r.path)).toEqual(["/v1/tasks/batch?ids=example"]);
     yield* TestClock.adjust("16 seconds");
     control.failHeartbeat = true;
     yield* runner.tick();
@@ -491,7 +574,7 @@ it.effect("binds before launch, replays a lost heartbeat and applies each comman
     expect(requests.at(-3)?.body).toMatchObject({
       leases: [{ lease_id: "lease-2", thread_id: launched[0]!.thread_id, fencing_token: 49 }],
     });
-    expect(requests.at(-2)?.body).toEqual(pending);
+    expect(requests.filter((r) => r.path.endsWith("/heartbeat")).at(-1)?.body).toEqual(pending);
     expect(commands).toHaveLength(1);
     control.commands = [{ command_id: "stop", kind: "cancel", reason: "Operator stopped" }];
     yield* TestClock.adjust("60 seconds");

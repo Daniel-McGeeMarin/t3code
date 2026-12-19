@@ -357,12 +357,14 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
         (Date.parse(b.lastActivityAt) || 0) - (Date.parse(a.lastActivityAt) || 0) ||
         a.nodeId.localeCompare(b.nodeId),
     );
-  const slots = board
-    ? {
-        used: board.lanes.reduce((n, l) => n + l.occupied, 0),
-        cap: board.lanes.reduce((n, l) => n + l.capacity, 0),
-      }
-    : { used: null, cap: null };
+  const pool = health?.pool ?? board?.pool;
+  const slots =
+    board || pool
+      ? {
+          used: pool?.occupied ?? board?.lanes.reduce((n, l) => n + l.occupied, 0) ?? 0,
+          cap: pool?.global_capacity ?? board?.lanes.reduce((n, l) => n + l.capacity, 0) ?? 0,
+        }
+      : { used: null, cap: null };
   return {
     nodes,
     trashed,

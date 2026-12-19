@@ -110,8 +110,8 @@ const legacyBranchBaseConfigKey = (branch: string) => `branch.${branch}.gh-merge
 const isAliasOfUpstreamHead = (branch: string, upstreamBranch: string, upstreamRef: string) =>
   branch === upstreamBranch ||
   (branch.endsWith(`/${upstreamBranch}`) && upstreamRef.endsWith(`/${branch}`));
-const gitProcesses = Semaphore.makeUnsafe(8);
-const backgroundGitProcesses = Semaphore.makeUnsafe(2);
+const gitProcesses = Semaphore.makeUnsafe(16);
+const backgroundGitProcesses = Semaphore.makeUnsafe(4);
 // The fetch before `git worktree add` downloads everything the remote gained since
 // the last fetch; on busy repositories that alone outlasts the 30s default.
 const FETCH_REMOTE_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));

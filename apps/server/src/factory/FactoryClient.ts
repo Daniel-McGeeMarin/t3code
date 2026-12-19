@@ -78,6 +78,10 @@ export class FactoryClient {
   task(task: string) {
     return this.request<API["Task"]>(`tasks/${id(task)}`);
   }
+  tasksBatch(ids: readonly string[]) {
+    const query = new URLSearchParams({ ids: ids.join(",") });
+    return this.request<API["Batch"]>(`tasks/batch?${query.toString()}`);
+  }
   edit(task: string, body: API["TaskEdit"]) {
     return this.request<API["Task"]>(`tasks/${id(task)}`, body, "PATCH");
   }

@@ -134,8 +134,13 @@ export const make = Effect.fn("FactoryLiveness.make")(function* (
     );
   });
 
-  const inspect = Effect.fn("Factory.inspect")(function* (b: Binding, w: Watch) {
-    const task = yield* factory.client.task(b.factory_task_id);
+  type TaskSnapshot = API["Task"] | API["HeartbeatTask"];
+  const inspect = Effect.fn("Factory.inspect")(function* (
+    b: Binding,
+    w: Watch,
+    prefetchedTask?: TaskSnapshot,
+  ) {
+    const task = prefetchedTask ?? (yield* factory.client.task(b.factory_task_id));
     if (task.id !== b.factory_task_id) return yield* invalid("Unexpected Factory task.");
     if (task.gate) {
       w.gate = { kind: task.gate.kind, task_revision: task.gate.task_revision };
@@ -184,7 +189,9 @@ export const make = Effect.fn("FactoryLiveness.make")(function* (
       const [sent] =
         yield* sql`SELECT 1 FROM orchestration_command_receipts WHERE command_id=${key} AND status='accepted'`;
       if (!sent) {
-        yield* send(b, key, canCloseNoChange(task) ? `${nudge}\n${closeNoChangeGuidance}` : nudge);
+        const closeGuidance =
+          "lane" in task && "source_kind" in task && canCloseNoChange(task as API["Task"]);
+        yield* send(b, key, closeGuidance ? `${nudge}\n${closeNoChangeGuidance}` : nudge);
         w.nudgedRunId = run.run_id;
         return;
       }
@@ -202,9 +209,9 @@ export const make = Effect.fn("FactoryLiveness.make")(function* (
     delete w.idle;
   });
   return {
-    poll: (b: Binding) => {
+    poll: (b: Binding, prefetchedTask?: TaskSnapshot) => {
       const w = watch(b);
-      return w.lock.withPermit(inspect(b, w));
+      return w.lock.withPermit(inspect(b, w, prefetchedTask));
     },
     occupied: (b: Binding) =>
       (b.state === "active" || b.state === "launching" || b.state === "cancelling") &&

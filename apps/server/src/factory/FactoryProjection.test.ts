@@ -127,6 +127,42 @@ it.effect("keeps the legacy t3.thread source fallback for pre-origin tasks", () 
   }),
 );
 
+it.effect("projects pool capacity ahead of the sum of lane capacities", () =>
+  Effect.gen(function* () {
+    const client = {
+      graph: () =>
+        Effect.succeed({
+          nodes: [],
+          completedNodes: [],
+          edges: [],
+          nextCursor: null,
+          updatedAt: time,
+        }),
+      board: () =>
+        Effect.succeed({
+          lanes: [{ lane: "product", capacity: 1, occupied: 1, runnable: 0, revision: 1 }],
+          pool: {
+            global_capacity: 8,
+            repair_reserve: 1,
+            occupied: 3,
+            repair_occupied: 0,
+            available_for_repair: 1,
+            available_for_any: 5,
+            revision: 1,
+          },
+          lineup: { task_ids: [] },
+          factoryRunning: [],
+          autoQueued: 0,
+          escalated: 0,
+          unlaunchableCount: 0,
+        } as unknown as API["Board"]),
+      health: () => Effect.succeed(null),
+    } as unknown as FactoryClient;
+    const snapshot = yield* FactoryProjection.read(client);
+    expect(snapshot.slots).toEqual({ used: 3, cap: 8 });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("projects lineup history with thread activity ordering", () =>
   Effect.gen(function* () {
     const oldTask = {

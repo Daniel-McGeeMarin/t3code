@@ -4,16 +4,22 @@ import * as Schema from "effect/Schema";
 import { CommandId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Random from "effect/Random";
+import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodePath from "@effect/platform-node/NodePath";
 import type { OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ServerConfig from "../config.ts";
 import { digest } from "./BoardProjection.ts";
 import { proof, variables, type Authority, type Binding } from "./FactoryAuthority.ts";
 import type { API } from "./FactoryClient.ts";
 import * as Liveness from "./FactoryLiveness.ts";
 import * as Progress from "./FactoryProgress.ts";
+import * as WorktreePruner from "./FactoryWorktreePruner.ts";
 import { makeLaunchDefaults } from "./GraphActions.ts";
 import { encodeJson, FactoryError, invalid } from "./ThreadLedger.ts";
 
@@ -140,6 +146,12 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
   const { client, identity } = factory;
   const { observe, live } = yield* Progress.make;
   const liveness = yield* Liveness.make(factory, dispatch, live, idleGraceMs);
+  const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const pruner = Option.isSome(config)
+    ? yield* WorktreePruner.make(config.value.worktreesDir).pipe(
+        Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer)),
+      )
+    : undefined;
   const next = new Map<string, number>();
   let claimId: string | undefined;
 
@@ -242,11 +254,13 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
         b.lease_id,
         (yield* Clock.currentTimeMillis) + 45000 + Math.floor((yield* Random.next) * 10001),
       );
+    return reply.task?.id === b.factory_task_id ? reply.task : undefined;
   });
   const failures = new Map<string, { count: number; retryAt: number }>();
   const service = Effect.fn("Factory.serviceLease", { attributes: routineSpan })(function* (
     b: Binding,
     claimed: boolean,
+    prefetchedTask?: API["Task"] | API["HeartbeatTask"],
   ) {
     yield* factory.checkOwner;
     if (b.state === "revoked") {
@@ -275,18 +289,22 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
         }),
       );
     }
-    if ((next.get(b.lease_id) ?? 0) <= (yield* Clock.currentTimeMillis)) yield* heartbeat(b);
+    const heartbeatTask =
+      (next.get(b.lease_id) ?? 0) <= (yield* Clock.currentTimeMillis)
+        ? yield* heartbeat(b)
+        : undefined;
     if (
       b.state === "active" &&
       factory.connected() &&
       !factory.uncertain(b.lease_id) &&
       (yield* factory.binding(b.thread_id))?.state === "active"
     )
-      yield* liveness.poll(b);
+      yield* liveness.poll(b, heartbeatTask ?? prefetchedTask);
   });
   const isolated = Effect.fn("Factory.serviceOne", { attributes: routineSpan })(function* (
     b: Binding,
     claimed = false,
+    prefetchedTask?: API["Task"] | API["HeartbeatTask"],
   ) {
     const prior = failures.get(b.lease_id);
     if (
@@ -294,7 +312,7 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
       (prior && b.state !== "revoked" && prior.retryAt > (yield* Clock.currentTimeMillis))
     )
       return;
-    return yield* service(b, claimed).pipe(
+    return yield* service(b, claimed, prefetchedTask).pipe(
       Effect.tap(() => Effect.sync(() => failures.delete(b.lease_id))),
       Effect.as(true),
       Effect.catchCause((cause) =>
@@ -406,12 +424,37 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
       liveness.prune(ids);
       for (const leaseId of next.keys()) if (!ids.has(leaseId)) next.delete(leaseId);
       for (const id of failures.keys()) if (!ids.has(id)) failures.delete(id);
-      yield* Effect.forEach(rows, (row) => isolated(row), { concurrency: 4, discard: true });
+      const activeRows = rows.filter((row) => row.state === "active");
+      const prefetched = new Map<string, API["Task"]>();
+      if (activeRows.length) {
+        const batch = yield* client.tasksBatch(activeRows.map((row) => row.factory_task_id)).pipe(
+          Effect.map(
+            (result) =>
+              new Map(
+                (Array.isArray(result.items) ? result.items : []).map(
+                  (task) => [task.id, task] as const,
+                ),
+              ),
+          ),
+          Effect.catchTags({
+            FactoryError: () => Effect.succeed(new Map<string, API["Task"]>()),
+          }),
+        );
+        for (const row of activeRows) {
+          const task = batch.get(row.factory_task_id);
+          if (task) prefetched.set(row.lease_id, task);
+        }
+      }
+      yield* Effect.forEach(rows, (row) => isolated(row, false, prefetched.get(row.lease_id)), {
+        concurrency: Math.min(16, Math.max(4, factory.slots)),
+        discard: true,
+      });
       if (factory.draining()) return;
       // Service calls may have stopped revoked/cancelling leases. Re-read the
       // durable inventory before enforcing slots so a stale snapshot cannot
       // keep a freed lane occupied.
       const current = yield* factory.inventory;
+      const claimedBindings: Binding[] = [];
       for (
         let i = current.filter(liveness.occupied).length;
         i < factory.slots && factory.connected() && !factory.draining();
@@ -434,9 +477,25 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
         }
         const b = yield* insertClaim(lease);
         claimId = undefined;
-        if (!b || !factory.connected() || factory.draining()) break;
-        yield* isolated(b, true);
+        if (!b) continue;
+        if (!factory.connected() || factory.draining()) break;
+        claimedBindings.push(b);
       }
+      if (claimedBindings.length)
+        yield* Effect.forEach(claimedBindings, (b) => isolated(b, true), {
+          concurrency: Math.min(8, Math.max(2, factory.slots)),
+          discard: true,
+        });
+      if (pruner && (yield* Clock.currentTimeMillis) - pruner.lastSweep >= 60_000)
+        yield* Effect.forkDetach(
+          pruner
+            .sweep()
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Factory worktree pruning failed", { cause }),
+              ),
+            ),
+        );
     },
     Effect.onError(() => Effect.sync(factory.disconnect)),
   );
