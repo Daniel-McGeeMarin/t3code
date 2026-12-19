@@ -31,7 +31,7 @@ type Run = NonNullable<Effect.Success<ReturnType<Live>>>;
 export const needsStop = (run: Run | undefined) =>
   !!run &&
   (!!run.tool ||
-    !!run.waiting ||
+    !!run.background_waiting ||
     ["preparing", "starting", "running", "waiting"].includes(run.status ?? ""));
 
 const idle = (run: Run) =>
@@ -135,8 +135,6 @@ export const make = Effect.fn("FactoryLiveness.make")(function* (
   });
 
   const inspect = Effect.fn("Factory.inspect")(function* (b: Binding, w: Watch) {
-    const run = yield* live(b.thread_id);
-    if (!run) return;
     const task = yield* factory.client.task(b.factory_task_id);
     if (task.id !== b.factory_task_id) return yield* invalid("Unexpected Factory task.");
     if (task.gate) {
@@ -146,6 +144,8 @@ export const make = Effect.fn("FactoryLiveness.make")(function* (
       return;
     }
     if (task.gate !== null || task.state !== "running") return;
+    const run = yield* live(b.thread_id);
+    if (!run) return;
     const cleared = w.gate;
     delete w.gate;
     if (cleared?.kind === "andon" && task.revision > cleared.task_revision)
@@ -206,7 +206,9 @@ export const make = Effect.fn("FactoryLiveness.make")(function* (
       const w = watch(b);
       return w.lock.withPermit(inspect(b, w));
     },
-    occupied: (b: Binding) => !watches.get(b.lease_id)?.gate,
+    occupied: (b: Binding) =>
+      (b.state === "active" || b.state === "launching" || b.state === "cancelling") &&
+      !watches.get(b.lease_id)?.gate,
     prune: (ids: Set<string>) => {
       for (const id of watches.keys()) if (!ids.has(id)) watches.delete(id);
     },

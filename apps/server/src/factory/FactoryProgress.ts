@@ -46,6 +46,7 @@ export const makeLive = Effect.gen(function* () {
       status: string | null;
       completed_at: string | null;
       tool: number;
+      background_waiting: number;
       waiting: number;
       cwd: string | null;
       checkpoint: string | null;
@@ -53,6 +54,17 @@ export const makeLive = Effect.gen(function* () {
       SELECT r.run_id,r.status,r.completed_at,json_extract(t.payload_json,'$.worktreePath') cwd,
         EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=t.thread_id
           AND type IN ('dynamic_tool','command_execution') AND status IN ('pending','running','waiting')) tool,
+        (EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=t.thread_id
+           AND effect_type='provider-runtime.continue' AND status IN ('pending','running')) OR
+         EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id AND status='queued') OR
+         EXISTS(SELECT 1 FROM orchestration_v2_projection_subagents s WHERE s.thread_id=t.thread_id AND (
+           s.status IN ('pending','running','waiting') OR s.completion_delivery_state IN ('pending','claimed') OR
+           EXISTS(SELECT 1 FROM orchestration_v2_projection_runs child WHERE child.thread_id=s.child_thread_id
+             AND child.status IN ('queued','preparing','starting','running','waiting')))) OR
+         EXISTS(SELECT 1 FROM orchestration_v2_projection_provider_threads p,
+           json_each(p.payload_json,'$.pendingBackgroundTasks') job WHERE p.thread_id=t.thread_id AND
+           (json_extract(job.value,'$.kind') IN ('subagent','background_task') OR json_extract(job.value,'$.awaited')=1)) OR
+         EXISTS(SELECT 1 FROM orchestration_v2_projection_runtime_requests WHERE thread_id=t.thread_id AND status='pending')) background_waiting,
         (EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=t.thread_id
            AND effect_type='provider-runtime.continue' AND status IN ('pending','running')) OR
          EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id AND status='queued') OR

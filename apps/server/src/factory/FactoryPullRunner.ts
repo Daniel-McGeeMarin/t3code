@@ -329,8 +329,12 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
       for (const id of failures.keys()) if (!ids.has(id)) failures.delete(id);
       yield* Effect.forEach(rows, (row) => isolated(row), { concurrency: 4, discard: true });
       if (factory.draining()) return;
+      // Service calls may have stopped revoked/cancelling leases. Re-read the
+      // durable inventory before enforcing slots so a stale snapshot cannot
+      // keep a freed lane occupied.
+      const current = yield* factory.inventory;
       for (
-        let i = rows.filter(liveness.occupied).length;
+        let i = current.filter(liveness.occupied).length;
         i < factory.slots && factory.connected() && !factory.draining();
         i++
       ) {

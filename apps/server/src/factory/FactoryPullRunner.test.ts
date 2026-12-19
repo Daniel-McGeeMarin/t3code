@@ -68,6 +68,7 @@ const ship = { intent_id: "intent", pr_number: 1, pr_url: "https://example.test/
 const makeSetup = Effect.fn("FactoryTest.setup")(function* (
   operator = false,
   engine?: OrchestratorV2Shape,
+  slots = 1,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const requests: { path: string; body: Record<string, unknown>; auth: string | undefined }[] = [];
@@ -79,8 +80,10 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
     validate: "owned",
     expires: deadline,
     failHeartbeat: false,
+    failTask: false,
     uncertain: false,
     noWork: false,
+    claimLeaseId: lease.lease_id,
     shipped: false,
     lane: "repair",
     sourceKind: "manual",
@@ -110,7 +113,8 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
     if (
       path.startsWith("/v1/tasks/example") &&
       (path === "/v1/tasks/example" || path.includes("/gate"))
-    )
+    ) {
+      if (control.failTask) return send({ message: "Factory task unavailable" }, { status: 503 });
       return send({
         ...lease.task,
         revision: control.revision,
@@ -124,6 +128,7 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
             }
           : null,
       });
+    }
     if (path === "/v1/tasks/broken") return send({ ...lease.task, id: "broken" });
     if (path.endsWith("/claim")) {
       if (control.noWork) {
@@ -131,6 +136,7 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
       }
       return send({
         ...lease,
+        lease_id: control.claimLeaseId,
         task: { ...lease.task, lane: control.lane, source_kind: control.sourceKind },
       });
     }
@@ -174,7 +180,7 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
   const factory = yield* Authority.make(
     client,
     environmentId,
-    1,
+    slots,
     environmentId,
     operator ? client : undefined,
   );
@@ -230,6 +236,94 @@ const worker = Effect.gen(function* () {
   const gates = () => requests.filter((r) => r.path.endsWith("/gate"));
   return { ...fixture, id, turn, gates };
 });
+
+it.effect("drains revoked idle leases before recounting slots", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeSetup(false, undefined, 1);
+    const { runner, control, launched, requests, sql, factory } = fixture;
+    yield* runner.tick();
+    const id = launched[0]!.thread_id;
+    yield* sql`INSERT INTO thread_stages(thread_id,stage,verdict,what_changed,risk,updated_at)
+      VALUES(${id},'review','done','done','none',${time})`;
+    yield* sql`UPDATE factory_leases SET state='revoked' WHERE thread_id=${id}`;
+    control.claimLeaseId = "lease-3";
+    yield* runner.tick();
+    expect((yield* factory.binding(id))?.state).toBe("stopped");
+    expect(requests.filter((r) => r.path.endsWith("/claim"))).toHaveLength(2);
+    expect(launched).toHaveLength(2);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("drains a revoked lease whose thread row is absent", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeSetup(false, undefined, 1);
+    const { runner, control, requests, sql, factory } = fixture;
+    yield* runner.tick();
+    yield* sql`UPDATE factory_leases SET thread_id='revoked-without-thread', state='revoked'`;
+    control.noWork = true;
+    const before = requests.filter((r) => r.path.endsWith("/claim")).length;
+    yield* runner.tick();
+    expect((yield* factory.binding("revoked-without-thread"))?.state).toBe("stopped");
+    expect(requests.filter((r) => r.path.endsWith("/claim"))).toHaveLength(before + 1);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("counts an un-gated launching lease toward its slot", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeSetup(false, undefined, 1);
+    const { runner, control, requests, sql, launched } = fixture;
+    control.noWork = true;
+    yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,lease_json)
+      VALUES('launching',${environmentId},'example','lease-existing',49,2,'auto','work/example-2',${JSON.stringify(lease)})`;
+    yield* runner.tick();
+    expect(launched).toHaveLength(1);
+    expect(requests.filter((r) => r.path.endsWith("/claim"))).toHaveLength(0);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("does not consume a slot for a gated active lease after restart without a live run", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeSetup(false, undefined, 1);
+    const { runner, client, control, requests, sql } = fixture;
+    yield* runner.tick();
+    control.gate = true;
+    control.noWork = true;
+    yield* sql`UPDATE factory_leases SET thread_id='missing-live'`;
+    const restart = yield* restartRunner(client);
+    const before = requests.filter((r) => r.path.endsWith("/claim")).length;
+    yield* restart.runner.tick();
+    expect(requests.filter((r) => r.path.endsWith("/claim"))).toHaveLength(before + 1);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("keeps a gated lease free across a failed liveness poll", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeSetup(false, undefined, 1);
+    const { runner, control, requests } = fixture;
+    yield* runner.tick();
+    control.gate = true;
+    control.noWork = true;
+    yield* runner.tick();
+    const before = requests.filter((r) => r.path.endsWith("/claim")).length;
+    control.gate = false;
+    control.failTask = true;
+    yield* runner.tick();
+    expect(requests.filter((r) => r.path.endsWith("/claim"))).toHaveLength(before + 1);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("keeps an un-gated active lease enforcing its slot after restart", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeSetup(false, undefined, 1);
+    const { runner, client, control, requests } = fixture;
+    yield* runner.tick();
+    control.noWork = true;
+    const restart = yield* restartRunner(client);
+    const before = requests.filter((r) => r.path.endsWith("/claim")).length;
+    yield* restart.runner.tick();
+    expect(requests.filter((r) => r.path.endsWith("/claim"))).toHaveLength(before);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
 
 it.effect("nudges once per lease, waits for the next turn and gates its final verdict", () =>
   Effect.gen(function* () {
@@ -406,7 +500,7 @@ it.effect("binds before launch, replays a lost heartbeat and applies each comman
     expect((yield* factory.inventory)[0]?.state).toBe("cancelling");
     yield* TestClock.adjust("60 seconds");
     yield* runner.tick();
-    expect(requests.at(-1)?.body).toMatchObject({
+    expect(requests.filter((r) => r.path.endsWith("/heartbeat")).at(-1)?.body).toMatchObject({
       seq: 4,
       activity: "stopped",
       acknowledged_commands: ["stop"],
@@ -466,7 +560,7 @@ it.effect("settles a cancelled launch after restart without creating a thread", 
     const { factory, runner } = yield* restartRunner(client);
     expect((yield* factory.binding("unstarted"))?.state).toBe("cancelling");
     yield* runner.tick();
-    expect(requests.at(-1)?.body).toMatchObject({
+    expect(requests.filter((r) => r.path.endsWith("/heartbeat")).at(-1)?.body).toMatchObject({
       boot_generation: 2,
       seq: 1,
       activity: "stopped",
