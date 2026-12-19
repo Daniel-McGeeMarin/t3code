@@ -26,6 +26,7 @@ export type Binding = API["Proof"] & {
   progress: string | null;
   diff: string | null;
   receipt_json: string | null;
+  human_resumed_ordinal: number | null;
 };
 
 export const threadBinding = (sql: SqlClient.SqlClient, thread: string) =>
@@ -194,12 +195,43 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
           Effect.andThen(Deferred.succeed(ready, undefined)),
         ),
     );
+  const markHumanResumed = Effect.fn("Factory.markHumanResumed")(function* (
+    thread: string,
+    ordinal: number,
+  ) {
+    yield* sql`UPDATE factory_leases
+      SET human_resumed_ordinal = COALESCE(human_resumed_ordinal, ${ordinal})
+      WHERE thread_id = ${thread} AND state IN ('stopped', 'shipped')`;
+  });
   const canContinue = Effect.fn("Factory.canContinue")(
-    function* (thread: string, humanFollowup = false) {
+    function* (
+      thread: string,
+      options:
+        | boolean
+        | {
+            readonly humanFollowup?: boolean;
+            readonly allowHumanResumed?: boolean;
+            readonly continuationOrdinal?: number;
+          } = {},
+    ) {
       const ready = launches.get(thread);
       if (ready) yield* Deferred.await(ready);
       const b = yield* binding(thread);
-      return !b || (humanFollowup && terminal(b)) || (yield* validate(b));
+      if (!b) return true;
+      const humanFollowup =
+        typeof options === "boolean" ? options : (options.humanFollowup ?? false);
+      const allowHumanResumed =
+        typeof options === "boolean" ? options : (options.allowHumanResumed ?? true);
+      const continuationOrdinal =
+        typeof options === "object" ? options.continuationOrdinal : undefined;
+      if (terminal(b)) {
+        if (humanFollowup) return true;
+        if (allowHumanResumed && b.human_resumed_ordinal !== null) {
+          return continuationOrdinal === undefined || continuationOrdinal >= b.human_resumed_ordinal;
+        }
+        return false;
+      }
+      return yield* validate(b);
     },
     Effect.orElseSucceed(() => false),
   );
@@ -439,6 +471,7 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     validate,
     requireOwned,
     canContinue,
+    markHumanResumed,
     launching,
     andon,
     clearAndon,

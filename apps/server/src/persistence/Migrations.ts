@@ -160,6 +160,7 @@ import Migration10001 from "./Migrations/10001_FactoryUpstreamSeamCleanup.ts";
 import Migration10003 from "./Migrations/10003_FactoryDeliveryRetries.ts";
 import Migration10002 from "./Migrations/10002_FactoryLeases.ts";
 import Migration10004 from "./Migrations/10004_RecoveryIntents.ts";
+import Migration10005 from "./Migrations/10005_FactoryLeaseHumanResume.ts";
 
 // Keep upstream filenames and ids through 9999. Existing installations already
 // recorded fork ids 136–144, so only incoming upstream ids in that span need
@@ -323,6 +324,7 @@ const fork = [
   [10002, "FactoryLeases", Migration10002],
   [10003, "FactoryDeliveryRetries", Migration10003],
   [10004, "RecoveryIntents", Migration10004],
+  [10005, "FactoryLeaseHumanResume", Migration10005],
 ] as const;
 // Store incoming upstream 136–144 as -136…-144. Only the ledger key
 // differs. Apply in upstream order, never in numeric ledger-key order.

@@ -2489,21 +2489,29 @@ export const layer: Layer.Layer<
                             ),
                     ),
                   );
+        const isDirectHumanFollowup =
+          input.message.createdBy === "user" &&
+          !input.message.senderThreadId &&
+          !input.message.scheduledTaskId &&
+          (input.message.creationSource === "web" ||
+            input.message.creationSource === "mobile");
         const authorized =
           factory && bound
             ? factory
                 .canContinue(
                   input.run.threadId,
-                  input.message.createdBy === "user" &&
-                    !input.message.senderThreadId &&
-                    !input.message.scheduledTaskId &&
-                    (input.message.creationSource === "web" ||
-                      input.message.creationSource === "mobile"),
+                  isDirectHumanFollowup
+                    ? true
+                    : input.message.scheduledTaskId
+                      ? { humanFollowup: false, allowHumanResumed: false }
+                      : { humanFollowup: false, continuationOrdinal: input.run.ordinal },
                 )
                 .pipe(
                   Effect.flatMap((owned) =>
                     owned
-                      ? Effect.void
+                      ? isDirectHumanFollowup
+                        ? factory.markHumanResumed(input.run.threadId, input.run.ordinal)
+                        : Effect.void
                       : Effect.fail(invalid("Factory lease lost before provider start")),
                   ),
                 )

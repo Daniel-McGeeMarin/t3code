@@ -1265,10 +1265,31 @@ it.effect(
       expect(yield* sql`SELECT reason FROM thread_alerts`).toEqual([]);
       expect(yield* factory.canContinue(id, true)).toBe(false);
       for (const state of ["stopped", "shipped"]) {
-        yield* sql`UPDATE factory_leases SET state=${state}`;
+        yield* sql`UPDATE factory_leases SET state=${state}, human_resumed_ordinal=NULL`;
         expect(yield* factory.canContinue(id, true)).toBe(true);
         expect(yield* factory.canContinue(id)).toBe(false);
+        expect(yield* factory.canContinue(id, { continuationOrdinal: 10 })).toBe(false);
+        yield* factory.markHumanResumed(id, 9);
+        expect(yield* factory.canContinue(id, { continuationOrdinal: 8 })).toBe(false);
+        expect(yield* factory.canContinue(id, { continuationOrdinal: 9 })).toBe(true);
+        expect(yield* factory.canContinue(id, { continuationOrdinal: 10 })).toBe(true);
+        expect(yield* factory.canContinue(id)).toBe(true);
+        // Scheduled tasks must stay blocked even after human resume.
+        expect(yield* factory.canContinue(id, false)).toBe(false);
+        expect(yield* factory.canContinue(id, { allowHumanResumed: false })).toBe(false);
+        // Factory MCP actions must remain fenced even after human resume.
+        const stillFenced = yield* Effect.flip(
+          ThreadAlerts.update(id, "needs_human", "Late after resume").pipe(
+            Effect.provideService(Authority.FactoryAuthority, factory),
+          ),
+        );
+        expect(stillFenced).toMatchObject({ status: 409 });
       }
+      // Revoked leases must never allow continuations even if marked.
+      yield* sql`UPDATE factory_leases SET state='revoked', human_resumed_ordinal=NULL`;
+      yield* factory.markHumanResumed(id, 9);
+      expect(yield* factory.canContinue(id, true)).toBe(false);
+      expect(yield* factory.canContinue(id, { continuationOrdinal: 10 })).toBe(false);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
