@@ -1,3 +1,4 @@
+import { turnThread } from "@t3tools/client-runtime/state/factory-board";
 import {
   graphResumeInput,
   graphSubject,
@@ -149,6 +150,20 @@ export function ParentChatChoices({
       </button>
     </div>
   );
+}
+
+/**
+ * Opens the chat of the turn a task is on. Turns may each have a chat of their own, so
+ * this follows the active one. A task without turns opens the chat it is linked to.
+ */
+export async function openTurnChat(
+  node: Task,
+  commands: GraphCommands,
+  onOpen: (ref: ScopedThreadRef, draft?: string) => void,
+) {
+  const ref = turnThread(node, commands.environmentId);
+  if (!ref || ref.threadId === workerThread(node)) return openTaskChat(node, commands, onOpen);
+  onOpen(ref);
 }
 
 export const GraphSearchContext = createContext<((query: string) => void) | null>(null);

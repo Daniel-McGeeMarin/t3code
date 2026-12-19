@@ -1,15 +1,7 @@
 import { graphIndex, type Task } from "@t3tools/client-runtime/state/task-graph";
 import { EnvironmentId, type FactoryGraphResponse, type FactoryHealth } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import {
-  autonomyAction,
-  autonomyOf,
-  factoryStats,
-  gateAction,
-  matchesBoard,
-  optionName,
-  ownership,
-} from "./factory";
+import { autonomyAction, autonomyOf, factoryStats, matchesBoard, ownership } from "./factory";
 import { buildFlow, type AstraFilter } from "./flow";
 
 const stamp = "2026-12-14T16:00:00Z";
@@ -75,16 +67,6 @@ function graph(nodes: Task[], patch: Partial<FactoryGraphResponse> = {}): Factor
   };
 }
 
-const andon = {
-  kind: "andon",
-  question: "Tests fail on main. Retry or hand over?",
-  raisedAt: stamp,
-  options: [
-    { id: "park", label: "park", effect: "park" },
-    { id: "retry_once", label: "retry_once", effect: "resume", recommended: true },
-  ],
-} as const;
-
 const health: FactoryHealth = {
   connected: true,
   unlaunchableCount: 0,
@@ -147,7 +129,7 @@ describe("ownership", () => {
 
 describe("owner and lane filtering", () => {
   const nodes = [
-    task("raised", { autonomy: "auto", escalated: true, gate: andon, lane: "repair" }),
+    task("raised", { autonomy: "auto", escalated: true, state: "waiting_human", lane: "repair" }),
     task("mine", { autonomy: "human", lane: "product" }),
     task("urgent", { autonomy: "human", priority: "p0", effectivePriority: "p0" }),
     task("robot", { autonomy: "auto", lane: "repair", threadStatus: "running" }),
@@ -386,36 +368,5 @@ describe("inspector actions", () => {
       action: "set_autonomy",
       autonomy: "human",
     });
-  });
-
-  it("resolves a gate with the chosen option and a trimmed note", () => {
-    const gated = task("t1", { gate: andon, escalated: true });
-    expect(gateAction(environmentId, gated, "retry_once", "  rebase first \n")).toEqual({
-      environmentId,
-      taskId: "t1",
-      expectedRevision: 7,
-      action: "resolve_gate",
-      optionId: "retry_once",
-      note: "rebase first",
-    });
-    expect(gateAction(environmentId, gated, "park", "   ")).toEqual({
-      environmentId,
-      taskId: "t1",
-      expectedRevision: 7,
-      action: "resolve_gate",
-      optionId: "park",
-    });
-  });
-
-  it("refuses an option the gate does not offer, or a task with no gate", () => {
-    expect(gateAction(environmentId, task("t1", { gate: andon }), "approve")).toBeNull();
-    expect(gateAction(environmentId, task("t1", { gate: null }), "park")).toBeNull();
-    expect(gateAction(environmentId, task("t1"), "park")).toBeNull();
-  });
-
-  it("names an option from its id when the server sends no wording", () => {
-    expect(optionName({ id: "retry_once", label: "retry_once" })).toBe("Retry once");
-    expect(optionName({ id: "park", label: "Park until Monday" })).toBe("Park until Monday");
-    expect(optionName({ id: "hand-over", label: " " })).toBe("Hand over");
   });
 });

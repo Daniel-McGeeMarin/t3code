@@ -2883,7 +2883,7 @@ it("renders the lineup with Review, Plan, and threadless Start tasks and starts 
   );
 });
 
-it("splits Now by owner, answers an escalation's gate and hands the task back to a person", async () => {
+it("splits Now by owner, answers an escalation's question and hands the task back to a person", async () => {
   const { focusApi, state } = graphApi();
   state.graph = {
     ...state.graph,
@@ -2906,15 +2906,10 @@ it("splits Now by owner, answers an escalation's gate and hands the task back to
             autonomy: "auto",
             escalated: true,
             lane: "repair",
-            gate: {
-              kind: "andon",
-              question: "The notes disagree with the changelog. Retry or park?",
-              raisedAt: focusTime,
-              options: [
-                { id: "park", label: "park", effect: "park" },
-                { id: "retry_once", label: "retry_once", effect: "resume", recommended: true },
-              ],
-            },
+            state: "waiting_human",
+            humanQuestion: "The notes disagree with the changelog. Retry or park?",
+            humanOptions: ["Park", "Retry once"],
+            humanRecommended: "Retry once",
           }
         : n,
     ),
@@ -2949,19 +2944,18 @@ it("splits Now by owner, answers an escalation's gate and hands the task back to
   await button("Changelog review").click();
   const drawer = page.getByRole("complementary", { name: "Task inspector" });
   await expect.element(drawer.getByText("Repair lane")).toBeVisible();
-  await drawer.getByRole("textbox", { name: "Note for the agent" }).fill("rebase first");
+  await drawer.getByRole("textbox", { name: "Reply to the agent" }).fill("rebase first");
   await drawer.getByRole("button", { name: /^Retry once/ }).click();
   await vi.waitFor(() =>
     expect(state.actions).toContainEqual({
       environmentId,
+      action: "reply_task",
       taskId: "notes",
-      expectedRevision: 3,
-      action: "resolve_gate",
-      optionId: "retry_once",
-      note: "rebase first",
+      message: "rebase first",
+      options: ["Retry once"],
     }),
   );
-  // The answer clears the gate, and the task goes back to the Factory's half.
+  // The answer clears the question, and the task goes back to the Factory's half.
   await expect.element(drawer.getByRole("button", { name: /^Retry once/ })).not.toBeInTheDocument();
   await vi.waitFor(() => expect(group("Changelog review")).toBe("factory"));
 

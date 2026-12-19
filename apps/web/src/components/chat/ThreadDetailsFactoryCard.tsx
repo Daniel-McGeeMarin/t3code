@@ -10,7 +10,7 @@ import {
   taskPriorityTag,
   threadRosterKey,
 } from "@t3tools/client-runtime/state/focus";
-import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
@@ -18,14 +18,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { useState, type ReactNode } from "react";
-import {
-  CheckIcon,
-  GitForkIcon,
-  MessageSquareIcon,
-  PlusIcon,
-  RefreshCwIcon,
-  XIcon,
-} from "lucide-react";
+import { CheckIcon, GitForkIcon, PlusIcon, RefreshCwIcon, XIcon } from "lucide-react";
 
 import { factoryRosterLabels, useFactoryLineup } from "../../hooks/useFactoryRoster";
 import { focusEnvironment } from "../../state/focus";
@@ -33,6 +26,7 @@ import { useQuietThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { RunStateBadge, TurnsBadge, TurnTimeline } from "../graph/astra/TaskRun";
 import { TaskPriorityPill } from "../graph/TaskPriorityPill";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
@@ -123,14 +117,6 @@ export function ThreadDetailsFactoryCard({
   const graph = graphResult.data;
   const allNodes = graph ? [...graph.nodes, ...graph.completedNodes] : [];
   const node = summary ?? detail.data?.node;
-  const originChat =
-    node?.origin?.threadId && node.origin.threadId !== threadRef.threadId
-      ? {
-          threadId: ThreadId.make(node.origin.threadId),
-          environmentId: EnvironmentId.make(node.origin.environmentId ?? graphEnvId),
-          label: node.origin.kind === "incident" ? "Open War Room" : "Open origin chat",
-        }
-      : null;
   const children = graph && link ? allNodes.filter((entry) => entry.parentId === link.nodeId) : [];
   const openChildren = children.filter((entry) => entry.status !== "done").length;
   const doneChildren = children.length - openChildren;
@@ -186,6 +172,22 @@ export function ThreadDetailsFactoryCard({
         )}
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{title}</span>
       </div>
+      {node?.state ? (
+        <div className="flex flex-wrap items-center gap-1">
+          <RunStateBadge task={node} />
+          <TurnsBadge task={node} />
+        </div>
+      ) : null}
+      {node?.turns?.length ? (
+        // Each turn can run in a chat of its own. This is the way between them.
+        <TurnTimeline
+          task={node}
+          environmentId={graphEnvId}
+          current={threadRef.threadId}
+          className="-mx-1.5"
+          onOpen={(ref) => void navigate({ to: "/$environmentId/$threadId", params: ref })}
+        />
+      ) : null}
       {children.length > 0 ? (
         <div className="text-2xs tabular-nums text-muted-foreground">
           {openChildren > 0
@@ -235,25 +237,6 @@ export function ThreadDetailsFactoryCard({
           />
         ) : null}
         {regenerateButton}
-        {originChat ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            onClick={() =>
-              void navigate({
-                to: "/$environmentId/$threadId",
-                params: {
-                  environmentId: originChat.environmentId,
-                  threadId: originChat.threadId,
-                },
-              })
-            }
-          >
-            <MessageSquareIcon className="size-3" />
-            <span>{originChat.label}</span>
-          </Button>
-        ) : null}
         <Button type="button" size="xs" variant="ghost-muted" onClick={openInGraph}>
           <GitForkIcon className="size-3" />
           <span>Graph</span>

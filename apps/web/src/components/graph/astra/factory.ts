@@ -170,26 +170,3 @@ export function autonomyAction(
 ): FactoryGraphAction {
   return { ...factorySubject(environmentId, node), action: "set_autonomy", autonomy };
 }
-
-/** Null when the option is not one this gate offers, so a stale card cannot answer a new gate. */
-export function gateAction(
-  environmentId: EnvironmentId,
-  node: Task,
-  optionId: string,
-  note = "",
-): FactoryGraphAction | null {
-  if (!node.gate?.options.some((option) => option.id === optionId)) return null;
-  const text = note.trim();
-  return {
-    ...factorySubject(environmentId, node),
-    action: "resolve_gate",
-    optionId,
-    ...(text ? { note: text } : {}),
-  };
-}
-
-/** Gate options arrive as ids such as `retry_once`. Show them as a short phrase. */
-export function optionName(option: { readonly id: string; readonly label: string }) {
-  const words = (option.label.trim() || option.id).replace(/[_-]+/g, " ").trim();
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}

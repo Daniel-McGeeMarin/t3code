@@ -1,0 +1,279 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
+import type {
+  EnvironmentId,
+  FactoryBoard,
+  FactoryFounderOverride,
+  FactoryGraphAction,
+  FactoryProviderHealth,
+  FactoryTaskSnapshot,
+  FactoryTaskState,
+  FactoryTurn,
+  FactoryTurnEnding,
+  FactoryTurnRole,
+  FactoryWaitFor,
+  ScopedThreadRef,
+} from "@t3tools/contracts";
+import type { FocusServer } from "./focusServer.ts";
+import { watchClock } from "./warRoom.ts";
+
+/**
+ * The run fields of a v3 Factory task. A board snapshot carries all of them and a
+ * graph node any of them, so every reader here takes both.
+ */
+export type TaskRun = Partial<
+  Pick<
+    FactoryTaskSnapshot,
+    | "state"
+    | "turns"
+    | "activeAgent"
+    | "turnsTotal"
+    | "turnsWarning"
+    | "hardStopLimit"
+    | "alarmState"
+    | "alarmFireAt"
+  >
+>;
+
+export const taskStateName: Record<FactoryTaskState, string> = {
+  unstarted: "Not started",
+  ready: "Ready",
+  running: "Running",
+  sleeping: "Sleeping",
+  waiting_release: "Waiting on release",
+  waiting_human: "Needs you",
+  done: "Done",
+  parked: "Parked",
+  trashed: "Trashed",
+};
+
+export const turnEndingName: Record<FactoryTurnEnding, string> = {
+  done: "Done",
+  ship: "Shipped",
+  handoff: "Handed off",
+  sleep: "Slept",
+  needs_human: "Asked you",
+  superseded: "Superseded",
+};
+
+export const waitTargetName: Record<FactoryWaitFor["target"], string> = {
+  merged: "Merged",
+  dev_live: "Live on Dev",
+  prod_live: "Live on Prod",
+};
+
+export const starterTurnName: Record<FactoryTurnRole | "blank", string> = {
+  execute: "Execute",
+  plan: "Plan",
+  emergency: "Emergency",
+  review: "Review",
+  rollout: "Rollout",
+  repair: "Repair",
+  custom: "Custom",
+  blank: "Blank",
+};
+
+/** Emergencies still on the HUD. A person clears one; the task's own state never does. */
+export function activeEmergencies(board: Pick<FactoryBoard, "emergencies"> | null | undefined) {
+  return (board?.emergencies ?? []).filter(
+    (task) => task.isEmergency && !task.emergencyDismissedAt,
+  );
+}
+
+/** Servers whose board can be shown, the live ones first. */
+function boardServers(servers: readonly FocusServer[]) {
+  return servers
+    .filter((server) => server.board && (server.status === "live" || server.status === "stale"))
+    .sort((a, b) => Number(b.status === "live") - Number(a.status === "live"));
+}
+
+/**
+ * Every emergency across the connected servers. Several servers can watch one Factory,
+ * so a task is listed once, from a live server when one reports it.
+ */
+export function fleetEmergencies(servers: readonly FocusServer[]) {
+  const seen = new Set<string>();
+  return boardServers(servers).flatMap(({ environmentId, board }) =>
+    activeEmergencies(board?.board).flatMap((task) => {
+      if (seen.has(task.id)) return [];
+      seen.add(task.id);
+      return [{ environmentId, task }];
+    }),
+  );
+}
+
+/** Every pending founder override across the connected servers, each listed once. */
+export function fleetOverrides(servers: readonly FocusServer[]) {
+  const seen = new Set<string>();
+  return boardServers(servers).flatMap(({ environmentId, board }) =>
+    pendingOverrides(board?.founderOverrides ?? board?.board?.founderOverrides).flatMap(
+      (override) => {
+        if (override.id && seen.has(override.id)) return [];
+        if (override.id) seen.add(override.id);
+        return [{ environmentId, override }];
+      },
+    ),
+  );
+}
+
+export function orderedTurns(task: TaskRun): readonly FactoryTurn[] {
+  return [...(task.turns ?? [])].sort((a, b) => a.turnSeq - b.turnSeq);
+}
+
+/** The turn an agent holds now: the one the Factory names, or the last one still open. */
+export function activeTurn(task: TaskRun): FactoryTurn | null {
+  const turns = orderedTurns(task);
+  const agent = task.activeAgent;
+  return (
+    (agent ? turns.find((turn) => turn.id === agent.turnId) : undefined) ??
+    turns.findLast((turn) => turn.state === "active") ??
+    null
+  );
+}
+
+/** The chat to open for a task: its active turn's, or the latest turn that had one. */
+export function turnThread(task: TaskRun, fallback: EnvironmentId): ScopedThreadRef | null {
+  const agent = task.activeAgent;
+  if (agent?.threadId)
+    return { environmentId: agent.environmentId ?? fallback, threadId: agent.threadId };
+  const active = activeTurn(task);
+  const turn = active?.threadId ? active : orderedTurns(task).findLast((entry) => entry.threadId);
+  return turn?.threadId
+    ? { environmentId: turn.environmentId ?? fallback, threadId: turn.threadId }
+    : null;
+}
+
+export function turnLabel(turn: Pick<FactoryTurn, "turnSeq" | "role">) {
+  return `#${turn.turnSeq} ${turn.role}`;
+}
+
+/** Where the work stands, such as `Turn 2: execute`. Null before the first turn. */
+export function taskTurnLabel(task: TaskRun): string | null {
+  const turn = task.activeAgent ?? activeTurn(task) ?? orderedTurns(task).at(-1);
+  return turn ? `Turn ${turn.turnSeq}: ${turn.role}` : null;
+}
+
+export interface TurnsAlert {
+  /** `hard_stop` once the Factory will start no further turn without a person. */
+  readonly level: "warning" | "hard_stop";
+  readonly label: string;
+}
+
+/** A task that has taken many turns. It warns and never blocks. */
+export function turnsAlert(task: TaskRun): TurnsAlert | null {
+  const total = task.turnsTotal ?? 0;
+  const limit = task.hardStopLimit;
+  if (limit !== undefined && total >= limit)
+    return { level: "hard_stop", label: `${total}/${limit} turns · hard stop` };
+  return task.turnsWarning ? { level: "warning", label: `${total} turns` } : null;
+}
+
+/** Milliseconds until a deadline, never below zero. Null without a readable time. */
+export function remainingMs(at: string | null | undefined, now: number): number | null {
+  const time = at ? Date.parse(at) : Number.NaN;
+  return Number.isFinite(time) ? Math.max(0, time - now) : null;
+}
+
+/** The alarm in words. Null when the task has none. */
+export function alarmLabel(task: Pick<TaskRun, "alarmState" | "alarmFireAt">, now: number) {
+  switch (task.alarmState) {
+    case "armed": {
+      const remaining = remainingMs(task.alarmFireAt, now);
+      if (remaining === null) return "Alarm armed";
+      return remaining === 0 ? "Alarm due" : `Alarm in ${watchClock(remaining)}`;
+    }
+    case "firing":
+      return "Alarm ringing";
+    case "cancelled":
+      return "Alarm cancelled";
+    case "acked":
+      return "Alarm acknowledged";
+    default:
+      return null;
+  }
+}
+
+const providerRank: Record<FactoryProviderHealth["status"], number> = {
+  exhausted: 0,
+  throttled: 1,
+  paused: 2,
+  healthy: 3,
+};
+
+/** Providers the fleet cannot fully use, worst first. Empty while every provider is healthy. */
+export function troubledProviders(
+  providers: readonly FactoryProviderHealth[] | null | undefined,
+): readonly FactoryProviderHealth[] {
+  return (providers ?? [])
+    .filter((provider) => provider.status !== "healthy")
+    .sort(
+      (a, b) =>
+        providerRank[a.status] - providerRank[b.status] || a.providerId.localeCompare(b.providerId),
+    );
+}
+
+type ProviderCommand = Extract<FactoryGraphAction, { action: "provider_action" }>["providerAction"];
+
+/** A paused provider resumes; any other troubled one can be paused. Reset clears either. */
+export function providerCommands(
+  status: FactoryProviderHealth["status"],
+): readonly ProviderCommand[] {
+  return status === "paused" ? ["resume", "reset"] : ["pause", "reset"];
+}
+
+/** Overrides a person has yet to answer. */
+export function pendingOverrides(
+  overrides: readonly FactoryFounderOverride[] | null | undefined,
+): readonly FactoryFounderOverride[] {
+  return (overrides ?? []).filter((override) =>
+    override.status ? override.status === "pending" : !override.approved,
+  );
+}
+
+export interface OverrideMutation {
+  /** What the mutation does, in the requester's own word. */
+  readonly verb: string;
+  /** Every other field of the mutation, exactly as requested. */
+  readonly fields: readonly (readonly [key: string, value: string])[];
+}
+
+const verbKeys = ["action", "kind", "type", "op"] as const;
+
+/** One row per requested mutation. Nothing is summarized away: approval covers all of it. */
+export function overrideMutations(
+  override: Pick<FactoryFounderOverride, "actions">,
+): readonly OverrideMutation[] {
+  return override.actions.map((action) => {
+    const verbKey = verbKeys.find((key) => typeof action[key] === "string" && action[key]);
+    return {
+      verb: verbKey ? String(action[verbKey]) : "mutation",
+      fields: Object.entries(action)
+        .filter(([key]) => key !== verbKey)
+        .map(([key, value]) => [key, typeof value === "string" ? value : JSON.stringify(value)]),
+    };
+  });
+}
+
+/** Whether an override names this task in any of its mutations. */
+export function overrideTouches(override: Pick<FactoryFounderOverride, "actions">, taskId: string) {
+  return override.actions.some((action) => Object.values(action).includes(taskId));
+}
+
+/**
+ * The answer to a waiting task. A chosen option goes as itself, and typed text beside it
+ * rides along as the message. Null when there is nothing to send.
+ */
+export function replyAction(
+  environmentId: EnvironmentId,
+  taskId: string,
+  reply: { readonly option?: string | undefined; readonly text?: string | undefined },
+): Extract<FactoryGraphAction, { action: "reply_task" }> | null {
+  const message = reply.text?.trim() || reply.option;
+  if (!message) return null;
+  return {
+    environmentId,
+    action: "reply_task",
+    taskId,
+    message,
+    ...(reply.option ? { options: [reply.option] } : {}),
+  };
+}

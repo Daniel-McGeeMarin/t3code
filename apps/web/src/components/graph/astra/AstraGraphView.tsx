@@ -1,5 +1,6 @@
 // oxlint-disable t3code/no-untranslated-copy -- Astra graph uses English copy.
 import { useRouter } from "@tanstack/react-router";
+import { overrideTouches, pendingOverrides } from "@t3tools/client-runtime/state/factory-board";
 import { taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
   graphSubject,
@@ -22,6 +23,8 @@ import { TaskInspector } from "../TaskInspector";
 import { useClusterLink } from "../useClusterLink";
 import { FilterBar, GraphHeader } from "./Controls";
 import { matchesBoard } from "./factory";
+import { FleetBanner } from "./FleetBanner";
+import { FounderOverrideList } from "./FounderOverrides";
 import {
   buildFlow,
   deadlineEpoch,
@@ -130,6 +133,14 @@ export function AstraGraphView(props: AstraGraphViewProps) {
     }
   });
   const graph = { ...props, onPick: pick };
+  const overrides = pendingOverrides(data.board?.founderOverrides);
+  const resolveOverride = (overrideId: string, decision: "approve" | "reject") =>
+    void commands.submit({
+      environmentId: data.environmentId,
+      action: "resolve_override",
+      overrideId,
+      decision,
+    });
   return (
     <div
       className="flex min-h-0 min-w-0 flex-1 flex-col text-foreground"
@@ -164,6 +175,30 @@ export function AstraGraphView(props: AstraGraphViewProps) {
         addToLineup={toggleLineup}
       />
       <FilterBar flow={flow} filter={filter} change={change} />
+      {filter.domainScope === "factory" && (
+        <>
+          <FleetBanner
+            providers={data.board?.providers}
+            busy={commands.busy}
+            readOnly={readOnly}
+            onCommand={(providerId, providerAction) =>
+              void commands.submit({
+                environmentId: data.environmentId,
+                action: "provider_action",
+                providerId,
+                providerAction,
+              })
+            }
+          />
+          <FounderOverrideList
+            overrides={overrides}
+            busy={commands.busy}
+            readOnly={readOnly}
+            onResolve={resolveOverride}
+            className="max-h-[40%] shrink-0 overflow-y-auto border-b border-warning/30 px-4 py-2 [&>li]:max-w-2xl"
+          />
+        </>
+      )}
       <div className="relative flex min-h-0 flex-1">
         <SharedTooltipProvider>
           <DeadlineClock value={now}>
@@ -189,6 +224,8 @@ export function AstraGraphView(props: AstraGraphViewProps) {
               commands={commands}
               lineup={lineup}
               humanSeats={!!data.factoryHealth}
+              overrides={overrides.filter((override) => overrideTouches(override, task.id))}
+              onResolveOverride={resolveOverride}
               index={index}
               nesting={flow.nesting}
               onPick={pick}

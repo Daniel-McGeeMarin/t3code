@@ -295,11 +295,11 @@ export function graphApi() {
         if (action.action === "triage")
           return Response.json({ environmentId, nodeId: null, runId: "triage-1" });
         if ("taskId" in action) {
-          // The Factory answers both by task id: who runs it, and the stop it was waiting at.
+          // The Factory answers both by task id: who runs it, and the question it stopped on.
           const change: Partial<FactoryGraphNode> =
             action.action === "set_autonomy"
               ? { autonomy: action.autonomy, mode: action.autonomy === "auto" ? "ship" : "probe" }
-              : { gate: null, escalated: false };
+              : { state: "running", humanQuestion: null, humanOptions: [], escalated: false };
           state.graph = {
             ...state.graph,
             nodes: state.graph.nodes.map((n) =>

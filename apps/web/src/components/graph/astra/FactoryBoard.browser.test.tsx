@@ -1,9 +1,12 @@
 import { graphIndex, type Task } from "@t3tools/client-runtime/state/task-graph";
 import {
   EnvironmentId,
+  ThreadId,
   type FactoryGraphAction,
   type FactoryGraphResponse,
   type FactoryHealth,
+  type FactoryTaskSnapshot,
+  type FactoryTurn,
 } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -15,9 +18,13 @@ import type { GraphCommands } from "../GraphControls";
 import { FilterBar, TrashBin } from "./Controls";
 import type { AstraGraphViewProps } from "./AstraGraphView";
 import { factoryStats } from "./factory";
-import { AutonomyToggle, FactoryMeta, GateCard } from "./FactoryControls";
+import { EmergencyPill } from "../../watch/FactoryHud";
+import { AutonomyToggle, FactoryMeta, NeedsYouCard, WakeButton } from "./FactoryControls";
 import { FactoryStrip } from "./FactoryStrip";
+import { FleetBanner } from "./FleetBanner";
 import { buildFlow, type AstraFilter } from "./flow";
+import { FounderOverrideCard } from "./FounderOverrides";
+import { RunStateBadge, TurnsBadge, TurnTimeline } from "./TaskRun";
 import { DeadlineClock, Timeline } from "./Timeline";
 
 const stamp = "2026-12-14T16:00:00Z";
@@ -83,15 +90,53 @@ function graph(nodes: Task[], factoryHealth?: FactoryHealth): FactoryGraphRespon
   };
 }
 
-const andon = {
-  kind: "andon",
-  question: "Tests fail on main. Retry or hand over?",
-  raisedAt: stamp,
-  options: [
-    { id: "park", label: "park", effect: "park" },
-    { id: "retry_once", label: "retry_once", effect: "resume", recommended: true },
-  ],
-} as const;
+function turn(turnSeq: number, role: FactoryTurn["role"], patch: Partial<FactoryTurn> = {}) {
+  return {
+    id: "turn-" + turnSeq,
+    taskId: "raised",
+    turnSeq,
+    role,
+    brief: null,
+    threadId: ThreadId.make("thread-" + turnSeq),
+    environmentId,
+    threadBookmarkMsgId: null,
+    reuseThread: false,
+    state: "ended",
+    ending: "handoff",
+    triggeredBy: null,
+    startedAt: stamp,
+    endedAt: stamp,
+    ...patch,
+  } satisfies FactoryTurn;
+}
+
+function snapshot(patch: Partial<FactoryTaskSnapshot> = {}): FactoryTaskSnapshot {
+  return {
+    id: "fire",
+    title: "Checkout returns errors",
+    brief: null,
+    acceptance: null,
+    state: "running",
+    repo: null,
+    autoStart: true,
+    starterTurn: "emergency",
+    waitFor: null,
+    waitDeadlineAt: null,
+    sleepUntil: null,
+    sleepReason: null,
+    humanQuestion: null,
+    humanRecommended: null,
+    turnsTotal: 0,
+    turnsWarning: false,
+    nonMergeStreak: 0,
+    isEmergency: true,
+    incidentKey: null,
+    emergencyDismissedAt: null,
+    alarmState: "none",
+    alarmFireAt: null,
+    ...patch,
+  };
+}
 
 const health: FactoryHealth = {
   connected: true,
@@ -149,7 +194,7 @@ it("restores a task from the graph recycle bin", async () => {
   await userEvent.click(popup.getByRole("button", { name: "Restore" }));
   expect(submit).toHaveBeenCalledExactlyOnceWith({
     environmentId,
-    taskId: "old",
+    nodeId: "old",
     expectedRevision: 7,
     action: "restore",
   });
@@ -159,46 +204,267 @@ const raised = task("raised", {
   title: "Fix flaky deploy test",
   autonomy: "auto",
   escalated: true,
-  gate: andon,
+  state: "waiting_human",
+  humanQuestion: "Tests fail on main. Retry or hand over?",
+  humanOptions: ["Park", "Retry once"],
+  humanRecommended: "Retry once",
   lane: "repair",
   attemptNum: 3,
   deliveryStage: "evicted",
 });
 
-it("resolves a gate with the chosen option and the note typed beside it", async () => {
+it("answers a waiting task with an offered option, a typed note, or both", async () => {
   const { submit, commands: graphCommands } = commands();
-  await using screen = await render(<GateCard node={raised} commands={graphCommands} />);
+  await using screen = await render(<NeedsYouCard node={raised} commands={graphCommands} />);
 
   await expect.element(screen.getByText("Tests fail on main. Retry or hand over?")).toBeVisible();
-  await expect.element(screen.getByText("Andon cord")).toBeVisible();
   // The recommended answer leads and reads as the primary action.
-  const options = screen.getByRole("button").elements();
-  expect(options.map((option) => option.getAttribute("data-gate-option"))).toEqual([
-    "retry_once",
-    "park",
+  const options = [...screen.container.querySelectorAll("[data-reply-option]")];
+  expect(options.map((option) => option.getAttribute("data-reply-option"))).toEqual([
+    "Retry once",
+    "Park",
   ]);
   expect(options[0]?.hasAttribute("data-recommended")).toBe(true);
 
-  await userEvent.fill(screen.getByRole("textbox", { name: "Note for the agent" }), "rebase first");
+  const note = screen.getByRole("textbox", { name: "Reply to the agent" });
+  await userEvent.fill(note, "rebase first");
   await userEvent.click(screen.getByRole("button", { name: /^Retry once/ }));
-  expect(submit).toHaveBeenCalledExactlyOnceWith({
+  expect(submit).toHaveBeenLastCalledWith({
     environmentId,
+    action: "reply_task",
     taskId: "raised",
-    expectedRevision: 7,
-    action: "resolve_gate",
-    optionId: "retry_once",
-    note: "rebase first",
+    message: "rebase first",
+    options: ["Retry once"],
   });
-  await expect.element(screen.getByRole("textbox", { name: "Note for the agent" })).toHaveValue("");
+  await expect.element(note).toHaveValue("");
+
+  // A person can also answer in words of their own, with none of the options.
+  await userEvent.fill(note, "hand it to me");
+  await userEvent.click(screen.getByRole("button", { name: "Reply" }));
+  expect(submit).toHaveBeenLastCalledWith({
+    environmentId,
+    action: "reply_task",
+    taskId: "raised",
+    message: "hand it to me",
+  });
 });
 
-it("shows a gate without letting a read-only viewer answer it", async () => {
+it("shows the question without letting a read-only viewer answer it", async () => {
   const { submit, commands: graphCommands } = commands(true);
-  await using screen = await render(<GateCard node={raised} commands={graphCommands} />);
+  await using screen = await render(<NeedsYouCard node={raised} commands={graphCommands} />);
 
   await expect.element(screen.getByRole("button", { name: "Park" })).toBeDisabled();
   await expect.element(screen.getByRole("textbox")).not.toBeInTheDocument();
   expect(submit).not.toHaveBeenCalled();
+});
+
+it("keeps an emergency on the HUD until a person dismisses it, whatever the task says", async () => {
+  const onOpen = vi.fn();
+  const onDismiss = vi.fn(async () => true);
+  // The agent already called the task done. The alert is not its to clear.
+  const fire = snapshot({
+    state: "done",
+    alarmState: "firing",
+    turns: [turn(1, "emergency"), turn(2, "execute", { ending: "done" })],
+  });
+  await using screen = await render(
+    <ul className="w-72">
+      <EmergencyPill task={fire} canDismiss busy={false} onOpen={onOpen} onDismiss={onDismiss} />
+    </ul>,
+  );
+
+  const pill = screen.container.querySelector("[data-emergency]")!;
+  expect(pill.getAttribute("data-alarm")).toBe("firing");
+  await expect.element(screen.getByText("Alarm ringing")).toBeVisible();
+  expect(pill.querySelector("[data-run-state]")?.getAttribute("data-run-state")).toBe("done");
+  await expect.element(screen.getByText("Turn 2: execute")).toBeVisible();
+
+  // The pill itself is the way to the chat working the emergency.
+  await userEvent.click(
+    screen.getByRole("button", { name: "Emergency: Checkout returns errors. Open its chat" }),
+  );
+  expect(onOpen).toHaveBeenCalledOnce();
+  expect(onDismiss).not.toHaveBeenCalled();
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Emergency actions for Checkout returns errors" }),
+  );
+  const menu = page.getByRole("dialog", { name: "Emergency actions" });
+  await expect
+    .element(menu.getByText("Clears alert HUD only; underlying task continues."))
+    .toBeVisible();
+  await userEvent.click(menu.getByRole("button", { name: "Mitigated / Dismiss" }));
+  expect(onDismiss).toHaveBeenCalledOnce();
+  await expect.element(menu).not.toBeInTheDocument();
+});
+
+it("leaves the dismiss to an operator", async () => {
+  const onDismiss = vi.fn();
+  await using screen = await render(
+    <ul className="w-72">
+      <EmergencyPill
+        task={snapshot()}
+        canDismiss={false}
+        busy={false}
+        onOpen={vi.fn()}
+        onDismiss={onDismiss}
+      />
+    </ul>,
+  );
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Emergency actions for Checkout returns errors" }),
+  );
+  await expect.element(page.getByRole("button", { name: "Mitigated / Dismiss" })).toBeDisabled();
+  expect(onDismiss).not.toHaveBeenCalled();
+});
+
+it("lists a task's turns in order and jumps to the chat of the one picked", async () => {
+  const onOpen = vi.fn();
+  const turns = [
+    turn(3, "review", { state: "queued", ending: null, threadId: null }),
+    turn(1, "plan"),
+    turn(2, "execute", { state: "active", ending: null }),
+  ];
+  await using screen = await render(
+    <TurnTimeline
+      task={{ turns }}
+      environmentId={environmentId}
+      current={ThreadId.make("thread-2")}
+      onOpen={onOpen}
+    />,
+  );
+
+  const rows = screen.getByRole("button").elements();
+  expect(rows.map((row) => row.textContent)).toEqual([
+    "#1planHanded off",
+    "#2executeActive",
+    "#3reviewQueued",
+  ]);
+  // The turn of the open chat is marked, and a turn with no chat yet has nowhere to go.
+  expect(rows.map((row) => row.getAttribute("aria-current"))).toEqual([null, "step", null]);
+  await expect.element(screen.getByRole("button", { name: /^Turn #3 review/ })).toBeDisabled();
+
+  await userEvent.click(screen.getByRole("button", { name: /^Turn #1 plan/ }));
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith({
+    environmentId,
+    threadId: ThreadId.make("thread-1"),
+  });
+});
+
+it("says a provider outage once for the fleet, with its controls", async () => {
+  const onCommand = vi.fn();
+  const provider = (providerId: string, status: "healthy" | "exhausted" | "paused") => ({
+    providerId,
+    status,
+    // Long past, so the countdown reads the same whenever the test runs.
+    resetsAt: status === "exhausted" ? "2020-01-01T00:00:00Z" : null,
+    lastError: null,
+  });
+  await using screen = await render(
+    <FleetBanner
+      providers={[
+        provider("gamma", "healthy"),
+        provider("beta", "paused"),
+        provider("alpha", "exhausted"),
+      ]}
+      busy={false}
+      onCommand={onCommand}
+    />,
+  );
+
+  const banner = screen.getByRole("region", { name: "Provider quota" });
+  await expect.element(banner).toHaveAttribute("data-fleet-banner", "exhausted");
+  // The worst provider leads, and a healthy one is not mentioned at all.
+  expect(
+    [...screen.container.querySelectorAll("[data-provider]")].map((row) => [
+      row.getAttribute("data-provider"),
+      row.getAttribute("data-provider-status"),
+    ]),
+  ).toEqual([
+    ["alpha", "exhausted"],
+    ["beta", "paused"],
+  ]);
+  await expect.element(banner.getByText("reset due")).toBeVisible();
+
+  await userEvent.click(banner.getByRole("button", { name: "Reset alpha" }));
+  await userEvent.click(banner.getByRole("button", { name: "Pause alpha" }));
+  await userEvent.click(banner.getByRole("button", { name: "Resume beta" }));
+  expect(onCommand.mock.calls).toEqual([
+    ["alpha", "reset"],
+    ["alpha", "pause"],
+    ["beta", "resume"],
+  ]);
+  await expect.element(banner.getByRole("button", { name: "Pause beta" })).not.toBeInTheDocument();
+
+  await screen.rerender(
+    <FleetBanner providers={[provider("gamma", "healthy")]} busy={false} onCommand={onCommand} />,
+  );
+  await expect.element(banner).not.toBeInTheDocument();
+});
+
+it("shows a founder override whole and answers it in one click", async () => {
+  const onResolve = vi.fn();
+  await using screen = await render(
+    <FounderOverrideCard
+      override={{
+        id: "override-1",
+        reason: "Ship the fix past a red queue.",
+        actions: [
+          { action: "evict_main", task_id: "raised", force: true },
+          { action: "set_priority", task_id: "raised", priority: "p0" },
+        ],
+        status: "pending",
+      }}
+      busy={false}
+      onResolve={onResolve}
+    />,
+  );
+
+  await expect.element(screen.getByText("Ship the fix past a red queue.")).toBeVisible();
+  // Approval runs these exactly, so each is shown field by field.
+  expect(
+    [...screen.container.querySelectorAll("[data-override-mutation]")].map(
+      (row) => row.textContent,
+    ),
+  ).toEqual(["1evict_maintask_idraisedforcetrue", "2set_prioritytask_idraisedpriorityp0"]);
+
+  await userEvent.click(screen.getByRole("button", { name: "Approve" }));
+  await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+  expect(onResolve.mock.calls).toEqual([
+    ["override-1", "approve"],
+    ["override-1", "reject"],
+  ]);
+});
+
+it("wakes a sleeper and flags a task that keeps taking turns", async () => {
+  const { submit, commands: graphCommands } = commands();
+  const sleeper = task("sleeper", {
+    title: "Watch the rollout",
+    state: "sleeping",
+    sleepUntil: "2026-12-14T18:30:00Z",
+    turnsTotal: 12,
+    turnsWarning: true,
+  });
+  await using screen = await render(
+    <div className="flex items-center gap-2">
+      <RunStateBadge task={sleeper} />
+      <TurnsBadge task={sleeper} />
+      <WakeButton node={sleeper} commands={graphCommands} />
+    </div>,
+  );
+
+  const state = screen.container.querySelector("[data-run-state]")!;
+  expect(state.getAttribute("data-run-state")).toBe("sleeping");
+  expect(state.querySelector("time")?.getAttribute("datetime")).toBe("2026-12-14T18:30:00Z");
+  // The warning is a mark on the task. Waking it is still one click away.
+  expect(screen.container.querySelector("[data-turns-alert]")?.textContent).toContain("12 turns");
+  await userEvent.click(screen.getByRole("button", { name: "Wake Watch the rollout" }));
+  expect(submit).toHaveBeenCalledExactlyOnceWith({
+    environmentId,
+    action: "wake_task",
+    taskId: "sleeper",
+  });
 });
 
 it("hands a task to a person from the Auto and Human toggle", async () => {

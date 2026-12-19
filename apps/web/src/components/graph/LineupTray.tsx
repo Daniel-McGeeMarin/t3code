@@ -1,17 +1,20 @@
 // oxlint-disable t3code/no-untranslated-copy -- Astra graph uses English copy.
+import { turnThread } from "@t3tools/client-runtime/state/factory-board";
 import { focusTime, rosterHasOpenSlot } from "@t3tools/client-runtime/state/focus";
 import { landmark, taskBand, teammate, type Task } from "@t3tools/client-runtime/state/task-graph";
-import { ListOrderedIcon, ListPlusIcon, MessageSquareIcon, PlusIcon, XIcon } from "lucide-react";
+import { ListOrderedIcon, ListPlusIcon, PanelRightIcon, PlusIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "../../lib/utils";
 import { RosterStepper } from "../sidebar/RosterStepper";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { openTaskChat, workerThread } from "./GraphControls";
+import { openTurnChat, workerThread } from "./GraphControls";
 import type { AstraGraphViewProps } from "./astra/AstraGraphView";
+import { WakeButton } from "./astra/FactoryControls";
 import { barChip } from "./astra/FactoryStrip";
 import { lineupState, type Flow } from "./astra/flow";
+import { RunStateBadge, TurnsBadge } from "./astra/TaskRun";
 
 function EmptySlot({
   number,
@@ -119,10 +122,16 @@ export function LineupTray({
     const kind = task && flow.deadlines.get(task.id);
     const urgent = kind === "overdue" || kind === "due_soon" ? kind : undefined;
     const thread = row?.kind === "thread" ? row.thread : null;
+    // A teammate's chat is theirs. Their task opens in the inspector like one with no chat.
+    const chat =
+      !!task &&
+      !teammate(task, index) &&
+      !!(turnThread(task, graph.commands.environmentId) ?? workerThread(task));
     return {
       key,
       task,
       thread,
+      chat,
       urgent,
       due:
         task?.deadlineAt && urgent
@@ -192,7 +201,7 @@ export function LineupTray({
             {!readOnly && <RosterStepper size={roster.size} onResize={lineup.resize} />}
           </div>
           <ol className="space-y-1">
-            {slots.map(({ key, task, thread, title, urgent, due }, i) => (
+            {slots.map(({ key, task, thread, chat, title, urgent, due }, i) => (
               <li
                 key={key}
                 data-lineup-slot="filled"
@@ -200,13 +209,16 @@ export function LineupTray({
               >
                 <button
                   type="button"
+                  data-lineup-open={chat ? "chat" : "task"}
                   className="flex min-w-0 flex-1 cursor-pointer items-baseline gap-2 self-stretch rounded-[inherit] px-2 py-2 text-left hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:cursor-default"
-                  disabled={!task && !thread}
+                  disabled={(!task && !thread) || (chat && graph.commands.busy)}
                   aria-label={`Slot ${i + 1}: ${title}`}
                   aria-description={due ?? undefined}
                   onClick={() => {
                     setOpen(false);
-                    if (task) onPick(task.id);
+                    // A task opens the chat of the turn it is on. One without a chat opens its details.
+                    if (task && chat) void openTurnChat(task, graph.commands, onOpenChat);
+                    else if (task) onPick(task.id);
                     else if (thread)
                       onOpenChat({ environmentId: thread.environmentId, threadId: thread.id });
                   }}
@@ -216,27 +228,38 @@ export function LineupTray({
                   </span>
                   <span className="min-w-0 flex-1">
                     <bdi className="block text-foreground wrap-anywhere">{title}</bdi>
-                    {due && urgent && (
-                      <span
-                        data-deadline={urgent}
-                        className={cn("block text-2xs", urgentTone[urgent])}
-                      >
-                        {due}
+                    {task?.state || (due && urgent) ? (
+                      <span className="mt-1 flex flex-wrap items-center gap-1">
+                        {task ? <RunStateBadge task={task} /> : null}
+                        {task ? <TurnsBadge task={task} /> : null}
+                        {due && urgent && (
+                          <span
+                            data-deadline={urgent}
+                            className={cn("text-2xs", urgentTone[urgent])}
+                          >
+                            {due}
+                          </span>
+                        )}
                       </span>
-                    )}
+                    ) : null}
                   </span>
                 </button>
                 <div className="flex shrink-0 items-center gap-0.5 pt-1.5">
-                  {task && workerThread(task) && !teammate(task, index) && (
+                  {task && !readOnly ? (
+                    <WakeButton node={task} commands={graph.commands} size="xs" />
+                  ) : null}
+                  {task && chat && (
                     <Button
                       size="icon-micro"
                       variant="ghost-muted"
-                      data-task-chat=""
-                      disabled={graph.commands.busy}
-                      aria-label={`Open chat for ${title}`}
-                      onClick={() => void openTaskChat(task, graph.commands, onOpenChat)}
+                      data-lineup-inspect=""
+                      aria-label={`Open task details for ${title}`}
+                      onClick={() => {
+                        setOpen(false);
+                        onPick(task.id);
+                      }}
                     >
-                      <MessageSquareIcon />
+                      <PanelRightIcon />
                     </Button>
                   )}
                   {!readOnly && (

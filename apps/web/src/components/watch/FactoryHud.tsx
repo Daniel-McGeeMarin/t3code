@@ -1,0 +1,303 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
+import { useAtomValue } from "@effect/atom-react";
+import { useRouter } from "@tanstack/react-router";
+import {
+  alarmLabel,
+  fleetEmergencies,
+  fleetOverrides,
+  taskTurnLabel,
+  turnThread,
+} from "@t3tools/client-runtime/state/factory-board";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type FactoryFounderOverride,
+  type FactoryTaskSnapshot,
+} from "@t3tools/contracts";
+import { CheckIcon, EllipsisIcon, ShieldAlertIcon, SirenIcon, WorkflowIcon } from "lucide-react";
+import { useState } from "react";
+import { useFactoryCommand } from "../../hooks/useFactoryCommand";
+import { useNowSecond } from "../../hooks/useNowSecond";
+import { cn } from "../../lib/utils";
+import { focusEnvironment } from "../../state/focus";
+import { useEnvironmentScope } from "../../state/session";
+import { FounderOverrideCard } from "../graph/astra/FounderOverrides";
+import { RunStateBadge } from "../graph/astra/TaskRun";
+import { Button } from "../ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { useSidebarMobile } from "../ui/sidebar";
+
+const chip =
+  "inline-flex h-4.5 shrink-0 items-center rounded-full px-1.5 text-2xs leading-none font-semibold whitespace-nowrap tabular-nums";
+const alarmTone: Record<FactoryTaskSnapshot["alarmState"], string> = {
+  none: "",
+  armed: "bg-warning/20 text-warning-foreground",
+  firing: "bg-destructive text-white",
+  cancelled: "bg-foreground/8 text-muted-foreground",
+  acked: "bg-foreground/8 text-muted-foreground",
+};
+
+/**
+ * One emergency on the HUD. It stays until a person dismisses it, whatever the task
+ * does, so it shows the alarm and the task's own state side by side: an agent that
+ * already called the task done is visible here without clearing the alert.
+ */
+export function EmergencyPill({
+  task,
+  canDismiss,
+  busy,
+  onOpen,
+  onOpenGraph,
+  onDismiss,
+}: {
+  task: FactoryTaskSnapshot;
+  /** Only a signed-in operator clears an alert. An agent has no way to. */
+  canDismiss: boolean;
+  busy: boolean;
+  /** Opens the chat of the turn working the emergency. */
+  onOpen: () => void;
+  onOpenGraph?: (() => void) | undefined;
+  onDismiss: () => Promise<boolean> | boolean | void;
+}) {
+  const now = useNowSecond();
+  const [menu, setMenu] = useState(false);
+  const alarm = alarmLabel(task, now);
+  const turn = taskTurnLabel(task);
+  const ringing = task.alarmState === "firing";
+  const live = ringing || task.alarmState === "armed";
+  return (
+    <li
+      data-emergency={task.id}
+      data-alarm={task.alarmState}
+      className={cn(
+        "relative flex min-w-0 items-stretch overflow-hidden rounded-md border ps-1",
+        "before:absolute before:inset-y-0 before:start-0 before:w-1 before:bg-destructive",
+        ringing
+          ? "border-destructive bg-destructive/20"
+          : "border-destructive/55 bg-destructive/10",
+      )}
+    >
+      <button
+        type="button"
+        data-emergency-open=""
+        aria-label={`Emergency: ${task.title}. Open its chat`}
+        className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 py-1.5 ps-2 pe-1 text-start outline-none hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        onClick={onOpen}
+      >
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+          <SirenIcon
+            aria-hidden
+            className={cn(
+              "size-3.5 shrink-0 text-destructive-foreground",
+              live && "war-room-ember",
+            )}
+          />
+          <span className="text-2xs font-bold tracking-wide text-destructive-foreground uppercase">
+            Emergency
+          </span>
+          {alarm ? (
+            <span data-alarm-status="" className={cn(chip, "ms-auto", alarmTone[task.alarmState])}>
+              {alarm}
+            </span>
+          ) : null}
+        </span>
+        <bdi className="line-clamp-2 text-xs font-semibold wrap-anywhere text-sidebar-foreground">
+          {task.title}
+        </bdi>
+        <span className="flex min-w-0 flex-wrap items-center gap-1 text-2xs text-sidebar-muted-foreground">
+          <RunStateBadge task={task} />
+          {turn ? <span data-emergency-turn="">{turn}</span> : null}
+        </span>
+      </button>
+      <Popover open={menu} onOpenChange={setMenu}>
+        <PopoverTrigger
+          render={
+            <button
+              type="button"
+              data-emergency-menu=""
+              aria-label={`Emergency actions for ${task.title}`}
+              className="flex w-7 shrink-0 cursor-pointer items-center justify-center text-destructive-foreground outline-none hover:bg-destructive/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-popup-open:bg-destructive/15"
+            />
+          }
+        >
+          <EllipsisIcon aria-hidden className="size-4" />
+        </PopoverTrigger>
+        <PopoverPopup side="bottom" align="start" width="md" aria-label="Emergency actions">
+          <div className="space-y-3 text-xs">
+            <div className="space-y-1">
+              <p dir="auto" className="text-sm leading-snug font-semibold wrap-anywhere">
+                {task.title}
+              </p>
+              <p className="flex flex-wrap items-center gap-1 text-muted-foreground">
+                <RunStateBadge task={task} />
+                {turn ? <span>{turn}</span> : null}
+                {alarm ? <span>· {alarm}</span> : null}
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              <Button
+                size="sm"
+                variant="destructive-outline"
+                className="w-full"
+                data-emergency-dismiss=""
+                aria-describedby={`emergency-dismiss-${task.id}`}
+                disabled={busy || !canDismiss}
+                onClick={async () => {
+                  if ((await onDismiss()) !== false) setMenu(false);
+                }}
+              >
+                <CheckIcon />
+                Mitigated / Dismiss
+              </Button>
+              <p id={`emergency-dismiss-${task.id}`} className="text-muted-foreground">
+                Clears alert HUD only; underlying task continues.
+              </p>
+              {canDismiss ? null : (
+                <p className="text-muted-foreground">Sign in as an operator to dismiss it.</p>
+              )}
+            </div>
+            {onOpenGraph ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="w-full justify-start"
+                onClick={() => {
+                  setMenu(false);
+                  onOpenGraph();
+                }}
+              >
+                <WorkflowIcon />
+                Open task in graph
+              </Button>
+            ) : null}
+          </div>
+        </PopoverPopup>
+      </Popover>
+    </li>
+  );
+}
+
+function useCloseSidebar() {
+  const { isMobile, setOpenMobile } = useSidebarMobile();
+  return () => {
+    if (isMobile) setOpenMobile(false);
+  };
+}
+
+function Emergency({
+  environmentId,
+  task,
+}: {
+  environmentId: EnvironmentId;
+  task: FactoryTaskSnapshot;
+}) {
+  const router = useRouter();
+  const closeSidebar = useCloseSidebar();
+  const canDismiss = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const { busy, submit } = useFactoryCommand();
+  const openGraph = () => {
+    closeSidebar();
+    void router.navigate({ to: "/graph", search: { env: environmentId, node: task.id } });
+  };
+  return (
+    <EmergencyPill
+      task={task}
+      canDismiss={canDismiss}
+      busy={busy}
+      onOpen={() => {
+        const ref = turnThread(task, environmentId);
+        // Before the first turn has a chat, the task itself is the nearest thing to open.
+        if (!ref) return openGraph();
+        closeSidebar();
+        void router.navigate({ to: "/$environmentId/$threadId", params: ref });
+      }}
+      onOpenGraph={openGraph}
+      onDismiss={() => submit({ environmentId, action: "dismiss_emergency", taskId: task.id })}
+    />
+  );
+}
+
+function Override({
+  environmentId,
+  override,
+}: {
+  environmentId: EnvironmentId;
+  override: FactoryFounderOverride;
+}) {
+  const canAnswer = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const { busy, submit } = useFactoryCommand();
+  return (
+    <FounderOverrideCard
+      override={override}
+      busy={busy}
+      readOnly={!canAnswer}
+      onResolve={(overrideId, decision) =>
+        void submit({ environmentId, action: "resolve_override", overrideId, decision })
+      }
+    />
+  );
+}
+
+/** Pending founder overrides as one amber row. It opens each request with its answer. */
+export function OverridesPill({ count, children }: { count: number; children: React.ReactNode }) {
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            data-override-pill=""
+            aria-label={`Founder approval needed: ${count} ${count === 1 ? "request" : "requests"}`}
+            className="flex h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md border border-warning/45 bg-warning/12 px-2 text-xs text-warning-foreground outline-none hover:bg-warning/20 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-popup-open:bg-warning/20"
+          />
+        }
+      >
+        <ShieldAlertIcon aria-hidden className="size-3.5 shrink-0" />
+        <span className="min-w-0 flex-1 truncate text-start font-semibold">
+          Founder approval needed
+        </span>
+        <span className="shrink-0 font-semibold tabular-nums">{count}</span>
+      </PopoverTrigger>
+      <PopoverPopup side="bottom" align="start" width="lg" aria-label="Founder overrides">
+        <ul className="space-y-2">{children}</ul>
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
+/**
+ * The Factory's alerts, pinned above the sidebar on every page: each emergency until a
+ * person dismisses it, and any override waiting on the founder. Renders nothing, and
+ * takes no space, while there are none.
+ */
+export function FactoryHud() {
+  const servers = useAtomValue(focusEnvironment.servers);
+  const emergencies = fleetEmergencies(servers);
+  const overrides = fleetOverrides(servers);
+  if (!emergencies.length && !overrides.length) return null;
+  return (
+    <section
+      aria-label="Factory alerts"
+      data-factory-hud=""
+      data-thread-selection-safe
+      className="mx-1 mb-1.5 space-y-1"
+    >
+      {emergencies.length ? (
+        <ul className="space-y-1">
+          {emergencies.map(({ environmentId, task }) => (
+            <Emergency key={task.id} environmentId={environmentId} task={task} />
+          ))}
+        </ul>
+      ) : null}
+      {overrides.length ? (
+        <OverridesPill count={overrides.length}>
+          {overrides.map(({ environmentId, override }, at) => (
+            <li key={override.id ?? `unsaved:${at}`}>
+              <Override environmentId={environmentId} override={override} />
+            </li>
+          ))}
+        </OverridesPill>
+      ) : null}
+    </section>
+  );
+}

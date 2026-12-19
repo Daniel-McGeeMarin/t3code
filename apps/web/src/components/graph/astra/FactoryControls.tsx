@@ -1,29 +1,24 @@
 // oxlint-disable t3code/no-untranslated-copy -- Astra graph uses English copy.
-import { focusTime } from "@t3tools/client-runtime/state/focus";
+import { replyAction } from "@t3tools/client-runtime/state/factory-board";
 import type { Task } from "@t3tools/client-runtime/state/task-graph";
-import type { FactoryGate } from "@t3tools/contracts";
 import {
   ArrowRightIcon,
   BotIcon,
   HandIcon,
   MessageSquareIcon,
+  RotateCcwIcon,
+  SendIcon,
+  SunriseIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { useState } from "react";
 import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
+import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { Toggle, ToggleGroup } from "../../ui/toggle-group";
 import type { GraphCommands } from "../GraphControls";
-import { autonomyAction, autonomyOf, gateAction, optionName, type Lane } from "./factory";
-
-export const gateKindName: Record<FactoryGate["kind"], string> = {
-  plan_approval: "Plan approval",
-  review: "Review",
-  triage: "Triage",
-  retry_limit: "Retry limit",
-  andon: "Andon cord",
-};
+import { autonomyAction, autonomyOf, type Lane } from "./factory";
 
 export const laneName: Record<Lane, string> = {
   repair: "Repair",
@@ -106,10 +101,11 @@ export function FactoryMeta({ node }: { node: Task }) {
 }
 
 /**
- * The stop a task is waiting at, with the answers it offers. An escalation is the Factory
- * pulling the cord on work it was running itself, so that one reads as a warning.
+ * The question a task stopped on, answered in place. A Factory task takes the reply
+ * itself: one of the answers it offered, typed text, or both. Any other task that raised
+ * its hand is answered in its chat.
  */
-export function GateCard({
+export function NeedsYouCard({
   node,
   commands,
   locked = false,
@@ -117,113 +113,223 @@ export function GateCard({
 }: {
   node: Task;
   commands: GraphCommands;
-  /** A teammate's gate is theirs to answer, even for someone who may edit the graph. */
+  /** A teammate's question is theirs to answer, even for someone who may edit the graph. */
   locked?: boolean;
   /** Present when the task has a chat to answer in. */
   onOpenChat?: (() => void) | undefined;
 }) {
-  const [note, setNote] = useState("");
+  const [text, setText] = useState("");
+  const waiting = node.state === "waiting_human";
+  if (!waiting && !node.escalated) return null;
   const readOnly = locked || commands.readOnly;
-  const gate = node.gate ?? null;
-  const escalated = !!node.escalated;
-  if (!gate && !escalated) return null;
-  const handedOver = escalated && autonomyOf(node) === "auto";
-  const resolve = async (optionId: string) => {
-    const action = gateAction(commands.environmentId, node, optionId, note);
-    if (action && (await commands.submit(action))) setNote("");
-  };
+  const recommended = node.humanRecommended?.trim() || null;
   // The recommended answer leads, so it is the first thing a keyboard reaches.
-  const options = gate?.options.toSorted(
-    (a, b) => Number(!!b.recommended) - Number(!!a.recommended),
+  const options = (node.humanOptions ?? []).toSorted(
+    (a, b) => Number(b === recommended) - Number(a === recommended),
   );
+  const reply = async (option?: string) => {
+    const action = replyAction(commands.environmentId, node.id, { option, text });
+    if (action && (await commands.submit(action))) setText("");
+  };
   return (
     <section
-      data-task-gate={gate?.kind ?? "alert"}
-      data-escalated={escalated || undefined}
-      aria-label={escalated ? "Escalation" : "Gate"}
-      className={cn(
-        "min-w-0 space-y-3 rounded-lg border p-3",
-        escalated ? "border-warning/35 bg-warning/8" : "border-info/25 bg-info/5",
-      )}
+      data-task-reply={waiting ? "factory" : "chat"}
+      aria-label="Needs you"
+      className="min-w-0 space-y-3 rounded-lg border border-warning/35 bg-warning/8 p-3"
     >
-      <div className="flex items-center gap-2 text-xs">
-        <h3
-          className={cn(
-            "flex min-w-0 items-center gap-1.5 font-semibold",
-            escalated ? "text-warning-foreground" : "text-info-foreground",
-          )}
-        >
-          {escalated ? (
-            <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />
-          ) : (
-            <HandIcon aria-hidden className="size-3.5 shrink-0" />
-          )}
-          {handedOver ? (
-            <>
-              Auto
-              <ArrowRightIcon aria-label="to" className="size-3 shrink-0" />
-              Needs you
-            </>
-          ) : escalated ? (
-            "Needs you"
-          ) : (
-            "Waiting on you"
-          )}
-        </h3>
-        {gate ? (
-          <span className="truncate text-muted-foreground">{gateKindName[gate.kind]}</span>
-        ) : null}
-        {gate && focusTime(gate.raisedAt, true) ? (
-          <time
-            dateTime={gate.raisedAt}
-            className="ms-auto shrink-0 text-2xs text-muted-foreground tabular-nums"
-          >
-            {focusTime(gate.raisedAt, true)}
-          </time>
-        ) : null}
-      </div>
+      <h3 className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-warning-foreground">
+        <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />
+        {autonomyOf(node) === "auto" ? (
+          <>
+            Auto
+            <ArrowRightIcon aria-label="to" className="size-3 shrink-0" />
+            Needs you
+          </>
+        ) : (
+          "Needs you"
+        )}
+      </h3>
       <p dir="auto" className="text-sm leading-snug font-medium wrap-anywhere">
-        {gate?.question.trim() || "The agent stopped and is waiting on your answer in its chat."}
+        {node.humanQuestion?.trim() ||
+          "The agent stopped and is waiting on your answer in its chat."}
       </p>
-      {gate && options?.length ? (
+      {waiting ? (
         <>
+          {options.length ? (
+            <div className="flex flex-wrap gap-1.5">
+              {options.map((option) => (
+                <Button
+                  key={option}
+                  size="sm-multiline"
+                  variant={option === recommended ? "default" : "outline"}
+                  data-reply-option={option}
+                  data-recommended={option === recommended ? "" : undefined}
+                  disabled={commands.busy || readOnly}
+                  onClick={() => void reply(option)}
+                >
+                  <bdi className="wrap-anywhere">{option}</bdi>
+                  {option === recommended ? (
+                    <span className="text-2xs font-normal opacity-80">Recommended</span>
+                  ) : null}
+                </Button>
+              ))}
+            </div>
+          ) : null}
+          {recommended && !options.includes(recommended) ? (
+            <p dir="auto" className="text-xs wrap-anywhere text-muted-foreground">
+              The agent recommends: <bdi className="text-foreground">{recommended}</bdi>
+            </p>
+          ) : null}
           {readOnly ? null : (
-            <Input
-              size="sm"
-              value={note}
-              maxLength={500}
-              disabled={commands.busy}
-              onChange={(e) => setNote(e.currentTarget.value)}
-              aria-label="Note for the agent"
-              placeholder="Add a note for the agent (optional)"
-            />
-          )}
-          <div className="flex flex-wrap gap-1.5">
-            {options.map((option) => (
-              <Button
-                key={option.id}
+            <form
+              className="flex items-center gap-1.5"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void reply();
+              }}
+            >
+              <Input
                 size="sm"
-                variant={option.recommended ? "default" : "outline"}
-                data-gate-option={option.id}
-                data-gate-effect={option.effect}
-                data-recommended={option.recommended ? "" : undefined}
-                disabled={commands.busy || readOnly}
-                onClick={() => void resolve(option.id)}
+                value={text}
+                disabled={commands.busy}
+                onChange={(event) => setText(event.currentTarget.value)}
+                aria-label="Reply to the agent"
+                placeholder={
+                  options.length ? "Add a note, or write your own answer" : "Write your answer"
+                }
+              />
+              <Button
+                type="submit"
+                size="sm"
+                variant="outline"
+                disabled={commands.busy || !text.trim()}
               >
-                {optionName(option)}
-                {option.recommended ? (
-                  <span className="text-2xs font-normal opacity-80">Recommended</span>
-                ) : null}
+                <SendIcon />
+                Reply
               </Button>
-            ))}
-          </div>
+            </form>
+          )}
         </>
-      ) : onOpenChat ? (
+      ) : null}
+      {onOpenChat && (!waiting || readOnly) ? (
         <Button size="sm" variant="outline" disabled={commands.busy} onClick={onOpenChat}>
           <MessageSquareIcon />
           Answer in chat
         </Button>
       ) : null}
     </section>
+  );
+}
+
+/** Wakes a sleeping task now instead of at the hour it set for itself. */
+export function WakeButton({
+  node,
+  commands,
+  size = "sm",
+}: {
+  node: Pick<Task, "id" | "state" | "title">;
+  commands: GraphCommands;
+  size?: "sm" | "xs";
+}) {
+  if (node.state !== "sleeping") return null;
+  return (
+    <Button
+      size={size}
+      variant="outline"
+      data-task-wake={node.id}
+      aria-label={`Wake ${node.title}`}
+      disabled={commands.busy || commands.readOnly}
+      onClick={() =>
+        void commands.submit({
+          environmentId: commands.environmentId,
+          action: "wake_task",
+          taskId: node.id,
+        })
+      }
+    >
+      <SunriseIcon />
+      Wake
+    </Button>
+  );
+}
+
+const reopenReason = "Reopened from the task inspector";
+
+/**
+ * Starts another turn on a task that finished or was parked. The Factory records why, so
+ * the reason is filled in and stays editable, and an optional brief steers the new turn.
+ */
+export function ReopenTurn({ node, commands }: { node: Task; commands: GraphCommands }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState(reopenReason);
+  const [brief, setBrief] = useState("");
+  if (node.state !== "done" && node.state !== "parked") return null;
+  const submit = async () => {
+    const result = await commands.submit({
+      environmentId: commands.environmentId,
+      action: "intervene_task",
+      taskId: node.id,
+      interveneAction: "reopen_turn",
+      reason: reason.trim(),
+      ...(brief.trim() ? { brief: brief.trim() } : {}),
+    });
+    if (!result) return;
+    setOpen(false);
+    setReason(reopenReason);
+    setBrief("");
+  };
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <Button
+            size="sm"
+            variant="outline"
+            data-task-reopen={node.id}
+            disabled={commands.busy || commands.readOnly}
+          />
+        }
+      >
+        <RotateCcwIcon />
+        Reopen turn
+      </PopoverTrigger>
+      <PopoverPopup align="start" width="md" aria-label="Reopen turn">
+        <form
+          className="space-y-2.5 text-xs"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <p className="text-muted-foreground">
+            Starts a new turn on this {node.state === "done" ? "finished" : "parked"} task.
+          </p>
+          <Input
+            size="sm"
+            value={reason}
+            maxLength={500}
+            disabled={commands.busy}
+            onChange={(event) => setReason(event.currentTarget.value)}
+            aria-label="Reason"
+            placeholder="Why reopen it?"
+          />
+          <Input
+            size="sm"
+            value={brief}
+            maxLength={2000}
+            disabled={commands.busy}
+            onChange={(event) => setBrief(event.currentTarget.value)}
+            aria-label="Brief for the new turn"
+            placeholder="Brief for the new turn (optional)"
+          />
+          <div className="flex justify-end">
+            <Button type="submit" size="sm" disabled={commands.busy || !reason.trim()}>
+              <RotateCcwIcon />
+              Reopen turn
+            </Button>
+          </div>
+        </form>
+      </PopoverPopup>
+    </Popover>
   );
 }

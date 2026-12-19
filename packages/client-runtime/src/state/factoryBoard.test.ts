@@ -1,0 +1,297 @@
+import {
+  EnvironmentId,
+  ThreadId,
+  type FactoryBoard,
+  type FactoryOpsStrip,
+  type FactoryTaskSnapshot,
+  type FactoryTurn,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+import {
+  activeEmergencies,
+  activeTurn,
+  alarmLabel,
+  fleetEmergencies,
+  fleetOverrides,
+  overrideMutations,
+  overrideTouches,
+  pendingOverrides,
+  providerCommands,
+  replyAction,
+  taskTurnLabel,
+  troubledProviders,
+  turnLabel,
+  turnThread,
+  turnsAlert,
+} from "./factoryBoard.ts";
+import type { FocusServer } from "./focusServer.ts";
+
+const a = EnvironmentId.make("a");
+const b = EnvironmentId.make("b");
+const stamp = "2026-12-14T16:00:00Z";
+const now = Date.parse(stamp);
+const fresh = { status: "fresh", asOf: stamp } as const;
+
+function turn(turnSeq: number, role: FactoryTurn["role"], patch: Partial<FactoryTurn> = {}) {
+  return {
+    id: "turn-" + turnSeq,
+    taskId: "t1",
+    turnSeq,
+    role,
+    brief: null,
+    threadId: ThreadId.make("thread-" + turnSeq),
+    environmentId: null,
+    threadBookmarkMsgId: null,
+    reuseThread: false,
+    state: "ended",
+    ending: "handoff",
+    triggeredBy: null,
+    startedAt: stamp,
+    endedAt: stamp,
+    ...patch,
+  } satisfies FactoryTurn;
+}
+
+function task(id: string, patch: Partial<FactoryTaskSnapshot> = {}): FactoryTaskSnapshot {
+  return {
+    id,
+    title: id,
+    brief: null,
+    acceptance: null,
+    state: "running",
+    repo: null,
+    autoStart: true,
+    starterTurn: "execute",
+    waitFor: null,
+    waitDeadlineAt: null,
+    sleepUntil: null,
+    sleepReason: null,
+    humanQuestion: null,
+    humanRecommended: null,
+    turnsTotal: 0,
+    turnsWarning: false,
+    nonMergeStreak: 0,
+    isEmergency: false,
+    incidentKey: null,
+    emergencyDismissedAt: null,
+    alarmState: "none",
+    alarmFireAt: null,
+    ...patch,
+  };
+}
+
+function board(patch: Partial<FactoryBoard> = {}): FactoryBoard {
+  return {
+    emergencies: [],
+    needsYou: [],
+    running: [],
+    sleeping: [],
+    waitingRelease: [],
+    ready: [],
+    providers: [],
+    founderOverrides: [],
+    turnsWarnings: [],
+    ...patch,
+  };
+}
+
+function server(
+  environmentId: EnvironmentId,
+  status: FocusServer["status"],
+  factory: FactoryBoard,
+): FocusServer {
+  const strip: FactoryOpsStrip = {
+    environmentId,
+    updatedAt: stamp,
+    incidents: [],
+    needsYou: [],
+    activeSlots: { items: [], used: 0, cap: 2 },
+    sources: {
+      pager: fresh,
+      checkin: fresh,
+      threads: fresh,
+      workflows: fresh,
+      handoffs: fresh,
+      outgoing: fresh,
+    },
+    board: factory,
+    founderOverrides: factory.founderOverrides,
+  };
+  return { environmentId, status, board: strip };
+}
+
+describe("emergencies", () => {
+  it("stay on the HUD until a person dismisses them, whatever state the task reaches", () => {
+    const emergencies = [
+      task("open", { isEmergency: true }),
+      task("agent-done", { isEmergency: true, state: "done" }),
+      task("dismissed", { isEmergency: true, emergencyDismissedAt: stamp }),
+      task("ordinary"),
+    ];
+    expect(activeEmergencies(board({ emergencies })).map((entry) => entry.id)).toEqual([
+      "open",
+      "agent-done",
+    ]);
+    expect(activeEmergencies(null)).toEqual([]);
+  });
+
+  it("lists an emergency once across servers that watch the same Factory, live first", () => {
+    const fire = task("fire", { isEmergency: true });
+    const servers = [
+      server(a, "stale", board({ emergencies: [fire] })),
+      server(b, "live", board({ emergencies: [fire, task("second", { isEmergency: true })] })),
+      server(EnvironmentId.make("c"), "offline", board({ emergencies: [task("lost")] })),
+    ];
+    expect(
+      fleetEmergencies(servers).map(({ environmentId, task }) => [environmentId, task.id]),
+    ).toEqual([
+      [b, "fire"],
+      [b, "second"],
+    ]);
+  });
+
+  it("puts the alarm in words, counting down to the minute it rings", () => {
+    const at = (alarmFireAt: string | null) => ({ alarmState: "armed" as const, alarmFireAt });
+    expect(alarmLabel(at("2026-12-14T16:04:32Z"), now)).toBe("Alarm in 4:32");
+    expect(alarmLabel(at("2026-12-14T15:59:00Z"), now)).toBe("Alarm due");
+    expect(alarmLabel(at(null), now)).toBe("Alarm armed");
+    expect(alarmLabel({ alarmState: "firing", alarmFireAt: stamp }, now)).toBe("Alarm ringing");
+    expect(alarmLabel({ alarmState: "cancelled", alarmFireAt: null }, now)).toBe("Alarm cancelled");
+    expect(alarmLabel({ alarmState: "acked", alarmFireAt: null }, now)).toBe("Alarm acknowledged");
+    expect(alarmLabel({ alarmState: "none", alarmFireAt: null }, now)).toBeNull();
+  });
+});
+
+describe("turns", () => {
+  const turns = [
+    turn(3, "review", { state: "queued", ending: null, threadId: null }),
+    turn(1, "plan"),
+    turn(2, "execute", { state: "active", ending: null, environmentId: b }),
+  ];
+
+  it("follows the turn the Factory names, then the one still open", () => {
+    expect(activeTurn({ turns })?.id).toBe("turn-2");
+    const agent = {
+      turnId: "turn-1",
+      turnSeq: 1,
+      role: "plan" as const,
+      threadId: null,
+      environmentId: null,
+    };
+    expect(activeTurn({ turns, activeAgent: agent })?.id).toBe("turn-1");
+    expect(activeTurn({ turns: [turn(1, "plan")] })).toBeNull();
+    expect(turnLabel(turns[0]!)).toBe("#3 review");
+  });
+
+  it("opens the active turn's chat on the machine that runs it", () => {
+    expect(turnThread({ turns }, a)).toEqual({
+      environmentId: b,
+      threadId: ThreadId.make("thread-2"),
+    });
+    // With nothing running, the latest turn that had a chat is the one to read.
+    expect(turnThread({ turns: [turn(1, "plan"), turn(2, "execute")] }, a)).toEqual({
+      environmentId: a,
+      threadId: ThreadId.make("thread-2"),
+    });
+    expect(turnThread({ turns: [turns[0]!] }, a)).toBeNull();
+    expect(turnThread({}, a)).toBeNull();
+  });
+
+  it("says which turn a task is on", () => {
+    expect(taskTurnLabel({ turns })).toBe("Turn 2: execute");
+    expect(taskTurnLabel({ turns: [turn(1, "plan"), turn(2, "review")] })).toBe("Turn 2: review");
+    expect(taskTurnLabel({})).toBeNull();
+  });
+
+  it("warns on a long run and marks the hard stop, without blocking either", () => {
+    expect(turnsAlert({ turnsTotal: 9, turnsWarning: false })).toBeNull();
+    expect(turnsAlert({ turnsTotal: 10, turnsWarning: true })).toEqual({
+      level: "warning",
+      label: "10 turns",
+    });
+    expect(turnsAlert({ turnsTotal: 20, turnsWarning: true, hardStopLimit: 20 })).toEqual({
+      level: "hard_stop",
+      label: "20/20 turns · hard stop",
+    });
+  });
+});
+
+describe("fleet", () => {
+  it("names only troubled providers, worst first, with the commands each takes", () => {
+    const provider = (
+      providerId: string,
+      status: "healthy" | "throttled" | "exhausted" | "paused",
+    ) => ({ providerId, status, resetsAt: null, lastError: null }) as const;
+    const troubled = troubledProviders([
+      provider("d", "paused"),
+      provider("c", "healthy"),
+      provider("b", "throttled"),
+      provider("a", "exhausted"),
+    ]);
+    expect(troubled.map((entry) => entry.providerId)).toEqual(["a", "b", "d"]);
+    expect(troubledProviders(undefined)).toEqual([]);
+    expect(providerCommands("paused")).toEqual(["resume", "reset"]);
+    expect(providerCommands("exhausted")).toEqual(["pause", "reset"]);
+  });
+
+  it("keeps an override pending until it is answered and lists its mutations whole", () => {
+    const pending = {
+      id: "o1",
+      reason: "Skip the queue",
+      actions: [{ action: "evict_main", task_id: "t1", force: true }, { note: "no verb" }],
+      status: "pending" as const,
+    };
+    const answered = { ...pending, id: "o2", status: "approved" as const };
+    const legacy = { id: "o3", reason: "", actions: [], approved: false };
+    expect(pendingOverrides([pending, answered, legacy]).map((entry) => entry.id)).toEqual([
+      "o1",
+      "o3",
+    ]);
+    expect(overrideMutations(pending)).toEqual([
+      {
+        verb: "evict_main",
+        fields: [
+          ["task_id", "t1"],
+          ["force", "true"],
+        ],
+      },
+      { verb: "mutation", fields: [["note", "no verb"]] },
+    ]);
+    expect(overrideTouches(pending, "t1")).toBe(true);
+    expect(overrideTouches(pending, "t2")).toBe(false);
+    // Two servers on one Factory report the same request. It is asked once.
+    const servers = [
+      server(a, "live", board({ founderOverrides: [pending] })),
+      server(b, "live", board({ founderOverrides: [pending, answered] })),
+    ];
+    expect(
+      fleetOverrides(servers).map(({ environmentId, override }) => [environmentId, override.id]),
+    ).toEqual([[a, "o1"]]);
+  });
+});
+
+describe("replies", () => {
+  it("sends an option as itself and lets typed text ride along", () => {
+    expect(replyAction(a, "t1", { option: "Retry once", text: "  rebase first \n" })).toEqual({
+      environmentId: a,
+      action: "reply_task",
+      taskId: "t1",
+      message: "rebase first",
+      options: ["Retry once"],
+    });
+    expect(replyAction(a, "t1", { option: "Park" })).toEqual({
+      environmentId: a,
+      action: "reply_task",
+      taskId: "t1",
+      message: "Park",
+      options: ["Park"],
+    });
+    expect(replyAction(a, "t1", { text: "do it by hand" })).toEqual({
+      environmentId: a,
+      action: "reply_task",
+      taskId: "t1",
+      message: "do it by hand",
+    });
+    expect(replyAction(a, "t1", { text: "   " })).toBeNull();
+  });
+});

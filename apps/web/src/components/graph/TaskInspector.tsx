@@ -1,3 +1,4 @@
+import { turnThread } from "@t3tools/client-runtime/state/factory-board";
 import { focusTime, rosterHasOpenSlot, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
   graphSubject,
@@ -19,12 +20,11 @@ import {
 } from "@t3tools/client-runtime/state/task-graph";
 import {
   taskDomain,
+  type FactoryFounderOverride,
   type FactoryGraphEdge,
   type FactoryGraphReport,
   type ProjectId,
   type ScopedThreadRef,
-  EnvironmentId,
-  ThreadId,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import {
@@ -58,10 +58,18 @@ import { toastManager } from "../ui/toast";
 import { randomUUID } from "../../lib/utils";
 import { FactoryProgress, OwnershipPill, Phase, TaskIcon, OwnerPill } from "./GraphPrimitives";
 import { autonomyOf, ownership } from "./astra/factory";
-import { AutonomyToggle, FactoryMeta, GateCard } from "./astra/FactoryControls";
+import {
+  AutonomyToggle,
+  FactoryMeta,
+  NeedsYouCard,
+  ReopenTurn,
+  WakeButton,
+} from "./astra/FactoryControls";
+import { FounderOverrideList } from "./astra/FounderOverrides";
+import { RunStateBadge, StarterMeta, TurnHistory, TurnsBadge, WaitFor } from "./astra/TaskRun";
 import {
   Choice,
-  openTaskChat,
+  openTurnChat,
   workerThread,
   ParentChatChoices,
   TaskPicker,
@@ -592,6 +600,8 @@ export function TaskInspector({
   commands,
   lineup,
   humanSeats = false,
+  overrides = [],
+  onResolveOverride,
   onPick,
   onClose,
   onOpen,
@@ -604,6 +614,9 @@ export function TaskInspector({
   lineup: ReturnType<typeof useFactoryLineup>;
   /** The Factory launches autonomous work itself, so the lineup seats a person's focus only. */
   humanSeats?: boolean;
+  /** Pending founder overrides that name this task. */
+  overrides?: readonly FactoryFounderOverride[];
+  onResolveOverride?: (overrideId: string, decision: "approve" | "reject") => void;
   onPick: (id: string) => void;
   onClose: (reason: "button" | "escape") => void;
   onOpen: (ref: ScopedThreadRef, draft?: string) => void;
@@ -626,7 +639,7 @@ export function TaskInspector({
   const parent = readOnly ? null : parentChat(node, index);
   const agent = useAgentStart(node, commands, onOpen, !!owner);
   // The chat is how a task is reached, whether it is live, benched or long finished.
-  const chat = !owner && !!workerThread(node);
+  const chat = !owner && !!(turnThread(node, environmentId) ?? workerThread(node));
   const startable = !owner && !commands.readOnly && agent.canStart;
   const manage = !readOnly && !done;
   const act = (
@@ -635,11 +648,11 @@ export function TaskInspector({
   const crammed = Boolean(node.crammedAt);
   const queued = Boolean(node.queueTopAt);
   const domain = taskDomain(node);
-  // An incident always belongs to the Factory, and a finished task keeps the world it ran in.
-  const canMoveDomain = !readOnly && !done && node.kind !== "incident";
   // Who runs a task is a Factory question. An incident is run from the War Room.
   const owned = ownership(node);
-  const canSetAutonomy = canMoveDomain && domain === "factory";
+  const canSetAutonomy = !readOnly && !done && node.kind !== "incident" && domain === "factory";
+  // A finished or parked Factory task takes a new turn instead of a new chat.
+  const reopenable = !readOnly && (node.state === "done" || node.state === "parked");
   const canTrash = !readOnly && !done && node.status !== "trashed";
   // Shown to every viewer, since a read-only one has no buttons to read the state from.
   // The lineup covers live Factory work. A personal task keeps its own cram.
@@ -738,15 +751,19 @@ export function TaskInspector({
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <Phase node={node} blockers={blockers} />
             {owned === "escalated" ? <OwnershipPill owner="escalated" /> : null}
+            {/* The phase beside it already says running, done and needs you. */}
+            {node.state === "sleeping" || node.state === "waiting_release" ? (
+              <RunStateBadge task={node} />
+            ) : null}
+            <TurnsBadge task={node} />
             <FactoryMeta node={node} />
+            <StarterMeta task={node} />
             {slotStatus ? (
               <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-2xs font-medium text-foreground">
                 {slotStatus}
               </span>
             ) : null}
-            {canMoveDomain ? null : (
-              <span data-task-domain={domain}>{taskDomainLabel(domain, m)}</span>
-            )}
+            <span data-task-domain={domain}>{taskDomainLabel(domain, m)}</span>
             {leverage ? <span>{leverage}</span> : null}
             {node.project ? <span className="truncate">{node.project}</span> : null}
             {done && node.doneAt ? (
@@ -756,33 +773,24 @@ export function TaskInspector({
             ) : null}
           </div>
         </div>
+        {onResolveOverride ? (
+          <FounderOverrideList
+            overrides={overrides}
+            busy={busy}
+            readOnly={commands.readOnly}
+            onResolve={onResolveOverride}
+          />
+        ) : null}
         {done ? null : (
-          <GateCard
+          <NeedsYouCard
             node={node}
             commands={commands}
             locked={!!owner}
-            onOpenChat={chat ? () => void openTaskChat(node, commands, onOpen) : undefined}
+            onOpenChat={chat ? () => void openTurnChat(node, commands, onOpen) : undefined}
           />
         )}
-        {node.origin?.threadId && node.origin.threadId !== workerThread(node) ? (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() =>
-              onOpen({
-                threadId: ThreadId.make(node.origin!.threadId!),
-                environmentId: EnvironmentId.make(node.origin!.environmentId ?? environmentId),
-              })
-            }
-          >
-            <MessageSquareIcon />
-            {node.origin.kind === "incident" ? gt`Open War Room` : gt`Open origin chat`}
-          </Button>
-        ) : node.origin?.kind === "system" || node.origin?.kind === "legacy" ? (
-          <p className="text-2xs text-muted-foreground">
-            {node.origin.kind === "system" ? gt`Automated task` : gt`Origin not recorded`}
-          </p>
-        ) : null}
+        <WaitFor task={node} />
+        <TurnHistory task={node} environmentId={environmentId} onOpen={onOpen} />
         {owner ? (
           <AgentControls external node={node} commands={commands} agent={agent} />
         ) : !readOnly && !done ? (
@@ -808,37 +816,6 @@ export function TaskInspector({
                 </Toggle>
               ))}
             </ToggleGroup>
-            {canMoveDomain ? (
-              <>
-                <span className="text-xs font-medium text-muted-foreground">{gt`Domain`}</span>
-                <ToggleGroup
-                  aria-label={gt`Domain`}
-                  value={[domain]}
-                  disabled={busy}
-                  onValueChange={(values) => {
-                    const next = values[0];
-                    if ((next === "factory" || next === "personal") && next !== domain)
-                      void commands
-                        .submit({
-                          ...graphSubject(environmentId, node),
-                          action: "set_domain",
-                          domain: next,
-                        })
-                        .then((result) => {
-                          if (result?.nodeId && result.nodeId !== node.id) onPick(result.nodeId);
-                        });
-                  }}
-                >
-                  <Toggle value="factory">{taskDomainLabel("factory", m)}</Toggle>
-                  <Toggle value="personal">{taskDomainLabel("personal", m)}</Toggle>
-                </ToggleGroup>
-                <p className="col-span-2 text-2xs text-muted-foreground">
-                  {domain === "factory"
-                    ? gt`Starts a Factory thread · PR, merge queue & review.`
-                    : gt`Starts a normal chat in Chats.`}
-                </p>
-              </>
-            ) : null}
           </div>
         ) : null}
         {node.description ? (
@@ -1010,7 +987,8 @@ export function TaskInspector({
               <PlusIcon />
               <T>Add follow-up</T>
             </Button>
-            {!done ? (
+            {/* The Factory has no subtasks, so only personal work takes a blocking child. */}
+            {!done && domain !== "factory" ? (
               <Button
                 size="xs"
                 variant="ghost"
@@ -1038,7 +1016,7 @@ export function TaskInspector({
           <SubmitReport node={node} commands={commands} onClose={() => setReporting(false)} />
         ) : null}
       </div>
-      {chat || startable || manage ? (
+      {chat || startable || manage || reopenable ? (
         <div
           data-inspector-actions=""
           className="flex shrink-0 flex-col gap-2 border-t border-border/75 px-3 py-3"
@@ -1050,7 +1028,7 @@ export function TaskInspector({
                 className="min-w-0 flex-1"
                 data-inspector-primary="chat"
                 disabled={busy}
-                onClick={() => void openTaskChat(node, commands, onOpen)}
+                onClick={() => void openTurnChat(node, commands, onOpen)}
               >
                 <MessageSquareIcon />
                 <T>Open agent chat</T>
@@ -1066,6 +1044,8 @@ export function TaskInspector({
                 {taskPhase(node) === "starting" ? gt`Resume start` : gt`Start agent`}
               </Button>
             ) : null}
+            {readOnly ? null : <WakeButton node={node} commands={commands} />}
+            {reopenable ? <ReopenTurn node={node} commands={commands} /> : null}
             {manage ? (
               <Button
                 variant={chat || startable ? "outline" : "default"}

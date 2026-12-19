@@ -40,7 +40,6 @@ import { ClusterDot, OwnershipPill, ownershipName } from "../GraphPrimitives";
 import { PipelineBlockingPill } from "../PipelineBlockingPill";
 import { Button } from "../../ui/button";
 import { autonomyOf } from "./factory";
-import { gateKindName } from "./FactoryControls";
 import {
   lineupState,
   type AstraFilter,
@@ -171,18 +170,14 @@ function Deadline({ entry, pick }: { entry: Entry; pick?: Actions["pick"] }) {
   );
 }
 
-/** One line on why a task waits on a person: the gate's question, or the agent's raised hand. */
+/** One line on why a task waits on a person: the question it asked, or the agent's raised hand. */
 function Ask({ entry }: { entry: Entry }) {
   const { task } = entry;
-  const gate = task.gate ?? null;
-  const escalated = entry.ownership === "escalated";
-  if (!gate && !escalated) return null;
+  if (entry.ownership !== "escalated") return null;
   return (
-    <p className={s.ask} data-task-ask={escalated ? "escalated" : "gate"}>
+    <p className={s.ask} data-task-ask="escalated">
       <strong>
-        {!escalated ? (
-          gate && gateKindName[gate.kind]
-        ) : entry.owner ? (
+        {entry.owner ? (
           `Needs ${entry.owner}`
         ) : autonomyOf(task) === "auto" ? (
           <>
@@ -192,7 +187,7 @@ function Ask({ entry }: { entry: Entry }) {
           "Needs you"
         )}
       </strong>
-      <bdi>{gate?.question.trim() || "The agent is waiting on your answer."}</bdi>
+      <bdi>{task.humanQuestion?.trim() || "The agent is waiting on your answer."}</bdi>
     </p>
   );
 }
