@@ -12,6 +12,19 @@ export type FactoryNode = Node & {
   deliveryStage?: API["DeliveryStage"];
 };
 
+function restoreThreadAttachment(node: FactoryNode): FactoryNode {
+  if (node.threadId || !node.task.source_kind?.startsWith("t3.thread:")) return node;
+  const origin = node.task.origin;
+  if (origin?.kind === "chat" && origin.thread_id && origin.environment_id) {
+    node.threadId = origin.thread_id;
+    node.environmentId = origin.environment_id;
+  } else if (!origin) {
+    node.threadId = node.task.source_key;
+    node.environmentId = node.task.source_kind.slice("t3.thread:".length);
+  }
+  return node;
+}
+
 export function fields(node: FactoryNode | undefined, mode: Todo["mode"], status?: string) {
   const task = node?.task;
   const autonomy =
@@ -49,7 +62,7 @@ export function fields(node: FactoryNode | undefined, mode: Todo["mode"], status
 }
 
 export function detail(task: API["Task"]): FactoryNode {
-  return {
+  return restoreThreadAttachment({
     task,
     id: task.id,
     title: task.title,
@@ -75,7 +88,7 @@ export function detail(task: API["Task"]): FactoryNode {
       unlaunchable: false,
       escalated: false,
     },
-  };
+  });
 }
 
 function asTodo(node: Node): Todo {
@@ -229,6 +242,7 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
     ...(graph?.completedNodes ?? []),
     ...(board?.needsYou ?? []),
   ]) {
+    restoreThreadAttachment(node);
     if (!nodes.has(node.id)) nodes.set(node.id, node);
   }
   // The v1 graph has no attempt or delivery fields. Never attach a prior lease to a retry.
