@@ -2929,8 +2929,30 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               const settledAt = nullableStringField(payload, "settledAt");
               if (thread.deletedAt !== null || thread.archivedAt !== null) {
                 yield* sql`DELETE FROM thread_alerts WHERE thread_id = ${event.threadId}`;
-              } else if (thread.settledOverride === "settled" && settledAt !== null) {
-                yield* sql`DELETE FROM thread_alerts WHERE thread_id = ${event.threadId} AND source = 'agent'`;
+                yield* sql`DELETE FROM thread_stages WHERE thread_id = ${event.threadId}`;
+              } else {
+                if (
+                  event.type === "thread.settled" &&
+                  thread.settledOverride === "settled" &&
+                  settledAt !== null
+                ) {
+                  yield* sql`DELETE FROM thread_alerts WHERE thread_id = ${event.threadId} AND source = 'agent'`;
+                  yield* sql`DELETE FROM thread_stages WHERE thread_id = ${event.threadId}`;
+                }
+                if (
+                  event.type === "thread.interaction-mode-updated" &&
+                  !event.threadId.startsWith("workflow:") &&
+                  !thread.workflowRun &&
+                  !thread.lineage.parentThreadId &&
+                  !thread.delegatedFrom
+                ) {
+                  const plan = thread.interactionMode === "plan";
+                  yield* sql`UPDATE thread_stages SET stage = ${plan ? "plan" : "working"},
+                    waiting_on = NULL, waiting_on_kind = NULL, waiting_on_ref = NULL, check_after = NULL,
+                    verdict = NULL, what_changed = NULL, verified = NULL, risk = NULL, decision_needed = NULL,
+                    updated_at = ${DateTime.formatIso(thread.updatedAt)}
+                    WHERE thread_id = ${event.threadId} AND stage = ${plan ? "working" : "plan"}`;
+                }
               }
               if (
                 event.type === "thread.settled" &&
@@ -3074,6 +3096,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ),
                 )}
             `;
+              if (event.payload.status === "completed" && event.payload.completedAt) {
+                yield* sql`DELETE FROM thread_stages WHERE thread_id = ${event.payload.threadId} AND stage = 'working'
+                  AND updated_at <= ${DateTime.formatIso(event.payload.completedAt)}
+                  AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
+                    WHERE thread_id = ${event.payload.threadId} AND ordinal > ${event.payload.ordinal})`;
+              }
               switch (event.payload.status) {
                 case "completed":
                 case "failed":
