@@ -58,15 +58,23 @@ export type Creation =
  * Opens the chat a task already has, from a card or from the inspector.
  * A parked or settled chat resumes first, so it opens ready to continue.
  */
+export function workerThread(node: Pick<Task, "execution" | "threadId">) {
+  return node.execution?.threadId ?? node.threadId;
+}
+
 export async function openTaskChat(
   node: Task,
   commands: GraphCommands,
   onOpen: (ref: ScopedThreadRef, draft?: string) => void,
 ) {
-  if (!node.threadId) return;
+  const threadId = workerThread(node);
+  if (!threadId) return;
   const resume = commands.readOnly ? null : graphResumeInput(commands.environmentId, node);
   if (resume && !(await commands.submit(resume))) return;
-  onOpen({ environmentId: node.environmentId ?? commands.environmentId, threadId: node.threadId });
+  onOpen({
+    environmentId: node.execution?.environmentId ?? node.environmentId ?? commands.environmentId,
+    threadId,
+  });
 }
 
 /**

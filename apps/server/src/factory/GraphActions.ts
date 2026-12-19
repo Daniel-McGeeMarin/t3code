@@ -774,13 +774,53 @@ export const make = Effect.fn("GraphActions.make")(function* (
       .map((s) => s?.trim())
       .filter(Boolean)
       .join("\n\n");
-    const body: API["NewTask"] = {
+    const followed =
+      source ??
+      (input.action === "add_followup"
+        ? (yield* snapshot).find((todo) => todo.id === input.nodeId)
+        : undefined);
+    const inherited = followed?.factoryTask?.origin;
+    const checkinOrigin =
+      followed?.t3_thread_id && followed.t3_environment_id
+        ? {
+            kind: "chat" as const,
+            thread_id: followed.t3_thread_id,
+            environment_id: followed.t3_environment_id,
+          }
+        : undefined;
+    const origin: API["OriginInput"] =
+      inherited && inherited.kind !== "legacy"
+        ? ({
+            kind: inherited.kind,
+            ...(inherited.thread_id ? { thread_id: inherited.thread_id } : {}),
+            ...(inherited.environment_id ? { environment_id: inherited.environment_id } : {}),
+            ...(inherited.incident_key ? { incident_key: inherited.incident_key } : {}),
+            ...(inherited.pr_url ? { pr_url: inherited.pr_url } : {}),
+          } as API["OriginInput"])
+        : checkinOrigin
+          ? checkinOrigin
+          : input.primaryCaller
+            ? input.kind === "incident"
+              ? {
+                  kind: "incident",
+                  thread_id: input.primaryCaller,
+                  environment_id: input.environmentId,
+                  incident_key: input.intakeFields?.source_key ?? input.title.trim(),
+                }
+              : {
+                  kind: "chat",
+                  thread_id: input.primaryCaller,
+                  environment_id: input.environmentId,
+                }
+            : { kind: "system" };
+    const body: API["NewTaskInput"] = {
       source_kind: source ? "t3.personal" : input.kind === "incident" ? "incident" : "t3",
       source_key:
         source?.id ??
         input.intakeFields?.source_key ??
         digest(input.environmentId, input.requestId ?? SecureRandom.uuidV4Unsafe()),
       created_by: factory.actor,
+      origin,
       title: input.title.trim(),
       priority: input.priority ?? "p2",
       autonomy: input.intakeFields?.autonomy ?? (input.mode === "ship" ? "auto" : "human"),
@@ -966,12 +1006,25 @@ export const make = Effect.fn("GraphActions.make")(function* (
             status: 409,
             message: "Factory task changed. Refresh the graph.",
           });
-        if (
-          "primaryCaller" in input &&
-          input.primaryCaller &&
-          (!known || primaryTaskThread(known, environmentId) !== input.primaryCaller)
-        )
-          return yield* invalid("Only the primary task thread can complete this task.");
+        if (input.action === "done" && "primaryCaller" in input && input.primaryCaller) {
+          const [liveAttempt] = yield* sql<{ live: number }>`
+            SELECT 1 live FROM factory_leases
+            WHERE factory_task_id=${nodeId} AND environment_id=${environmentId}
+              AND state IN ('launching','active','cancelling') LIMIT 1`;
+          const origin = remote.origin;
+          const originAllowed =
+            !liveAttempt &&
+            origin.kind !== "legacy" &&
+            origin.thread_id === input.primaryCaller &&
+            origin.environment_id === environmentId;
+          if (
+            !originAllowed &&
+            (!known || primaryTaskThread(known, environmentId) !== input.primaryCaller)
+          )
+            return yield* invalid(
+              "Only the task attempt or its origin chat can complete this task.",
+            );
+        }
         if ("title" in input) {
           if (input.domain === "personal")
             return yield* invalid("Factory children must belong to Factory.");
@@ -1092,10 +1145,27 @@ export const make = Effect.fn("GraphActions.make")(function* (
               return yield* invalid("Unexpected Factory dependency receipt.");
             return done;
           }
-          case "link_thread":
-            if (known && primaryTaskThread(known, environmentId) === input.threadId)
-              return { ...done, threadId: input.threadId };
-            return yield* invalid("Factory links threads when it assigns a lease.");
+          case "link_thread": {
+            if (!known) return yield* invalid("Choose a Factory task.");
+            if (remote.origin.kind === "legacy") {
+              const linked = yield* client.setOrigin(nodeId, {
+                expected_revision,
+                origin: { kind: "chat", thread_id: input.threadId, environment_id: environmentId },
+              });
+              return {
+                ...done,
+                threadId: input.threadId,
+                origin: linked.origin,
+              } as FactoryGraphActionResult & { origin: API["Origin"] };
+            }
+            return {
+              ...done,
+              threadId: remote.origin.thread_id
+                ? ThreadId.make(remote.origin.thread_id)
+                : undefined,
+              origin: remote.origin,
+            } as FactoryGraphActionResult & { origin: API["Origin"] };
+          }
           default:
             return yield* invalid("This action is unavailable for Factory work.");
         }

@@ -18,6 +18,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { firstLineTitle } from "./firstLineTitle.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { threadNotFound } from "./threadAccess.ts";
+import { linkedPullRequestForView } from "./linkedPullRequestView.ts";
 
 export class ThreadMetadataMcpService extends Context.Service<
   ThreadMetadataMcpService,
@@ -89,7 +90,13 @@ function resultFromThread(input: {
   readonly sequence: number;
   readonly thread: Pick<
     OrchestrationV2AppThread,
-    "id" | "title" | "titleRegeneration" | "linkedPullRequest" | "updatedAt"
+    | "id"
+    | "title"
+    | "titleRegeneration"
+    | "linkedPullRequest"
+    | "branchPullRequest"
+    | "pullRequests"
+    | "updatedAt"
   >;
 }): ThreadMetadataMcpUpdateResult {
   return {
@@ -105,7 +112,7 @@ function resultFromThread(input: {
             requestId: input.thread.titleRegeneration.requestId,
             startedAt: DateTime.formatIso(input.thread.titleRegeneration.startedAt),
           },
-    linkedPullRequest: input.thread.linkedPullRequest ?? null,
+    linkedPullRequest: linkedPullRequestForView(input.thread),
     updatedAt: DateTime.formatIso(input.thread.updatedAt),
   };
 }

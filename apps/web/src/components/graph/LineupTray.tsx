@@ -8,7 +8,7 @@ import { RosterStepper } from "../sidebar/RosterStepper";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { openTaskChat } from "./GraphControls";
+import { openTaskChat, workerThread } from "./GraphControls";
 import type { AstraGraphViewProps } from "./astra/AstraGraphView";
 import { barChip } from "./astra/FactoryStrip";
 import { lineupState, type Flow } from "./astra/flow";
@@ -227,7 +227,7 @@ export function LineupTray({
                   </span>
                 </button>
                 <div className="flex shrink-0 items-center gap-0.5 pt-1.5">
-                  {task?.threadId && !teammate(task, index) && (
+                  {task && workerThread(task) && !teammate(task, index) && (
                     <Button
                       size="icon-micro"
                       variant="ghost-muted"

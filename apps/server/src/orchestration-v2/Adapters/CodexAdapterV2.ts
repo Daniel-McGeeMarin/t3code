@@ -1885,6 +1885,7 @@ function codexThreadRuntimeParams(input: {
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly reasoningEffort?: string | undefined;
   readonly backgroundCompaction: boolean;
+  readonly environmentId?: string;
 }): {
   readonly cwd?: string;
   readonly model?: string;
@@ -1906,7 +1907,7 @@ function codexThreadRuntimeParams(input: {
       : {
           // Override only T3's servers so launch-argument MCP servers survive;
           // the user's servers go in the same way, one key each.
-          ...codexUserMcpServers(tools.servers, input.threadId),
+          ...codexUserMcpServers(tools.servers, input.threadId, input.environmentId),
           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
             ...t3Server,
             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
@@ -1937,16 +1938,34 @@ function codexThreadRuntimeParams(input: {
         ? {}
         : {
             [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: input.threadId,
+            ...(input.environmentId
+              ? {
+                  [`shell_environment_policy.set.${PortScanner.AGENT_ENVIRONMENT_ENV}`]:
+                    input.environmentId,
+                }
+              : {}),
             // Codex starts the user's stdio MCP servers per thread, outside the shell policy.
-            ...Object.fromEntries(
-              (input.mcpServerNames?.stdio ?? [])
+            ...Object.fromEntries([
+              ...(input.mcpServerNames?.stdio ?? [])
                 // Codex can apply overlapping parent and child overrides in either order.
                 .filter((name) => !Object.hasOwn(mcpServerConfig, `mcp_servers.${name}`))
-                .map((name) => [
-                  `mcp_servers.${name}.env.${PortScanner.AGENT_THREAD_ENV}`,
-                  input.threadId,
-                ]),
-            ),
+                .map(
+                  (name) =>
+                    [
+                      `mcp_servers.${name}.env.${PortScanner.AGENT_THREAD_ENV}`,
+                      input.threadId,
+                    ] as const,
+                ),
+              ...(input.environmentId
+                ? (input.mcpServerNames?.stdio ?? []).map(
+                    (name) =>
+                      [
+                        `mcp_servers.${name}.env.${PortScanner.AGENT_ENVIRONMENT_ENV}`,
+                        input.environmentId,
+                      ] as const,
+                  )
+                : []),
+            ]),
           }),
       ...mcpServerConfig,
       // A partial entry for a server Codex has no definition of fails the thread, so only the
@@ -1977,6 +1996,7 @@ function codexThreadRuntimeParams(input: {
 function codexUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,
   threadId: ThreadId | null,
+  environmentId?: string,
 ): Record<string, Schema.Json> {
   return Object.fromEntries(
     servers.map((server) => [
@@ -1988,6 +2008,7 @@ function codexUserMcpServers(
             env: {
               ...mcpServerVariableRecord(server.transport.env),
               ...(threadId === null ? {} : { [PortScanner.AGENT_THREAD_ENV]: threadId }),
+              ...(environmentId ? { [PortScanner.AGENT_ENVIRONMENT_ENV]: environmentId } : {}),
             },
           }
         : {
@@ -9300,6 +9321,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   resumeNativeThread(threadId, mcpServerNames, {
                     excludeTurns: true,
                     ...codexThreadRuntimeParams({
+                      ...(adapterOptions.environment[PortScanner.AGENT_ENVIRONMENT_ENV]
+                        ? {
+                            environmentId:
+                              adapterOptions.environment[PortScanner.AGENT_ENVIRONMENT_ENV],
+                          }
+                        : {}),
                       backgroundCompaction,
                       threadId: providerThread.appThreadId,
                       mcpSession,
@@ -9509,6 +9536,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 client
                   .request("thread/start", {
                     ...codexThreadRuntimeParams({
+                      ...(adapterOptions.environment[PortScanner.AGENT_ENVIRONMENT_ENV]
+                        ? {
+                            environmentId:
+                              adapterOptions.environment[PortScanner.AGENT_ENVIRONMENT_ENV],
+                          }
+                        : {}),
                       backgroundCompaction,
                       threadId: threadInput.threadId,
                       mcpSession,
@@ -10804,6 +10837,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 yield* resumeNativeThread(threadId, mcpServerNames, {
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
+                    ...(adapterOptions.environment[PortScanner.AGENT_ENVIRONMENT_ENV]
+                      ? {
+                          environmentId:
+                            adapterOptions.environment[PortScanner.AGENT_ENVIRONMENT_ENV],
+                        }
+                      : {}),
                     backgroundCompaction: asyncCompaction,
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),

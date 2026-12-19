@@ -96,6 +96,7 @@ import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
+import { linkedPullRequestForView } from "./linkedPullRequestView.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -1095,7 +1096,7 @@ function threadPullRequests(
     (link) => link.snapshot?.state !== "merged" && link.snapshot?.state !== "closed",
   );
   return {
-    pullRequests: open
+    pullRequests: (open.length ? open : visible)
       .toSorted(
         (left, right) =>
           Number(right.watch !== undefined) - Number(left.watch !== undefined) ||
@@ -1152,7 +1153,7 @@ function listItemFromShell(
     model: shell.modelSelection.model,
     runtimeMode: shell.runtimeMode,
     interactionMode: shell.interactionMode,
-    linkedPullRequest: shell.linkedPullRequest ?? null,
+    linkedPullRequest: linkedPullRequestForView(shell),
     ...threadPullRequests(shell.pullRequests),
     ...threadSettlement(shell),
     ...threadSnooze(shell, nowMs),
@@ -1225,7 +1226,7 @@ function threadDetail(
     model: projection.thread.modelSelection.model,
     runtimeMode: projection.thread.runtimeMode,
     interactionMode: projection.thread.interactionMode,
-    linkedPullRequest: projection.thread.linkedPullRequest ?? null,
+    linkedPullRequest: linkedPullRequestForView(projection.thread),
     ...threadDetailPullRequests(projection.thread.pullRequests, firstPage),
     titleRegeneration:
       projection.thread.titleRegeneration === undefined ||

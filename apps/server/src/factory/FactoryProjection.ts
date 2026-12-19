@@ -7,6 +7,7 @@ import { invalid } from "./ThreadLedger.ts";
 
 type Node = API["GraphNode"];
 export type FactoryNode = Node & {
+  origin?: FactoryGraphNode["origin"];
   attemptNum?: number;
   deliveryStage?: API["DeliveryStage"];
 };
@@ -52,6 +53,15 @@ export function detail(task: API["Task"]): FactoryNode {
     task,
     id: task.id,
     title: task.title,
+    origin: task.origin
+      ? {
+          kind: task.origin.kind,
+          ...(task.origin.thread_id ? { threadId: task.origin.thread_id } : {}),
+          ...(task.origin.environment_id ? { environmentId: task.origin.environment_id } : {}),
+          ...(task.origin.incident_key ? { incidentKey: task.origin.incident_key } : {}),
+          ...(task.origin.pr_url ? { prUrl: task.origin.pr_url } : {}),
+        }
+      : null,
     updatedAt: task.updated_at,
     threadId: null,
     environmentId: null,
@@ -73,6 +83,15 @@ function asTodo(node: Node): Todo {
   return {
     id: task.id,
     factoryTask: task,
+    origin: task.origin
+      ? {
+          kind: task.origin.kind,
+          ...(task.origin.thread_id ? { threadId: task.origin.thread_id } : {}),
+          ...(task.origin.environment_id ? { environmentId: task.origin.environment_id } : {}),
+          ...(task.origin.incident_key ? { incidentKey: task.origin.incident_key } : {}),
+          ...(task.origin.pr_url ? { prUrl: task.origin.pr_url } : {}),
+        }
+      : null,
     title: task.title,
     domain: "factory",
     kind: task.source_kind === "incident" ? "incident" : "task",
@@ -210,10 +229,6 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
     ...(graph?.completedNodes ?? []),
     ...(board?.needsYou ?? []),
   ]) {
-    if (!node.threadId && node.task.source_kind?.startsWith("t3.thread:")) {
-      node.threadId = node.task.source_key;
-      node.environmentId = node.task.source_kind.slice("t3.thread:".length);
-    }
     if (!nodes.has(node.id)) nodes.set(node.id, node);
   }
   // The v1 graph has no attempt or delivery fields. Never attach a prior lease to a retry.
@@ -318,7 +333,9 @@ export function join(checkin: Source, factory: Snapshot): Source {
   const personalIds = new Set([...nodes, ...completed].map((t) => t.id));
   for (const node of factory.nodes.values()) {
     const original =
-      node.task.source_kind === "t3.personal" && !node.threadId
+      node.task.source_kind === "t3.personal" &&
+      !node.threadId &&
+      (!node.task.origin || node.task.origin.kind === "legacy")
         ? originals.get(node.task.source_key)
         : undefined;
     const todo = asTodo(node);
@@ -335,7 +352,9 @@ export function join(checkin: Source, factory: Snapshot): Source {
   }
   for (const node of factory.trashed.values()) {
     const original =
-      node.task.source_kind === "t3.personal" && !node.threadId
+      node.task.source_kind === "t3.personal" &&
+      !node.threadId &&
+      (!node.task.origin || node.task.origin.kind === "legacy")
         ? originals.get(node.task.source_key)
         : undefined;
     const todo = asTodo(node);

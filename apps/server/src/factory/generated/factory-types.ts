@@ -59,6 +59,25 @@ export interface paths {
         patch: operations["editTask"];
         trace?: never;
     };
+    "/v1/tasks/{id}/origin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Backfill a legacy task origin once. Origin becomes immutable after this operation. */
+        put: operations["setTaskOrigin"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tasks/{id}/transition": {
         parameters: {
             query?: never;
@@ -533,6 +552,7 @@ export interface webhooks {
 export interface components {
     schemas: {
         Text: string;
+        OriginID: string;
         Positive: number;
         Count: number;
         SHA: string;
@@ -556,6 +576,33 @@ export interface components {
             message: components["schemas"]["Text"];
             current_revision?: components["schemas"]["Positive"];
         };
+        OriginInput: {
+            /** @constant */
+            kind: "chat";
+            thread_id: components["schemas"]["OriginID"];
+            environment_id: components["schemas"]["OriginID"];
+            pr_url?: string;
+        } | {
+            /** @constant */
+            kind: "incident";
+            thread_id: components["schemas"]["OriginID"];
+            environment_id: components["schemas"]["OriginID"];
+            incident_key: components["schemas"]["OriginID"];
+            pr_url?: string;
+        } | {
+            /** @constant */
+            kind: "system";
+            incident_key?: components["schemas"]["OriginID"];
+            pr_url?: string;
+        };
+        Origin: {
+            /** @enum {unknown} */
+            kind: "chat" | "incident" | "system" | "legacy";
+            thread_id?: components["schemas"]["OriginID"];
+            environment_id?: components["schemas"]["OriginID"];
+            incident_key?: components["schemas"]["OriginID"];
+            pr_url?: string;
+        };
         NewTask: {
             source_kind: components["schemas"]["Text"];
             source_key: components["schemas"]["Text"];
@@ -576,7 +623,10 @@ export interface components {
             coalesce_key?: components["schemas"]["Text"];
             expires_at?: components["schemas"]["Time"];
         };
-        MachineIntake: components["schemas"]["NewTask"] & {
+        NewTaskInput: components["schemas"]["NewTask"] & {
+            origin?: components["schemas"]["OriginInput"];
+        };
+        MachineIntake: components["schemas"]["NewTaskInput"] & {
             repo: components["schemas"]["Text"];
             evidence: components["schemas"]["Text"];
             /** Format: uri */
@@ -600,6 +650,7 @@ export interface components {
             created_at: components["schemas"]["Time"];
             updated_at: components["schemas"]["Time"];
             trashed_at: components["schemas"]["Time"] | null;
+            origin: components["schemas"]["Origin"];
         } & (unknown & unknown & unknown & unknown & unknown)) & ({
             /** @constant */
             state: "done";
@@ -675,6 +726,10 @@ export interface components {
             project?: components["schemas"]["NullableText"];
             repo?: components["schemas"]["NullableText"];
             landmark?: components["schemas"]["NullableText"];
+        };
+        OriginEdit: {
+            expected_revision: components["schemas"]["Positive"];
+            origin: components["schemas"]["OriginInput"];
         };
         Transition: {
             expected_revision: components["schemas"]["Positive"];
@@ -989,6 +1044,7 @@ export interface components {
         Lag: number | null;
         Health: {
             unlaunchable_count: components["schemas"]["Count"];
+            legacy_origin_open_count: components["schemas"]["Count"];
             doom_loop_warnings: components["schemas"]["IDs"];
             auto_no_commit_over_2h: components["schemas"]["IDs"];
             lanes: components["schemas"]["Capacities"];
@@ -1200,7 +1256,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["NewTask"];
+                "application/json": components["schemas"]["NewTaskInput"];
             };
         };
         responses: {
@@ -1289,6 +1345,33 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    setTaskOrigin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OriginEdit"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     transitionTask: {
         parameters: {
             query?: never;
@@ -1327,7 +1410,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["NewTask"];
+                "application/json": components["schemas"]["NewTaskInput"];
             };
         };
         responses: {

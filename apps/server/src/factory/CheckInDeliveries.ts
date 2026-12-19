@@ -114,6 +114,7 @@ export const make = Effect.fn("CheckInDeliveries.make")(function* (
         source_kind: "t3.thread:" + environmentId,
         source_key: threadId,
         created_by: factory.actor,
+        origin: { kind: "chat", thread_id: threadId, environment_id: environmentId },
         autonomy: "human",
         lane: "product",
         ...(description ? { brief: description } : {}),

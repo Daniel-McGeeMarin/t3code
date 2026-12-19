@@ -23,6 +23,8 @@ import {
   type FactoryGraphReport,
   type ProjectId,
   type ScopedThreadRef,
+  EnvironmentId,
+  ThreadId,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import {
@@ -60,6 +62,7 @@ import { AutonomyToggle, FactoryMeta, GateCard } from "./astra/FactoryControls";
 import {
   Choice,
   openTaskChat,
+  workerThread,
   ParentChatChoices,
   TaskPicker,
   type Creation,
@@ -287,7 +290,7 @@ function useAgentStart(
     prompt,
     obsolete,
     done,
-    canStart: !done && node.triageState !== "parked" && !node.threadId,
+    canStart: !done && node.triageState !== "parked" && !workerThread(node),
     disabled: readOnly || busy || obsolete,
     start,
     save,
@@ -623,7 +626,7 @@ export function TaskInspector({
   const parent = readOnly ? null : parentChat(node, index);
   const agent = useAgentStart(node, commands, onOpen, !!owner);
   // The chat is how a task is reached, whether it is live, benched or long finished.
-  const chat = !owner && !!node.threadId;
+  const chat = !owner && !!workerThread(node);
   const startable = !owner && !commands.readOnly && agent.canStart;
   const manage = !readOnly && !done;
   const act = (
@@ -761,6 +764,25 @@ export function TaskInspector({
             onOpenChat={chat ? () => void openTaskChat(node, commands, onOpen) : undefined}
           />
         )}
+        {node.origin?.threadId && node.origin.threadId !== workerThread(node) ? (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              onOpen({
+                threadId: ThreadId.make(node.origin!.threadId!),
+                environmentId: EnvironmentId.make(node.origin!.environmentId ?? environmentId),
+              })
+            }
+          >
+            <MessageSquareIcon />
+            {node.origin.kind === "incident" ? gt`Open War Room` : gt`Open origin chat`}
+          </Button>
+        ) : node.origin?.kind === "system" || node.origin?.kind === "legacy" ? (
+          <p className="text-2xs text-muted-foreground">
+            {node.origin.kind === "system" ? gt`Automated task` : gt`Origin not recorded`}
+          </p>
+        ) : null}
         {owner ? (
           <AgentControls external node={node} commands={commands} agent={agent} />
         ) : !readOnly && !done ? (

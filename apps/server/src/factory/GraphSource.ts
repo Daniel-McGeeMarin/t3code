@@ -62,6 +62,17 @@ export const todo = Schema.Struct({
   retires: ids,
   unlocks_ids: ids,
   unlocks_count: Schema.optional(Schema.Int),
+  origin: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        kind: Schema.Literals(["chat", "incident", "system", "legacy"]),
+        threadId: Schema.optionalKey(Schema.String),
+        environmentId: Schema.optionalKey(Schema.String),
+        incidentKey: Schema.optionalKey(Schema.String),
+        prUrl: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
 });
 export type Todo = typeof todo.Type & { readonly factoryTask?: API["Task"] };
 
@@ -434,6 +445,7 @@ function projectRecords(
     (complete ? completedNodes : nodes).push({
       ...taskFields(t),
       ...FactoryProjection.fields(source.factory?.nodes.get(t.id), t.mode, thread?.status),
+      origin: t.origin ?? null,
       detailLoaded: t.detail_loaded !== false,
       hasStarterPrompt: Boolean(
         t.has_starter_prompt || t.starter_prompt?.trim() || t.context_packet?.trim(),

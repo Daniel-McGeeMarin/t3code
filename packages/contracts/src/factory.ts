@@ -584,7 +584,16 @@ export const FactoryGate = Schema.Struct({
   raisedAt: Schema.String,
 });
 export type FactoryGate = typeof FactoryGate.Type;
+export const FactoryTaskOrigin = Schema.Struct({
+  kind: Schema.Literals(["chat", "incident", "system", "legacy"]),
+  threadId: Schema.optionalKey(Schema.String),
+  environmentId: Schema.optionalKey(Schema.String),
+  incidentKey: Schema.optionalKey(Schema.String),
+  prUrl: Schema.optionalKey(Schema.String),
+});
+export type FactoryTaskOrigin = typeof FactoryTaskOrigin.Type;
 export const FactoryGraphNode = Schema.Struct({
+  origin: Schema.optionalKey(Schema.NullOr(FactoryTaskOrigin)),
   autonomy: Schema.optionalKey(Schema.Literals(["auto", "human", "unclassified"])),
   escalated: Schema.optionalKey(Schema.Boolean),
   gate: Schema.optionalKey(Schema.NullOr(FactoryGate)),

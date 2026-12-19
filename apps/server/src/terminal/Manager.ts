@@ -1975,6 +1975,8 @@ function createTerminalSpawnEnv(
     }
   }
   spawnEnv[PortScanner.AGENT_THREAD_ENV] = threadId;
+  if (baseEnv[PortScanner.AGENT_ENVIRONMENT_ENV])
+    spawnEnv[PortScanner.AGENT_ENVIRONMENT_ENV] = baseEnv[PortScanner.AGENT_ENVIRONMENT_ENV];
   // launchd starts the background service with no locale; shells in the C locale mismeasure non-ASCII prompts.
   if (platform === "darwin" && !spawnEnv.LC_ALL && !spawnEnv.LC_CTYPE && !spawnEnv.LANG) {
     spawnEnv.LC_CTYPE = "en_US.UTF-8";

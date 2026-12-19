@@ -89,7 +89,7 @@ export function AstraGraphView(props: AstraGraphViewProps) {
   const projects = useProjects();
   const chat = useStableCallback(async (node: Task) => {
     if (commands.busy) return;
-    if (node.threadId) return openTaskChat(node, commands, onOpenChat);
+    if (node.execution?.threadId ?? node.threadId) return openTaskChat(node, commands, onOpenChat);
     if (readOnly || taskBand(node) !== "frontier") return;
     const { environmentId } = commands;
     const projectId = matchTaskProject(

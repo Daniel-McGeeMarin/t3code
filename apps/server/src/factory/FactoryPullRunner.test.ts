@@ -1223,3 +1223,15 @@ it.effect("never sends finish_linked to Check-In for a bound worker", () =>
     yield* worker.settle(launched[0]!.thread_id, time, true);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
+
+it("includes immutable chat origin guidance in the worker prompt", () => {
+  const prompt = Pull.originPrompt({
+    kind: "chat",
+    thread_id: "thread-1",
+    environment_id: "env-1",
+    pr_url: "https://github.com/org/repo/pull/1",
+  });
+  expect(prompt).toContain("Origin chat: thread thread-1 on environment env-1.");
+  expect(prompt).toContain("Origin PR: https://github.com/org/repo/pull/1");
+  expect(prompt).toContain("Read the origin chat with t3_thread_read");
+});

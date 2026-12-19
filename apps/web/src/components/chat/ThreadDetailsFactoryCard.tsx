@@ -10,7 +10,7 @@ import {
   taskPriorityTag,
   threadRosterKey,
 } from "@t3tools/client-runtime/state/focus";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
@@ -18,7 +18,14 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { useState, type ReactNode } from "react";
-import { CheckIcon, GitForkIcon, PlusIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import {
+  CheckIcon,
+  GitForkIcon,
+  MessageSquareIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  XIcon,
+} from "lucide-react";
 
 import { factoryRosterLabels, useFactoryLineup } from "../../hooks/useFactoryRoster";
 import { focusEnvironment } from "../../state/focus";
@@ -116,6 +123,14 @@ export function ThreadDetailsFactoryCard({
   const graph = graphResult.data;
   const allNodes = graph ? [...graph.nodes, ...graph.completedNodes] : [];
   const node = summary ?? detail.data?.node;
+  const originChat =
+    node?.origin?.threadId && node.origin.threadId !== threadRef.threadId
+      ? {
+          threadId: ThreadId.make(node.origin.threadId),
+          environmentId: EnvironmentId.make(node.origin.environmentId ?? graphEnvId),
+          label: node.origin.kind === "incident" ? "Open War Room" : "Open origin chat",
+        }
+      : null;
   const children = graph && link ? allNodes.filter((entry) => entry.parentId === link.nodeId) : [];
   const openChildren = children.filter((entry) => entry.status !== "done").length;
   const doneChildren = children.length - openChildren;
@@ -220,6 +235,25 @@ export function ThreadDetailsFactoryCard({
           />
         ) : null}
         {regenerateButton}
+        {originChat ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() =>
+              void navigate({
+                to: "/$environmentId/$threadId",
+                params: {
+                  environmentId: originChat.environmentId,
+                  threadId: originChat.threadId,
+                },
+              })
+            }
+          >
+            <MessageSquareIcon className="size-3" />
+            <span>{originChat.label}</span>
+          </Button>
+        ) : null}
         <Button type="button" size="xs" variant="ghost-muted" onClick={openInGraph}>
           <GitForkIcon className="size-3" />
           <span>Graph</span>

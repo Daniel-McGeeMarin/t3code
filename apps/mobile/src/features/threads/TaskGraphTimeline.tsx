@@ -449,7 +449,7 @@ function ChatButton({
   const gt = useGT();
   const { task, owner } = entry;
   if (owner) return null;
-  const start = !task.threadId;
+  const start = !task.execution?.threadId && !task.threadId;
   if (start && (readOnly || entry.phase === "completed")) return null;
   const title = landmark(task);
   return (
@@ -1037,10 +1037,14 @@ export function TaskGraphTimeline({
   const label = gt`Search tasks…`;
 
   const chat = async (node: Task) => {
-    if (node.threadId) {
+    const workerThreadId = node.execution?.threadId ?? node.threadId;
+    if (workerThreadId) {
       const resume = readOnly ? null : graphResumeInput(environmentId, node);
       if (resume && !(await actions.submit(resume))) return;
-      actions.open({ environmentId: node.environmentId ?? environmentId, threadId: node.threadId });
+      actions.open({
+        environmentId: node.execution?.environmentId ?? node.environmentId ?? environmentId,
+        threadId: workerThreadId,
+      });
       return;
     }
     if (readOnly || taskBand(node) !== "frontier") return;

@@ -328,6 +328,7 @@ export const make = Effect.gen(function* () {
       const description = input.brief ?? input.description;
       const created = yield* ops.graphAction({
         environmentId,
+        primaryCaller: caller,
         action: "attach_child",
         nodeId: parentTaskId,
         title,
@@ -427,6 +428,19 @@ export const make = Effect.gen(function* () {
     if (action === "link") {
       const threadId = input.threadId ?? caller;
       if (input.addToLineup && !factory) return yield* invalid("Factory is unavailable.");
+      let origin;
+      if (factory) {
+        const remote = yield* factory.client.task(nodeId);
+        if (remote.origin.kind === "legacy") {
+          const linked = yield* factory.client.setOrigin(nodeId, {
+            expected_revision: remote.revision,
+            origin: { kind: "chat", thread_id: threadId, environment_id: environmentId },
+          });
+          origin = linked.origin;
+        } else {
+          origin = remote.origin;
+        }
+      }
       yield* ops.graphAction({ ...target, action: "link_thread", threadId });
       const result = input.addToLineup
         ? yield* update((roster) => changeRoster(roster, "add", nodeKey(nodeId))).pipe(
@@ -441,7 +455,7 @@ export const make = Effect.gen(function* () {
             ),
           )
         : {};
-      return { taskId: nodeId, threadId, environmentId, ...result };
+      return { taskId: nodeId, threadId, environmentId, ...(origin ? { origin } : {}), ...result };
     }
     yield* ops.graphAction({ ...target, action });
     return { taskId: nodeId, triageState: action === "park" ? "parked" : "placed" };

@@ -1401,6 +1401,9 @@ export function acpMcpContext(
       // the same variable (PortScanner.AGENT_THREAD_ENV; a string literal here
       // because this package cannot reach apps/server).
       T3CODE_THREAD_ID: session.threadId,
+      ...((session as { readonly environmentId?: string }).environmentId
+        ? { T3CODE_ENVIRONMENT_ID: (session as { readonly environmentId?: string }).environmentId }
+        : {}),
       T3_ACP_MCP_ENDPOINT: session.endpoint,
       T3_ACP_MCP_AUTHORIZATION: session.authorizationHeader,
       T3_ACP_MCP_NODE: self.command,

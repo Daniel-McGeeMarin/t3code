@@ -1999,6 +1999,13 @@ export const layerQueryRunner: Layer.Layer<
               }
             : {}),
           [PortScanner.AGENT_THREAD_ENV]: input.threadId,
+          ...((sdkOptions.env ?? hostEnvironment)[PortScanner.AGENT_ENVIRONMENT_ENV]
+            ? {
+                [PortScanner.AGENT_ENVIRONMENT_ENV]: (sdkOptions.env ?? hostEnvironment)[
+                  PortScanner.AGENT_ENVIRONMENT_ENV
+                ],
+              }
+            : {}),
           // Claude keys task lists by session, so /clear would start an empty one.
           CLAUDE_CODE_TASK_LIST_ID: claudeTaskListId(
             sdkOptions.env ?? hostEnvironment,

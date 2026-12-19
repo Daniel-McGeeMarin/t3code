@@ -1008,7 +1008,8 @@ function NativeInspector({
   const alternatives = [...index.tasks.values()].filter(
     (n) => n.id !== node.id && !teammate(n, index) && taskBand(n) !== "completed",
   );
-  const canStart = !owner && !node.threadId && !readOnly && !done && !parked;
+  const canStart =
+    !owner && !node.execution?.threadId && !node.threadId && !readOnly && !done && !parked;
   const resume = !readOnly && graphResumeInput(environmentId, node);
   const go =
     owner && !actions.readOnly ? (
@@ -1027,7 +1028,7 @@ function NativeInspector({
           onPress={() => void start()}
         />
       </View>
-    ) : !owner && node.threadId ? (
+    ) : !owner && (node.execution?.threadId ?? node.threadId) ? (
       <Button
         label={gt`Open agent chat`}
         icon="bubble.left"
@@ -1035,10 +1036,11 @@ function NativeInspector({
         disabled={!!resume && actions.disabled}
         onPress={async () => {
           if (resume && !(await actions.submit(resume))) return;
-          if (node.threadId)
+          const workerThreadId = node.execution?.threadId ?? node.threadId;
+          if (workerThreadId)
             actions.open({
-              environmentId: node.environmentId ?? environmentId,
-              threadId: node.threadId,
+              environmentId: node.execution?.environmentId ?? node.environmentId ?? environmentId,
+              threadId: workerThreadId,
             });
         }}
       />
@@ -1059,6 +1061,26 @@ function NativeInspector({
           disabled={disabled || obsolete || node.blockedBy.length > 0}
         />
       </>
+    ) : null;
+  const originChat =
+    node.origin?.threadId &&
+    node.origin.threadId !== (node.execution?.threadId ?? node.threadId) ? (
+      <Button
+        label={node.origin.kind === "incident" ? gt`Open War Room` : gt`Open origin chat`}
+        icon="bubble.left"
+        fullWidth
+        onPress={() =>
+          actions.open({
+            environmentId:
+              (node.origin?.environmentId as EnvironmentId | undefined) ?? environmentId,
+            threadId: node.origin?.threadId as import("@t3tools/contracts").ThreadId,
+          })
+        }
+      />
+    ) : node.origin?.kind === "system" || node.origin?.kind === "legacy" ? (
+      <Text className="text-center text-xs text-foreground-muted">
+        {node.origin.kind === "system" ? gt`Automated task` : gt`Origin not recorded`}
+      </Text>
     ) : null;
   const lifecycle =
     !done && !readOnly ? (
@@ -1123,6 +1145,7 @@ function NativeInspector({
           <>
             {lifecycle}
             {go}
+            {originChat}
           </>
         ) : undefined
       }

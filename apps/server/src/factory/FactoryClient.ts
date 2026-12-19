@@ -81,6 +81,9 @@ export class FactoryClient {
   edit(task: string, body: API["TaskEdit"]) {
     return this.request<API["Task"]>(`tasks/${id(task)}`, body, "PATCH");
   }
+  setOrigin(task: string, body: API["OriginEdit"]) {
+    return this.request<API["Task"]>(`tasks/${id(task)}/origin`, body, "PUT");
+  }
   gate(
     task: string,
     body: Omit<API["RaiseGate"], "decision"> & {
@@ -106,7 +109,7 @@ export class FactoryClient {
       merged_sha: string;
     }>(`tasks/${id(task)}/already-fixed`, body);
   }
-  create(body: API["NewTask"]) {
+  create(body: API["NewTaskInput"]) {
     return this.request<API["Task"]>("tasks", body);
   }
   transition(task: string, body: API["Transition"]) {
@@ -121,7 +124,7 @@ export class FactoryClient {
   setLineup(task_ids: string[]) {
     return this.request<API["Lineup"]>("lineup", { task_ids }, "PUT");
   }
-  subtask(task: string, body: API["NewTask"] & { proof?: API["Proof"] }) {
+  subtask(task: string, body: API["NewTaskInput"] & { proof?: API["Proof"] }) {
     return this.request<API["Task"]>(`tasks/${id(task)}/subtasks`, body);
   }
   board() {
