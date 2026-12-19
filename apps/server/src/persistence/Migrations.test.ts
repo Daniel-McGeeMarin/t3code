@@ -117,7 +117,8 @@ describe("runMigrations", () => {
         (thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,is_factory,created_at,updated_at,payload_json)
         SELECT stream_id, 'project', 'Updated', 'codex', 'default', 'default', 1, occurred_at, occurred_at, payload_json
         FROM orchestration_events WHERE event_id='rename'`;
-        yield* runMigrations();
+        yield* runMigrations({ toMigrationInclusive: 10005 });
+        assert.deepStrictEqual(yield* runMigrations(), [[10006, "DropLegacyFactoryTables"]]);
         assert.deepStrictEqual((yield* history).slice(0, before.length), before);
         yield* checkTriggers;
         assert.deepStrictEqual(

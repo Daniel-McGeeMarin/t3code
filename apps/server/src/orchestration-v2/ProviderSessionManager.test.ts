@@ -46,6 +46,10 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Authority from "../factory/FactoryAuthority.ts";
+import { FactoryClient } from "../factory/FactoryClient.ts";
+import { FactorySession } from "../factory/FactorySession.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -972,6 +976,75 @@ function runBrowserAccessScenario(input: {
     return (yield* Ref.get(mcpConfigs))[0];
   });
 }
+
+it.effect("reopens a cached provider only when its Factory credentials change", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const factory = yield* Authority.make(
+      new FactoryClient("https://example.invalid", "test"),
+      "test",
+    );
+    const state = yield* Ref.make(emptyState);
+    const opened: (Record<string, string> | undefined)[] = [];
+    const beforeOpen = () =>
+      Effect.gen(function* () {
+        opened.push(yield* FactorySession);
+      });
+    yield* Effect.gen(function* () {
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const threadId = ThreadId.make("reused");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+        ],
+      });
+      const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      const bind = (id: string, token: number, restricted: boolean) => {
+        const claim = {
+          lease_id: id,
+          fencing_token: token,
+          turn: { id, task_id: "task" },
+          disallowed_tools: restricted ? ["ship"] : [],
+        };
+        return sql`INSERT OR REPLACE INTO factory_leases
+          (thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,lease_json)
+          VALUES(${threadId},'test','task',${id},${token},1,'auto','work',${JSON.stringify(claim)})`;
+      };
+      yield* bind("first", 1, true);
+      yield* open;
+      yield* bind("second", 2, false);
+      const shared = idAllocator.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      const unsafeOpen = manager.open({
+        threadId,
+        providerSessionId: shared,
+        modelSelection,
+        runtimePolicy,
+      });
+      assert.equal((yield* Effect.flip(unsafeOpen))._tag, "ProviderSessionOpenError");
+      const running = yield* open;
+      assert.strictEqual(yield* open, running);
+      yield* bind("third", 3, false);
+      yield* open;
+      yield* bind("last", 4, true);
+      yield* open;
+      assert.equal((yield* Ref.get(state)).closeCount, 3);
+      assert.deepEqual(
+        opened.map((vars) => vars && [vars.FACTORY_LEASE_ID, vars.FACTORY_FENCING_TOKEN]),
+        [undefined, ["second", "2"], ["third", "3"], undefined],
+      );
+    }).pipe(
+      Effect.provide(layerTest({ state, beforeOpen })),
+      Effect.provideService(Authority.FactoryAuthority, factory),
+    );
+  }).pipe(Effect.provide(layerTestDatabase)),
+);
 
 it.effect("ProviderSessionManagerV2 opens independent sessions concurrently", () =>
   Effect.gen(function* () {

@@ -435,7 +435,7 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
           ${lease.branch_name ?? "work/" + thread},${encodeJson(stored)},${existing?.cursor ?? ""}) ON CONFLICT(lease_id) DO NOTHING
           ON CONFLICT(thread_id) DO UPDATE SET lease_id=excluded.lease_id, fencing_token=excluded.fencing_token,
             attempt_num=excluded.attempt_num, autonomy=excluded.autonomy, branch_name=excluded.branch_name,
-            lease_json=excluded.lease_json, state='launching', seq=0, pending_json=NULL, cursor=excluded.cursor, diff=NULL, progress=NULL, receipt_json=NULL
+            lease_json=excluded.lease_json, state='launching', seq=0, human_resumed_ordinal=NULL, pending_json=NULL, cursor=excluded.cursor, diff=NULL, progress=NULL, receipt_json=NULL
           WHERE factory_leases.state IN ('stopped','shipped') AND factory_leases.factory_task_id=excluded.factory_task_id
             AND factory_leases.environment_id=excluded.environment_id AND factory_leases.attempt_num<excluded.attempt_num RETURNING *`;
     return binding ?? null;

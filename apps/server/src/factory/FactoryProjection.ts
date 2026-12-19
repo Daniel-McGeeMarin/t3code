@@ -15,10 +15,14 @@ import { encodeJson, invalid } from "./ThreadLedger.ts";
 
 export type FactoryNode = Node & { attemptNum?: number };
 
+const doneOutcome = (task: Task) => task.done_outcome ?? task.done?.outcome;
+
 function turnFields(task: Task) {
+  const outcome = doneOutcome(task);
   const wait = task.wait_for;
   const agent = task.active_agent;
   return {
+    ...(outcome ? { doneOutcome: outcome } : {}),
     autoStart: task.auto_start ?? false,
     starterTurn: task.starter_turn ?? null,
     turns: (task.turns ?? []).map((turn) => ({
@@ -41,6 +45,7 @@ function turnFields(task: Task) {
       ? {
           threadId: agent.thread_id ? ThreadId.make(agent.thread_id) : null,
           environmentId: agent.environment_id ? EnvironmentId.make(agent.environment_id) : null,
+          threadBookmarkMsgId: agent.thread_bookmark_msg_id ?? null,
           turnId: agent.turn_id,
           turnSeq: agent.turn_seq,
           role: agent.role,
@@ -103,10 +108,14 @@ export function boardView(board: Board): FactoryBoard {
       resetsAt: p.resets_at ?? null,
       lastError: p.last_error ?? null,
     })),
-    founderOverrides: (board.founderOverrides ?? [])
+    founderOverrides: (board.founderOverrides ?? board.founder_overrides ?? [])
       .filter((o) => o.status === "pending" || (!o.status && !o.approved))
       .map((o) => ({
         id: o.id,
+        requestedByTaskId: o.requested_by_task_id ?? null,
+        requestedByThreadId: o.requested_by_thread_id
+          ? ThreadId.make(o.requested_by_thread_id)
+          : null,
         reason: o.reason ?? "",
         actions: o.actions ?? [],
         status: o.status,
@@ -119,8 +128,8 @@ export function fields(node: FactoryNode | undefined, mode: Todo["mode"], status
   const task = node?.task;
   const autonomy =
     task?.autonomy ?? (mode === "ship" ? "auto" : mode === "probe" ? "human" : "unclassified");
-  const outcome = task?.done?.outcome;
   const fields = task ? turnFields(task) : undefined;
+  const outcome = fields?.doneOutcome;
   return {
     ...(task && fields
       ? { state: task.state, factoryTask: snapshot(task, fields), ...fields }
@@ -136,20 +145,20 @@ export function fields(node: FactoryNode | undefined, mode: Todo["mode"], status
 
 export function detail(task: Task, prior?: FactoryNode): FactoryNode {
   const attached = task.source_kind?.startsWith("t3.thread:");
+  const agent = task.active_agent;
+  const linked = agent?.thread_id || agent?.environment_id ? agent : undefined;
   return {
     ...prior,
     task,
     id: task.id,
     title: task.title,
     updatedAt: task.updated_at ?? prior?.updatedAt ?? "",
-    threadId:
-      (task.active_agent?.thread_id || null) ??
-      prior?.threadId ??
-      (attached ? (task.source_key ?? null) : null),
-    environmentId:
-      (task.active_agent?.environment_id || null) ??
-      prior?.environmentId ??
-      (attached ? task.source_kind!.slice("t3.thread:".length) : null),
+    threadId: linked
+      ? linked.thread_id || null
+      : (prior?.threadId ?? (attached ? task.source_key : null)),
+    environmentId: linked
+      ? linked.environment_id || null
+      : (prior?.environmentId ?? (attached ? task.source_kind.slice("t3.thread:".length) : null)),
     blockedBy: task.blocked_by ?? prior?.blockedBy ?? [],
     unlocksIds: prior?.unlocksIds ?? [],
     display: prior?.display ?? {
@@ -294,7 +303,10 @@ function healthView(
   };
 }
 
-export const read = Effect.fn("FactoryProjection.read")(function* (client: FactoryClient) {
+export const read = Effect.fn("FactoryProjection.read")(function* (
+  client: FactoryClient,
+  localEnvironmentId: EnvironmentId,
+) {
   const sql = yield* SqlClient.SqlClient;
   const [graph, board, health] = yield* Effect.all(
     [
@@ -314,6 +326,7 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
   }
   if (board) {
     for (const bucket of [
+      board.tasks,
       board.ready,
       board.running,
       board.sleeping,
@@ -323,8 +336,11 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
       board.turnsWarnings,
     ]) {
       for (const task of bucket ?? []) {
-        const prior = nodes.get(task.id);
-        nodes.set(task.id, detail({ ...prior?.task, ...task }, prior));
+        const target = task.state === "trashed" ? trashed : nodes;
+        const other = target === nodes ? trashed : nodes;
+        const prior = target.get(task.id) ?? other.get(task.id);
+        other.delete(task.id);
+        target.set(task.id, detail({ ...prior?.task, ...task }, prior));
       }
     }
   }
@@ -350,7 +366,11 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
     const node = nodes.get(entry.task_id) ?? trashed.get(entry.task_id);
     if (!node) return [];
     const binding = bindingByTask.get(entry.task_id);
-    if (!node.threadId && binding) {
+    if (
+      !node.threadId &&
+      binding &&
+      (!node.environmentId || node.environmentId === binding.environmentId)
+    ) {
       node.threadId = binding.threadId;
       node.environmentId = binding.environmentId;
     }
@@ -359,7 +379,7 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
   const threadIds = [
     ...new Set(
       historyNodes.flatMap(({ node }) =>
-        node.threadId && node.environmentId ? [node.threadId] : [],
+        node.threadId && node.environmentId === localEnvironmentId ? [node.threadId] : [],
       ),
     ),
   ];
@@ -378,9 +398,12 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
   const lineupHistory = historyNodes
     .map(({ entry, node }) => {
       const thread =
-        node.threadId && node.environmentId ? activityByThread.get(node.threadId) : undefined;
+        node.threadId && node.environmentId === localEnvironmentId
+          ? activityByThread.get(node.threadId)
+          : undefined;
       const lastMessageAt = latestTimestamp([thread?.lastMessageAt, thread?.threadUpdatedAt]);
       const task = node.task;
+      const outcome = doneOutcome(task);
       const lastActivityAt =
         latestTimestamp([
           lastMessageAt,
@@ -393,7 +416,7 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
         title: node.title,
         ...(task.landmark ? { landmark: task.landmark } : {}),
         state: task.state,
-        ...(task.done?.outcome ? { doneOutcome: task.done.outcome } : {}),
+        ...(outcome ? { doneOutcome: outcome } : {}),
         ...(task.autonomy ? { autonomy: task.autonomy } : {}),
         ...(task.lane !== undefined ? { lane: task.lane } : {}),
         ...(task.priority ? { priority: task.priority } : {}),

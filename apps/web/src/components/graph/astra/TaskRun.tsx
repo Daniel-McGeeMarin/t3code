@@ -17,7 +17,6 @@ import type {
   FactoryTurn,
   FactoryTurnEnding,
   ScopedThreadRef,
-  ThreadId,
 } from "@t3tools/contracts";
 import {
   CheckIcon,
@@ -142,7 +141,7 @@ export function TurnTimeline({
   /** The server the task came from, for a turn that names no machine of its own. */
   environmentId: EnvironmentId;
   /** The chat on screen, when the timeline sits beside one. */
-  current?: ThreadId | undefined;
+  current?: ScopedThreadRef | undefined;
   onOpen: (ref: ScopedThreadRef) => void;
   className?: string;
 }) {
@@ -151,7 +150,10 @@ export function TurnTimeline({
   return (
     <ol data-turn-timeline="" aria-label="Turns" className={cn("flex flex-col gap-px", className)}>
       {turns.map((turn) => {
-        const here = !!current && turn.threadId === current;
+        const here =
+          !!current &&
+          turn.threadId === current.threadId &&
+          (turn.environmentId ?? environmentId) === current.environmentId;
         const { threadId } = turn;
         return (
           <li key={turn.id}>

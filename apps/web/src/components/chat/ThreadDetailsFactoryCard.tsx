@@ -183,7 +183,7 @@ export function ThreadDetailsFactoryCard({
         <TurnTimeline
           task={node}
           environmentId={graphEnvId}
-          current={threadRef.threadId}
+          current={threadRef}
           className="-mx-1.5"
           onOpen={(ref) => void navigate({ to: "/$environmentId/$threadId", params: ref })}
         />

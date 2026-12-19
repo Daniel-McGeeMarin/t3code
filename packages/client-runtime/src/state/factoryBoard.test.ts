@@ -259,6 +259,7 @@ describe("fleet", () => {
     ]);
     expect(overrideTouches(pending, "t1")).toBe(true);
     expect(overrideTouches(pending, "t2")).toBe(false);
+    expect(overrideTouches({ ...pending, requestedByTaskId: "t2" }, "t2")).toBe(true);
     // Two servers on one Factory report the same request. It is asked once.
     const servers = [
       server(a, "live", board({ founderOverrides: [pending] })),

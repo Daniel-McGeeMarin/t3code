@@ -37,6 +37,8 @@ import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as Quiescence from "@t3tools/shared/Quiescence";
+import * as Authority from "../factory/FactoryAuthority.ts";
+import { FactoryClient } from "../factory/FactoryClient.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
@@ -86,6 +88,67 @@ const makeTestLayer = (
     ),
   );
 const layerTest = makeTestLayer();
+
+it.effect("isolates Factory processes while ordinary chats continue sharing a provider", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const session = Effect.fnUntraced(function* (name: string, isFactory: boolean) {
+      const threadId = ThreadId.make(name);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-" + name),
+        threadId,
+        projectId: ProjectId.make("project"),
+        title: name,
+        modelSelection,
+        isFactory,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("dispatch-" + name),
+        threadId,
+        messageId: MessageId.make("message-" + name),
+        text: "Start",
+        attachments: [],
+        dispatchMode: { type: "defer_start" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const id = (yield* projections.getThreadProjection(threadId)).providerThreads[0]
+        ?.providerSessionId;
+      assert.ok(id);
+      return id;
+    });
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO factory_leases
+      (thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,lease_json)
+      VALUES('adopted','test','task','lease',1,1,'auto','work','{}')`;
+    const shared = yield* session("ordinary", false);
+    const first = yield* session("first", true);
+    const second = yield* session("second", true);
+    assert.equal(yield* session("another", false), shared);
+    const adopted = yield* session("adopted", false);
+    assert.equal(new Set([shared, first, second, adopted]).size, 4);
+  }).pipe(
+    Effect.provide(
+      layerTest.pipe(
+        Layer.provide(
+          Layer.effect(
+            Authority.FactoryAuthority,
+            Authority.make(new FactoryClient("https://example.invalid", "test"), "test"),
+          ).pipe(Layer.provide(layerDatabase)),
+        ),
+      ),
+    ),
+  ),
+);
 
 it.effect.each(
   (["provider.switch", "thread.model-selection.set"] as const).flatMap((type) =>

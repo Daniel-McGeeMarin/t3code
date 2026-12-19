@@ -514,6 +514,7 @@ export const FactoryTurn = Schema.Struct({
 export type FactoryTurn = typeof FactoryTurn.Type;
 
 export const FactoryActiveAgent = Schema.Struct({
+  threadBookmarkMsgId: Schema.optionalKey(nullable),
   threadId: Schema.NullOr(ThreadId),
   environmentId: Schema.NullOr(EnvironmentId),
   turnId: Schema.String,
@@ -531,6 +532,8 @@ export const FactoryProviderHealth = Schema.Struct({
 export type FactoryProviderHealth = typeof FactoryProviderHealth.Type;
 
 export const FactoryFounderOverride = Schema.Struct({
+  requestedByTaskId: Schema.optionalKey(nullable),
+  requestedByThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   id: Schema.NullOr(Schema.String),
   reason: Schema.String,
   actions: Schema.Array(Schema.Record(Schema.String, Schema.Json)),
@@ -539,7 +542,23 @@ export const FactoryFounderOverride = Schema.Struct({
 });
 export type FactoryFounderOverride = typeof FactoryFounderOverride.Type;
 
+const doneOutcome = Schema.optionalKey(
+  Schema.Literals([
+    "merged",
+    "closed",
+    "superseded",
+    "waived",
+    "completed",
+    "no_change",
+    "false_positive",
+    "duplicate_of",
+    "already_fixed",
+    "error",
+    "cancelled",
+  ]),
+);
 const turnFields = {
+  doneOutcome,
   autoStart: Schema.Boolean,
   starterTurn: Schema.NullOr(Schema.Literals(["execute", "plan", "emergency"])),
   turns: Schema.optionalKey(Schema.Array(FactoryTurn)),
@@ -602,7 +621,7 @@ export const FactoryLineupHistoryItem = Schema.Struct({
   title: Schema.String,
   landmark: Schema.optionalKey(Schema.String),
   state: FactoryTaskState,
-  doneOutcome: Schema.optionalKey(Schema.Literals(["merged", "closed", "superseded", "waived"])),
+  doneOutcome,
   autonomy: Schema.optionalKey(Schema.Literals(["auto", "human", "unclassified"])),
   lane: Schema.optionalKey(Schema.NullOr(Schema.Literals(["repair", "product", "hardening"]))),
   priority: Schema.optionalKey(Schema.String),
@@ -771,6 +790,7 @@ export const FactoryTaskOrigin = Schema.Struct({
 export type FactoryTaskOrigin = typeof FactoryTaskOrigin.Type;
 
 export const FactoryGraphNode = Schema.Struct({
+  doneOutcome,
   state: Schema.optionalKey(FactoryTaskState),
   factoryTask: Schema.optionalKey(FactoryTaskSnapshot),
   turns: turnFields.turns,
@@ -941,6 +961,11 @@ const subject = {
 };
 const priority = Schema.Literals(["p0", "p1", "p2", "p3"]);
 const newTask = {
+  autoStart: Schema.optionalKey(turnFields.autoStart),
+  starterTurn: Schema.optionalKey(turnFields.starterTurn),
+  waitFor: Schema.optionalKey(turnFields.waitFor),
+  repo: Schema.optionalKey(Schema.NonEmptyString),
+  provenance: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
   title: Schema.NonEmptyString.check(Schema.isMaxLength(300)),
   description: Schema.optionalKey(Schema.String),
   kind: Schema.optionalKey(kind),

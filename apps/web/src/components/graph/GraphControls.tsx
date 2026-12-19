@@ -63,19 +63,27 @@ export function workerThread(node: Pick<Task, "execution" | "threadId">) {
   return node.execution?.threadId ?? node.threadId;
 }
 
-export async function openTaskChat(
+export async function openTurnChat(
   node: Task,
   commands: GraphCommands,
   onOpen: (ref: ScopedThreadRef, draft?: string) => void,
 ) {
   const threadId = workerThread(node);
+  const environmentId =
+    node.execution?.environmentId ?? node.environmentId ?? commands.environmentId;
+  const ref = turnThread(node, commands.environmentId);
+  if (ref && (ref.threadId !== threadId || ref.environmentId !== environmentId)) {
+    return onOpen(ref);
+  }
   if (!threadId) return;
   const resume = commands.readOnly ? null : graphResumeInput(commands.environmentId, node);
-  if (resume && !(await commands.submit(resume))) return;
-  onOpen({
-    environmentId: node.execution?.environmentId ?? node.environmentId ?? commands.environmentId,
-    threadId,
-  });
+  if (resume) {
+    const result = await commands.submit(resume);
+    if (!result) return;
+    if (result.threadId)
+      return onOpen({ environmentId: result.environmentId, threadId: result.threadId });
+  }
+  onOpen({ environmentId, threadId });
 }
 
 /**
@@ -101,7 +109,8 @@ export function ParentChatChoices({
     const result = await commands.submit(input);
     if (!result) return;
     onDone?.();
-    if (result.threadId) onOpen({ environmentId, threadId: result.threadId }, result.draft);
+    if (result.threadId)
+      onOpen({ environmentId: result.environmentId, threadId: result.threadId }, result.draft);
   };
   const subject = graphSubject(environmentId, subtask);
   const choice =
@@ -150,20 +159,6 @@ export function ParentChatChoices({
       </button>
     </div>
   );
-}
-
-/**
- * Opens the chat of the turn a task is on. Turns may each have a chat of their own, so
- * this follows the active one. A task without turns opens the chat it is linked to.
- */
-export async function openTurnChat(
-  node: Task,
-  commands: GraphCommands,
-  onOpen: (ref: ScopedThreadRef, draft?: string) => void,
-) {
-  const ref = turnThread(node, commands.environmentId);
-  if (!ref || ref.threadId === workerThread(node)) return openTaskChat(node, commands, onOpen);
-  onOpen(ref);
 }
 
 export const GraphSearchContext = createContext<((query: string) => void) | null>(null);

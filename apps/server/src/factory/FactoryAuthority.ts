@@ -141,7 +141,12 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     return {
       active:
         active && current && current.state === "active"
-          ? { ...active, thread_id: current.thread_id, environment_id }
+          ? {
+              ...active,
+              thread_id: current.thread_id,
+              environment_id,
+              thread_bookmark_msg_id: active.thread_bookmark_msg_id || current.bookmark,
+            }
           : active,
       turns: turns.map((turn) => {
         const row = turn.task_id === taskId && link(turn.id, turn.thread_id, turn.environment_id);

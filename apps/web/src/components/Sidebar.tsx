@@ -2319,24 +2319,26 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }
     })();
   };
-  const attemptUnpin = (
-    threadRef: ScopedThreadRef,
-    confirmation?: ReturnType<typeof requestThreadGroupUnpinConfirmation>,
-  ) => {
-    void (async () => {
-      const result = await confirmAndUnpinThread(threadRef, confirmation);
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt`Failed to unpin thread`,
-            description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
-          }),
-        );
-      }
-    })();
-  };
+  const attemptUnpin = useStableCallback(
+    (
+      threadRef: ScopedThreadRef,
+      confirmation?: ReturnType<typeof requestThreadGroupUnpinConfirmation>,
+    ) => {
+      void (async () => {
+        const result = await confirmAndUnpinThread(threadRef, confirmation);
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt`Failed to unpin thread`,
+              description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+            }),
+          );
+        }
+      })();
+    },
+  );
   const pinThreadGroup = useStableCallback((outlineId: string) => {
     const outline = groupOutlines.get(outlineId);
     if (!outline) return;
@@ -4001,7 +4003,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           cardFooter={focusRow?.cardFooter}
                           rosterKey={focusRow?.row.rosterKey}
                           rosterAction={focusRow ? focus.rosterActionFor(focusRow.row) : undefined}
-                          onRosterAction={focus.changeRoster}
+                          onRosterAction={focusRow ? focus.changeRoster : undefined}
                           taskPriority={
                             focusRow
                               ? taskPriorityTag(focusRow.row.priority, focusRow.row.errand)

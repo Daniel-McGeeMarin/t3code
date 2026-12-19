@@ -1,6 +1,10 @@
 // oxlint-disable t3code/no-untranslated-copy -- Astra graph uses English copy.
 import { useRouter } from "@tanstack/react-router";
-import { overrideTouches, pendingOverrides } from "@t3tools/client-runtime/state/factory-board";
+import {
+  overrideTouches,
+  pendingOverrides,
+  turnThread,
+} from "@t3tools/client-runtime/state/factory-board";
 import { taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
   graphSubject,
@@ -18,7 +22,13 @@ import { useStableCallback } from "../../../hooks/useStableCallback";
 import { useProjects } from "../../../state/entities";
 import { SharedTooltipProvider } from "../../ui/shared-tooltip";
 import { Button } from "../../ui/button";
-import { openTaskChat, TaskDialog, type Creation, type GraphCommands } from "../GraphControls";
+import {
+  openTurnChat,
+  workerThread,
+  TaskDialog,
+  type Creation,
+  type GraphCommands,
+} from "../GraphControls";
 import { TaskInspector } from "../TaskInspector";
 import { useClusterLink } from "../useClusterLink";
 import { FilterBar, GraphHeader } from "./Controls";
@@ -92,7 +102,8 @@ export function AstraGraphView(props: AstraGraphViewProps) {
   const projects = useProjects();
   const chat = useStableCallback(async (node: Task) => {
     if (commands.busy) return;
-    if (node.execution?.threadId ?? node.threadId) return openTaskChat(node, commands, onOpenChat);
+    if (turnThread(node, commands.environmentId) ?? workerThread(node))
+      return openTurnChat(node, commands, onOpenChat);
     if (readOnly || taskBand(node) !== "frontier") return;
     const { environmentId } = commands;
     const projectId = matchTaskProject(
@@ -105,7 +116,8 @@ export function AstraGraphView(props: AstraGraphViewProps) {
       ...(node.detailLoaded === false ? {} : { starterPrompt: node.starterPrompt?.trim() || null }),
       ...(projectId ? { projectId } : {}),
     });
-    if (result?.threadId) onOpenChat({ environmentId, threadId: result.threadId }, result.draft);
+    if (result?.threadId)
+      onOpenChat({ environmentId: result.environmentId, threadId: result.threadId }, result.draft);
   });
   const dismiss = (reason: "button" | "escape") => {
     const last = trail.at(-1);

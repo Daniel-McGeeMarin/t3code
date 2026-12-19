@@ -245,7 +245,7 @@ export function LineupTray({
                   </span>
                 </button>
                 <div className="flex shrink-0 items-center gap-0.5 pt-1.5">
-                  {task && !readOnly ? (
+                  {task && !readOnly && !teammate(task, index) ? (
                     <WakeButton node={task} commands={graph.commands} size="xs" />
                   ) : null}
                   {task && chat && (

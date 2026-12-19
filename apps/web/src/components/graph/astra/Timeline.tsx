@@ -200,7 +200,11 @@ function Chat({
 }: Pick<Actions, "busy" | "chat"> & { entry: Entry; readOnly: boolean }) {
   const { task, owner } = entry;
   if (owner) return null;
-  const start = !task.execution?.threadId && !task.threadId;
+  const start =
+    !task.execution?.threadId &&
+    !task.threadId &&
+    !task.activeAgent?.threadId &&
+    !task.turns?.some((turn) => turn.threadId);
   if (start && (readOnly || entry.phase === "completed")) return null;
   const Icon = start ? PlayIcon : MessageSquareIcon;
   return (

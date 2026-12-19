@@ -1,4 +1,5 @@
 import { expect, it } from "@effect/vitest";
+import { EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -11,6 +12,7 @@ const time = "2026-01-01T00:00:00.000Z";
 const task = (id: string, source_kind: string): Task => ({
   id,
   source_kind,
+  created_by: "operator",
   source_key: id + "-source",
   title: id,
   lane: "product",
@@ -35,6 +37,7 @@ it("projects active agents and full turn details including the exact bookmark", 
     active_agent: {
       turn_id: "one",
       thread_id: "new",
+      thread_bookmark_msg_id: "active-bookmark",
       environment_id: "env",
       turn_seq: 1,
       role: "execute",
@@ -61,7 +64,12 @@ it("projects active agents and full turn details including the exact bookmark", 
   const detail = node(value);
   expect(detail).toMatchObject({ threadId: "new", environmentId: "env" });
   expect(FactoryProjection.fields(detail, "ship")).toMatchObject({
-    activeAgent: { threadId: "new", environmentId: "env", turnId: "one" },
+    activeAgent: {
+      threadId: "new",
+      environmentId: "env",
+      turnId: "one",
+      threadBookmarkMsgId: "active-bookmark",
+    },
     turns: [{ threadBookmarkMsgId: "here", reuseThread: true, startedAt: time }],
     waitFor: {
       target: "dev_live",
@@ -100,6 +108,25 @@ it.effect("projects pool capacity ahead of the sum of lane capacities", () =>
             revision: 1,
           },
           lineup: { task_ids: [] },
+          founder_overrides: [
+            {
+              id: "override",
+              requested_by_task_id: "waiting",
+              requested_by_thread_id: "requester",
+              status: "pending",
+              approved: false,
+              actions: [{ action: "retry" }],
+            },
+          ],
+          needsYou: [
+            {
+              ...task("waiting", "manual"),
+              state: "waiting_human",
+              human_question: "Continue?",
+              human_options: ["Yes", "No"],
+              human_recommended: "Yes",
+            },
+          ],
           factoryRunning: [],
           autoQueued: 0,
           escalated: 0,
@@ -107,8 +134,16 @@ it.effect("projects pool capacity ahead of the sum of lane capacities", () =>
         } as unknown as API["Board"]),
       health: () => Effect.succeed(null),
     } as unknown as FactoryClient;
-    const snapshot = yield* FactoryProjection.read(client);
+    const snapshot = yield* FactoryProjection.read(client, EnvironmentId.make("env"));
     expect(snapshot.slots).toEqual({ used: 3, cap: 8 });
+    expect(snapshot.view).toMatchObject({
+      founderOverrides: [
+        { id: "override", requestedByTaskId: "waiting", requestedByThreadId: "requester" },
+      ],
+      needsYou: [
+        { humanQuestion: "Continue?", humanOptions: ["Yes", "No"], humanRecommended: "Yes" },
+      ],
+    });
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
@@ -125,7 +160,7 @@ it.effect("projects lineup history with thread activity ordering", () =>
         Effect.succeed({
           nodes: [
             { ...node(oldTask), threadId: "history-thread", environmentId: "env" },
-            node(newTask),
+            { ...node(newTask), threadId: "history-thread", environmentId: "remote" },
           ],
           completedNodes: [],
           edges: [],
@@ -134,6 +169,7 @@ it.effect("projects lineup history with thread activity ordering", () =>
         }),
       board: () =>
         Effect.succeed({
+          tasks: [{ ...oldTask, done: null, done_outcome: "no_change" }],
           lineup: {
             task_ids: [],
             history: [
@@ -147,7 +183,7 @@ it.effect("projects lineup history with thread activity ordering", () =>
               {
                 task_id: "new-task",
                 first_added_at: "2026-01-01T10:00:00.000Z",
-                last_added_at: "2026-01-01T11:00:00.000Z",
+                last_added_at: "2026-01-01T10:15:00.000Z",
                 last_removed_at: null,
                 last_reason: "removed",
               },
@@ -166,10 +202,15 @@ it.effect("projects lineup history with thread activity ordering", () =>
       VALUES('history-thread','project','history-thread','codex','default','default',1,${time},'2026-01-01T10:30:00.000Z','{}')`;
     yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
       VALUES('history-message','history-thread',NULL,'user',0,'2026-01-01T10:45:00.000Z','2026-01-01T10:45:00.000Z','{}')`;
-    const snapshot = yield* FactoryProjection.read(client);
-    expect(snapshot.lineupHistory.map((entry) => entry.nodeId)).toEqual(["new-task", "old-task"]);
+    const snapshot = yield* FactoryProjection.read(client, EnvironmentId.make("env"));
+    expect(snapshot.lineupHistory.map((entry) => entry.nodeId)).toEqual(["old-task", "new-task"]);
     expect(snapshot.lineupHistory[1]).toMatchObject({
+      environmentId: "remote",
+      lastActivityAt: "2026-01-01T10:15:00.000Z",
+    });
+    expect(snapshot.lineupHistory[0]).toMatchObject({
       threadId: "history-thread",
+      doneOutcome: "no_change",
       lastActivityAt: "2026-01-01T10:45:00.000Z",
     });
   }).pipe(Effect.provide(Sqlite.layerMemory)),

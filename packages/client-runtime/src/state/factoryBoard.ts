@@ -254,8 +254,14 @@ export function overrideMutations(
 }
 
 /** Whether an override names this task in any of its mutations. */
-export function overrideTouches(override: Pick<FactoryFounderOverride, "actions">, taskId: string) {
-  return override.actions.some((action) => Object.values(action).includes(taskId));
+export function overrideTouches(
+  override: Pick<FactoryFounderOverride, "actions" | "requestedByTaskId">,
+  taskId: string,
+) {
+  return (
+    override.requestedByTaskId === taskId ||
+    override.actions.some((action) => Object.values(action).includes(taskId))
+  );
 }
 
 /**

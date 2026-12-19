@@ -19,6 +19,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { taskWait } from "./FactoryClient.ts";
 import { digest } from "./BoardProjection.ts";
 import * as Operations from "./Operations.ts";
 import { humanMessage, invalid } from "./ThreadLedger.ts";
@@ -283,19 +284,8 @@ export const make = Effect.gen(function* () {
       created_by: factory.actor,
       ...(starterTurn !== undefined ? { starter_turn: starterTurn } : {}),
       ...(autoStart !== undefined ? { auto_start: autoStart } : {}),
-      ...(dependsOn ? { depends_on: dependsOn } : {}),
-      ...(waitFor
-        ? {
-            wait_for: {
-              target: waitFor.target,
-              ...(waitFor.deadlineHours !== undefined
-                ? { deadline_hours: waitFor.deadlineHours }
-                : {}),
-              ...(waitFor.afterWaitRole ? { after_wait_role: waitFor.afterWaitRole } : {}),
-              ...(waitFor.afterWaitItems ? { after_wait_items: waitFor.afterWaitItems } : {}),
-            },
-          }
-        : {}),
+      ...(dependsOn ? { depends_on: [...dependsOn] } : {}),
+      ...(waitFor ? { wait_for: taskWait(waitFor) } : {}),
     });
   });
   const alarm = Effect.fn("Factory.alarm")(function* (

@@ -15,7 +15,10 @@ export const sessionEnvironment = Effect.fn("Factory.sessionEnvironment")(functi
   // process. The credential never belongs in the order, transcript or SQLite.
   const { GRAPHIDE_FACTORY_OPERATOR_TOKEN: _operator, ...workerEnv } = env;
   if (vars) return { ...workerEnv, ...vars };
-  if (!env.GRAPHIDE_FACTORY_URL) return _operator === undefined ? env : workerEnv;
+  delete workerEnv.FACTORY_TASK_ID;
+  delete workerEnv.FACTORY_LEASE_ID;
+  delete workerEnv.FACTORY_FENCING_TOKEN;
+  delete workerEnv.FACTORY_ATTEMPT;
   const { GRAPHIDE_FACTORY_TOKEN: _secret, GRAPHIDE_FACTORY_URL: _url, ...rest } = workerEnv;
   return rest;
 });

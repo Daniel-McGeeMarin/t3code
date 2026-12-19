@@ -1,3 +1,4 @@
+import * as NodeUtil from "node:util";
 import { FactoryAuthority, sessionVariables } from "../factory/FactoryAuthority.ts";
 import { FactorySession } from "../factory/FactorySession.ts";
 import { processActivity } from "@t3tools/provider-core/server/processActivity";
@@ -366,6 +367,7 @@ export class ProviderSessionManagerV2 extends Context.Service<
 >()("t3/orchestration-v2/ProviderSessionManager/ProviderSessionManagerV2") {}
 
 interface LiveSessionEntry {
+  readonly factoryVariables: Record<string, string> | undefined;
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
@@ -3592,7 +3594,49 @@ export const layerWithOptions = (
                 }
               }
               const key = sessionKey(input.providerSessionId);
-              const existing = (yield* Ref.get(sessions)).get(key);
+              const binding =
+                factory && (yield* factory.binding(input.threadId).pipe(Effect.orDie));
+              const factoryVariables =
+                factory && binding && (binding.state === "active" || binding.state === "launching")
+                  ? yield* sessionVariables(binding, factory.client.url)
+                  : undefined;
+              // A pending start persisted before session isolation may still name
+              // the shared process. Never inject a lease or close sibling chats there.
+              if (
+                factoryVariables &&
+                input.providerSessionId ===
+                  idAllocator.derive.providerSession({
+                    providerInstanceId: input.modelSelection.instanceId,
+                  })
+              ) {
+                return yield* new ProviderSessionOpenError({
+                  instanceId: input.modelSelection.instanceId,
+                  providerSessionId: input.providerSessionId,
+                  cause: "Start a new turn to run this Factory lease in its own provider session.",
+                });
+              }
+              let existing = (yield* Ref.get(sessions)).get(key);
+              // The provider inherits its environment at startup, even when a new turn
+              // resumes the same native thread. Compare under the session open lock.
+              if (
+                existing &&
+                !NodeUtil.isDeepStrictEqual(existing.factoryVariables, factoryVariables)
+              ) {
+                yield* releaseEntry({
+                  providerSessionId: input.providerSessionId,
+                  reason: "manual_shutdown",
+                }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderSessionOpenError({
+                        instanceId: input.modelSelection.instanceId,
+                        providerSessionId: input.providerSessionId,
+                        cause,
+                      }),
+                  ),
+                );
+                existing = undefined;
+              }
               const target = {
                 providerSessionId: input.providerSessionId,
                 instanceId: input.modelSelection.instanceId,
@@ -3642,8 +3686,6 @@ export const layerWithOptions = (
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
               yield* agentScope.clear(input.threadId);
-              const binding =
-                factory && (yield* factory.binding(input.threadId).pipe(Effect.orDie));
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
@@ -3669,14 +3711,7 @@ export const layerWithOptions = (
                   }),
                 )
                 .pipe(
-                  Effect.provideService(
-                    FactorySession,
-                    factory &&
-                      binding &&
-                      (binding.state === "active" || binding.state === "launching")
-                      ? yield* sessionVariables(binding, factory.client.url)
-                      : undefined,
-                  ),
+                  Effect.provideService(FactorySession, factoryVariables),
                   Effect.provideService(Scope.Scope, sessionScope),
                   // Bound scope close after cleanup; a wedged finalizer must not hold the open lock or interrupter.
                   Effect.onError(() =>
@@ -3712,6 +3747,7 @@ export const layerWithOptions = (
               >(new Map());
               const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
               const entry: LiveSessionEntry = {
+                factoryVariables,
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
                 mcpCredentialIdByThread:

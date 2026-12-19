@@ -25,7 +25,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import { ServerSettingsService } from "../serverSettings.ts";
 import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
 import * as Workflows from "../workflows/Workflows.ts";
-import type { API, FactoryClient, NewTask } from "./FactoryClient.ts";
+import { taskWait, type API, type FactoryClient, type NewTask } from "./FactoryClient.ts";
 import { needsStop, revocationStop } from "./FactoryLiveness.ts";
 import { makeLive } from "./FactoryProgress.ts";
 import { FactoryAuthority } from "./FactoryAuthority.ts";
@@ -784,6 +784,13 @@ export const make = Effect.fn("GraphActions.make")(function* (
       priority: input.priority ?? "p2",
       autonomy: input.intakeFields?.autonomy ?? (input.mode === "ship" ? "auto" : "human"),
       lane: input.intakeFields?.lane ?? (input.kind === "incident" ? "repair" : "product"),
+      ...(input.autoStart !== undefined ? { auto_start: input.autoStart } : {}),
+      ...(input.starterTurn !== undefined ? { starter_turn: input.starterTurn } : {}),
+      ...(input.waitFor !== undefined
+        ? { wait_for: input.waitFor && taskWait(input.waitFor) }
+        : {}),
+      ...(input.repo ? { repo: input.repo } : {}),
+      ...(input.provenance ? { provenance: input.provenance } : {}),
       ...(brief ? { brief } : {}),
       ...(input.acceptance?.trim() ? { acceptance: input.acceptance.trim() } : {}),
       ...(input.project?.trim() ? { project: input.project.trim() } : {}),
@@ -802,14 +809,12 @@ export const make = Effect.fn("GraphActions.make")(function* (
       concurrency: 4,
       discard: true,
     });
-    const task = yield* client.createTask(body);
+    const task = yield* client.createTask({
+      ...body,
+      ...(depends.length ? { depends_on: [...new Set(depends)] } : {}),
+    });
     if (!task.id || task.source_key !== body.source_key)
       return yield* invalid("Unexpected Factory intake receipt.");
-    if (depends.length && !depends.every((id) => task.blocked_by.includes(id)))
-      yield* client.dependencies(task.id, {
-        expected_revision: task.revision,
-        depends_on: [...new Set([...task.blocked_by, ...depends])],
-      });
     for (const target of targets)
       if (!target.blocked_by?.includes(task.id))
         yield* client.dependencies(target.id, {
@@ -921,12 +926,14 @@ export const make = Effect.fn("GraphActions.make")(function* (
         case "resolve_override":
           yield* client.resolveFounderOverride(input.overrideId, { decision: input.decision });
           break;
-        case "reply_task":
+        case "reply_task": {
+          // The service builds the next turn's brief from message alone.
+          const choices = input.options?.filter((option) => option !== input.message) ?? [];
           yield* client.replyTask(input.taskId, {
-            message: input.message,
-            ...(input.options ? { options: [...input.options] } : {}),
+            message: [...choices, input.message].join("\n"),
           });
           break;
+        }
         case "dismiss_emergency":
           yield* client.dismissEmergency(input.taskId);
           break;

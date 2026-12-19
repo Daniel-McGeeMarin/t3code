@@ -3865,9 +3865,9 @@ it.effect(
       });
       for (const [action, path, body] of [
         [
-          { action: "reply_task", taskId: "decide", message: "go" },
+          { action: "reply_task", taskId: "decide", message: "after review", options: ["go"] },
           "tasks/decide/reply",
-          { message: "go" },
+          { message: "go\nafter review" },
         ],
         [{ action: "dismiss_emergency", taskId: "eng" }, "tasks/eng/emergency/dismiss", {}],
         [
@@ -3905,8 +3905,25 @@ it.effect(
         environmentId,
         domain: "factory",
         title: "New work",
+        dependsOn: ["eng"],
+        autoStart: false,
+        starterTurn: "plan",
+        waitFor: { target: "merged", afterWaitItems: ["review"] },
+        repo: "org/repo",
+        provenance: { source: "request" },
       });
-      expect(requests.at(-1)).toMatchObject({ path: "POST /v1/tasks", auth: "Bearer operator" });
+      expect(requests.at(-1)).toMatchObject({
+        path: "POST /v1/tasks",
+        auth: "Bearer operator",
+        body: {
+          depends_on: ["eng"],
+          auto_start: false,
+          starter_turn: "plan",
+          wait_for: { target: "merged", after_wait_items: ["review"] },
+          repo: "org/repo",
+          provenance: { source: "request" },
+        },
+      });
       expect(
         yield* Effect.flip(
           ops.graphAction({

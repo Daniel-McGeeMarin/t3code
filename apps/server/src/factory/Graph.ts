@@ -79,7 +79,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       ? yield* Effect.all(
           [
             load(io).pipe(Effect.orElseSucceed((): Source => ({ ok: true, nodes: [], edges: [] }))),
-            FactoryProjection.read(factory.client).pipe(
+            FactoryProjection.read(factory.client, environmentId).pipe(
               Effect.provideService(SqlClient.SqlClient, sql),
             ),
           ],

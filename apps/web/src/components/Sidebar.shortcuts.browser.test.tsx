@@ -1907,6 +1907,11 @@ it("keeps all shelves, the fire strip and a cached review accessible at the narr
 it("shows live incident chat work and a waiting-for-human completion on the fire pill", async () => {
   const { focusApi, state } = graphApi();
   const incidentThread = threads[3]!;
+  // The pill combines all incidents. An unread completion in another chat takes precedence.
+  state.board = {
+    ...state.board,
+    incidents: state.board.incidents.filter((incident) => incident.threadId === incidentThread.id),
+  };
   const activeRun = {
     ...incidentThread.runs[0]!,
     status: "running" as const,

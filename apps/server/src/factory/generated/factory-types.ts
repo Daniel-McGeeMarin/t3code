@@ -70,7 +70,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Trashing requires a reason, revokes the lease and retires pending delivery. Restore only to parked or unstarted. Restore returns 409 if another task owns the source or cause. Done is terminal. Shipped dispositions require a reason. With a reason, the closed, superseded and waived outcomes immediately revoke a live lease. An adopted merge requires a GitHub-verified pr_url. */
+        /** @description Trashing requires a reason, revokes the lease and retires pending delivery. Restore only to parked or unstarted. Restore returns 409 if another task owns the source or cause. Done is terminal. Shipped dispositions require a reason. With a reason, the closed, superseded and waived outcomes immediately revoke a live lease. An adopted merge requires a verified pr_url. */
         post: operations["transitionTask"];
         delete?: never;
         options?: never;
@@ -699,7 +699,20 @@ export interface components {
             message: components["schemas"]["Text"];
             current_revision?: components["schemas"]["Positive"];
         };
+        /** @enum {string|null} */
+        StarterRole: "execute" | "plan" | "emergency" | null;
+        WaitFor: {
+            /** @enum {unknown} */
+            target: "merged" | "dev_live" | "prod_live";
+            deadline_hours?: number;
+            after_wait_items?: components["schemas"]["Text"][];
+            after_wait_role?: components["schemas"]["TurnRole"];
+        } | null;
         NewTask: {
+            /** @description Defaults to true when a starter role is provided. False keeps the task unstarted. */
+            auto_start?: boolean;
+            starter_turn?: components["schemas"]["StarterRole"];
+            wait_for?: components["schemas"]["WaitFor"];
             source_kind: components["schemas"]["Text"];
             source_key: components["schemas"]["Text"];
             title: components["schemas"]["Text"];
@@ -718,6 +731,10 @@ export interface components {
             landmark?: components["schemas"]["Text"];
             coalesce_key?: components["schemas"]["Text"];
             expires_at?: components["schemas"]["Time"];
+            depends_on?: components["schemas"]["IDs"];
+            provenance?: {
+                [key: string]: unknown;
+            };
         };
         MachineIntake: components["schemas"]["NewTask"] & {
             repo: components["schemas"]["Text"];
@@ -726,7 +743,7 @@ export interface components {
             upstream_url?: string;
         };
         /** @description Omit unset work order fields. */
-        Task: components["schemas"]["NewTask"] & (({
+        Task: components["schemas"]["TurnFields"] & components["schemas"]["NewTask"] & (({
             id: components["schemas"]["Text"];
             state: components["schemas"]["State"];
             revision: components["schemas"]["Positive"];
@@ -739,6 +756,10 @@ export interface components {
             updated_at: components["schemas"]["Time"];
             trashed_at: components["schemas"]["Time"] | null;
         } & (unknown & unknown)) & ({
+            /** @enum {unknown} */
+            state?: "sleeping" | "waiting_human";
+            done?: null;
+        } | {
             /** @constant */
             state: "done";
             done: components["schemas"]["Done"];
@@ -756,18 +777,23 @@ export interface components {
             state: "trashed";
             done: null;
             trashed_at: components["schemas"]["Time"];
-        } | (components["schemas"]["WorkOrder"] & {
+        } | (components["schemas"]["AdmittedTask"] & {
             /** @constant */
             state: "ready";
-        }) | (components["schemas"]["WorkOrder"] & {
+        }) | (components["schemas"]["AdmittedTask"] & {
             /** @constant */
             state: "running";
             delivery_intent_id?: components["schemas"]["Text"];
-        }) | (components["schemas"]["WorkOrder"] & {
+        }) | (components["schemas"]["AdmittedTask"] & {
             /** @constant */
             state: "waiting_release";
             delivery_intent_id: components["schemas"]["Text"];
         })));
+        AdmittedTask: components["schemas"]["WorkOrder"] | {
+            /** @enum {unknown} */
+            starter_turn: "execute" | "plan" | "emergency";
+            done?: null;
+        };
         WorkOrder: {
             lane: components["schemas"]["Lane"];
             brief: components["schemas"]["Text"];
@@ -782,7 +808,7 @@ export interface components {
             merged_sha: components["schemas"]["SHA"];
         } | {
             /** @enum {unknown} */
-            outcome: "closed" | "superseded" | "waived";
+            outcome: "closed" | "superseded" | "waived" | "completed" | "no_change" | "false_positive" | "duplicate_of" | "already_fixed" | "error" | "cancelled";
         };
         Tasks: components["schemas"]["Task"][];
         TaskPage: {
@@ -798,6 +824,9 @@ export interface components {
             };
         };
         TaskEdit: {
+            auto_start?: boolean;
+            starter_turn?: components["schemas"]["StarterRole"];
+            wait_for?: components["schemas"]["WaitFor"];
             expected_revision: components["schemas"]["Positive"];
             title?: components["schemas"]["Text"];
             autonomy?: components["schemas"]["Autonomy"];
@@ -845,6 +874,8 @@ export interface components {
             priority_floor: components["schemas"]["Floor"];
         };
         Claim: {
+            thread_bookmark_msg_id?: components["schemas"]["NullableText"];
+            thread_id?: components["schemas"]["Text"];
             claim_id: components["schemas"]["Text"];
             environment_id: components["schemas"]["Text"];
             boot_generation: components["schemas"]["Positive"];
@@ -931,7 +962,7 @@ export interface components {
         Command: {
             command_id: components["schemas"]["Text"];
             /** @enum {unknown} */
-            kind: "steer" | "nudge" | "cancel";
+            kind: "steer" | "nudge" | "wake" | "cancel";
             reason: components["schemas"]["Text"];
             instruction?: components["schemas"]["Text"];
         };
@@ -1073,6 +1104,7 @@ export interface components {
             updatedAt: components["schemas"]["Time"];
         };
         Board: {
+            founderOverrides: components["schemas"]["FounderOverrideResponse"][];
             emergencies: components["schemas"]["V3Task"][];
             needsYou: components["schemas"]["V3Task"][];
             running: components["schemas"]["V3Task"][];
@@ -1083,15 +1115,9 @@ export interface components {
             lineup: components["schemas"]["Lineup"];
             pool: components["schemas"]["Pool"];
             lanes: components["schemas"]["Capacities"];
-            turnsWarnings?: {
-                [key: string]: unknown;
-            }[];
-            tasks?: {
-                [key: string]: unknown;
-            }[];
-            factoryRunning?: {
-                [key: string]: unknown;
-            }[];
+            turnsWarnings?: components["schemas"]["V3Task"][];
+            tasks?: components["schemas"]["V3Task"][];
+            factoryRunning?: components["schemas"]["V3Task"][];
             autoRunning?: components["schemas"]["Count"];
             autoQueued?: components["schemas"]["Count"];
             escalated?: components["schemas"]["Count"];
@@ -1149,26 +1175,43 @@ export interface components {
         V3Task: {
             id: components["schemas"]["Text"];
             title: components["schemas"]["Text"];
-            brief?: string | null;
-            acceptance?: string | null;
             state: components["schemas"]["V3State"];
-            repo?: components["schemas"]["NullableText"];
-            priority?: components["schemas"]["Priority"];
-            auto_start: boolean;
-            /** @enum {string|null} */
-            starter_turn: "execute" | "plan" | "emergency" | null;
-            turns_total: components["schemas"]["Count"];
-            non_merge_streak: components["schemas"]["Count"];
+            revision?: components["schemas"]["Positive"];
+            updated_at?: components["schemas"]["Time"];
+            created_at?: components["schemas"]["Time"];
+            blocked_by?: components["schemas"]["IDs"];
+            delivery_intent_id?: components["schemas"]["Text"];
+            done?: components["schemas"]["Done"] | null;
+        } & (WithRequired<components["schemas"]["NewTask"], "title" | "auto_start" | "starter_turn"> & WithRequired<components["schemas"]["TurnFields"], "turns_total" | "non_merge_streak" | "is_emergency" | "alarm_state">);
+        TurnFields: {
+            turns?: components["schemas"]["Turn"][];
+            active_agent?: components["schemas"]["ActiveAgent"] | null;
+            inactive_reason?: string;
+            human_options?: string[];
+            human_recommended?: components["schemas"]["NullableText"];
+            human_raised_at?: components["schemas"]["NullableTime"];
+            turns_warning?: boolean;
+            sleep_until?: components["schemas"]["NullableTime"];
+            sleep_reason?: components["schemas"]["NullableText"];
+            done_at?: components["schemas"]["NullableTime"];
+            emergency_dismissed_at?: components["schemas"]["NullableTime"];
+            alarm_fire_at?: components["schemas"]["NullableTime"];
+            turns_total?: components["schemas"]["Count"];
+            non_merge_streak?: components["schemas"]["Count"];
             hard_stop_limit?: components["schemas"]["Positive"];
-            is_emergency: boolean;
+            is_emergency?: boolean;
             /** @enum {string} */
-            alarm_state: "none" | "armed" | "firing" | "cancelled" | "acked";
-            wait_for?: Record<string, never> | null;
+            alarm_state?: "none" | "armed" | "firing" | "cancelled" | "acked";
             wait_deadline_at?: components["schemas"]["NullableTime"];
             human_question?: components["schemas"]["NullableText"];
             incident_key?: components["schemas"]["NullableText"];
         };
         Turn: {
+            thread_bookmark_msg_id?: components["schemas"]["NullableText"];
+            triggered_by?: components["schemas"]["NullableText"];
+            started_at?: components["schemas"]["NullableTime"];
+            ended_at?: components["schemas"]["NullableTime"];
+            model_hint?: components["schemas"]["NullableText"];
             id: components["schemas"]["Text"];
             task_id: components["schemas"]["Text"];
             turn_seq: components["schemas"]["Positive"];
@@ -1181,6 +1224,7 @@ export interface components {
             reuse_thread: boolean;
         };
         ActiveAgent: {
+            thread_bookmark_msg_id?: components["schemas"]["NullableText"];
             thread_id: components["schemas"]["NullableText"];
             environment_id: components["schemas"]["NullableText"];
             turn_id: components["schemas"]["Text"];
@@ -1199,16 +1243,20 @@ export interface components {
             reuse_thread: boolean;
             provider_hint?: components["schemas"]["NullableText"];
             disallowed_tools: components["schemas"]["Text"][];
-            wait_for?: Record<string, never> | null;
+            wait_for?: components["schemas"]["WaitFor"];
             alarm_state: string;
         };
         ClaimV3: {
+            thread_bookmark_msg_id?: components["schemas"]["NullableText"];
+            thread_id?: components["schemas"]["Text"];
             environment_id?: components["schemas"]["Text"];
             boot_generation?: components["schemas"]["Positive"];
             claim_id?: components["schemas"]["Text"];
             lanes?: components["schemas"]["IDs"];
         };
         HeartbeatV3: {
+            thread_bookmark_msg_id?: components["schemas"]["NullableText"];
+            checkpoint?: components["schemas"]["Checkpoint"];
             environment_id?: components["schemas"]["Text"];
             boot_generation?: components["schemas"]["Positive"];
             fencing_token?: components["schemas"]["Positive"];
@@ -1245,7 +1293,7 @@ export interface components {
             question?: string | null;
             options?: components["schemas"]["Text"][];
             recommended?: components["schemas"]["NullableText"];
-            wait_for?: Record<string, never> | null;
+            wait_for?: components["schemas"]["WaitFor"];
         };
         TurnResult: {
             task: components["schemas"]["V3Task"];
@@ -1321,7 +1369,11 @@ export interface components {
         FounderOverride: {
             id?: components["schemas"]["NullableText"];
             reason: components["schemas"]["Text"];
-            actions: Record<string, never>[];
+            requested_by_task_id?: components["schemas"]["NullableText"];
+            requested_by_thread_id?: components["schemas"]["NullableText"];
+            actions: {
+                [key: string]: unknown;
+            }[];
             lease_id?: components["schemas"]["NullableText"];
             fencing_token?: number | null;
             /** @default false */
@@ -1332,23 +1384,7 @@ export interface components {
             decision: "approve" | "reject";
             approved_by?: components["schemas"]["NullableText"];
         };
-        TaskDetail: {
-            turns: components["schemas"]["Turn"][];
-            active_agent: components["schemas"]["ActiveAgent"] | null;
-            inactive_reason: string;
-            wait_for: {
-                [key: string]: unknown;
-            } | null;
-            turns_warning: boolean;
-            is_emergency: boolean;
-            emergency_dismissed_at: components["schemas"]["NullableTime"];
-            /** @enum {string} */
-            alarm_state: "none" | "armed" | "firing" | "cancelled" | "acked";
-            alarm_fire_at: components["schemas"]["NullableTime"];
-            provenance: {
-                [key: string]: unknown;
-            };
-        } & WithRequired<components["schemas"]["V3Task"], "wait_for" | "is_emergency" | "alarm_state">;
+        TaskDetail: WithRequired<components["schemas"]["V3Task"], "revision" | "updated_at" | "blocked_by"> & WithRequired<components["schemas"]["TurnFields"], "turns" | "active_agent" | "inactive_reason" | "turns_warning" | "is_emergency" | "emergency_dismissed_at" | "alarm_state" | "alarm_fire_at" | "human_options"> & WithRequired<components["schemas"]["NewTask"], "wait_for" | "provenance">;
         TurnEndRequest: {
             lease_id: components["schemas"]["Text"];
             fencing_token: components["schemas"]["Positive"];
@@ -1373,9 +1409,7 @@ export interface components {
             question?: string | null;
             options?: components["schemas"]["Text"][];
             recommended?: components["schemas"]["NullableText"];
-            wait_for?: {
-                [key: string]: unknown;
-            } | null;
+            wait_for?: components["schemas"]["WaitFor"];
         };
         ClaimResponse: {
             lease_id: components["schemas"]["Text"];
@@ -1388,12 +1422,12 @@ export interface components {
             task: components["schemas"]["V3Task"];
             prior_turns: components["schemas"]["Turn"][];
             reuse_thread: boolean;
+            previous_attempt?: components["schemas"]["Checkpoint"] | null;
+            guarded_repos?: components["schemas"]["Text"][];
             provider_hint?: components["schemas"]["NullableText"];
             disallowed_tools: components["schemas"]["Text"][];
             starter_turn: components["schemas"]["StarterTurn"] | null;
-            wait_for?: {
-                [key: string]: unknown;
-            } | null;
+            wait_for?: components["schemas"]["WaitFor"];
             alarm_state?: string;
             emergency?: boolean;
         };
@@ -1443,9 +1477,7 @@ export interface components {
             task_id: components["schemas"]["NullableText"];
             /** @enum {string} */
             status?: "live" | "rolled_back";
-            wait_for?: {
-                [key: string]: unknown;
-            } | null;
+            wait_for?: components["schemas"]["WaitFor"];
         };
         ProvidersResponse: components["schemas"]["Provider"][];
         FounderOverrideResponse: {
@@ -1454,7 +1486,11 @@ export interface components {
             status: "pending" | "approved" | "rejected" | "executed";
             approved: boolean;
             reason?: components["schemas"]["NullableText"];
-            actions?: Record<string, never>[];
+            requested_by_task_id?: components["schemas"]["NullableText"];
+            requested_by_thread_id?: components["schemas"]["NullableText"];
+            actions?: {
+                [key: string]: unknown;
+            }[];
         };
         /** @enum {unknown} */
         KnownKind: "pr.enqueued" | "pr.merged" | "pr.evicted" | "queue.head_blocked";
@@ -1601,6 +1637,8 @@ export interface operations {
                 /** @description Include recycle-bin tasks in list and graph projections. */
                 include_trashed?: components["parameters"]["IncludeTrashed"];
                 lane?: components["parameters"]["LaneFilter"];
+                emergency?: boolean;
+                repo?: components["schemas"]["Text"];
                 limit?: components["parameters"]["Limit"];
                 cursor?: components["parameters"]["Cursor"];
             };
@@ -2205,6 +2243,8 @@ export interface operations {
                 lane?: components["parameters"]["LaneFilter"];
                 /** @description Include recycle-bin tasks in list and graph projections. */
                 include_trashed?: components["parameters"]["IncludeTrashed"];
+                emergency?: boolean;
+                repo?: components["schemas"]["Text"];
                 limit?: components["parameters"]["Limit"];
                 cursor?: components["parameters"]["Cursor"];
             };

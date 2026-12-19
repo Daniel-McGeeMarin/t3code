@@ -150,7 +150,7 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
     if (path.endsWith("/end"))
       return send({
         task: { ...lease.task, state: "done" },
-        turn_id: control.claim.turn.id,
+        turn_id: path.split("/").at(-2),
         ending: body.ending,
       });
     return send(lease.task);
@@ -454,6 +454,47 @@ it.effect("fences restart continuations on boot, ambiguity, expiration and revoc
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("publishes the new lease and ship permission before each reused turn dispatch", () =>
+  Effect.gen(function* () {
+    const { factory, runner, control, launched } = yield* setup;
+    control.claim.turn.role = "plan";
+    control.claim.disallowed_tools = ["ship"];
+    yield* runner.tick();
+    const threadId = launched[0]!.thread_id;
+    const environments: (Record<string, string> | undefined)[] = [];
+    const reused = yield* Pull.make(
+      factory,
+      (cmd) =>
+        Effect.gen(function* () {
+          if (cmd.type !== "message.dispatch" || cmd.threadId !== threadId)
+            return yield* Effect.die("Expected a turn on the same thread");
+          const current = (yield* factory.binding(threadId).pipe(Effect.orDie))!;
+          environments.push(yield* Authority.sessionVariables(current, factory.client.url));
+          return { sequence: environments.length, storedEvents: [] };
+        }),
+      () => Effect.die("Unexpected new thread"),
+    ).pipe(Effect.provideService(ProcessRunner, { run: () => Effect.succeed(successfulProcess) }));
+    for (const role of ["execute", "plan"]) {
+      const old = (yield* factory.binding(threadId))!;
+      const prior = (yield* Authority.readClaim(old)).turn;
+      yield* factory.endTurn(old, { ending: "sleep", duration_seconds: 30 });
+      control.claimLeaseId = role;
+      control.claim.fencing_token++;
+      control.claim.attempt_num++;
+      control.claim.turn.role = role;
+      control.claim.turn.turn_seq++;
+      control.claim.prior_turns = [prior];
+      control.claim.reuse_thread = true;
+      control.claim.disallowed_tools = role === "plan" ? ["ship"] : [];
+      yield* reused.tick();
+    }
+    expect(environments).toEqual([
+      expect.objectContaining({ FACTORY_LEASE_ID: "execute", FACTORY_FENCING_TOKEN: "50" }),
+      undefined,
+    ]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("withholds worker credentials from plan turns", () =>
   Effect.gen(function* () {
     const { runner, launched, factory } = yield* setup;
@@ -468,7 +509,7 @@ it.effect("withholds worker credentials from plan turns", () =>
       PATH: "/bin",
     };
     const serverEnv = { ...env, GRAPHIDE_FACTORY_OPERATOR_TOKEN: "operator-secret" };
-    expect(yield* sessionEnvironment(serverEnv)).toEqual({ PATH: "/bin" });
+    expect(yield* sessionEnvironment({ ...serverEnv, ...vars })).toEqual({ PATH: "/bin" });
     expect(
       yield* sessionEnvironment(serverEnv).pipe(Effect.provideService(FactorySession, vars)),
     ).toEqual({ ...env, ...vars });
@@ -975,6 +1016,7 @@ it.effect(
         environment_id: "",
       });
       expect(local.active).toMatchObject({
+        thread_bookmark_msg_id: "factory:turn:turn-2:2",
         environment_id: environmentId,
         thread_id: old.thread_id,
       });

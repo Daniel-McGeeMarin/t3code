@@ -127,6 +127,8 @@ describe("V2 preview upgrade", () => {
         [10002, "FactoryLeases"],
         [10003, "FactoryDeliveryRetries"],
         [10004, "RecoveryIntents"],
+        [10005, "FactoryLeaseHumanResume"],
+        [10006, "DropLegacyFactoryTables"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

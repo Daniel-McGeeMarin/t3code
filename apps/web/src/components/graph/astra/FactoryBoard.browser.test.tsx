@@ -323,14 +323,17 @@ it("lists a task's turns in order and jumps to the chat of the one picked", asyn
   const onOpen = vi.fn();
   const turns = [
     turn(3, "review", { state: "queued", ending: null, threadId: null }),
-    turn(1, "plan"),
+    turn(1, "plan", {
+      environmentId: EnvironmentId.make("other"),
+      threadId: ThreadId.make("thread-2"),
+    }),
     turn(2, "execute", { state: "active", ending: null }),
   ];
   await using screen = await render(
     <TurnTimeline
       task={{ turns }}
       environmentId={environmentId}
-      current={ThreadId.make("thread-2")}
+      current={{ environmentId, threadId: ThreadId.make("thread-2") }}
       onOpen={onOpen}
     />,
   );
@@ -347,8 +350,8 @@ it("lists a task's turns in order and jumps to the chat of the one picked", asyn
 
   await userEvent.click(screen.getByRole("button", { name: /^Turn #1 plan/ }));
   expect(onOpen).toHaveBeenCalledExactlyOnceWith({
-    environmentId,
-    threadId: ThreadId.make("thread-1"),
+    environmentId: EnvironmentId.make("other"),
+    threadId: ThreadId.make("thread-2"),
   });
 });
 

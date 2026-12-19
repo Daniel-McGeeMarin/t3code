@@ -278,7 +278,8 @@ function useAgentStart(
         : { action: "start" as const, starterPrompt: prompt.trim() || null }),
       ...(projectId ? { projectId } : {}),
     });
-    if (result?.threadId) onOpen({ environmentId, threadId: result.threadId }, result.draft);
+    if (result?.threadId)
+      onOpen({ environmentId: result.environmentId, threadId: result.threadId }, result.draft);
   };
   const save = async () => {
     const saved = await commands.submit({
@@ -777,7 +778,7 @@ export function TaskInspector({
           <FounderOverrideList
             overrides={overrides}
             busy={busy}
-            readOnly={commands.readOnly}
+            readOnly={readOnly}
             onResolve={onResolveOverride}
           />
         ) : null}
@@ -790,7 +791,7 @@ export function TaskInspector({
           />
         )}
         <WaitFor task={node} />
-        <TurnHistory task={node} environmentId={environmentId} onOpen={onOpen} />
+        {!owner ? <TurnHistory task={node} environmentId={environmentId} onOpen={onOpen} /> : null}
         {owner ? (
           <AgentControls external node={node} commands={commands} agent={agent} />
         ) : !readOnly && !done ? (

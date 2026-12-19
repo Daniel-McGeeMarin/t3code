@@ -1,3 +1,4 @@
+import type { FactoryWaitFor } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest } from "effect/http";
 import * as Schema from "effect/Schema";
@@ -8,86 +9,28 @@ export type API = components["schemas"];
 type Wire = API;
 type JsonObject = Record<string, Schema.Json>;
 
-// OpenAPI still describes some free-form objects as empty records and omits
-// fields returned by task detail. Keep those refinements at the HTTP boundary.
-export type WaitFor = {
-  target: "merged" | "dev_live" | "prod_live";
-  deadline_hours?: number;
-  after_wait_items?: readonly string[];
-  after_wait_role?: API["TurnRole"];
-};
+// Narrow free-form response fields at the HTTP boundary.
 export type Turn = Omit<API["Turn"], "ending"> & {
   ending?: API["TurnEnding"] | null;
-  thread_bookmark_msg_id?: string | null;
-  triggered_by?: string | null;
-  started_at?: string | null;
-  ended_at?: string | null;
 };
-type TaskFields = Omit<API["V3Task"], "wait_for"> & {
-  wait_for?: WaitFor | null;
-  sleep_until?: string | null;
-  sleep_reason?: string | null;
-  human_options?: string[];
-  human_recommended?: string | null;
-  turns_warning?: boolean;
-  emergency_dismissed_at?: string | null;
-  alarm_fire_at?: string | null;
+export type Task = Omit<API["V3Task"], "turns"> & {
   turns?: Turn[];
-  active_agent?: API["ActiveAgent"] | null;
-  inactive_reason?: string;
+  done_outcome?: API["Done"]["outcome"] | null;
 };
-type TaskMetadata = Pick<
-  API["Task"],
-  | "revision"
-  | "updated_at"
-  | "blocked_by"
-  | "autonomy"
-  | "lane"
-  | "landmark"
-  | "project"
-  | "source_kind"
-  | "source_key"
-  | "done"
-> & {
-  done_at?: string | null;
-  delivery_intent_id?: string;
-};
-export type Task = TaskFields & Partial<TaskMetadata>;
-export type TaskDetail = Task &
-  Omit<API["TaskDetail"], "turns" | "wait_for"> & {
-    turns: Turn[];
-    revision: number;
-    updated_at: string;
-    blocked_by: string[];
-  };
-export type Claim = Omit<API["ClaimResponse"], "task" | "turn" | "prior_turns" | "wait_for"> & {
+export type TaskDetail = Omit<API["TaskDetail"], "turns"> & Task & { turns: Turn[] };
+export type Claim = Omit<API["ClaimResponse"], "task" | "turn" | "prior_turns"> & {
   task: Task;
   turn: Turn;
   prior_turns: Turn[];
-  wait_for?: WaitFor | null;
-  previous_attempt?: API["Checkpoint"] | null;
 };
 export type Heartbeat = API["HeartbeatV3"] &
   API["ValidateLease"] & {
     seq: number;
     acknowledged_commands: string[];
-    thread_bookmark_msg_id?: string;
-    checkpoint?: API["Checkpoint"];
   };
-export type Command = Omit<API["Command"], "kind"> & { kind: API["Command"]["kind"] | "wake" };
-type HeartbeatResult = Omit<API["HeartbeatResult"], "commands"> & { commands: Command[] };
-type TaskConfig = {
-  wait_for?: WaitFor | null;
-  starter_turn?: API["V3Task"]["starter_turn"];
-  auto_start?: boolean;
-};
-export type NewTask = API["NewTask"] &
-  TaskConfig & { depends_on?: readonly string[]; provenance?: JsonObject };
-type Override = Omit<API["FounderOverride"], "actions"> & {
-  actions: readonly JsonObject[];
-  requested_by_thread_id?: string;
-  requested_by_task_id?: string;
-};
+export type Command = API["Command"];
+export type NewTask = API["NewTask"];
+type Override = Omit<API["FounderOverride"], "actions"> & { actions: readonly JsonObject[] };
 type OverrideResult = Omit<API["FounderOverrideResponse"], "actions"> & { actions?: JsonObject[] };
 type Buckets =
   | "emergencies"
@@ -97,15 +40,26 @@ type Buckets =
   | "waitingRelease"
   | "ready"
   | "turnsWarnings";
-export type Board = Omit<API["Board"], Buckets> &
+export type Board = Omit<API["Board"], Buckets | "founderOverrides" | "tasks"> &
   Record<Buckets, Task[]> & {
+    tasks?: Task[];
     founderOverrides?: OverrideResult[];
+    founder_overrides?: OverrideResult[];
   };
 export type GraphNode = Omit<API["GraphNode"], "task"> & { task: Task };
 export type Graph = Omit<API["Graph"], "nodes" | "completedNodes"> & {
   nodes: GraphNode[];
   completedNodes: GraphNode[];
 };
+
+export function taskWait(wait: FactoryWaitFor): API["WaitFor"] {
+  return {
+    target: wait.target,
+    ...(wait.deadlineHours !== undefined ? { deadline_hours: wait.deadlineHours } : {}),
+    ...(wait.afterWaitRole ? { after_wait_role: wait.afterWaitRole } : {}),
+    ...(wait.afterWaitItems ? { after_wait_items: [...wait.afterWaitItems] } : {}),
+  };
+}
 
 const id = encodeURIComponent;
 const isFactoryError = Schema.is(FactoryError);
@@ -166,7 +120,7 @@ export class FactoryClient {
     return this.request<Claim | null>("leases/claim", body);
   }
   heartbeat(lease: string, body: Heartbeat) {
-    return this.request<HeartbeatResult>(`leases/${id(lease)}/heartbeat`, body);
+    return this.request<Wire["HeartbeatResult"]>(`leases/${id(lease)}/heartbeat`, body);
   }
   validate(lease: string, body: Wire["ValidateLease"]) {
     return this.request<Wire["Ownership"]>(`leases/${id(lease)}/validate`, body);
@@ -178,12 +132,7 @@ export class FactoryClient {
     return this.request<Wire["Reconciliation"]>(`environments/${id(environment)}/reconcile`, body);
   }
 
-  listTasks(
-    params: NonNullable<operations["listTasks"]["parameters"]["query"]> & {
-      emergency?: boolean;
-      repo?: string;
-    } = {},
-  ) {
+  listTasks(params: NonNullable<operations["listTasks"]["parameters"]["query"]> = {}) {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(params))
       if (value !== undefined) query.set(key, String(value));
@@ -193,7 +142,7 @@ export class FactoryClient {
   inspectTask(task: string, detail: "summary" | "full" = "full") {
     return this.request<TaskDetail>(`tasks/${id(task)}?detail=${detail}`);
   }
-  editTask(task: string, body: Wire["TaskEdit"] & TaskConfig) {
+  editTask(task: string, body: Wire["TaskEdit"]) {
     return this.request<Task>(`tasks/${id(task)}`, body, "PATCH");
   }
   wakeTask(task: string, body: Wire["WakeTask"] = {}) {
@@ -235,7 +184,10 @@ export class FactoryClient {
   graph(
     cursor?: string,
     includeTrashed = false,
-    params: { state?: Wire["V3State"]; lane?: Wire["Lane"] } = {},
+    params: Pick<
+      NonNullable<operations["getGraph"]["parameters"]["query"]>,
+      "state" | "lane" | "emergency" | "repo"
+    > = {},
   ) {
     const query = new URLSearchParams();
     if (cursor) {
@@ -243,8 +195,8 @@ export class FactoryClient {
       query.set("limit", "500");
     }
     if (includeTrashed) query.set("include_trashed", "true");
-    if (params.state) query.set("state", params.state);
-    if (params.lane) query.set("lane", params.lane);
+    for (const [key, value] of Object.entries(params))
+      if (value !== undefined) query.set(key, String(value));
     const suffix = query.toString();
     return this.request<Graph>(`graph${suffix ? "?" + suffix : ""}`);
   }
