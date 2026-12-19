@@ -4,6 +4,8 @@ import {
   boardRoster,
   factoryRosterServer,
   fillRoster,
+  orderServersForSharedTasks,
+  supportsFocus,
   pinToQueueTop,
   unpinFromQueue,
   reorderQueuePinned,
@@ -23,8 +25,14 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { MAX_FACTORY_ROSTER_SIZE, type FactoryRosterSettings } from "@t3tools/contracts/settings";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type {
+  EnvironmentId,
+  FactoryGraphNode,
+  FactoryTaskSnapshot,
+  ThreadId,
+} from "@t3tools/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { useMemo, useState } from "react";
 
@@ -51,6 +59,76 @@ const factoryRosterServerAtom = Atom.make((get) => {
     }
   );
 }).pipe(Atom.withLabel("web-factory-roster-server"));
+
+export interface FactoryTaskEntry {
+  readonly environmentId: EnvironmentId;
+  readonly task: FactoryTaskSnapshot | FactoryGraphNode;
+}
+
+// The primary link moves when a new turn starts. Keep older chats addressable by their own
+// environment and thread, using the same cached graph and board the sidebar already reads.
+export const factoryTasksAtom = Atom.make((get) => {
+  const servers = get(focusEnvironment.servers);
+  const preferred = get(defaultGraphEnvironmentAtom);
+  const byId = new Map<string, FactoryTaskEntry>();
+  const byThread = new Map<string, FactoryTaskEntry>();
+  for (const { board, environmentId, status } of orderServersForSharedTasks(servers, preferred)) {
+    if (status !== "live" && status !== "stale") continue;
+    const snapshot = board?.board;
+    if (!snapshot) continue;
+    for (const bucket of [
+      snapshot.emergencies,
+      snapshot.needsYou,
+      snapshot.running,
+      snapshot.sleeping,
+      snapshot.waitingRelease,
+      snapshot.ready,
+      snapshot.turnsWarnings,
+    ]) {
+      for (const task of bucket) {
+        if (!byId.has(task.id)) byId.set(task.id, { environmentId, task });
+      }
+    }
+  }
+  if (preferred && supportsFocus(servers)) {
+    const graph = AsyncResult.getOrElse(
+      get(focusEnvironment.graph({ environmentId: preferred })),
+      () => null,
+    );
+    if (graph) {
+      for (const nodes of [graph.nodes, graph.completedNodes]) {
+        for (const node of nodes) {
+          if (node.domain === "personal") continue;
+          const entry = byId.get(node.id);
+          const task = node.factoryTask ?? node;
+          if (
+            !entry ||
+            (typeof entry.task.revision === "number" &&
+              typeof task.revision === "number" &&
+              task.revision > entry.task.revision)
+          ) {
+            byId.set(node.id, { environmentId: preferred, task });
+          } else if (!entry.task.turns?.length && task.turns?.length) {
+            byId.set(node.id, { ...entry, task: { ...entry.task, turns: task.turns } });
+          }
+        }
+      }
+    }
+  }
+  for (const entry of byId.values()) {
+    const remember = (ref: { environmentId: EnvironmentId | null; threadId: ThreadId | null }) => {
+      if (!ref.threadId) return;
+      const key = scopedThreadKey({
+        environmentId: ref.environmentId ?? entry.environmentId,
+        threadId: ref.threadId,
+      });
+      if (ref === entry.task.activeAgent || !byThread.has(key)) byThread.set(key, entry);
+    };
+    if (entry.task.activeAgent) remember(entry.task.activeAgent);
+    for (const turn of entry.task.turns ?? []) remember(turn);
+  }
+  return { byId, byThread };
+}).pipe(Atom.withLabel("web-factory-tasks"));
 
 export const factoryRosterSettingsAtom = Atom.make((get): FactoryRosterSettings => {
   const { environmentId, board } = get(factoryRosterServerAtom);
@@ -96,7 +174,7 @@ export const factoryRosterLabels = {
   factoryLogs: "Factory logs",
   searchFactoryLogs: "Search factory logs",
   noTasksMatch: "No Factory tasks match.",
-  openInGraph: "Open in Graph",
+  openInFactory: "Open in Factory",
   queuedTitle: "Task approved and queued",
   queuedDescription: "Its chat will open as soon as a worker slot frees up.",
   finished: "Task is finished",
@@ -179,9 +257,7 @@ export function useFactoryRosterSettings() {
         if (!isAtomCommandInterrupted(result)) {
           const failure = squashAtomCommandFailure(result);
           readdFailed(
-            isFocusRequestError(failure)
-              ? failure.message
-              : "Check the latest graph before trying again.",
+            isFocusRequestError(failure) ? failure.message : "Refresh Factory and try again.",
           );
         }
         return false;
@@ -194,7 +270,7 @@ export function useFactoryRosterSettings() {
             onSaved: () => resolve(true),
             onFailed: () => {
               setDraft(null);
-              readdFailed("Check the latest graph before trying again.");
+              readdFailed("Refresh Factory and try again.");
               resolve(false);
             },
           });
@@ -209,9 +285,7 @@ export function useFactoryRosterSettings() {
       if (!isAtomCommandInterrupted(savedLineup)) {
         const failure = squashAtomCommandFailure(savedLineup);
         readdFailed(
-          isFocusRequestError(failure)
-            ? failure.message
-            : "Check the latest graph before trying again.",
+          isFocusRequestError(failure) ? failure.message : "Refresh Factory and try again.",
         );
       }
       return false;

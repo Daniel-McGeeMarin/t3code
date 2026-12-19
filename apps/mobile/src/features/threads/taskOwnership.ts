@@ -38,24 +38,19 @@ export function taskAutonomy(task: Pick<Task, "autonomy" | "mode">): "auto" | "h
  * handled, and it is not yet the planned work of anyone either. Finished work escalates nothing.
  */
 export function taskOwner(task: Task, external = false): TaskOwner {
-  if (task.escalated && taskBand(task) !== "completed") return "escalated";
+  if (
+    (task.escalated ||
+      task.state === "waiting_human" ||
+      task.factoryTask?.state === "waiting_human") &&
+    taskBand(task) !== "completed"
+  )
+    return "escalated";
   if (taskAutonomy(task) === "auto") return "auto";
   return external ? "teammate" : "you";
 }
 
 export function emptyOwnerCounts(): Record<OwnerFilter, number> {
   return { you: 0, auto: 0, escalated: 0 };
-}
-
-/** The question a task waits on. A raised hand in chat escalates without a gate. */
-export function gateQuestion(task: Pick<Task, "gate">) {
-  return task.gate?.question.trim() || null;
-}
-
-/** The Factory sends an option's id as its label. Read `retry_once` as "Retry once". */
-export function gateOptionLabel(option: { readonly id: string; readonly label: string }) {
-  const text = (option.label.trim() || option.id).replace(/[_-]+/g, " ").trim();
-  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function factorySubject(environmentId: EnvironmentId, task: Pick<Task, "id" | "revision">) {
@@ -74,23 +69,6 @@ export function autonomyAction(
 ): FactoryGraphAction | null {
   if (task.autonomy !== "unclassified" && taskAutonomy(task) === autonomy) return null;
   return { ...factorySubject(environmentId, task), action: "set_autonomy", autonomy };
-}
-
-/** Null for an option the open gate does not offer, so a stale card cannot answer a new gate. */
-export function gateAction(
-  environmentId: EnvironmentId,
-  task: Pick<Task, "id" | "revision" | "gate">,
-  optionId: string,
-  note = "",
-): FactoryGraphAction | null {
-  if (!task.gate?.options.some((option) => option.id === optionId)) return null;
-  const text = note.trim();
-  return {
-    ...factorySubject(environmentId, task),
-    action: "resolve_gate",
-    optionId,
-    ...(text ? { note: text } : {}),
-  };
 }
 
 export interface FactoryStats {

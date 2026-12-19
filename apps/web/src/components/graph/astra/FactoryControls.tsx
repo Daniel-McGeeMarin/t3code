@@ -1,4 +1,4 @@
-// oxlint-disable t3code/no-untranslated-copy -- Astra graph uses English copy.
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { replyAction } from "@t3tools/client-runtime/state/factory-board";
 import type { Task } from "@t3tools/client-runtime/state/task-graph";
 import {
@@ -17,7 +17,7 @@ import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { Toggle, ToggleGroup } from "../../ui/toggle-group";
-import type { GraphCommands } from "../GraphControls";
+import { Choice, type GraphCommands } from "../GraphControls";
 import { autonomyAction, autonomyOf, type Lane } from "./factory";
 
 export const laneName: Record<Lane, string> = {
@@ -226,7 +226,9 @@ export function WakeButton({
   node,
   commands,
   size = "sm",
+  primary = false,
 }: {
+  primary?: boolean;
   node: Pick<Task, "id" | "state" | "title">;
   commands: GraphCommands;
   size?: "sm" | "xs";
@@ -235,9 +237,9 @@ export function WakeButton({
   return (
     <Button
       size={size}
-      variant="outline"
+      variant={primary ? "default" : "outline"}
       data-task-wake={node.id}
-      aria-label={`Wake ${node.title}`}
+      aria-label={primary ? "Wake now" : `Wake ${node.title}`}
       disabled={commands.busy || commands.readOnly}
       onClick={() =>
         void commands.submit({
@@ -248,10 +250,16 @@ export function WakeButton({
       }
     >
       <SunriseIcon />
-      Wake
+      {primary ? "Wake now" : "Wake"}
     </Button>
   );
 }
+
+const interventions = [
+  { value: "evict_mq", label: "Remove from merge queue" },
+  { value: "evict_main", label: "Evict from main" },
+  { value: "unpause", label: "Unpause" },
+] as const;
 
 const reopenReason = "Reopened from the task inspector";
 
@@ -259,23 +267,38 @@ const reopenReason = "Reopened from the task inspector";
  * Starts another turn on a task that finished or was parked. The Factory records why, so
  * the reason is filled in and stays editable, and an optional brief steers the new turn.
  */
-export function ReopenTurn({ node, commands }: { node: Task; commands: GraphCommands }) {
+export function ReopenTurn({
+  node,
+  commands,
+  intervene = false,
+}: {
+  node: Task;
+  commands: GraphCommands;
+  intervene?: boolean;
+}) {
+  const [action, setAction] = useState<(typeof interventions)[number]["value"] | null>(null);
+  const title = intervene ? "Intervene" : "Reopen turn";
+  const initial = intervene ? "" : reopenReason;
   const [open, setOpen] = useState(false);
-  const [reason, setReason] = useState(reopenReason);
+  const [reason, setReason] = useState(initial);
   const [brief, setBrief] = useState("");
-  if (node.state !== "done" && node.state !== "parked") return null;
+  if (node.state !== "done" && node.state !== "parked" && node.state !== "waiting_release")
+    return null;
   const submit = async () => {
+    const interveneAction = intervene ? action : "reopen_turn";
+    if (!interveneAction || !reason.trim()) return;
     const result = await commands.submit({
       environmentId: commands.environmentId,
       action: "intervene_task",
       taskId: node.id,
-      interveneAction: "reopen_turn",
+      interveneAction,
       reason: reason.trim(),
-      ...(brief.trim() ? { brief: brief.trim() } : {}),
+      ...(!intervene && brief.trim() ? { brief: brief.trim() } : {}),
     });
     if (!result) return;
     setOpen(false);
-    setReason(reopenReason);
+    setAction(null);
+    setReason(initial);
     setBrief("");
   };
   return (
@@ -285,15 +308,15 @@ export function ReopenTurn({ node, commands }: { node: Task; commands: GraphComm
           <Button
             size="sm"
             variant="outline"
-            data-task-reopen={node.id}
+            data-task-reopen={intervene ? undefined : node.id}
             disabled={commands.busy || commands.readOnly}
           />
         }
       >
-        <RotateCcwIcon />
-        Reopen turn
+        {!intervene && <RotateCcwIcon />}
+        {title}
       </PopoverTrigger>
-      <PopoverPopup align="start" width="md" aria-label="Reopen turn">
+      <PopoverPopup align="start" width="md" aria-label={title}>
         <form
           className="space-y-2.5 text-xs"
           onSubmit={(event) => {
@@ -301,9 +324,18 @@ export function ReopenTurn({ node, commands }: { node: Task; commands: GraphComm
             void submit();
           }}
         >
-          <p className="text-muted-foreground">
-            Starts a new turn on this {node.state === "done" ? "finished" : "parked"} task.
-          </p>
+          {intervene ? (
+            <Choice
+              label="Release intervention"
+              placeholder="Choose an action"
+              value={action}
+              options={interventions}
+              onChange={setAction}
+              disabled={commands.busy}
+            />
+          ) : (
+            <p className="text-muted-foreground">Starts a new turn on this task.</p>
+          )}
           <Input
             size="sm"
             value={reason}
@@ -311,21 +343,31 @@ export function ReopenTurn({ node, commands }: { node: Task; commands: GraphComm
             disabled={commands.busy}
             onChange={(event) => setReason(event.currentTarget.value)}
             aria-label="Reason"
-            placeholder="Why reopen it?"
+            placeholder={intervene ? "Why intervene?" : "Why reopen it?"}
           />
-          <Input
-            size="sm"
-            value={brief}
-            maxLength={2000}
-            disabled={commands.busy}
-            onChange={(event) => setBrief(event.currentTarget.value)}
-            aria-label="Brief for the new turn"
-            placeholder="Brief for the new turn (optional)"
-          />
+          {!intervene && (
+            <Input
+              size="sm"
+              value={brief}
+              maxLength={2000}
+              disabled={commands.busy}
+              onChange={(event) => setBrief(event.currentTarget.value)}
+              aria-label="Brief for the new turn"
+              placeholder="Brief for the new turn (optional)"
+            />
+          )}
           <div className="flex justify-end">
-            <Button type="submit" size="sm" disabled={commands.busy || !reason.trim()}>
-              <RotateCcwIcon />
-              Reopen turn
+            <Button
+              type="submit"
+              size="sm"
+              variant={intervene && action !== "unpause" ? "destructive" : "default"}
+              disabled={
+                commands.busy || commands.readOnly || !reason.trim() || (intervene && !action)
+              }
+            >
+              {intervene
+                ? (interventions.find((item) => item.value === action)?.label ?? title)
+                : title}
             </Button>
           </div>
         </form>

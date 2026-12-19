@@ -620,6 +620,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             rosterAction={item.item.rosterAction}
             onRosterAction={focus.changeRoster}
             factory={item.item.factory}
+            onOpenTurn={props.onOpenThread}
             focusFooter={item.item.focusFooter}
             onQueuePin={focus.pinQueueRow}
             highPriority={item.item.highPriority === true}

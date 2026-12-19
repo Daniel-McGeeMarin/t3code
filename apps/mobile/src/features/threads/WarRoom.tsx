@@ -548,7 +548,7 @@ export function WarRoomCard({
         />
         {fixNodeId ? (
           <Button
-            label={gt`Open fix in Graph`}
+            label={gt`Open fix in Factory`}
             size="compact"
             tone="text"
             onPress={() =>

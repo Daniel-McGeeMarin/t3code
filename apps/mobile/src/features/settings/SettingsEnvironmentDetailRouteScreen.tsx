@@ -68,7 +68,7 @@ function GraphWeight({ environmentId }: { environmentId: EnvironmentId }) {
   const weight = prefs.value.loadBalancingWeights?.[environmentId];
   return (
     <View className="gap-2 px-4 py-3">
-      <Text className="text-base text-foreground">{gt`Task Graph routing weight`}</Text>
+      <Text className="text-base text-foreground">{gt`Factory routing weight`}</Text>
       <SegmentedControl<number | "auto">
         variant="card"
         size="compact"

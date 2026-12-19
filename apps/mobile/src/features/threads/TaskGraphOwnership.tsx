@@ -1,26 +1,11 @@
-/**
- * The Owner axis and the Factory's own state, as the Task Graph draws them: the badge on a card,
- * the strip above the list, the health sheet behind it, and the gate a task waits on.
- */
-import { focusTime } from "@t3tools/client-runtime/state/focus";
 import { landmark, type GraphIndex, type Task } from "@t3tools/client-runtime/state/task-graph";
-import type { FactoryGate } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
-import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
-import { Button } from "../../components/ui/Button";
+import { AppText as Text } from "../../components/ui/AppText";
 import { Sheet } from "../../components/ui/Sheet";
 import { cn } from "../../lib/cn";
-import {
-  gateOptionLabel,
-  gateQuestion,
-  laneLoad,
-  taskAutonomy,
-  type FactoryStats,
-  type TaskOwner,
-} from "./taskOwnership";
+import { laneLoad, taskAutonomy, type FactoryStats, type TaskOwner } from "./taskOwnership";
 
 const ownerSymbols: Record<Exclude<TaskOwner, "teammate">, AppSymbolName> = {
   auto: "robot",
@@ -88,20 +73,6 @@ export function OwnerBadge({ owner, compact = false }: { owner: TaskOwner; compa
   );
 }
 
-function useGateKindLabel() {
-  const gt = useGT();
-  return (kind: FactoryGate["kind"]) =>
-    kind === "plan_approval"
-      ? gt`Plan approval`
-      : kind === "review"
-        ? gt({ context: "gate kind: finished work waits for a person to review it" })`Review`
-        : kind === "triage"
-          ? gt({ context: "gate kind: a new task waits to be sorted" })`Triage`
-          : kind === "retry_limit"
-            ? gt`Retry limit`
-            : gt`Andon cord`;
-}
-
 /** Who a stopped task now waits on. An automatic task that stopped names the handover. */
 function useAskLabel() {
   const gt = useGT();
@@ -113,46 +84,27 @@ function useAskLabel() {
         : gt`Needs you`;
 }
 
-/** Two lines on why a task waits on a person: the gate's question, or the agent's raised hand. */
-export function TaskAsk({
-  task,
-  escalated,
-  teammateName,
-}: {
-  task: Task;
-  escalated: boolean;
-  teammateName: string | null;
-}) {
+/** Two lines on why a task waits on a person: the question or a request for help. */
+export function TaskAsk({ task, teammateName }: { task: Task; teammateName: string | null }) {
   const gt = useGT();
-  const kindLabel = useGateKindLabel();
   const askLabel = useAskLabel();
-  const gate = task.gate ?? null;
-  if (!gate && !escalated) return null;
   return (
-    <View
-      className={cn(
-        "flex-row items-start gap-1.5 rounded-lg px-2 py-1.5",
-        escalated ? "bg-adaptive-amber-700-300/10" : "bg-primary/10",
-      )}
-    >
+    <View className="flex-row items-start gap-1.5 rounded-lg bg-adaptive-amber-700-300/10 px-2 py-1.5">
       <View className="pt-0.5">
         <SymbolView
-          name={escalated ? "exclamationmark.triangle" : "questionmark.bubble"}
+          name="exclamationmark.triangle"
           size={12}
-          tintColorClassName={escalated ? "accent-adaptive-amber-700-300" : "accent-primary"}
+          tintColorClassName="accent-adaptive-amber-700-300"
         />
       </View>
       <Text numberOfLines={2} className="min-w-0 flex-1 text-xs leading-[17px] text-foreground">
-        <Text
-          className={cn(
-            "font-t3-bold",
-            escalated ? "text-adaptive-amber-700-300" : "text-primary-text",
-          )}
-        >
-          {escalated ? askLabel(task, teammateName) : gate ? kindLabel(gate.kind) : ""}
+        <Text className="font-t3-bold text-adaptive-amber-700-300">
+          {askLabel(task, teammateName)}
         </Text>
         {"  "}
-        {gateQuestion(task) ?? gt`The agent is waiting on your answer.`}
+        {task.factoryTask?.humanQuestion ??
+          task.humanQuestion ??
+          gt`The agent is waiting on your answer.`}
       </Text>
     </View>
   );
@@ -427,7 +379,7 @@ export function FactoryHealthSheet({
               )}
             >
               {!live
-                ? gt`Counted from Check-In`
+                ? gt`Counted from visible tasks`
                 : stats.connected
                   ? gt({ context: "the Factory is reporting right now" })`Live`
                   : gt({ context: "the Factory reported only part of its state" })`Incomplete`}
@@ -506,7 +458,7 @@ export function FactoryHealthSheet({
             <Text className="text-sm text-foreground-muted">
               {live
                 ? gt`The Factory reported no lanes.`
-                : gt`Lane load shows once the Factory runs this work. Check-In has no lanes.`}
+                : gt`Factory has not reported lane capacity.`}
             </Text>
           )}
         </View>
@@ -549,116 +501,5 @@ export function FactoryHealthSheet({
         </View>
       </ScrollView>
     </Sheet>
-  );
-}
-
-/**
- * The Andon cord: the stop a task waits at, with one button per answer it offers. An escalation
- * is the Factory pulling the cord on work it was running itself, so that one reads as a warning.
- */
-export function GateCard({
-  task,
-  teammateName,
-  disabled,
-  readOnly,
-  onResolve,
-}: {
-  task: Task;
-  /** A teammate's gate is theirs to answer, even for someone who may edit the graph. */
-  teammateName: string | null;
-  disabled: boolean;
-  readOnly: boolean;
-  /** Resolves true once the Factory took the answer. */
-  onResolve: (optionId: string, note: string) => Promise<boolean>;
-}) {
-  const gt = useGT();
-  const kindLabel = useGateKindLabel();
-  const askLabel = useAskLabel();
-  const [note, setNote] = useState("");
-  const gate = task.gate ?? null;
-  const escalated = !!task.escalated;
-  if (!gate && !escalated) return null;
-  const raised = gate ? focusTime(gate.raisedAt, true) : "";
-  // The recommended answer leads, so it sits under the thumb.
-  const options = [...(gate?.options ?? [])].sort(
-    (a, b) => Number(!!b.recommended) - Number(!!a.recommended),
-  );
-  const noteLabel = gt`Add a note for the agent (optional)`;
-  return (
-    <View
-      className={cn(
-        "gap-3 rounded-2xl border p-3",
-        escalated
-          ? "border-adaptive-amber-700-300/45 bg-adaptive-amber-700-300/10"
-          : "border-primary/40 bg-primary/10",
-      )}
-    >
-      <View className="flex-row items-center gap-2">
-        <SymbolView
-          name={escalated ? "exclamationmark.triangle" : "questionmark.bubble"}
-          size={15}
-          tintColorClassName={escalated ? "accent-adaptive-amber-700-300" : "accent-primary"}
-        />
-        <Text
-          accessibilityRole="header"
-          numberOfLines={1}
-          className={cn(
-            "shrink text-sm font-t3-bold",
-            escalated ? "text-adaptive-amber-700-300" : "text-primary-text",
-          )}
-        >
-          {escalated ? askLabel(task, teammateName) : gt`Waiting on you`}
-        </Text>
-        {gate ? (
-          <Text numberOfLines={1} className="min-w-0 flex-1 text-xs text-foreground-muted">
-            {kindLabel(gate.kind)}
-          </Text>
-        ) : (
-          <View className="min-w-0 flex-1" />
-        )}
-        {raised ? (
-          <Text className="shrink-0 text-xs tabular-nums text-foreground-muted">{raised}</Text>
-        ) : null}
-      </View>
-      <Text selectable className="text-[15px] leading-5 font-t3-medium text-foreground">
-        {gateQuestion(task) ?? gt`The agent stopped and is waiting on your answer in its chat.`}
-      </Text>
-      {options.length ? (
-        <>
-          {readOnly ? null : (
-            <AppTextInput
-              accessibilityLabel={noteLabel}
-              placeholder={noteLabel}
-              value={note}
-              maxLength={500}
-              editable={!disabled}
-              onChangeText={setNote}
-              className="min-h-[44px] rounded-xl border border-border bg-screen px-3 py-2 text-sm text-foreground"
-            />
-          )}
-          <View className="gap-2">
-            {options.map((option) => (
-              <Button
-                key={option.id}
-                fullWidth
-                tone={option.recommended ? "primary" : "secondary"}
-                label={
-                  option.recommended
-                    ? gt`${{ option: gateOptionLabel(option) }} · Recommended`
-                    : gateOptionLabel(option)
-                }
-                disabled={disabled}
-                onPress={() =>
-                  void onResolve(option.id, note).then((taken) => {
-                    if (taken) setNote("");
-                  })
-                }
-              />
-            ))}
-          </View>
-        </>
-      ) : null}
-      {readOnly ? <Text className="text-xs text-foreground-muted">{gt`Read only`}</Text> : null}
-    </View>
   );
 }

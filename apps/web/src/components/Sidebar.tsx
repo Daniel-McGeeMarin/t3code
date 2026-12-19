@@ -17,6 +17,7 @@ import {
   queueCollisions,
   useSidebarFocus,
 } from "./sidebar/SidebarFocus";
+import { factoryTasksAtom } from "../hooks/useFactoryRoster";
 import { useFocusPreference } from "../hooks/useFocusPreference";
 import { focusEnvironment } from "../state/focus";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -513,7 +514,10 @@ function useWorldThreads(
   servers: readonly FocusServer[],
   chatOnly: boolean,
 ): readonly EnvironmentThreadShell[] {
-  const next = chatOnly ? selectChatThreads(threads, servers) : threads;
+  const { byThread } = useAtomValue(factoryTasksAtom);
+  const next = chatOnly
+    ? selectChatThreads(threads, servers).filter((thread) => !byThread.has(threadShellKey(thread)))
+    : threads;
   const [retained, setRetained] = useState(next);
   if (!arrayElementsEqual(retained, next)) {
     setRetained(next);
@@ -613,8 +617,8 @@ function useSidebarThreads(input: {
   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
     partition;
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
-  // Keep pages mounted across Factory <-> Chat switches while the shelf is expanded so
-  // switching tabs never evicts and refetches loaded pages; Factory sets visibleCount to 0.
+  // Keep pages mounted across Lineup and Chat switches while the shelf is expanded so
+  // switching tabs never evicts and refetches loaded pages; Lineup sets visibleCount to 0.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
       environmentIds: [...serverConfigs.keys()],
@@ -1302,8 +1306,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   // The Chats tab lists only threads outside the Factory. A search spans both worlds.
   const focusServers = useAtomValue(focusEnvironment.servers);
-  const [factoryTabSelected] = useFocusPreference();
-  const chatOnly = supportsFocus(focusServers) && !factoryTabSelected && !isSearchingThreads;
+  const [lineupTabSelected] = useFocusPreference();
+  const chatOnly = supportsFocus(focusServers) && !lineupTabSelected && !isSearchingThreads;
   const worldThreads = useWorldThreads(threads, focusServers, chatOnly);
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -1515,7 +1519,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     pinnedKeysById,
     activeKeysById,
   } = useSidebarThreads({
-    factory: factoryTabSelected && supportsFocus(focusServers) && !isSearchingThreads,
+    factory: lineupTabSelected && supportsFocus(focusServers) && !isSearchingThreads,
     chatOnly,
     projectScopeKey,
     scopedProjectKeys,
@@ -3617,8 +3621,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         event.preventDefault();
         event.stopPropagation();
         if (targetDraftId !== undefined) navigateToDraft(targetDraftId);
-        else if (targetThread)
-          navigateToThread(scopeThreadRef(targetThread.environmentId, targetThread.id));
+        else if (targetThread) {
+          const row = focusByKey?.get(targetRowKey);
+          const entry = row && focus.lineupTask(row);
+          if (entry) focus.openLineupTask(entry, navigateToThread);
+          else navigateToThread(scopeThreadRef(targetThread.environmentId, targetThread.id));
+        }
         return true;
       };
       // Traversal runs before a focused editor can consume the key. Jumps wait for the
@@ -3654,6 +3662,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     navigateToDraft,
     navigateToThread,
     orderedRowKeys,
+    focusByKey,
+    focus,
     routeRowKey,
     routeThreadRef,
     threadByKey,

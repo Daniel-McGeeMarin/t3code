@@ -1,15 +1,10 @@
-// oxlint-disable t3code/no-untranslated-copy -- Astra graph uses English copy.
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { useRouter } from "@tanstack/react-router";
-import {
-  overrideTouches,
-  pendingOverrides,
-  turnThread,
-} from "@t3tools/client-runtime/state/factory-board";
+import { overrideTouches, pendingOverrides } from "@t3tools/client-runtime/state/factory-board";
 import { taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
   graphSubject,
   initialGraphFilter,
-  matchTaskProject,
   revealFilter,
   taskBand,
   type GraphIndex,
@@ -19,16 +14,8 @@ import type { FactoryGraphResponse, ScopedThreadRef } from "@t3tools/contracts";
 import type { useFactoryLineup } from "../../../hooks/useFactoryRoster";
 import { useEffect, useMemo, useState } from "react";
 import { useStableCallback } from "../../../hooks/useStableCallback";
-import { useProjects } from "../../../state/entities";
-import { SharedTooltipProvider } from "../../ui/shared-tooltip";
 import { Button } from "../../ui/button";
-import {
-  openTurnChat,
-  workerThread,
-  TaskDialog,
-  type Creation,
-  type GraphCommands,
-} from "../GraphControls";
+import { TaskDialog, type Creation, type GraphCommands } from "../GraphControls";
 import { TaskInspector } from "../TaskInspector";
 import { useClusterLink } from "../useClusterLink";
 import { FilterBar, GraphHeader } from "./Controls";
@@ -41,10 +28,11 @@ import {
   deadlineKind,
   isNarrowed,
   lineupState,
+  listTask,
   unnarrowed,
   type AstraFilter,
 } from "./flow";
-import { DeadlineClock, Timeline } from "./Timeline";
+import { FactoryList } from "./FactoryList";
 
 export interface AstraGraphViewProps {
   readonly data: FactoryGraphResponse;
@@ -70,7 +58,7 @@ export function AstraGraphView(props: AstraGraphViewProps) {
     return () => clearInterval(timer);
   }, []);
   const [filter, setFilter] = useState<AstraFilter>(() =>
-    task ? revealFilter(task, index, initialGraphFilter) : initialGraphFilter,
+    task ? revealFilter(listTask(task), index, initialGraphFilter) : initialGraphFilter,
   );
   useClusterLink(filter, setFilter);
   const [revealed, setRevealed] = useState(selected);
@@ -80,7 +68,7 @@ export function AstraGraphView(props: AstraGraphViewProps) {
     setRevealed(selected);
     if (task) {
       // A picked task always shows. Drop whichever narrowing filter would hide it.
-      const shown: AstraFilter = revealFilter(task, index, filter);
+      const shown: AstraFilter = revealFilter(listTask(task), index, filter);
       const late = filter.deadline && deadlineKind(task, Date.parse(now)) !== filter.deadline;
       const hidden = shown.domainScope !== "factory" || !matchesBoard(task, shown);
       const next =
@@ -92,32 +80,15 @@ export function AstraGraphView(props: AstraGraphViewProps) {
 
   const epoch = deadlineEpoch(index, Date.parse(now));
   // oxlint-disable-next-line t3code/no-manual-memo -- Keep layout independent of selection and countdown ticks even without React Compiler.
-  const flow = useMemo(() => buildFlow(data, index, filter, epoch), [data, index, filter, epoch]);
+  const flow = useMemo(
+    () => buildFlow(data, index, filter, epoch, lineup.roster.keys),
+    [data, index, filter, epoch, lineup.roster.keys],
+  );
   const pick = useStableCallback((id?: string) => {
     if (id === selected) return;
     if (!id) setTrail([]);
     else if (selected) setTrail([...trail, { id: selected, filter }]);
     onPick(id);
-  });
-  const projects = useProjects();
-  const chat = useStableCallback(async (node: Task) => {
-    if (commands.busy) return;
-    if (turnThread(node, commands.environmentId) ?? workerThread(node))
-      return openTurnChat(node, commands, onOpenChat);
-    if (readOnly || taskBand(node) !== "frontier") return;
-    const { environmentId } = commands;
-    const projectId = matchTaskProject(
-      node.project,
-      projects.filter((p) => p.environmentId === environmentId && !p.archivedAt),
-    );
-    const result = await commands.submit({
-      ...graphSubject(environmentId, node),
-      action: "start",
-      ...(node.detailLoaded === false ? {} : { starterPrompt: node.starterPrompt?.trim() || null }),
-      ...(projectId ? { projectId } : {}),
-    });
-    if (result?.threadId)
-      onOpenChat({ environmentId: result.environmentId, threadId: result.threadId }, result.draft);
   });
   const dismiss = (reason: "button" | "escape") => {
     const last = trail.at(-1);
@@ -211,48 +182,42 @@ export function AstraGraphView(props: AstraGraphViewProps) {
           />
         </>
       )}
-      <div className="relative flex min-h-0 flex-1">
-        <SharedTooltipProvider>
-          <DeadlineClock value={now}>
-            <Timeline
-              flow={flow}
-              selected={selected}
-              pick={pick}
-              chat={chat}
-              roster={lineup.roster}
-              toggleLineup={toggleLineup}
-              readOnly={readOnly}
-              busy={commands.busy}
-              reset={reset}
-              filter={filter}
-            />
-          </DeadlineClock>
-        </SharedTooltipProvider>
+      <div className="@container/graph relative flex min-h-0 flex-1">
+        <FactoryList
+          flow={flow}
+          selected={selected}
+          pick={pick}
+          commands={commands}
+          onOpenChat={onOpenChat}
+          roster={lineup.roster}
+          toggleLineup={toggleLineup}
+          reset={reset}
+          filter={filter}
+          now={now}
+        />
         {task && (
-          <div className="absolute inset-y-0 right-0 z-10 w-full max-w-[440px] bg-background/85">
-            <TaskInspector
-              key={task.id}
-              node={task}
-              commands={commands}
-              lineup={lineup}
-              humanSeats={!!data.factoryHealth}
-              overrides={overrides.filter((override) => overrideTouches(override, task.id))}
-              onResolveOverride={resolveOverride}
-              index={index}
-              nesting={flow.nesting}
-              onPick={pick}
-              onClose={dismiss}
-              onCreate={create}
-              onOpen={onOpenChat}
-            />
-          </div>
+          <TaskInspector
+            key={task.id}
+            node={task}
+            commands={commands}
+            lineup={lineup}
+            humanSeats={!!data.factoryHealth}
+            overrides={overrides.filter((override) => overrideTouches(override, task.id))}
+            onResolveOverride={resolveOverride}
+            index={index}
+            nesting={flow.nesting}
+            onPick={pick}
+            onClose={dismiss}
+            onCreate={create}
+            onOpen={onOpenChat}
+          />
         )}
         {selected && !task && (
           <div
             role="status"
             className="absolute top-3 right-3 flex items-center gap-3 rounded-lg border border-border bg-card p-3 text-sm"
           >
-            Task unavailable in this graph.
+            Task unavailable in Factory.
             <Button size="sm" onClick={() => pick()}>
               Dismiss
             </Button>

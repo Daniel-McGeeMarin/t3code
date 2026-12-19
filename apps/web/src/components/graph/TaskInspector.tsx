@@ -1,4 +1,3 @@
-import { turnThread } from "@t3tools/client-runtime/state/factory-board";
 import { focusTime, rosterHasOpenSlot, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
   graphSubject,
@@ -58,17 +57,14 @@ import { toastManager } from "../ui/toast";
 import { randomUUID } from "../../lib/utils";
 import { FactoryProgress, OwnershipPill, Phase, TaskIcon, OwnerPill } from "./GraphPrimitives";
 import { autonomyOf, ownership } from "./astra/factory";
-import {
-  AutonomyToggle,
-  FactoryMeta,
-  NeedsYouCard,
-  ReopenTurn,
-  WakeButton,
-} from "./astra/FactoryControls";
+import { AutonomyToggle, FactoryMeta, NeedsYouCard, ReopenTurn } from "./astra/FactoryControls";
 import { FounderOverrideList } from "./astra/FounderOverrides";
-import { RunStateBadge, StarterMeta, TurnHistory, TurnsBadge, WaitFor } from "./astra/TaskRun";
+import { TurnHistory, TurnsBadge, TurnProgressBar } from "./astra/TaskRun";
+import { TurnStatusView } from "./astra/TurnStatusView";
+import { taskBlockers } from "./astra/flow";
 import {
   Choice,
+  hasTurnChat,
   openTurnChat,
   workerThread,
   ParentChatChoices,
@@ -299,8 +295,12 @@ function useAgentStart(
     prompt,
     obsolete,
     done,
-    canStart: !done && node.triageState !== "parked" && !workerThread(node),
+    canStart:
+      !done &&
+      node.triageState !== "parked" &&
+      (node.state ? node.state === "ready" || node.state === "unstarted" : !workerThread(node)),
     disabled: readOnly || busy || obsolete,
+    saveBeforeStart: !!node.state && autonomyOf(node) === "auto" && prompt !== original,
     start,
     save,
   };
@@ -323,7 +323,7 @@ function AgentControls({
   const { projects, projectId, setChosen, edit, setEdit, original, prompt, obsolete } = agent;
   const { done, canStart, disabled, start, save } = agent;
   const workspace =
-    projects.length > 1 ? (
+    !node.state && projects.length > 1 ? (
       <Choice
         label={gt`Agent workspace`}
         placeholder={gt`Choose a workspace`}
@@ -417,9 +417,13 @@ function AgentControls({
           <p className="text-2xs text-muted-foreground">
             {node.blockedBy.length
               ? gt`Finish the prerequisites first.`
-              : prompt.trim()
-                ? gt`Sends the prompt and context.`
-                : gt`Opens a draft for you to send.`}
+              : agent.saveBeforeStart
+                ? gt`Save the edited prompt before starting.`
+                : node.state
+                  ? gt`Start queues the next turn.`
+                  : prompt.trim()
+                    ? gt`Sends the prompt and context.`
+                    : gt`Opens a draft for you to send.`}
           </p>
         </>
       ) : null}
@@ -634,13 +638,14 @@ export function TaskInspector({
   const parked = node.triageState === "parked";
   const leverage = leverageLabel(node, index, m);
   const factory = linkedFactoryProgress(node, index);
-  const blockers = openBlockers(node, index, nesting).length;
+  const dependencies = taskBlockers(node, index, nesting);
+  const blockers = dependencies.length;
+  const preparing = node.state === "unstarted" || node.state === "ready";
   const subtasks = nesting.subtasks.get(node.id) ?? [];
   // An unstarted subtask of a task with a chat can go to that chat instead of a new agent.
   const parent = readOnly ? null : parentChat(node, index);
   const agent = useAgentStart(node, commands, onOpen, !!owner);
-  // The chat is how a task is reached, whether it is live, benched or long finished.
-  const chat = !owner && !!(turnThread(node, environmentId) ?? workerThread(node));
+  const chat = !owner && hasTurnChat(node, environmentId);
   const startable = !owner && !commands.readOnly && agent.canStart;
   const manage = !readOnly && !done;
   const act = (
@@ -686,7 +691,7 @@ export function TaskInspector({
     <aside
       aria-label={gt`Task inspector`}
       data-task-inspector=""
-      className="surface-glass absolute inset-y-0 right-0 z-10 flex w-full min-w-0 flex-col border-l border-border/80 shadow-xl transition-[opacity,translate] duration-200 ease-out starting:translate-x-5 starting:opacity-0 motion-reduce:transition-none @3xl/graph:relative @3xl/graph:w-[min(44%,440px)] @3xl/graph:shrink-0 @3xl/graph:shadow-none"
+      className="absolute bg-background inset-y-0 right-0 z-10 flex w-full min-w-0 flex-col border-l border-border/80 shadow-xl transition-[opacity,translate] duration-200 ease-out starting:translate-x-5 starting:opacity-0 motion-reduce:transition-none @3xl/graph:relative @3xl/graph:w-[min(45%,480px)] @3xl/graph:shrink-0 @3xl/graph:shadow-none"
       onKeyDown={(e) => {
         if (e.key === "Escape" && !e.defaultPrevented) {
           e.stopPropagation();
@@ -750,15 +755,11 @@ export function TaskInspector({
             </p>
           ) : null}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-            <Phase node={node} blockers={blockers} />
+            {!node.state && <Phase node={node} blockers={blockers} />}
             {owned === "escalated" ? <OwnershipPill owner="escalated" /> : null}
-            {/* The phase beside it already says running, done and needs you. */}
-            {node.state === "sleeping" || node.state === "waiting_release" ? (
-              <RunStateBadge task={node} />
-            ) : null}
             <TurnsBadge task={node} />
             <FactoryMeta node={node} />
-            <StarterMeta task={node} />
+
             {slotStatus ? (
               <span className="rounded-full bg-foreground/5 px-2 py-0.5 text-2xs font-medium text-foreground">
                 {slotStatus}
@@ -773,6 +774,7 @@ export function TaskInspector({
               <span>{gt`Due ${{ time: focusTime(node.deadlineAt, true) }}`}</span>
             ) : null}
           </div>
+          <TurnProgressBar task={node} className="pt-1" />
         </div>
         {onResolveOverride ? (
           <FounderOverrideList
@@ -790,8 +792,18 @@ export function TaskInspector({
             onOpenChat={chat ? () => void openTurnChat(node, commands, onOpen) : undefined}
           />
         )}
-        <WaitFor task={node} />
-        {!owner ? <TurnHistory task={node} environmentId={environmentId} onOpen={onOpen} /> : null}
+        <TurnStatusView
+          node={node}
+          commands={commands}
+          locked={readOnly}
+          blockers={dependencies}
+          index={index}
+          onPick={onPick}
+        />
+        {preparing && !readOnly && (
+          <AgentControls external={false} node={node} commands={commands} agent={agent} />
+        )}
+        <TurnHistory task={node} environmentId={environmentId} onOpen={onOpen} />
         {owner ? (
           <AgentControls external node={node} commands={commands} agent={agent} />
         ) : !readOnly && !done ? (
@@ -819,12 +831,12 @@ export function TaskInspector({
             </ToggleGroup>
           </div>
         ) : null}
-        {node.description ? (
+        {!preparing && node.description ? (
           <Section label={gt`Description`}>
             <TaskMarkdown text={node.description} environmentId={environmentId} />
           </Section>
         ) : null}
-        {node.acceptance ? (
+        {!preparing && node.acceptance ? (
           <Section label={gt`Acceptance criteria`}>
             <TaskMarkdown text={node.acceptance} environmentId={environmentId} />
           </Section>
@@ -873,7 +885,7 @@ export function TaskInspector({
             <ParentChatChoices subtask={node} parent={parent} commands={commands} onOpen={onOpen} />
           </section>
         ) : null}
-        {!owner ? (
+        {!owner && !node.state ? (
           <AgentControls external={false} node={node} commands={commands} agent={agent} />
         ) : null}
         {canTrash ? (
@@ -1038,18 +1050,26 @@ export function TaskInspector({
               <Button
                 className="min-w-0 flex-1"
                 data-inspector-primary="start"
-                disabled={agent.disabled || node.blockedBy.length > 0}
+                disabled={agent.disabled || agent.saveBeforeStart || blockers > 0}
                 onClick={() => void agent.start()}
               >
                 <PlayIcon />
-                {taskPhase(node) === "starting" ? gt`Resume start` : gt`Start agent`}
+                {node.state
+                  ? gt`Start`
+                  : taskPhase(node) === "starting"
+                    ? gt`Resume start`
+                    : gt`Start agent`}
               </Button>
             ) : null}
-            {readOnly ? null : <WakeButton node={node} commands={commands} />}
+
             {reopenable ? <ReopenTurn node={node} commands={commands} /> : null}
             {manage ? (
               <Button
-                variant={chat || startable ? "outline" : "default"}
+                variant={
+                  chat || startable || node.state === "sleeping" || node.state === "waiting_release"
+                    ? "outline"
+                    : "default"
+                }
                 className={chat || startable ? "shrink-0" : "min-w-0 flex-1"}
                 disabled={busy}
                 onClick={() => act("done")}

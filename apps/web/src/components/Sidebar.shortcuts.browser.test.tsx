@@ -5,6 +5,7 @@ import {
   AuthStandardClientScopes,
   AuthOrchestrationReadScope,
   type FactoryLineupHistoryItem,
+  type FactoryTurn,
 } from "@t3tools/contracts";
 import { DEFAULT_KEYBINDINGS, compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import { DEFAULT_CLIENT_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
@@ -128,7 +129,7 @@ const linkedBoard = (members = threads) => ({
   factoryBoard: factoryBoard(...members.map(({ id }) => id)),
 });
 const withoutRequest = threads.filter((_, i) => i !== 1);
-const lineupHeader = () => page.getByRole("button", { name: /^Lineup/ }).first();
+const lineupHeader = () => page.getByRole("button", { name: /^Lineup\s*\d/ }).first();
 const refresh = () => appAtomRegistry.refresh(focusEnvironment.board(environmentId));
 
 // The native sidebar ignores pointer presses for 500ms after a row moves under the cursor.
@@ -159,7 +160,7 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
   await expect.element(retry).toBeVisible();
   expect(needs.element().textContent).toContain("Offline");
   await expect
-    .element(page.getByText("Factory is clean. Triage tasks from Intake or open the Task Graph."))
+    .element(page.getByText("Your lineup is empty. Pick a task in Factory."))
     .not.toBeInTheDocument();
   code = 401;
   await retry.click();
@@ -190,7 +191,7 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
   };
   refresh();
   await expect
-    .element(page.getByText("Factory is clean. Triage tasks from Intake or open the Task Graph."))
+    .element(page.getByText("Your lineup is empty. Pick a task in Factory."))
     .toBeVisible();
   await expect.element(needs).not.toBeInTheDocument();
   code = 404;
@@ -517,12 +518,14 @@ it("logs every Factory task newest first under Factory logs, filters and searche
   refresh();
   const root = sidebarOf(screen);
   const sidebar = page.elementLocator(root);
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup0/4");
   const shelf = sidebar.getByRole("button", { name: /^Factory logs/ });
   await expect.element(shelf).toHaveAttribute("aria-expanded", "false");
   // A closed shelf asks the server for nothing.
   expect(searches).toHaveLength(0);
   using _clock = afterSidebarShift();
   await shelf.click();
+  await expect.element(shelf).toHaveAttribute("aria-expanded", "true");
   const ids = () => rowIds(root, "data-factory-log");
   await vi.waitFor(() => expect(ids()).toEqual(["task-live", "task-latest"]));
   expect(searches[0]!.get("domain")).toBe("factory");
@@ -560,7 +563,7 @@ it("logs every Factory task newest first under Factory logs, filters and searche
   );
   await page
     .elementLocator(root.querySelector<HTMLElement>('[data-factory-log="task-older"]')!)
-    .getByRole("button", { name: "Open in Graph" })
+    .getByRole("button", { name: "Open in Factory" })
     .click();
   await vi.waitFor(() =>
     expect(screen.router.state.location).toMatchObject({
@@ -641,6 +644,86 @@ it("shows a task the Factory starts by itself as Queued with no Start, and opens
   );
 });
 
+it("follows the active Factory turn, keeps earlier chats reachable and opens a shipped task in Factory", async () => {
+  const { focusApi, state } = graphApi();
+  const plan: FactoryTurn = {
+    id: "plan",
+    taskId: "turn-switch",
+    turnSeq: 1,
+    role: "plan",
+    state: "ended",
+    ending: "handoff",
+    environmentId,
+    threadId,
+    reuseThread: false,
+    threadBookmarkMsgId: null,
+    brief: null,
+    triggeredBy: null,
+    startedAt: null,
+    endedAt: null,
+  };
+  const execute: FactoryTurn = {
+    ...plan,
+    id: "execute",
+    turnSeq: 2,
+    role: "execute",
+    state: "active",
+    ending: null,
+    threadId: threads[2]!.id,
+  };
+  state.board = {
+    ...quietBoard(),
+    factoryBoard: factoryBoard("turn-switch"),
+    taskLinks: [
+      { nodeId: "turn-switch", threadId, domain: "factory", mode: "ship", phase: "working" },
+    ],
+  };
+  const update = (shipping: boolean) => {
+    state.graph = {
+      ...state.graph,
+      nodes: [
+        graphTask("turn-switch", "Release controls", {
+          threadId,
+          environmentId,
+          state: shipping ? "waiting_release" : "running",
+          waitFor: shipping ? { target: "prod_live" } : null,
+          turns: [shipping ? { ...execute, state: "ended", ending: "ship" } : execute, plan],
+        }),
+      ],
+    };
+    appAtomRegistry.refresh(focusEnvironment.graph({ environmentId }));
+  };
+  await using screen = await openFocus(268, { focusApi });
+  refresh();
+  update(false);
+  const sidebar = page.elementLocator(sidebarOf(screen));
+  const task = sidebar.getByRole("button", { name: "Release controls", exact: true });
+  await expect.element(sidebar.getByRole("button", { name: /T2 · execute/ })).toBeVisible();
+  using _clock = afterSidebarShift();
+  await task.click();
+  const header = () =>
+    screen.container.querySelector<HTMLElement>("[data-chat-header] [data-turn-bar]");
+  await vi.waitFor(() => expect(header()?.textContent).toContain("T2 · execute"));
+  await page.elementLocator(header()!).click();
+  await page
+    .getByRole("dialog", { name: "Task turns" })
+    .getByRole("button", { name: /Turn #1 plan/ })
+    .click();
+  await vi.waitFor(() => expect(header()?.textContent).toContain("T1 · plan"));
+  update(true);
+  await expect.element(sidebar.getByRole("button", { name: /Shipping → Prod/ })).toBeVisible();
+  await task.click();
+  await vi.waitFor(() => {
+    expect(screen.router.state.location.pathname).toBe("/graph");
+    expect(new URLSearchParams(screen.router.state.location.searchStr).get("task")).toBe(
+      "turn-switch",
+    );
+  });
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector('[data-turn-status="waiting_release"]')).not.toBeNull(),
+  );
+});
+
 it("uses the visible Focus order for keyboard navigation, linked threads and decision results", async () => {
   await using screen = await openFocus(
     268,
@@ -662,7 +745,7 @@ it("uses the visible Focus order for keyboard navigation, linked threads and dec
     threads.map((thread, index) => (index === 1 ? { ...thread, olderSettled: true } : thread)),
   );
   const { router } = screen;
-  const toggle = page.getByText("Factory", { exact: true }).first();
+  const toggle = page.getByRole("button", { name: "Lineup", exact: true });
   await expect.element(toggle).toBeVisible();
   await expect.element(page.getByText("Blocked", { exact: true })).toBeVisible();
   const primary = page.getByRole("button", { name: "Hold rollout" });
@@ -1247,7 +1330,7 @@ it("opens the task timeline by keyboard, traces both directions, filters and ret
     .toHaveAttribute("aria-pressed", "true");
   await userEvent.keyboard("{Alt>}q{/Alt}");
   await expect
-    .element(page.getByRole("button", { name: "Factory", exact: true }))
+    .element(page.getByRole("button", { name: "Lineup", exact: true }))
     .toHaveAttribute("aria-pressed", "true");
 });
 
@@ -1552,16 +1635,16 @@ it("keeps the pipeline bar away while agents ship its tasks and still says when 
   // A checker that went silent says so, with the age of its last report.
   await report("2026-12-14T09:38:00Z", null, true);
   await vi.waitFor(() => expect(strip()?.dataset.pipelineHealthStrip).toBe("stale"));
-  expect(strip()!.textContent).toBe("Pipeline checks stopped45m ago");
+  expect(strip()!.textContent).toBe("Factory checks stopped45m ago");
   expect(strip()!.scrollWidth).toBeLessThanOrEqual(strip()!.clientWidth + 1);
-  await button("Hide the pipeline warning until it changes").click();
+  await button("Hide the Factory warning until it changes").click();
   await vi.waitFor(() => expect(strip()).toBeNull());
   // The hide is stored for this server and the other server's hide is untouched.
   expect(dismissals()).toEqual({ lab: ["hidden on lab"], [environmentId]: [expect.any(String)] });
   // So does a report the server could not read.
   await report("2026-12-14T10:22:00Z", "pipeline_health_malformed", false);
   await vi.waitFor(() => expect(strip()?.dataset.pipelineHealthStrip).toBe("unreadable"));
-  expect(strip()!.textContent).toContain("Pipeline report unreadable");
+  expect(strip()!.textContent).toContain("Factory report unreadable");
 });
 
 it("lists the pipeline tasks waiting on you in the sidebar, opens their chats and the Pipeline cluster", async () => {
@@ -1582,12 +1665,12 @@ it("lists the pipeline tasks waiting on you in the sidebar, opens their chats an
   );
   const strip = pipelineStrip(screen.container)!;
   // One line: the task an agent is fixing on its own is not counted.
-  expect(strip.textContent).toBe("Pipeline22 waiting on you");
+  expect(strip.textContent).toBe("Factory2·2 waiting on you");
   expect(strip.scrollWidth).toBeLessThanOrEqual(strip.clientWidth + 1);
   expect(strip.querySelectorAll("[data-pipeline-task]")).toHaveLength(0);
   // The graph has a Pipeline button of its own, so the bar's is found by its place.
   const toggle = page.elementLocator(strip.querySelector<HTMLElement>("[data-pipeline-toggle]")!);
-  await expect.element(toggle).toHaveAccessibleName(/^Pipeline/);
+  await expect.element(toggle).toHaveAccessibleName(/^Factory/);
   await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
   await toggle.click();
   await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
@@ -1638,7 +1721,7 @@ it("lists the pipeline tasks waiting on you in the sidebar, opens their chats an
   expect(q('[data-task-card="cache"]')).toBeNull();
 
   // The graph button leaves for the whole cluster and does not fold the list.
-  await page.getByRole("button", { name: "Open Pipeline in Graph" }).click();
+  await page.getByRole("button", { name: "Open Factory" }).click();
   await vi.waitFor(() => expect(search()).toEqual({ env: environmentId, cluster: "Pipeline" }));
   expect(chip().getAttribute("aria-pressed")).toBe("true");
   await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
@@ -1649,7 +1732,7 @@ it("lists the pipeline tasks waiting on you in the sidebar, opens their chats an
     .click();
   await vi.waitFor(() => expect(search().cluster).toBeUndefined());
   await vi.waitFor(() => expect(q('[data-task-card="cache"]')).not.toBeNull());
-  await page.getByRole("button", { name: "Open all in Pipeline graph" }).click();
+  await page.getByRole("button", { name: "Open all in Factory" }).click();
   await vi.waitFor(() => expect(chip().getAttribute("aria-pressed")).toBe("true"));
   expect(q('[data-task-card="cache"]')).toBeNull();
 });
@@ -1783,6 +1866,7 @@ it("keeps all shelves, the fire strip and a cached review accessible at the narr
     .element(page.getByRole("button", { name: /^Queue/ }).first())
     .toHaveAttribute("aria-expanded", "false");
   refresh();
+  appAtomRegistry.refresh(focusEnvironment.graph({ environmentId }));
   const fires = () =>
     [...screen.container.querySelectorAll<HTMLElement>("[data-active-fire]")].map(
       (row) => row.dataset.activeFire,
@@ -1804,6 +1888,54 @@ it("keeps all shelves, the fire strip and a cached review accessible at the narr
       i.id === "sync" ? { ...i, generation: "second" } : i,
     ),
   };
+  refresh();
+  await vi.waitFor(() => expect(fires()).toEqual(["second", "queue"]));
+  const beforeEmergency = state.board;
+  state.board = {
+    ...beforeEmergency,
+    board: {
+      emergencies: [
+        {
+          id: "emergency",
+          title: "Sync conflict",
+          state: "running",
+          isEmergency: true,
+          incidentKey: "sync",
+          emergencyDismissedAt: null,
+          alarmState: "none",
+          alarmFireAt: null,
+          brief: null,
+          acceptance: null,
+          repo: null,
+          autoStart: true,
+          starterTurn: "emergency",
+          waitFor: null,
+          waitDeadlineAt: null,
+          sleepUntil: null,
+          sleepReason: null,
+          humanQuestion: null,
+          humanRecommended: null,
+          turnsTotal: 0,
+          turnsWarning: false,
+          nonMergeStreak: 0,
+        },
+      ],
+      needsYou: [],
+      running: [],
+      sleeping: [],
+      waitingRelease: [],
+      ready: [],
+      providers: [],
+      founderOverrides: [],
+      turnsWarnings: [],
+    },
+  };
+  refresh();
+  await vi.waitFor(() => {
+    expect(screen.container.querySelector("[data-emergency]")).not.toBeNull();
+    expect(fires()).toEqual(["queue"]);
+  });
+  state.board = beforeEmergency;
   refresh();
   await vi.waitFor(() => expect(fires()).toEqual(["second", "queue"]));
   const overview = page.getByRole("button", { name: /Overview.*Safe to close/ });
@@ -1935,7 +2067,7 @@ it("shows live incident chat work and a waiting-for-human completion on the fire
   };
   refresh();
   await vi.waitFor(() => expect(alert()?.textContent).toBe("Done"));
-  expect(alert()).toHaveClass("motion-safe:animate-pulse");
+  expect(alert()).toHaveAccessibleName("Incident chat done");
 });
 
 it("starts a missing escalation chat only on a deliberate click", async () => {
@@ -2063,11 +2195,9 @@ it("keeps quiet incidents in history and opens a cleared notification at the mat
   };
   await using screen = await openFocus(294, { focusApi });
   await expect.element(button("War Room")).toBeVisible();
-  // The two pages are marks beside the two words: named for a screen reader, labeled on hover.
-  await expect.element(button("Graph")).toBeVisible();
+  await expect.element(button("Factory")).toBeVisible();
   await expect.element(button("Chat")).toBeVisible();
-  for (const tab of ["graph", "war-room"])
-    expect(screen.container.querySelector(`[data-${tab}-tab]`)?.textContent).toBe("");
+  await expect.element(button("Lineup")).toBeVisible();
   await button("War Room").hover();
   await expect.element(page.getByText(/^War Room \(.+\)$/)).toBeVisible();
   await expect.element(lineupHeader()).toBeVisible();
@@ -2105,7 +2235,7 @@ it("keeps quiet incidents in history and opens a cleared notification at the mat
   await railRow(/Acme · Sync conflict.*Needs decision/).click();
   await expect.element(button("Dismiss (false alarm)")).toBeVisible();
   await railRow(/Acme · Artifact uploads.*Mitigated/).click();
-  await expect.element(button("Open fix in Graph")).toBeVisible();
+  await expect.element(button("Open fix in Factory")).toBeVisible();
   await expect.element(page.getByText("Two uploads", { exact: true })).toBeVisible();
   using _notifications = {
     [Symbol.dispose]: startThreadNotifications(appAtomRegistry, screen.router),
@@ -2139,7 +2269,7 @@ it("keeps quiet incidents in history and opens a cleared notification at the mat
     ]),
   );
   await railRow(/Acme · Artifact uploads.*Mitigated/).click();
-  await button("Open fix in Graph").click();
+  await button("Open fix in Factory").click();
   await expect
     .element(
       page

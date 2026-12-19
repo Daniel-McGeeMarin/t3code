@@ -9,7 +9,9 @@ import {
   rosterHasOpenSlot,
   taskPriorityTag,
   threadRosterKey,
+  taskRosterKey,
 } from "@t3tools/client-runtime/state/focus";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
@@ -20,13 +22,18 @@ import {
 import { useState, type ReactNode } from "react";
 import { CheckIcon, GitForkIcon, PlusIcon, RefreshCwIcon, XIcon } from "lucide-react";
 
-import { factoryRosterLabels, useFactoryLineup } from "../../hooks/useFactoryRoster";
+import {
+  factoryRosterLabels,
+  factoryTasksAtom,
+  useFactoryLineup,
+} from "../../hooks/useFactoryRoster";
 import { focusEnvironment } from "../../state/focus";
 import { useQuietThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { RunStateBadge, TurnsBadge, TurnTimeline } from "../graph/astra/TaskRun";
+import { TurnPillBar, factoryTaskSearch } from "../watch/TurnPillBar";
 import { TaskPriorityPill } from "../graph/TaskPriorityPill";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
@@ -60,7 +67,7 @@ export function useFactoryRegenerateButton(thread: EnvironmentThreadShell | null
         title: "Couldn’t regenerate the task chat",
         description: isFocusRequestError(failure)
           ? failure.message
-          : "Check the latest graph before trying again.",
+          : "Refresh Factory and try again.",
       });
     };
     await run().finally(() => setBusy(false));
@@ -73,6 +80,51 @@ export function useFactoryRegenerateButton(thread: EnvironmentThreadShell | null
   );
 }
 
+function useThreadFactoryTask(threadRef: ScopedThreadRef) {
+  const servers = useAtomValue(focusEnvironment.servers);
+  const tasks = useAtomValue(factoryTasksAtom);
+  const thread = useQuietThreadShell(threadRef);
+  const match = findTaskLink(servers, threadRef);
+  const link = match?.link;
+  const entry = link ? tasks.byId.get(link.nodeId) : tasks.byThread.get(scopedThreadKey(threadRef));
+  const nodeId = link?.nodeId ?? entry?.task.id;
+  const graphEnvId = match?.server.environmentId ?? entry?.environmentId ?? threadRef.environmentId;
+  const graph = useEnvironmentQuery(
+    nodeId ? focusEnvironment.graph({ environmentId: graphEnvId }) : null,
+  ).data;
+  const summary =
+    graph?.nodes.find((node) => node.id === nodeId) ??
+    graph?.completedNodes.find((node) => node.id === nodeId);
+  const detail = useEnvironmentQuery(
+    nodeId && !summary && !entry
+      ? focusEnvironment.getTask({
+          environmentId: graphEnvId,
+          input: { environmentId: graphEnvId, nodeId },
+        })
+      : null,
+  );
+  const node = summary ?? detail.data?.node;
+  const task = entry?.task ?? node?.factoryTask ?? node;
+  const connected = !!nodeId || !!(thread && isFactoryThread(thread, servers));
+  return { servers, thread, link, nodeId, graphEnvId, graph, node, task, connected };
+}
+
+export function FactoryChatTurns({ threadRef }: { threadRef: ScopedThreadRef }) {
+  const navigate = useNavigate();
+  const { task, graphEnvId, connected, link } = useThreadFactoryTask(threadRef);
+  if (!connected || link?.domain === "personal") return null;
+  return (
+    <div className="me-2 flex min-w-0 max-w-[42%] items-center [-webkit-app-region:no-drag]">
+      <TurnPillBar
+        task={task ?? {}}
+        environmentId={graphEnvId}
+        current={threadRef}
+        onOpen={(ref) => void navigate({ to: "/$environmentId/$threadId", params: ref })}
+      />
+    </div>
+  );
+}
+
 /** Compact Factory task controls placed at the top of the right-hand thread details card. */
 export function ThreadDetailsFactoryCard({
   threadRef,
@@ -82,62 +134,36 @@ export function ThreadDetailsFactoryCard({
   regenerateButton?: ReactNode;
 }) {
   const navigate = useNavigate();
-  const servers = useAtomValue(focusEnvironment.servers);
+  const { servers, thread, link, nodeId, graphEnvId, graph, node, task, connected } =
+    useThreadFactoryTask(threadRef);
   const lineup = useFactoryLineup();
-  const thread = useQuietThreadShell(threadRef);
   const settle = useAtomCommand(threadEnvironment.settle);
   const graphAction = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+  if (!connected) return null;
 
-  const match = findTaskLink(servers, threadRef);
-  const link = match?.link;
-  const graphEnvId = match?.server.environmentId ?? threadRef.environmentId;
-  const graphResult = useEnvironmentQuery(
-    link ? focusEnvironment.graph({ environmentId: graphEnvId }) : null,
-  );
-
-  const summary =
-    graphResult.data?.nodes.find((node) => node.id === link?.nodeId) ??
-    graphResult.data?.completedNodes.find((node) => node.id === link?.nodeId);
-  const detail = useEnvironmentQuery(
-    link && !summary
-      ? focusEnvironment.getTask({
-          environmentId: graphEnvId,
-          input: { environmentId: graphEnvId, nodeId: link.nodeId },
-        })
-      : null,
-  );
-  if (!link && (!thread || !isFactoryThread(thread, servers))) return null;
-
-  const rosterKey = threadRosterKey(
-    { environmentId: threadRef.environmentId, id: threadRef.threadId },
-    servers,
-  );
+  const rosterKey = nodeId
+    ? taskRosterKey(nodeId)
+    : threadRosterKey({ environmentId: threadRef.environmentId, id: threadRef.threadId }, servers);
   const inLineup = lineup.settings.locked.includes(rosterKey);
   const canAdd = !inLineup && rosterHasOpenSlot(lineup.roster);
-  const graph = graphResult.data;
   const allNodes = graph ? [...graph.nodes, ...graph.completedNodes] : [];
-  const node = summary ?? detail.data?.node;
-  const children = graph && link ? allNodes.filter((entry) => entry.parentId === link.nodeId) : [];
+  const children = graph && nodeId ? allNodes.filter((entry) => entry.parentId === nodeId) : [];
   const openChildren = children.filter((entry) => entry.status !== "done").length;
   const doneChildren = children.length - openChildren;
-  const completed = link
-    ? link.phase === "completed" && openChildren === 0
+  const completed = nodeId
+    ? (task?.state === "done" || link?.phase === "completed") && openChildren === 0
     : thread?.settledOverride === "settled" || !!thread?.settledAt;
   const title =
-    node?.landmark?.trim() ||
-    node?.title ||
-    link?.settlement?.landmark ||
-    link?.nodeId ||
-    thread?.title;
+    task?.title || node?.landmark?.trim() || link?.settlement?.landmark || thread?.title || nodeId;
   const priorityTag = taskPriorityTag(
     focusPriority(node?.effectivePriority ?? link?.priority),
     link?.errand,
   );
 
-  const openInGraph = () => {
+  const openInFactory = () => {
     void navigate({
       to: "/graph",
-      search: link ? { env: graphEnvId, node: link.nodeId } : {},
+      search: nodeId ? factoryTaskSearch(graphEnvId, nodeId) : {},
       state: { graphReturnOnEscape: true },
     });
   };
@@ -147,10 +173,10 @@ export function ThreadDetailsFactoryCard({
       lineup.remove(rosterKey);
       return;
     }
-    const result = link
+    const result = nodeId
       ? await graphAction({
           environmentId: graphEnvId,
-          input: { environmentId: graphEnvId, nodeId: link.nodeId, action: "done" },
+          input: { environmentId: graphEnvId, nodeId, action: "done" },
         })
       : await settle({
           environmentId: threadRef.environmentId,
@@ -165,26 +191,25 @@ export function ThreadDetailsFactoryCard({
       className="flex flex-col gap-2 border-b border-border/60 px-2.5 py-2.5"
     >
       <div className="flex min-w-0 items-center gap-1.5">
-        {link ? (
-          <TaskPriorityPill tag={priorityTag} />
-        ) : (
-          <span className="text-2xs text-muted-foreground">Factory</span>
-        )}
+        {nodeId ? <TaskPriorityPill tag={priorityTag} /> : null}
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{title}</span>
+        <Button type="button" size="xs" variant="ghost-muted" onClick={openInFactory}>
+          <GitForkIcon />
+          <span>Factory</span>
+        </Button>
       </div>
-      {node?.state ? (
-        <div className="flex flex-wrap items-center gap-1">
-          <RunStateBadge task={node} />
-          <TurnsBadge task={node} />
-        </div>
-      ) : null}
-      {node?.turns?.length ? (
+      <div className="flex min-w-0 flex-wrap items-center gap-1">
+        <TurnPillBar task={task ?? {}} environmentId={graphEnvId} current={threadRef} />
+        {task?.state && task.state !== "running" ? <RunStateBadge task={task} /> : null}
+        {task ? <TurnsBadge task={task} /> : null}
+      </div>
+      {task?.turns?.length ? (
         // Each turn can run in a chat of its own. This is the way between them.
         <TurnTimeline
-          task={node}
+          task={task}
           environmentId={graphEnvId}
           current={threadRef}
-          className="-mx-1.5"
+          className="-mx-1.5 max-h-60 overflow-y-auto"
           onOpen={(ref) => void navigate({ to: "/$environmentId/$threadId", params: ref })}
         />
       ) : null}
@@ -237,10 +262,6 @@ export function ThreadDetailsFactoryCard({
           />
         ) : null}
         {regenerateButton}
-        <Button type="button" size="xs" variant="ghost-muted" onClick={openInGraph}>
-          <GitForkIcon className="size-3" />
-          <span>Graph</span>
-        </Button>
       </div>
     </div>
   );

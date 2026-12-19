@@ -1,3 +1,4 @@
+import { taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import { graphIndex, type Task } from "@t3tools/client-runtime/state/task-graph";
 import { EnvironmentId, type FactoryGraphResponse, type FactoryHealth } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -95,9 +96,6 @@ function flow(nodes: Task[], next: Partial<AstraFilter> = {}, patch = {}) {
   const data = graph(nodes, patch);
   return buildFlow(data, graphIndex(data), { ...filter, ...next }, Date.parse(stamp));
 }
-const ids = (rows: { cards: { task: Task }[] }[]) =>
-  rows.map((row) => row.cards.map((card) => card.task.id));
-
 describe("ownership", () => {
   it("reads the owner from autonomy, falling back to the mode an older server sends", () => {
     expect(ownership(task("a", { autonomy: "auto" }))).toBe("auto");
@@ -139,31 +137,62 @@ describe("owner and lane filtering", () => {
     task("old", { autonomy: "auto", status: "done", doneAt: stamp }),
   ];
 
-  it("splits Now into Needs you, escalations first, and Factory running", () => {
-    const now = flow(nodes).sections.find((section) => section.band === "frontier");
-    expect(now?.rows.map(({ group, escalated, priority }) => [group, escalated, priority])).toEqual(
-      [
-        ["needs_you", true, undefined],
-        ["needs_you", undefined, "p0"],
-        ["needs_you", undefined, "p1"],
-        ["factory", undefined, "p1"],
-      ],
-    );
-    expect(ids(now?.rows ?? [])).toEqual([
-      ["raised"],
-      ["urgent"],
-      ["mine"],
-      // Live work leads its tier: running, then shipped, then whatever still waits for a turn.
-      ["robot", "shipped", "waiting"],
+  it("keeps decisions and crafted work apart from active turns and the auto queue", () => {
+    const data = graph([
+      ...nodes,
+      task("chat", { state: "running", autonomy: "auto", origin: { kind: "chat" } }),
+      task("seat", { state: "sleeping", autonomy: "auto" }),
+      task("intake", {
+        state: "unstarted",
+        autonomy: "auto",
+        triageState: "intake",
+        project: "Inbox",
+      }),
+      task("nap", { state: "sleeping", autonomy: "auto" }),
+      task("release", { state: "waiting_release", autonomy: "auto" }),
     ]);
-    expect(now?.board).toEqual({
-      needsYou: 3,
-      escalated: 1,
-      factory: 3,
-      running: 1,
-      queued: 1,
-      shipped: 1,
-    });
+    const built = buildFlow(
+      data,
+      graphIndex(data),
+      filter,
+      Date.parse(stamp),
+      new Set([taskRosterKey("seat")]),
+    );
+    expect(built.counts.factory).toBe(11);
+    expect(built.clusters).toContainEqual({ name: "Inbox", count: 1 });
+    expect(
+      built.sections.map(({ group, rows }) => [group, rows.map((row) => row.entry.task.id)]),
+    ).toEqual([
+      ["needs_you", ["raised"]],
+      ["crafts", ["urgent", "mine", "chat", "seat"]],
+      ["active", ["robot", "shipped", "nap", "release"]],
+      ["auto", ["waiting", "intake"]],
+      ["done", ["old"]],
+    ]);
+  });
+
+  it("nests a join below each open blocker, expands descendants once and preserves filtered tasks", () => {
+    const tasks = [
+      task("a"),
+      task("b"),
+      task("finished", { status: "done", doneAt: stamp }),
+      task("join", { blockedBy: ["a", "a", "b", "finished"] }),
+      task("next", { blockedBy: ["join"] }),
+      task("loop", { blockedBy: ["back"] }),
+      task("back", { blockedBy: ["loop"] }),
+    ];
+    const rows = flow(tasks).sections[0]!.rows;
+    expect(
+      rows
+        .filter((row) => row.entry.task.id === "join")
+        .map((row) => [row.parent, row.depth, row.entry.blockers]),
+    ).toEqual([
+      ["a", 1, ["a", "b"]],
+      ["b", 1, ["a", "b"]],
+    ]);
+    expect(rows.filter((row) => row.entry.task.id === "next").map((row) => row.depth)).toEqual([2]);
+    expect(new Set(rows.map((row) => row.entry.task.id)).size).toBe(6);
+    expect(flow(tasks, { query: "join" }).sections[0]?.rows[0]?.depth).toBe(0);
   });
 
   it("counts open Factory tasks per owner and per lane", () => {
@@ -177,9 +206,10 @@ describe("owner and lane filtering", () => {
 
   it("narrows every band to one owner and keeps the other facet's counts honest", () => {
     const built = flow(nodes, { owner: "auto" });
-    expect(built.sections.map((section) => [section.band, section.count])).toEqual([
-      ["completed", 1],
-      ["frontier", 3],
+    expect(built.sections.map((section) => [section.group, section.count])).toEqual([
+      ["active", 2],
+      ["auto", 1],
+      ["done", 1],
     ]);
     expect(built.owners).toEqual({ human: 2, auto: 3, escalated: 1 });
     expect([...built.lanes]).toEqual([
@@ -190,15 +220,15 @@ describe("owner and lane filtering", () => {
 
   it("shows only escalations under the Escalated filter", () => {
     const built = flow(nodes, { owner: "escalated" });
-    expect([...built.cards.keys()]).toEqual(["raised"]);
-    expect(built.cards.get("raised")?.ownership).toBe("escalated");
+    expect([...built.entries.keys()]).toEqual(["raised"]);
+    expect(built.entries.get("raised")?.ownership).toBe("escalated");
   });
 
   it("combines a lane with an owner", () => {
     const built = flow(nodes, { lane: "repair" });
-    expect([...built.cards.keys()].toSorted()).toEqual(["raised", "robot"]);
+    expect([...built.entries.keys()].toSorted()).toEqual(["raised", "robot"]);
     expect(built.owners).toEqual({ human: 0, auto: 1, escalated: 1 });
-    expect([...flow(nodes, { lane: "repair", owner: "auto" }).cards.keys()]).toEqual(["robot"]);
+    expect([...flow(nodes, { lane: "repair", owner: "auto" }).entries.keys()]).toEqual(["robot"]);
   });
 
   it("gives a matching subtask its own card when its parent does not match", () => {
@@ -207,15 +237,19 @@ describe("owner and lane filtering", () => {
       task("child", { autonomy: "auto", escalated: true, parentId: "parent" }),
     ];
     const edges = [{ from: "child", to: "parent", kind: "parent" as const }];
-    expect([...flow(family, {}, { edges }).cards.keys()]).toEqual(["parent"]);
-    expect([...flow(family, { owner: "escalated" }, { edges }).cards.keys()]).toEqual(["child"]);
+    expect(
+      flow(family, {}, { edges }).sections[0]?.rows.map((row) => [row.entry.task.id, row.depth]),
+    ).toEqual([
+      ["parent", 0],
+      ["child", 1],
+    ]);
+    expect([...flow(family, { owner: "escalated" }, { edges }).entries.keys()]).toEqual(["child"]);
   });
 
   it("leaves Personal alone: no owner axis, no split, and no stale owner filter", () => {
     const built = flow(nodes, { domainScope: "personal", owner: "auto", lane: "repair" });
-    expect([...built.cards.keys()]).toEqual(["chore"]);
-    expect(built.sections[0]?.board).toBeUndefined();
-    expect(built.sections[0]?.rows[0]?.group).toBeUndefined();
+    expect([...built.entries.keys()]).toEqual(["chore"]);
+    expect(built.sections[0]?.group).toBe("personal");
     expect(built.owners).toEqual({ human: 0, auto: 0, escalated: 0 });
   });
 
@@ -236,7 +270,7 @@ describe("owner and lane filtering", () => {
       "urgent",
       "waiting",
     ]);
-    expect(flow(nodes, {}, { factoryHealth: health }).cards.get("robot")?.eligible).toBe(false);
+    expect(flow(nodes, {}, { factoryHealth: health }).entries.get("robot")?.eligible).toBe(false);
   });
 });
 

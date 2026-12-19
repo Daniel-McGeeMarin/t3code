@@ -1,0 +1,418 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
+import {
+  focusCountdown,
+  focusPriority,
+  focusTime,
+  taskPriorityTag,
+  type FocusRoster,
+} from "@t3tools/client-runtime/state/focus";
+import { landmark, phaseLabel, type Task } from "@t3tools/client-runtime/state/task-graph";
+import type { ScopedThreadRef } from "@t3tools/contracts";
+import {
+  BotIcon,
+  CheckCheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CirclePauseIcon,
+  HandIcon,
+  HistoryIcon,
+  ListCheckIcon,
+  ListPlusIcon,
+  MessageSquareIcon,
+  PanelRightIcon,
+  PenLineIcon,
+  ReplyIcon,
+  RocketIcon,
+  XIcon,
+} from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { cn } from "../../../lib/utils";
+import { Button } from "../../ui/button";
+import { hasTurnChat, openTurnChat, type GraphCommands } from "../GraphControls";
+import { ClusterDot, FactoryProgress, OwnerPill } from "../GraphPrimitives";
+import { PipelineBlockingPill } from "../PipelineBlockingPill";
+import { TaskPriorityPill } from "../TaskPriorityPill";
+import { NeedsYouCard } from "./FactoryControls";
+import { isNarrowed, lineupState, type AstraFilter, type Flow, type ListRow } from "./flow";
+import { TurnProgressBar, TurnTimeline, TurnsBadge } from "./TaskRun";
+
+const groups = {
+  needs_you: { title: "Needs You", icon: HandIcon, tone: "text-warning-foreground" },
+  crafts: { title: "My Crafts", icon: PenLineIcon, tone: "text-foreground" },
+  active: { title: "Active & Shipping", icon: RocketIcon, tone: "text-info-foreground" },
+  auto: { title: "Auto Fixes", icon: BotIcon, tone: "text-muted-foreground" },
+  personal: { title: "Personal", icon: ListCheckIcon, tone: "text-foreground" },
+  parked: { title: "Parked", icon: CirclePauseIcon, tone: "text-muted-foreground" },
+  done: { title: "Done", icon: CheckCheckIcon, tone: "text-success-foreground" },
+};
+
+interface RowActions {
+  commands: GraphCommands;
+  pick: (id: string) => void;
+  onOpenChat: (ref: ScopedThreadRef) => void;
+  roster: FocusRoster;
+  toggleLineup: (task: Task) => void;
+}
+
+function Outcome({ task }: { task: Task }) {
+  const outcome = task.doneOutcome ?? "completed";
+  const label = outcome.replaceAll("_", " ");
+  return (
+    <span
+      data-done-outcome={outcome}
+      className={cn(
+        "rounded px-1.5 py-0.5 text-2xs font-medium whitespace-nowrap",
+        outcome === "error"
+          ? "bg-destructive/10 text-destructive-foreground"
+          : outcome === "merged" || outcome === "completed"
+            ? "bg-success/10 text-success-foreground"
+            : "bg-foreground/5 text-muted-foreground",
+      )}
+    >
+      {label[0]?.toUpperCase()}
+      {label.slice(1)}
+    </span>
+  );
+}
+
+function TaskRow({
+  row,
+  selected,
+  now,
+  commands,
+  pick,
+  onOpenChat,
+  roster,
+  toggleLineup,
+}: RowActions & {
+  row: ListRow;
+  selected: boolean;
+  now: string;
+}) {
+  const { entry, depth, subtask } = row;
+  const { task, blockers, owner, group, phase } = entry;
+  const [expanded, setExpanded] = useState<"history" | "reply" | null>(null);
+  const chat = !owner && hasTurnChat(task, commands.environmentId);
+  const open = () => void openTurnChat(task, commands, onOpenChat);
+  const inspect = () => pick(task.id);
+  const title = landmark(task);
+  const done = group === "done";
+  const waiting = group === "needs_you";
+  const question = task.humanQuestion?.trim() || task.gate?.question || "Waiting for your answer";
+  const recommendation =
+    task.humanRecommended?.trim() || task.gate?.options.find((option) => option.recommended)?.label;
+  const seat = lineupState(task, roster);
+  const inLineup = seat === "in";
+  const due = entry.deadline && focusCountdown(task.deadlineAt, now);
+  const history = !!task.turns?.length;
+  const v3Chat = !!task.state && chat;
+  return (
+    <li
+      className="min-w-0"
+      style={depth ? { marginInlineStart: `min(${Math.min(depth, 6) * 1.25}rem, 18%)` } : undefined}
+    >
+      <article
+        data-task-card={task.id}
+        data-subtask={subtask ? task.id : undefined}
+        data-blocker={row.parent}
+        data-task-owner={entry.ownership}
+        data-phase={phase}
+        data-selected={selected || undefined}
+        className={cn(
+          "relative border-b border-border/50 hover:bg-foreground/[.025] focus-within:bg-foreground/[.025]",
+          depth > 0 &&
+            "border-s border-s-border before:absolute before:top-6 before:left-0 before:w-2 before:border-t before:border-border",
+          selected && "bg-info/7 hover:bg-info/8",
+        )}
+      >
+        <div className="flex items-center gap-2 px-3 py-2.5 @lg/list:gap-4 @lg/list:px-4">
+          <button
+            type="button"
+            data-task-node={subtask ? undefined : task.id}
+            aria-label={task.title}
+            aria-description={v3Chat ? "Open current turn" : "Inspect task"}
+            onClick={v3Chat ? open : inspect}
+            className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @2xl/list:flex-row @2xl/list:items-center @2xl/list:gap-5"
+          >
+            <span className="flex w-full min-w-0 flex-1 flex-col gap-1">
+              <span className="flex min-w-0 items-center gap-2">
+                <bdi
+                  className={cn(
+                    "min-w-0 truncate text-sm leading-5 font-medium",
+                    done && "text-foreground/80",
+                  )}
+                >
+                  {title}
+                </bdi>
+                {done && <Outcome task={task} />}
+                {owner && <OwnerPill owner={owner} />}
+              </span>
+              {waiting && expanded !== "reply" && (
+                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                  <bdi className="line-clamp-2 wrap-anywhere text-foreground/85">{question}</bdi>
+                  {recommendation && (
+                    <span className="max-w-full truncate rounded-full bg-warning/10 px-2 py-0.5 text-2xs font-medium text-warning-foreground">
+                      Recommended · <bdi>{recommendation}</bdi>
+                    </span>
+                  )}
+                </span>
+              )}
+              <span
+                data-task-status={phase}
+                className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-muted-foreground tabular-nums"
+              >
+                {!done && (
+                  <TaskPriorityPill
+                    tag={taskPriorityTag(
+                      focusPriority(task.effectivePriority),
+                      task.kind === "errand",
+                    )}
+                  />
+                )}
+                {task.project && (
+                  <span className="inline-flex max-w-full min-w-0 items-center gap-1.5">
+                    <ClusterDot name={task.project} />
+                    <bdi className="truncate">{task.project}</bdi>
+                  </span>
+                )}
+                {blockers.length > 0 && (
+                  <span className="rounded bg-foreground/6 px-1.5 leading-4">
+                    Blocked by {blockers.length}
+                  </span>
+                )}
+                {!task.state && !done && !blockers.length && <span>{phaseLabel(phase)}</span>}
+                {done && task.doneAt && (
+                  <time dateTime={task.doneAt}>{focusTime(task.doneAt, true)}</time>
+                )}
+                {due && (
+                  <time
+                    dateTime={task.deadlineAt ?? undefined}
+                    data-deadline={entry.deadline}
+                    className={cn(
+                      entry.deadline === "overdue"
+                        ? "text-destructive-foreground"
+                        : entry.deadline === "due_soon" && "text-warning-foreground",
+                    )}
+                  >
+                    {due.late ? "Overdue" : "Due"} · {due.text}
+                  </time>
+                )}
+                {entry.factory && <FactoryProgress progress={entry.factory} />}
+                <PipelineBlockingPill task={task} />
+                <TurnsBadge task={task} />
+              </span>
+            </span>
+            <TurnProgressBar
+              task={task}
+              compact
+              className="w-full max-w-40 shrink-0 @2xl/list:w-40"
+            />
+          </button>
+          <div className="flex max-w-[42%] shrink-0 flex-wrap items-center justify-end gap-1 @2xl/list:w-56">
+            {waiting && task.state === "waiting_human" && !owner && !commands.readOnly && (
+              <Button
+                size="xs"
+                variant="outline"
+                aria-expanded={expanded === "reply"}
+                onClick={() => setExpanded(expanded === "reply" ? null : "reply")}
+              >
+                <ReplyIcon />
+                Reply
+              </Button>
+            )}
+            {chat && (
+              <Button
+                size="xs"
+                variant="ghost"
+                data-task-chat=""
+                aria-label={`Open chat for ${title}`}
+                onClick={open}
+              >
+                <MessageSquareIcon />
+                <span className="@max-lg/list:sr-only">{task.state ? "Open turn" : "Chat"}</span>
+              </Button>
+            )}
+            {!commands.readOnly && (entry.eligible || inLineup) && (
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                data-lineup-toggle={inLineup ? "remove" : "add"}
+                data-in-lineup={inLineup ? "" : undefined}
+                aria-label={
+                  inLineup ? `Remove ${title} from the lineup` : `Add ${title} to the lineup`
+                }
+                disabled={commands.busy || seat === "full"}
+                onClick={() => toggleLineup(task)}
+              >
+                {inLineup ? <XIcon /> : <ListPlusIcon />}
+              </Button>
+            )}
+            {(history || !!task.turnsTotal) && (
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={`Turns for ${title}`}
+                aria-expanded={expanded === "history"}
+                onClick={() =>
+                  history && (task.turnsTotal ?? 0) <= (task.turns?.length ?? 0)
+                    ? setExpanded(expanded === "history" ? null : "history")
+                    : inspect()
+                }
+              >
+                <HistoryIcon />
+              </Button>
+            )}
+            <Button
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={`Inspect ${title}`}
+              onClick={inspect}
+            >
+              <PanelRightIcon />
+            </Button>
+          </div>
+        </div>
+        {expanded === "history" && (
+          <TurnTimeline
+            task={task}
+            environmentId={commands.environmentId}
+            onOpen={onOpenChat}
+            className="mx-4 max-w-lg border-s border-border ps-3 pb-3"
+          />
+        )}
+        {waiting && expanded === "reply" && (
+          <div className="mx-4 max-w-xl pb-3">
+            <NeedsYouCard node={task} commands={commands} locked={!!owner} />
+          </div>
+        )}
+      </article>
+    </li>
+  );
+}
+
+function TaskGroup({
+  section,
+  selected,
+  now,
+  searching,
+  ...actions
+}: RowActions & {
+  section: Flow["sections"][number];
+  selected: string | null;
+  now: string;
+  searching: boolean;
+}) {
+  const { group, rows, count } = section;
+  const { title, icon: Icon, tone } = groups[group];
+  const containsSelection = !!selected && rows.some((row) => row.entry.task.id === selected);
+  const [open, setOpen] = useState(group !== "done" || searching || containsSelection);
+  const [revealed, setRevealed] = useState(selected);
+  if (selected !== revealed) {
+    setRevealed(selected);
+    if (containsSelection) setOpen(true);
+  }
+  return (
+    <section data-board-group={group} role="group" aria-label={title}>
+      <h2 className="sticky top-0 z-1 border-b border-border/70 bg-background">
+        <button
+          className="flex h-10 w-full cursor-pointer items-center gap-2 px-3 text-xs font-semibold hover:bg-foreground/[.03] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring @lg/list:px-4"
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          <Icon className={cn("size-3.5", tone)} aria-hidden />
+          {title}
+          <span className="font-normal text-muted-foreground tabular-nums">{count}</span>
+          {open ? (
+            <ChevronDownIcon className="ms-auto size-3.5 text-muted-foreground" />
+          ) : (
+            <ChevronRightIcon className="ms-auto size-3.5 text-muted-foreground" />
+          )}
+        </button>
+      </h2>
+      {open && (
+        <ul>
+          {rows.map((row) => (
+            <TaskRow
+              key={JSON.stringify([row.parent, row.entry.task.id])}
+              row={row}
+              selected={row.entry.task.id === selected}
+              now={now}
+              {...actions}
+            />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+export function FactoryList({
+  flow,
+  filter,
+  selected,
+  reset,
+  now,
+  ...actions
+}: RowActions & {
+  flow: Flow;
+  filter: AstraFilter;
+  selected: string | null;
+  reset: () => void;
+  now: string;
+}) {
+  const viewport = useRef<HTMLDivElement>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A new search starts at the first match.
+  useLayoutEffect(() => {
+    if (isNarrowed(filter)) viewport.current?.scrollTo({ top: 0 });
+  }, [filter]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reveal the selected task when following a deep link.
+  useLayoutEffect(() => {
+    if (selected)
+      viewport.current
+        ?.querySelector<HTMLElement>("[data-selected]")
+        ?.scrollIntoView({ block: "nearest" });
+  }, [selected]);
+  return (
+    <div
+      ref={viewport}
+      data-task-viewport=""
+      role="region"
+      aria-label="Factory tasks"
+      tabIndex={0}
+      className="@container/list scrollbar-gutter-both min-w-0 flex-1 scroll-pt-12 overflow-y-auto overscroll-contain"
+    >
+      <div className="mx-auto max-w-[90rem] pb-6">
+        {flow.sections.map((section) => (
+          <TaskGroup
+            key={section.group + (filter.query ? "-search" : "")}
+            section={section}
+            selected={selected}
+            now={now}
+            searching={!!filter.query}
+            {...actions}
+          />
+        ))}
+        {!flow.sections.length && (
+          <div
+            role="status"
+            className="flex flex-col items-center gap-3 py-16 text-sm text-muted-foreground"
+          >
+            <p>
+              {isNarrowed(filter)
+                ? "No tasks match this view."
+                : filter.domainScope === "factory"
+                  ? "No Factory tasks yet."
+                  : "No personal tasks yet."}
+            </p>
+            {isNarrowed(filter) && (
+              <Button size="sm" variant="outline" onClick={reset}>
+                Reset filters
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

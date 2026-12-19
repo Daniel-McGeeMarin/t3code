@@ -6,7 +6,6 @@ import {
   fleetEmergencies,
   fleetOverrides,
   taskTurnLabel,
-  turnThread,
 } from "@t3tools/client-runtime/state/factory-board";
 import {
   AuthOrchestrationOperateScope,
@@ -25,6 +24,7 @@ import { FounderOverrideCard } from "../graph/astra/FounderOverrides";
 import { RunStateBadge } from "../graph/astra/TaskRun";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { currentTurnChat, factoryTaskSearch } from "./TurnPillBar";
 import { useSidebarMobile } from "../ui/sidebar";
 
 const chip =
@@ -167,7 +167,7 @@ export function EmergencyPill({
                 }}
               >
                 <WorkflowIcon />
-                Open task in graph
+                Open task in Factory
               </Button>
             ) : null}
           </div>
@@ -197,7 +197,7 @@ function Emergency({
   const { busy, submit } = useFactoryCommand();
   const openGraph = () => {
     closeSidebar();
-    void router.navigate({ to: "/graph", search: { env: environmentId, node: task.id } });
+    void router.navigate({ to: "/graph", search: factoryTaskSearch(environmentId, task.id) });
   };
   return (
     <EmergencyPill
@@ -205,7 +205,7 @@ function Emergency({
       canDismiss={canDismiss}
       busy={busy}
       onOpen={() => {
-        const ref = turnThread(task, environmentId);
+        const ref = currentTurnChat(task, environmentId);
         // Before the first turn has a chat, the task itself is the nearest thing to open.
         if (!ref) return openGraph();
         closeSidebar();

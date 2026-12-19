@@ -1,4 +1,4 @@
-// oxlint-disable t3code/no-untranslated-copy -- Astra graph uses English copy.
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { graphSubject, landmark, type Task } from "@t3tools/client-runtime/state/task-graph";
 import {
@@ -47,7 +47,6 @@ import { laneOrder, type Ownership } from "./factory";
 import { laneName } from "./FactoryControls";
 import { FactoryStrip } from "./FactoryStrip";
 import { isNarrowed, unnarrowed, type AstraFilter, type Flow } from "./flow";
-import s from "./timeline.module.css";
 
 interface HeaderProps {
   graph: AstraGraphViewProps;
@@ -270,7 +269,11 @@ function Deadlines({ flow, filter, change }: FilterProps) {
           <button
             key={kind}
             type="button"
-            className={s.deadlineFilter}
+            className={cn(
+              pill,
+              "border-current/20 bg-current/5 font-medium tabular-nums",
+              kind === "overdue" ? "text-destructive-foreground" : "text-warning-foreground",
+            )}
             data-deadline={kind}
             aria-label={`${label} ${flow.deadlineCounts[kind]}`}
             aria-pressed={active}
@@ -723,12 +726,12 @@ export function GraphHeader({ graph, flow, filter, change, create, addToLineup }
       className={cn("@container/bar gap-1.5", !factory && "border-b border-border/80")}
       data-graph-toolbar=""
     >
-      <h1 className="sr-only">Task graph</h1>
+      <h1 className="sr-only">Factory</h1>
       <div className="flex min-w-0 flex-1 items-center gap-1.5 [-webkit-app-region:no-drag] @max-md/bar:[&_input]:text-ellipsis @max-md/bar:[&_kbd]:hidden">
         <ToggleGroup
           size="sm"
           className="shrink-0 @lg/bar:mr-1"
-          aria-label="Graph view"
+          aria-label="Factory view"
           value={[filter.domainScope]}
           onValueChange={([domain]) => {
             if (domain === "factory" || domain === "personal")
@@ -767,18 +770,18 @@ export function GraphHeader({ graph, flow, filter, change, create, addToLineup }
         <div className="ml-auto hidden @max-3xl/bar:block">
           <Popover>
             <PopoverTrigger
-              render={<Button variant="ghost" size="icon-sm" aria-label="More graph actions" />}
+              render={<Button variant="ghost" size="icon-sm" aria-label="More Factory actions" />}
             >
               <EllipsisIcon />
             </PopoverTrigger>
-            <PopoverPopup align="end" width="sm" aria-label="Graph actions">
+            <PopoverPopup align="end" width="sm" aria-label="Factory actions">
               <div className="flex flex-col items-start gap-2">{actions}</div>
             </PopoverPopup>
           </Popover>
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
-        <Button size="icon-sm" variant="ghost-muted" aria-label="Close graph" onClick={onClose}>
+        <Button size="icon-sm" variant="ghost-muted" aria-label="Close Factory" onClick={onClose}>
           <XIcon />
         </Button>
       </div>

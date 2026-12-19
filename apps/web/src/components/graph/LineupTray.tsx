@@ -1,5 +1,4 @@
-// oxlint-disable t3code/no-untranslated-copy -- Astra graph uses English copy.
-import { turnThread } from "@t3tools/client-runtime/state/factory-board";
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { focusTime, rosterHasOpenSlot } from "@t3tools/client-runtime/state/focus";
 import { landmark, taskBand, teammate, type Task } from "@t3tools/client-runtime/state/task-graph";
 import { ListOrderedIcon, ListPlusIcon, PanelRightIcon, PlusIcon, XIcon } from "lucide-react";
@@ -9,7 +8,7 @@ import { RosterStepper } from "../sidebar/RosterStepper";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { openTurnChat, workerThread } from "./GraphControls";
+import { hasTurnChat, openTurnChat } from "./GraphControls";
 import type { AstraGraphViewProps } from "./astra/AstraGraphView";
 import { WakeButton } from "./astra/FactoryControls";
 import { barChip } from "./astra/FactoryStrip";
@@ -98,7 +97,7 @@ const urgentTone = {
 };
 
 /**
- * The lineup as one chip in the graph's top bar: how many slots are taken, and a pip per
+ * The lineup as one chip in the Factory toolbar: how many slots are taken, and a pip per
  * slot that turns with its deadline. It opens the slots themselves, each title in full.
  */
 export function LineupTray({
@@ -124,9 +123,7 @@ export function LineupTray({
     const thread = row?.kind === "thread" ? row.thread : null;
     // A teammate's chat is theirs. Their task opens in the inspector like one with no chat.
     const chat =
-      !!task &&
-      !teammate(task, index) &&
-      !!(turnThread(task, graph.commands.environmentId) ?? workerThread(task));
+      !!task && !teammate(task, index) && hasTurnChat(task, graph.commands.environmentId);
     return {
       key,
       task,
@@ -141,7 +138,7 @@ export function LineupTray({
         ? landmark(task)
         : row?.kind === "task"
           ? row.landmark || row.title
-          : (thread?.title ?? "Outside this graph"),
+          : (thread?.title ?? "Outside this Factory"),
     };
   });
   const count = (kind: keyof typeof urgentTone) =>

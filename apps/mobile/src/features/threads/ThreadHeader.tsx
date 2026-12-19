@@ -1,5 +1,10 @@
 // oxlint-disable t3code/no-untranslated-copy -- Factory regeneration uses shared English fork copy.
 import { useState } from "react";
+import { Pressable } from "react-native";
+import { AppText } from "../../components/ui/AppText";
+import { FactoryTaskSheet, TurnProgress } from "./FactoryTurns";
+import { runLabel, type LocatedRun } from "./factoryRun";
+import { useFactoryRun } from "./useFactoryRun";
 import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
@@ -11,6 +16,7 @@ import {
   rosterHasOpenSlot,
   settlementTask,
   taskPriorityTag,
+  taskRosterKey,
   threadRosterKey,
 } from "@t3tools/client-runtime/state/focus";
 import {
@@ -85,28 +91,35 @@ export function ThreadHeader(props: {
   const ref =
     props.draft || !threadId ? null : { environmentId, threadId: ThreadId.make(threadId) };
   const shell = useQuietThreadShell(ref);
+  const indexed = useFactoryRun(ref);
   const task = useAtomValue(focusEnvironment.servers, (servers) =>
     ref ? (findTaskLink(servers, ref)?.link ?? null) : null,
   );
+  const run =
+    !task || (indexed?.task.id === task.nodeId && task.domain !== "personal") ? indexed : null;
   const factory = useAtomValue(focusEnvironment.servers, (servers) =>
     task ? taskDomain(task) === "factory" : !!shell && isFactoryThread(shell, servers),
   );
   const priority = task ? taskPriorityTag(focusPriority(task.priority), task.errand) : undefined;
   const priorityLabel = priority === "errand" ? gt`Errand` : priority?.toUpperCase();
   const graph: AppBarAction | null =
-    task || factory
+    task || factory || run
       ? {
           accessibilityLabel: priorityLabel
-            ? gt`Open in Graph, ${{ priority: priorityLabel }}`
-            : gt`Open in Graph`,
+            ? gt`Open in Factory, ${{ priority: priorityLabel }}`
+            : gt`Open in Factory`,
           icon: "arrow.triangle.branch",
           ...(priorityLabel ? { badge: priorityLabel } : {}),
           tone: priority === "p0" || priority === "p1" ? "accent" : "neutral",
           separateBackground: false,
           onPress: () =>
             navigation.navigate("TaskGraph", {
-              environmentId,
-              ...(task ? { nodeId: task.nodeId } : {}),
+              environmentId: run?.environmentId ?? environmentId,
+              ...(run
+                ? { nodeId: run.task.id, explicit: true }
+                : task
+                  ? { nodeId: task.nodeId }
+                  : {}),
             }),
         }
       : null;
@@ -165,18 +178,21 @@ export function ThreadHeader(props: {
       : undefined,
     hideBottomBorder: true,
   } satisfies AppBarProps;
-  if (ref && factory && graph) {
+  if (ref && (factory || run) && graph) {
     return (
       <FactoryThreadBar
         bar={bar}
+        run={run}
         environmentId={environmentId}
         threadId={ref.threadId}
         shell={shell}
-        linked={!!task}
+        linked={!!task || !!run}
         finished={
-          task
-            ? task.phase === "completed"
-            : shell?.settledOverride === "settled" || !!shell?.settledAt
+          run?.task.state
+            ? run.task.state === "done"
+            : task
+              ? task.phase === "completed"
+              : shell?.settledOverride === "settled" || !!shell?.settledAt
         }
         // The lineup holds tasks. An errand runs beside it.
         rosterEligible={task?.errand !== true}
@@ -191,11 +207,12 @@ export function ThreadHeader(props: {
 }
 
 /**
- * A Factory chat's bar leads with the Factory's own moves: its task in the Graph, its place in
+ * A Factory chat's bar leads with the Factory's own moves: its task in Factory, its place in
  * the lineup, and finishing it. Files, git and the terminal fold into one More menu.
  */
 function FactoryThreadBar(props: {
   readonly bar: AppBarProps;
+  readonly run: LocatedRun | null;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly shell: ReturnType<typeof useQuietThreadShell>;
@@ -208,7 +225,8 @@ function FactoryThreadBar(props: {
   readonly canOperate: boolean;
 }) {
   const gt = useGT();
-  const { environmentId, threadId, finished } = props;
+  const { environmentId, threadId, finished, run } = props;
+  const [inspecting, setInspecting] = useState<string | null>(null);
   const lineup = useFactoryLineup(environmentId);
   // Only whether the task can be finished is drawn. The request itself is read at the tap.
   const canFinish = useAtomValue(
@@ -223,7 +241,7 @@ function FactoryThreadBar(props: {
   );
   const [regenerating, setRegenerating] = useState(false);
   const key = useAtomValue(focusEnvironment.servers, (servers) =>
-    threadRosterKey({ environmentId, id: threadId }, servers),
+    run ? taskRosterKey(run.task.id) : threadRosterKey({ environmentId, id: threadId }, servers),
   );
   const inLineup = lineup.settings.locked.includes(key);
   const open = rosterHasOpenSlot(lineup.roster);
@@ -276,7 +294,7 @@ function FactoryThreadBar(props: {
               threadId: result.value.threadId,
             });
           } else {
-            Dialog.alert("Couldn’t regenerate the task chat. Check the latest graph.");
+            Dialog.alert("Couldn’t regenerate the task chat. Check Factory.");
           }
         },
       });
@@ -301,7 +319,7 @@ function FactoryThreadBar(props: {
         if (!settlement) return;
         Dialog.confirm({
           title: gt`Mark ${{ landmark: settlement.landmark }} done?`,
-          message: gt`This finishes the task in Check-In.`,
+          message: gt`This finishes the task in Factory.`,
           confirmText: gt`Mark done`,
           onConfirm: () =>
             void graphAction({
@@ -309,19 +327,28 @@ function FactoryThreadBar(props: {
               input: settlement.doneInput,
             }).then((result) => {
               if (result._tag === "Failure")
-                Dialog.alert(gt`Couldn’t confirm the task update. Check the latest graph.`);
+                Dialog.alert(gt`Couldn’t confirm the task update. Check Factory.`);
             }),
         });
       },
     });
   }
+  const showProgress = run && !props.bar.subtitleAccent;
+  const turns: AppBarAction | null = run
+    ? {
+        accessibilityLabel: gt`${{ label: runLabel(run.task) }}. Show task and turns`,
+        icon: "clock",
+        onPress: () => setInspecting(run.task.id),
+      }
+    : null;
   const tucked: AppBarMenuItem[] = [
-    ...props.tools.map((tool) => ({
+    ...(turns ? [...actions, ...props.tools] : props.tools).map((tool) => ({
       id: tool.accessibilityLabel,
       title: tool.accessibilityLabel,
       icon: typeof tool.icon === "string" ? tool.icon : tool.icon.ios,
       ...(tool.subtitle ? { subtitle: tool.subtitle } : {}),
       ...(tool.disabled ? { disabled: true } : {}),
+      ...(tool.destructive ? { destructive: true } : {}),
       ...(tool.selected ? { selected: true } : {}),
       onPress: tool.onPress,
     })),
@@ -333,17 +360,42 @@ function FactoryThreadBar(props: {
     })),
   ];
   return (
-    <AppBar
-      {...props.bar}
-      // A finished task says so where the project sat, so it costs the chat no row.
-      subtitle={finished && !props.bar.subtitleAccent ? gt`Task is finished` : props.bar.subtitle}
-      subtitleAccent={finished || props.bar.subtitleAccent}
-      actions={actions}
-      menus={
-        tucked.length
-          ? [{ title: gt`More`, icon: "ellipsis", separateBackground: false, items: tucked }]
-          : []
-      }
-    />
+    <>
+      <AppBar
+        {...props.bar}
+        titleContent={
+          showProgress && turns ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={turns.accessibilityLabel}
+              className="min-h-[44px] justify-center gap-0.5 active:opacity-60"
+              onPress={turns.onPress}
+            >
+              <AppText numberOfLines={1} className="text-base font-t3-bold text-header-foreground">
+                {props.bar.title}
+              </AppText>
+              <TurnProgress task={run.task} />
+            </Pressable>
+          ) : undefined
+        }
+        subtitle={
+          showProgress
+            ? runLabel(run.task)
+            : finished && !props.bar.subtitleAccent
+              ? gt`Task is finished`
+              : props.bar.subtitle
+        }
+        subtitleAccent={!!run || finished || props.bar.subtitleAccent}
+        actions={turns ? [turns] : actions}
+        menus={
+          tucked.length
+            ? [{ title: gt`More`, icon: "ellipsis", separateBackground: false, items: tucked }]
+            : []
+        }
+      />
+      {run && inspecting === run.task.id ? (
+        <FactoryTaskSheet {...run} onClose={() => setInspecting(null)} />
+      ) : null}
+    </>
   );
 }

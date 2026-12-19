@@ -172,6 +172,7 @@
   "02a2c1ebc7233b0e": "checks passing",
   "02a6498aa557646c": "No startup crashes",
   "02a856cd05be1a3a": "Share",
+  "02b2b87994dc9b0f": ["Deadline · ", ["time"]],
   "02cf4a61e9322e9f": "Couldn't merge back",
   "02d00026151dc9b2": "Update this provider on the environment's machine.",
   "02ecdb6724c5e839": [
@@ -211,6 +212,7 @@
   ],
   "0311ab4e64a48fbf": "Context",
   "0311ad49db915a1c": "Repositories",
+  "0325345a208bc875": "Active",
   "0337e93cb6c39f61": "Relay environment link challenge timed out.",
   "034a77be6f19e5b8": "Refresh providers",
   "034d9f50add4b39b": "File",
@@ -256,6 +258,7 @@
       }
     ]
   ],
+  "042d0de7c25f134a": "Code tasks · PR, merge queue & release",
   "042daad18931b56a": "List pending questions",
   "042e6c3043feea7e": "Could not unarchive thread",
   "04312581589c000a": "No changed files to commit.",
@@ -266,6 +269,7 @@
     ["usage"],
     " while this machine is low on memory. Stopping it helps the rest."
   ],
+  "04827d629045dcfd": "Your lineup is clear. Pick a task in Factory.",
   "0487e070e5500e83": "Legacy",
   "048b8a737af895ac": "Nothing in this thread yet.",
   "048e5d07e2ae001e": "Your transcription choice changed.",
@@ -356,6 +360,7 @@
   "06ac784d765d010d": "Local branch",
   "06b1ecea7b15828d": ["Read replies aloud with ", ["name"], "?"],
   "06b52c7c27f85367": "Slack template",
+  "06b8b248839102fd": "Open active turn",
   "06b8ebc9719acc0c": "Undo sent",
   "06c05507ccb611cb": [
     "Couldn't update this ",
@@ -487,6 +492,7 @@
   ],
   "0a56b5f63ccd3a8b": "Credentials",
   "0a58171324dc365f": "Could not open preview",
+  "0a5c2d1a03876bbb": "Turns",
   "0a60a223d64956ab": [
     "Voice transcription could not prepare this language. Check ",
     ["service"],
@@ -794,7 +800,6 @@
   "0ff2465b58b32b0c": "Not installed",
   "0ffc40a6b1b0d648": ["Manage usage at ", ["host"]],
   "10120b5d944f12a4": ["Could not encode the local connection catalog: ", ["cause"]],
-  "1018cc66da33d508": "Empty slot. Pick a task in the Graph",
   "1019f7f4e0084b01": "Discard changes?",
   "10205cfa484b5416": "Find out why the sidebar jumps when the window is resized in split view",
   "10264c12d025db14": "This app cannot confirm it is one of your machines. The pairing code you paste is sent there.",
@@ -974,6 +979,7 @@
     "). Remove this connection and add it again."
   ],
   "14d96e3d6fdce978": "Never",
+  "14daaa618af7d3a8": "Empty slot. Pick a task in Factory",
   "14e2cedff2cdec36": ["Could not save the ", ["provider"], " account."],
   "14e81fc5c0d311d9": "Collapse user input",
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " left"],
@@ -1355,6 +1361,7 @@
   "1bc76534865951ed": "Open it in the file viewer, save it, or add it to chat.",
   "1bc98082547bea7b": "This thread is working. Interrupt it first, then try again.",
   "1bd9dfcadea4c554": ["Running ", ["groups"]],
+  "1be55b1db636492b": "Ended",
   "1beaf4a85c14844b": "Pairing code",
   "1c044052eb832c83": ["Sign in to ", ["product"], " to connect this environment."],
   "1c0a01f61338cfd9": "This machine has no linked machines. Link one in Settings on desktop or web.",
@@ -1431,6 +1438,7 @@
   "1d693f240f41851d": "Quote",
   "1d6d1bc6b624d711": "Copy as Markdown",
   "1d6d80b2f96bbc4e": ["Opens a read-only view of this agent's thread on ", ["label"]],
+  "1d839ba817238c97": "Factory has not reported lane capacity.",
   "1d85c904f3a305fe": [
     [
       "status",
@@ -2084,6 +2092,7 @@
   "2804d8a3ef971826": "Try another name.",
   "280c97ea2a4db41e": "Loading image…",
   "2820e65c890f459c": "send message",
+  "2822fc385bc7ac16": "Waiting on release",
   "282ea8ade30077e7": "You",
   "283d4534fc9560c4": "Relay returned status for a different environment endpoint.",
   "28494052dfb4647a": [
@@ -2387,7 +2396,6 @@
   "2e07ac73a545eb58": "Selected environments use different values",
   "2e109cbe2e177777": "Quick question about the sidebar",
   "2e185af8a72e4ed3": "Sends when the environment reconnects. Opens the task for editing. Swipe left to delete.",
-  "2e25670ec30afce4": "This finishes the task in Check-In.",
   "2e27dde274c005b2": "No checks reported",
   "2e3539a242bc0579": "subagent",
   "2e463c1f880b8d56": "Commit message",
@@ -3070,6 +3078,7 @@
   "3a2e817f94fbcc10": "No connected environment offers threads without a project.",
   "3a3930717d8d73b4": "Your draft is saved on this device. Connect to an environment to choose its first model.",
   "3a406f232980d076": ["Goes in ", ["path"], " on ", ["environment"]],
+  "3a4ce7bec7c65fa7": "Reject this override?",
   "3a572375d74f0cb9": "automatically pull",
   "3a5a0fec59ad0d3d": "referenced this",
   "3a6f11d4be6c0bfe": [
@@ -3092,6 +3101,7 @@
     ],
     ")"
   ],
+  "3a812a168192cfb5": ["Open in Factory, ", ["priority"]],
   "3a82f5ebec0dd000": "Open new terminal",
   "3a850760ba5ca0fb": "No results.",
   "3a962d28552f422c": "Browser page",
@@ -3203,6 +3213,7 @@
   "3bcdb4aa83c99ebf": "Value",
   "3bd77b55e2b9019f": "Search authors…",
   "3be8820e21d6191e": "View terminals",
+  "3bff11295fb89572": ["Next turn · ", ["role"]],
   "3c1a42111c032ddc": "It waits for you to resume it.",
   "3c1b66a2c683daa3": "Send",
   "3c2bc9e956ca3e16": [
@@ -3534,6 +3545,7 @@
   "4235d8f2fa3abbc7": ["Slot ", ["slot"]],
   "423bf0fb5c489b8d": "Confirm",
   "4254e3d054697333": ["Next reset ", ["time"]],
+  "425b7dba2d34b5cc": "Open fix in Factory",
   "426e688beafeafb5": "Ask for a secret",
   "426f839dd0edd25a": "Review link…",
   "427c46cf712e8cb6": "Reset credits",
@@ -3727,6 +3739,7 @@
   "469b1233ac1c6d4a": "The PDF could not be rendered. It may be damaged.",
   "469ccff3173ec636": "Monday",
   "46b0d70b1b7b9425": ["Used ", ["names"]],
+  "46b2ecd5be4c6ea7": "Show task and turns",
   "46c60b6d49263467": [
     [
       "count",
@@ -3818,6 +3831,7 @@
   "47918b4364fd4f57": "Terminal",
   "479890264f91101c": "Remove some context from this thread's draft, then try again.",
   "47acf44f8ce2e014": "No text changes available.",
+  "47d48263b0bfb640": ["Recommended · ", ["answer"]],
   "47d48991411b7be7": "Keep the current session",
   "47d6ff1f1ce9259b": "Create project",
   "47e42af053fd291e": ["Turn ", ["count"]],
@@ -4237,10 +4251,12 @@
   "505a2a9deaa8fa0e": "Sign out",
   "505fb5b0a5ca1385": "Agent activity updates are enabled for eligible environments.",
   "5082405bb2a3d920": "This connection cannot add projects.",
+  "50900501e4652dda": "Couldn’t confirm the task update. Check Factory.",
   "50951bedd6826c3c": "You can't edit this comment.",
   "50961c67ff831d25": "Cancelled",
   "5097e97ca9105f0b": "Attempts",
   "5097fdc4275cdf52": "Automation",
+  "509919e84fa6eaaf": "Open in Factory",
   "509a461bc24d0107": "Attachments",
   "509b376752a0aaac": "List preview tabs",
   "50a3c440d5b8a97c": "Copy request for admin",
@@ -4532,7 +4548,6 @@
     ["via"],
     "'s Settings → Labs to read threads on the machines it links to."
   ],
-  "569ec6bd7787d2f8": "Open fix in Graph",
   "56a4f42d7088ad75": "Monitor",
   "56a8ce1ec65b9995": ["Updated to ", ["version"], "."],
   "56aab9a5adf8bd92": "Could not load machine requests:",
@@ -4704,6 +4719,7 @@
       }
     ]
   ],
+  "5a948c88003f383a": "Reconnect with operator access to update Factory.",
   "5aa542d96a0586e4": "Wait a minute. T3 Code retries on its own.",
   "5ab61492f25b40ff": [
     [
@@ -4795,6 +4811,7 @@
   "5c29fd4f1c06394c": "Ocean",
   "5c40f995370629be": "Normal T3 chat · no factory rules",
   "5c45e4a749201072": "Ask to link an environment",
+  "5c4c41badc21dadc": "Reply to the agent",
   "5c596848e31e0797": "Apply auto-settle defaults",
   "5c71760552564704": "No description provided.",
   "5c8950f0d328c8dd": "Did instead",
@@ -4809,6 +4826,7 @@
   "5cc512fd5cc02f57": "The local file is unavailable.",
   "5ccb5d6ac62fb4c4": "Could not create relay request DPoP proof.",
   "5cd31e4a180d5252": [["count"], " done"],
+  "5cd412be07cf7c0d": "Connect to this server to open Factory.",
   "5cd5f0f321150acb": "alerts",
   "5cd79b8d0ea64179": [
     [
@@ -4937,6 +4955,7 @@
     ]
   ],
   "5fc39e81d8249875": "Environments",
+  "5fd3e9d8430ef53c": "Queued",
   "5fe640082d58acf3": "locale",
   "5ff3b438f09f8e99": [
     [
@@ -5060,6 +5079,7 @@
   "627487be0e11d5fd": "Environment",
   "6274c9c302ffafc6": "Sidebar",
   "627b14be9aa10437": "The device could not save your views. Try again.",
+  "627f23cc818428d5": "Counted from visible tasks",
   "629d11d746318d75": "Already up to date",
   "62a91d7d9601d676": "UI components",
   "62bc1a4e6d8c13a7": "Replace",
@@ -5190,6 +5210,7 @@
   "646ebaacca16926c": "Retry video",
   "6478d64cbee44450": "diffs",
   "647d0f1fcd176e83": "Loading files…",
+  "6490f2209fc6f07a": "Wake time reached",
   "649cf2b56d20bc6c": "Repositories appear here once this thread changes them.",
   "64ad280361a632cb": "Domain",
   "64ae3e89d0e2c944": "This tab was closed.",
@@ -5340,6 +5361,7 @@
       }
     ]
   ],
+  "6714868546b4ecde": "No deadline set",
   "671bbeb40c37e051": "Add dynamic workflows to mobile",
   "6736b8861264ef69": "No environments match the current filters. Change the filters to create a task.",
   "6742616f8bdf1698": [["title"], " fork"],
@@ -5376,6 +5398,7 @@
   "67fec35412208cff": "Checking stack…",
   "6807a49afa0a3a1a": "Sign in with",
   "680804065f42e3a9": "Thread created",
+  "6817c805eeb5398e": "Open Factory",
   "6824eba4ad58e35a": "Cancel word timing download",
   "6826ad7049c1da32": "Waiting",
   "6837963e9a802a65": "Current folder",
@@ -5537,7 +5560,6 @@
   ],
   "6ab64ac5ef3524e8": "Scanned QR code did not contain a pairing URL.",
   "6abedddab8d0c2ae": "The branch changed. Return to the current diff and select the line again.",
-  "6ac6d2c7dcd1f130": "Open Graph",
   "6acb87dc2678f178": [
     [
       "count",
@@ -5859,6 +5881,7 @@
     ]
   ],
   "6ec90227c1607200": "All checks passed",
+  "6ecd5bdbe206e500": "Open origin chat",
   "6ed1f6ebea9e3f63": "Send message",
   "6ed54762d4e20404": "Could not regenerate title",
   "6ed5a11175fd54c4": ["Stop ", ["position"]],
@@ -6114,6 +6137,7 @@
   "73e8b461a9d43596": "Expand",
   "73e8f5b4ef64f915": "Allow microphone access to record and to see your microphones.",
   "73ec94623d406aa9": "Continue without project",
+  "73faa8f7bfcc6af0": ["Wakes in ", ["time"]],
   "740484ce384a4e99": ["Copy head branch ", ["branch"]],
   "7407fd6fe6fc2f8e": [
     [
@@ -6180,8 +6204,10 @@
   "74f2a3cac928b01b": "Show all",
   "750644884d474a34": "Use the repository's t3.json, or the current checkout.",
   "751a7c7e9d81ed38": "File an issue",
+  "752ac09f5f27ecde": ["Turn ", ["number"], " · ", ["role"]],
   "75468727bc97f171": ["Not connected to ", ["environment"]],
   "754ba940c1d26125": "Thread no longer available",
+  "754d78ecb0899a27": "Approve this override?",
   "756cd5b9680a8ab3": "Goal hit a usage limit",
   "7575ab5ac39016f6": "auth",
   "758c8f730c4e347f": "Archived threads can't receive messages. Unarchive the thread to send this.",
@@ -6436,6 +6462,7 @@
     " for each Forgejo or Gitea server."
   ],
   "795f6b613f378165": "Remove",
+  "79615ced77842766": "After release",
   "7972b771c0723991": "Not a Git repository",
   "7974314a8f53c841": "Parent",
   "79846f578813afa9": "Hide account label",
@@ -7103,6 +7130,7 @@
   "84f46bbfb6d142e3": "Input",
   "84f4cf2931251360": "Send feedback to decline this request",
   "84f52e0e6608a31c": ["Next send keeps all ", ["tokens"], " tokens of history"],
+  "84fe514ae6ee3cf7": "This finishes the task in Factory.",
   "850ba6fd38377f70": "Could not stop sharing",
   "851798a4c85015c2": "Checking",
   "851c8209ec0023a3": [
@@ -7139,6 +7167,7 @@
   "8550992440d452e9": "Agent Live Updates",
   "855412abbed9880e": "No transcription models",
   "8555dc2bbbcff497": "Dictation on this device needs Android 12 or later and Google speech services that support your language. Your keyboard’s voice typing is separate.",
+  "85564a52b34da248": "No chat",
   "855b8ea5de8616f2": "Checkout path",
   "855ef30e6e502c56": "Add shared content",
   "8561262e3ecfbe48": "Remove",
@@ -7265,6 +7294,7 @@
   "87ccd096596c6b9f": "Excerpts are hidden until the guide is rewritten for the current head.",
   "87d593f7d18f1d57": "This is not a readable ZIP archive.",
   "87db335d17f1a59a": "Discovering sign-in methods…",
+  "87ef602f6429b2b6": "No brief yet.",
   "87fd11dac7b2895b": "Send to parent chat",
   "8802e6b9ae8df7b9": [
     [
@@ -7408,7 +7438,6 @@
   "8ab0b82371b72126": "Choose a page from the sidebar.",
   "8abbb805af80b2a5": "The pairing details are invalid.",
   "8ac55f99d588c8e0": "Normal priority",
-  "8ad2585e61ed7198": "Open in Graph",
   "8ad66136ad90dd4a": "N/A",
   "8ad88d03b55218b9": "No model is available on this environment.",
   "8adb8e8731b1e926": [
@@ -7722,7 +7751,6 @@
     " with the other clients."
   ],
   "8e922e5211799412": ["Actions for ", ["title"]],
-  "8ea83aefc353c747": "Plan Triage sorts incoming tasks and handoffs into the graph.",
   "8ebf9f440cbc5af8": ["Overdue · ", ["time"]],
   "8ec1488d8a12fa68": [
     "Couldn't search messages for \"",
@@ -7930,6 +7958,7 @@
   ],
   "902116e86a4329e5": "Semantic prefix",
   "90251c9e5d7e29b6": [["parent"], " already has a chat"],
+  "902687485360a1f4": "Factory emergency",
   "9028c87074e02483": "Reveal account email",
   "9058ed450ed87a7a": "hardware keyboard",
   "9079cb6102d596dd": "That browser profile no longer exists.",
@@ -9188,6 +9217,7 @@
   "a39913dc5792060e": "Document",
   "a39bd5adbd093b60": "Needs you",
   "a39d28427152ff07": "This Device Hub does not provide fixed Duo display feeds.",
+  "a39f7a6cc3d3ad9b": [["label"], ". Show task and turns"],
   "a39fc2719a7760d6": ["The t3@", ["version"], " update committed."],
   "a3a757da09429992": "Background work",
   "a3bf0c85c10be78d": "Side chats cannot start side chats.",
@@ -9447,6 +9477,7 @@
   ],
   "a8522353343a1b62": "Forget a linked environment",
   "a856c8aadc52ce1a": "No tasks in this project.",
+  "a86945cadab79b05": "Dismiss this emergency alert?",
   "a87c05459518cd4a": "A message is still waiting to send from this device. Send or discard it first.",
   "a881f20ee1d07f09": "Mark done",
   "a8820c942835b549": "Remove from this thread",
@@ -9536,6 +9567,7 @@
   "aa485acaeb072b16": "Drag to reorder, pin, or settle. Changes save when you drop.",
   "aa738d5fa6a52e05": "This connection cannot change attachments.",
   "aa7a3de97e94ec43": [["organization"], " limits threads to Full access."],
+  "aa8f43259cf0ba35": "Loading turns…",
   "aa9a4fcd17ffd3c9": "New file has no newline at end of file.",
   "aa9d6b9fc5e5238a": "Linked issues",
   "aaa8d2ef5b9ce1ab": "Save video",
@@ -10110,7 +10142,6 @@
   "b53051b56dba06cd": ["Stack, ", ["position"], " of ", ["total"]],
   "b54f5b24c2e54e66": [["names"], " reacted with eyes emoji"],
   "b550d04490078bda": "Agents here can then launch, message and wait on threads on each machine you pick. Each appears under Authorized clients in that machine's Sharing & access, where it can be revoked.",
-  "b55339c172c8d8f3": "Code tasks · PR, merge queue & task graph",
   "b554ce38015db36b": "The environment rejected the authentication request.",
   "b55a208cde6310e5": [["host"], " did not answer in time"],
   "b55a46e7bc8068f6": [["environment"], " doesn't share its localhost"],
@@ -10333,7 +10364,6 @@
     ]
   ],
   "ba911d207550f59d": "test files hidden",
-  "ba9edf868fa6b794": "Factory is clean. Triage tasks from Intake or open the Task Graph.",
   "bab82f0afb2e27af": "Allow usage access to show this agent's limits.",
   "bac7725617e0f96f": "Edit review comment",
   "bad8d825cfbc6c4c": "Auto",
@@ -10705,6 +10735,7 @@
   ],
   "c25af012d8b60677": "Open",
   "c269e209043238c5": "Show more",
+  "c273252c8975f6ad": "Open this turn in chat",
   "c275e8272e382a4b": "Delete a project",
   "c27acfb3ef5aa68c": "Sets the dark appearance only",
   "c28af7f82321f337": "Leave a comment",
@@ -11097,11 +11128,11 @@
   "c9a2870e17c42878": "Try again when connected.",
   "c9be494877701d18": "Worktree setup cancelled",
   "c9d86f68f5e2e61f": "Undo",
-  "c9dbdd9852807484": "Outside this graph",
   "c9e7bc311a041f09": "Project",
   "c9fdb65e43b1029c": "Voice",
   "c9fe2820f84e609f": ["Remove review request from ", ["login"], " team"],
   "ca125bcb6f054c11": "Connect an environment to create a scheduled task.",
+  "ca14c8b21fa9e2b0": ["Target · ", ["target"]],
   "ca1fe70966326619": "Could not generate the DPoP key pair.",
   "ca2186d929e928bc": ["Remove ", ["name"]],
   "ca49803f0ea85df9": "Connection diagnostics",
@@ -11171,6 +11202,7 @@
   "cb44612a9cfff47a": ["Incident status is still live. Degraded: ", ["names"]],
   "cb565eccaa34e3e7": "Save or share",
   "cb6c176a5f29dbc6": "Could not load scheduled tasks.",
+  "cb7bd2f53a3c2d4d": "Origin not recorded",
   "cb9df5ba8a245f8d": ["Connecting to ", ["environment"], "..."],
   "cba52a6b34d8905d": "Indefinitely",
   "cbb0ab0547a749c5": "Read only",
@@ -11193,6 +11225,7 @@
   ],
   "cc0cae803c3b94fd": "Search the labels of the repositories this list covers.",
   "cc10e21581cfcf1b": "Invalid age limit",
+  "cc17d0912e9f439d": "Outside Factory",
   "cc181225a24c3e9a": ["Date, ", ["date"]],
   "cc1e7cb932c643db": "Loading the run's steps…",
   "cc219dda86f357ab": "Resume interrupted threads after an update or restart.",
@@ -11517,6 +11550,7 @@
   "d13800df043a1271": "Use without project",
   "d148218513d9950a": "Join a network it is on, such as its Tailscale network, and try again. You can keep reading here.",
   "d14a69aabac45068": "Zoom out",
+  "d1627c6be6dcf451": "This clears the alert only. The task keeps its current state.",
   "d16419640330f989": "Regenerate titles",
   "d177d2651b64a130": "This prompt came from a link. Read it before you send.",
   "d179fae673996bf1": "Deletes the project entry and its threads. Files on disk are not touched.",
@@ -11900,6 +11934,7 @@
   "d818fe0e2e529c56": "API estimate",
   "d8253f319a36de54": "ChatGPT token sharing is active",
   "d82c798dc86b7efd": "Passing",
+  "d82f79c2150a6f67": ["Deadline · ", ["hours"], "h"],
   "d8429a8868b599d8": "The system keyring could not be accessed. Make sure your desktop keyring is running and unlocked, then retry.",
   "d842d00ea0b81447": "Branch",
   "d84e696bb1658803": "login",
@@ -12135,6 +12170,7 @@
   "db6e935f737ae3c0": "Messages, labels, and headings scale with this size.",
   "db714e2e3e4ef7a4": ["Could not load ", ["product"], " environments"],
   "db75c621532c2eac": "State",
+  "db91e876b3b053cb": "Plan Triage sorts incoming tasks and handoffs in Factory.",
   "db959cbdc54ec6cf": "Show fewer tasks",
   "dba9c00ab2c89e1a": "Unknown author",
   "dbad2ceec7c05bac": [
@@ -12661,6 +12697,7 @@
   "e2b5f170e6809236": [["guestName"], " is a guest"],
   "e2b627ac127b8f23": ["The server returned status ", ["status"], "."],
   "e2c145d54ad3df58": "Remove agent credits when merging",
+  "e2db01cec7ce378d": "Brief",
   "e2dd1df33d37f171": "ChatGPT usage limit reached",
   "e2fb20ffcf133b45": "Changed files",
   "e302302d2510a1fc": "Waiting for the machine to connect",
@@ -12752,7 +12789,9 @@
   "e4a4479ddf39a081": "environment",
   "e4a5c813644623b8": "Already linked",
   "e4ae57e5f7524e2b": "Choose which links appear in navigation. Settings always stays visible. Saved on this device.",
+  "e4b159602664de28": "Factory routing weight",
   "e4b437458f47d6e7": "Update the environment to use this provider",
+  "e4b5f3587a954c32": "Founder override",
   "e4cc0c9d2dab4b7a": "This project has no saved scripts yet",
   "e4e3a0e32860a38a": "Your session there cannot create pairing codes",
   "e5019e8ccbb2fe6d": ["Searched in ", ["target"]],
@@ -12916,6 +12955,7 @@
   "e893a8622cbc024f": "overview",
   "e89422a28c0fd585": "The shared content is no longer in the inbox.",
   "e899c19bd86a5f78": "The folder for threads without a project could not be created.",
+  "e8c8160e79aa21c1": "Pick in Factory",
   "e8ca66826fa1869f": "Show changed files",
   "e8dda92caec01b81": [
     [
@@ -13032,7 +13072,6 @@
   ],
   "e9d767f444ae7a87": "Couldn't open Settings",
   "e9e59cea46148bff": "Missing",
-  "e9e7392290bdd82a": ["Open in Graph, ", ["priority"]],
   "e9f53146af220eef": "Connect to interact",
   "e9f7bbee69f6ff6b": [["items"], " and ", ["last"]],
   "ea076b9ec2c7dd1b": ["Video unavailable. ", ["detail"]],
@@ -13061,6 +13100,7 @@
   "ea335a9d9bd63e36": ["Automation: ", ["summary"]],
   "ea43bceb3c7ca3df": "Could not register relay mobile device.",
   "ea4c5dfc0f3a3e2a": "The branch changed since you wrote a comment. Choose its current line before submitting.",
+  "ea4cc43cc7372f0e": "Open War Room",
   "ea5758af01cd62b9": "Start or reconnect an environment before adding a project.",
   "ea582287833b8fde": "Queue",
   "ea59a37d51ad7dd7": "Branch naming instructions",
@@ -13301,7 +13341,6 @@
   "ef18889a17246e0b": "transcription",
   "ef1c3cc4ca798ef0": ["Relay rejected the environment link proof (", ["reason"], ")."],
   "ef1c884368ed50a4": "The message could not be sent.",
-  "ef21138c013fbcfc": "Connect to this server to open its graph.",
   "ef26178bd63b5b75": "Collapses the working threads.",
   "ef2f7c9e97179446": ["Allow ", ["server"], " to run ", ["tool"], "?"],
   "ef321515d35aa916": "Install a newer app build to enable notifications",
@@ -13373,6 +13412,7 @@
     "% of the pool"
   ],
   "f0f10661820bdfea": "Copied",
+  "f10194fcc4073a26": "Automated task",
   "f101ed3586e8039c": "Close command palette",
   "f10b3c4292c41962": "Wake now",
   "f10b70ce3d236ea6": "Allow agents to use the in-app preview browser.",
@@ -13467,7 +13507,6 @@
   "f2364cf2e915fb11": "Could not create the websocket authorization proof.",
   "f2377bd6fc122a43": "Attachment URL unavailable",
   "f23bdd9e60895d3b": ["Open subagent ", ["label"]],
-  "f242dfad85671384": "Graph",
   "f2435b5aff67d882": "Relay is offline.",
   "f24e1d71b62d1ed7": "Media actions",
   "f26408ec993a0ee4": "vs full input rates",
@@ -13510,6 +13549,7 @@
     ["connect"],
     " to free it."
   ],
+  "f359daf346fab3c0": "Retry loading turns",
   "f35ed412353e4761": "The environment did not respond to the PR request.",
   "f37342ee0afd686a": "Ongoing activity enabled",
   "f375d8211721b817": [
@@ -13525,8 +13565,6 @@
   "f3867dc4375508d8": "Side chats",
   "f398cfc4acb7b80c": ["No threads in ", ["name"]],
   "f3ab6e5bf749dd05": "Goal reached its token budget",
-  "f3b0935401f40a7c": "Couldn’t confirm the task update. Check the latest graph.",
-  "f3b1562458abaaa4": "Pick in Graph",
   "f3b26c9b5a357a8a": [
     [
       "count",
@@ -13635,6 +13673,7 @@
   "f5fc4bc69775b43d": "The connected environment did not report any projects.",
   "f6073c3a3b8a7b7a": "One thread, fresh session",
   "f60ebe9531017bac": "In Settings",
+  "f61468b177b2655c": "Send reply",
   "f6251d539d81d4bb": ["conflicts with ", ["branch"]],
   "f633934087f0e639": "Pinned",
   "f63b3f39ee494c80": "No matching labels",
@@ -13786,6 +13825,7 @@
   "f85063dff043ecce": ["Address ", ["url"], ". Show the browser controls"],
   "f857fb59247dda45": "Move this thread to another machine?",
   "f85f86d550f7586e": "Worktree branch name",
+  "f86073482d936392": ["Dismiss alert for ", ["title"]],
   "f86c9de8d9bae612": [
     "Point at a ",
     ["variable"],
@@ -13846,7 +13886,6 @@
     ]
   ],
   "f93922a9de93c2fb": "working",
-  "f93b287819a0e818": "Task Graph routing weight",
   "f95f9a35dff7eaa4": "Opened by you",
   "f969738f6417c716": "Snooze until limits reset",
   "f9808ed6776e5b04": "Static prefix",
@@ -14247,11 +14286,6 @@
   "a479337ad9d2506f": "Auto",
   "f7d44cb362ec5f93": "For you",
   "59549e3588b1b217": "Escalated",
-  "e0dc35b4db8a56d3": "Plan approval",
-  "e099d6294d924935": "Review",
-  "5b268f22ac5ce06b": "Triage",
-  "d5a99e57440ad91f": "Retry limit",
-  "423d9e0fd31abb19": "Andon cord",
   "2cf6f16e866d50d0": ["Needs ", ["owner"]],
   "81928c5eee2e2be9": "Auto → Needs you",
   "8e5714c03cc89dd8": "The agent is waiting on your answer.",
@@ -14275,7 +14309,6 @@
   "ce44a5906f424b06": "Queued",
   "d08590e38ea77195": "Shipped",
   "6bc3a8f621dfb573": "Escalated",
-  "d334b6df4da78be8": "Counted from Check-In",
   "4d1a6b9f742362bc": "Live",
   "958a872cb34f8f95": "Incomplete",
   "5d43dbd3c3bc4903": "Lanes",
@@ -14290,15 +14323,10 @@
     " queued"
   ],
   "703e61e1906193b3": "The Factory reported no lanes.",
-  "e58212f644934f0c": "Lane load shows once the Factory runs this work. Check-In has no lanes.",
   "52cc637aba4cf9bd": "Warnings",
   "918ecd5cda970cb3": "The Factory cannot launch this Auto work as it stands.",
   "e9682fc568a59d72": "Nothing is stuck.",
   "17fa3573143b8a0a": "Warnings show once the Factory runs this work.",
-  "b0d5ba61b9435e9f": "Add a note for the agent (optional)",
-  "26ea1bc60a71e117": "Waiting on you",
-  "3d1dd9555d79bf79": "The agent stopped and is waiting on your answer in its chat.",
-  "c1639ae1180b0098": [["option"], " · Recommended"],
   "82e51b23022c7c0d": "Owner",
   "cf4efadeb07ddff2": "Human",
   "695f8db594d0533a": "Not sorted yet. Choose who runs it.",

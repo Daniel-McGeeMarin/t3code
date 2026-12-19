@@ -2047,8 +2047,8 @@ function OpenCommandPaletteDialog(props: {
     actionItems.push({
       kind: "action",
       value: "action:graph-toggle",
-      searchTerms: ["graph", "tasks", "check-in", "dependencies", "dag"],
-      title: gt`Toggle task graph`,
+      searchTerms: ["factory", "graph", "tasks", "check-in", "dependencies", "dag"],
+      title: gt`Toggle Factory`,
       icon: <WorkflowIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "graph.toggle",
       run: async () => {
@@ -2069,8 +2069,8 @@ function OpenCommandPaletteDialog(props: {
     actionItems.push({
       kind: "action",
       value: "action:sidebar-focus",
-      searchTerms: ["sidebar", "focus", "factory", "chats", "all", "threads"],
-      title: gt`Switch between Factory and Chats`,
+      searchTerms: ["sidebar", "focus", "lineup", "chats", "all", "threads"],
+      title: gt`Switch between Lineup and Chat`,
       icon: <ListFilterIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "sidebar.focus",
       run: async () => {

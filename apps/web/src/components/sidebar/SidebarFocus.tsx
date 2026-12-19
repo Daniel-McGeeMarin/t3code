@@ -30,7 +30,7 @@ import {
 import type { FactoryTaskDraftTarget } from "../../hooks/useOpenFactoryTaskDraft";
 import { TaskMarkdown } from "../graph/TaskMarkdown";
 import { TaskPriorityPill } from "../graph/TaskPriorityPill";
-import { toggleTaskGraph } from "../graph/navigation";
+import { openTaskGraph, toggleTaskGraph } from "../graph/navigation";
 import { isThreadRoutePathname } from "../../threadRoutes";
 import { useSidebar } from "../ui/sidebar";
 import { Link, useLocation, useRouter } from "@tanstack/react-router";
@@ -74,6 +74,8 @@ import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "re
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import {
   factoryRosterLabels,
+  factoryTasksAtom,
+  type FactoryTaskEntry,
   queuePinLabel,
   useFactoryRosterSettings,
 } from "../../hooks/useFactoryRoster";
@@ -94,6 +96,7 @@ import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { toggleWarRoom, WAR_ROOM_PATH } from "../watch/navigation";
+import { TurnPillBar, currentTurnChat, factoryTaskSearch } from "../watch/TurnPillBar";
 import { JumpHintBadge } from "./SidebarThreadRow";
 import { RosterStepper } from "./RosterStepper";
 
@@ -109,7 +112,7 @@ function useGraphAction() {
         title: gt`Couldn’t confirm the task update`,
         description: isFocusRequestError(failure)
           ? failure.message
-          : gt`Check the latest graph before trying again.`,
+          : gt`Refresh Factory and try again.`,
       });
     }
     return result;
@@ -137,23 +140,17 @@ export function useSidebarFocus(input: {
   const [selected, setSelected] = useFocusPreference();
   const available = supportsFocus(servers);
   const active = available && selected && !input.searching;
-  // Keep Factory rows mounted whenever Focus is available so switching Factory <-> Chats never refetches.
+  // Keep Factory rows mounted whenever Focus is available so switching Lineup and Chat never refetches.
   useAtomMount(available ? focusEnvironment.mountRows : focusEnvironment.inactive);
-  // Keep the Task Graph warm in cache while Factory is available so Alt+E / Graph opens instantaneously.
-  useAtomMount(
-    available && preferredEnvironmentId
-      ? focusEnvironment.graph({ environmentId: preferredEnvironmentId })
-      : focusEnvironment.inactive,
-  );
   const graphAction = useGraphAction();
   const [expanded, setExpanded] = useState(defaultFocusExpansion);
-  // Both history shelves start closed, and stay as left across Factory and Chat.
+  // Both history shelves start closed, and stay as left across Lineup and Chat.
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [logsExpanded, setLogsExpanded] = useState(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the command exists only on a sidebar connected to a supporting server
   useEffect(() => {
     if (!available) return;
-    // Factory and Chats are sidebar views. Choosing one leaves a full page first.
+    // Lineup and Chat are sidebar views. Choosing one leaves a full page first.
     const leavePage = () => {
       if (graph) void toggleTaskGraph(router);
       else if (warRoom) void toggleWarRoom(router);
@@ -192,6 +189,23 @@ export function useSidebarFocus(input: {
     });
   }, [available, graph, warRoom, isMobile, router, setOpenMobile]);
   const lineup = useFactoryRosterSettings();
+  const { byId } = useAtomValue(factoryTasksAtom);
+  const lineupTask = (row: FocusRow) => {
+    if (!row.inRoster || !row.rosterKey.startsWith("node:")) return;
+    const entry = byId.get(row.rosterKey.slice("node:".length));
+    if (!entry) return;
+    const { task } = entry;
+    if (task.turns?.length || task.activeAgent) return entry;
+    if (
+      row.kind === "thread" &&
+      (!task.state || task.state === "running" || task.state === "waiting_human")
+    )
+      return {
+        ...entry,
+        task: { ...task, threadId: row.thread.id, environmentId: row.thread.environmentId },
+      };
+    return task.state ? entry : undefined;
+  };
   const view = active
     ? selectFocus({ ...input, servers, preferredEnvironmentId, roster: lineup.settings })
     : null;
@@ -233,6 +247,13 @@ export function useSidebarFocus(input: {
   })();
   return {
     available,
+    lineupTask,
+    openLineupTask: ({ task, environmentId }: FactoryTaskEntry, open: FocusActions["onOpen"]) => {
+      const chat = currentTurnChat(task, environmentId);
+      if (chat) return open(chat);
+      if (isMobile) setOpenMobile(false);
+      void openTaskGraph(router, factoryTaskSearch(environmentId, task.id));
+    },
     selected,
     graph,
     warRoom,
@@ -286,7 +307,8 @@ export function useSidebarFocus(input: {
         return;
       }
       if (row.rosterKey.startsWith("node:")) {
-        const targetEnv = preferredEnvironmentId ?? row.thread.environmentId;
+        const targetEnv =
+          lineupTask(row)?.environmentId ?? preferredEnvironmentId ?? row.thread.environmentId;
         const nodeId = row.rosterKey.slice("node:".length);
         void graphAction({
           environmentId: targetEnv,
@@ -364,9 +386,9 @@ export function FocusSwitch({
   if (!focus.available) return null;
   const hint = (command: "sidebar.factory" | "sidebar.chats" | "graph.toggle" | "warRoom.toggle") =>
     showJumpHints && keybindings ? shortcutLabelForCommand(keybindings, command) : null;
-  const factoryHint = hint("sidebar.factory");
+  const lineupHint = hint("sidebar.factory");
   const chatsHint = hint("sidebar.chats");
-  const graphHint = hint("graph.toggle");
+  const factoryHint = hint("graph.toggle");
   const warRoomHint = hint("warRoom.toggle");
   const renderTab = (label: ReactNode, badge: string | null) =>
     badge ? (
@@ -377,13 +399,12 @@ export function FocusSwitch({
     ) : (
       label
     );
-  // A page tab is a mark alone, so its tooltip names it and its shortcut.
   const tip = (name: string, command: "graph.toggle" | "warRoom.toggle") => {
     const shortcut = keybindings ? shortcutLabelForCommand(keybindings, command) : null;
     return shortcut ? `${name} (${shortcut})` : name;
   };
   return (
-    <div className="mx-1 mt-1.5 mb-1" data-thread-selection-safe>
+    <div className="@container/tabs mx-1 mt-1.5 mb-1" data-thread-selection-safe>
       <ToggleGroup
         className="w-full"
         size="segmented-dense"
@@ -395,40 +416,47 @@ export function FocusSwitch({
           if (value[0]) focus.select(value[0]);
         }}
       >
-        {/* The two sidebar views share the row as words. The two pages sit beside them as marks. */}
-        <Toggle className="flex-1" value="focus">
-          {renderTab(<T>Factory</T>, factoryHint)}
+        <Toggle className="flex-auto" value="focus">
+          {renderTab(<T>Lineup</T>, lineupHint)}
         </Toggle>
-        <Toggle className="flex-1" value="all">
+        <Toggle className="flex-auto" value="all">
           {renderTab(<T>Chat</T>, chatsHint)}
         </Toggle>
         <SharedTooltipTrigger
-          label={tip(gt`Graph`, "graph.toggle")}
+          label={tip(gt`Factory`, "graph.toggle")}
           side="bottom"
           render={
             <Toggle
-              className="min-w-8 flex-none"
+              className="flex-auto"
               value="graph"
-              aria-label={gt`Graph`}
+              aria-label={gt`Factory`}
               data-graph-tab=""
             />
           }
         >
-          {renderTab(<WorkflowIcon aria-hidden className="size-3.5" />, graphHint)}
+          {renderTab(<T>Factory</T>, factoryHint)}
         </SharedTooltipTrigger>
         <SharedTooltipTrigger
           label={tip(gt`War Room`, "warRoom.toggle")}
           side="bottom"
           render={
             <Toggle
-              className="min-w-8 flex-none"
+              className="flex-auto"
               value="warRoom"
               aria-label={gt`War Room`}
               data-war-room-tab=""
             />
           }
         >
-          {renderTab(<ShieldAlertIcon aria-hidden className="size-3.5" />, warRoomHint)}
+          {renderTab(
+            <>
+              <ShieldAlertIcon aria-hidden className="size-3.5 @[14rem]/tabs:hidden" />
+              <span className="hidden @[14rem]/tabs:inline">
+                <T>War Room</T>
+              </span>
+            </>,
+            warRoomHint,
+          )}
           {alert ? (
             <span
               data-war-room-alert=""
@@ -441,8 +469,10 @@ export function FocusSwitch({
               }
               role="status"
               className={cn(
-                "absolute end-0.5 top-0.5 rounded-full bg-status-critical px-1.5 py-0.5 text-4xs leading-none text-white shadow-sm",
-                focus.incidentChatStatus === "done" && "motion-safe:animate-pulse",
+                "absolute end-0 top-0 rounded-full bg-status-critical",
+                focus.incidentChatStatus
+                  ? "-translate-y-1/2 px-1 text-4xs leading-tight text-white"
+                  : "size-1.5",
               )}
             >
               {focus.incidentChatStatus === "working"
@@ -561,7 +591,7 @@ export function FocusShelves({
       className="flex flex-col items-center gap-2.5 px-3 py-6 text-center text-xs text-sidebar-muted-foreground"
     >
       <p role="status" className="text-balance">
-        <T>Factory is clean. Triage tasks from Intake or open the Task Graph.</T>
+        <T>Your lineup is empty. Pick a task in Factory.</T>
       </p>
       <button
         type="button"
@@ -569,7 +599,7 @@ export function FocusShelves({
         onClick={focus.openGraph}
       >
         <WorkflowIcon aria-hidden className="size-3.5" />
-        <T>Open Graph</T>
+        <T>Open Factory</T>
       </button>
     </li>
   ) : null;
@@ -640,36 +670,44 @@ export function FocusShelves({
               </li>
             ) : (
               visibleFocusRows(view, lane, expanded).map((row) => {
-                const content =
-                  row.kind === "task" ? (
-                    <FocusTask
-                      key={focusRowKey(row)}
-                      row={row}
-                      parent={"shelf:focus-" + lane}
-                      actions={actions}
-                      rosterAction={focus.rosterActionFor(row)}
-                      onRosterAction={focus.changeRoster}
-                    />
-                  ) : (
-                    <Fragment key={focusRowKey(row)}>
-                      {renderRow(
-                        row,
-                        lane,
-                        row.taskCompleted ? undefined : (lane === "now" || lane === "waiting") &&
-                          row.badgeKind === "review" ? (
-                          <ReviewBrief row={row} actions={actions} />
-                        ) : focusWaitingReason(row, lane) ? (
-                          <div
-                            data-waiting-on=""
-                            className="line-clamp-2 text-2xs/4 text-sidebar-muted-foreground wrap-anywhere"
-                            dir="auto"
-                          >
-                            {focusRowLabel(row, m)}
-                          </div>
-                        ) : undefined,
-                      )}
-                    </Fragment>
-                  );
+                const entry = lane === "now" ? focus.lineupTask(row) : undefined;
+                const content = entry ? (
+                  <LineupTask
+                    key={row.rosterKey}
+                    row={row}
+                    entry={entry}
+                    focus={focus}
+                    actions={actions}
+                  />
+                ) : row.kind === "task" ? (
+                  <FocusTask
+                    key={focusRowKey(row)}
+                    row={row}
+                    parent={"shelf:focus-" + lane}
+                    actions={actions}
+                    rosterAction={focus.rosterActionFor(row)}
+                    onRosterAction={focus.changeRoster}
+                  />
+                ) : (
+                  <Fragment key={focusRowKey(row)}>
+                    {renderRow(
+                      row,
+                      lane,
+                      row.taskCompleted ? undefined : (lane === "now" || lane === "waiting") &&
+                        row.badgeKind === "review" ? (
+                        <ReviewBrief row={row} actions={actions} />
+                      ) : focusWaitingReason(row, lane) ? (
+                        <div
+                          data-waiting-on=""
+                          className="line-clamp-2 text-2xs/4 text-sidebar-muted-foreground wrap-anywhere"
+                          dir="auto"
+                        >
+                          {focusRowLabel(row, m)}
+                        </div>
+                      ) : undefined,
+                    )}
+                  </Fragment>
+                );
                 return lane === "waiting" ? (
                   <QueueRow
                     key={focusRowKey(row)}
@@ -697,7 +735,7 @@ export function FocusShelves({
                     <button
                       type="button"
                       className="flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-dashed border-sidebar-border px-2 text-xs text-sidebar-muted-foreground outline-none hover:border-sidebar-foreground/30 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                      aria-label={gt`Empty slot. Pick a task in the Graph`}
+                      aria-label={gt`Empty slot. Pick a task in Factory`}
                       onClick={focus.openGraph}
                     >
                       <PlusIcon aria-hidden className="size-3.5 shrink-0" />
@@ -807,6 +845,96 @@ interface FocusActions {
   canOperate: (environmentId: EnvironmentId) => boolean;
   onSettle: (ref: ScopedThreadRef) => void;
   onSnooze: (ref: ScopedThreadRef) => void;
+}
+
+function LineupTask({
+  row,
+  entry,
+  focus,
+  actions,
+}: {
+  row: FocusRow;
+  entry: FactoryTaskEntry;
+  focus: SidebarFocus;
+  actions: FocusActions;
+}) {
+  const gt = useGT();
+  const { task, environmentId } = entry;
+  const current = currentTurnChat(task, environmentId);
+  const selected = useLocation({
+    select: (location) =>
+      location.pathname === "/graph"
+        ? new URLSearchParams(location.searchStr).get("task") === task.id
+        : !!current && isThreadRoutePathname(location.pathname, current),
+  });
+  const canEdit = actions.canOperate(environmentId) && !row.receded;
+  const control =
+    "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-sidebar-muted-foreground opacity-0 outline-none group-hover/task:opacity-100 group-focus-within/task:opacity-100 hover:bg-sidebar-foreground/8 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset pointer-coarse:opacity-100";
+  return (
+    <li
+      data-thread-selection-safe
+      data-focus-task={task.id}
+      data-lineup-state={row.kind === "thread" && !task.state ? row.lineupState : undefined}
+      className={cn(
+        "group/task relative mx-0.5 rounded-md px-2 py-1.5 text-sidebar-foreground hover:bg-sidebar-row-hover",
+        selected && "bg-sidebar-row-active",
+        row.receded && "opacity-60",
+      )}
+    >
+      <button
+        type="button"
+        data-sidebar-row={focusRowKey(row)}
+        data-sidebar-parent="shelf:focus-now"
+        aria-current={selected ? "page" : undefined}
+        className="block w-full cursor-pointer truncate text-start text-sm font-medium outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+        onClick={() => focus.openLineupTask(entry, actions.onOpen)}
+      >
+        <bdi>{task.title}</bdi>
+      </button>
+      <div className="mt-0.5 flex min-w-0 items-center gap-1">
+        <div className={cn("min-w-0", task.turns?.length && "relative")}>
+          {!task.state && !task.turns?.length && row.badgeKind ? (
+            <FocusBadgePill kind={row.badgeKind} inLineup />
+          ) : (
+            <TurnPillBar
+              task={task}
+              environmentId={environmentId}
+              current={!task.state && !task.turns?.length ? (current ?? undefined) : undefined}
+              onOpen={actions.onOpen}
+            />
+          )}
+        </div>
+        {canEdit ? (
+          <div className="relative ms-auto flex shrink-0">
+            {row.kind === "thread" && task.state !== "done" ? (
+              <button
+                type="button"
+                className={control}
+                aria-label={factoryRosterLabels.markDoneTooltip}
+                onClick={() => focus.completeRow(row, actions.onSettle)}
+              >
+                <CheckIcon aria-hidden className="size-3.5" />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={control}
+              data-roster-action="remove"
+              aria-label={gt`Remove from lineup`}
+              onClick={() => focus.changeRoster(row.rosterKey, "remove")}
+            >
+              <XIcon aria-hidden className="size-3.5" />
+            </button>
+          </div>
+        ) : null}
+      </div>
+      {row.kind === "thread" && row.badgeKind === "review" && !row.taskCompleted ? (
+        <div className="relative">
+          <ReviewBrief row={row} actions={actions} />
+        </div>
+      ) : null}
+    </li>
+  );
 }
 
 type TaskActions = Pick<FocusActions, "onStartTask" | "canOperate"> &
@@ -925,7 +1053,7 @@ function FocusTask({
           <button
             type="button"
             data-focus-task-graph=""
-            aria-label={factoryRosterLabels.openInGraph}
+            aria-label={factoryRosterLabels.openInFactory}
             className="hidden size-6 shrink-0 items-center justify-center rounded-md text-sidebar-muted-foreground outline-none group-focus-within/focus-task:inline-flex group-hover/focus-task:inline-flex pointer-coarse:inline-flex hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             onClick={() => openGraph(environmentId, nodeId)}
           >

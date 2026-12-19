@@ -6,20 +6,24 @@ import {
 import {
   EnvironmentId,
   FactoryGraphAction,
-  type FactoryGate,
+  ThreadId,
+  type FactoryTurn,
   type FactoryGraphResponse,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { expect, it } from "vite-plus/test";
-import { buildFlow } from "./taskGraphFlow";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
-  autonomyAction,
-  factoryStats,
-  gateAction,
-  gateOptionLabel,
-  gateQuestion,
-  taskOwner,
-} from "./taskOwnership";
+  currentChat,
+  factoryRuns,
+  needsRunDetail,
+  nodeRun,
+  runLabel,
+  showTaskStatus,
+  turnDestination,
+} from "./factoryRun";
+import { buildFlow } from "./taskGraphFlow";
+import { autonomyAction, factoryStats, taskOwner } from "./taskOwnership";
 
 const stamp = "2026-12-14T16:00:00Z";
 const environmentId = EnvironmentId.make("machine");
@@ -62,16 +66,6 @@ function task(id: string, patch: Partial<Task> = {}): Task {
     ...patch,
   };
 }
-
-const andon: FactoryGate = {
-  kind: "andon",
-  question: "The migration fails on prod data. Roll back or patch forward?",
-  raisedAt: stamp,
-  options: [
-    { id: "patch_forward", label: "patch_forward", effect: "resume", recommended: true },
-    { id: "park", label: "park", effect: "park" },
-  ],
-};
 
 function graph(nodes: Task[], completedNodes: Task[] = []): FactoryGraphResponse {
   return {
@@ -119,8 +113,13 @@ it("filters the graph to one owner and counts each chip", () => {
       task("unsorted", { autonomy: "unclassified" }),
       task("parent", { autonomy: "auto" }),
       // A subtask normally nests in its parent, which would hide it from the Escalated chip.
-      task("stuck-child", { autonomy: "auto", parentId: "parent", escalated: true, gate: andon }),
-      // A raised hand in chat escalates a human task with no gate.
+      task("stuck-child", {
+        autonomy: "auto",
+        parentId: "parent",
+        state: "waiting_human",
+        humanQuestion: "Continue?",
+      }),
+      // A raised hand in chat can also escalate a human task.
       task("raised-hand", { autonomy: "human", escalated: true }),
       task("theirs", { autonomy: "human", owner: "ben" }),
       task("errand", { domain: "personal", autonomy: "human" }),
@@ -142,25 +141,119 @@ it("filters the graph to one owner and counts each chip", () => {
   expect(flow(data, "auto", "personal").ids).toEqual(["errand"]);
 });
 
-it("marks an escalated card with its gate question", () => {
-  const data = graph([
-    task("stuck", { autonomy: "auto", mode: "ship", escalated: true, gate: andon }),
-    task("planned", { autonomy: "human", gate: { ...andon, kind: "plan_approval" } }),
-  ]);
-  const { cards } = flow(data);
-  const stuck = cards.get("stuck")!;
-  expect(stuck.ownership).toBe("escalated");
-  expect(stuck.phase).toBe("blocked");
-  expect(gateQuestion(stuck.task)).toBe(andon.question);
-  // A planned gate asks its question without taking the task from its owner.
-  expect(cards.get("planned")!.ownership).toBe("you");
+it("keeps a retained chat out of the task tap and resolves each bookmarked turn on its own machine", () => {
+  const remote = EnvironmentId.make("worker");
+  const threadId = ThreadId.make("shared-chat");
+  const first: FactoryTurn = {
+    id: "first",
+    taskId: "build",
+    turnSeq: 1,
+    role: "plan",
+    brief: null,
+    threadId,
+    environmentId: remote,
+    threadBookmarkMsgId: "first-message",
+    reuseThread: false,
+    state: "ended",
+    ending: "handoff",
+    triggeredBy: null,
+    startedAt: stamp,
+    endedAt: stamp,
+  };
+  const second: FactoryTurn = {
+    ...first,
+    id: "next",
+    turnSeq: 2,
+    role: "execute",
+    reuseThread: true,
+    threadBookmarkMsgId: "next-message",
+    state: "active",
+    ending: null,
+    endedAt: null,
+  };
+  const node = task("build", { threadId, state: "running", turns: [second, first] });
+  const indexed = factoryRuns([], graph([node]));
+  const ref = { environmentId: remote, threadId };
+  expect(indexed.threads.get(scopedThreadKey(ref))?.task.id).toBe(node.id);
+  expect(indexed.threads.has(scopedThreadKey({ environmentId, threadId }))).toBe(false);
+  expect(currentChat(node, environmentId)).toEqual(ref);
+  expect(runLabel(node)).toBe("Turn 2 · execute");
+  expect(
+    currentChat(
+      {
+        ...node,
+        activeAgent: {
+          turnId: second.id,
+          role: second.role,
+          turnSeq: second.turnSeq,
+          environmentId: null,
+          threadId: null,
+        },
+      },
+      environmentId,
+    ),
+  ).toEqual(ref);
+  expect(needsRunDetail({ ...node, turnsTotal: 3 })).toBe(true);
+  expect(needsRunDetail({ ...node, turnsTotal: 2 })).toBe(false);
+  expect(turnDestination(first, environmentId)).toEqual({ ref, bookmark: "first-message" });
+  expect(turnDestination(second, environmentId)).toEqual({ ref, bookmark: "next-message" });
+  expect(turnDestination({ ...first, threadId: null }, environmentId)).toBeNull();
+
+  for (const state of [
+    "waiting_release",
+    "sleeping",
+    "ready",
+    "unstarted",
+    "waiting_human",
+  ] as const) {
+    const run = nodeRun({ ...node, state, waitFor: { target: "prod_live" } })!;
+    expect(showTaskStatus(run)).toBe(true);
+    expect(currentChat(run, environmentId)).toBeNull();
+    if (state === "waiting_release") expect(runLabel(run)).toBe("Shipping → Prod");
+  }
+  expect(nodeRun(task("personal", { domain: "personal" }))).toBeNull();
   expect(taskOwner(task("theirs", { autonomy: "human" }), true)).toBe("teammate");
-  expect(gateOptionLabel(andon.options[0]!)).toBe("Patch forward");
 });
 
-it("builds contract-valid autonomy and gate actions", () => {
+it("prefers a live task link over a stale replica and retains a previous chat", () => {
+  const staleId = EnvironmentId.make("replica");
+  const threadId = ThreadId.make("linked");
+  const previous = ThreadId.make("previous");
+  const page = graph([task("new", { state: "sleeping" }), task("old")]);
+  const server = (host: EnvironmentId, status: "live" | "stale", nodeId: string) => ({
+    environmentId: host,
+    status,
+    board: {
+      environmentId: host,
+      updatedAt: stamp,
+      sources: page.sources,
+      incidents: [],
+      needsYou: [],
+      activeSlots: { cap: 3, used: 1, items: [] },
+      taskLinks: [threadId, previous].map((id) => ({
+        environmentId,
+        nodeId,
+        domain: "factory" as const,
+        threadId: id,
+        primary: id === threadId,
+        mode: "ship" as const,
+        phase: null,
+      })),
+    },
+  });
+  const { threads } = factoryRuns(
+    [server(staleId, "stale", "old"), server(environmentId, "live", "new")],
+    page,
+  );
+  const entry = threads.get(scopedThreadKey({ environmentId, threadId }));
+  expect(entry?.task.id).toBe("new");
+  expect(threads.get(scopedThreadKey({ environmentId, threadId: previous }))).toBe(entry);
+  expect(entry && runLabel(entry.task)).toBe("Sleeping");
+});
+
+it("builds contract-valid autonomy actions", () => {
   const decode = Schema.decodeUnknownSync(FactoryGraphAction);
-  const robot = task("robot", { autonomy: "auto", mode: "ship", gate: andon });
+  const robot = task("robot", { autonomy: "auto", mode: "ship" });
 
   expect(autonomyAction(environmentId, robot, "auto")).toBeNull();
   const toHuman = autonomyAction(environmentId, robot, "human");
@@ -181,23 +274,6 @@ it("builds contract-valid autonomy and gate actions", () => {
     action: "set_autonomy",
     autonomy: "human",
   });
-
-  const resolve = gateAction(environmentId, robot, "patch_forward");
-  expect(resolve).toEqual({
-    environmentId,
-    taskId: "robot",
-    expectedRevision: 7,
-    action: "resolve_gate",
-    optionId: "patch_forward",
-  });
-  expect(decode(resolve)).toEqual(resolve);
-  expect(gateAction(environmentId, robot, "park", "  wait for the DBA  ")).toMatchObject({
-    optionId: "park",
-    note: "wait for the DBA",
-  });
-  // A stale tap on an option the open gate no longer offers sends nothing.
-  expect(gateAction(environmentId, robot, "approve")).toBeNull();
-  expect(gateAction(environmentId, task("calm"), "park")).toBeNull();
 });
 
 it("reads the Factory strip from its report, or counts the graph without one", () => {

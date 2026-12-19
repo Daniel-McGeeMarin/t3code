@@ -50,6 +50,10 @@ import {
   isComposerDraftEmpty,
   setComposerDraftText,
 } from "../../state/use-composer-drafts";
+import { FactoryHud } from "./FactoryHud";
+import { FactoryTaskSheet, TurnProgress } from "./FactoryTurns";
+import { nodeRun, type FactoryRun } from "./factoryRun";
+import { useFactoryRun } from "./useFactoryRun";
 import { useFactoryRoster } from "./useFactoryRoster";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
@@ -109,7 +113,7 @@ export function useThreadFocus(
   // its rows computed, so coming back draws the list at once instead of loading it again.
   useAtomMount(supported ? focusEnvironment.mountRows : focusEnvironment.inactive);
   useAtomMount(supported ? steadyFocusThreadShellsAtom : noThreads);
-  // The Graph tab reads this query. Kept fresh here, it opens on data instead of a spinner.
+  // The Factory tab reads this query. Kept fresh here, it opens on data instead of a spinner.
   useAtomMount(
     supported && graphEnvironmentId
       ? focusEnvironment.graph({ environmentId: graphEnvironmentId })
@@ -198,50 +202,57 @@ export function ThreadFocusSwitch({
     focusEnvironment.servers,
     (servers) => selectCustomerWatch(servers)[0]?.tone ?? null,
   );
-  if (!focus.available) return null;
+  if (!focus.available) return <FactoryHud />;
   return (
-    <View className={cn("flex-row items-center gap-1 pb-1", compact ? "pr-1 pl-2.5" : "pr-2 pl-4")}>
-      <SegmentedControl<FocusMode | "graph">
-        className="min-w-0 flex-1"
-        role="tab"
-        size={compact ? "compact" : "default"}
-        options={[
-          { value: "focus", label: gt`Factory` },
-          { value: "all", label: gt`Chats` },
-          { value: "graph", label: gt`Graph` },
-        ]}
-        selected={focus.selected}
-        onSelect={(v) => {
-          if (v !== "graph") focus.select(v);
-          else if (focus.environmentId)
-            navigation.navigate("TaskGraph", {
-              environmentId: focus.environmentId,
-              explicit: focus.explicit,
-            });
-        }}
-      />
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={gt`War Room`}
-        className="size-[44px] items-center justify-center rounded-full active:bg-secondary"
-        onPress={() => navigation.navigate("CustomerWatch")}
+    <>
+      <FactoryHud />
+      <View
+        className={cn("flex-row items-center gap-1 pb-1", compact ? "pr-1 pl-2.5" : "pr-2 pl-4")}
       >
-        <SymbolView
-          name={tone === "red" || tone === "amber" ? "exclamationmark.shield" : "checkmark.shield"}
-          size={20}
-          tintColorClassName="accent-foreground-muted"
+        <SegmentedControl<FocusMode | "graph">
+          className="min-w-0 flex-1"
+          role="tab"
+          size={compact ? "compact" : "default"}
+          options={[
+            { value: "focus", label: gt`Lineup` },
+            { value: "all", label: gt`Chats` },
+            { value: "graph", label: gt`Factory` },
+          ]}
+          selected={focus.selected}
+          onSelect={(v) => {
+            if (v !== "graph") focus.select(v);
+            else if (focus.environmentId)
+              navigation.navigate("TaskGraph", {
+                environmentId: focus.environmentId,
+                explicit: focus.explicit,
+              });
+          }}
         />
-        {tone ? (
-          <View className="absolute top-1.5 right-1.5" pointerEvents="none">
-            <ConnectionStatusDot
-              state={tone === "red" ? "error" : tone === "amber" ? "connecting" : "connected"}
-              size={6}
-              pulse={tone === "amber"}
-            />
-          </View>
-        ) : null}
-      </Pressable>
-    </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`War Room`}
+          className="size-[44px] items-center justify-center rounded-full active:bg-secondary"
+          onPress={() => navigation.navigate("CustomerWatch")}
+        >
+          <SymbolView
+            name={
+              tone === "red" || tone === "amber" ? "exclamationmark.shield" : "checkmark.shield"
+            }
+            size={20}
+            tintColorClassName="accent-foreground-muted"
+          />
+          {tone ? (
+            <View className="absolute top-1.5 right-1.5" pointerEvents="none">
+              <ConnectionStatusDot
+                state={tone === "red" ? "error" : tone === "amber" ? "connecting" : "connected"}
+                size={6}
+                pulse={tone === "amber"}
+              />
+            </View>
+          ) : null}
+        </Pressable>
+      </View>
+    </>
   );
 }
 
@@ -265,7 +276,7 @@ export function ThreadFocusShelf({
     return (
       <View className="items-center gap-1 px-6 py-5">
         <Text className="text-center text-sm text-foreground-muted">
-          {gt`Factory is clean. Triage tasks from Intake or open the Task Graph.`}
+          {gt`Your lineup is clear. Pick a task in Factory.`}
         </Text>
         {environmentId ? (
           <Pressable
@@ -278,7 +289,7 @@ export function ThreadFocusShelf({
               size={16}
               tintColorClassName="accent-primary-text"
             />
-            <Text className="text-sm font-t3-medium text-primary-text">{gt`Open Graph`}</Text>
+            <Text className="text-sm font-t3-medium text-primary-text">{gt`Open Factory`}</Text>
           </Pressable>
         ) : null}
       </View>
@@ -338,7 +349,7 @@ export function ThreadFocusShelf({
       <View className={pane === "sidebar" ? "px-3" : "px-5"}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt`Empty slot. Pick a task in the Graph`}
+          accessibilityLabel={gt`Empty slot. Pick a task in Factory`}
           disabled={!environmentId}
           className="my-1 min-h-[44px] flex-row items-center gap-2 rounded-xl border border-dashed border-border px-3 active:opacity-60"
           onPress={() => {
@@ -347,7 +358,7 @@ export function ThreadFocusShelf({
         >
           <SymbolView name="plus" size={14} tintColorClassName="accent-foreground-muted" />
           <Text className="min-w-0 flex-1 text-sm text-foreground-muted">{gt`Empty slot`}</Text>
-          <Text className="text-xs text-foreground-muted">{gt`Pick in Graph`}</Text>
+          <Text className="text-xs text-foreground-muted">{gt`Pick in Factory`}</Text>
           <SymbolView name="chevron.right" size={11} tintColorClassName="accent-foreground-muted" />
         </Pressable>
       </View>
@@ -737,7 +748,7 @@ export function PersonalTasksShelf({
 
 type TaskActions = MobileActions;
 
-/** A ready task with no chat yet. The title opens it in the graph. Start creates its chat. */
+/** A task without a thread can still hold a lineup slot. */
 function MobileTask({
   row,
   pane,
@@ -762,6 +773,23 @@ function MobileTask({
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const { environmentId, nodeId } = row;
+  const isFactory = row.domain === "factory";
+  const run = useFactoryRun(isFactory ? nodeId : null);
+  const [showDetails, setShowDetails] = useState(false);
+  const task: FactoryRun | null = isFactory
+    ? (run?.task ?? {
+        id: nodeId,
+        title: row.title,
+        brief: row.starterPrompt ?? null,
+        ...(row.badgeKind === "needs_you"
+          ? { state: "waiting_human" }
+          : row.runnable === false
+            ? {}
+            : { state: "ready" }),
+      })
+    : null;
+  const canStart =
+    !task || (row.runnable !== false && (task.state === "ready" || task.state === "unstarted"));
   const name = row.landmark ?? row.title;
   const disabled = row.receded || !actions.canOperate(environmentId) || busy;
   const start = async () => {
@@ -781,7 +809,7 @@ function MobileTask({
     pending.current = false;
     setBusy(false);
     if (result._tag === "Success") {
-      const { threadId, draft } = result.value;
+      const { environmentId, threadId, draft } = result.value;
       if (!threadId) return;
       // As in the graph: never replace a prompt the user has begun.
       const key = scopedThreadKey({ environmentId, threadId });
@@ -793,7 +821,7 @@ function MobileTask({
       setFailure(
         isFocusRequestError(error)
           ? error.message
-          : gt`Couldn’t confirm the task update. Check the latest graph.`,
+          : gt`Couldn’t confirm the task update. Check Factory.`,
       );
     }
   };
@@ -804,14 +832,18 @@ function MobileTask({
           accessibilityRole="button"
           accessibilityHint={gt`Task details`}
           className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 active:opacity-60"
-          onPress={() =>
-            navigation.navigate("TaskGraph", { environmentId, nodeId, explicit: true })
-          }
+          onPress={() => {
+            if (task) setShowDetails(true);
+            else navigation.navigate("TaskGraph", { environmentId, nodeId, explicit: true });
+          }}
         >
           <SymbolView name="circle.dashed" size={14} tintColorClassName="accent-foreground-muted" />
-          <Text numberOfLines={1} className="min-w-0 shrink text-sm font-t3-medium text-foreground">
-            {name}
-          </Text>
+          <View className="min-w-0 shrink gap-1 py-1">
+            <Text numberOfLines={1} className="text-sm font-t3-medium text-foreground">
+              {name}
+            </Text>
+            {task ? <TurnProgress task={task} /> : null}
+          </View>
           {!row.inRoster && row.priority ? (
             <TaskPriorityPill tag={taskPriorityTag(row.priority, false)} />
           ) : null}
@@ -824,7 +856,7 @@ function MobileTask({
             </Text>
           ) : null}
         </Pressable>
-        {row.badgeKind === "needs_you" ? (
+        {!canStart ? null : row.badgeKind === "needs_you" ? (
           <FocusBadgePill kind={row.badgeKind} inLineup={row.inRoster} />
         ) : (
           <Pressable
@@ -884,6 +916,14 @@ function MobileTask({
           </Pressable>
         ) : null}
       </View>
+      {task && showDetails ? (
+        <FactoryTaskSheet
+          task={task}
+          environmentId={run?.environmentId ?? environmentId}
+          onClose={() => setShowDetails(false)}
+          onOpen={actions.onOpen}
+        />
+      ) : null}
       {failure ? (
         <Text accessibilityLiveRegion="polite" className="pb-2 text-xs text-danger-foreground">
           {failure}
@@ -948,25 +988,29 @@ function DoneTasks({
                 thread.environmentId === (node.environmentId ?? environmentId),
             ),
         )
-        .map((node) => (
-          <Pressable
-            key={node.id}
-            accessibilityRole="button"
-            className="min-h-[44px] justify-center px-2 active:bg-secondary"
-            onPress={() =>
-              navigation.navigate("TaskGraph", { environmentId, nodeId: node.id, explicit: true })
-            }
-          >
-            <Text numberOfLines={1} className="text-sm text-foreground">
-              {node.landmark || node.title}
-            </Text>
-            {node.threadTitle && node.threadTitle !== node.title && (
-              <Text numberOfLines={1} className="text-xs text-foreground-muted">
-                {node.threadTitle}
+        .map((node) => {
+          const task = nodeRun(node);
+          return (
+            <Pressable
+              key={node.id}
+              accessibilityRole="button"
+              className="min-h-[44px] justify-center px-2 active:bg-secondary"
+              onPress={() =>
+                navigation.navigate("TaskGraph", { environmentId, nodeId: node.id, explicit: true })
+              }
+            >
+              <Text numberOfLines={1} className="text-sm text-foreground">
+                {node.landmark || node.title}
               </Text>
-            )}
-          </Pressable>
-        ))}
+              {task ? <TurnProgress task={task} /> : null}
+              {node.threadTitle && node.threadTitle !== node.title && (
+                <Text numberOfLines={1} className="text-xs text-foreground-muted">
+                  {node.threadTitle}
+                </Text>
+              )}
+            </Pressable>
+          );
+        })}
       {page.error || (next && next !== cursor) ? (
         <Pressable
           accessibilityRole="button"

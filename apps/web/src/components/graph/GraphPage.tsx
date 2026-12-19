@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { useFactoryLineup } from "../../hooks/useFactoryRoster";
 import { useTaskPages } from "../../hooks/useTaskPages";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
@@ -64,7 +64,7 @@ function useGraphCommands(
         title: gt`Couldn’t confirm the task update`,
         description: isFocusRequestError(failure)
           ? failure.message
-          : gt`Check the latest graph before trying again.`,
+          : gt`Refresh Factory before trying again.`,
       });
     }
     return null;
@@ -72,7 +72,7 @@ function useGraphCommands(
   return { environmentId, busy, readOnly, submit };
 }
 
-/** The one toolbar row of the Graph. It is also the window's drag area in the desktop app. */
+/** The one Factory toolbar. It is also the window's drag area in the desktop app. */
 function GraphBar({ children }: { children: React.ReactNode }) {
   return (
     <WorkspacePageHeader
@@ -81,7 +81,7 @@ function GraphBar({ children }: { children: React.ReactNode }) {
       className="@container/bar gap-2 border-b border-border/70"
     >
       <h1 className="sr-only">
-        <T>Graph</T>
+        <T>Factory</T>
       </h1>
       {children}
     </WorkspacePageHeader>
@@ -90,6 +90,10 @@ function GraphBar({ children }: { children: React.ReactNode }) {
 
 export function GraphPage() {
   const search = useSearch({ from: "/_chat/graph" });
+  // The route validator predates task links. Read the public alias before falling back to node.
+  const task = useLocation({
+    select: (location) => new URLSearchParams(location.searchStr).get("task"),
+  });
   const preferred = useAtomValue(defaultGraphEnvironmentAtom);
   const servers = useAtomValue(focusEnvironment.servers);
   const environmentId = search.env
@@ -108,7 +112,7 @@ export function GraphPage() {
         <GraphSession
           key={environmentId}
           environmentId={environmentId}
-          selected={search.node ?? null}
+          selected={task && /^[a-zA-Z0-9_-]{1,128}$/.test(task) ? task : (search.node ?? null)}
         />
       </div>
     </SidebarInset>
@@ -129,7 +133,7 @@ function GraphSession({
     void navigate({
       to: "/graph",
       // The cluster in the link stays while tasks are picked inside it.
-      search: (previous) => ({ ...previous, env, node }),
+      search: (previous) => ({ ...previous, env, node, task: undefined }),
       replace: true,
       state: (prev) => ({ ...prev, graphReturnOnEscape: false }),
     });
@@ -149,7 +153,7 @@ function GraphSession({
             variant="ghost-muted"
             size="icon-sm"
             className="[-webkit-app-region:no-drag]"
-            aria-label={gt`Close graph`}
+            aria-label={gt`Close Factory`}
             onClick={leave}
           >
             <XIcon />
@@ -172,7 +176,7 @@ function GraphSession({
               <T>Loading tasks…</T>
             </>
           ) : (
-            <T>Connect to a server with Check-In to view the graph.</T>
+            <T>Connect to a server with Check-In to view Factory.</T>
           )}
         </div>
       </>
@@ -234,7 +238,12 @@ function PagedGraph({
   );
   const results = useTaskPages({ environmentId, q, status: "all" }, q ? "" : null);
   const initial = selected ? memoGraphIndex(data).tasks.get(selected) : null;
-  const needsDetail = !!selected && (!initial || initial.detailLoaded === false);
+  // Summary rows can carry the turn count without the thread references.
+  const needsDetail =
+    !!selected &&
+    (!initial ||
+      initial.detailLoaded === false ||
+      (initial.turnsTotal ?? 0) > (initial.turns?.length ?? 0));
   const detail = useEnvironmentQuery(
     needsDetail && selected
       ? focusEnvironment.getTask({ environmentId, input: { environmentId, nodeId: selected } })
@@ -306,7 +315,7 @@ function PagedGraph({
         onOpenChat={openChat}
         onOpenManager={openManager}
         onClose={onClose}
-        selected={needsDetail && !detail.data ? null : selected}
+        selected={!initial && !detail.data ? null : selected}
       />
       {needsDetail && !detail.data ? (
         <div role="status" className="flex shrink-0 items-center justify-center gap-2 p-2 text-xs">

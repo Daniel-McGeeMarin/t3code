@@ -13,7 +13,6 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../../test/render";
-import { SharedTooltipProvider } from "../../ui/shared-tooltip";
 import type { GraphCommands } from "../GraphControls";
 import { FilterBar, TrashBin } from "./Controls";
 import type { AstraGraphViewProps } from "./AstraGraphView";
@@ -25,7 +24,8 @@ import { FleetBanner } from "./FleetBanner";
 import { buildFlow, type AstraFilter } from "./flow";
 import { FounderOverrideCard } from "./FounderOverrides";
 import { RunStateBadge, TurnsBadge, TurnTimeline } from "./TaskRun";
-import { DeadlineClock, Timeline } from "./Timeline";
+import { FactoryList } from "./FactoryList";
+import { TurnStatusView } from "./TurnStatusView";
 
 const stamp = "2026-12-14T16:00:00Z";
 const environmentId = EnvironmentId.make("machine");
@@ -168,7 +168,7 @@ function commands(readOnly = false) {
   return { submit, commands: graphCommands };
 }
 
-it("restores a task from the graph recycle bin", async () => {
+it("restores a task from the Factory recycle bin", async () => {
   const { submit, commands: graphCommands } = commands();
   const data = graph([]);
   const trashed = task("old", { title: "Old task", status: "trashed" });
@@ -561,7 +561,65 @@ it("leaves unlaunchable off the strip while only Check-In can be counted", async
     .toHaveAttribute("data-factory-strip", "ok");
 });
 
-it("separates Needs you from Factory running and filters by owner", async () => {
+it("opens live turns and inspects shipping without resuming a past chat", async () => {
+  const { commands: api, submit } = commands();
+  const pick = vi.fn();
+  const onOpenChat = vi.fn();
+  const shipping = task("release", {
+    state: "waiting_release",
+    autonomy: "auto",
+    turns: [turn(1, "execute", { ending: "ship" })],
+    waitFor: { target: "prod_live", afterWaitItems: ["Verify rollout"] },
+  });
+  const data = graph([
+    shipping,
+    { ...raised, turns: [turn(1, "plan"), turn(2, "execute", { ending: "needs_human" })] },
+  ]);
+  const index = graphIndex(data);
+  const filter = {
+    allOwners: false,
+    coreOnly: false,
+    includeParked: true,
+    domainScope: "factory",
+  } as const;
+  const flow = buildFlow(data, index, filter, Date.parse(stamp));
+  await using screen = await render(
+    <>
+      <FactoryList
+        flow={flow}
+        selected={null}
+        now={stamp}
+        commands={api}
+        pick={pick}
+        onOpenChat={onOpenChat}
+        roster={{ size: 1, filled: 0, emptySlots: 1, keys: new Set(), offKeys: new Set() }}
+        toggleLineup={vi.fn()}
+        reset={vi.fn()}
+        filter={filter}
+      />
+      <TurnStatusView
+        node={shipping}
+        commands={api}
+        locked={false}
+        blockers={[]}
+        index={index}
+        onPick={pick}
+      />
+    </>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "release", exact: true }));
+  expect(pick).toHaveBeenCalledExactlyOnceWith("release");
+  expect(onOpenChat).not.toHaveBeenCalled();
+  await expect.element(screen.getByText("Verify rollout")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Turns for release" }));
+  await userEvent.click(screen.getByRole("button", { name: /^Turn #1 execute/ }));
+  expect(onOpenChat).toHaveBeenCalledExactlyOnceWith({ environmentId, threadId: "thread-1" });
+  await userEvent.click(screen.getByRole("button", { name: raised.title, exact: true }));
+  expect(onOpenChat).toHaveBeenLastCalledWith({ environmentId, threadId: "thread-2" });
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("separates Needs You, My Crafts and active work and filters by owner", async () => {
   const data = graph(
     [
       raised,
@@ -587,36 +645,30 @@ it("separates Needs you from Factory running and filters by owner", async () => 
   await using screen = await render(
     <div className="flex h-[720px] w-[1300px] flex-col">
       <FilterBar flow={flow} filter={filter} change={change} />
-      <SharedTooltipProvider>
-        <DeadlineClock value={stamp}>
-          <Timeline
-            flow={flow}
-            selected={null}
-            pick={vi.fn()}
-            chat={vi.fn()}
-            roster={{ size: 4, filled: 0, emptySlots: 4, keys: new Set(), offKeys: new Set() }}
-            toggleLineup={vi.fn()}
-            readOnly={false}
-            busy={false}
-            reset={vi.fn()}
-            filter={filter}
-          />
-        </DeadlineClock>
-      </SharedTooltipProvider>
+      <FactoryList
+        flow={flow}
+        selected={null}
+        pick={vi.fn()}
+        commands={commands().commands}
+        now={stamp}
+        onOpenChat={vi.fn()}
+        roster={{ size: 4, filled: 0, emptySlots: 4, keys: new Set(), offKeys: new Set() }}
+        toggleLineup={vi.fn()}
+        reset={vi.fn()}
+        filter={filter}
+      />
     </div>,
   );
 
-  const needsYou = screen.getByRole("group", { name: /^Needs you/ });
-  const running = screen.getByRole("group", { name: /^Factory running/ });
-  await expect.element(needsYou.getByText("1 escalated")).toBeVisible();
-  await expect.element(running.getByText("1 running")).toBeVisible();
-  // The escalation leads Needs you, and carries the gate's question on the card.
+  const needsYou = screen.getByRole("group", { name: /^Needs You/ });
+  const running = screen.getByRole("group", { name: /^Active & Shipping/ });
+  const crafts = screen.getByRole("group", { name: "My Crafts" });
   expect(
     needsYou
       .getByRole("article")
       .elements()
       .map((card) => card.getAttribute("data-task-card")),
-  ).toEqual(["raised", "mine"]);
+  ).toEqual(["raised"]);
   await expect.element(needsYou.getByText("Tests fail on main. Retry or hand over?")).toBeVisible();
   expect(
     running
@@ -627,7 +679,7 @@ it("separates Needs you from Factory running and filters by owner", async () => 
   // An autonomous task takes no lineup seat once the Factory launches it.
   await expect.element(running.getByRole("button", { name: /lineup/i })).not.toBeInTheDocument();
   await expect
-    .element(needsYou.getByRole("button", { name: "Add Decide the pricing page to the lineup" }))
+    .element(crafts.getByRole("button", { name: "Add Decide the pricing page to the lineup" }))
     .toBeVisible();
 
   await userEvent.click(screen.getByRole("button", { name: /^Escalated\s*1$/ }));

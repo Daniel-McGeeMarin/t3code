@@ -1,5 +1,6 @@
-// oxlint-disable t3code/no-untranslated-copy -- Astra graph uses English copy.
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import {
+  activeTurn,
   orderedTurns,
   starterTurnName,
   taskStateName,
@@ -53,6 +54,105 @@ const stateIcon: Partial<Record<FactoryTaskState, LucideIcon>> = {
 };
 
 type RunState = TaskRun & Partial<Pick<FactoryTaskSnapshot, "sleepUntil" | "waitFor">>;
+
+const destinations = { merged: "Merge", dev_live: "Dev", prod_live: "Prod" };
+
+export function TurnProgressBar({
+  task,
+  compact = false,
+  className,
+}: {
+  task: RunState & Partial<Pick<FactoryTaskSnapshot, "starterTurn">>;
+  compact?: boolean;
+  className?: string;
+}) {
+  const { state, waitFor } = task;
+  const turns = orderedTurns(task);
+  const current = task.activeAgent ?? activeTurn(task);
+  const last = current ?? turns.findLast((turn) => turn.state !== "queued");
+  const running = state === "running";
+  const count = Math.max(task.turnsTotal ?? 0, last?.turnSeq ?? 0, running ? 1 : 0);
+  const completed = Math.max(0, count - (running || (current && state !== "done") ? 1 : 0));
+  const total = count === 1 ? "1 turn" : `${count} turns`;
+  const phase =
+    state === "waiting_release"
+      ? waitFor
+        ? `Shipping → ${destinations[waitFor.target]}`
+        : "Shipping"
+      : state === "waiting_human"
+        ? "Needs you"
+        : state
+          ? taskStateName[state]
+          : "No turns";
+  const label = running
+    ? `Turn ${last?.turnSeq ?? count} · ${last?.role ?? task.starterTurn ?? "Running"}`
+    : state === "done" || !state
+      ? total
+      : count
+        ? `${total} · ${phase}`
+        : phase;
+  const color =
+    state === "waiting_human"
+      ? "text-warning-foreground"
+      : state === "waiting_release"
+        ? "text-cluster-sky"
+        : running
+          ? "text-info-foreground"
+          : "text-muted-foreground";
+  const showPhase = state && state !== "done" && state !== "trashed";
+  return (
+    <span
+      data-turn-progress={state ?? "unknown"}
+      className={cn(
+        "flex min-w-0 flex-col gap-1.5 tabular-nums",
+        compact ? "text-2xs" : "text-xs font-medium",
+        color,
+        className,
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-1">
+        {state === "sleeping" && <MoonIcon aria-hidden className="size-3 shrink-0" />}
+        <span className="truncate">{label}</span>
+      </span>
+      <span
+        aria-hidden
+        className={cn(
+          "flex items-stretch gap-0.5 overflow-hidden rounded-full bg-foreground/6",
+          compact ? "h-1" : "h-1.5",
+        )}
+      >
+        {completed > 0 && (
+          <svg
+            viewBox="0 0 100 1"
+            preserveAspectRatio="none"
+            className="h-full min-w-0 flex-1 text-success-foreground/60"
+            data-completed-turns={completed}
+          >
+            <path
+              d="M0 .5H100"
+              stroke="currentColor"
+              pathLength={completed}
+              strokeDasharray=".93 .07"
+            />
+          </svg>
+        )}
+        {showPhase && (
+          <span
+            className={cn(
+              "min-w-5 rounded-full bg-current",
+              running && "motion-safe:animate-pulse",
+              !running && state !== "waiting_release" && state !== "waiting_human" && "opacity-45",
+            )}
+            style={{
+              width: `${100 / (completed + 1)}%`,
+              animationIterationCount: running ? 3 : undefined,
+            }}
+          />
+        )}
+      </span>
+    </span>
+  );
+}
 
 /**
  * The Factory's own state of a task, with what it waits on: the hour a sleeper wakes, or
@@ -213,13 +313,20 @@ export function TurnTimeline({
 /** The turn timeline under its own heading, for a panel of labeled sections. */
 export function TurnHistory(props: Parameters<typeof TurnTimeline>[0]) {
   const count = props.task.turns?.length ?? 0;
-  if (!count) return null;
+  const total = Math.max(count, props.task.turnsTotal ?? 0);
+  if (!total && !props.task.state) return null;
   return (
     <section className="min-w-0 space-y-2">
       <h3 className="text-xs font-medium text-muted-foreground">
-        Turns <span className="tabular-nums">{count}</span>
+        Turns <span className="tabular-nums">{total}</span>
       </h3>
-      <TurnTimeline {...props} className="-mx-1.5" />
+      {count ? (
+        <TurnTimeline {...props} className="-mx-1.5" />
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          {props.task.turnsTotal ? "Turn details unavailable." : "No turns yet."}
+        </p>
+      )}
     </section>
   );
 }
@@ -230,11 +337,11 @@ type WaitTask = Partial<Pick<FactoryTaskSnapshot, "state" | "waitFor" | "waitDea
  * What a shipped task waits for before it counts as finished: the release it watches, how
  * long it will wait, and the checks the next turn runs once the release lands.
  */
-export function WaitFor({ task }: { task: WaitTask }) {
+export function WaitFor({ task, compact = false }: { task: WaitTask; compact?: boolean }) {
   const wait = task.waitFor;
   if (!wait) return null;
   const waiting = task.state === "waiting_release";
-  const deadline = task.waitDeadlineAt ? focusTime(task.waitDeadlineAt, true) : "";
+  const deadline = !compact && task.waitDeadlineAt ? focusTime(task.waitDeadlineAt, true) : "";
   const items = wait.afterWaitItems ?? [];
   return (
     <section
@@ -263,7 +370,7 @@ export function WaitFor({ task }: { task: WaitTask }) {
           >
             Deadline {deadline}
           </time>
-        ) : wait.deadlineHours !== undefined ? (
+        ) : !task.waitDeadlineAt && wait.deadlineHours !== undefined ? (
           <span className="ms-auto text-2xs text-muted-foreground tabular-nums">
             Up to {wait.deadlineHours}h
           </span>
@@ -272,7 +379,7 @@ export function WaitFor({ task }: { task: WaitTask }) {
       {items.length ? (
         <div className="space-y-1">
           <p className="text-2xs font-medium text-muted-foreground">
-            Then{wait.afterWaitRole ? `, in a ${wait.afterWaitRole} turn` : ""}
+            Rollout checklist{wait.afterWaitRole ? `, in a ${wait.afterWaitRole} turn` : ""}
           </p>
           <ul className="space-y-1">
             {items.map((item, at) => (
@@ -297,19 +404,21 @@ type StartTask = Partial<Pick<FactoryTaskSnapshot, "state" | "starterTurn" | "au
 
 /** How a task begins: the role of its first turn, and whether the Factory starts it unasked. */
 export function StarterMeta({ task }: { task: StartTask }) {
-  if (!task.state || task.autoStart === undefined) return null;
+  if (!task.state || (task.autoStart === undefined && !task.starterTurn)) return null;
   const starter = task.starterTurn ?? "blank";
   return (
     <>
       <span data-starter-turn={starter} className={cn(pill, quiet)}>
         Starts with {starterTurnName[starter].toLowerCase()}
       </span>
-      <span
-        data-auto-start={task.autoStart ? "on" : "off"}
-        className={cn(pill, task.autoStart ? "bg-info/10 text-info-foreground" : quiet)}
-      >
-        Auto-start {task.autoStart ? "on" : "off"}
-      </span>
+      {task.autoStart !== undefined && (
+        <span
+          data-auto-start={task.autoStart ? "on" : "off"}
+          className={cn(pill, task.autoStart ? "bg-info/10 text-info-foreground" : quiet)}
+        >
+          Auto-start {task.autoStart ? "on" : "off"}
+        </span>
+      )}
     </>
   );
 }

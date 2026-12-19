@@ -30,7 +30,7 @@ import { useSidebarMobile } from "../ui/sidebar";
 
 const DISMISSALS_KEY = "t3code:pipeline-health-dismissals:v2";
 const frame =
-  "mx-1 mb-1.5 overflow-hidden rounded-md border border-status-attention/30 isolate bg-sidebar pipeline-surface";
+  "mx-1 mb-1.5 overflow-hidden rounded-md border border-sidebar-border isolate bg-sidebar pipeline-surface";
 const focusRing =
   "outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
@@ -39,7 +39,7 @@ const loadedGraph = (result: AsyncResult.AsyncResult<FactoryGraphResponse, unkno
   Option.getOrNull(AsyncResult.value(result));
 
 /**
- * The delivery pipeline's work that waits on a person, under the fire strip on every tab: one
+ * Factory work that waits on a person, under the fire strip on every tab: one
  * amber line that opens its tasks in place, each a click from its chat. Amber and never crimson,
  * because nothing here is a customer incident. Tasks an agent is shipping unattended stay out of
  * it, so with nothing waiting it renders nothing, unless the checks themselves went quiet.
@@ -50,7 +50,7 @@ export function PipelineHealthStrip() {
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const servers = useAtomValue(focusEnvironment.servers);
   const environmentId = useAtomValue(defaultGraphEnvironmentAtom);
-  // The same cached query the Graph page reads. The sidebar already keeps it warm.
+  // The same cached query the Factory page reads. The sidebar already keeps it warm.
   const graph = useEnvironmentQuerySelector(
     environmentId ? focusEnvironment.graph({ environmentId }) : null,
     loadedGraph,
@@ -88,12 +88,12 @@ export function PipelineHealthStrip() {
         : first!.title;
   return (
     <section
-      aria-label={gt`Pipeline tasks waiting on you`}
+      aria-label={gt`Factory tasks waiting on you`}
       data-pipeline-health-strip="waiting"
       data-thread-selection-safe
       className={frame}
     >
-      <div className="flex h-6 items-stretch">
+      <div className="flex h-7 items-stretch">
         <button
           type="button"
           aria-expanded={expanded}
@@ -105,22 +105,22 @@ export function PipelineHealthStrip() {
           )}
           onClick={() => setExpanded(!expanded)}
         >
-          <TriangleAlertIcon aria-hidden className="size-3 shrink-0 text-status-attention" />
-          <span className="shrink-0 font-medium text-status-attention">
-            <T>Pipeline</T>
+          <span className="shrink-0 font-medium text-sidebar-foreground">
+            <T>Factory</T>
           </span>
           <span
             data-pipeline-count=""
-            className={cn(
-              "shrink-0 rounded-sm px-1 font-mono text-2xs/4 font-medium tabular-nums",
-              waiting.some((row) => row.blocking)
-                ? "bg-status-attention text-background"
-                : "bg-status-attention/15 text-status-attention",
-            )}
+            className="shrink-0 rounded-md bg-status-attention/12 px-1.5 text-2xs/4 font-semibold text-status-attention tabular-nums"
           >
             {waiting.length}
           </span>
-          <span className="min-w-0 flex-1 truncate text-sidebar-muted-foreground" dir="auto">
+          <span aria-hidden className="text-sidebar-muted-foreground/60">
+            ·
+          </span>
+          <span
+            className="min-w-0 flex-1 truncate text-sidebar-muted-foreground tabular-nums"
+            dir="auto"
+          >
             {preview}
           </span>
           <ChevronDownIcon
@@ -132,15 +132,15 @@ export function PipelineHealthStrip() {
           />
         </button>
         <SharedTooltipTrigger
-          label={gt`Open Pipeline in Graph`}
+          label={gt`Open Factory`}
           side="right"
           render={
             <button
               type="button"
-              aria-label={gt`Open Pipeline in Graph`}
+              aria-label={gt`Open Factory`}
               data-pipeline-graph=""
               className={cn(
-                "inline-flex w-6 shrink-0 items-center justify-center border-s border-status-attention/20 text-status-attention/80 hover:bg-status-attention/10 hover:text-status-attention",
+                "inline-flex w-6 shrink-0 items-center justify-center border-s border-sidebar-border text-sidebar-muted-foreground hover:bg-status-attention/10 hover:text-status-attention",
                 focusRing,
               )}
               onClick={(event) => {
@@ -155,8 +155,8 @@ export function PipelineHealthStrip() {
         </SharedTooltipTrigger>
       </div>
       {expanded ? (
-        <div id={listId} className="bg-inherit border-t border-status-attention/20">
-          <ul className="bg-inherit max-h-[min(40dvh,18rem)] divide-y divide-status-attention/10 overflow-y-auto">
+        <div id={listId} className="bg-inherit border-t border-sidebar-border">
+          <ul className="bg-inherit max-h-[min(40dvh,18rem)] divide-y divide-sidebar-border/70 overflow-y-auto">
             {waiting.map((row) => (
               <WaitingRow
                 key={row.task.id}
@@ -167,9 +167,9 @@ export function PipelineHealthStrip() {
               />
             ))}
           </ul>
-          <div className="bg-inherit flex min-h-6 items-center justify-between gap-2 border-t border-status-attention/20 px-2 py-1 text-2xs text-sidebar-muted-foreground">
+          <div className="bg-inherit flex min-h-6 items-center justify-between gap-2 border-t border-sidebar-border px-2 py-1 text-2xs text-sidebar-muted-foreground">
             <InlineButton tone="muted" data-pipeline-open-all="" onClick={() => openGraph()}>
-              <T>Open all in Pipeline graph</T>
+              <T>Open all in Factory</T>
             </InlineButton>
             {autoFixing > 0 ? (
               <span data-pipeline-auto-fixing="" className="min-w-0 truncate">
@@ -238,7 +238,7 @@ function WaitingRow({
         // Nothing has been started for it yet, so it opens where a chat can be.
         <button
           type="button"
-          aria-label={gt`${{ title }}: ${{ status: label }}. Open it in the graph`}
+          aria-label={gt`${{ title }}: ${{ status: label }}. Open it in Factory`}
           className={className}
           onClick={() => onOpenTask(task.id)}
         >
@@ -280,7 +280,7 @@ function ChecksDownNotice({ notice, onHide }: { notice: PipelineNotice; onHide: 
   // The server names what it could not read. That is the one detail worth a hover here.
   const reason = unreadable?.detail || unreadable?.summary;
   const label = <span className="min-w-0 flex-1 truncate font-medium text-status-attention" />;
-  const text = health.stale ? gt`Pipeline checks stopped` : gt`Pipeline report unreadable`;
+  const text = health.stale ? gt`Factory checks stopped` : gt`Factory report unreadable`;
   return (
     <div
       role="status"
@@ -298,7 +298,7 @@ function ChecksDownNotice({ notice, onHide }: { notice: PipelineNotice; onHide: 
       <Button
         variant="ghost-warning"
         size="icon-tiny"
-        aria-label={gt`Hide the pipeline warning until it changes`}
+        aria-label={gt`Hide the Factory warning until it changes`}
         onClick={onHide}
       >
         <XIcon className="size-3" />

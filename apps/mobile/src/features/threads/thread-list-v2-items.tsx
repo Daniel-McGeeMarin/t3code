@@ -14,6 +14,10 @@ import {
   getThreadListV2RowAppearance,
 } from "./thread-list-v2-row-appearance";
 import { RowPressable } from "../../components/ui/RowPressable";
+import { FactoryTaskSheet, TurnProgress } from "./FactoryTurns";
+import { currentChat, runLabel, showTaskStatus } from "./factoryRun";
+import { useFactoryRun } from "./useFactoryRun";
+import type { OpenThread } from "../home/HostPressurePill";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
@@ -1139,6 +1143,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly onRosterAction?: ((key: string, action: FactoryRosterAction) => void) | undefined;
   /** Set on Factory rows. They trade the Chats list's pin, priority and settle for lineup controls. */
   readonly factory?: FactoryRowState | undefined;
+  readonly onOpenTurn?: OpenThread;
   /** A review's overview or a waiting reason, drawn at the foot of the card. */
   readonly focusFooter?: ThreadListV2FocusFooter | undefined;
   /** Pins a queued Factory row to the top of the queue, or unpins it. */
@@ -1252,7 +1257,25 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   });
   const dormant = useSwipeRowDormant(props.activationKey);
 
-  const selectThread = () => onSelectThread(thread);
+  const run = useFactoryRun(
+    !factory || props.preview
+      ? null
+      : rosterKey?.startsWith("node:")
+        ? rosterKey.slice(5)
+        : { environmentId: thread.environmentId, threadId: thread.id },
+  );
+  const [inspecting, setInspecting] = useState<string | null>(null);
+  const selectThread = () => {
+    if (run && showTaskStatus(run.task)) return setInspecting(run.task.id);
+    const current = run && currentChat(run.task, run.environmentId);
+    if (
+      current &&
+      props.onOpenTurn &&
+      (current.threadId !== thread.id || current.environmentId !== thread.environmentId)
+    )
+      return props.onOpenTurn(current);
+    onSelectThread(thread);
+  };
   const { providerStack, providerIconUrl } = useMemo(() => {
     const provider = props.providers?.find(
       (candidate) =>
@@ -1294,10 +1317,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     ids.has(thread.environmentId),
   );
   const syncing = !props.preview && liveSyncing;
+  const badgeKind =
+    run && showTaskStatus(run.task) && props.focusBadgeKind !== "approval"
+      ? undefined
+      : props.focusBadgeKind;
   const focusBadge =
-    props.focusBadgeKind &&
-    (lineupState || props.focusBadgeKind === "needs_you" || props.focusBadgeKind === "approval")
-      ? focusBadgeLabel(props.focusBadgeKind, m)
+    badgeKind && (lineupState || badgeKind === "needs_you" || badgeKind === "approval")
+      ? focusBadgeLabel(badgeKind, m)
       : null;
   const statusEntry =
     focusBadge && status !== "failed" && status !== "limited"
@@ -1370,7 +1396,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const headedAccessibilityLabel = props.outline?.heading
     ? `${props.outline.heading}, ${threadAccessibilityLabel}`
     : threadAccessibilityLabel;
-  const { focusFooter } = props;
+  const focusFooter = run && showTaskStatus(run.task) ? undefined : props.focusFooter;
   const briefSummary = useFocusBriefSummary(focusFooter);
   // The footer is drawn inside the row, so the row reads it out as well.
   const footerAccessibilityLabel = briefSummary
@@ -1380,9 +1406,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     : focusFooter
       ? focusRowLabel(focusFooter.row, m)
       : null;
-  const rowAccessibilityLabel = footerAccessibilityLabel
-    ? `${headedAccessibilityLabel}, ${footerAccessibilityLabel}`
-    : headedAccessibilityLabel;
+  const rowAccessibilityLabel = [
+    headedAccessibilityLabel,
+    run && runLabel(run.task),
+    footerAccessibilityLabel,
+  ]
+    .filter(Boolean)
+    .join(", ");
 
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const markThreadUnread = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
@@ -2120,7 +2150,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     (highPriorityRow && !lineupState) ||
     hostPressure ||
     (props.taskPriority && !lineupState) ||
-    props.focusBadgeKind ||
+    badgeKind ||
     lineupDone ||
     showsQueuePin ||
     rosterAction,
@@ -2195,8 +2225,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 weight="semibold"
               />
             ) : null}
-            <FocusBadgePill kind={props.focusBadgeKind} inLineup={!!lineupState} />
-            {lineupDone ? (
+            <FocusBadgePill kind={badgeKind} inLineup={!!lineupState} />
+            {lineupDone && run?.task.state !== "done" ? (
               <Text
                 numberOfLines={1}
                 className="shrink-0 overflow-hidden rounded bg-adaptive-emerald-700-300/15 px-1.5 py-px text-[11px] leading-[15px] font-t3-medium text-adaptive-emerald-700-300"
@@ -2403,6 +2433,15 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       ? { ...rowAppearance.style, backgroundColor: theme["--color-thread-hover"] }
       : rowAppearance.style;
 
+  const inspect = run ? { name: "turns", label: gt`Show task and turns` } : null;
+  const progress =
+    run && !selectionMode ? (
+      <TurnProgress task={run.task} onPress={() => setInspecting(run.task.id)} />
+    ) : null;
+  const sheet =
+    run && !selectionMode && inspecting === run.task.id ? (
+      <FactoryTaskSheet {...run} onOpen={props.onOpenTurn} onClose={() => setInspecting(null)} />
+    ) : null;
   const rowContent = (close: () => void) =>
     variant === "card" || props.outline ? (
       <RowPressable
@@ -2416,13 +2455,20 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         accessibilityLabel={rowAccessibilityLabel}
         accessibilityRole={selectionMode ? "checkbox" : "button"}
         accessibilityState={selectionMode ? { checked: multiSelected } : { selected }}
-        accessibilityActions={selectionMode ? undefined : cardAccessibilityActions}
+        accessibilityActions={
+          selectionMode
+            ? undefined
+            : inspect
+              ? [...cardAccessibilityActions, inspect]
+              : cardAccessibilityActions
+        }
         onAccessibilityAction={
           selectionMode
             ? undefined
             : (event) => {
                 if (event.nativeEvent.actionName === "approveReview") void handleSettle();
                 if (event.nativeEvent.actionName === "openPullRequests") handleOpenPullRequests();
+                if (event.nativeEvent.actionName === "turns" && run) setInspecting(run.task.id);
                 if (event.nativeEvent.actionName === "openIssues") handleOpenIssues();
                 if (event.nativeEvent.actionName === "dismissWoke") handleAcknowledgeWoke();
                 if (event.nativeEvent.actionName === "hostPressure" && hostPressure) {
@@ -2468,6 +2514,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           ) : (
             <View className={THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME}>{selectableCardContent}</View>
           )}
+          {progress ? (
+            <View className={sidebarPane ? undefined : THREAD_LIST_V2_ROW_FOOTER_CLASS_NAME}>
+              {progress}
+            </View>
+          ) : null}
           {focusFooter ? (
             // While selecting, a tap anywhere on the card picks it, the footer included.
             <View pointerEvents={selectionMode ? "none" : "auto"}>
@@ -2511,11 +2562,18 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         accessibilityLabel={rowAccessibilityLabel}
         accessibilityRole={selectionMode ? "checkbox" : "button"}
         accessibilityState={selectionMode ? { checked: multiSelected } : { selected }}
-        accessibilityActions={selectionMode ? undefined : slimAccessibilityActions}
+        accessibilityActions={
+          selectionMode
+            ? undefined
+            : inspect
+              ? [...slimAccessibilityActions, inspect]
+              : slimAccessibilityActions
+        }
         onAccessibilityAction={
           selectionMode
             ? undefined
             : (event) => {
+                if (event.nativeEvent.actionName === "turns" && run) setInspecting(run.task.id);
                 if (event.nativeEvent.actionName === "openIssues") handleOpenIssues();
                 if (event.nativeEvent.actionName === "dismissWoke") handleAcknowledgeWoke();
                 if (event.nativeEvent.actionName === "hostPressure" && hostPressure) {
@@ -2579,6 +2637,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             >
               {thread.title}
             </Text>
+            {progress}
             {!inFolder && providerNameLabel ? (
               <Text
                 className={cn(
@@ -2672,10 +2731,16 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     );
 
   if (props.preview || selectionMode || !canSwipe)
-    return <View style={rowAppearance.swipeContainerStyle}>{rowContent(() => {})}</View>;
+    return (
+      <View style={rowAppearance.swipeContainerStyle}>
+        {rowContent(() => {})}
+        {sheet}
+      </View>
+    );
 
   return (
     <View collapsable={false}>
+      {sheet}
       {customSnoozeOpen && (
         <CustomSnoozeSheet onClose={() => setCustomSnoozeOpen(false)} onSnooze={handleSnooze} />
       )}

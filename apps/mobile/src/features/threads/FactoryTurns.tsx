@@ -1,0 +1,390 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  activeTurn,
+  orderedTurns,
+  remainingMs,
+  replyAction,
+  starterTurnName,
+  turnEndingName,
+  turnsAlert,
+  waitTargetName,
+} from "@t3tools/client-runtime/state/factory-board";
+import { focusTime } from "@t3tools/client-runtime/state/focus";
+import { watchClock } from "@t3tools/client-runtime/state/war-room";
+import { MessageId, type ScopedThreadRef } from "@t3tools/contracts";
+import { useNavigation } from "@react-navigation/native";
+import { useGT } from "gt-react-native";
+import { useState } from "react";
+import { Pressable, ScrollView, View } from "react-native";
+
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { Sheet } from "../../components/ui/Sheet";
+import { cn } from "../../lib/cn";
+import { focusEnvironment } from "../../state/focus";
+import { useEnvironmentQuery } from "../../state/query";
+import {
+  needsRunDetail,
+  nodeRun,
+  runLabel,
+  turnDestination,
+  type FactoryRun,
+  type LocatedRun,
+} from "./factoryRun";
+import { requestThreadMessageJump } from "./threadMessageJump";
+import { useFactoryAction } from "./useFactoryAction";
+import { useOpenLinkedThread } from "./useOpenLinkedThread";
+import { useVisibleSecondClock } from "./use-visible-second-clock";
+
+export function TurnProgress({ task, onPress }: { task: FactoryRun; onPress?: () => void }) {
+  const gt = useGT();
+  const current = activeTurn(task);
+  const ticks = orderedTurns(task).slice(-6);
+  const label = runLabel(task);
+  const waiting = task.state === "waiting_human";
+  const pill = (
+    <View
+      className={cn(
+        "max-w-full flex-row items-center gap-1.5 self-start rounded-full px-2 py-1",
+        waiting ? "bg-adaptive-amber-700-300/15" : "bg-secondary",
+      )}
+    >
+      {ticks.length ? (
+        <View className="flex-row items-center gap-0.5">
+          {ticks.map((turn) => (
+            <View
+              key={turn.id}
+              className={cn(
+                "h-2 w-1 rounded-full",
+                turn.id === (task.activeAgent?.turnId ?? current?.id)
+                  ? "h-3 bg-primary"
+                  : turn.state === "ended"
+                    ? "bg-adaptive-emerald-700-300"
+                    : "bg-foreground-muted/40",
+              )}
+            />
+          ))}
+        </View>
+      ) : null}
+      <Text
+        numberOfLines={1}
+        className={cn(
+          "shrink text-xs font-t3-medium tabular-nums",
+          waiting ? "text-adaptive-amber-700-300" : "text-foreground",
+        )}
+      >
+        {label}
+      </Text>
+      {onPress ? (
+        <SymbolView name="chevron.down" size={10} tintColorClassName="accent-foreground-muted" />
+      ) : null}
+    </View>
+  );
+  return onPress ? (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={gt`${{ label }}. Show task and turns`}
+      onPress={onPress}
+      className="min-h-[44px] max-w-full justify-center self-start active:opacity-60"
+    >
+      {pill}
+    </Pressable>
+  ) : (
+    pill
+  );
+}
+
+function SleepCountdown({ until }: { until: string }) {
+  const gt = useGT();
+  const now = useVisibleSecondClock(true);
+  const remaining = remainingMs(until, now);
+  if (remaining === null) return null;
+  return (
+    <View className="gap-1">
+      <Text className="text-xl font-t3-bold tabular-nums">
+        {remaining ? gt`Wakes in ${{ time: watchClock(remaining) }}` : gt`Wake time reached`}
+      </Text>
+      <Text className="text-sm text-foreground-muted">{focusTime(until, true)}</Text>
+    </View>
+  );
+}
+
+interface DetailsProps extends LocatedRun {
+  readonly readOnly: boolean;
+  readonly busy: boolean;
+  readonly submit: ReturnType<typeof useFactoryAction>["submit"];
+  readonly onOpen: (ref: ScopedThreadRef) => void;
+}
+
+function FactoryQuestion({ task, environmentId, readOnly, busy, submit }: DetailsProps) {
+  const gt = useGT();
+  const [text, setText] = useState("");
+  const reply = async (option?: string) => {
+    const input = replyAction(environmentId, task.id, { option, text });
+    if (input && (await submit(input))) setText("");
+  };
+  return (
+    <View className="gap-2">
+      <Text selectable className="text-base font-t3-medium">
+        {task.humanQuestion || gt`The agent is waiting on your answer.`}
+      </Text>
+      {task.humanRecommended ? (
+        <Text selectable className="text-sm text-adaptive-amber-700-300">
+          {gt`Recommended · ${{ answer: task.humanRecommended }}`}
+        </Text>
+      ) : null}
+      {!readOnly ? (
+        <AppTextInput
+          accessibilityLabel={gt`Reply to the agent`}
+          placeholder={gt`Reply to the agent`}
+          value={text}
+          onChangeText={setText}
+          editable={!busy}
+          multiline
+        />
+      ) : null}
+      {task.humanOptions?.map((option) => (
+        <Button
+          key={option}
+          label={option}
+          fullWidth
+          disabled={busy || readOnly}
+          tone={option === task.humanRecommended ? "primary" : "secondary"}
+          onPress={() => void reply(option)}
+        />
+      ))}
+      {!readOnly && (text.trim() || !task.humanOptions?.length) ? (
+        <Button
+          label={gt`Send reply`}
+          fullWidth
+          disabled={busy || !text.trim()}
+          onPress={() => void reply()}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+export function FactoryTaskDetails(props: DetailsProps) {
+  const gt = useGT();
+  const { task, environmentId, readOnly, busy, submit, onOpen } = props;
+  const turns = [...orderedTurns(task)].reverse();
+  const agent = task.activeAgent;
+  const warning = turnsAlert(task);
+  const wait = task.waitFor;
+  const openTurn = (ref: ScopedThreadRef, bookmark?: string | null) => {
+    if (bookmark) requestThreadMessageJump(scopedThreadKey(ref), MessageId.make(bookmark));
+    onOpen(ref);
+  };
+  return (
+    <View className="gap-3">
+      <View className="flex-row flex-wrap items-center gap-2">
+        <TurnProgress task={task} />
+        {warning ? (
+          <Text className="text-xs font-t3-medium text-adaptive-amber-700-300">
+            {warning.label}
+          </Text>
+        ) : null}
+      </View>
+      {task.state === "waiting_release" ? (
+        <View className="gap-2">
+          <Text className="text-base font-t3-bold">
+            {wait
+              ? gt`Target · ${{ target: waitTargetName[wait.target] }}`
+              : gt`Waiting on release`}
+          </Text>
+          <Text className="text-sm tabular-nums text-foreground-muted">
+            {task.waitDeadlineAt
+              ? gt`Deadline · ${{ time: focusTime(task.waitDeadlineAt, true) }}`
+              : wait?.deadlineHours != null
+                ? gt`Deadline · ${{ hours: wait.deadlineHours }}h`
+                : gt`No deadline set`}
+          </Text>
+          {wait?.afterWaitRole || wait?.afterWaitItems?.length ? (
+            <Text className="pt-1 text-sm font-t3-bold">
+              {wait.afterWaitRole
+                ? gt`Next turn · ${{ role: starterTurnName[wait.afterWaitRole] }}`
+                : gt`After release`}
+            </Text>
+          ) : null}
+          {wait?.afterWaitItems?.map((item) => (
+            <View key={item} className="flex-row items-start gap-2">
+              <View className="mt-2 size-1.5 rounded-full bg-foreground-muted" />
+              <Text selectable className="flex-1 text-sm leading-5">
+                {item}
+              </Text>
+            </View>
+          ))}
+        </View>
+      ) : task.state === "sleeping" ? (
+        <View className="gap-2">
+          {task.sleepUntil ? <SleepCountdown until={task.sleepUntil} /> : null}
+          {task.sleepReason ? (
+            <Text selectable className="text-sm leading-5">
+              {task.sleepReason}
+            </Text>
+          ) : null}
+          {!readOnly ? (
+            <Button
+              label={gt`Wake now`}
+              tone="primary"
+              loading={busy}
+              onPress={() => void submit({ environmentId, action: "wake_task", taskId: task.id })}
+            />
+          ) : null}
+        </View>
+      ) : task.state === "waiting_human" ? (
+        <FactoryQuestion key={task.humanQuestion} {...props} />
+      ) : task.state === "ready" || task.state === "unstarted" ? (
+        <View className="gap-2">
+          <Text className="text-sm font-t3-bold">{gt`Brief`}</Text>
+          <Text selectable className="text-[15px] leading-5">
+            {task.brief?.trim() || gt`No brief yet.`}
+          </Text>
+          {task.acceptance ? (
+            <>
+              <Text className="text-sm font-t3-bold">{gt`Acceptance criteria`}</Text>
+              <Text selectable className="text-sm leading-5">
+                {task.acceptance}
+              </Text>
+            </>
+          ) : null}
+        </View>
+      ) : null}
+      {task.inactiveReason ? (
+        <Text className="text-sm text-foreground-muted">{task.inactiveReason}</Text>
+      ) : null}
+      {agent?.threadId && !turns.some((turn) => turn.id === agent.turnId && turn.threadId) ? (
+        <Button
+          label={gt`Open active turn`}
+          onPress={() => {
+            if (agent.threadId)
+              openTurn(
+                { environmentId: agent.environmentId ?? environmentId, threadId: agent.threadId },
+                agent.threadBookmarkMsgId,
+              );
+          }}
+        />
+      ) : null}
+      {turns.length ? (
+        <View>
+          <Text accessibilityRole="header" className="pb-1 text-sm font-t3-bold">{gt`Turns`}</Text>
+          {turns.map((turn) => {
+            const target = turnDestination(turn, environmentId);
+            const time = turn.endedAt ?? turn.startedAt;
+            const status = turn.ending
+              ? turnEndingName[turn.ending]
+              : turn.state === "active"
+                ? gt`Active`
+                : turn.state === "queued"
+                  ? gt`Queued`
+                  : gt`Ended`;
+            return (
+              <Pressable
+                key={turn.id}
+                disabled={!target}
+                accessibilityRole={target ? "button" : "text"}
+                accessibilityHint={target ? gt`Open this turn in chat` : undefined}
+                className="min-h-[52px] flex-row items-center gap-2 border-t border-border py-2 active:bg-secondary"
+                onPress={() => {
+                  if (target) openTurn(target.ref, target.bookmark);
+                }}
+              >
+                <View className="min-w-0 flex-1 gap-0.5">
+                  <Text
+                    className={cn(
+                      "text-sm font-t3-medium",
+                      turn.state === "active" && "text-primary-text",
+                    )}
+                  >
+                    {gt`Turn ${{ number: turn.turnSeq }} · ${{ role: starterTurnName[turn.role] }}`}
+                  </Text>
+                  <Text className="text-xs tabular-nums text-foreground-muted">
+                    {[status, time ? focusTime(time, true) : null, target ? null : gt`No chat`]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </Text>
+                  {turn.brief ? (
+                    <Text numberOfLines={target ? 2 : undefined} className="pt-1 text-sm leading-5">
+                      {turn.brief}
+                    </Text>
+                  ) : null}
+                </View>
+                {target ? (
+                  <SymbolView
+                    name="chevron.right"
+                    size={14}
+                    tintColorClassName="accent-foreground-muted"
+                  />
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+export function FactoryTaskSheet({
+  task,
+  environmentId,
+  onClose,
+  onOpen,
+}: LocatedRun & {
+  onClose: () => void;
+  onOpen?: ((ref: ScopedThreadRef) => void) | undefined;
+}) {
+  const gt = useGT();
+  const navigation = useNavigation();
+  const open = useOpenLinkedThread();
+  const action = useFactoryAction(environmentId);
+  const needsDetail = needsRunDetail(task);
+  const query = useEnvironmentQuery(
+    needsDetail
+      ? focusEnvironment.getTask({ environmentId, input: { environmentId, nodeId: task.id } })
+      : null,
+  );
+  const detail = query.data ? nodeRun(query.data.node) : null;
+  return (
+    <Sheet title={gt`Factory`} onClose={onClose}>
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        keyboardShouldPersistTaps="handled"
+        contentContainerClassName="gap-4 px-5 pt-3 pb-10"
+      >
+        <Text selectable className="text-lg font-t3-bold">
+          {task.title}
+        </Text>
+        <FactoryTaskDetails
+          busy={action.busy}
+          readOnly={action.readOnly || (needsDetail && !detail)}
+          environmentId={environmentId}
+          task={detail ?? task}
+          submit={async (input) => {
+            const success = await action.submit(input);
+            if (success) onClose();
+            return success;
+          }}
+          onOpen={(ref) => {
+            onClose();
+            (onOpen ?? open)(ref);
+          }}
+        />
+        {query.isPending ? (
+          <Text className="text-sm text-foreground-muted">{gt`Loading turns…`}</Text>
+        ) : null}
+        {query.error ? <Button label={gt`Retry loading turns`} onPress={query.refresh} /> : null}
+        <Button
+          label={gt`Open in Factory`}
+          fullWidth
+          onPress={() => {
+            onClose();
+            navigation.navigate("TaskGraph", { environmentId, nodeId: task.id, explicit: true });
+          }}
+        />
+      </ScrollView>
+    </Sheet>
+  );
+}

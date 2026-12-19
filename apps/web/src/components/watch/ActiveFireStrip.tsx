@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { fleetEmergencies } from "@t3tools/client-runtime/state/factory-board";
 import { Link, useLocation } from "@tanstack/react-router";
 import {
   selectCustomerWatch,
@@ -18,7 +19,7 @@ import { WAR_ROOM_PATH } from "./navigation";
 /** A third fire is rare. Past it the strip counts instead of growing. */
 const STRIP_LIMIT = 3;
 const row =
-  "flex h-6 min-w-0 items-center gap-2 px-2 text-xs outline-none hover:bg-status-critical/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+  "flex min-h-7 min-w-0 items-center gap-1.5 px-2 text-xs outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
 /**
  * Every active fire, pinned above the sidebar whatever tab is showing: one
@@ -30,7 +31,10 @@ export function ActiveFireStrip() {
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const inRoom = useLocation({ select: (location) => location.pathname === WAR_ROOM_PATH });
   const servers = useAtomValue(focusEnvironment.servers);
-  const fires = selectCustomerWatch(servers).filter(isActiveFire);
+  const shown = new Set(fleetEmergencies(servers).map(({ task }) => task.incidentKey));
+  const fires = selectCustomerWatch(servers).filter(
+    (item) => item.phase === "active_fire" && !shown.has(item.incident.id),
+  );
   if (!fires.length) return null;
   const more = fires.length - STRIP_LIMIT;
   const closeSidebar = () => {
@@ -48,9 +52,9 @@ export function ActiveFireStrip() {
       aria-label={gt`Active fires`}
       data-active-fire-strip=""
       data-thread-selection-safe
-      className="mx-1 mb-1.5 overflow-hidden rounded-md border border-status-critical/30 bg-status-critical/5"
+      className="mx-1 mb-1.5 overflow-hidden rounded-md border border-sidebar-border bg-sidebar-foreground/3"
     >
-      <ul className="divide-y divide-status-critical/15">
+      <ul className="divide-y divide-sidebar-border/70">
         {fires.slice(0, STRIP_LIMIT).map((item) => (
           <FireRow key={item.incident.generation} item={item} />
         ))}
@@ -103,18 +107,15 @@ function FireRow({ item }: { item: CustomerWatchItem }) {
         }
       >
         {opening ? <Spinner className="size-3 shrink-0" /> : <PhaseDot phase="active_fire" />}
+        <span className="shrink-0 text-2xs font-medium text-sidebar-muted-foreground">{gt`Incident`}</span>
         <span className="min-w-0 flex-1 truncate font-medium text-sidebar-foreground" dir="auto">
           {incident.title}
         </span>
         <OutageClock
           since={watchStartedAt(incident)}
-          className="shrink-0 text-2xs text-status-critical"
+          className="shrink-0 text-2xs text-sidebar-muted-foreground tabular-nums"
         />
       </SharedTooltipTrigger>
     </li>
   );
-}
-
-function isActiveFire(item: CustomerWatchItem) {
-  return item.phase === "active_fire";
 }

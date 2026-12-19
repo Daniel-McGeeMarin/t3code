@@ -27,6 +27,7 @@ import {
   openBlockers,
   parentChat,
   phaseLabel,
+  inPipeline,
   revealFilter,
   taskBand,
   teammate,
@@ -71,9 +72,11 @@ import {
   ownerFilterOf,
   type FlowFilter,
 } from "./taskGraphFlow";
-import { GateCard, OwnerBadge, useOwnerLabel, useProgressDetail } from "./TaskGraphOwnership";
+import { currentChat, needsRunDetail, nodeRun, runLabel, showTaskStatus } from "./factoryRun";
+import { FactoryTaskDetails, TurnProgress } from "./FactoryTurns";
+import { OwnerBadge, useOwnerLabel, useProgressDetail } from "./TaskGraphOwnership";
 import { Chip, TaskGraphTimeline, type Creation, type GraphActions } from "./TaskGraphTimeline";
-import { autonomyAction, gateAction, taskAutonomy, taskOwner } from "./taskOwnership";
+import { autonomyAction, taskAutonomy, taskOwner } from "./taskOwnership";
 import { useFactoryLineup } from "./useFactoryRoster";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
@@ -121,8 +124,11 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
     base && selected
       ? [...base.nodes, ...base.completedNodes].find((node) => node.id === selected)
       : null;
+  const summaryRun = summary && nodeRun(summary);
+  const needsDetail =
+    !summary || summary.detailLoaded === false || (summaryRun?.state && needsRunDetail(summaryRun));
   const detail = useEnvironmentQuery(
-    server && selected && (!summary || summary.detailLoaded === false)
+    server && selected && needsDetail
       ? focusEnvironment.getTask({ environmentId, input: { environmentId, nodeId: selected } })
       : null,
   );
@@ -195,7 +201,7 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
         setFeedback({
           message: isFocusRequestError(error)
             ? error.message
-            : gt`Couldn’t confirm the task update. Check the latest graph.`,
+            : gt`Couldn’t confirm the task update. Check Factory.`,
           error: true,
         });
       }
@@ -212,7 +218,7 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
       ? gt`Task details`
       : intake
         ? gt`Intake`
-        : gt`Graph`;
+        : gt`Factory`;
   return (
     <View className="flex-1 bg-screen">
       <AppBar
@@ -226,7 +232,7 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
           <View className="flex-1 items-center justify-center gap-3 px-6">
             <Text className="text-center text-foreground-muted">
               {query.error ??
-                (server ? gt`Loading tasks…` : gt`Connect to this server to open its graph.`)}
+                (server ? gt`Loading tasks…` : gt`Connect to this server to open Factory.`)}
             </Text>
             {query.error ? <Button label={gt`Retry`} onPress={query.refresh} /> : null}
           </View>
@@ -262,7 +268,7 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
                   actions.pick(id);
                 }}
               />
-            ) : selected && (!task || task.detailLoaded === false) ? (
+            ) : selected && (!task || (needsDetail && !detail.data)) ? (
               <Body>
                 <Text className="text-sm text-foreground-muted">
                   {detail.error ?? gt`Loading tasks…`}
@@ -281,7 +287,7 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
               <Body>
                 <Text className="text-sm text-foreground-muted">
                   {data.intakeCount
-                    ? gt`Plan Triage sorts incoming tasks and handoffs into the graph.`
+                    ? gt`Plan Triage sorts incoming tasks and handoffs in Factory.`
                     : gt`Nothing waiting for triage.`}
                 </Text>
                 <Button
@@ -413,7 +419,11 @@ function ParentChatChoices({
     const result = await actions.submit(input);
     if (!result) return;
     onDone?.();
-    if (result.threadId) actions.open({ environmentId, threadId: result.threadId }, result.draft);
+    if (result.threadId)
+      actions.open(
+        { environmentId: result.environmentId, threadId: result.threadId },
+        result.draft,
+      );
   };
   const blocked = subtask.blockedBy.length > 0;
   return (
@@ -524,10 +534,11 @@ function Field({
   );
 }
 function TaskLink({ node, status, onPress }: { node: Task; status?: string; onPress: () => void }) {
+  const run = nodeRun(node);
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={status ? node.title + " · " + status : undefined}
+      accessibilityLabel={[node.title, run ? runLabel(run) : status].filter(Boolean).join(" · ")}
       onPress={onPress}
       className="min-h-[44px] flex-row items-center gap-2 rounded-xl bg-secondary px-3 py-3 active:opacity-70"
     >
@@ -536,8 +547,11 @@ function TaskLink({ node, status, onPress }: { node: Task; status?: string; onPr
         size={16}
         tintColorClassName="accent-foreground-muted"
       />
-      <Text className="min-w-0 flex-1 text-sm text-foreground">{node.title}</Text>
-      {status ? (
+      <View className="min-w-0 flex-1 gap-1">
+        <Text className="text-sm text-foreground">{node.title}</Text>
+        {run ? <TurnProgress task={run} /> : null}
+      </View>
+      {!run && status ? (
         <Text numberOfLines={1} className="max-w-[40%] text-xs text-foreground-muted">
           {status}
         </Text>
@@ -993,7 +1007,11 @@ function NativeInspector({
         : { action: "start" as const, starterPrompt: prompt.trim() || null }),
       ...(projectId ? { projectId } : {}),
     });
-    if (result?.threadId) actions.open({ environmentId, threadId: result.threadId }, result.draft);
+    if (result?.threadId)
+      actions.open(
+        { environmentId: result.environmentId, threadId: result.threadId },
+        result.draft,
+      );
   };
   const links = [...(index.incoming.get(node.id) ?? []), ...(index.outgoing.get(node.id) ?? [])];
   const workspace =
@@ -1008,9 +1026,17 @@ function NativeInspector({
   const alternatives = [...index.tasks.values()].filter(
     (n) => n.id !== node.id && !teammate(n, index) && taskBand(n) !== "completed",
   );
+  const run = nodeRun(node);
+  const statusOnly = !!run && showTaskStatus(run);
+  const ready = run?.state === "ready" || run?.state === "unstarted";
+  const activeChat = run && currentChat(run, environmentId);
   const canStart =
-    !owner && !node.execution?.threadId && !node.threadId && !readOnly && !done && !parked;
-  const resume = !readOnly && graphResumeInput(environmentId, node);
+    !owner &&
+    !readOnly &&
+    !done &&
+    !parked &&
+    (ready || (!run?.state && !node.execution?.threadId && !node.threadId));
+  const resume = !readOnly && !run?.state && graphResumeInput(environmentId, node);
   const go =
     owner && !actions.readOnly ? (
       <View className="flex-row gap-2">
@@ -1028,7 +1054,7 @@ function NativeInspector({
           onPress={() => void start()}
         />
       </View>
-    ) : !owner && (node.execution?.threadId ?? node.threadId) ? (
+    ) : !owner && !statusOnly && (activeChat || node.execution?.threadId || node.threadId) ? (
       <Button
         label={gt`Open agent chat`}
         icon="bubble.left"
@@ -1036,6 +1062,7 @@ function NativeInspector({
         disabled={!!resume && actions.disabled}
         onPress={async () => {
           if (resume && !(await actions.submit(resume))) return;
+          if (activeChat) return actions.open(activeChat);
           const workerThreadId = node.execution?.threadId ?? node.threadId;
           if (workerThreadId)
             actions.open({
@@ -1183,11 +1210,11 @@ function NativeInspector({
         ) : null}
         <Text className="text-sm text-foreground-muted">
           {[
-            taskStatusLabel(node, { phase, blockers }, m),
-            progressDetail(node, true),
+            run?.state ? null : taskStatusLabel(node, { phase, blockers }, m),
+            run?.state ? null : progressDetail(node, true),
             canMoveDomain ? null : taskDomainLabel(domain, m),
             leverage,
-            node.project,
+            inPipeline(node) ? gt`Factory` : node.project,
             node.doneAt ? focusTime(node.doneAt, true) : null,
           ]
             .filter(Boolean)
@@ -1199,18 +1226,16 @@ function NativeInspector({
           </Text>
         ) : null}
       </View>
-      {done ? null : (
-        <GateCard
-          task={node}
-          teammateName={owner}
-          disabled={disabled || readOnly}
+      {run ? (
+        <FactoryTaskDetails
+          task={run}
+          environmentId={environmentId}
+          busy={disabled}
           readOnly={readOnly}
-          onResolve={async (optionId, note) => {
-            const input = gateAction(environmentId, node, optionId, note);
-            return !!input && !!(await actions.submit(input));
-          }}
+          submit={async (input) => !!(await actions.submit(input))}
+          onOpen={actions.open}
         />
-      )}
+      ) : null}
       {owner && !actions.readOnly ? (
         workspace
       ) : !done && !readOnly ? (
@@ -1330,8 +1355,12 @@ function NativeInspector({
           ))}
         </View>
       ) : null}
-      {node.description ? <Detail title={gt`Description`} body={node.description} /> : null}
-      {node.acceptance ? <Detail title={gt`Acceptance criteria`} body={node.acceptance} /> : null}
+      {!ready && node.description ? (
+        <Detail title={gt`Description`} body={node.description} />
+      ) : null}
+      {!ready && node.acceptance ? (
+        <Detail title={gt`Acceptance criteria`} body={node.acceptance} />
+      ) : null}
       {node.reportRef || node.reportSummary || ((done || phase === "review") && node.threadId) ? (
         <ReportViewer node={node} environmentId={environmentId} />
       ) : null}

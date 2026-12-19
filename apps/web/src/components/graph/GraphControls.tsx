@@ -55,12 +55,16 @@ export type Creation =
   | { kind: "create"; domain: TaskDomain }
   | { kind: "add_followup" | "attach_child"; node: Task; domain: TaskDomain };
 
-/**
- * Opens the chat a task already has, from a card or from the inspector.
- * A parked or settled chat resumes first, so it opens ready to continue.
- */
 export function workerThread(node: Pick<Task, "execution" | "threadId">) {
   return node.execution?.threadId ?? node.threadId;
+}
+
+/** A past thread is history, not a destination for a task between turns. */
+export function hasTurnChat(node: Task, environmentId: EnvironmentId) {
+  return (
+    (!node.state || node.state === "running" || node.state === "waiting_human") &&
+    !!(turnThread(node, environmentId) ?? workerThread(node))
+  );
 }
 
 export async function openTurnChat(
@@ -68,6 +72,7 @@ export async function openTurnChat(
   commands: GraphCommands,
   onOpen: (ref: ScopedThreadRef, draft?: string) => void,
 ) {
+  if (!hasTurnChat(node, commands.environmentId)) return;
   const threadId = workerThread(node);
   const environmentId =
     node.execution?.environmentId ?? node.environmentId ?? commands.environmentId;
@@ -76,7 +81,8 @@ export async function openTurnChat(
     return onOpen(ref);
   }
   if (!threadId) return;
-  const resume = commands.readOnly ? null : graphResumeInput(commands.environmentId, node);
+  const resume =
+    node.state || commands.readOnly ? null : graphResumeInput(commands.environmentId, node);
   if (resume) {
     const result = await commands.submit(resume);
     if (!result) return;

@@ -25,7 +25,7 @@ export const FACTORY_LOGS_SHELF = "shelf:factory-logs";
 /** A short history reads at a glance; only a longer one earns a filter box. */
 const HISTORY_FILTER_THRESHOLD = 6;
 
-/** Opens a task in the Graph, remembering where to come back to. */
+/** Opens a task in Factory, remembering where to come back to. */
 export function useOpenGraphNode() {
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
@@ -197,14 +197,14 @@ function ShelfNote({ children }: { children: ReactNode }) {
   );
 }
 
-function OpenInGraph({ onClick }: { onClick: () => void }) {
+function OpenInFactory({ onClick }: { onClick: () => void }) {
   return (
     <SharedTooltipTrigger
-      label={factoryRosterLabels.openInGraph}
+      label={factoryRosterLabels.openInFactory}
       render={
         <button
           type="button"
-          aria-label={factoryRosterLabels.openInGraph}
+          aria-label={factoryRosterLabels.openInFactory}
           className={rowActionStyle}
           onClick={onClick}
         />
@@ -453,7 +453,7 @@ export function FactoryLogsShelf({
                 note={chat}
                 onOpen={thread ? () => actions.onOpen(thread) : inGraph}
               >
-                {thread ? <OpenInGraph onClick={inGraph} /> : null}
+                {thread ? <OpenInFactory onClick={inGraph} /> : null}
               </HistoryRow>
             );
           })}

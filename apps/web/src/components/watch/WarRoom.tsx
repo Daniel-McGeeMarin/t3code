@@ -787,7 +787,7 @@ function Fix({ item, onOpenFix }: { item: CustomerWatchItem; onOpenFix: () => vo
       {hotpatch?.wave2TodoId ? (
         <Button variant="ghost-muted" size="xs" onClick={onOpenFix}>
           <WorkflowIcon />
-          <T>Open fix in Graph</T>
+          <T>Open fix in Factory</T>
         </Button>
       ) : null}
     </span>

@@ -8,6 +8,8 @@ import {
   graphResumeInput,
   graphSubject,
   initialGraphFilter,
+  inPipeline,
+  pipelineCluster,
   landmark,
   linkedFactoryLabel,
   matchTaskProject,
@@ -67,7 +69,9 @@ import {
   useOwnerLabel,
   useProgressDetail,
 } from "./TaskGraphOwnership";
-import { factoryStats, gateQuestion, ownerFilters } from "./taskOwnership";
+import { currentChat, currentChatTurn, nodeRun, runLabel, showTaskStatus } from "./factoryRun";
+import { TurnProgress } from "./FactoryTurns";
+import { factoryStats, ownerFilters } from "./taskOwnership";
 import { RosterStepper } from "./ThreadFocus";
 import type { FactoryLineupControls } from "./useFactoryRoster";
 
@@ -449,7 +453,11 @@ function ChatButton({
   const gt = useGT();
   const { task, owner } = entry;
   if (owner) return null;
-  const start = !task.execution?.threadId && !task.threadId;
+  const run = nodeRun(task);
+  if (run && showTaskStatus(run)) return null;
+  const start =
+    !(run && currentChatTurn(run)?.threadId) && !task.execution?.threadId && !task.threadId;
+  if (run?.state && start) return null;
   if (start && (readOnly || entry.phase === "completed")) return null;
   const title = landmark(task);
   return (
@@ -466,6 +474,7 @@ function ChatButton({
 
 function ChildRow({ entry, now, pick }: { entry: Entry; now: string; pick: CardHandlers["pick"] }) {
   const { task } = entry;
+  const run = nodeRun(task);
   return (
     <Pressable
       accessibilityRole="button"
@@ -484,6 +493,7 @@ function ChildRow({ entry, now, pick }: { entry: Entry; now: string; pick: CardH
         >
           {landmark(task)}
         </Text>
+        {run ? <TurnProgress task={run} /> : null}
         {entry.deadline && entry.deadline !== "upcoming" && task.deadlineAt ? (
           <DeadlinePill at={task.deadlineAt} kind={entry.deadline} now={now} />
         ) : null}
@@ -491,7 +501,7 @@ function ChildRow({ entry, now, pick }: { entry: Entry; now: string; pick: CardH
       {entry.ownership === "escalated" && entry.phase !== "completed" ? (
         <OwnerBadge owner="escalated" compact />
       ) : null}
-      <StatusLine node={task} blockers={entry.blockers.length} short />
+      {!run ? <StatusLine node={task} blockers={entry.blockers.length} short /> : null}
       {entry.phase === "completed" ? null : <PriorityPill task={task} />}
     </Pressable>
   );
@@ -528,14 +538,14 @@ function TaskCard({
   // Personal work is always a person's. Only an escalation says something new there.
   const owned = escalated || taskDomain(task) === "factory";
   // The question a task waits on says more than its description does.
-  const gated = escalated || !!task.gate;
-  const detail = progressDetail(task);
+  const run = nodeRun(task);
+  const detail = run?.state ? null : progressDetail(task);
   const title = landmark(task);
   const project = task.project?.trim();
   const cluster = taskDomain(task) === "factory" ? project : null;
   const tone = clusterColor(cluster);
   const label =
-    [owner, project].filter(Boolean).join(" · ") ||
+    [owner, inPipeline(task) ? gt`Factory` : project].filter(Boolean).join(" · ") ||
     (task.kind === "goal"
       ? gt({ context: "task kind badge" })`Goal`
       : task.kind === "lever"
@@ -616,9 +626,12 @@ function TaskCard({
               size={13}
               tintColorClassName="accent-adaptive-emerald-700-300"
             />
-            <Text numberOfLines={1} className="min-w-0 flex-1 text-sm text-foreground">
-              {title}
-            </Text>
+            <View className="min-w-0 flex-1 gap-1 py-1">
+              <Text numberOfLines={1} className="text-sm text-foreground">
+                {title}
+              </Text>
+              {run ? <TurnProgress task={run} /> : null}
+            </View>
             <Text className="shrink-0 text-xs tabular-nums text-foreground-muted">
               {focusTime(task.doneAt ?? task.updatedAt, true)}
             </Text>
@@ -640,8 +653,10 @@ function TaskCard({
               task.effectivePriority.toUpperCase(),
               owned ? ownerLabel(ownership) : "",
               label,
-              taskStatusLabel(task, { phase, blockers: card.blockers.length }, m),
-              gateQuestion(task),
+              run
+                ? runLabel(run)
+                : taskStatusLabel(task, { phase, blockers: card.blockers.length }, m),
+              run?.humanQuestion,
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -670,7 +685,7 @@ function TaskCard({
               >
                 {label}
               </Text>
-              <StatusLine node={task} blockers={card.blockers.length} />
+              {!run ? <StatusLine node={task} blockers={card.blockers.length} /> : null}
             </View>
             {deadline && task.deadlineAt ? (
               <DeadlinePill at={task.deadlineAt} kind={deadline} now={now} />
@@ -684,8 +699,9 @@ function TaskCard({
             >
               {title}
             </Text>
-            {gated ? (
-              <TaskAsk task={task} escalated={escalated} teammateName={owner} />
+            {run ? <TurnProgress task={run} /> : null}
+            {escalated ? (
+              <TaskAsk task={task} teammateName={owner} />
             ) : card.preview ? (
               <Text numberOfLines={2} className="text-xs leading-[17px] text-foreground-muted">
                 {card.preview}
@@ -855,13 +871,14 @@ function LineupStrip({
         <View className="border-t border-border">
           {members.map(({ key, row }, at) => {
             const task = key.startsWith("node:") ? index.tasks.get(key.slice(5)) : undefined;
+            const run = task && nodeRun(task);
             const kind = task ? flow.deadlines.get(task.id) : undefined;
             const thread = row?.kind === "thread" ? row.thread : null;
             const title = task
               ? landmark(task)
               : row?.kind === "task"
                 ? row.landmark || row.title
-                : (thread?.title ?? gt`Outside this graph`);
+                : (thread?.title ?? gt`Outside Factory`);
             const due =
               task?.deadlineAt && kind && kind !== "upcoming"
                 ? kind === "overdue"
@@ -895,11 +912,17 @@ function LineupStrip({
                       )}
                     />
                   ) : null}
-                  <Text numberOfLines={1} className="min-w-0 flex-1 text-sm text-foreground">
-                    {title}
-                  </Text>
+                  <View className="min-w-0 flex-1 gap-1 py-1">
+                    <Text numberOfLines={1} className="text-sm text-foreground">
+                      {title}
+                    </Text>
+                    {run ? <TurnProgress task={run} /> : null}
+                  </View>
                 </Pressable>
-                {task?.threadId && !teammate(task, index) ? (
+                {task &&
+                (task.threadId || (run && currentChatTurn(run)?.threadId)) &&
+                !teammate(task, index) &&
+                !(run && showTaskStatus(run)) ? (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={gt`Open chat for ${{ title }}`}
@@ -1037,9 +1060,13 @@ export function TaskGraphTimeline({
   const label = gt`Search tasks…`;
 
   const chat = async (node: Task) => {
+    const run = nodeRun(node);
+    if (run && showTaskStatus(run)) return actions.pick(node.id);
+    const active = run && currentChat(run, environmentId);
+    if (active) return actions.open(active);
     const workerThreadId = node.execution?.threadId ?? node.threadId;
     if (workerThreadId) {
-      const resume = readOnly ? null : graphResumeInput(environmentId, node);
+      const resume = readOnly || run?.state ? null : graphResumeInput(environmentId, node);
       if (resume && !(await actions.submit(resume))) return;
       actions.open({
         environmentId: node.execution?.environmentId ?? node.environmentId ?? environmentId,
@@ -1058,7 +1085,11 @@ export function TaskGraphTimeline({
       ...(node.detailLoaded === false ? {} : { starterPrompt: node.starterPrompt?.trim() || null }),
       ...(projectId ? { projectId } : {}),
     });
-    if (result?.threadId) actions.open({ environmentId, threadId: result.threadId }, result.draft);
+    if (result?.threadId)
+      actions.open(
+        { environmentId: result.environmentId, threadId: result.threadId },
+        result.draft,
+      );
   };
   const toggleLineup = (node: Task) => {
     if (readOnly) return;
@@ -1191,13 +1222,14 @@ export function TaskGraphTimeline({
         ) : null}
         {clusters.map(({ name, count }) => {
           const active = name.toLowerCase() === selectedCluster;
+          const display = name.toLowerCase() === pipelineCluster.toLowerCase() ? gt`Factory` : name;
           return (
             <FilterPill
               key={name.toLowerCase()}
               dot={clusterColor(name)}
-              label={name}
+              label={display}
               count={count}
-              accessibilityLabel={gt`Cluster ${{ name }}, ${{ count }} tasks`}
+              accessibilityLabel={gt`Cluster ${{ name: display }}, ${{ count }} tasks`}
               active={active}
               onPress={() => onFilter({ ...filter, cluster: active ? null : name })}
             />

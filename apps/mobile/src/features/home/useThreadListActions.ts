@@ -418,7 +418,7 @@ export function useThreadListActions(): {
       const input = choice === "done" ? task.doneInput : task.parkInput;
       const result = await graphAction({ environmentId, input });
       if (result._tag === "Failure")
-        Dialog.alert(m(msg("Couldn’t confirm the task update. Check the latest graph.")));
+        Dialog.alert(m(msg("Couldn’t confirm the task update. Check Factory.")));
     };
     return [{ landmark: task.landmark, update }];
   };

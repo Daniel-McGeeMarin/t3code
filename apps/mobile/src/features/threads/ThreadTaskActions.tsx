@@ -21,7 +21,7 @@ import {
 
 /**
  * The bar above the composer. It appears only for a decision that waits on the user or for a
- * Customer Watch brief; the task's Graph link lives in the thread header.
+ * Customer Watch brief; the task's Factory link lives in the thread header.
  */
 export function ThreadTaskActions({
   thread,

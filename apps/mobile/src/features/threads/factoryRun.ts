@@ -1,0 +1,174 @@
+// oxlint-disable t3code/no-untranslated-copy -- Shared Factory labels are in English.
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  activeTurn,
+  orderedTurns,
+  taskStateName,
+} from "@t3tools/client-runtime/state/factory-board";
+import { orderServersForSharedTasks, type FocusServer } from "@t3tools/client-runtime/state/focus";
+import {
+  taskDomain,
+  type EnvironmentId,
+  type FactoryGraphNode,
+  type FactoryGraphResponse,
+  type FactoryTaskSnapshot,
+  type FactoryTurn,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
+
+export type FactoryRun = Pick<FactoryTaskSnapshot, "id" | "title"> &
+  Partial<Omit<FactoryTaskSnapshot, "revision" | "priority">>;
+
+export function nodeRun(node: FactoryGraphNode): FactoryRun | null {
+  if (node.domain === "personal") return null;
+  if (node.factoryTask) {
+    const task = node.factoryTask;
+    if (task.brief || !(node.description || node.starterPrompt)) return task;
+    return { ...task, brief: node.description || node.starterPrompt };
+  }
+  if (taskDomain(node) !== "factory") return null;
+  return { ...node, brief: node.description || node.starterPrompt };
+}
+
+export function needsRunDetail(task: FactoryRun) {
+  return (
+    !task.state ||
+    (!task.turns && task.turnsTotal !== 0) ||
+    (task.turnsTotal ?? 0) > (task.turns?.length ?? 0) ||
+    (task.state === "waiting_release" && !task.waitFor) ||
+    (task.state === "sleeping" && !task.sleepUntil) ||
+    ((task.state === "ready" || task.state === "unstarted") && !task.brief)
+  );
+}
+
+export function runLabel(task: FactoryRun) {
+  if (task.state === "waiting_release") {
+    const target = task.waitFor?.target;
+    return target === "prod_live"
+      ? "Shipping → Prod"
+      : target === "dev_live"
+        ? "Shipping → Dev"
+        : target === "merged"
+          ? "Shipping → Merge"
+          : "Shipping";
+  }
+  if (task.state && task.state !== "running") return taskStateName[task.state];
+  const current = task.activeAgent ?? activeTurn(task) ?? orderedTurns(task).at(-1);
+  if (current) return `Turn ${current.turnSeq} · ${current.role}`;
+  return task.state ? taskStateName[task.state] : "Factory";
+}
+
+// A retained thread id can be the previous turn's. Only an explicit history pick opens it.
+export function showTaskStatus(task: FactoryRun) {
+  return task.state !== undefined && task.state !== "running" && task.state !== "done";
+}
+
+export function turnDestination(turn: FactoryTurn, fallback: EnvironmentId) {
+  if (!turn.threadId) return null;
+  return {
+    ref: { environmentId: turn.environmentId ?? fallback, threadId: turn.threadId },
+    bookmark: turn.threadBookmarkMsgId,
+  };
+}
+
+export function currentChatTurn(task: FactoryRun) {
+  if (showTaskStatus(task)) return null;
+  return task.activeAgent?.threadId ? task.activeAgent : activeTurn(task);
+}
+
+export function currentChat(task: FactoryRun, fallback: EnvironmentId): ScopedThreadRef | null {
+  const current = currentChatTurn(task);
+  return current?.threadId
+    ? { environmentId: current.environmentId ?? fallback, threadId: current.threadId }
+    : null;
+}
+
+export interface LocatedRun {
+  readonly environmentId: EnvironmentId;
+  readonly task: FactoryRun;
+}
+
+/** Index the shared board once. The open page also includes unstarted and finished tasks. */
+export function factoryRuns(servers: readonly FocusServer[], page: FactoryGraphResponse | null) {
+  const tasks = new Map<string, LocatedRun>();
+  const threads = new Map<string, LocatedRun>();
+  const indexThread = (entry: LocatedRun, ref: ScopedThreadRef) => {
+    const key = scopedThreadKey(ref);
+    if (!threads.has(key)) threads.set(key, entry);
+  };
+  const add = (environmentId: EnvironmentId, task: FactoryRun) => {
+    if (tasks.has(task.id)) return;
+    tasks.set(task.id, { environmentId, task });
+  };
+  const nodes = page ? [...page.nodes, ...page.completedNodes] : [];
+  const available = orderServersForSharedTasks(
+    servers.filter(
+      (s) =>
+        s.board?.environmentId === s.environmentId && (s.status === "live" || s.status === "stale"),
+    ),
+    page?.environmentId,
+  );
+  for (const { environmentId, board } of available) {
+    const data = board?.board;
+    if (!data) continue;
+    for (const bucket of [
+      data.running,
+      data.waitingRelease,
+      data.sleeping,
+      data.needsYou,
+      data.ready,
+      data.emergencies,
+      data.turnsWarnings,
+    ]) {
+      for (const task of bucket) add(environmentId, task);
+    }
+  }
+  if (page) {
+    for (const node of nodes) {
+      const task = nodeRun(node);
+      if (!task) continue;
+      const entry = tasks.get(task.id);
+      if (!entry) add(page.environmentId, task);
+      // A summary can omit history that the full page has, even while its status is fresher.
+      else if (
+        entry.environmentId === page.environmentId &&
+        task.turns?.length &&
+        !entry.task.turns?.length
+      )
+        tasks.set(task.id, { ...entry, task: { ...entry.task, turns: task.turns } });
+    }
+  }
+  // Current chats and primary links win over historical turns sharing a chat.
+  for (const entry of tasks.values()) {
+    const chat = currentChat(entry.task, entry.environmentId);
+    if (chat) indexThread(entry, chat);
+  }
+  const related: Array<readonly [LocatedRun, ScopedThreadRef]> = [];
+  for (const { environmentId, board } of available) {
+    for (const link of board?.taskLinks ?? []) {
+      const entry = tasks.get(link.nodeId);
+      if (!entry || link.domain === "personal") continue;
+      const ref = { environmentId: link.environmentId ?? environmentId, threadId: link.threadId };
+      if (link.primary === false) related.push([entry, ref]);
+      else indexThread(entry, ref);
+    }
+  }
+  for (const entry of tasks.values()) {
+    for (const turn of entry.task.turns ?? []) {
+      const target = turnDestination(turn, entry.environmentId);
+      if (target) indexThread(entry, target.ref);
+    }
+  }
+  if (page) {
+    for (const node of nodes) {
+      const entry = tasks.get(node.id);
+      const threadId = node.execution?.threadId ?? node.threadId;
+      if (!entry || !threadId) continue;
+      const host = node.execution?.environmentId ?? node.environmentId;
+      if (!host && entry.task.turns?.some((turn) => turn.threadId === threadId)) continue;
+      indexThread(entry, { environmentId: host ?? page.environmentId, threadId });
+    }
+  }
+  for (const [entry, ref] of related) indexThread(entry, ref);
+  return { tasks, threads };
+}

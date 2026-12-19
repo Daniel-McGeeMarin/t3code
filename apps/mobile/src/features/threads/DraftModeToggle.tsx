@@ -84,7 +84,7 @@ export function DraftModeToggle(props: {
         className="max-w-full text-center text-xs text-foreground-muted"
       >
         {props.isFactory
-          ? gt`Code tasks · PR, merge queue & task graph`
+          ? gt`Code tasks · PR, merge queue & release`
           : gt`Normal T3 chat · no factory rules`}
       </Text>
     </View>
