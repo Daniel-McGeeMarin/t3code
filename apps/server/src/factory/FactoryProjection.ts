@@ -3,122 +3,178 @@ import {
   ThreadId,
   taskDomain,
   type FactoryHealth,
+  type FactoryTaskSnapshot,
+  type FactoryBoard,
   type FactoryGraphNode,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { API, FactoryClient } from "./FactoryClient.ts";
-import type { Source, Todo, LocalThread } from "./GraphSource.ts";
+import type { API, FactoryClient, Task, GraphNode as Node, Board, Graph } from "./FactoryClient.ts";
+import type { Source, Todo } from "./GraphSource.ts";
 import { encodeJson, invalid } from "./ThreadLedger.ts";
 
-type Node = API["GraphNode"];
-export type FactoryNode = Node & {
-  origin?: FactoryGraphNode["origin"];
-  attemptNum?: number;
-  deliveryStage?: API["DeliveryStage"];
-};
+export type FactoryNode = Node & { attemptNum?: number };
 
-function restoreThreadAttachment(node: FactoryNode): FactoryNode {
-  if (!node.task.source_kind?.startsWith("t3.thread:")) return node;
-  const origin = node.task.origin;
-  if (origin?.kind === "chat" && origin.thread_id && origin.environment_id) {
-    node.threadId ??= origin.thread_id;
-    node.environmentId ??= origin.environment_id;
-  } else if (!origin) {
-    node.threadId ??= node.task.source_key;
-    node.environmentId ??= node.task.source_kind.slice("t3.thread:".length);
-  }
-  return node;
+function turnFields(task: Task) {
+  const wait = task.wait_for;
+  const agent = task.active_agent;
+  return {
+    autoStart: task.auto_start ?? false,
+    starterTurn: task.starter_turn ?? null,
+    turns: (task.turns ?? []).map((turn) => ({
+      id: turn.id,
+      taskId: turn.task_id,
+      turnSeq: turn.turn_seq,
+      role: turn.role,
+      brief: turn.brief ?? null,
+      threadId: turn.thread_id ? ThreadId.make(turn.thread_id) : null,
+      environmentId: turn.environment_id ? EnvironmentId.make(turn.environment_id) : null,
+      threadBookmarkMsgId: turn.thread_bookmark_msg_id ?? null,
+      reuseThread: turn.reuse_thread,
+      state: turn.state,
+      ending: turn.ending || null,
+      triggeredBy: turn.triggered_by || null,
+      startedAt: turn.started_at || null,
+      endedAt: turn.ended_at || null,
+    })),
+    activeAgent: agent
+      ? {
+          threadId: agent.thread_id ? ThreadId.make(agent.thread_id) : null,
+          environmentId: agent.environment_id ? EnvironmentId.make(agent.environment_id) : null,
+          turnId: agent.turn_id,
+          turnSeq: agent.turn_seq,
+          role: agent.role,
+        }
+      : null,
+    ...(task.inactive_reason ? { inactiveReason: task.inactive_reason } : {}),
+    waitFor: wait
+      ? {
+          target: wait.target,
+          ...(wait.deadline_hours != null ? { deadlineHours: wait.deadline_hours } : {}),
+          ...(wait.after_wait_items ? { afterWaitItems: wait.after_wait_items } : {}),
+          ...(wait.after_wait_role ? { afterWaitRole: wait.after_wait_role } : {}),
+        }
+      : null,
+    waitDeadlineAt: task.wait_deadline_at ?? null,
+    sleepUntil: task.sleep_until ?? null,
+    sleepReason: task.sleep_reason ?? null,
+    humanQuestion: task.human_question ?? null,
+    humanOptions: task.human_options ?? [],
+    humanRecommended: task.human_recommended ?? null,
+    turnsTotal: task.turns_total ?? 0,
+    turnsWarning: task.turns_warning ?? false,
+    nonMergeStreak: task.non_merge_streak ?? 0,
+    ...(task.hard_stop_limit != null ? { hardStopLimit: task.hard_stop_limit } : {}),
+    isEmergency: task.is_emergency ?? false,
+    incidentKey: task.incident_key ?? null,
+    emergencyDismissedAt: task.emergency_dismissed_at ?? null,
+    alarmState: task.alarm_state || "none",
+    alarmFireAt: task.alarm_fire_at ?? null,
+  };
+}
+
+function snapshot(task: Task, fields = turnFields(task)): FactoryTaskSnapshot {
+  return {
+    id: task.id,
+    title: task.title,
+    state: task.state,
+    repo: task.repo ?? null,
+    brief: task.brief ?? null,
+    acceptance: task.acceptance ?? null,
+    ...(task.priority ? { priority: task.priority } : {}),
+    ...(task.revision != null ? { revision: task.revision } : {}),
+    ...fields,
+  };
+}
+
+export function boardView(board: Board): FactoryBoard {
+  const bucket = (tasks: readonly Task[] | undefined) => (tasks ?? []).map((t) => snapshot(t));
+  return {
+    emergencies: bucket(board.emergencies),
+    needsYou: bucket(board.needsYou),
+    running: bucket(board.running),
+    sleeping: bucket(board.sleeping),
+    waitingRelease: bucket(board.waitingRelease),
+    ready: bucket(board.ready),
+    turnsWarnings: bucket(board.turnsWarnings),
+    providers: (board.providers ?? []).map((p) => ({
+      providerId: p.provider_id,
+      status: p.status,
+      resetsAt: p.resets_at ?? null,
+      lastError: p.last_error ?? null,
+    })),
+    founderOverrides: (board.founderOverrides ?? [])
+      .filter((o) => o.status === "pending" || (!o.status && !o.approved))
+      .map((o) => ({
+        id: o.id,
+        reason: o.reason ?? "",
+        actions: o.actions ?? [],
+        status: o.status,
+        approved: o.approved,
+      })),
+  };
 }
 
 export function fields(node: FactoryNode | undefined, mode: Todo["mode"], status?: string) {
   const task = node?.task;
   const autonomy =
     task?.autonomy ?? (mode === "ship" ? "auto" : mode === "probe" ? "human" : "unclassified");
-  const gate = task?.gate;
   const outcome = task?.done?.outcome;
+  const fields = task ? turnFields(task) : undefined;
   return {
+    ...(task && fields
+      ? { state: task.state, factoryTask: snapshot(task, fields), ...fields }
+      : {}),
     autonomy,
-    escalated:
-      task?.state !== "done" &&
-      status !== "settled" &&
-      status !== "archived" &&
-      // An andon is an ask for a person, including one a bound thread raised on a human task.
-      (status === "needs_human" ||
-        gate?.kind === "andon" ||
-        (autonomy === "auto" && gate?.kind === "retry_limit")),
-    gate: gate
-      ? {
-          kind: gate.kind,
-          question: gate.question,
-          raisedAt: gate.raised_at,
-          options: gate.options.map(({ id, effect }) => ({
-            id,
-            label: id,
-            effect,
-            recommended: id === gate.recommended,
-          })),
-        }
-      : null,
+    escalated: task ? task.state === "waiting_human" : status === "needs_human",
+    gate: null,
     lane: task?.lane ?? null,
     attemptNum: node?.attemptNum ?? null,
-    deliveryStage:
-      outcome === "merged" || outcome === "superseded" ? outcome : (node?.deliveryStage ?? null),
+    deliveryStage: outcome === "merged" || outcome === "superseded" ? outcome : null,
   } satisfies Partial<FactoryGraphNode>;
 }
 
-export function detail(task: API["Task"]): FactoryNode {
-  return restoreThreadAttachment({
+export function detail(task: Task, prior?: FactoryNode): FactoryNode {
+  const attached = task.source_kind?.startsWith("t3.thread:");
+  return {
+    ...prior,
     task,
     id: task.id,
     title: task.title,
-    origin: task.origin
-      ? {
-          kind: task.origin.kind,
-          ...(task.origin.thread_id ? { threadId: task.origin.thread_id } : {}),
-          ...(task.origin.environment_id ? { environmentId: task.origin.environment_id } : {}),
-          ...(task.origin.incident_key ? { incidentKey: task.origin.incident_key } : {}),
-          ...(task.origin.pr_url ? { prUrl: task.origin.pr_url } : {}),
-        }
-      : null,
-    updatedAt: task.updated_at,
-    threadId: null,
-    environmentId: null,
-    parentId: task.parent_id ?? null,
-    blockedBy: task.blocked_by ?? [],
-    unlocksIds: [],
-    display: {
-      effectivePriority: task.priority,
+    updatedAt: task.updated_at ?? prior?.updatedAt ?? "",
+    threadId:
+      (task.active_agent?.thread_id || null) ??
+      prior?.threadId ??
+      (attached ? (task.source_key ?? null) : null),
+    environmentId:
+      (task.active_agent?.environment_id || null) ??
+      prior?.environmentId ??
+      (attached ? task.source_kind!.slice("t3.thread:".length) : null),
+    blockedBy: task.blocked_by ?? prior?.blockedBy ?? [],
+    unlocksIds: prior?.unlocksIds ?? [],
+    display: prior?.display ?? {
+      effectivePriority: task.priority ?? "p2",
       blocked: !!task.blocked_by?.length,
       runnable: false,
       unlaunchable: false,
-      escalated: false,
+      escalated: task.state === "waiting_human",
     },
-  });
+  };
 }
 
 function asTodo(node: Node): Todo {
   const { task, threadId, environmentId } = node;
-  const doneAt = (task as API["Task"] & { done_at?: string | null }).done_at;
+  const doneAt = task.done_at;
   return {
     id: task.id,
     factoryTask: task,
-    origin: task.origin
-      ? {
-          kind: task.origin.kind,
-          ...(task.origin.thread_id ? { threadId: task.origin.thread_id } : {}),
-          ...(task.origin.environment_id ? { environmentId: task.origin.environment_id } : {}),
-          ...(task.origin.incident_key ? { incidentKey: task.origin.incident_key } : {}),
-          ...(task.origin.pr_url ? { prUrl: task.origin.pr_url } : {}),
-        }
-      : null,
     title: task.title,
     domain: "factory",
     kind: task.source_kind === "incident" ? "incident" : "task",
     source_key: task.source_key,
     status: task.state,
     triage_state:
-      task.state === "received" ? "intake" : task.state === "parked" ? "parked" : "placed",
+      task.state === "unstarted" ? "intake" : task.state === "parked" ? "parked" : "placed",
     mode: task.autonomy === "auto" ? "ship" : "probe",
     project: task.project ?? task.repo,
     landmark: task.landmark,
@@ -128,12 +184,11 @@ function asTodo(node: Node): Todo {
     acceptance: task.acceptance,
     starter_prompt: task.brief,
     blocked_by: node.blockedBy,
-    parent_todo_id: node.parentId,
     t3_thread_id: threadId,
     t3_environment_id: environmentId,
     t3_status: task.state === "running" ? "running" : null,
     execution:
-      task.state === "running" || task.state === "shipped"
+      task.state === "running" || task.state === "waiting_release"
         ? {
             thread_id: threadId,
             environment_id: environmentId,
@@ -154,7 +209,7 @@ function latestTimestamp(values: readonly (string | null | undefined)[]) {
 
 const readGraph = Effect.fn("FactoryProjection.graph")(function* (client: FactoryClient) {
   const graph = yield* client.graph(undefined, true);
-  const split = (value: API["Graph"]) => {
+  const split = (value: Graph) => {
     const all = [...value.nodes, ...value.completedNodes];
     const trashed = all.filter((node) => node.task.state === "trashed");
     return {
@@ -180,8 +235,8 @@ const readGraph = Effect.fn("FactoryProjection.graph")(function* (client: Factor
 });
 
 function healthView(
-  graph: API["Graph"] | null,
-  board: API["Board"] | null,
+  graph: Graph | null,
+  board: Board | null,
   health: API["Health"] | null,
 ): FactoryHealth {
   const lanes = health?.lanes ?? board?.lanes ?? [];
@@ -217,13 +272,16 @@ function healthView(
   return {
     connected,
     unlaunchableCount: health?.unlaunchable_count ?? board?.unlaunchableCount ?? 0,
-    runningCount:
-      board?.factoryRunning.length ?? lanes.reduce((sum, lane) => sum + lane.occupied, 0),
+    runningCount: board?.running?.length ?? lanes.reduce((sum, lane) => sum + lane.occupied, 0),
     queuedCount: lanes.length
       ? lanes.reduce((sum, lane) => sum + lane.runnable, 0)
       : (board?.autoQueued ?? 0),
-    escalatedCount: board?.escalated ?? graph?.nodes.filter((n) => n.display.escalated).length ?? 0,
-    shippedCount: graph?.nodes.filter((n) => n.task.state === "shipped").length ?? 0,
+    escalatedCount:
+      board?.needsYou?.length ??
+      board?.escalated ??
+      graph?.nodes.filter((n) => n.display.escalated).length ??
+      0,
+    shippedCount: graph?.nodes.filter((n) => n.task.state === "waiting_release").length ?? 0,
     doomLoopWarnings: loops.length,
     longAutoWarnings: long.length,
     lanes: lanes.map(({ lane, occupied, capacity, runnable }) => ({
@@ -251,46 +309,46 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
   for (const node of graph?.trashedNodes ?? []) {
     if (!trashed.has(node.id)) trashed.set(node.id, node);
   }
-  for (const node of [
-    ...(graph?.nodes ?? []),
-    ...(graph?.completedNodes ?? []),
-    ...(board?.needsYou ?? []),
-  ]) {
-    restoreThreadAttachment(node);
-    if (!nodes.has(node.id)) nodes.set(node.id, node);
+  for (const node of [...(graph?.nodes ?? []), ...(graph?.completedNodes ?? [])]) {
+    if (!nodes.has(node.id)) nodes.set(node.id, detail(node.task, node));
   }
-  // The v1 graph has no attempt or delivery fields. Never attach a prior lease to a retry.
+  if (board) {
+    for (const bucket of [
+      board.ready,
+      board.running,
+      board.sleeping,
+      board.waitingRelease,
+      board.needsYou,
+      board.emergencies,
+      board.turnsWarnings,
+    ]) {
+      for (const task of bucket ?? []) {
+        const prior = nodes.get(task.id);
+        nodes.set(task.id, detail({ ...prior?.task, ...task }, prior));
+      }
+    }
+  }
   const bindings = yield* sql<{
     taskId: string;
     threadId: string;
     environmentId: string;
     attemptNum: number;
-    intent: string | null;
-    stage: API["ShipReceipt"]["stage"] | null;
-  }>`SELECT factory_task_id taskId, thread_id threadId, environment_id environmentId,
-    attempt_num attemptNum, json_extract(receipt_json,'$.intent_id') intent,
-    json_extract(receipt_json,'$.stage') stage FROM factory_leases
-    WHERE state IN ('launching','active','cancelling','shipped')`;
+  }>`SELECT factory_task_id taskId, thread_id threadId, environment_id environmentId, attempt_num attemptNum
+    FROM factory_leases WHERE state IN ('launching','active','cancelling')`;
   for (const b of bindings) {
     const node = nodes.get(b.taskId);
-    if (!node) continue;
     if (
-      node.task.state === "running" &&
+      node?.task.state === "running" &&
       node.threadId === b.threadId &&
       node.environmentId === b.environmentId
     )
       node.attemptNum = b.attemptNum;
-    if (node.task.state === "shipped" && b.intent === node.task.delivery_intent_id && b.stage) {
-      node.attemptNum = b.attemptNum;
-      node.deliveryStage = b.stage;
-    }
   }
   const bindingByTask = new Map(bindings.map((binding) => [binding.taskId, binding]));
   const historyEntries = board?.lineup.history ?? [];
   const historyNodes = historyEntries.flatMap((entry) => {
     const node = nodes.get(entry.task_id) ?? trashed.get(entry.task_id);
     if (!node) return [];
-    restoreThreadAttachment(node);
     const binding = bindingByTask.get(entry.task_id);
     if (!node.threadId && binding) {
       node.threadId = binding.threadId;
@@ -338,7 +396,7 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
         ...(task.done?.outcome ? { doneOutcome: task.done.outcome } : {}),
         ...(task.autonomy ? { autonomy: task.autonomy } : {}),
         ...(task.lane !== undefined ? { lane: task.lane } : {}),
-        priority: task.priority,
+        ...(task.priority ? { priority: task.priority } : {}),
         project: task.project ?? task.repo ?? null,
         starterPrompt: task.brief ?? null,
         threadId: node.threadId ? ThreadId.make(node.threadId) : null,
@@ -349,7 +407,7 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
         lastReason: entry.last_reason,
         lastActivityAt,
         updatedAt: node.updatedAt,
-        revision: task.revision,
+        revision: task.revision ?? null,
       };
     })
     .toSorted(
@@ -370,38 +428,13 @@ export const read = Effect.fn("FactoryProjection.read")(function* (client: Facto
     trashed,
     edges: graph?.edges ?? [],
     board,
+    view: board ? boardView(board) : undefined,
     lineupHistory,
     slots,
     health: healthView(graph, board, health),
   };
 });
 export type Snapshot = Effect.Success<ReturnType<typeof read>>;
-
-export function attention(
-  snapshot: Snapshot,
-  local: ReadonlyMap<string, LocalThread>,
-  environmentId: string,
-): Snapshot {
-  const status = (node: Node) =>
-    node.environmentId === environmentId && node.threadId
-      ? local.get(node.threadId)?.status
-      : undefined;
-  const board = snapshot.board;
-  const escalatedCount = [...snapshot.nodes.values()].filter(
-    (node) => fields(node, undefined, status(node)).escalated,
-  ).length;
-  return {
-    ...snapshot,
-    health: snapshot.nodes.size ? { ...snapshot.health, escalatedCount } : snapshot.health,
-    board: board && {
-      ...board,
-      needsYou: board.needsYou.filter((node) => {
-        const state = status(node);
-        return state !== "settled" && state !== "archived";
-      }),
-    },
-  };
-}
 
 export const fromCheckIn = (t: Todo) => personal(t) || t.kind === "incident";
 export const personal = (t: Todo) => t.kind === "goal" || taskDomain(t) === "personal";
@@ -436,9 +469,7 @@ export function join(checkin: Source, factory: Snapshot): Source {
   const personalIds = new Set([...nodes, ...completed].map((t) => t.id));
   for (const node of factory.nodes.values()) {
     const original =
-      node.task.source_kind === "t3.personal" &&
-      !node.threadId &&
-      (!node.task.origin || node.task.origin.kind === "legacy")
+      node.task.source_kind === "t3.personal" && !node.threadId && node.task.source_key
         ? originals.get(node.task.source_key)
         : undefined;
     const todo = asTodo(node);
@@ -455,9 +486,7 @@ export function join(checkin: Source, factory: Snapshot): Source {
   }
   for (const node of factory.trashed.values()) {
     const original =
-      node.task.source_kind === "t3.personal" &&
-      !node.threadId &&
-      (!node.task.origin || node.task.origin.kind === "legacy")
+      node.task.source_kind === "t3.personal" && !node.threadId && node.task.source_key
         ? originals.get(node.task.source_key)
         : undefined;
     const todo = asTodo(node);

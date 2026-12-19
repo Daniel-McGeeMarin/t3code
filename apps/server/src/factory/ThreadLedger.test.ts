@@ -434,7 +434,7 @@ it.effect(
         const shipping = yield* send("Ship");
         expect(shipping).toContain("NEVER manage rollout");
         expect(shipping).not.toContain("Prod Release Train");
-        expect(shipping).toContain('t3_factory_task(action:"complete"');
+        expect(shipping).not.toContain("t3_factory_turn_end");
         expect(shipping).not.toContain('t3_thread_organize(action:"settle")');
         // Non-factory chats must NEVER receive <t3_thread_stage> instructions.
         const chatId = ThreadId.make("plain-chat");

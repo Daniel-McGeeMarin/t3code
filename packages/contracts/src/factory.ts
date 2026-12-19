@@ -450,6 +450,145 @@ export const FocusTask = Schema.Struct({
   revision: Schema.NullOr(Schema.Union([Schema.Int, Schema.String])),
 });
 export type FocusTask = typeof FocusTask.Type;
+/** The task state owned by the v3 Factory server. */
+export const FactoryTaskState = Schema.Literals([
+  "unstarted",
+  "ready",
+  "running",
+  "sleeping",
+  "waiting_release",
+  "waiting_human",
+  "done",
+  "parked",
+  "trashed",
+]);
+export type FactoryTaskState = typeof FactoryTaskState.Type;
+export const FactoryTurnRole = Schema.Literals([
+  "execute",
+  "plan",
+  "emergency",
+  "review",
+  "rollout",
+  "repair",
+  "custom",
+]);
+export type FactoryTurnRole = typeof FactoryTurnRole.Type;
+export const FactoryTurnState = Schema.Literals(["queued", "active", "ended"]);
+export type FactoryTurnState = typeof FactoryTurnState.Type;
+export const FactoryTurnEnding = Schema.Literals([
+  "done",
+  "ship",
+  "handoff",
+  "sleep",
+  "needs_human",
+  "superseded",
+]);
+export type FactoryTurnEnding = typeof FactoryTurnEnding.Type;
+export const FactoryAlarmState = Schema.Literals(["none", "armed", "firing", "cancelled", "acked"]);
+export type FactoryAlarmState = typeof FactoryAlarmState.Type;
+
+export const FactoryWaitFor = Schema.Struct({
+  target: Schema.Literals(["merged", "dev_live", "prod_live"]),
+  deadlineHours: Schema.optionalKey(Schema.Number),
+  afterWaitItems: Schema.optionalKey(Schema.Array(Schema.String)),
+  afterWaitRole: Schema.optionalKey(FactoryTurnRole),
+});
+export type FactoryWaitFor = typeof FactoryWaitFor.Type;
+
+export const FactoryTurn = Schema.Struct({
+  id: Schema.String,
+  taskId: Schema.String,
+  turnSeq: Schema.Int,
+  role: FactoryTurnRole,
+  brief: Schema.NullOr(Schema.String),
+  threadId: Schema.NullOr(ThreadId),
+  environmentId: Schema.NullOr(EnvironmentId),
+  threadBookmarkMsgId: Schema.NullOr(Schema.String),
+  reuseThread: Schema.Boolean,
+  state: FactoryTurnState,
+  ending: Schema.NullOr(FactoryTurnEnding),
+  triggeredBy: Schema.NullOr(Schema.String),
+  startedAt: Schema.NullOr(IsoDateTimeWithOffset),
+  endedAt: Schema.NullOr(IsoDateTimeWithOffset),
+});
+export type FactoryTurn = typeof FactoryTurn.Type;
+
+export const FactoryActiveAgent = Schema.Struct({
+  threadId: Schema.NullOr(ThreadId),
+  environmentId: Schema.NullOr(EnvironmentId),
+  turnId: Schema.String,
+  turnSeq: Schema.Int,
+  role: FactoryTurnRole,
+});
+export type FactoryActiveAgent = typeof FactoryActiveAgent.Type;
+
+export const FactoryProviderHealth = Schema.Struct({
+  providerId: Schema.String,
+  status: Schema.Literals(["healthy", "throttled", "exhausted", "paused"]),
+  resetsAt: Schema.NullOr(IsoDateTimeWithOffset),
+  lastError: Schema.NullOr(Schema.String),
+});
+export type FactoryProviderHealth = typeof FactoryProviderHealth.Type;
+
+export const FactoryFounderOverride = Schema.Struct({
+  id: Schema.NullOr(Schema.String),
+  reason: Schema.String,
+  actions: Schema.Array(Schema.Record(Schema.String, Schema.Json)),
+  status: Schema.optionalKey(Schema.Literals(["pending", "approved", "rejected", "executed"])),
+  approved: Schema.optionalKey(Schema.Boolean),
+});
+export type FactoryFounderOverride = typeof FactoryFounderOverride.Type;
+
+const turnFields = {
+  autoStart: Schema.Boolean,
+  starterTurn: Schema.NullOr(Schema.Literals(["execute", "plan", "emergency"])),
+  turns: Schema.optionalKey(Schema.Array(FactoryTurn)),
+  activeAgent: Schema.optionalKey(Schema.NullOr(FactoryActiveAgent)),
+  inactiveReason: Schema.optionalKey(Schema.String),
+  waitFor: Schema.NullOr(FactoryWaitFor),
+  waitDeadlineAt: nullable,
+  sleepUntil: Schema.NullOr(IsoDateTimeWithOffset),
+  sleepReason: Schema.NullOr(Schema.String),
+  humanQuestion: Schema.NullOr(Schema.String),
+  humanOptions: Schema.optionalKey(Schema.Array(Schema.String)),
+  humanRecommended: Schema.NullOr(Schema.String),
+  turnsTotal: Schema.Int,
+  turnsWarning: Schema.Boolean,
+  nonMergeStreak: Schema.Int,
+  hardStopLimit: Schema.optionalKey(Schema.Int),
+  isEmergency: Schema.Boolean,
+  incidentKey: Schema.NullOr(Schema.String),
+  emergencyDismissedAt: Schema.NullOr(IsoDateTimeWithOffset),
+  alarmState: FactoryAlarmState,
+  alarmFireAt: Schema.NullOr(IsoDateTimeWithOffset),
+};
+export const FactoryTaskSnapshot = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  brief: nullable,
+  acceptance: nullable,
+  state: FactoryTaskState,
+  repo: nullable,
+  priority: Schema.optionalKey(Schema.Literals(["p0", "p1", "p2", "p3"])),
+  revision: Schema.optionalKey(Schema.Int),
+  ...turnFields,
+});
+export type FactoryTaskSnapshot = typeof FactoryTaskSnapshot.Type;
+
+export const FactoryBoard = Schema.Struct({
+  emergencies: Schema.Array(FactoryTaskSnapshot),
+  needsYou: Schema.Array(FactoryTaskSnapshot),
+  running: Schema.Array(FactoryTaskSnapshot),
+  sleeping: Schema.Array(FactoryTaskSnapshot),
+  waitingRelease: Schema.Array(FactoryTaskSnapshot),
+  ready: Schema.Array(FactoryTaskSnapshot),
+  providers: Schema.Array(FactoryProviderHealth),
+  founderOverrides: Schema.Array(FactoryFounderOverride),
+  turnsWarnings: Schema.Array(FactoryTaskSnapshot),
+  updatedAt: Schema.optionalKey(IsoDateTimeWithOffset),
+});
+export type FactoryBoard = typeof FactoryBoard.Type;
+
 export const FactoryLineupHistoryReason = Schema.Literals([
   "added",
   "removed",
@@ -462,7 +601,7 @@ export const FactoryLineupHistoryItem = Schema.Struct({
   nodeId: Schema.NonEmptyString,
   title: Schema.String,
   landmark: Schema.optionalKey(Schema.String),
-  state: Schema.Literals(["received", "ready", "running", "shipped", "done", "parked", "trashed"]),
+  state: FactoryTaskState,
   doneOutcome: Schema.optionalKey(Schema.Literals(["merged", "closed", "superseded", "waived"])),
   autonomy: Schema.optionalKey(Schema.Literals(["auto", "human", "unclassified"])),
   lane: Schema.optionalKey(Schema.NullOr(Schema.Literals(["repair", "product", "hardening"]))),
@@ -535,6 +674,9 @@ export const FactoryHealth = Schema.Struct({
 export type FactoryHealth = typeof FactoryHealth.Type;
 
 export const FactoryOpsStrip = Schema.Struct({
+  board: Schema.optionalKey(FactoryBoard),
+  providers: Schema.optionalKey(Schema.Array(FactoryProviderHealth)),
+  founderOverrides: Schema.optionalKey(Schema.Array(FactoryFounderOverride)),
   factoryHealth: Schema.optionalKey(FactoryHealth),
   // A gate can precede the first worker thread. Keep those tasks addressable too.
   factoryBoard: Schema.optionalKey(
@@ -627,7 +769,31 @@ export const FactoryTaskOrigin = Schema.Struct({
   prUrl: Schema.optionalKey(Schema.String),
 });
 export type FactoryTaskOrigin = typeof FactoryTaskOrigin.Type;
+
 export const FactoryGraphNode = Schema.Struct({
+  state: Schema.optionalKey(FactoryTaskState),
+  factoryTask: Schema.optionalKey(FactoryTaskSnapshot),
+  turns: turnFields.turns,
+  activeAgent: turnFields.activeAgent,
+  inactiveReason: turnFields.inactiveReason,
+  humanOptions: turnFields.humanOptions,
+  hardStopLimit: turnFields.hardStopLimit,
+  autoStart: Schema.optionalKey(turnFields.autoStart),
+  starterTurn: Schema.optionalKey(turnFields.starterTurn),
+  waitFor: Schema.optionalKey(turnFields.waitFor),
+  waitDeadlineAt: Schema.optionalKey(turnFields.waitDeadlineAt),
+  sleepUntil: Schema.optionalKey(turnFields.sleepUntil),
+  sleepReason: Schema.optionalKey(turnFields.sleepReason),
+  humanQuestion: Schema.optionalKey(turnFields.humanQuestion),
+  humanRecommended: Schema.optionalKey(turnFields.humanRecommended),
+  turnsTotal: Schema.optionalKey(turnFields.turnsTotal),
+  turnsWarning: Schema.optionalKey(turnFields.turnsWarning),
+  nonMergeStreak: Schema.optionalKey(turnFields.nonMergeStreak),
+  isEmergency: Schema.optionalKey(turnFields.isEmergency),
+  incidentKey: Schema.optionalKey(turnFields.incidentKey),
+  emergencyDismissedAt: Schema.optionalKey(turnFields.emergencyDismissedAt),
+  alarmState: Schema.optionalKey(turnFields.alarmState),
+  alarmFireAt: Schema.optionalKey(turnFields.alarmFireAt),
   origin: Schema.optionalKey(Schema.NullOr(FactoryTaskOrigin)),
   autonomy: Schema.optionalKey(Schema.Literals(["auto", "human", "unclassified"])),
   escalated: Schema.optionalKey(Schema.Boolean),
@@ -703,6 +869,7 @@ export const FactoryClusterCounts = Schema.Record(
   }),
 );
 export const FactoryGraphResponse = Schema.Struct({
+  board: Schema.optionalKey(FactoryBoard),
   factoryHealth: Schema.optionalKey(FactoryHealth),
   openTotal: Schema.optionalKey(Schema.Int),
   openCursor: Schema.optionalKey(nullable),
@@ -894,6 +1061,44 @@ export const FactoryGraphAction = Schema.Union([
     body: Schema.NonEmptyString,
     verifiedStatus: Schema.NonEmptyString,
     safeToClose: Schema.Boolean,
+  }),
+  Schema.Struct({
+    environmentId: EnvironmentId,
+    action: Schema.Literal("reply_task"),
+    taskId: nodeId,
+    message: Schema.NonEmptyString,
+    options: Schema.optionalKey(Schema.Array(Schema.String)),
+  }),
+  Schema.Struct({
+    environmentId: EnvironmentId,
+    action: Schema.Literal("dismiss_emergency"),
+    taskId: nodeId,
+  }),
+  Schema.Struct({
+    environmentId: EnvironmentId,
+    action: Schema.Literal("resolve_override"),
+    overrideId: Schema.NonEmptyString,
+    decision: Schema.Literals(["approve", "reject"]),
+  }),
+  Schema.Struct({
+    environmentId: EnvironmentId,
+    action: Schema.Literal("provider_action"),
+    providerId: Schema.NonEmptyString,
+    providerAction: Schema.Literals(["pause", "resume", "reset"]),
+  }),
+  Schema.Struct({
+    environmentId: EnvironmentId,
+    action: Schema.Literal("wake_task"),
+    taskId: nodeId,
+    message: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
+    environmentId: EnvironmentId,
+    action: Schema.Literal("intervene_task"),
+    taskId: nodeId,
+    interveneAction: Schema.Literals(["evict_mq", "evict_main", "reopen_turn", "unpause"]),
+    reason: Schema.NonEmptyString,
+    brief: Schema.optionalKey(Schema.String),
   }),
 ]);
 export type FactoryGraphAction = typeof FactoryGraphAction.Type;

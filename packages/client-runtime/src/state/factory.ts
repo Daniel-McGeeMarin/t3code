@@ -133,10 +133,20 @@ export function readFocusServer(
 export function matchesGraphAction(input: FactoryGraphAction, result: FactoryGraphActionResult) {
   // The requesting replica can return an existing chat owned by a different environment.
   if (input.action === "incident_chat") return result.nodeId === null && !!result.threadId;
+  if (input.action === "start" && result.threadId && !result.queued)
+    return (
+      result.nodeId === input.nodeId &&
+      (!input.resumeThreadId || input.resumeThreadId === result.threadId)
+    );
   if (result.environmentId !== input.environmentId) return false;
   if (input.action === "triage") return !!result.runId;
   if (input.action === "start" && result.queued) return result.nodeId === input.nodeId;
-  if (input.action === "set_lineup") return result.nodeId === null;
+  if (
+    input.action === "set_lineup" ||
+    input.action === "resolve_override" ||
+    input.action === "provider_action"
+  )
+    return result.nodeId === null;
   if (input.action === "set_domain" && input.domain === "factory") return !!result.nodeId;
   if ("generation" in input) return result.nodeId === null;
   if ("taskId" in input) return result.nodeId === input.taskId;

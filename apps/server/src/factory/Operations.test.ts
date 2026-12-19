@@ -3369,31 +3369,32 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect("approves an unapproved human task when Start is requested", () =>
+it.effect("opens the active turn on its owning environment when Start is requested", () =>
   Effect.gen(function* () {
     const task = {
       id: "job",
       revision: 6,
       state: "ready",
       autonomy: "human",
-      human_approved_at: null,
-      human_approved_by: null,
+      active_agent: { thread_id: "remote", environment_id: "peer" },
     };
     const transitions: unknown[] = [];
     const url = yield* serveFactory((req, text) => {
       const send = HttpServerResponse.jsonUnsafe;
-      if (req.url === "/v1/tasks/job") return send(task);
+      if (req.url === "/v1/tasks/job?detail=summary") return send(task);
       if (req.url === "/v1/tasks/job/transition") {
         transitions.push(JSON.parse(text));
-        return send({ ...task, state: "ready", human_approved_at: time });
+        return send({ ...task, state: "ready" });
       }
       return send({}, { status: 404 });
     });
     const client = new FactoryClient(url, "operator");
     const factory = yield* Authority.make(client, environmentId, 1, environmentId, client);
     const { ops } = yield* setup.pipe(Effect.provideService(Authority.FactoryAuthority, factory));
-    yield* ops.graphAction({ action: "start", environmentId, nodeId: "job" });
-    expect(transitions).toEqual([{ expected_revision: 6, state: "ready", approve: true }]);
+    expect(yield* ops.graphAction({ action: "start", environmentId, nodeId: "job" })).toMatchObject(
+      { environmentId: "peer", threadId: "remote" },
+    );
+    expect(transitions).toEqual([]);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
@@ -3402,11 +3403,9 @@ it.effect("edits a human starter prompt and claims the task immediately", () =>
     const task = {
       id: "interactive",
       revision: 6,
-      state: "received",
+      state: "unstarted",
       autonomy: "human",
       brief: "Old prompt",
-      human_approved_at: null,
-      human_approved_by: null,
     };
     const edits: unknown[] = [];
     const transitions: unknown[] = [];
@@ -3418,10 +3417,10 @@ it.effect("edits a human starter prompt and claims the task immediately", () =>
         task.revision++;
         return send(task);
       }
-      if (req.url === "/v1/tasks/interactive") return send(task);
+      if (req.url === "/v1/tasks/interactive?detail=summary") return send(task);
       if (req.url === "/v1/tasks/interactive/transition") {
         transitions.push(JSON.parse(text));
-        return send({ ...task, state: "ready", human_approved_at: time });
+        return send({ ...task, state: "ready" });
       }
       return send({}, { status: 404 });
     });
@@ -3437,7 +3436,7 @@ it.effect("edits a human starter prompt and claims the task immediately", () =>
     });
     expect(result).toMatchObject({ nodeId: "interactive", threadId: "claimed-thread" });
     expect(edits).toEqual([{ expected_revision: 6, brief: "New prompt" }]);
-    expect(transitions).toEqual([{ expected_revision: 7, state: "ready", approve: true }]);
+    expect(transitions).toEqual([{ expected_revision: 7, state: "ready" }]);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
@@ -3447,7 +3446,7 @@ it.effect("moves a running Factory task to trash, stops its worker, and restores
     const transitions: unknown[] = [];
     const url = yield* serveFactory((req, text) => {
       const send = HttpServerResponse.jsonUnsafe;
-      if (req.url === "/v1/tasks/job") return send(task);
+      if (req.url === "/v1/tasks/job?detail=summary") return send(task);
       if (req.url === "/v1/tasks/job/transition") {
         const body = JSON.parse(text) as { state: string };
         transitions.push(body);
@@ -3493,7 +3492,7 @@ it.effect.each(["active", "cancelling"] as const)(
       const transitions: unknown[] = [];
       const url = yield* serveFactory((req, text) => {
         const send = HttpServerResponse.jsonUnsafe;
-        if (req.url === "/v1/tasks/job") return send(task);
+        if (req.url === "/v1/tasks/job?detail=summary") return send(task);
         if (req.url === "/v1/tasks/job/transition") {
           transitions.push(JSON.parse(text));
           if (transitions.length === 1)
@@ -3551,14 +3550,6 @@ it.effect(
   "joins paged Factory work with personal goals and sends revision-checked operator actions",
   () =>
     Effect.gen(function* () {
-      const gate = {
-        kind: "andon",
-        question: "Resume?",
-        recommended: "go",
-        task_revision: 4,
-        raised_at: time,
-        options: [{ id: "go", effect: "resume" }],
-      };
       const running = {
         id: "eng",
         title: "Build",
@@ -3577,7 +3568,13 @@ it.effect(
           priority: "p1",
           lane: "repair",
           autonomy: "auto",
-          gate,
+          active_agent: {
+            thread_id: "root",
+            environment_id: environmentId,
+            turn_id: "active",
+            turn_seq: 2,
+            role: "execute",
+          },
         },
       };
       const shipped = {
@@ -3589,8 +3586,9 @@ it.effect(
         task: {
           ...running.task,
           id: "ship",
-          state: "shipped",
-          gate: null,
+          state: "waiting_release",
+          active_agent: null,
+          wait_for: { target: "merged" },
           delivery_intent_id: "intent",
         },
       };
@@ -3616,14 +3614,17 @@ it.effect(
         task: {
           ...running.task,
           id: "decide",
-          state: "received",
-          gate: { ...gate, kind: "triage" },
+          state: "waiting_human",
+          active_agent: null,
+          human_question: "Resume?",
+          human_options: ["go"],
+          human_recommended: "go",
         },
       };
       const intake = {
         ...triage,
         id: "intake",
-        task: { ...triage.task, id: "intake", gate: null },
+        task: { ...triage.task, id: "intake", state: "unstarted" },
       };
       const lanes = [{ lane: "repair", occupied: 1, capacity: 4, runnable: 2 }];
       const requests: { path: string; auth?: string | undefined; body: unknown }[] = [];
@@ -3643,16 +3644,39 @@ it.effect(
             });
           case "GET /v1/graph?cursor=next%2Fpage&limit=500&include_trashed=true":
             return send({
-              nodes: [shipped],
+              nodes: [shipped, triage, intake],
               completedNodes: [done, doneNew],
-              edges: [{ from: "eng", to: "ship", kind: "parent" }],
+              edges: [],
               nextCursor: null,
             });
           case "GET /v1/board":
             if (offline) return send({}, { status: 503 });
             return send({
-              needsYou: [running, triage, intake],
-              factoryRunning: [running],
+              needsYou: [triage.task],
+              running: [running.task],
+              sleeping: [],
+              ready: [],
+              waitingRelease: [shipped.task],
+              emergencies: [
+                {
+                  ...running.task,
+                  is_emergency: true,
+                  incident_key: "incident",
+                  alarm_state: "armed",
+                  alarm_fire_at: time,
+                },
+              ],
+              providers: [{ provider_id: "main", status: "paused", last_error: "quota" }],
+              founderOverrides: [
+                {
+                  id: "request",
+                  reason: "repair",
+                  status: "pending",
+                  approved: false,
+                  actions: [{ action: "retry" }],
+                },
+              ],
+              turnsWarnings: [running.task],
               lineup: { task_ids: seats },
               lanes,
               escalated: 1,
@@ -3672,16 +3696,21 @@ it.effect(
             seats = JSON.parse(text).task_ids;
             return send({ task_ids: seats });
           case "POST /v1/tasks":
-          case "POST /v1/tasks/eng/subtasks":
             return send({ ...running.task, ...JSON.parse(text), id: "new", blocked_by: [] });
           case "POST /v1/tasks/eng/transition":
             return send({ ...running.task, state: JSON.parse(text).state });
-          case "GET /v1/tasks/eng":
+          case "GET /v1/tasks/eng?detail=summary":
+          case "GET /v1/tasks/eng?detail=full":
             return send(running.task);
           case "PATCH /v1/tasks/eng":
             return send({ ...running.task, autonomy: "human" });
-          case "POST /v1/tasks/eng/gate/resolve":
-            return send({ ...running.task, gate: null });
+          case "POST /v1/tasks/decide/reply":
+          case "POST /v1/tasks/eng/emergency/dismiss":
+          case "POST /v1/providers/main":
+          case "POST /v1/founder-overrides/request/resolve":
+          case "POST /v1/tasks/eng/wake":
+          case "POST /v1/tasks/eng/intervene":
+            return send({});
           default:
             return send({}, { status: 404 });
         }
@@ -3736,29 +3765,34 @@ it.effect(
       expect(graph.nodes.find((n) => n.id === "eng")).toMatchObject({
         domain: "factory",
         autonomy: "auto",
-        escalated: true,
+        escalated: false,
         mode: "ship",
         lane: "repair",
         attemptNum: 2,
-        gate: {
-          kind: "andon",
-          question: "Resume?",
-          raisedAt: time,
-          options: [{ id: "go", label: "go", effect: "resume", recommended: true }],
-        },
+        activeAgent: { threadId: "root", turnId: "active" },
+        isEmergency: true,
+        alarmState: "armed",
+        alarmFireAt: time,
       });
       expect(graph.nodes.find((n) => n.id === "ship")).toMatchObject({
-        attemptNum: 3,
-        deliveryStage: "enqueued",
-        escalated: false,
+        state: "waiting_release",
+        waitFor: { target: "merged" },
+      });
+      expect(graph.nodes.find((n) => n.id === "decide")).toMatchObject({
+        state: "waiting_human",
+        humanQuestion: "Resume?",
+        escalated: true,
+      });
+      expect(graph.board).toMatchObject({
+        providers: [{ providerId: "main", status: "paused", lastError: "quota" }],
+        founderOverrides: [{ id: "request" }],
+        emergencies: [{ id: "eng", incidentKey: "incident" }],
+        turnsWarnings: [{ id: "eng" }],
       });
       expect(graph.completedNodes[0]?.deliveryStage).toBe("merged");
       expect(graph.nodes.find((n) => n.id === "b")?.domain).toBe("personal");
       expect(graph.nodes.find((n) => n.id === "eng")?.unlocksIds).toContain("personal");
       expect(graph.edges).toContainEqual({ from: "eng", to: "personal", kind: "blocks" });
-      expect(graph.edges.filter((e) => e.kind === "parent")).toEqual([
-        { from: "ship", to: "eng", kind: "parent" },
-      ]);
       expect(graph.factoryHealth).toMatchObject({
         connected: true,
         runningCount: 1,
@@ -3778,7 +3812,7 @@ it.effect(
       expect(isBoard(strip)).toBe(true);
       expect(strip.factoryHealth).toEqual(graph.factoryHealth);
       expect(strip.factoryBoard).toEqual({
-        needsYou: ["eng", "decide", "intake"],
+        needsYou: ["decide"],
         running: ["eng"],
         lineup: ["eng"],
       });
@@ -3789,11 +3823,11 @@ it.effect(
         items: [{ id: "factory:eng", threadId: "root" }],
       });
       expect(strip.needsYou.filter((item) => item.source === "threads")).toEqual([]);
-      expect(strip.needsYou).toContainEqual(
-        expect.objectContaining({ id: "factory:eng", recommendation: "Resume?" }),
-      );
+      expect(strip.board).toEqual(graph.board);
       expect(graph.nodes.find((n) => n.id === "eng")?.threadStatus).not.toBe("needs_human");
-      expect((yield* ops.getTask({ environmentId, nodeId: "eng" })).node.escalated).toBe(true);
+      expect((yield* ops.getTask({ environmentId, nodeId: "eng" })).node.activeAgent?.turnId).toBe(
+        "active",
+      );
       expect(
         (yield* ops.searchTasks({ environmentId, domain: "factory", q: "eng" })).items.map(
           (n) => n.id,
@@ -3807,7 +3841,7 @@ it.effect(
           q: "past",
         })).items.map((n) => n.id),
       ).toEqual(["past-new", "past"]);
-      expect(requests).toHaveLength(4);
+      expect(requests).toHaveLength(5);
       expect(requests.every((r) => r.auth === "Bearer worker")).toBe(true);
       const decode = Schema.decodeUnknownEffect(FactoryGraphAction);
       const change = {
@@ -3829,34 +3863,41 @@ it.effect(
         auth: "Bearer operator",
         body: { expected_revision: 6, autonomy: "human" },
       });
-      const gateItem = strip.needsYou.find((item) => item.id === "factory:eng")!;
-      expect(gateItem.options).toMatchObject([{ id: "go", recommended: true }]);
-      yield* ops.action({ ...gateItem, optionId: "go" });
-      expect(requests.at(-1)?.path).toBe("POST /v1/tasks/eng/gate/resolve");
-      yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES('root','agent',${time})`;
-      const resolve = {
-        environmentId,
-        action: "resolve_gate",
-        taskId: "eng",
-        optionId: "go",
-        note: "Verified",
-      };
-      yield* Effect.flip(ops.graphAction(yield* decode({ ...resolve, optionId: "missing" })));
-      expect(yield* ops.graphAction(yield* decode(resolve))).toEqual({
-        environmentId,
-        nodeId: "eng",
-      });
-      expect(requests.at(-1)).toEqual({
-        path: "POST /v1/tasks/eng/gate/resolve",
-        auth: "Bearer operator",
-        body: {
-          expected_revision: 6,
-          task_revision: 4,
-          option: "go",
-          note: "Verified",
-        },
-      });
-      expect(yield* sql`SELECT * FROM thread_alerts WHERE source='agent'`).toEqual([]);
+      for (const [action, path, body] of [
+        [
+          { action: "reply_task", taskId: "decide", message: "go" },
+          "tasks/decide/reply",
+          { message: "go" },
+        ],
+        [{ action: "dismiss_emergency", taskId: "eng" }, "tasks/eng/emergency/dismiss", {}],
+        [
+          { action: "provider_action", providerId: "main", providerAction: "pause" },
+          "providers/main",
+          { action: "pause" },
+        ],
+        [
+          { action: "resolve_override", overrideId: "request", decision: "approve" },
+          "founder-overrides/request/resolve",
+          { decision: "approve" },
+        ],
+        [
+          { action: "wake_task", taskId: "eng", message: "retry" },
+          "tasks/eng/wake",
+          { message: "retry" },
+        ],
+        [
+          { action: "intervene_task", taskId: "eng", interveneAction: "evict_mq", reason: "fix" },
+          "tasks/eng/intervene",
+          { action: "evict_mq", reason: "fix" },
+        ],
+      ] as const) {
+        yield* ops.graphAction(yield* decode({ environmentId, ...action }));
+        expect(requests.at(-1)).toEqual({
+          path: "POST /v1/" + path,
+          auth: "Bearer operator",
+          body,
+        });
+      }
       yield* ops.graphAction({ action: "set_lineup", environmentId, before: ["eng"], after: [] });
       expect(requests.at(-1)).toMatchObject({ path: "PUT /v1/lineup", body: { task_ids: [] } });
       yield* ops.graphAction({
@@ -3877,7 +3918,7 @@ it.effect(
         ),
       ).toMatchObject({ status: 400 });
       const unleased = ThreadId.make("unleased");
-      yield* tools.task(unleased, { action: "park", taskId: "eng" });
+      yield* ops.graphAction({ environmentId, action: "park", nodeId: "eng" });
       expect(requests.at(-1)).toMatchObject({
         path: "POST /v1/tasks/eng/transition",
         body: { state: "parked" },
@@ -3898,7 +3939,7 @@ it.effect(
         body: { task_ids: ["eng"] },
       });
       expect((yield* config.getSettings).factoryRoster.locked).toEqual([]);
-      yield* tools.lineup(ThreadId.make("root"), { action: "remove" });
+      yield* tools.lineup(unleased, { action: "remove", taskId: "eng" });
       expect(requests.at(-1)).toMatchObject({ path: "PUT /v1/lineup", body: { task_ids: [] } });
       yield* Effect.forEach(
         ["eng", "ship"],
@@ -3918,7 +3959,7 @@ it.effect(
       for (const [action, state] of [
         ["promote", "ready"],
         ["park", "parked"],
-        ["unpark", "received"],
+        ["unpark", "unstarted"],
         ["done", "done"],
       ] as const) {
         yield* ops.graphAction({ action, environmentId, nodeId: "eng" });
@@ -3940,7 +3981,6 @@ it.effect(
       ).toMatchObject({ status: 400 });
       expect(writes).toEqual([]);
       yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.settledOverride','settled') WHERE thread_id='root'`;
-      yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES('root','agent',${time})`;
       options.peers.push({
         id: "incident",
         kind: "incident",
@@ -3964,7 +4004,7 @@ it.effect(
       });
       offline = false;
       yield* TestClock.adjust("16 seconds");
-      expect((yield* ops.strip()).factoryHealth?.escalatedCount).toBe(0);
-      expect((yield* ops.strip()).factoryBoard?.needsYou).toEqual(["decide", "intake"]);
+      expect((yield* ops.strip()).factoryHealth?.escalatedCount).toBe(1);
+      expect((yield* ops.strip()).factoryBoard?.needsYou).toEqual(["decide"]);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

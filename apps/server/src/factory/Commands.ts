@@ -4,7 +4,6 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ProcessRunner from "../processRunner.ts";
 import * as Workflows from "../workflows/Workflows.ts";
-import { FactoryAuthority } from "./FactoryAuthority.ts";
 import * as ThreadAlerts from "./ThreadAlerts.ts";
 import type { Projection } from "./BoardProjection.ts";
 import { decode, type SourceIO, unavailable } from "./SourceIO.ts";
@@ -15,7 +14,6 @@ const stale = () =>
 const confirmed = decode("Confirmation", Schema.Struct({ ok: Schema.Literal(true) }));
 
 export const make = Effect.gen(function* () {
-  const factory = yield* FactoryAuthority;
   const sql = yield* SqlClient.SqlClient;
   const workflows = yield* Workflows.Workflows;
   const runner = yield* ProcessRunner.ProcessRunner;
@@ -52,7 +50,7 @@ export const make = Effect.gen(function* () {
         );
         break;
       case "clear": {
-        yield* ThreadAlerts.clear(sql, factory, item.threadId, target.triggeredAt);
+        yield* ThreadAlerts.clear(sql, item.threadId, target.triggeredAt);
         break;
       }
       case "undo": {

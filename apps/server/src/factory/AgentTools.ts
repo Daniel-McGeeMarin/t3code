@@ -1,30 +1,147 @@
-import { FactoryAuthority, type Authority } from "./FactoryAuthority.ts";
+import { FactoryAuthority, leaseProof } from "./FactoryAuthority.ts";
 import {
-  CommandId,
-  EnvironmentId,
   FactoryRosterSettings,
-  TaskDomain,
+  FactoryTaskState,
+  FactoryTurnRole,
+  FactoryWaitFor,
   ThreadId,
-  TrimmedNonEmptyString,
+  TrimmedNonEmptyString as text,
 } from "@t3tools/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
   addToRoster,
   pinToQueueTop,
   removeFromRoster,
-  rosterAliases,
-  taskRosterKey as nodeKey,
-  threadLockKey,
+  taskRosterKey,
   setRosterSize,
   unpinFromQueue,
 } from "@t3tools/shared/factoryRoster";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
-import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import { digest } from "./BoardProjection.ts";
 import * as Operations from "./Operations.ts";
-import { compact, FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
+import { humanMessage, invalid } from "./ThreadLedger.ts";
 
-const taskId = Schema.NonEmptyString.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/));
+const optional = Schema.optionalKey;
+const taskId = text.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/));
+const priority = Schema.Literals(["p0", "p1", "p2", "p3"]);
+const starter = Schema.NullOr(Schema.Literals(["execute", "plan", "emergency"]));
+const json = Schema.Record(Schema.String, Schema.Json);
+const strings = Schema.mutable(Schema.Array(text));
+const waitFor = Schema.Struct({
+  target: FactoryWaitFor.fields.target,
+  deadline_hours: optional(Schema.Number),
+  after_wait_items: optional(strings),
+  after_wait_role: optional(FactoryTurnRole),
+});
+const report = { reason: optional(text), evidence: optional(strings) };
+export const TurnEndInput = Schema.Union([
+  Schema.Struct({
+    ending: Schema.Literal("done"),
+    ...report,
+    outcome: optional(
+      Schema.Literals([
+        "merged",
+        "completed",
+        "no_change",
+        "false_positive",
+        "duplicate_of",
+        "already_fixed",
+        "error",
+        "cancelled",
+      ]),
+    ),
+    duplicate_of: optional(taskId),
+    head_sha: optional(text),
+  }),
+  Schema.Struct({
+    ending: Schema.Literal("ship"),
+    ...report,
+    pr_url: text,
+    pr_number: Schema.Int,
+    intent_id: text,
+    head_sha: optional(text),
+    wait_for: optional(waitFor),
+  }),
+  Schema.Struct({
+    ending: Schema.Literal("handoff"),
+    next_role: FactoryTurnRole,
+    brief: text,
+    model_hint: optional(text),
+    reuse_thread: optional(Schema.Boolean),
+  }),
+  Schema.Struct({
+    ending: Schema.Literal("sleep"),
+    sleep_until: optional(text),
+    duration_seconds: optional(Schema.Int),
+    reason: optional(text),
+  }),
+  Schema.Struct({
+    ending: Schema.Literal("needs_human"),
+    question: text,
+    options: optional(strings),
+    recommended: optional(text),
+  }),
+]);
+export const TaskListInput = Schema.Struct({
+  q: optional(text),
+  state: optional(FactoryTaskState),
+  emergency: optional(Schema.Boolean),
+  repo: optional(text),
+  limit: optional(Schema.Int),
+  cursor: optional(text),
+});
+export const TaskInspectInput = Schema.Struct({
+  taskId,
+  detail: optional(Schema.Literals(["summary", "full"])),
+});
+export const TaskEditInput = Schema.Struct({
+  taskId,
+  expected_revision: optional(Schema.Int),
+  title: optional(text),
+  brief: optional(text),
+  acceptance: optional(text),
+  autonomy: optional(Schema.Literals(["auto", "human", "unclassified"])),
+  lane: optional(Schema.Literals(["repair", "product", "hardening"])),
+  priority: optional(priority),
+  project: optional(Schema.NullOr(text)),
+  repo: optional(Schema.NullOr(text)),
+  landmark: optional(Schema.NullOr(text)),
+  wait_for: optional(Schema.NullOr(waitFor)),
+  starter_turn: optional(starter),
+  auto_start: optional(Schema.Boolean),
+});
+export const TaskWakeInput = Schema.Struct({ taskId, message: text });
+export const TaskInterveneInput = Schema.Struct({
+  taskId,
+  action: Schema.Literals(["evict_mq", "evict_main", "reopen_turn", "unpause"]),
+  reason: text,
+  brief: optional(text),
+});
+export const TaskCreateInput = Schema.Struct({
+  title: text,
+  brief: text,
+  acceptance: optional(text),
+  repo: optional(text),
+  priority: optional(priority),
+  starterTurn: optional(starter),
+  autoStart: optional(Schema.Boolean),
+  waitFor: optional(FactoryWaitFor),
+  dependsOn: optional(Schema.Array(taskId)),
+  provenance: optional(json),
+});
+export const AlarmInput = Schema.Struct({
+  taskId: optional(taskId),
+  action: Schema.Literals(["ring_now", "cancel", "snooze"]),
+  reason: text,
+  minutes: optional(Schema.Int),
+});
+export const FounderOverrideInput = Schema.Struct({
+  reason: text,
+  actions: Schema.Array(json),
+  approved: optional(Schema.Boolean),
+});
 export const LineupInput = Schema.Struct({
   action: Schema.Literals([
     "read",
@@ -35,37 +152,10 @@ export const LineupInput = Schema.Struct({
     "unpin_queue",
     "resize",
   ]),
-  key: Schema.optionalKey(
-    Schema.String.check(Schema.isPattern(/^(node:[\w-]+|thread:[^\s]+:[^\s]+)$/)),
-  ),
-  taskId: Schema.optionalKey(taskId),
-  threadId: Schema.optionalKey(ThreadId),
-  removeTaskId: Schema.optionalKey(taskId),
-  removeThreadId: Schema.optionalKey(ThreadId),
-  addTaskId: Schema.optionalKey(taskId),
-  addThreadId: Schema.optionalKey(ThreadId),
-  size: Schema.optionalKey(FactoryRosterSettings.fields.size),
-});
-
-export const TaskInput = Schema.Struct({
-  action: Schema.Literals(["list", "complete", "link", "park", "unpark"]),
-  taskId: Schema.optionalKey(taskId),
-  parentTaskId: Schema.optionalKey(taskId),
-  threadId: Schema.optionalKey(ThreadId),
-  environmentId: Schema.optionalKey(EnvironmentId),
-  includeParked: Schema.optionalKey(Schema.Boolean),
-  q: Schema.optionalKey(Schema.String),
-  cursor: Schema.optionalKey(Schema.String),
-  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
-  status: Schema.optionalKey(TrimmedNonEmptyString),
-  domain: Schema.optionalKey(TaskDomain),
-  intent_id: Schema.optionalKey(TrimmedNonEmptyString),
-  pr_number: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
-  pr_url: Schema.optionalKey(TrimmedNonEmptyString),
-  summary: Schema.optionalKey(TrimmedNonEmptyString),
-  reportBody: Schema.optionalKey(TrimmedNonEmptyString),
-  unlockFromLineup: Schema.optionalKey(Schema.Boolean),
-  addToLineup: Schema.optionalKey(Schema.Boolean),
+  taskId: optional(taskId),
+  removeTaskId: optional(taskId),
+  addTaskId: optional(taskId),
+  size: optional(FactoryRosterSettings.fields.size),
 });
 
 function changeRoster(
@@ -105,224 +195,155 @@ function describe(factoryRoster: FactoryRosterSettings) {
   };
 }
 
-export const leasedTask = Effect.fn("Factory.leasedTask")(function* (
-  factory: Authority,
-  settleThread: ThreadManagementService["Service"]["settleThread"],
-  caller: ThreadId,
-  input: typeof TaskInput.Type,
-) {
-  if (input.action === "complete") {
-    const binding = yield* factory.binding(caller);
-    if (binding) {
-      const taskId = binding.factory_task_id;
-      if (input.taskId && input.taskId !== taskId)
-        return yield* invalid("Complete only this lease's task.");
-      const receipt = yield* factory.complete(binding, input);
-      yield* settleThread({
-        commandId: CommandId.make("factory:shipped:" + binding.lease_id),
-        threadId: caller,
-        byOwnAgent: true,
-      }).pipe(
-        Effect.mapError(
-          (cause) =>
-            new FactoryError({
-              cause,
-              status: 503,
-              message: "Task accepted. Retry complete to settle the thread.",
-            }),
-        ),
-      );
-      return { taskId, status: receipt.state };
-    }
-  }
-  return undefined;
-});
-
 export const make = Effect.gen(function* () {
-  const factory = yield* FactoryAuthority;
+  const authority = yield* FactoryAuthority;
+  const sql = yield* SqlClient.SqlClient;
   const ops = yield* Operations.make;
-  const environmentId = yield* (yield* ServerEnvironmentIdentity).getEnvironmentId;
-  const threads = yield* ThreadManagementService;
-  const update = (change: (current: FactoryRosterSettings) => FactoryRosterSettings | string) =>
-    ops.lineup(change).pipe(Effect.map(describe));
+  const configured = authority
+    ? Effect.succeed(authority)
+    : Effect.fail(invalid("Factory is unavailable."));
+  const writer = Effect.fn("Factory.writer")(function* (caller: ThreadId) {
+    const factory = yield* configured;
+    const binding = yield* factory.binding(caller);
+    if (binding) yield* factory.requireOwned(binding);
+    const client = binding ? factory.client : yield* factory.operator;
+    return { factory, binding, client, proof: binding ? leaseProof(binding) : {} };
+  });
   const lineup = Effect.fn("Factory.lineup")(function* (
     caller: ThreadId,
     input: typeof LineupInput.Type,
   ) {
     const { action, size } = input;
     if (action === "read") return describe(yield* ops.lineup(undefined));
+    const binding = authority ? yield* authority.binding(caller) : undefined;
+    if (authority && binding) yield* authority.requireOwned(binding);
     if (action === "resize") {
       if (size === undefined) return yield* invalid("Resize requires size.");
-      return yield* update((current) => setRosterSize(current, size));
+      return describe(yield* ops.lineup((current) => setRosterSize(current, size)));
     }
-    const rawKey = (id?: string, thread?: ThreadId, key?: string) =>
-      id ? nodeKey(id) : (key ?? (thread && threadLockKey(environmentId, thread)));
-    const key =
-      action === "replace"
-        ? rawKey(input.addTaskId, input.addThreadId)
-        : rawKey(
-            input.taskId,
-            input.threadId ?? (action === "remove" ? caller : undefined),
-            input.key,
-          );
-    const oldKey =
-      action === "replace" ? rawKey(input.removeTaskId, input.removeThreadId ?? caller) : undefined;
-    const needsLinks = [key, oldKey].some((value) => value?.startsWith("thread:"));
-    const aliases = rosterAliases([
-      { environmentId, taskLinks: needsLinks ? yield* ops.taskLinks : [] },
-    ]);
-    if (!key) return yield* invalid("Specify a task, thread or roster key.");
-    return yield* update((current) =>
-      changeRoster(
-        current,
-        action,
-        aliases.get(key) ?? key,
-        oldKey && (aliases.get(oldKey) ?? oldKey),
+    const id = action === "replace" ? input.addTaskId : (input.taskId ?? binding?.factory_task_id);
+    if (!id) return yield* invalid("Specify a task.");
+    const removed = input.removeTaskId ?? binding?.factory_task_id;
+    return describe(
+      yield* ops.lineup((current) =>
+        changeRoster(current, action, taskRosterKey(id), removed && taskRosterKey(removed)),
       ),
     );
   });
-  const task = Effect.fn("Factory.task")(function* (
+  const endTurn = Effect.fn("Factory.turnEnd")(function* (
     caller: ThreadId,
-    input: typeof TaskInput.Type,
+    input: typeof TurnEndInput.Type,
   ) {
-    const { action, parentTaskId, domain, status } = input;
-    if (input.environmentId && input.environmentId !== environmentId)
-      return yield* invalid("Run this tool on the thread’s own server.");
-    if (factory) {
-      const result = yield* leasedTask(factory, threads.settleThread, caller, input);
-      if (result) return result;
-    }
-    if (action === "list") {
-      const page = yield* ops.searchTasks({
-        environmentId,
-        status: status === "done" || status === "parked" || status === "open" ? status : "all",
-        ...(domain ? { domain } : {}),
-        ...(input.q ? { q: input.q } : {}),
-        ...(input.cursor ? { cursor: input.cursor } : {}),
-        limit: input.limit ?? 50,
-      });
-      return {
-        nextCursor: page.nextCursor,
-        tasks: page.items
-          .filter(
-            (t) =>
-              (!domain || domain === t.domain) &&
-              (input.includeParked || status === "parked" || t.triageState !== "parked") &&
-              (!status || ["open", "all", "parked"].includes(status) || status === t.status) &&
-              (!parentTaskId || parentTaskId === t.parentId),
-          )
-          .map((t) => ({
-            taskId: t.id,
-            title: t.title,
-            threadTitle: t.threadTitle ?? null,
-            domain: t.domain,
-            status: t.status,
-            triageState: t.triageState,
-            priority: t.effectivePriority,
-            mode: t.mode,
-            project: t.project,
-            parentTaskId: t.parentId,
-            threadId: t.threadId,
-            environmentId: t.environmentId,
-          })),
-      };
-    }
-    const nodeId =
-      input.taskId ?? (action === "complete" ? yield* ops.linkedTaskId(caller) : undefined);
-    if (!nodeId)
-      return yield* invalid(
-        action === "complete"
-          ? "Specify taskId or run from a task-linked thread."
-          : "Provide taskId.",
-      );
-    const target = { environmentId, nodeId };
-    if (action === "complete") {
-      const { summary, reportBody } = input;
-      if (reportBody)
-        yield* ops.graphAction({
-          ...target,
-          action: "submit_report",
-          primaryCaller: caller,
-          tier: "1m",
-          summary: summary ?? compact(reportBody, 240),
-          body: reportBody,
-          verifiedStatus: "Not specified",
-          safeToClose: false,
-        });
-      const complete = Effect.gen(function* () {
-        yield* ops.graphAction({
-          ...target,
-          action: "done",
-          primaryCaller: caller,
-          ...(summary ? { completionNote: summary } : {}),
-        });
-        const settle = Effect.gen(function* () {
-          yield* threads.settleThread({
-            commandId: CommandId.make(`factory:complete:${nodeId}:${caller}:${yield* nowIso}`),
-            threadId: caller,
-            byOwnAgent: true,
-          });
-        }).pipe(
-          Effect.mapError(
-            (cause) =>
-              new FactoryError({
-                status: 503,
-                cause,
-                message:
-                  "Task completed, but the chat could not settle. Retry completion to finish.",
-              }),
-          ),
-        );
-        const unlock =
-          !factory || input.unlockFromLineup === false
-            ? Effect.succeed({})
-            : update((roster) => {
-                const remove = (key: string) =>
-                  key !== nodeKey(nodeId) && key !== threadLockKey(environmentId, caller);
-                const locked = roster.locked.filter(remove);
-                return {
-                  ...roster,
-                  locked,
-                  queuePinned: (roster.queuePinned ?? []).filter(remove),
-                };
-              }).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new FactoryError({
-                      cause,
-                      status: 503,
-                      message:
-                        "Task completed, but lineup unlock failed. Retry complete to unlock it.",
-                    }),
-                ),
-              );
-        const result = yield* unlock;
-        yield* settle;
-        return { taskId: nodeId, status: "done", ...result };
-      });
-      return yield* Effect.uninterruptible(complete);
-    }
-    if (action === "link") {
-      const threadId = input.threadId ?? caller;
-      if (input.addToLineup && !factory) return yield* invalid("Factory is unavailable.");
-      yield* ops.graphAction({ ...target, action: "link_thread", threadId });
-      const result = input.addToLineup
-        ? yield* update((roster) => changeRoster(roster, "add", nodeKey(nodeId))).pipe(
-            Effect.mapError(
-              (cause) =>
-                new FactoryError({
-                  cause,
-                  status: 409,
-                  message:
-                    "Thread linked, but the lineup could not be updated. Check the roster and add the task.",
-                }),
-            ),
-          )
-        : {};
-      return { taskId: nodeId, threadId, environmentId, ...result };
-    }
-    yield* ops.graphAction({ ...target, action });
-    return { taskId: nodeId, triageState: action === "park" ? "parked" : "placed" };
+    const factory = yield* configured;
+    const binding = yield* factory.binding(caller);
+    if (!binding) return yield* invalid("Only a leased thread can end a turn.");
+    return yield* factory.endTurn(binding, input);
   });
-  return { lineup, task };
+  const listTasks = Effect.fn("Factory.taskList")(function* (input: typeof TaskListInput.Type) {
+    return yield* (yield* configured).client.listTasks(input);
+  });
+  const inspectTask = Effect.fn("Factory.taskInspect")(function* (
+    input: typeof TaskInspectInput.Type,
+  ) {
+    return yield* (yield* configured).inspectTask(input.taskId, input.detail ?? "summary");
+  });
+  const editTask = Effect.fn("Factory.taskEdit")(function* (
+    caller: ThreadId,
+    input: typeof TaskEditInput.Type,
+  ) {
+    const { taskId, expected_revision, ...patch } = input;
+    const { client, proof } = yield* writer(caller);
+    const revision = expected_revision ?? (yield* client.inspectTask(taskId, "summary")).revision;
+    if (!revision) return yield* invalid("Missing task revision.");
+    return yield* client.editTask(taskId, { ...patch, expected_revision: revision, ...proof });
+  });
+  const wakeTask = Effect.fn("Factory.taskWake")(function* (
+    caller: ThreadId,
+    { taskId, message }: typeof TaskWakeInput.Type,
+  ) {
+    return yield* (yield* writer(caller)).client.wakeTask(taskId, { message });
+  });
+  const interveneTask = Effect.fn("Factory.taskIntervene")(function* (
+    caller: ThreadId,
+    { taskId, ...input }: typeof TaskInterveneInput.Type,
+  ) {
+    const { client, proof } = yield* writer(caller);
+    return yield* client.interveneTask(taskId, { ...input, ...proof });
+  });
+  const createTask = Effect.fn("Factory.taskCreate")(function* (
+    caller: ThreadId,
+    input: typeof TaskCreateInput.Type,
+  ) {
+    const { factory } = yield* writer(caller);
+    const { starterTurn, autoStart, waitFor, dependsOn, ...task } = input;
+    return yield* (yield* factory.operator).createTask({
+      ...task,
+      source_kind: "agent",
+      source_key: SecureRandom.uuidV4Unsafe(),
+      created_by: factory.actor,
+      ...(starterTurn !== undefined ? { starter_turn: starterTurn } : {}),
+      ...(autoStart !== undefined ? { auto_start: autoStart } : {}),
+      ...(dependsOn ? { depends_on: dependsOn } : {}),
+      ...(waitFor
+        ? {
+            wait_for: {
+              target: waitFor.target,
+              ...(waitFor.deadlineHours !== undefined
+                ? { deadline_hours: waitFor.deadlineHours }
+                : {}),
+              ...(waitFor.afterWaitRole ? { after_wait_role: waitFor.afterWaitRole } : {}),
+              ...(waitFor.afterWaitItems ? { after_wait_items: waitFor.afterWaitItems } : {}),
+            },
+          }
+        : {}),
+    });
+  });
+  const alarm = Effect.fn("Factory.alarm")(function* (
+    caller: ThreadId,
+    { taskId, ...input }: typeof AlarmInput.Type,
+  ) {
+    const { client, binding } = yield* writer(caller);
+    const id = taskId ?? binding?.factory_task_id;
+    if (!id) return yield* invalid("Specify the emergency task.");
+    return yield* client.alarmAction(id, input);
+  });
+  const founderOverride = Effect.fn("Factory.founderOverride")(function* (
+    caller: ThreadId,
+    input: typeof FounderOverrideInput.Type,
+  ) {
+    const { binding, client, proof } = yield* writer(caller);
+    if (input.approved) {
+      if (binding) return yield* invalid("Leased turns cannot approve overrides.");
+      // Bind explicit approval to the exact request. Agent-generated messages cannot grant it.
+      const confirmation =
+        "Approve Factory override " + digest(caller, input.reason, input.actions).slice(0, 16);
+      const [message] = yield* sql<{
+        body: string;
+      }>`SELECT json_extract(m.payload_json,'$.text') body
+        FROM orchestration_v2_projection_messages m WHERE m.thread_id=${caller} AND ${humanMessage(sql)}
+        ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`;
+      if (message?.body?.trim() !== confirmation)
+        return yield* invalid(
+          `Show the operator the actions and request this exact confirmation in chat: ${confirmation}`,
+        );
+    }
+    return yield* client.createFounderOverride({
+      ...input,
+      ...proof,
+      requested_by_thread_id: caller,
+      ...(binding ? { requested_by_task_id: binding.factory_task_id, approved: false } : {}),
+    });
+  });
+  return {
+    lineup,
+    endTurn,
+    listTasks,
+    inspectTask,
+    editTask,
+    wakeTask,
+    interveneTask,
+    createTask,
+    alarm,
+    founderOverride,
+  };
 });

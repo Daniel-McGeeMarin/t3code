@@ -25,7 +25,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import { ServerSettingsService } from "../serverSettings.ts";
 import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
 import * as Workflows from "../workflows/Workflows.ts";
-import type { API, FactoryClient } from "./FactoryClient.ts";
+import type { API, FactoryClient, NewTask } from "./FactoryClient.ts";
 import { needsStop, revocationStop } from "./FactoryLiveness.ts";
 import { makeLive } from "./FactoryProgress.ts";
 import { FactoryAuthority } from "./FactoryAuthority.ts";
@@ -774,7 +774,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
       .map((s) => s?.trim())
       .filter(Boolean)
       .join("\n\n");
-    const body: API["NewTaskInput"] = {
+    const body: NewTask = {
       source_kind: input.kind === "incident" ? "incident" : "t3",
       source_key:
         input.intakeFields?.source_key ??
@@ -795,9 +795,14 @@ export const make = Effect.fn("GraphActions.make")(function* (
           ? [input.nodeId]
           : [];
     const blocks = input.action === "create" ? (input.blocks ?? []) : [];
-    const targets = yield* Effect.forEach(blocks, (id) => client.task(id), { concurrency: 4 });
-    yield* Effect.forEach(depends, (id) => client.task(id), { concurrency: 4, discard: true });
-    const task = yield* client.create(body);
+    const targets = yield* Effect.forEach(blocks, (id) => client.inspectTask(id, "summary"), {
+      concurrency: 4,
+    });
+    yield* Effect.forEach(depends, (id) => client.inspectTask(id, "summary"), {
+      concurrency: 4,
+      discard: true,
+    });
+    const task = yield* client.createTask(body);
     if (!task.id || task.source_key !== body.source_key)
       return yield* invalid("Unexpected Factory intake receipt.");
     if (depends.length && !depends.every((id) => task.blocked_by.includes(id)))
@@ -806,10 +811,10 @@ export const make = Effect.fn("GraphActions.make")(function* (
         depends_on: [...new Set([...task.blocked_by, ...depends])],
       });
     for (const target of targets)
-      if (!target.blocked_by.includes(task.id))
+      if (!target.blocked_by?.includes(task.id))
         yield* client.dependencies(target.id, {
           expected_revision: target.revision,
-          depends_on: [...target.blocked_by, task.id],
+          depends_on: [...(target.blocked_by ?? []), task.id],
         });
     return { environmentId: input.environmentId, nodeId: task.id };
   });
@@ -897,12 +902,51 @@ export const make = Effect.fn("GraphActions.make")(function* (
       return { environmentId, nodeId: null, runId };
     }
     if (action === "create") return yield* create(input);
+    if (action === "resolve_gate")
+      return yield* invalid("Use reply_task to answer a Factory question.");
+    if (
+      action === "provider_action" ||
+      action === "resolve_override" ||
+      action === "reply_task" ||
+      action === "dismiss_emergency" ||
+      action === "wake_task" ||
+      action === "intervene_task"
+    ) {
+      if (!factory) return yield* invalid("Factory is unavailable.");
+      const client = yield* factory.operator;
+      switch (input.action) {
+        case "provider_action":
+          yield* client.providerAction(input.providerId, { action: input.providerAction });
+          break;
+        case "resolve_override":
+          yield* client.resolveFounderOverride(input.overrideId, { decision: input.decision });
+          break;
+        case "reply_task":
+          yield* client.replyTask(input.taskId, {
+            message: input.message,
+            ...(input.options ? { options: [...input.options] } : {}),
+          });
+          break;
+        case "dismiss_emergency":
+          yield* client.dismissEmergency(input.taskId);
+          break;
+        case "wake_task":
+          yield* client.wakeTask(input.taskId, input.message ? { message: input.message } : {});
+          break;
+        case "intervene_task":
+          yield* client.interveneTask(input.taskId, {
+            action: input.interveneAction,
+            reason: input.reason,
+            ...(input.brief ? { brief: input.brief } : {}),
+          });
+          break;
+      }
+      return { environmentId, nodeId: "taskId" in input ? input.taskId : null };
+    }
     if ("taskId" in input) {
       const { taskId, expectedRevision } = input;
       if (!/^[a-zA-Z0-9_-]{1,128}$/.test(taskId)) return yield* invalid("Choose a task.");
       if (!factory) {
-        if (input.action === "resolve_gate")
-          return yield* invalid("Gate resolution requires Factory.");
         const current = yield* get(taskId);
         yield* requireOwned(current, yield* io.primaryOwner);
         if (expectedRevision !== undefined && current.revision !== expectedRevision)
@@ -913,7 +957,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
         return { environmentId, nodeId: taskId };
       }
       const client = yield* factory.operator;
-      const current = yield* client.task(taskId);
+      const current = yield* client.inspectTask(taskId, "summary");
       const stale = () =>
         new FactoryError({ status: 409, message: "Factory task changed. Refresh the graph." });
       if (
@@ -922,14 +966,11 @@ export const make = Effect.fn("GraphActions.make")(function* (
       )
         return yield* stale();
       const expected_revision = current.revision;
-      if (input.action === "set_autonomy") {
-        const changed = yield* client.edit(taskId, { expected_revision, autonomy: input.autonomy });
-        if (changed.id !== taskId || changed.autonomy !== input.autonomy) return yield* stale();
-      } else {
-        const gate: API["Gate"] | null = current.gate;
-        if (!gate?.options.some((o) => o.id === input.optionId)) return yield* stale();
-        yield* factory.resolve(current, input.optionId, input.note);
-      }
+      const changed = yield* client.editTask(taskId, {
+        expected_revision,
+        autonomy: input.autonomy,
+      });
+      if (changed.id !== taskId || changed.autonomy !== input.autonomy) return yield* stale();
       return { environmentId, nodeId: taskId };
     }
     const { nodeId } = input;
@@ -940,7 +981,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
       const remote =
         known && !known.factoryTask
           ? null
-          : yield* factory.client.task(nodeId).pipe(
+          : yield* factory.inspectTask(nodeId, "summary").pipe(
               Effect.catchIf(
                 (e) => e.status === 404 && !known,
                 () => Effect.succeed(null),
@@ -964,7 +1005,18 @@ export const make = Effect.fn("GraphActions.make")(function* (
             return yield* invalid("Factory children must belong to Factory.");
           return yield* create({ ...input, domain: "factory" });
         }
-        let target = remote;
+        const active = remote.active_agent;
+        if (input.action === "start" && (active || remote.state === "running")) {
+          if (!active?.thread_id || !active.environment_id)
+            return { environmentId, nodeId, queued: true };
+          if (input.resumeThreadId && input.resumeThreadId !== active.thread_id)
+            return yield* invalid("That chat is no longer linked.");
+          return {
+            environmentId: EnvironmentId.make(active.environment_id),
+            nodeId,
+            threadId: ThreadId.make(active.thread_id),
+          };
+        }
         let expected_revision = remote.revision;
         let operator: FactoryClient | undefined;
         if (
@@ -975,33 +1027,21 @@ export const make = Effect.fn("GraphActions.make")(function* (
           input.starterPrompt.trim() !== (remote.brief ?? "").trim()
         ) {
           operator = yield* factory.operator;
-          target = yield* operator.edit(nodeId, {
+          const target = yield* operator.editTask(nodeId, {
             expected_revision,
             brief: input.starterPrompt.trim(),
           });
           if (target.id !== nodeId) return yield* invalid("Unexpected Factory receipt.");
+          if (!target.revision) return yield* invalid("Missing task revision.");
           expected_revision = target.revision;
         }
-        if (
-          input.action === "start" &&
-          known?.t3_thread_id &&
-          (!input.resumeThreadId || input.resumeThreadId === known.t3_thread_id) &&
-          !(target.autonomy === "human" && !target.human_approved_at)
-        )
-          return {
-            environmentId: known.t3_environment_id
-              ? EnvironmentId.make(known.t3_environment_id)
-              : environmentId,
-            nodeId,
-            threadId: ThreadId.make(known.t3_thread_id),
-          };
         const client = operator ?? (yield* factory.operator);
         const done = {
           environmentId,
           nodeId,
           ...(input.action === "start" ? { queued: true } : {}),
         };
-        let changed: API["Task"] = target;
+        let changed: { id: string; state: API["V3State"] } = remote;
         switch (input.action) {
           case "set_domain":
             if (input.domain === "factory") return done;
@@ -1019,7 +1059,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
               input.action === "park"
                 ? "parked"
                 : input.action === "unpark"
-                  ? "received"
+                  ? "unstarted"
                   : input.action === "trash"
                     ? "trashed"
                     : input.action === "restore"
@@ -1027,10 +1067,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
                       : input.action === "done"
                         ? "done"
                         : "ready";
-            if (target.state === state) {
-              if (input.action !== "start" || target.autonomy !== "human") return done;
-              if (target.human_approved_at) break;
-            }
+            if (remote.state === state) break;
             if (input.action === "done" && input.settlement)
               return yield* invalid("Finish Factory work through its task.");
             changed = yield* client.transition(nodeId, {
@@ -1042,9 +1079,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
                   ? { reason: "Operator moved task to trash" }
                   : state === "parked" && input.action === "restore"
                     ? { reason: "Operator restored task from trash" }
-                    : input.action === "start"
-                      ? { approve: true }
-                      : {}),
+                    : {}),
             });
             if (changed.state !== state && !(state === "parked" && changed.state === "running"))
               return yield* invalid("Factory did not confirm the transition.");
@@ -1069,7 +1104,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
                               ? ("p1" as const)
                               : ("p0" as const),
                     };
-            changed = yield* client.edit(nodeId, { expected_revision, ...edit });
+            changed = yield* client.editTask(nodeId, { expected_revision, ...edit });
             break;
           }
           case "submit_report":
@@ -1079,7 +1114,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
           case "unlink": {
             if (input.edgeKind !== "blocks")
               return yield* invalid("Factory only accepts dependency changes.");
-            const target = yield* client.task(input.targetNodeId);
+            const target = yield* client.inspectTask(input.targetNodeId, "summary");
             const deps = new Set(target.blocked_by);
             if (input.action === "link") deps.add(nodeId);
             else deps.delete(nodeId);
@@ -1099,7 +1134,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
             return yield* invalid("This action is unavailable for Factory work.");
         }
         if (changed.id !== nodeId) return yield* invalid("Unexpected Factory receipt.");
-        if (input.action === "start" && target.autonomy === "human") {
+        if (input.action === "start" && remote.autonomy === "human") {
           const threadId = yield* factory.claimTask(nodeId).pipe(Effect.orElseSucceed(() => null));
           return threadId ? { ...done, threadId } : done;
         }
@@ -1107,13 +1142,14 @@ export const make = Effect.fn("GraphActions.make")(function* (
           yield* factory.checkOwner;
           const revoked = yield* sql<{
             thread_id: string;
+            lease_id: string;
           }>`UPDATE factory_leases SET state='revoked'
             WHERE factory_task_id=${nodeId} AND environment_id=${factory.identity.environment_id}
-              AND state IN ('active','cancelling') RETURNING thread_id`;
-          for (const { thread_id } of revoked) {
+              AND state IN ('active','cancelling') RETURNING thread_id,lease_id`;
+          for (const { thread_id, lease_id } of revoked) {
             const run = yield* live(thread_id);
             if (needsStop(run)) {
-              yield* threads.dispatch(revocationStop(thread_id)).pipe(
+              yield* threads.dispatch(revocationStop(thread_id, lease_id)).pipe(
                 Effect.mapError(
                   (cause) =>
                     new FactoryError({

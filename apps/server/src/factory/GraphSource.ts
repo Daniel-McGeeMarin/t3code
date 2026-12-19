@@ -10,7 +10,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { API } from "./FactoryClient.ts";
+import type { Task } from "./FactoryClient.ts";
 import * as FactoryProjection from "./FactoryProjection.ts";
 import { compact } from "./ThreadLedger.ts";
 import { record } from "./CheckInSource.ts";
@@ -74,7 +74,7 @@ export const todo = Schema.Struct({
     ),
   ),
 });
-export type Todo = typeof todo.Type & { readonly factoryTask?: API["Task"] };
+export type Todo = typeof todo.Type & { readonly factoryTask?: Task };
 
 const readGraph = decode(
   "Check-In graph",

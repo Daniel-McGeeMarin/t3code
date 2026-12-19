@@ -2,130 +2,79 @@ import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import type { API, FactoryClient } from "./FactoryClient.ts";
+import type { API, Task, FactoryClient } from "./FactoryClient.ts";
 import * as FactoryProjection from "./FactoryProjection.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 
 const time = "2026-01-01T00:00:00.000Z";
 
-const task = (id: string, source_kind: string, origin: API["Origin"]): API["Task"] =>
-  ({
-    id,
-    source_kind,
-    source_key: id + "-source",
-    title: id,
-    created_by: "test",
-    lane: "product",
-    brief: "Verify the task",
-    acceptance: "The task is projected",
-    state: "ready",
-    revision: 1,
-    priority: "p2",
-    autonomy: "human",
-    human_approved_at: null,
-    human_approved_by: null,
-    priority_floor: "p3",
-    gate: null,
-    done: null,
-    chain_depth: 0,
-    blocked_by: [],
-    created_at: time,
-    updated_at: time,
-    trashed_at: null,
-    origin,
-  }) as unknown as API["Task"];
-
-const node = (task: API["Task"]): API["GraphNode"] =>
-  ({
-    id: task.id,
-    title: task.title,
-    task,
-    display: {
-      effectivePriority: task.priority,
-      blocked: false,
-      runnable: false,
-      unlaunchable: false,
-      escalated: false,
+const task = (id: string, source_kind: string): Task => ({
+  id,
+  source_kind,
+  source_key: id + "-source",
+  title: id,
+  lane: "product",
+  state: "ready",
+  revision: 1,
+  priority: "p2",
+  autonomy: "human",
+  blocked_by: [],
+  updated_at: time,
+  auto_start: false,
+  starter_turn: null,
+  turns_total: 0,
+  non_merge_streak: 0,
+  is_emergency: false,
+  alarm_state: "none",
+});
+const node = FactoryProjection.detail;
+it("projects active agents and full turn details including the exact bookmark", () => {
+  const value: Task = {
+    ...task("a", "t3.thread:previous"),
+    state: "running",
+    active_agent: {
+      turn_id: "one",
+      thread_id: "new",
+      environment_id: "env",
+      turn_seq: 1,
+      role: "execute",
     },
-    blockedBy: [],
-    unlocksIds: [],
-    parentId: null,
-    threadId: null,
-    environmentId: null,
-    updatedAt: task.updated_at,
-  }) as API["GraphNode"];
-
-it.effect("restores origin chat links only for t3.thread tasks", () =>
-  Effect.gen(function* () {
-    const chatTask = task("chat-task", "t3.thread:origin-env", {
-      kind: "chat",
-      thread_id: "origin-thread",
-      environment_id: "origin-env",
-    });
-    const ordinaryTask = task("ordinary-task", "t3", {
-      kind: "chat",
-      thread_id: "ordinary-origin-thread",
-      environment_id: "ordinary-origin-env",
-    });
-    const personalTask = task("personal-task", "t3.personal", {
-      kind: "chat",
-      thread_id: "personal-origin-thread",
-      environment_id: "personal-origin-env",
-    });
-    const client = {
-      graph: () =>
-        Effect.succeed({
-          nodes: [node(chatTask), node(ordinaryTask), node(personalTask)],
-          completedNodes: [],
-          edges: [],
-          nextCursor: null,
-          updatedAt: time,
-        }),
-      board: () => Effect.succeed(null),
-      health: () => Effect.succeed(null),
-    } as unknown as FactoryClient;
-
-    const snapshot = yield* FactoryProjection.read(client);
-    expect(snapshot.nodes.get("chat-task")).toMatchObject({
-      threadId: "origin-thread",
-      environmentId: "origin-env",
-    });
-    expect(snapshot.nodes.get("ordinary-task")).toMatchObject({
-      threadId: null,
-      environmentId: null,
-    });
-    expect(snapshot.nodes.get("personal-task")).toMatchObject({
-      threadId: null,
-      environmentId: null,
-    });
-
-    const joined = FactoryProjection.join({ ok: true, nodes: [], edges: [] }, snapshot);
-    expect(joined.nodes.find((todo) => todo.id === "chat-task")).toMatchObject({
-      t3_thread_id: "origin-thread",
-      t3_environment_id: "origin-env",
-    });
-    expect(joined.nodes.find((todo) => todo.id === "ordinary-task")).toMatchObject({
-      t3_thread_id: null,
-      t3_environment_id: null,
-    });
-    expect(joined.nodes.find((todo) => todo.id === "personal-task")).toMatchObject({
-      t3_thread_id: null,
-      t3_environment_id: null,
-    });
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect("keeps the legacy t3.thread source fallback for pre-origin tasks", () =>
-  Effect.sync(() => {
-    const legacyTask = task("legacy-task", "t3.thread:legacy-env", undefined as never);
-    delete (legacyTask as { origin?: API["Origin"] }).origin;
-    const projection = FactoryProjection.detail(legacyTask);
-    expect(projection).toMatchObject({
-      threadId: "legacy-task-source",
-      environmentId: "legacy-env",
-    });
-  }),
-);
+    turns: [
+      {
+        id: "one",
+        task_id: "a",
+        role: "execute",
+        turn_seq: 1,
+        state: "active",
+        reuse_thread: true,
+        thread_bookmark_msg_id: "here",
+        started_at: time,
+      },
+    ],
+    wait_for: {
+      target: "dev_live",
+      after_wait_items: ["verify"],
+      after_wait_role: "rollout",
+      deadline_hours: 4,
+    },
+  };
+  const detail = node(value);
+  expect(detail).toMatchObject({ threadId: "new", environmentId: "env" });
+  expect(FactoryProjection.fields(detail, "ship")).toMatchObject({
+    activeAgent: { threadId: "new", environmentId: "env", turnId: "one" },
+    turns: [{ threadBookmarkMsgId: "here", reuseThread: true, startedAt: time }],
+    waitFor: {
+      target: "dev_live",
+      afterWaitItems: ["verify"],
+      afterWaitRole: "rollout",
+      deadlineHours: 4,
+    },
+  });
+  expect(node(task("legacy", "t3.thread:env"))).toMatchObject({
+    threadId: "legacy-source",
+    environmentId: "env",
+  });
+});
 
 it.effect("projects pool capacity ahead of the sum of lane capacities", () =>
   Effect.gen(function* () {
@@ -166,11 +115,11 @@ it.effect("projects pool capacity ahead of the sum of lane capacities", () =>
 it.effect("projects lineup history with thread activity ordering", () =>
   Effect.gen(function* () {
     const oldTask = {
-      ...task("old-task", "t3", { kind: "legacy" }),
+      ...task("old-task", "t3"),
       state: "done" as const,
       done: { outcome: "closed" as const },
-    } as unknown as API["Task"];
-    const newTask = task("new-task", "t3", { kind: "legacy" });
+    } as unknown as Task;
+    const newTask = task("new-task", "t3");
     const client = {
       graph: () =>
         Effect.succeed({

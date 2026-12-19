@@ -210,16 +210,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   ) {
     const now = yield* nowIso;
     const local = yield* localThreads(data, now);
-    return project(
-      data.factory
-        ? { ...data, factory: FactoryProjection.attention(data.factory, local, environmentId) }
-        : data,
-      environmentId,
-      now,
-      local,
-      includeParked,
-      neighborhood,
-    );
+    return project(data, environmentId, now, local, includeParked, neighborhood);
   });
   const getTask = Effect.fn("FactoryGraph.getTask")(function* (nodeId: string) {
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(nodeId)) return yield* invalid("Choose a task.");
@@ -227,24 +218,32 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       const data = yield* snapshot;
       let source: Source = data;
       const remote = data.factory;
-      if (remote && !tasks(data).some((t) => t.id === nodeId)) {
+      if (remote && (remote.nodes.has(nodeId) || !tasks(data).some((t) => t.id === nodeId))) {
         if (
           [...remote.nodes.values()].some(
             (n) => n.task.source_kind === "t3.personal" && n.task.source_key === nodeId,
           )
         )
           return yield* invalid("This task moved to Factory. Refresh the graph.");
-        const task = yield* factory.client.task(nodeId).pipe(
+        const task = yield* factory.inspectTask(nodeId, "full").pipe(
           Effect.catchIf(
-            (e) => e.status === 404,
+            (e) => e.status === 404 && !remote.nodes.has(nodeId),
             () => Effect.succeed(null),
           ),
         );
         if (task) {
-          if (task.id !== nodeId) return yield* invalid("Unexpected Factory task.");
           source = FactoryProjection.join(
             { ok: true, nodes: [], edges: [] },
-            { ...remote, nodes: new Map([[nodeId, FactoryProjection.detail(task)]]) },
+            {
+              ...remote,
+              nodes: new Map(remote.nodes).set(
+                nodeId,
+                FactoryProjection.detail(
+                  { ...remote.nodes.get(nodeId)?.task, ...task },
+                  remote.nodes.get(nodeId),
+                ),
+              ),
+            },
           );
         }
       }
@@ -441,6 +440,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         : io.primaryOwner,
       environmentId,
       updatedAt: now,
+      ...(data.factory?.view ? { board: data.factory.view } : {}),
       intakeCount: view.intakeCount + handoffs,
       activeSlots: {
         ...slots,
@@ -479,10 +479,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         : "task";
     if (data._tag === "Some") {
       const items = tasks(data.value);
-      // The board also lists intake tasks that have no decision gate.
-      const gatedIds = new Set(
-        data.value.factory?.board?.needsYou.filter((node) => node.task.gate).map((node) => node.id),
-      );
+      const gatedIds = new Set(data.value.factory?.board?.needsYou.map((node) => node.id));
       const itemsById = new Set(items.map((t) => t.id));
       const openIds = new Set(items.filter((t) => t.status !== "done").map((t) => t.id));
       const blocked = new Set<string>();
@@ -640,14 +637,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       (t, i) => Boolean(t.crammedAt || t.queueTopAt) || i < 48,
     );
     return {
-      factorySnapshot:
-        data._tag === "Some" && data.value.factory
-          ? FactoryProjection.attention(
-              data.value.factory,
-              yield* localThreads(data.value, yield* nowIso),
-              environmentId,
-            )
-          : undefined,
+      factorySnapshot: data._tag === "Some" ? data.value.factory : undefined,
       linked,
       taskLinks: [...links.values()],
       gatedTasks,

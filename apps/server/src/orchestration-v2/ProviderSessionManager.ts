@@ -1,4 +1,4 @@
-import { FactoryAuthority, variables } from "../factory/FactoryAuthority.ts";
+import { FactoryAuthority, sessionVariables } from "../factory/FactoryAuthority.ts";
 import { FactorySession } from "../factory/FactorySession.ts";
 import { processActivity } from "@t3tools/provider-core/server/processActivity";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -3674,7 +3674,7 @@ export const layerWithOptions = (
                     factory &&
                       binding &&
                       (binding.state === "active" || binding.state === "launching")
-                      ? variables(binding, factory.client.url)
+                      ? yield* sessionVariables(binding, factory.client.url)
                       : undefined,
                   ),
                   Effect.provideService(Scope.Scope, sessionScope),

@@ -4,12 +4,19 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as SqlClient from "effect/sql/SqlClient";
+import { HttpServerResponse } from "effect/http";
+import * as Authority from "../../../factory/FactoryAuthority.ts";
+import { FactoryClient } from "../../../factory/FactoryClient.ts";
+import { digest } from "../../../factory/BoardProjection.ts";
 import { McpSchema, McpServer } from "effect/ai";
 import { ServerEnvironmentIdentity } from "../../../environment/ServerEnvironment.ts";
 import {
   environmentId,
   successfulProcess,
+  serveFactory,
+  deadline,
+  projectMessage,
   thread,
   threadLaunchLayer,
 } from "../../../factory/factory.testkit.ts";
@@ -19,7 +26,6 @@ import { ServerSettingsService } from "../../../serverSettings.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
-import { OrchestratorCommandRejectedError } from "../../../orchestration-v2/Orchestrator.ts";
 import { makeLiveThreadsLayer } from "../../McpToolAccess.testkit.ts";
 import * as FactoryHandlers from "./handlers.ts";
 import { FactoryToolkit } from "./tools.ts";
@@ -38,57 +44,47 @@ const client = McpSchema.McpServerClient.of({
   getClient: Effect.die("unused"),
 });
 
-const harness = (rejectSettlement = false) => {
-  const writes: Array<{ path: string; body: unknown }> = [];
-  const settlements: unknown[] = [];
-  const promotions: ThreadId[] = [];
-  const tasks = new Map<string, Record<string, unknown>>();
-  for (const id of ["first", "middle", "last", "next", "personal", "blocked"]) {
-    tasks.set(id, {
-      id,
-      title: id,
-      status: "ready",
-      domain: id === "personal" ? "personal" : "factory",
-      owner: "owner",
-      kind: "task",
-      revision: 2,
-      ...(id === "middle" ? { t3_thread_id: caller, t3_environment_id: environmentId } : {}),
-    });
-  }
-  const runner = Layer.succeed(ProcessRunner, {
-    run: ({ args, stdin }) =>
-      Effect.sync(() => {
-        const respond = (data: object, code = 0) => ({
-          ...successfulProcess,
-          code: ChildProcessSpawner.ExitCode(code),
-          stdout: JSON.stringify({ ok: true, ...data }),
-        });
-        if (args[5] === "/api/dag/board?summary=1") return respond({ owner: "owner" });
-        if (args[3] !== "hub") return respond({});
-        const method = args[4],
-          path = args[5]!;
-        if (path.startsWith("/search?")) return respond({}, 66);
-        if (path.startsWith("/by-thread?")) return respond({ todos: [...tasks.values()] });
-        if (path.startsWith("/graph?")) return respond({ nodes: [...tasks.values()], edges: [] });
-        const id = path.split("/")[1] || "new";
-        const current = tasks.get(id);
-        if (method === "GET") return respond({ todo: current });
-        const body = JSON.parse(String(stdin));
-        writes.push({ path, body });
-        if (path === "/blocked/done") return respond({ code: "blocked" }, 75);
-        const todo = {
-          ...current,
-          id,
-          ...(method === "PATCH" || !path ? body : {}),
-          ...(!path ? { status: "ready" } : {}),
-          ...(path.endsWith("/threads") ? { t3_threads: [body] } : {}),
-          ...(path.endsWith("/report") ? { report_ref: "saved" } : {}),
-          ...(path.endsWith("/done") ? { status: "done" } : {}),
-        };
-        tasks.set(id, todo);
-        return respond({ todo });
-      }),
+const harness = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const requests: { path: string; auth: string | undefined; body: Record<string, unknown> }[] = [];
+  const control = { owned: true };
+  const url = yield* serveFactory((req, text) => {
+    const body = JSON.parse(text || "{}");
+    const path = req.url;
+    requests.push({ path, auth: req.headers.authorization, body });
+    const send = HttpServerResponse.jsonUnsafe;
+    if (path.endsWith("/reconcile"))
+      return send({ draining: false, ownership_uncertain: false, leases: [] });
+    if (path.endsWith("/validate"))
+      return send({ ownership: control.owned ? "owned" : "revoked", lease_expires_at: deadline });
+    if (path.endsWith("/end"))
+      return send({ task: { id: "job" }, turn_id: "current", ending: body.ending });
+    if (path.startsWith("/v1/tasks?")) return send({ items: [{ id: "job" }], next_cursor: null });
+    if (path.startsWith("/v1/tasks/job?"))
+      return send({
+        id: "job",
+        revision: 7,
+        active_agent: { thread_id: caller, environment_id: environmentId },
+      });
+    if (path.startsWith("/v1/tasks/idle?"))
+      return send({ id: "idle", active_agent: null, inactive_reason: "sleeping" });
+    if (path === "/v1/board") return send({ lineup: { task_ids: ["job"] } });
+    if (path === "/v1/lineup") return send(body);
+    return send({ id: "job", ok: true });
   });
+  const factory = yield* Authority.make(
+    new FactoryClient(url, "worker"),
+    environmentId,
+    1,
+    "operator",
+    new FactoryClient(url, "operator"),
+  );
+  yield* factory.reconcile();
+  yield* thread(caller);
+  const bind = (
+    disallowed_tools: string[] = [],
+  ) => sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
+    VALUES(${caller},${environmentId},'job','lease',17,2,'auto','work/test','active',${JSON.stringify({ lease_id: "lease", fencing_token: 17, disallowed_tools, turn: { id: "current", task_id: "job" } })})`;
   const layer = Layer.merge(
     McpHttpServer.toolkitRegistration(FactoryToolkit, FactoryHandlers.layer),
     McpHttpServer.layerToolSearch,
@@ -96,26 +92,12 @@ const harness = (rejectSettlement = false) => {
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provideMerge(
       Layer.mergeAll(
-        makeLiveThreadsLayer({
-          promoteToFactory: (id) =>
-            Effect.sync(() => {
-              promotions.push(id);
-            }),
-          settleThread: (input) =>
-            Effect.gen(function* () {
-              settlements.push(input);
-              if (rejectSettlement)
-                return yield* new OrchestratorCommandRejectedError({
-                  commandId: input.commandId,
-                  commandType: "thread.settle",
-                });
-              return { settlesWhenTurnEnds: true } as const;
-            }),
-        }),
-        runner,
+        makeLiveThreadsLayer(),
+        Layer.succeed(ProcessRunner, { run: () => Effect.succeed(successfulProcess) }),
+        Layer.succeed(Authority.FactoryAuthority, factory),
+        Layer.succeed(SqlClient.SqlClient, sql),
         FileSystem.layerNoop({}),
         Path.layer,
-        Sqlite.layerMemory,
         ServerSettingsService.layerTest(),
         Workflows.layerDisabled,
         threadLaunchLayer(() => Effect.die("Unexpected launch")),
@@ -144,137 +126,196 @@ const harness = (rejectSettlement = false) => {
         Effect.provideService(McpSchema.McpServerClient, client),
       );
     });
-  const lineup = (action: string, params: object = {}) =>
-    call("t3_factory_lineup", { action, ...params });
-  const task = (action: string, params: object = {}) =>
-    call("t3_factory_task", { action, ...params });
-  return { layer, writes, lineup, task, call, tasks, settlements, promotions };
-};
 
-it.effect("rejects related and foreign links before reporting, completing or settling", () => {
-  const { layer, tasks, task, writes, settlements } = harness();
-  return Effect.gen(function* () {
-    const current = tasks.get("middle")!;
-    current.t3_thread_id = caller;
-    current.t3_threads = [{ thread_id: caller, environment_id: environmentId, role: "related" }];
-    expect((yield* task("complete")).isError).toBe(true);
-    expect((yield* task("complete", { taskId: "middle", reportBody: "Proof" })).isError).toBe(true);
-    current.t3_thread_id = caller;
-    current.t3_threads = [];
-    current.t3_environment_id = "another";
-    expect((yield* task("complete")).isError).toBe(true);
-    expect(writes).toEqual([]);
-    expect(settlements).toEqual([]);
-  }).pipe(Effect.provide(layer));
+  const invoke = (name: string, args: Record<string, unknown> = {}) =>
+    call("t3_factory_" + name, args).pipe(Effect.provide(layer));
+  return { invoke, requests, bind, control, sql };
 });
 
-it.effect("completes the caller’s linked task and settles without a lineup service", () => {
-  const { layer, task, writes, tasks, settlements } = harness();
-  return Effect.gen(function* () {
-    expect((yield* task("complete", { taskId: "blocked" })).isError).toBe(true);
-    expect(settlements).toEqual([]);
+it.effect("routes all task tools with typed inputs and caller-bound proof", () =>
+  Effect.gen(function* () {
+    const { invoke, requests, bind } = yield* harness;
+    yield* bind();
+    const proof = { lease_id: "lease", fencing_token: 17 };
+    const list = yield* invoke("task_list", {
+      q: "a b",
+      repo: "org/repo",
+      state: "running",
+      emergency: false,
+      limit: 3,
+    });
+    expect(list.structuredContent).toMatchObject({ items: [{ id: "job" }] });
+    const query = new URLSearchParams(requests.at(-1)!.path.split("?")[1]);
+    expect(Object.fromEntries(query)).toEqual({
+      q: "a b",
+      repo: "org/repo",
+      state: "running",
+      emergency: "false",
+      limit: "3",
+    });
+    expect((yield* invoke("task_inspect", { taskId: "job" })).structuredContent).toMatchObject({
+      active_agent: { thread_id: caller, environment_id: environmentId },
+    });
+    expect(requests.at(-1)?.path).toBe("/v1/tasks/job?detail=summary");
     expect(
-      (yield* task("complete", { summary: "Verified", reportBody: "Checks passed." }))
-        .structuredContent,
-    ).toMatchObject({
-      taskId: "middle",
-      status: "done",
+      (yield* invoke("task_inspect", { taskId: "idle", detail: "full" })).structuredContent,
+    ).toMatchObject({ active_agent: null, inactive_reason: "sleeping" });
+    expect(requests.at(-1)?.path).toBe("/v1/tasks/idle?detail=full");
+    const wait_for = {
+      target: "merged",
+      after_wait_items: ["verify"],
+      deadline_hours: 3,
+      after_wait_role: "review",
+    };
+    yield* invoke("task_edit", { taskId: "job", brief: "Repair", auto_start: false, wait_for });
+    expect(requests.at(-1)).toMatchObject({
+      path: "/v1/tasks/job",
+      auth: "Bearer worker",
+      body: { ...proof, brief: "Repair", expected_revision: 7, auto_start: false, wait_for },
     });
-    expect(writes.at(-1)?.body).toMatchObject({
-      thread_id: caller,
-      environment_id: environmentId,
+    yield* invoke("task_wake", { taskId: "job", message: "resume" });
+    expect(requests.at(-1)).toMatchObject({
+      path: "/v1/tasks/job/wake",
+      body: { message: "resume" },
     });
-    expect(writes.slice(-2).map(({ path }) => path)).toEqual(["/middle/report", "/middle/done"]);
-    expect(settlements).toMatchObject([{ threadId: caller, byOwnAgent: true }]);
-    tasks.delete("middle");
-    expect((yield* task("complete")).isError).toBe(true);
-  }).pipe(Effect.provide(layer));
-});
+    yield* invoke("task_intervene", {
+      taskId: "job",
+      action: "evict_mq",
+      reason: "blocked",
+      brief: "retry",
+    });
+    expect(requests.at(-1)).toMatchObject({
+      path: "/v1/tasks/job/intervene",
+      body: { ...proof, action: "evict_mq", reason: "blocked", brief: "retry" },
+    });
+    yield* invoke("task_create", {
+      title: "Task",
+      brief: "Repair",
+      starterTurn: "plan",
+      autoStart: false,
+      dependsOn: ["first"],
+      waitFor: {
+        target: "merged",
+        deadlineHours: 3,
+        afterWaitItems: ["verify"],
+        afterWaitRole: "review",
+      },
+      provenance: { source: "manual" },
+    });
+    expect(requests.at(-1)).toMatchObject({
+      path: "/v1/tasks",
+      auth: "Bearer operator",
+      body: {
+        title: "Task",
+        brief: "Repair",
+        starter_turn: "plan",
+        auto_start: false,
+        depends_on: ["first"],
+        wait_for,
+        provenance: { source: "manual" },
+      },
+    });
+    yield* invoke("alarm", { action: "snooze", minutes: 2, reason: "investigating" });
+    expect(requests.at(-1)).toMatchObject({
+      path: "/v1/tasks/job/alarm",
+      body: { action: "snooze", minutes: 2, reason: "investigating" },
+    });
+    const override = { reason: "repair", actions: [{ action: "retry" }] };
+    yield* invoke("founder_override", override);
+    expect(requests.at(-1)).toMatchObject({
+      path: "/v1/founder-overrides",
+      body: {
+        ...override,
+        ...proof,
+        approved: false,
+        requested_by_task_id: "job",
+        requested_by_thread_id: caller,
+      },
+    });
+    expect((yield* invoke("founder_override", { ...override, approved: true })).isError).toBe(true);
+    expect((yield* invoke("lineup", { action: "remove" })).structuredContent).toMatchObject({
+      factoryRoster: { locked: [] },
+    });
+    expect(requests.at(-1)).toMatchObject({ path: "/v1/lineup", body: { task_ids: [] } });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
 
-it.effect("reports a failed settlement after confirmed completion", () => {
-  const { layer, task, settlements } = harness(true);
-  return Effect.gen(function* () {
-    expect((yield* task("complete")).isError).toBe(true);
-    expect(settlements).toHaveLength(1);
-  }).pipe(Effect.provide(layer));
-});
+it.effect.each([
+  { ending: "done", outcome: "completed", evidence: ["verified"] },
+  {
+    ending: "ship",
+    pr_url: "https://example.test/pull/7",
+    pr_number: 7,
+    intent_id: "delivery",
+    wait_for: { target: "prod_live" },
+  },
+  { ending: "handoff", next_role: "review", brief: "review", reuse_thread: false },
+  { ending: "sleep", duration_seconds: 90, reason: "waiting" },
+  { ending: "needs_human", question: "Proceed?", options: ["yes", "no"], recommended: "yes" },
+])("ends a leased turn with $ending and replays its receipt", (input) =>
+  Effect.gen(function* () {
+    const { invoke, requests, bind } = yield* harness;
+    yield* bind();
+    const result = yield* invoke("turn_end", input);
+    expect(result.structuredContent).toMatchObject({ turn_id: "current", ending: input.ending });
+    expect(requests.at(-1)).toMatchObject({
+      path: "/v1/turns/current/end",
+      body: { ...input, lease_id: "lease", fencing_token: 17 },
+    });
+    expect((yield* invoke("turn_end", input)).structuredContent).toEqual(result.structuredContent);
+    expect(requests.filter((r) => r.path.endsWith("/end"))).toHaveLength(1);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
 
-it.effect("finds native tools by roster, queue and task vocabulary", () => {
-  const { layer, call } = harness();
-  return Effect.gen(function* () {
-    for (const [query, name] of [
-      ["lineup roster queue", "t3_factory_lineup"],
-      ["park complete task", "t3_factory_task"],
-    ]) {
-      expect((yield* call("tool_search", { query })).structuredContent).toMatchObject({
-        tools: expect.arrayContaining([expect.objectContaining({ name })]),
-      });
-    }
-  }).pipe(Effect.provide(layer));
-});
+it.effect(
+  "rejects forbidden shipment, lost ownership, and terminal worker elevation before writes",
+  () =>
+    Effect.gen(function* () {
+      const { invoke, requests, bind, control, sql } = yield* harness;
+      expect((yield* invoke("turn_end", { ending: "done" })).isError).toBe(true);
+      yield* bind(["ship"]);
+      expect(
+        (yield* invoke("turn_end", {
+          ending: "ship",
+          intent_id: "ship",
+          pr_url: "https://example.test/pull/1",
+          pr_number: 1,
+        })).isError,
+      ).toBe(true);
+      control.owned = false;
+      expect((yield* invoke("task_edit", { taskId: "job", title: "stale" })).isError).toBe(true);
+      yield* sql`UPDATE factory_leases SET state='stopped'`;
+      expect(
+        (yield* invoke("task_intervene", { taskId: "job", action: "unpause", reason: "stale" }))
+          .isError,
+      ).toBe(true);
+      expect(requests.map((r) => r.path)).toEqual([
+        "/v1/environments/lab/reconcile",
+        "/v1/leases/lease/validate",
+      ]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
 
-it.effect("rejects lineup reads and writes without Factory", () => {
-  const { layer, lineup, writes } = harness();
-  return Effect.gen(function* () {
-    expect((yield* lineup("read")).isError).toBe(true);
-    expect((yield* lineup("add", { taskId: "first" })).isError).toBe(true);
-    expect(writes).toEqual([]);
-  }).pipe(Effect.provide(layer));
-});
-
-it.effect("filters, parks, unparks and reports through the Check-In graph actions", () => {
-  const { layer, writes, task, tasks } = harness();
-  return Effect.gen(function* () {
-    tasks.get("middle")!.parent_todo_id = "first";
-    tasks.get("last")!.parent_todo_id = "first";
-    yield* task("park", { taskId: "last" });
+it.effect("requires explicit human approval of the specific override in an unleased chat", () =>
+  Effect.gen(function* () {
+    const { invoke, requests } = yield* harness;
+    const input = { reason: "repair", actions: [{ action: "retry" }], approved: true };
+    expect((yield* invoke("founder_override", input)).isError).toBe(true);
+    const answer =
+      "Approve Factory override " + digest(caller, input.reason, input.actions).slice(0, 16);
+    yield* projectMessage(caller, "agent", answer, { createdBy: "agent" });
+    expect((yield* invoke("founder_override", input)).isError).toBe(true);
+    yield* projectMessage(caller, "human", answer);
     expect(
-      (yield* task("list", { domain: "factory", status: "ready", parentTaskId: "first" }))
-        .structuredContent,
-    ).toMatchObject({ tasks: [{ taskId: "middle" }] });
-    expect((yield* task("list", { domain: "personal" })).structuredContent).toMatchObject({
-      tasks: [{ taskId: "personal" }],
+      (yield* invoke("founder_override", { ...input, actions: [{ action: "change" }] })).isError,
+    ).toBe(true);
+    expect((yield* invoke("founder_override", input)).structuredContent).toMatchObject({
+      ok: true,
     });
-    expect(
-      (yield* task("list", { parentTaskId: "first", includeParked: true })).structuredContent,
-    ).toMatchObject({
-      tasks: expect.arrayContaining([
-        expect.objectContaining({ taskId: "last", triageState: "parked" }),
-      ]),
+    expect(requests.at(-1)).toMatchObject({
+      auth: "Bearer operator",
+      path: "/v1/founder-overrides",
+      body: input,
     });
-    yield* task("unpark", { taskId: "last" });
-    yield* task("complete", {
-      taskId: "middle",
-      summary: "Passed",
-      reportBody: "All checks passed.",
-    });
-    expect(writes.slice(-3)).toMatchObject([
-      { path: "/last", body: { triage_state: "placed" } },
-      { path: "/middle/report", body: { summary: "Passed", body: "All checks passed." } },
-      { path: "/middle/done", body: { completion_note: "Passed" } },
-    ]);
-    expect((yield* task("list", { status: "done" })).structuredContent).toMatchObject({
-      tasks: [{ taskId: "middle" }],
-    });
-  }).pipe(Effect.provide(layer));
-});
-
-it.effect("rejects unavailable seats before linking and promotes only Factory threads", () => {
-  const { layer, task, writes, promotions } = harness();
-  return Effect.gen(function* () {
-    yield* thread(caller, false);
-    yield* thread("other", false);
-    expect((yield* task("link", { taskId: "next", addToLineup: true })).isError).toBe(true);
-    expect(writes).toEqual([]);
-    expect((yield* task("link", { taskId: "next" })).structuredContent).toMatchObject({
-      threadId: caller,
-      environmentId,
-    });
-    yield* task("link", { taskId: "personal", threadId: "other" });
-    expect(writes[0]).toMatchObject({
-      path: "/next/threads",
-      body: { thread_id: caller, environment_id: environmentId },
-    });
-    expect(promotions).toEqual([caller]);
-  }).pipe(Effect.provide(layer));
-});
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);

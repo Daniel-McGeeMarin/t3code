@@ -506,7 +506,7 @@ const make = Effect.gen(function* () {
               .pipe(
                 Effect.tapError((error) =>
                   saved === undefined && error.code !== "orchestration_error"
-                    ? forget(commandId)
+                    ? forget(commandId).pipe(Effect.asVoid)
                     : Effect.void,
                 ),
                 Effect.tap((child) =>

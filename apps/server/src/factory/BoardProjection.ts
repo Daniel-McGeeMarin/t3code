@@ -10,7 +10,7 @@ import type {
 } from "@t3tools/contracts";
 import { sha256Hex } from "@t3tools/shared/sha256";
 import * as Schema from "effect/Schema";
-import type { Snapshot } from "./FactoryProjection.ts";
+import type { FactoryNode, Snapshot } from "./FactoryProjection.ts";
 
 const encodeParts = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.Unknown)));
 export const digest = (...parts: readonly unknown[]) => sha256Hex(encodeParts(parts));
@@ -310,7 +310,7 @@ export function withFactory(
     items: [...board.activeSlots.items],
   };
   const needsYou = [...board.needsYou];
-  const local = (node: NonNullable<typeof remote>["factoryRunning"][number]) =>
+  const local = (node: FactoryNode) =>
     node.threadId && node.environmentId === board.environmentId
       ? {
           environmentId: board.environmentId,
@@ -321,26 +321,27 @@ export function withFactory(
           deadlineAt: null,
         }
       : null;
-  for (const node of remote?.factoryRunning ?? []) {
+  for (const task of remote?.running ?? []) {
+    const node = factory.nodes.get(task.id);
+    if (!node) continue;
     const item = local(node);
     if (item) activeSlots.items.push({ ...item, lane: "now" });
   }
-  for (const node of remote?.needsYou ?? []) {
-    const item = local(node);
-    const { gate } = node.task;
-    // Threadless gates reach clients as gatedTasks. Another machine's thread is on its own board.
-    if (!item || !gate) continue;
+  for (const task of remote?.needsYou ?? []) {
+    const node = factory.nodes.get(task.id);
+    const item = node && local(node);
+    if (!item || !node || !task.human_question) continue;
     needsYou.push({
       ...item,
       revision: String(node.task.revision),
       kind: "needs_human",
-      recommendation: gate.question,
+      recommendation: task.human_question,
       consequenceOfDelay: "",
-      raisedAt: gate.raised_at,
-      options: gate.options.map(({ id, effect }) => ({
+      raisedAt: node.updatedAt || board.updatedAt,
+      options: (task.human_options ?? []).map((id) => ({
         id,
-        label: id === effect ? id : id + " (" + effect + ")",
-        recommended: id === gate.recommended,
+        label: id,
+        recommended: id === task.human_recommended,
         requireReason: false,
       })),
       incidentId: null,
@@ -351,14 +352,21 @@ export function withFactory(
     activeSlots,
     needsYou,
     intakeCount:
-      [...factory.nodes.values()].filter((n) => n.task.state === "received").length + handoffs,
+      [...factory.nodes.values()].filter((n) => n.task.state === "unstarted").length + handoffs,
     factoryHealth: factory.health,
+    ...(factory.view
+      ? {
+          board: factory.view,
+          providers: factory.view.providers,
+          founderOverrides: factory.view.founderOverrides,
+        }
+      : {}),
     lineupHistory: factory.lineupHistory,
     ...(remote
       ? {
           factoryBoard: {
             needsYou: remote.needsYou.map((n) => n.id),
-            running: remote.factoryRunning.map((n) => n.id),
+            running: (remote.running ?? []).map((n) => n.id),
             lineup: remote.lineup.task_ids,
           },
         }

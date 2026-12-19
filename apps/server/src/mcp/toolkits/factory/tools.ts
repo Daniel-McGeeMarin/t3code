@@ -1,64 +1,72 @@
-import {
-  EnvironmentId,
-  FactoryRosterSettings,
-  OrchestratorMcpFailure,
-  TaskDomain,
-  ThreadId,
-} from "@t3tools/contracts";
+import { FactoryRosterSettings, OrchestratorMcpFailure } from "@t3tools/contracts";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as Schema from "effect/Schema";
-import { LineupInput, TaskInput } from "../../../factory/AgentTools.ts";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as Inputs from "../../../factory/AgentTools.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const shared = {
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
   dependencies: [McpInvocationContext.McpInvocationContext, ThreadManagementService],
+  success: Schema.Record(Schema.String, Schema.Unknown),
 };
 
-const lineup = Tool.make("t3_factory_lineup", {
-  ...shared,
-  description:
-    "Read or edit the Factory lineup roster and pinned queue by taskId, threadId or key. Remove defaults to this thread. Replace defaults to swapping this thread for addTaskId or addThreadId in place. Resize with size 1–12.",
-  parameters: LineupInput,
-  success: Schema.Struct({ factoryRoster: FactoryRosterSettings, summary: Schema.String }),
-}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
-
-const nullable = Schema.NullOr(Schema.String);
-const task = Tool.make("t3_factory_task", {
-  ...shared,
-  description:
-    "List by q (task/chat name), domain, status or parentTaskId. Link, park or unpark tasks by taskId. Complete posts reportBody, closes this chat’s primary task, unlocks by default and settles.",
-  parameters: TaskInput,
-  success: Schema.Struct({
-    nextCursor: Schema.optionalKey(nullable),
-    tasks: Schema.optionalKey(
-      Schema.Array(
-        Schema.Struct({
-          taskId: Schema.String,
-          title: Schema.String,
-          threadTitle: nullable,
-          domain: Schema.optional(TaskDomain),
-          status: Schema.String,
-          triageState: Schema.String,
-          priority: Schema.String,
-          mode: Schema.String,
-          project: nullable,
-          parentTaskId: nullable,
-          threadId: nullable,
-          environmentId: nullable,
-        }),
-      ),
-    ),
-    taskId: Schema.optionalKey(Schema.String),
-    status: Schema.optionalKey(Schema.String),
-    triageState: Schema.optionalKey(Schema.String),
-    threadId: Schema.optionalKey(ThreadId),
-    environmentId: Schema.optionalKey(EnvironmentId),
-    factoryRoster: Schema.optionalKey(FactoryRosterSettings),
-    summary: Schema.optionalKey(Schema.String),
-  }),
-}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
-
-export const FactoryToolkit = Toolkit.make(lineup, task);
+export const FactoryToolkit = Toolkit.make(
+  Tool.make("t3_factory_turn_end", {
+    ...shared,
+    description:
+      "End this leased turn with done, ship, handoff, sleep or needs_human. Factory supplies the lease proof.",
+    parameters: Inputs.TurnEndInput,
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("t3_factory_task_list", {
+    ...shared,
+    description: "Search Factory tasks by text, state, emergency or repository.",
+    parameters: Inputs.TaskListInput,
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("t3_factory_task_inspect", {
+    ...shared,
+    description:
+      "Inspect a task, its active agent or inactivity reason, and optionally the full turn history.",
+    parameters: Inputs.TaskInspectInput,
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("t3_factory_task_edit", {
+    ...shared,
+    description:
+      "Patch a Factory task, including its release wait. Omit fields to leave them unchanged.",
+    parameters: Inputs.TaskEditInput,
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("t3_factory_task_wake", {
+    ...shared,
+    description: "Wake a sleeping Factory task with a message.",
+    parameters: Inputs.TaskWakeInput,
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("t3_factory_task_intervene", {
+    ...shared,
+    description: "Intervene in a Factory task with a reason and optional brief.",
+    parameters: Inputs.TaskInterveneInput,
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("t3_factory_task_create", {
+    ...shared,
+    description:
+      "Create a Factory task with an optional starter turn, dependencies and release wait.",
+    parameters: Inputs.TaskCreateInput,
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("t3_factory_alarm", {
+    ...shared,
+    description: "Ring, cancel or snooze the emergency alarm. Defaults to this turn's task.",
+    parameters: Inputs.AlarmInput,
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("t3_factory_founder_override", {
+    ...shared,
+    description: "Request an override. Only a human-confirmed operator chat may use approved.",
+    parameters: Inputs.FounderOverrideInput,
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("t3_factory_lineup", {
+    ...shared,
+    description:
+      "Read or edit lineup and pinned queue by taskId. Replace uses addTaskId and removeTaskId. Omit the current leased task ID to target it.",
+    parameters: Inputs.LineupInput,
+    success: Schema.Struct({ factoryRoster: FactoryRosterSettings, summary: Schema.String }),
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+);

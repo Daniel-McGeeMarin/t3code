@@ -6,8 +6,7 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
-import { CommandId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
-import { OrchestratorV2, type OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
+import { ThreadId, RunId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { OwnershipLoss } from "../serverActivation.ts";
@@ -18,9 +17,8 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { ThreadLaunchBaseRefError } from "../orchestration-v2/ThreadLaunchService.ts";
 import { ProcessRunner } from "../processRunner.ts";
-import { leasedTask } from "./AgentTools.ts";
 import * as Authority from "./FactoryAuthority.ts";
-import { FactoryClient, type API } from "./FactoryClient.ts";
+import { FactoryClient, type API, type Command } from "./FactoryClient.ts";
 import { aggregate } from "./FactoryProgress.ts";
 import { FactorySession, sessionEnvironment } from "./FactorySession.ts";
 import * as Pull from "./FactoryPullRunner.ts";
@@ -29,7 +27,6 @@ import {
   projectMessage,
   serveFactory,
   threadLaunchLayer,
-  threadManagementLayer,
   thread,
   deadline,
   environmentId,
@@ -41,7 +38,20 @@ const lease = {
   lease_id: "lease-2",
   attempt_num: 2,
   fencing_token: 49,
-  phase: "launch_pending",
+  phase: "active",
+  turn: {
+    id: "turn-2",
+    task_id: "example",
+    turn_seq: 2,
+    state: "active",
+    role: "execute",
+    brief: "Apply the decision",
+    reuse_thread: false,
+  },
+  prior_turns: [] as Record<string, unknown>[],
+  reuse_thread: false,
+  disallowed_tools: [] as string[],
+  provider_hint: "",
   lease_expires_at: deadline,
   branch_name: "work/example-2",
   task: {
@@ -53,7 +63,6 @@ const lease = {
     acceptance: "Tests pass",
     autonomy: "auto",
     revision: 5,
-    gate: null,
   },
   previous_attempt: {
     transcript_ref: "private:first",
@@ -63,11 +72,9 @@ const lease = {
     failure_summary: "No progress",
   },
 };
-const ship = { intent_id: "intent", pr_number: 1, pr_url: "https://example.test/org/repo/pull/1" };
 
 const makeSetup = Effect.fn("FactoryTest.setup")(function* (
   operator = false,
-  engine?: OrchestratorV2Shape,
   slots = 1,
   launchProbe?: {
     started: Deferred.Deferred<void>;
@@ -78,24 +85,21 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
   const sql = yield* SqlClient.SqlClient;
   const requests: { path: string; body: Record<string, unknown>; auth: string | undefined }[] = [];
   const control = {
-    gate: false,
-    revision: 5,
+    claim: structuredClone(lease),
     ownership: "owned",
     receipt: {} as Pick<API["Ownership"], "accepted_seq" | "cancel_requested">,
     validate: "owned",
     expires: deadline,
     failHeartbeat: false,
-    failTask: false,
     uncertain: false,
     noWork: false,
     claimLeaseId: lease.lease_id,
     claimLeaseIds: [] as string[],
-    batchStatus: 200,
-    shipped: false,
+    released: false,
     lane: "repair",
     sourceKind: "manual",
-    closedTask: { id: lease.task.id, state: "done", done: { outcome: "closed" } },
-    commands: [] as API["Command"][],
+    sameTurn: false,
+    commands: [] as Command[],
   };
   const url = yield* serveFactory((req, text) => {
     const body = JSON.parse(text || "{}");
@@ -113,62 +117,19 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
           lease_expires_at: deadline,
         })),
       });
-    if (path.startsWith("/v1/tasks/batch")) {
-      if (control.batchStatus !== 200)
-        return send({ message: "Batch endpoint unavailable" }, { status: control.batchStatus });
-      if (control.failTask) return send({ message: "Factory task unavailable" }, { status: 503 });
-      return send({
-        items: [
-          {
-            ...lease.task,
-            revision: control.revision,
-            lane: control.lane,
-            source_kind: control.sourceKind,
-            gate: control.gate
-              ? {
-                  kind: "andon",
-                  task_revision: control.revision,
-                  options: [{ id: "go", effect: "resume" }],
-                }
-              : null,
-          },
-        ],
-        missing_ids: [],
-        coalesced_into: {},
-      });
-    }
-    if (path.endsWith("/gate") || path.endsWith("/gate/resolve")) {
-      control.gate = path.endsWith("/gate");
-      control.revision++;
-    }
-    if (
-      path.startsWith("/v1/tasks/example") &&
-      (path === "/v1/tasks/example" || path.includes("/gate"))
-    ) {
-      if (control.failTask) return send({ message: "Factory task unavailable" }, { status: 503 });
-      return send({
-        ...lease.task,
-        revision: control.revision,
-        lane: control.lane,
-        source_kind: control.sourceKind,
-        gate: control.gate
-          ? {
-              kind: "andon",
-              task_revision: control.revision,
-              options: [{ id: "go", effect: "resume" }],
-            }
-          : null,
-      });
-    }
-    if (path === "/v1/tasks/broken") return send({ ...lease.task, id: "broken" });
     if (path.endsWith("/claim")) {
       if (control.noWork) {
         return HttpServerResponse.empty({ status: 204 });
       }
+      const id = control.claimLeaseIds.shift() ?? control.claimLeaseId;
       return send({
-        ...lease,
-        lease_id: control.claimLeaseIds.shift() ?? control.claimLeaseId,
-        task: { ...lease.task, lane: control.lane, source_kind: control.sourceKind },
+        ...control.claim,
+        lease_id: id,
+        turn: {
+          ...control.claim.turn,
+          id: control.sameTurn || id === lease.lease_id ? control.claim.turn.id : "turn-" + id,
+        },
+        task: { ...control.claim.task, lane: control.lane, source_kind: control.sourceKind },
       });
     }
     if (path.endsWith("/heartbeat")) {
@@ -180,30 +141,17 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
       return send({
         accepted_seq: body.seq,
         commands: control.commands,
+        ...(control.released ? { task: { id: lease.task.id, state: "ready" } } : {}),
         lease_expires_at: deadline,
       });
     }
     if (path.endsWith("/validate"))
       return send({ ownership: control.validate, lease_expires_at: control.expires });
-    if (path.endsWith("/close-no-change"))
-      return control.lane === "hardening"
-        ? send({ task: control.closedTask })
-        : send({ message: "Hardening investigations only." }, { status: 409 });
-    if (path.endsWith("/already-fixed"))
+    if (path.endsWith("/end"))
       return send({
         task: { ...lease.task, state: "done" },
-        pr_number: ship.pr_number,
-        pr_url: ship.pr_url,
-        merged_sha: "b".repeat(40),
-      });
-    if (path.endsWith("/ship"))
-      return send({
-        intent_id: "intent",
-        task_id: "example",
-        revision: 7,
-        state: control.shipped ? "shipped" : "running",
-        stage: "enqueued",
-        accepted_at: time,
+        turn_id: control.claim.turn.id,
+        ending: body.ending,
       });
     return send(lease.task);
   });
@@ -220,7 +168,6 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
   const runner = yield* Pull.make(
     factory,
     (cmd) => {
-      if (engine) return engine.dispatch(cmd);
       commands.push(cmd);
       return Effect.succeed({ sequence: commands.length, storedEvents: [] });
     },
@@ -236,28 +183,9 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
           launchProbe.current.value--;
         }
         expect((yield* factory.binding(b.thread_id))?.state).toBe("launching");
-        if (engine) {
-          yield* engine
-            .dispatch({
-              type: "thread.create",
-              commandId: CommandId.make("create:" + b.thread_id),
-              threadId: ThreadId.make(b.thread_id),
-              projectId: ProjectId.make("project"),
-              title: "Worker",
-              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              isFactory: true,
-              branch: null,
-              worktreePath: null,
-              createdBy: "user",
-              creationSource: "web",
-            })
-            .pipe(Effect.orDie);
-        } else yield* thread(b.thread_id).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+        yield* thread(b.thread_id).pipe(Effect.provideService(SqlClient.SqlClient, sql));
         return undefined;
       }),
-    { idleGraceMs: 100 },
   ).pipe(Effect.provideService(ProcessRunner, { run: () => Effect.succeed(successfulProcess) }));
   return { factory, runner, client, control, launched, commands, requests, sql };
 });
@@ -265,20 +193,19 @@ const setup = makeSetup();
 
 const worker = Effect.gen(function* () {
   const fixture = yield* makeSetup(true);
-  const { runner, launched, control, sql, requests } = fixture;
+  const { runner, launched, control, sql } = fixture;
   yield* runner.tick();
   control.noWork = true;
   const id = ThreadId.make(launched[0]!.thread_id);
   const turn = (ordinal: number, status: string, completed: string | null = null) =>
     sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
       VALUES(${"turn-" + ordinal},${id},${ordinal},'codex',${status},${time},${completed},'{}')`;
-  const gates = () => requests.filter((r) => r.path.endsWith("/gate"));
-  return { ...fixture, id, turn, gates };
+  return { ...fixture, id, turn };
 });
 
 it.effect("drains revoked idle leases before recounting slots", () =>
   Effect.gen(function* () {
-    const fixture = yield* makeSetup(false, undefined, 1);
+    const fixture = yield* makeSetup(false, 1);
     const { runner, control, launched, requests, sql, factory } = fixture;
     yield* runner.tick();
     const id = launched[0]!.thread_id;
@@ -295,7 +222,7 @@ it.effect("drains revoked idle leases before recounting slots", () =>
 
 it.effect("drains a revoked lease whose thread row is absent", () =>
   Effect.gen(function* () {
-    const fixture = yield* makeSetup(false, undefined, 1);
+    const fixture = yield* makeSetup(false, 1);
     const { runner, control, requests, sql, factory } = fixture;
     yield* runner.tick();
     yield* sql`UPDATE factory_leases SET thread_id='revoked-without-thread', state='revoked'`;
@@ -307,53 +234,22 @@ it.effect("drains a revoked lease whose thread row is absent", () =>
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect("counts an un-gated launching lease toward its slot", () =>
+it.effect("counts a launching lease toward its slot", () =>
   Effect.gen(function* () {
-    const fixture = yield* makeSetup(false, undefined, 1);
+    const fixture = yield* makeSetup(false, 1);
     const { runner, control, requests, sql, launched } = fixture;
     control.noWork = true;
     yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,lease_json)
-      VALUES('launching',${environmentId},'example','lease-existing',49,2,'auto','work/example-2',${JSON.stringify(lease)})`;
+      VALUES('launching',${environmentId},'example','lease-2',49,2,'auto','work/example-2',${JSON.stringify(lease)})`;
     yield* runner.tick();
     expect(launched).toHaveLength(1);
     expect(requests.filter((r) => r.path.endsWith("/claim"))).toHaveLength(0);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect("does not consume a slot for a gated active lease after restart without a live run", () =>
+it.effect("keeps an active lease enforcing its slot after restart", () =>
   Effect.gen(function* () {
-    const fixture = yield* makeSetup(false, undefined, 1);
-    const { runner, client, control, requests, sql } = fixture;
-    yield* runner.tick();
-    control.gate = true;
-    control.noWork = true;
-    yield* sql`UPDATE factory_leases SET thread_id='missing-live'`;
-    const restart = yield* restartRunner(client);
-    const before = requests.filter((r) => r.path.endsWith("/claim")).length;
-    yield* restart.runner.tick();
-    expect(requests.filter((r) => r.path.endsWith("/claim"))).toHaveLength(before + 1);
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect("keeps a gated lease free across a failed liveness poll", () =>
-  Effect.gen(function* () {
-    const fixture = yield* makeSetup(false, undefined, 1);
-    const { runner, control, requests } = fixture;
-    yield* runner.tick();
-    control.gate = true;
-    control.noWork = true;
-    yield* runner.tick();
-    const before = requests.filter((r) => r.path.endsWith("/claim")).length;
-    control.gate = false;
-    control.failTask = true;
-    yield* runner.tick();
-    expect(requests.filter((r) => r.path.endsWith("/claim"))).toHaveLength(before + 1);
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect("keeps an un-gated active lease enforcing its slot after restart", () =>
-  Effect.gen(function* () {
-    const fixture = yield* makeSetup(false, undefined, 1);
+    const fixture = yield* makeSetup(false, 1);
     const { runner, client, control, requests } = fixture;
     yield* runner.tick();
     control.noWork = true;
@@ -364,39 +260,12 @@ it.effect("keeps an un-gated active lease enforcing its slot after restart", () 
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect("uses one batch task read for active leases", () =>
-  Effect.gen(function* () {
-    const fixture = yield* setup;
-    yield* fixture.runner.tick();
-    yield* TestClock.adjust("44 seconds");
-    const before = fixture.requests.length;
-    yield* fixture.runner.tick();
-    const requests = fixture.requests.slice(before);
-    expect(requests.filter((r) => r.path.startsWith("/v1/tasks/batch"))).toHaveLength(1);
-    expect(requests.filter((r) => r.path === "/v1/tasks/example")).toHaveLength(0);
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect.each([403, 404] as const)("falls back to a task read when batch returns %s", (status) =>
-  Effect.gen(function* () {
-    const fixture = yield* setup;
-    yield* fixture.runner.tick();
-    fixture.control.batchStatus = status;
-    yield* TestClock.adjust("44 seconds");
-    const before = fixture.requests.length;
-    yield* fixture.runner.tick();
-    const requests = fixture.requests.slice(before);
-    expect(requests.filter((r) => r.path.startsWith("/v1/tasks/batch"))).toHaveLength(1);
-    expect(requests.filter((r) => r.path === "/v1/tasks/example")).toHaveLength(1);
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
 it.effect("launches multiple claimed leases concurrently", () =>
   Effect.gen(function* () {
     const started = yield* Deferred.make<void>();
     const release = yield* Deferred.make<void>();
     const current = { value: 0, max: 0 };
-    const fixture = yield* makeSetup(false, undefined, 2, { started, release, current });
+    const fixture = yield* makeSetup(false, 2, { started, release, current });
     fixture.control.claimLeaseIds = ["lease-a", "lease-b"];
     const fiber = yield* Effect.forkChild(fixture.runner.tick());
     yield* Deferred.await(started);
@@ -405,135 +274,6 @@ it.effect("launches multiple claimed leases concurrently", () =>
     yield* Fiber.join(fiber);
     expect(fixture.launched).toHaveLength(2);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect("nudges once per lease, waits for the next turn and gates its final verdict", () =>
-  Effect.gen(function* () {
-    const { runner, turn, commands, gates, requests, id, control } = yield* worker;
-    control.lane = "hardening";
-    yield* turn(1, "completed", "1970-01-01T00:00:00.000Z");
-    yield* TestClock.adjust(99);
-    yield* runner.tick();
-    expect(commands).toHaveLength(0);
-    yield* TestClock.adjust(1);
-    yield* runner.tick();
-    yield* TestClock.adjust(200);
-    yield* runner.tick();
-    expect(commands).toMatchObject([
-      {
-        type: "message.dispatch",
-        threadId: id,
-        commandId: "factory:nudge:lease-2:0",
-        text: expect.stringContaining('t3_factory_task(action:"complete"'),
-      },
-    ]);
-    yield* turn(2, "completed");
-    yield* projectMessage(id, "answer", "  Decision\n needed " + "x".repeat(300), {
-      role: "assistant",
-    });
-    yield* runner.tick();
-    expect(gates()).toHaveLength(0);
-    yield* TestClock.adjust(100);
-    yield* runner.tick();
-    expect(gates()).toMatchObject([
-      { body: { decision: { kind: "andon", question: "Decision needed " + "x".repeat(224) } } },
-    ]);
-    expect(requests.at(-1)?.path).toBe("/v1/leases/claim");
-    yield* TestClock.adjust(100);
-    yield* runner.tick();
-    expect(commands).toHaveLength(1);
-    expect(gates()).toHaveLength(1);
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect("keeps running turns, pending subagents and their queued child runs untouched", () =>
-  Effect.gen(function* () {
-    const { runner, turn, commands, gates, id, sql } = yield* worker;
-    yield* turn(1, "running");
-    yield* turn(2, "completed", "1970-01-01T00:00:00.000Z");
-    yield* TestClock.adjust(200);
-    yield* runner.tick();
-    yield* sql`UPDATE orchestration_v2_projection_runs SET status='completed' WHERE ordinal=1`;
-    yield* sql`INSERT INTO orchestration_v2_projection_subagents(subagent_id,thread_id,run_id,parent_node_id,provider,origin,status,updated_at,child_thread_id,payload_json)
-      VALUES('agent',${id},'turn-2','root','codex','app_owned','pending',${time},'child','{}')`;
-    yield* runner.tick();
-    yield* sql`UPDATE orchestration_v2_projection_subagents SET status='completed'`;
-    yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
-      VALUES('child-run','child',1,'codex','queued',${time},'{}')`;
-    yield* runner.tick();
-    expect(commands).toHaveLength(0);
-    expect(gates()).toHaveLength(0);
-    yield* sql`UPDATE orchestration_v2_projection_runs SET status='completed' WHERE thread_id='child'`;
-    yield* runner.tick();
-    expect(commands).toHaveLength(1);
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect("keeps an autonomous failure leased until it can raise an Andon without nudging", () =>
-  Effect.gen(function* () {
-    const { runner, turn, commands, gates, factory } = yield* worker;
-    yield* turn(1, "failed");
-    yield* runner.tick();
-    expect(gates()).toHaveLength(0);
-    yield* TestClock.adjust("60 seconds");
-    yield* runner.tick();
-    expect(yield* factory.inventory).toMatchObject([{ state: "active" }]);
-    expect(commands).toHaveLength(0);
-    expect(gates()).toMatchObject([
-      {
-        body: {
-          decision: {
-            question: "Autonomous worker finished without shipping or raising a decision.",
-          },
-        },
-      },
-    ]);
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect(
-  "delivers guidance once when resolution races polling and rearms after an external resume",
-  () =>
-    Effect.gen(function* () {
-      const { runner, turn, factory, client, commands, control, id } = yield* worker;
-      yield* turn(1, "completed", "1970-01-01T00:00:00.000Z");
-      yield* TestClock.adjust(200);
-      yield* runner.tick();
-      control.gate = true;
-      yield* runner.tick();
-      const task = yield* client.task(lease.task.id);
-      yield* Effect.all(
-        [factory.resolve(task, "go", "  Use the second approach.  "), runner.tick()],
-        { concurrency: 2 },
-      );
-      yield* runner.tick();
-      expect(commands.slice(1)).toMatchObject([
-        {
-          threadId: id,
-          commandId: "factory:resume:example:6",
-          text: "Operator resumed your Factory task with guidance:\n\nUse the second approach.\n\nPlease continue and ship or complete the task.",
-        },
-      ]);
-      yield* turn(2, "completed");
-      yield* runner.tick();
-      yield* TestClock.adjust(100);
-      yield* runner.tick();
-      expect(commands.at(-1)).toMatchObject({ commandId: "factory:nudge:lease-2:6" });
-      control.gate = true;
-      control.revision++;
-      yield* runner.tick();
-      control.gate = false;
-      control.revision++;
-      yield* runner.tick();
-      yield* runner.tick();
-      expect(commands.slice(3)).toMatchObject([
-        {
-          threadId: id,
-          commandId: "factory:resume:example:8",
-          text: "Operator resumed your Factory task. Please continue and ship or complete the task.",
-        },
-      ]);
-    }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect("binds before launch, replays a lost heartbeat and applies each command once", () =>
@@ -559,7 +299,7 @@ it.effect("binds before launch, replays a lost heartbeat and applies each comman
     expect(commands).toMatchObject([{ type: "message.dispatch", text: "Inspect dependencies." }]);
     yield* TestClock.adjust("44 seconds");
     yield* runner.tick();
-    expect(requests.slice(4).map((r) => r.path)).toEqual(["/v1/tasks/batch?ids=example"]);
+    expect(requests.slice(4).map((r) => r.path)).toEqual([]);
     yield* TestClock.adjust("16 seconds");
     control.failHeartbeat = true;
     yield* runner.tick();
@@ -570,7 +310,7 @@ it.effect("binds before launch, replays a lost heartbeat and applies each comman
     expect(pending).toMatchObject({ seq: 2, acknowledged_commands: ["hint"] });
     control.failHeartbeat = false;
     yield* runner.tick();
-    expect(requests.at(-3)?.body).toMatchObject({
+    expect(requests.findLast((r) => r.path.endsWith("/reconcile"))?.body).toMatchObject({
       leases: [{ lease_id: "lease-2", thread_id: launched[0]!.thread_id, fencing_token: 49 }],
     });
     expect(requests.filter((r) => r.path.endsWith("/heartbeat")).at(-1)?.body).toEqual(pending);
@@ -584,7 +324,7 @@ it.effect("binds before launch, replays a lost heartbeat and applies each comman
     yield* runner.tick();
     expect(requests.filter((r) => r.path.endsWith("/heartbeat")).at(-1)?.body).toMatchObject({
       seq: 4,
-      activity: "stopped",
+      run_status: "stopped",
       acknowledged_commands: ["stop"],
     });
     expect(yield* factory.inventory).toHaveLength(0);
@@ -645,7 +385,7 @@ it.effect("settles a cancelled launch after restart without creating a thread", 
     expect(requests.filter((r) => r.path.endsWith("/heartbeat")).at(-1)?.body).toMatchObject({
       boot_generation: 2,
       seq: 1,
-      activity: "stopped",
+      run_status: "stopped",
     });
     expect(yield* factory.binding("unstarted")).toMatchObject({
       state: "stopped",
@@ -669,7 +409,7 @@ it.effect("keeps an unaccepted stop pending and settles it once confirmed", () =
     const id = launched[0]!.thread_id;
     const row = yield* factory.binding(id);
     expect(row).toMatchObject({ state: "cancelling", seq: 1 });
-    expect(JSON.parse(row!.pending_json!)).toMatchObject({ activity: "stopped", seq: 2 });
+    expect(JSON.parse(row!.pending_json!)).toMatchObject({ run_status: "stopped", seq: 2 });
     control.receipt.accepted_seq = 2;
     yield* factory.reconcile();
     expect(yield* factory.binding(id)).toMatchObject({
@@ -714,54 +454,14 @@ it.effect("fences restart continuations on boot, ambiguity, expiration and revoc
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect("raises a fenced andon and records only an accepted shipped receipt", () =>
+it.effect("withholds worker credentials from plan turns", () =>
   Effect.gen(function* () {
-    const { factory, runner, control, requests, sql } = yield* setup;
+    const { runner, launched, factory } = yield* setup;
     yield* runner.tick();
-    const [b] = yield* factory.inventory;
-    const id = ThreadId.make(b!.thread_id);
-    // A row from before Factory owned these asks must not survive as a second copy.
-    yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES(${id},'agent',${time})`;
-    const raise = (reason: string) =>
-      ThreadAlerts.update(id, "needs_human", reason).pipe(
-        Effect.provideService(Authority.FactoryAuthority, factory),
-      );
-    yield* raise("Check this");
-    expect(requests.at(-1)).toMatchObject({
-      path: "/v1/tasks/example/gate",
-      body: {
-        expected_revision: 5,
-        proof: { lease_id: "lease-2", attempt_num: 2, fencing_token: 49 },
-        decision: { kind: "andon", question: "Check this" },
-      },
-    });
-    expect(requests.at(-1)?.body.decision).not.toHaveProperty("recommended");
-    expect(yield* sql`SELECT source FROM thread_alerts WHERE source='agent'`).toEqual([]);
-    const gates = requests.filter((r) => r.path.endsWith("/gate")).length;
-    yield* raise("Reworded");
-    expect(requests.filter((r) => r.path.endsWith("/gate"))).toHaveLength(gates);
-    expect(yield* sql`SELECT source FROM thread_alerts WHERE source='agent'`).toEqual([]);
-    const settled: string[] = [];
-    const settle = ({ threadId }: { threadId: ThreadId }) =>
-      Effect.sync(() => {
-        settled.push(threadId);
-        return { sequence: 1 };
-      });
-    yield* Effect.flip(leasedTask(factory, settle, id, { action: "complete", ...ship }));
-    expect(settled).toEqual([]);
-    expect((yield* factory.binding(id))?.state).toBe("active");
-    control.shipped = true;
-    expect(yield* leasedTask(factory, settle, id, { action: "complete", ...ship })).toEqual({
-      taskId: "example",
-      status: "shipped",
-    });
-    expect(settled).toEqual([id]);
-    const receipt = yield* factory.complete((yield* factory.binding(id))!, {});
-    expect(receipt.state).toBe("shipped");
-    expect(yield* factory.inventory).toHaveLength(0);
-    expect(yield* factory.complete((yield* factory.binding(id))!, {})).toEqual(receipt);
-    expect(requests.filter((r) => r.path.endsWith("/ship"))).toHaveLength(2);
-    const vars = Authority.variables(b!, factory.client.url);
+    const b = launched[0]!;
+    const plan = { ...b, lease_json: JSON.stringify({ ...lease, disallowed_tools: ["ship"] }) };
+    expect(yield* Authority.sessionVariables(plan, factory.client.url)).toBeUndefined();
+    const vars = yield* Authority.sessionVariables(b, factory.client.url);
     const env = {
       GRAPHIDE_FACTORY_URL: factory.client.url,
       GRAPHIDE_FACTORY_TOKEN: "worker-secret",
@@ -788,8 +488,19 @@ it("coalesces consecutive normalized failures and resets on a successful action"
 
 it.effect("preserves the attempt workspace and private references without a scratch fallback", () =>
   Effect.gen(function* () {
-    const { runner, sql, launched, factory, control } = yield* setup;
-    control.lane = "hardening";
+    const { runner, sql, launched, control } = yield* setup;
+    control.claim.provider_hint = "fallback:model/v2";
+    control.claim.disallowed_tools = ["ship"];
+    control.claim.turn.role = "plan";
+    control.claim.prior_turns = [
+      {
+        ...lease.turn,
+        id: "previous",
+        thread_id: "before",
+        environment_id: "elsewhere",
+        turn_seq: 1,
+      },
+    ];
     yield* runner.tick();
     const b = launched[0]!;
     const launcher = yield* Pull.makeLauncher.pipe(
@@ -807,40 +518,18 @@ it.effect("preserves the attempt workspace and private references without a scra
                 startFromOrigin: true,
               });
               const starter = input.initialMessage?.text ?? "";
-              const metadataHeading =
-                "## Technical metadata (internal for worker, do not mirror verbatim when messaging the human)";
-              expect(starter).toContain(
-                "## Task\nTitle: Restore build\nBrief: Repair\nAcceptance: Tests pass\n" +
-                  metadataHeading,
-              );
-              expect(starter).toContain("Whenever you pause for a human");
-              const metadata = JSON.parse(
-                starter.slice(starter.indexOf(metadataHeading) + metadataHeading.length).trim(),
-              );
-              expect(Object.keys(metadata).sort()).toEqual(
-                [
-                  "acceptance",
-                  "autonomy",
-                  "branch_name",
-                  "brief",
-                  "environment",
-                  "prior_attempt_context",
-                  "title",
-                ].sort(),
-              );
-              expect(metadata).toEqual({
-                title: lease.task.title,
-                brief: lease.task.brief,
-                acceptance: lease.task.acceptance,
-                autonomy: lease.task.autonomy,
-                branch_name: b.branch_name,
-                prior_attempt_context: lease.previous_attempt,
-                environment: Authority.variables(b, factory.client.url),
+              expect(input.modelSelection).toMatchObject({
+                instanceId: "fallback",
+                model: "model/v2",
               });
-              expect(starter).not.toContain("already_fixed");
-              expect(starter).not.toContain("close_no_change");
-              expect(starter).not.toContain("## Origin");
-              expect(starter).toContain("FACTORY_FENCING_TOKEN");
+              expect(starter).toContain("Restore build");
+              expect(starter).toContain("Tests pass");
+              expect(starter).toContain("Apply the decision");
+              expect(starter).toContain("Shipping is disabled");
+              expect(starter).toContain("t3_thread_read");
+              expect(starter).toContain("[before](");
+              expect(starter).toContain(lease.previous_attempt.last_verified_head);
+              expect(starter).not.toContain("FACTORY_FENCING_TOKEN");
               expect(starter).not.toContain("test-token");
               return {
                 threadId: input.threadId!,
@@ -852,16 +541,16 @@ it.effect("preserves the attempt workspace and private references without a scra
         ),
       ),
     );
-    yield* Effect.flip(launcher(b, factory.client.url));
+    yield* Effect.flip(launcher(b));
     yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
      VALUES('repo','repo',${import.meta.dirname},'[]',${time},${time})`;
-    yield* launcher(b, factory.client.url);
+    yield* launcher(b);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect("launches a repo-less human task in scratch without checking a worktree base", () =>
   Effect.gen(function* () {
-    const { runner, launched, factory } = yield* setup;
+    const { runner, launched } = yield* setup;
     yield* runner.tick();
     const binding = launched[0]!;
     let checked = false;
@@ -899,44 +588,15 @@ it.effect("launches a repo-less human task in scratch without checking a worktre
         task: { ...lease.task, autonomy: "human", repo: null, project: null },
       }),
     };
-    yield* launcher(repoLessHuman, factory.client.url);
+    yield* launcher(repoLessHuman);
     expect(checked).toBe(false);
-    expect(firstLine).toBe(
-      "Execute this Factory work order in this workspace. Preserve prior work and verify it before continuing.",
-    );
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect("rejects a repo-less autonomous task before launch", () =>
-  Effect.gen(function* () {
-    const { runner, launched, factory } = yield* setup;
-    yield* runner.tick();
-    const binding = launched[0]!;
-    const launcher = yield* Pull.makeLauncher.pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          ServerSettingsService.layerTest({}),
-          NodeFileSystem.layer,
-          threadLaunchLayer(() => Effect.die("Unexpected launch")),
-        ),
-      ),
-    );
-    const repoLessAuto = {
-      ...binding,
-      lease_json: JSON.stringify({
-        ...lease,
-        task: { ...lease.task, repo: null, project: null },
-      }),
-    };
-    expect(yield* Effect.flip(launcher(repoLessAuto, factory.client.url))).toMatchObject({
-      message: "Factory task requires a repository or project.",
-    });
+    expect(firstLine).toBe("Factory turn 2 · execute");
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect("preserves verified human work and starts autonomous retries at the remote default", () =>
   Effect.gen(function* () {
-    const { runner, sql, launched, factory } = yield* setup;
+    const { runner, sql, launched } = yield* setup;
     yield* runner.tick();
     const binding = launched[0]!;
     yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
@@ -983,14 +643,12 @@ it.effect("preserves verified human work and starts autonomous retries at the re
     );
     const previous_attempt = { branch_name: lease.previous_attempt.branch_name };
     const retry = { ...binding, lease_json: JSON.stringify({ ...lease, previous_attempt }) };
-    yield* launcher(retry, factory.client.url);
+    yield* launcher(retry);
     expect(checked).toEqual(["origin/HEAD"]);
     checked.length = 0;
-    yield* launcher({ ...retry, autonomy: "human" }, factory.client.url);
+    yield* launcher({ ...retry, autonomy: "human" });
     expect(checked).toEqual([previous_attempt.branch_name, "origin/HEAD"]);
-    expect(
-      yield* Effect.flip(launcher({ ...binding, autonomy: "human" }, factory.client.url)),
-    ).toMatchObject({
+    expect(yield* Effect.flip(launcher({ ...binding, autonomy: "human" }))).toMatchObject({
       _tag: "ThreadLaunchBaseRefError",
       baseRef: lease.previous_attempt.last_verified_head,
     });
@@ -1014,35 +672,12 @@ it.effect("does not launch or consume a slot on a 204, or pull during draining",
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect("resolves an open andon before clearing a thread alert and preserves other sources", () =>
-  Effect.gen(function* () {
-    const engine = yield* OrchestratorV2;
-    const { runner, factory, control, requests, sql, launched } = yield* makeSetup(true, engine);
-    yield* runner.tick();
-    const id = ThreadId.make(launched[0]!.thread_id);
-    control.gate = true;
-    yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES(${id},'agent',${time}),(${id},'liveness',${time})`;
-    yield* ThreadAlerts.update(id, "clear").pipe(
-      Effect.provideService(Authority.FactoryAuthority, factory),
-    );
-    expect(requests.find((r) => r.path.endsWith("/gate/resolve"))).toMatchObject({
-      path: "/v1/tasks/example/gate/resolve",
-      body: { expected_revision: 5, task_revision: 5, option: "go" },
-    });
-    expect(yield* sql`SELECT source FROM thread_alerts`).toEqual([{ source: "liveness" }]);
-    yield* runner.tick();
-    expect((yield* engine.getThreadProjection(id)).runs).toMatchObject([
-      { userMessageId: "factory:resume:example:6" },
-    ]);
-  }).pipe(Effect.provide(Layer.merge(Sqlite.layerMemory, threadManagementLayer))),
-);
-
 it.effect("isolates a missing project while continuing other leases", () =>
   Effect.gen(function* () {
     const { factory, runner, sql, requests, launched } = yield* setup;
     yield* runner.tick();
     yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,lease_json)
-      VALUES('missing',${environmentId},'broken','failed',3,1,'auto','work/broken','{}')`;
+      VALUES('missing',${environmentId},'broken','failed',3,1,'auto','work/broken',${JSON.stringify({ ...lease, lease_id: "failed", fencing_token: 3, turn: { ...lease.turn, task_id: "broken" } })})`;
     let tries = 0;
     const retry = yield* Pull.make(
       factory,
@@ -1055,8 +690,11 @@ it.effect("isolates a missing project while continuing other leases", () =>
     yield* retry.tick();
     expect(factory.connected()).toBe(true);
     expect(yield* factory.canContinue(launched[0]!.thread_id)).toBe(true);
-    expect(requests.some((r) => r.path === "/v1/tasks/broken/gate")).toBe(true);
-    expect(requests.filter((r) => r.path.endsWith("/heartbeat"))).toHaveLength(2);
+    expect(requests.find((r) => r.path === "/v1/leases/failed/heartbeat")?.body).toMatchObject({
+      run_status: "crashed",
+      error_code: "launch_failed",
+    });
+    expect(requests.filter((r) => r.path.endsWith("/heartbeat"))).toHaveLength(3);
     yield* retry.tick();
     expect(tries).toBe(1);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
@@ -1147,4 +785,211 @@ it.effect("keeps the connector dormant without a URL", () =>
     expect(factory).toBeUndefined();
     expect(yield* sql`SELECT * FROM factory_boots`).toHaveLength(0);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "queues a bookmarked message on the newest matching local thread and fences its old receipt",
+  () =>
+    Effect.gen(function* () {
+      const { runner, control, commands, launched, requests, factory } = yield* setup;
+      yield* runner.tick();
+      const old = (yield* factory.binding(launched[0]!.thread_id))!;
+      expect(old.thread_id).toBe("factory-turn-turn-2");
+      yield* factory.endTurn(old, { ending: "sleep", duration_seconds: 30 });
+      const prior = {
+        ...(yield* Authority.readClaim(old)).turn,
+        thread_id: old.thread_id,
+        environment_id: environmentId,
+      };
+      control.claim.prior_turns = [
+        { ...prior, id: "first", thread_id: "older", turn_seq: 1 },
+        prior,
+        { ...prior, id: "third", thread_id: "foreign", environment_id: "other", turn_seq: 3 },
+      ];
+      control.claim.reuse_thread = true;
+      control.claim.turn.role = "emergency";
+      control.claim.provider_hint = "backup:fast";
+      control.claim.attempt_num = 3;
+      control.claimLeaseId = "new";
+      yield* runner.tick();
+      expect(launched).toHaveLength(1);
+      expect(commands).toMatchObject([
+        {
+          type: "message.dispatch",
+          threadId: old.thread_id,
+          messageId: "factory:turn:turn-new:3",
+          modelSelection: { instanceId: "backup", model: "fast" },
+          text: expect.stringContaining("t3_factory_alarm"),
+          dispatchMode: { type: "queue_after_active" },
+        },
+      ]);
+      expect(requests.at(-1)?.body).toMatchObject({
+        thread_id: old.thread_id,
+        thread_bookmark_msg_id: "factory:turn:turn-new:3",
+        seq: 1,
+      });
+      expect(yield* factory.binding(old.thread_id)).toMatchObject({
+        lease_id: "new",
+        state: "active",
+        receipt_json: null,
+      });
+      expect(yield* factory.validate(old)).toBe(false);
+      const history = yield* factory.locateTurns("example", [
+        { ...prior, thread_id: null, environment_id: null, thread_bookmark_msg_id: null },
+      ]);
+      expect(history.turns[0]?.thread_bookmark_msg_id).toBe("factory:turn:turn-2:2");
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("uses a fresh turn when the only prior thread belongs to a different environment", () =>
+  Effect.gen(function* () {
+    const { runner, control, launched, commands } = yield* setup;
+    control.claim.reuse_thread = true;
+    control.claim.prior_turns = [{ ...lease.turn, thread_id: "remote", environment_id: "other" }];
+    yield* runner.tick();
+    expect(launched[0]?.thread_id).toBe("factory-turn-turn-2");
+    expect(commands).toEqual([]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "reports idle and provider failures from real projection rows without local intervention",
+  () =>
+    Effect.gen(function* () {
+      const { runner, sql, turn, id, commands, requests, control, factory } = yield* worker;
+      yield* turn(1, "completed", time);
+      yield* projectMessage(id, "answer", "No changes. Quoted HTTP 429.", {
+        role: "assistant",
+        createdBy: "agent",
+        runId: RunId.make("turn-1"),
+      });
+      yield* TestClock.adjust("20 minutes");
+      yield* runner.tick();
+      expect(requests.at(-1)?.body).toMatchObject({
+        run_status: "idle",
+        last_assistant_snippet: "No changes. Quoted HTTP 429.",
+        error_message: null,
+      });
+      yield* turn(2, "failed", time);
+      yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json=${JSON.stringify({ providerInstanceId: "main", modelSelection: { model: "slow" }, error: "HTTP 429 quota exceeded" })} WHERE run_id='turn-2'`;
+      control.released = true;
+      control.commands = [{ kind: "wake", reason: "stale", command_id: "late" }];
+      yield* TestClock.adjust("60 seconds");
+      yield* runner.tick();
+      expect(requests.findLast((r) => r.path.endsWith("/heartbeat"))?.body).toMatchObject({
+        run_status: "provider_error",
+        provider_id: "main",
+        model_id: "slow",
+        error_code: "429",
+        error_message: "HTTP 429 quota exceeded",
+        last_assistant_snippet: null,
+      });
+      expect(commands).toEqual([]);
+      expect(yield* factory.inventory).toHaveLength(0);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("executes only server nudge, wake and steer commands against the current run", () =>
+  Effect.gen(function* () {
+    const { runner, turn, control, commands } = yield* worker;
+    yield* turn(1, "running");
+    control.commands = [
+      { kind: "nudge", reason: "continue", command_id: "n" },
+      { kind: "wake", reason: "resume", command_id: "w" },
+      { kind: "steer", reason: "redirect", command_id: "s" },
+    ];
+    yield* TestClock.adjust("60 seconds");
+    yield* runner.tick();
+    expect(commands).toMatchObject([
+      { text: "continue", dispatchMode: { type: "queue_after_active" } },
+      { text: "resume", dispatchMode: { type: "queue_after_active" } },
+      { text: "redirect", dispatchMode: { type: "steer_active", targetRunId: "turn-1" } },
+    ]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "reclaims a failed provider turn in its deterministic thread with a new model and bookmark",
+  () =>
+    Effect.gen(function* () {
+      const { runner, control, commands, launched, requests, turn, sql, id } = yield* worker;
+      yield* turn(1, "failed", time);
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+      VALUES('failure',${id},'turn-1',1,'error','failed',${time},${JSON.stringify({ failure: { code: "service_error", message: "HTTP 503 unavailable" } })})`;
+      control.released = true;
+      yield* TestClock.adjust("60 seconds");
+      yield* runner.tick();
+      expect(requests.findLast((r) => r.path.endsWith("/heartbeat"))?.body).toMatchObject({
+        run_status: "provider_error",
+        error_code: "service_error",
+        error_message: "HTTP 503 unavailable",
+      });
+      control.released = false;
+      control.noWork = false;
+      control.sameTurn = true;
+      control.claimLeaseId = "retry";
+      control.claim.attempt_num = 3;
+      control.claim.provider_hint = "other:small";
+      yield* runner.tick();
+      expect(requests.at(-1)?.body).toMatchObject({ run_status: "idle", error_message: null });
+      expect(launched).toHaveLength(1);
+      expect(commands).toMatchObject([
+        {
+          threadId: id,
+          messageId: "factory:turn:turn-2:3",
+          modelSelection: { instanceId: "other", model: "small" },
+        },
+      ]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("reports an ordinary crash without issuing a local command", () =>
+  Effect.gen(function* () {
+    const { runner, requests, turn, commands } = yield* worker;
+    yield* turn(1, "failed", time);
+    yield* TestClock.adjust("60 seconds");
+    yield* runner.tick();
+    expect(requests.at(-1)?.body).toMatchObject({ run_status: "crashed", error_message: null });
+    expect(commands).toEqual([]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "fills missing local locators by exact turn ID and honors explicit foreign locations",
+  () =>
+    Effect.gen(function* () {
+      const { factory, runner, control, commands, launched } = yield* setup;
+      yield* runner.tick();
+      const old = (yield* factory.inventory)[0]!;
+      const claim = yield* Authority.readClaim(old);
+      const incomplete = {
+        ...claim.turn,
+        thread_id: "",
+        environment_id: "",
+        thread_bookmark_msg_id: null,
+      };
+      const local = yield* factory.locateTurns("example", [incomplete], {
+        ...claim.turn,
+        turn_id: claim.turn.id,
+        thread_id: "",
+        environment_id: "",
+      });
+      expect(local.active).toMatchObject({
+        environment_id: environmentId,
+        thread_id: old.thread_id,
+      });
+      expect(local.turns[0]?.thread_bookmark_msg_id).toBe("factory:turn:turn-2:2");
+      const foreign = { ...incomplete, environment_id: "other" };
+      expect((yield* factory.locateTurns("example", [foreign])).turns).toEqual([foreign]);
+      yield* factory.endTurn(old, { ending: "needs_human", question: "Proceed?" });
+      control.claim.prior_turns = [incomplete];
+      control.claim.reuse_thread = true;
+      control.claim.attempt_num = 3;
+      control.claimLeaseId = "reply";
+      yield* runner.tick();
+      expect(launched).toHaveLength(1);
+      expect(commands).toMatchObject([
+        { threadId: old.thread_id, text: expect.stringContaining("[factory-turn-turn-2](") },
+      ]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

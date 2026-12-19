@@ -300,16 +300,14 @@ export const make = Effect.gen(function* () {
       )
         return yield* new FactoryError({
           status: 409,
-          message: "Factory gate changed. Refresh before answering.",
+          message: "Factory question changed. Refresh before answering.",
         });
       const note = input.note ?? input.reason;
       yield* dependencyGraph.action({
-        action: "resolve_gate",
+        action: "reply_task",
         environmentId,
         taskId: item.id.slice("factory:".length),
-        expectedRevision: Number(item.revision),
-        optionId: input.optionId,
-        ...(note ? { note } : {}),
+        message: [input.optionId, note].filter(Boolean).join("\n"),
       });
       return { environmentId, threadId: item.threadId };
     }

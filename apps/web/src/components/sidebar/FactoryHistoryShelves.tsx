@@ -69,7 +69,7 @@ export function lineupHistoryStatus(
       };
     case "running":
       return { label: "Running", tone: "info" };
-    case "shipped":
+    case "waiting_release":
       return { label: "Shipped", tone: "info" };
     case "parked":
       return { label: "Parked", tone: "warning" };

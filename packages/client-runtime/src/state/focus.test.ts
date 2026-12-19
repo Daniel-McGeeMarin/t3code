@@ -979,7 +979,17 @@ describe("Focus", () => {
       decision: null,
     });
   });
-  it("accepts a different server only for an incident chat with a thread and no task", () => {
+  it("opens the active turn on its owning server and rejects unrelated or queued redirects", () => {
+    const start = { action: "start", environmentId: a, nodeId: "job" } as const;
+    const result = { environmentId: b, nodeId: "job", threadId: ThreadId.make("active") };
+    expect(matchesGraphAction(start, result)).toBe(true);
+    expect(matchesGraphAction(start, { ...result, nodeId: "other" })).toBe(false);
+    expect(matchesGraphAction(start, { ...result, queued: true })).toBe(false);
+    expect(matchesGraphAction({ ...start, resumeThreadId: ThreadId.make("stale") }, result)).toBe(
+      false,
+    );
+  });
+  it("accepts remote incident chats only with a thread and no task", () => {
     const chat = {
       action: "incident_chat",
       environmentId: a,

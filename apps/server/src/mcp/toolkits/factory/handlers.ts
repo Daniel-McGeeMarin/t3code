@@ -31,18 +31,64 @@ export const layer = McpToolAccess.toLayer(
   Effect.gen(function* () {
     const service = yield* AgentTools.make;
     return {
-      t3_factory_lineup: McpToolAccess.actsAsCaller((input) =>
+      t3_factory_turn_end: McpToolAccess.actsAsCaller((input) =>
         Effect.gen(function* () {
-          return yield* service
-            .lineup(yield* caller(input.action), input)
-            .pipe(Effect.mapError(failure));
+          const id = yield* caller("write");
+          return yield* service.endTurn(id, input).pipe(Effect.mapError(failure));
         }),
       ),
-      t3_factory_task: McpToolAccess.actsAsCaller((input) =>
+      t3_factory_task_list: McpToolAccess.actsAsCaller((input) =>
         Effect.gen(function* () {
-          return yield* service
-            .task(yield* caller(input.action), input)
-            .pipe(Effect.mapError(failure));
+          yield* caller("read");
+          return yield* service.listTasks(input).pipe(Effect.mapError(failure));
+        }),
+      ),
+      t3_factory_task_inspect: McpToolAccess.actsAsCaller((input) =>
+        Effect.gen(function* () {
+          yield* caller("read");
+          return yield* service.inspectTask(input).pipe(Effect.mapError(failure));
+        }),
+      ),
+      t3_factory_task_edit: McpToolAccess.actsAsCaller((input) =>
+        Effect.gen(function* () {
+          const id = yield* caller("write");
+          return yield* service.editTask(id, input).pipe(Effect.mapError(failure));
+        }),
+      ),
+      t3_factory_task_wake: McpToolAccess.actsAsCaller((input) =>
+        Effect.gen(function* () {
+          const id = yield* caller("write");
+          return yield* service.wakeTask(id, input).pipe(Effect.mapError(failure));
+        }),
+      ),
+      t3_factory_task_intervene: McpToolAccess.actsAsCaller((input) =>
+        Effect.gen(function* () {
+          const id = yield* caller("write");
+          return yield* service.interveneTask(id, input).pipe(Effect.mapError(failure));
+        }),
+      ),
+      t3_factory_task_create: McpToolAccess.actsAsCaller((input) =>
+        Effect.gen(function* () {
+          const id = yield* caller("write");
+          return yield* service.createTask(id, input).pipe(Effect.mapError(failure));
+        }),
+      ),
+      t3_factory_alarm: McpToolAccess.actsAsCaller((input) =>
+        Effect.gen(function* () {
+          const id = yield* caller("write");
+          return yield* service.alarm(id, input).pipe(Effect.mapError(failure));
+        }),
+      ),
+      t3_factory_founder_override: McpToolAccess.actsAsCaller((input) =>
+        Effect.gen(function* () {
+          const id = yield* caller("write");
+          return yield* service.founderOverride(id, input).pipe(Effect.mapError(failure));
+        }),
+      ),
+      t3_factory_lineup: McpToolAccess.actsAsCaller((input) =>
+        Effect.gen(function* () {
+          const id = yield* caller(input.action);
+          return yield* service.lineup(id, input).pipe(Effect.mapError(failure));
         }),
       ),
     } satisfies McpToolAccess.Handlers<typeof FactoryToolkit.tools>;

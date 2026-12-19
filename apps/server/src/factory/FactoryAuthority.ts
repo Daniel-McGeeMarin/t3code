@@ -9,7 +9,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { ThreadId } from "@t3tools/contracts";
 import { OwnershipLoss } from "../serverActivation.ts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
-import { FactoryClient, type API } from "./FactoryClient.ts";
+import { FactoryClient, type API, type Claim, type Turn } from "./FactoryClient.ts";
 import { encodeJson, FactoryError, invalid } from "./ThreadLedger.ts";
 
 export type Binding = API["Proof"] & {
@@ -35,19 +35,40 @@ export const threadBinding = (sql: SqlClient.SqlClient, thread: string) =>
 
 const terminal = (b: Binding) => b.state === "stopped" || b.state === "shipped";
 
-export const proof = ({ lease_id, fencing_token, attempt_num }: Binding): API["Proof"] => ({
-  lease_id,
-  fencing_token,
-  attempt_num,
+export const leaseProof = ({ lease_id, fencing_token }: Binding) => ({ lease_id, fencing_token });
+
+const decode = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
+export const readClaim = Effect.fn("Factory.readClaim")(function* (b: Binding) {
+  const claim = (yield* decode(b.lease_json).pipe(
+    Effect.mapError(() => invalid("Invalid Factory claim.")),
+  )) as Claim & { previousRunOrdinal?: number };
+  if (
+    !claim?.turn?.id ||
+    claim.turn.task_id !== b.factory_task_id ||
+    claim.lease_id !== b.lease_id ||
+    claim.fencing_token !== b.fencing_token ||
+    !Array.isArray(claim.disallowed_tools)
+  )
+    return yield* invalid("Invalid Factory turn binding.");
+  return claim;
 });
 
-export const variables = (b: Binding, url: string) => ({
+const variables = (b: Binding, url: string) => ({
   FACTORY_TASK_ID: b.factory_task_id,
   FACTORY_LEASE_ID: b.lease_id,
   FACTORY_FENCING_TOKEN: String(b.fencing_token),
   FACTORY_ATTEMPT: String(b.attempt_num),
   GRAPHIDE_FACTORY_URL: url,
 });
+
+export const sessionVariables = Effect.fn("Factory.sessionVariables")(
+  function* (b: Binding, url: string) {
+    const claim = yield* readClaim(b);
+    if (claim.disallowed_tools.includes("ship")) return undefined;
+    return variables(b, url);
+  },
+  Effect.orElseSucceed(() => undefined),
+);
 
 export const make = Effect.fn("FactoryAuthority.make")(function* (
   client: FactoryClient,
@@ -81,6 +102,78 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
   );
   const identity = { environment_id, boot_generation: boot!.generation };
   const binding = (thread: string) => threadBinding(sql, thread);
+  // Some responses identify a turn before its thread link has been published.
+  // Fill only missing locators for this exact task, turn and environment.
+  const locateTurns = Effect.fn("Factory.locateTurns")(function* (
+    taskId: string,
+    turns: Turn[],
+    active?: API["ActiveAgent"] | null,
+  ) {
+    if (!active && turns.length === 0) return { turns, active };
+    const candidates = turns.flatMap((t) => [t.thread_id, "factory-turn-" + t.id]).filter(Boolean);
+    const rows = yield* sql<{
+      thread_id: string;
+      turn_id: string;
+      bookmark: string | null;
+      state: string;
+    }>`
+      WITH bindings AS (
+        SELECT l.thread_id,l.lease_json,l.state
+        FROM factory_leases l JOIN orchestration_v2_projection_threads t ON t.thread_id=l.thread_id
+        WHERE l.factory_task_id=${taskId} AND l.environment_id=${environment_id} AND t.deleted_at IS NULL
+          AND (l.state IN ('active','launching') OR l.thread_id IN (SELECT value FROM json_each(${encodeJson(candidates)})))
+      )
+      SELECT b.thread_id,json_extract(p.value,'$.id') turn_id,
+        json_extract(p.value,'$.thread_bookmark_msg_id') bookmark,'stopped' state
+      FROM bindings b,json_each(b.lease_json,'$.prior_turns') p
+      WHERE json_extract(p.value,'$.thread_id')=b.thread_id AND json_extract(p.value,'$.environment_id')=${environment_id}
+        AND json_extract(p.value,'$.task_id')=${taskId}
+      UNION ALL
+      SELECT thread_id,json_extract(lease_json,'$.turn.id'),json_extract(lease_json,'$.turn.thread_bookmark_msg_id'),state
+      FROM bindings`;
+    const byId = new Map(rows.map((row) => [row.turn_id, row]));
+    const link = (turnId: string, thread?: string | null, env?: string | null) => {
+      const row = byId.get(turnId);
+      if (!row || (thread && thread !== row.thread_id) || (env && env !== environment_id)) return;
+      return row;
+    };
+    const current = active && link(active.turn_id, active.thread_id, active.environment_id);
+    return {
+      active:
+        active && current && current.state === "active"
+          ? { ...active, thread_id: current.thread_id, environment_id }
+          : active,
+      turns: turns.map((turn) => {
+        const row = turn.task_id === taskId && link(turn.id, turn.thread_id, turn.environment_id);
+        return row
+          ? {
+              ...turn,
+              thread_id: row.thread_id,
+              environment_id,
+              thread_bookmark_msg_id: turn.thread_bookmark_msg_id || row.bookmark,
+            }
+          : turn;
+      }),
+    };
+  });
+  const inspectTask = Effect.fn("Factory.inspectTask")(function* (
+    taskId: string,
+    detail: "summary" | "full",
+  ) {
+    const task = yield* client.inspectTask(taskId, detail);
+    if (task.id !== taskId) return yield* invalid("Unexpected Factory task.");
+    const located = yield* locateTurns(taskId, task.turns ?? [], task.active_agent).pipe(
+      Effect.mapError(
+        (cause) =>
+          new FactoryError({
+            status: 503,
+            message: "Cannot read local Factory thread links.",
+            cause,
+          }),
+      ),
+    );
+    return { ...task, turns: located.turns, active_agent: located.active ?? null };
+  });
   const inventory = sql<Binding>`SELECT * FROM factory_leases WHERE environment_id=${environment_id}
       AND state NOT IN ('stopped','shipped')`;
   const fence = (b: Binding) => ({
@@ -131,7 +224,7 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
           seq=MAX(seq,coalesce(${seq},seq)),
           pending_json=CASE WHEN json_extract(pending_json,'$.seq') <= ${seq} THEN NULL ELSE pending_json END,
           state=CASE
-            WHEN json_extract(pending_json,'$.seq') <= ${seq} AND json_extract(pending_json,'$.activity')='stopped' THEN 'stopped'
+            WHEN json_extract(pending_json,'$.seq') <= ${seq} AND json_extract(pending_json,'$.run_status')='stopped' THEN 'stopped'
             WHEN ${cancel ? 1 : 0} THEN 'cancelling'
             ELSE state END
           WHERE lease_id=${row.lease_id} AND state IN ('launching','active','cancelling')`;
@@ -167,8 +260,10 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
         uncertainLeases.add(b.lease_id);
         return false;
       }
+      const current = yield* binding(b.thread_id);
       return (
-        (yield* binding(b.thread_id))?.state === "active" &&
+        current?.state === "active" &&
+        current.lease_id === b.lease_id &&
         isConnected() &&
         !uncertainLeases.has(b.lease_id)
       );
@@ -210,139 +305,32 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
         message: "Factory lease is no longer confirmed.",
       });
   });
-  const andon = Effect.fn("Factory.andon")(function* (
-    thread: string,
-    question: string,
-    expectedRevision?: number,
-  ) {
-    const b = yield* binding(thread);
-    if (!b) return;
-    yield* requireOwned(b);
-    const task = yield* client.task(b.factory_task_id);
-    if (expectedRevision !== undefined && (task.gate || task.revision !== expectedRevision)) return;
-    // Factory holds one gate and cannot reword it, so an open andon already asks.
-    if (task.gate?.kind === "andon") return task;
-    return yield* client.gate(b.factory_task_id, {
-      expected_revision: task.revision,
-      proof: proof(b),
-      decision: {
-        kind: "andon",
-        question,
-        options: [{ id: "resume", effect: "resume" }],
-      },
-    });
-  });
-  type Resolution = Effect.Effect<API["Task"], FactoryError>;
-  type AndonHandler = (
-    b: Binding,
-    resolve: Resolution,
-    resume: boolean,
-    note?: string,
-  ) => Resolution;
-  let resolveAndon: AndonHandler | undefined;
   type ClaimTask = (taskId: string) => Effect.Effect<ThreadId | null, FactoryError>;
   let claimTask: ClaimTask | undefined;
-  const resolve = Effect.fn("Factory.resolveGate")(function* (
-    current: API["Task"],
-    option: string,
-    note?: string,
-  ) {
-    const gate = current.gate;
-    const choice = gate?.options.find((o) => o.id === option);
-    if (!gate || !choice) return yield* invalid("Choose an option from the current gate.");
-    const client = yield* operator;
-    const alerts = yield* sql<{
-      thread_id: string;
-      triggered_at: string;
-      reason: string | null;
-    }>`SELECT thread_id,triggered_at,reason FROM thread_alerts WHERE source='agent' AND thread_id IN (
-      SELECT thread_id FROM factory_leases WHERE factory_task_id=${current.id}
-      AND environment_id=${environment_id} AND state IN ('active','launching','cancelling'))`;
-    const resolution = client
-      .resolveGate(current.id, {
-        expected_revision: current.revision,
-        task_revision: gate.task_revision,
-        option,
-        ...(note !== undefined ? { note } : {}),
-      })
-      .pipe(
-        Effect.filterOrFail(
-          (changed) => changed.id === current.id && changed.gate === null,
-          () => invalid("Factory did not confirm gate resolution."),
-        ),
-      );
-    const [worker] =
-      gate.kind === "andon" && resolveAndon
-        ? yield* sql<Binding>`SELECT * FROM factory_leases WHERE environment_id=${environment_id}
-          AND factory_task_id=${current.id} AND state='active'`
-        : [];
-    yield* worker && resolveAndon
-      ? resolveAndon(worker, resolution, choice.effect === "resume", note)
-      : resolution;
-    for (const alert of alerts)
-      yield* sql`DELETE FROM thread_alerts WHERE source='agent' AND thread_id=${alert.thread_id} AND triggered_at=${alert.triggered_at} AND reason IS ${alert.reason}`;
-  });
-  const clearAndon = Effect.fn("Factory.clearAndon")(function* (thread: string) {
-    const b = yield* binding(thread);
-    if (!b || terminal(b) || b.state === "revoked") return;
-    const task = yield* client.task(b.factory_task_id);
-    if (task.id !== b.factory_task_id) return yield* invalid("Unexpected Factory task.");
-    if (task.gate?.kind !== "andon") return;
-    const resume = task.gate.options.find((o) => o.effect === "resume");
-    if (!resume) return yield* invalid("Resolve this gate in the graph.");
-    yield* resolve(task, resume.id);
-  });
-  const decodeReceipt = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
-  const complete = Effect.fn("Factory.complete")(function* (
+  const endTurn = Effect.fn("Factory.endTurn")(function* (
     b: Binding,
-    input: { intent_id?: string; pr_number?: number; pr_url?: string },
+    input: Omit<API["TurnEndRequest"], "lease_id" | "fencing_token">,
   ) {
+    const claim = yield* readClaim(b);
+    if (input.ending === "ship" && claim.disallowed_tools.includes("ship"))
+      return yield* invalid("Shipping is disabled for this turn.");
+    const matches = (result: API["TurnResult"]) =>
+      result?.task?.id === b.factory_task_id &&
+      result.turn_id === claim.turn.id &&
+      result.ending === input.ending;
     if (b.receipt_json) {
-      const stored = (yield* decodeReceipt(b.receipt_json).pipe(
-        Effect.mapError(() => invalid("Invalid stored Factory ship receipt.")),
-      )) as API["ShipReceipt"];
-      if (stored?.state !== "shipped" || stored.task_id !== b.factory_task_id)
-        return yield* invalid("Invalid stored Factory ship receipt.");
-      return stored;
+      const receipt = (yield* decode(b.receipt_json).pipe(
+        Effect.mapError(() => invalid("Invalid Factory receipt.")),
+      )) as API["TurnResult"];
+      if (!matches(receipt)) return yield* invalid("This turn has already ended.");
+      return receipt;
     }
-    if (!active(b)) return yield* invalid("Factory lease is not active.");
-    let { intent_id, pr_number, pr_url } = input;
-    if (!intent_id) {
-      const task = yield* client.task(b.factory_task_id);
-      if (task.state === "shipped") intent_id = task.delivery_intent_id;
-    }
-    if (!pr_number && !pr_url) {
-      const [link] = yield* sql<{ url: string; number: number }>`SELECT
-        json_extract(payload_json,'$.pullRequests[0].url') url,
-        json_extract(payload_json,'$.pullRequests[0].number') number
-        FROM orchestration_v2_projection_threads WHERE thread_id=${b.thread_id}
-        AND json_array_length(payload_json,'$.pullRequests')=1`;
-      pr_number = link?.number;
-      pr_url = link?.url;
-    }
-    if (!intent_id || !pr_number || !pr_url)
-      return yield* invalid(
-        "Provide the accepted ship request's intent_id, pr_number and pr_url to verify shipment.",
-      );
-    // /ship replays the original fenced receipt even after the worker lease has settled.
-    const receipt = yield* client.ship(b.factory_task_id, {
-      ...proof(b),
-      intent_id,
-      pr_number,
-      pr_url,
-    });
-    if (
-      receipt.task_id !== b.factory_task_id ||
-      receipt.intent_id !== intent_id ||
-      receipt.state !== "shipped" ||
-      !["enqueue_pending", "enqueued"].includes(receipt.stage) ||
-      !Number.isSafeInteger(receipt.revision) ||
-      receipt.revision < 1 ||
-      !Number.isFinite(Date.parse(receipt.accepted_at))
-    )
-      return yield* invalid("Factory did not accept this shipment.");
-    yield* sql`UPDATE factory_leases SET receipt_json=${encodeJson(receipt)},state='shipped' WHERE lease_id=${b.lease_id}`;
-    return receipt;
+    yield* requireOwned(b);
+    const result = yield* client.endTurn(claim.turn.id, { ...input, ...leaseProof(b) });
+    if (!matches(result)) return yield* invalid("Unexpected Factory turn receipt.");
+    yield* sql`UPDATE factory_leases SET receipt_json=${encodeJson(result)},state='stopped',pending_json=NULL
+      WHERE lease_id=${b.lease_id} AND fencing_token=${b.fencing_token}`;
+    return result;
   });
   return {
     client,
@@ -351,6 +339,8 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     slots,
     actor,
     binding,
+    locateTurns,
+    inspectTask,
     inventory,
     fence,
     reconcile,
@@ -358,17 +348,11 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     requireOwned,
     canContinue,
     launching,
-    andon,
-    clearAndon,
-    onAndonResolution: (handler: AndonHandler) => {
-      resolveAndon = handler;
-    },
+    endTurn,
     registerClaimTask: (handler: ClaimTask) => {
       claimTask = handler;
     },
     claimTask: (taskId: string) => (claimTask ? claimTask(taskId) : Effect.succeed(null)),
-    resolve,
-    complete,
     uncertain: (lease: string) => uncertainLeases.has(lease),
     hasUncertain: () => uncertainLeases.size > 0,
     disconnect,

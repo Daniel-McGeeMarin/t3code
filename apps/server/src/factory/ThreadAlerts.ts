@@ -1,4 +1,4 @@
-import { FactoryAuthority, threadBinding, type Authority } from "./FactoryAuthority.ts";
+import { threadBinding } from "./FactoryAuthority.ts";
 import type { RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -6,7 +6,6 @@ import { FactoryError, nowIso } from "./ThreadLedger.ts";
 
 export const clear = Effect.fn("ThreadAlerts.clear")(function* (
   sql: SqlClient.SqlClient,
-  factory: Authority | undefined,
   threadId: ThreadId,
   expected?: string,
 ) {
@@ -20,7 +19,6 @@ export const clear = Effect.fn("ThreadAlerts.clear")(function* (
       status: 409,
       message: "This request changed. Refresh before clearing.",
     });
-  if (factory) yield* factory.clearAndon(threadId);
   if (row)
     yield* sql`DELETE FROM thread_alerts WHERE thread_id=${threadId}
     AND source='agent' AND triggered_at=${row.triggered_at} AND reason IS ${row.reason}`;
@@ -32,9 +30,8 @@ export const update = Effect.fn("ThreadAlerts.update")(function* (
   reason?: string,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const factory = yield* FactoryAuthority;
   if (state === "clear") {
-    yield* clear(sql, factory, threadId);
+    yield* clear(sql, threadId);
     return {};
   }
   // A binding outlives both the lease and the configured Factory connection.
@@ -46,10 +43,10 @@ export const update = Effect.fn("ThreadAlerts.update")(function* (
         status: 409,
         message: "This Factory lease is no longer active.",
       });
-    if (!factory)
-      return yield* new FactoryError({ status: 409, message: "Factory is not configured." });
-    const task = yield* factory.andon(threadId, reason?.trim() || "Human input required");
-    return task?.gate ? { triggeredAt: task.gate.raised_at } : {};
+    return yield* new FactoryError({
+      status: 409,
+      message: "Ask for a decision with t3_factory_turn_end using needs_human.",
+    });
   }
   // Rewording an open request must not generate another notification.
   const [alert] = yield* sql<{ triggeredAt: string }>`

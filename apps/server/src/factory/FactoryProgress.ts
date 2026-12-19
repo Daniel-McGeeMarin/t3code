@@ -5,7 +5,6 @@ import { ProcessRunner } from "../processRunner.ts";
 import { digest } from "./BoardProjection.ts";
 import type { Binding } from "./FactoryAuthority.ts";
 import type { API } from "./FactoryClient.ts";
-import { nowIso } from "./ThreadLedger.ts";
 
 export interface Action {
   cursor: string;
@@ -40,18 +39,35 @@ export function aggregate(actions: readonly Action[], diff_fingerprint: string) 
 
 export const makeLive = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  return Effect.fn("Factory.live", { attributes: routineSpan })(function* (thread: string) {
+  return Effect.fn("Factory.live", { attributes: routineSpan })(function* (
+    thread: string,
+    previousRunOrdinal = 0,
+  ) {
     const [row] = yield* sql<{
       run_id: string | null;
       status: string | null;
       completed_at: string | null;
       tool: number;
       background_waiting: number;
-      waiting: number;
       cwd: string | null;
       checkpoint: string | null;
+      provider_id: string | null;
+      model_id: string | null;
+      error_code: string | null;
+      error_message: string | null;
+      last_assistant_snippet: string | null;
     }>`
-      SELECT r.run_id,r.status,r.completed_at,json_extract(t.payload_json,'$.worktreePath') cwd,
+      SELECT r.run_id,r.status,r.completed_at,
+        coalesce(json_extract(r.payload_json,'$.providerInstanceId'),r.provider) provider_id,
+        json_extract(r.payload_json,'$.modelSelection.model') model_id,
+        coalesce(json_extract(e.payload_json,'$.failure.code'),json_extract(e.payload_json,'$.failure.class'),
+          json_extract(r.payload_json,'$.error.code')) error_code,
+        coalesce(json_extract(e.payload_json,'$.failure.message'),json_extract(r.payload_json,'$.error.message'),
+          json_extract(r.payload_json,'$.error')) error_message,
+        (SELECT substr(json_extract(m.payload_json,'$.text'),1,512) FROM orchestration_v2_projection_messages m
+          WHERE m.thread_id=t.thread_id AND m.run_id=r.run_id AND m.role='assistant' AND m.streaming=0
+          ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1) last_assistant_snippet,
+        json_extract(t.payload_json,'$.worktreePath') cwd,
         EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=t.thread_id
           AND type IN ('dynamic_tool','command_execution') AND status IN ('pending','running','waiting')) tool,
         (EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=t.thread_id
@@ -65,22 +81,14 @@ export const makeLive = Effect.gen(function* () {
            json_each(p.payload_json,'$.pendingBackgroundTasks') job WHERE p.thread_id=t.thread_id AND
            (json_extract(job.value,'$.kind') IN ('subagent','background_task') OR json_extract(job.value,'$.awaited')=1)) OR
          EXISTS(SELECT 1 FROM orchestration_v2_projection_runtime_requests WHERE thread_id=t.thread_id AND status='pending')) background_waiting,
-        (EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=t.thread_id
-           AND effect_type='provider-runtime.continue' AND status IN ('pending','running')) OR
-         EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id AND status='queued') OR
-         EXISTS(SELECT 1 FROM orchestration_v2_projection_subagents s WHERE s.thread_id=t.thread_id AND (
-           s.status IN ('pending','running','waiting') OR s.completion_delivery_state IN ('pending','claimed') OR
-           EXISTS(SELECT 1 FROM orchestration_v2_projection_runs child WHERE child.thread_id=s.child_thread_id
-             AND child.status IN ('queued','preparing','starting','running','waiting')))) OR
-         EXISTS(SELECT 1 FROM orchestration_v2_projection_provider_threads p,
-           json_each(p.payload_json,'$.pendingBackgroundTasks') job WHERE p.thread_id=t.thread_id AND
-           (json_extract(job.value,'$.kind') IN ('subagent','background_task') OR json_extract(job.value,'$.awaited')=1)) OR
-         EXISTS(SELECT 1 FROM orchestration_v2_projection_runtime_requests WHERE thread_id=t.thread_id AND status='pending') OR
-         EXISTS(SELECT 1 FROM thread_stages WHERE thread_id=t.thread_id AND stage IN ('waiting','review','plan'))) waiting,
         (SELECT checkpoint_id FROM orchestration_v2_projection_checkpoints WHERE thread_id=t.thread_id ORDER BY captured_at DESC LIMIT 1) checkpoint
       FROM orchestration_v2_projection_threads t LEFT JOIN orchestration_v2_projection_runs r
         ON r.run_id=(SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id
-          ORDER BY status IN ('preparing','starting','running','waiting') DESC,ordinal DESC LIMIT 1)
+          AND ordinal>${previousRunOrdinal} ORDER BY status IN ('preparing','starting','running','waiting') DESC,ordinal DESC LIMIT 1)
+      LEFT JOIN orchestration_v2_projection_turn_items e ON e.turn_item_id=(
+        SELECT turn_item_id FROM orchestration_v2_projection_turn_items
+        WHERE thread_id=t.thread_id AND run_id=r.run_id AND type='error'
+        ORDER BY updated_at DESC,rowid DESC LIMIT 1)
       WHERE t.thread_id=${thread}`;
     return row;
   });
@@ -106,8 +114,8 @@ export const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => null),
       );
   const live = yield* makeLive;
-  const observe = Effect.fn("Factory.observe")(function* (b: Binding) {
-    const row = yield* live(b.thread_id);
+  const observe = Effect.fn("Factory.observe")(function* (b: Binding, previousRunOrdinal?: number) {
+    const row = yield* live(b.thread_id, previousRunOrdinal);
     const actions =
       yield* sql<Action>`SELECT updated_at || ':' || turn_item_id cursor,updated_at at,
       type || ':' || coalesce(json_extract(payload_json,'$.toolName'),'') || ':' ||
@@ -120,19 +128,15 @@ export const make = Effect.gen(function* () {
     const [commit, changes] = row?.cwd
       ? yield* Effect.all(
           [
-            git(row.cwd, ["log", "-1", "--format=%H %cI", "HEAD"]),
+            git(row.cwd, ["log", "-1", "--format=%H", "HEAD"]),
             git(row.cwd, ["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--"]),
           ],
           { concurrency: 2 },
         )
       : [null, null];
-    const [head, lastCommit] = commit?.split(" ") ?? [];
+    const [head] = commit?.split(" ") ?? [];
     const diff = head && changes !== null ? digest(head, changes) : (b.diff ?? "unknown");
     const cycles = aggregate(actions, diff);
-    const progress =
-      b.diff && b.diff !== diff
-        ? yield* nowIso
-        : (actions.findLast((a) => a.error === null)?.at ?? b.progress);
     const last = cycles.at(-1);
     const checkpoint: API["Checkpoint"] = {
       branch_name: b.branch_name,
@@ -146,26 +150,11 @@ export const make = Effect.gen(function* () {
           }
         : {}),
     };
-    const active =
-      !!row?.status && ["preparing", "starting", "running", "waiting"].includes(row.status);
-    const activity: API["Heartbeat"]["activity"] = row?.tool
-      ? "tool"
-      : row?.waiting || row?.status === "waiting"
-        ? "waiting"
-        : active
-          ? "working"
-          : b.state === "cancelling" ||
-              row?.status === "interrupted" ||
-              (b.autonomy !== "auto" && (row?.status === "failed" || row?.status === "cancelled"))
-            ? "stopped"
-            : "idle";
     return {
-      activity,
+      row,
       cycles,
       checkpoint,
-      progress,
       diff,
-      lastCommit,
       cursor: actions.at(-1)?.cursor ?? b.cursor,
     };
   });

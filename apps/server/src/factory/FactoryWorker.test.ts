@@ -67,7 +67,7 @@ it.effect(
     Effect.gen(function* () {
       const test = harness();
       const url = yield* serveFactory((req) =>
-        req.url?.endsWith("/resolved")
+        req.url?.endsWith("/resolved?detail=summary")
           ? HttpServerResponse.jsonUnsafe({ id: "resolved", state: "done" })
           : HttpServerResponse.empty({ status: 503 }),
       );

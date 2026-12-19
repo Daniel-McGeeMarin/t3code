@@ -31,7 +31,7 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
     timeToLive: "15 seconds",
     lookup: (id: string) =>
       factory
-        ? factory.client.task(id).pipe(
+        ? factory.client.inspectTask(id, "summary").pipe(
             Effect.map((t) => t.id === id && t.state === "done"),
             Effect.catchIf(
               (e) => e.status === 404,
@@ -59,6 +59,7 @@ export const makeWithDispatch = Effect.fn("FactoryWorker.make")(function* (
       JOIN orchestration_v2_projection_threads t ON t.thread_id = s.thread_id
       WHERE s.stage = 'waiting'
         AND t.is_factory = 1
+        AND NOT EXISTS (SELECT 1 FROM factory_leases l WHERE l.thread_id=t.thread_id)
         AND s.waiting_on_kind IN ('delegate', 'thread', 'todo')
         AND length(trim(coalesce(s.waiting_on_ref, ''))) > 0
         AND t.deleted_at IS NULL

@@ -359,7 +359,10 @@ export function graphApi() {
             ],
             edges: [...state.graph.edges, { kind: "blocks", from: proposal.id, to: action.nodeId }],
           };
-        return Response.json({ environmentId, nodeId: action.nodeId });
+        return Response.json({
+          environmentId,
+          nodeId: "nodeId" in action ? action.nodeId : "taskId" in action ? action.taskId : null,
+        });
       }
       if (path.endsWith("/graph/report"))
         return Response.json({
