@@ -23,12 +23,11 @@ export const make = Effect.gen(function* () {
   const load = Effect.fn("FactoryQueries.recallRoots")(function* () {
     const rows = yield* sql<ThreadRow>`
       SELECT t.thread_id AS threadId,t.title,
-        coalesce(s.parent_id,json_extract(t.payload_json,'$.lineage.parentThreadId')) parent,
-        coalesce(s.relationship,json_extract(t.payload_json,'$.lineage.relationshipToParent'),'root') relationship,
+        json_extract(t.payload_json,'$.lineage.parentThreadId') parent,
+        coalesce(json_extract(t.payload_json,'$.lineage.relationshipToParent'),'root') relationship,
         json_extract(t.payload_json,'$.settledOverride') IS 'settled' settled,
-        CASE WHEN EXISTS (SELECT 1 FROM factory_awaits w WHERE w.consumer=t.thread_id AND w.done_at IS NULL AND w.artifact_id IS NULL)
-          THEN 'waiting' ELSE coalesce((SELECT r.status FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1),'idle') END status
-      FROM orchestration_v2_projection_threads t LEFT JOIN factory_splits s ON t.thread_id=s.child_id
+        coalesce((SELECT r.status FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC LIMIT 1),'idle') status
+      FROM orchestration_v2_projection_threads t
       WHERE t.deleted_at IS NULL ORDER BY t.updated_at DESC,t.thread_id`;
     const nodes = new Map(rows.map((row) => [row.threadId, row]));
     const family = new Map<string, ThreadRow>();

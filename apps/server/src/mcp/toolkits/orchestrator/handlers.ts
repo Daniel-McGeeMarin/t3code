@@ -1,4 +1,4 @@
-import { ThreadId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -46,29 +46,6 @@ const handlers = {
         yield* McpInvocationContext.McpInvocationContext,
         input,
       );
-    }),
-  ),
-  t3_await: McpToolAccess.writesThreads(
-    (input) => [ThreadId.make(input.producerThreadId)],
-    (input) =>
-      Effect.gen(function* () {
-        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.artifactAwait(
-          yield* McpInvocationContext.McpInvocationContext,
-          input,
-        );
-      }),
-  ),
-  t3_detour: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.split(yield* McpInvocationContext.McpInvocationContext, input);
-    }),
-  ),
-  t3_spinoff: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.split(yield* McpInvocationContext.McpInvocationContext, input);
     }),
   ),
 

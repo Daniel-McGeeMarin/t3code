@@ -9,13 +9,6 @@ import type { API } from "./FactoryClient.ts";
 import type * as Progress from "./FactoryProgress.ts";
 import { compact, FactoryError, invalid } from "./ThreadLedger.ts";
 
-export const canCloseNoChange = (task: API["Task"]) =>
-  task.lane === "hardening" ||
-  ["post_merge_review", "post_merge_structural_smell", "flake_ledger"].includes(task.source_kind);
-
-export const closeNoChangeGuidance =
-  'If the investigation shows no code change or PR is needed, including a false-positive review or flake report, file any cross-repo follow-up via Factory subtasks or intake first, then call t3_factory_task(action:"close_no_change", summary:"...") with the evidence.';
-
 export const revocationStop = (threadId: string) => ({
   type: "thread.stop" as const,
   commandId: CommandId.make("factory:revoke:" + threadId),
@@ -24,7 +17,7 @@ export const revocationStop = (threadId: string) => ({
 });
 
 const nudge =
-  'Your turn ended with an active Factory lease and no shipment or escalation. Either ship your changes and call `t3_factory_task(action:"complete", ...)`, cite an already-merged PR with `t3_factory_task(action:"already_fixed", prNumber, summary)`, or escalate via `t3_thread_alert(state:"needs_human", reason:"..." )`.';
+  'Your turn ended with an active Factory lease and no shipment or escalation. Either ship your changes and call `t3_factory_task(action:"complete", ...)` or escalate via `t3_thread_alert(state:"needs_human", reason:"..." )`.';
 
 type Live = Effect.Success<typeof Progress.make>["live"];
 type Run = NonNullable<Effect.Success<ReturnType<Live>>>;
@@ -189,9 +182,7 @@ export const make = Effect.fn("FactoryLiveness.make")(function* (
       const [sent] =
         yield* sql`SELECT 1 FROM orchestration_command_receipts WHERE command_id=${key} AND status='accepted'`;
       if (!sent) {
-        const closeGuidance =
-          "lane" in task && "source_kind" in task && canCloseNoChange(task as API["Task"]);
-        yield* send(b, key, closeGuidance ? `${nudge}\n${closeNoChangeGuidance}` : nudge);
+        yield* send(b, key, nudge);
         w.nudgedRunId = run.run_id;
         return;
       }

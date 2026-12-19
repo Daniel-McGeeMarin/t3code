@@ -1,9 +1,8 @@
-import { FactoryAuthority, proof, type Authority } from "./FactoryAuthority.ts";
+import { FactoryAuthority, type Authority } from "./FactoryAuthority.ts";
 import {
   CommandId,
   EnvironmentId,
   FactoryRosterSettings,
-  FocusTask,
   TaskDomain,
   ThreadId,
   TrimmedNonEmptyString,
@@ -25,7 +24,6 @@ import { ThreadManagementService } from "../orchestration-v2/ThreadManagementSer
 import * as Operations from "./Operations.ts";
 import { compact, FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
 
-const isFactoryError = Schema.is(FactoryError);
 const taskId = Schema.NonEmptyString.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/));
 export const LineupInput = Schema.Struct({
   action: Schema.Literals([
@@ -50,20 +48,9 @@ export const LineupInput = Schema.Struct({
 });
 
 export const TaskInput = Schema.Struct({
-  action: Schema.Literals([
-    "list",
-    "adopt_subtasks",
-    "create_subtask",
-    "complete",
-    "already_fixed",
-    "close_no_change",
-    "link",
-    "park",
-    "unpark",
-  ]),
+  action: Schema.Literals(["list", "complete", "link", "park", "unpark"]),
   taskId: Schema.optionalKey(taskId),
   parentTaskId: Schema.optionalKey(taskId),
-  childTaskIds: Schema.optionalKey(Schema.Array(taskId)),
   threadId: Schema.optionalKey(ThreadId),
   environmentId: Schema.optionalKey(EnvironmentId),
   includeParked: Schema.optionalKey(Schema.Boolean),
@@ -72,20 +59,9 @@ export const TaskInput = Schema.Struct({
   limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
   status: Schema.optionalKey(TrimmedNonEmptyString),
   domain: Schema.optionalKey(TaskDomain),
-  title: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(300))),
-  description: Schema.optionalKey(Schema.String),
-  brief: Schema.optionalKey(TrimmedNonEmptyString),
-  acceptance: Schema.optionalKey(TrimmedNonEmptyString),
-  autonomy: Schema.optionalKey(Schema.Literals(["auto", "human", "unclassified"])),
-  lane: Schema.optionalKey(Schema.Literals(["repair", "product", "hardening"])),
-  source_key: Schema.optionalKey(TrimmedNonEmptyString),
   intent_id: Schema.optionalKey(TrimmedNonEmptyString),
-  prNumber: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   pr_number: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   pr_url: Schema.optionalKey(TrimmedNonEmptyString),
-  priority: Schema.optionalKey(Schema.Literals(["p0", "p1", "p2", "p3"])),
-  mode: Schema.optionalKey(FocusTask.fields.mode),
-  project: Schema.optionalKey(TrimmedNonEmptyString),
   summary: Schema.optionalKey(TrimmedNonEmptyString),
   reportBody: Schema.optionalKey(TrimmedNonEmptyString),
   unlockFromLineup: Schema.optionalKey(Schema.Boolean),
@@ -135,70 +111,28 @@ export const leasedTask = Effect.fn("Factory.leasedTask")(function* (
   caller: ThreadId,
   input: typeof TaskInput.Type,
 ) {
-  const { action, parentTaskId } = input;
-  if (
-    action === "complete" ||
-    action === "already_fixed" ||
-    action === "close_no_change" ||
-    action === "create_subtask"
-  ) {
+  if (input.action === "complete") {
     const binding = yield* factory.binding(caller);
     if (binding) {
       const taskId = binding.factory_task_id;
-      if (action !== "create_subtask") {
-        if (input.taskId && input.taskId !== taskId)
-          return yield* invalid("Complete only this lease's task.");
-        let result;
-        if (action === "close_no_change") {
-          if (!input.summary) return yield* invalid("Provide a summary of the evidence.");
-          result = yield* factory.closeNoChange(binding, { summary: input.summary });
-        } else if (action === "already_fixed") {
-          const { prNumber, summary } = input;
-          if (!prNumber || !summary) return yield* invalid("Provide prNumber and summary.");
-          const receipt = yield* factory.alreadyFixed(binding, { prNumber, summary });
-          result = {
-            ok: true,
-            prNumber: receipt.pr_number,
-            prUrl: receipt.pr_url,
-            mergedSha: receipt.merged_sha,
-          };
-        } else {
-          const receipt = yield* factory.complete(binding, input);
-          result = { taskId, status: receipt.state };
-        }
-        yield* settleThread({
-          commandId: CommandId.make("factory:shipped:" + binding.lease_id),
-          threadId: caller,
-          byOwnAgent: true,
-        }).pipe(
-          Effect.mapError(
-            (cause) =>
-              new FactoryError({
-                cause,
-                status: 503,
-                message: `Task accepted. Retry ${action} to settle the thread.`,
-              }),
-          ),
-        );
-        return result;
-      }
-      if ((parentTaskId && parentTaskId !== taskId) || !input.title || !input.source_key)
-        return yield* invalid("Use this lease's parent, a title and a stable source_key.");
-      yield* factory.requireOwned(binding);
-      const child = yield* factory.client.subtask(taskId, {
-        proof: proof(binding),
-        source_kind: "t3",
-        source_key: input.source_key,
-        created_by: factory.actor,
-        title: input.title,
-        ...(input.brief ? { brief: input.brief } : {}),
-        ...(input.acceptance ? { acceptance: input.acceptance } : {}),
-        ...(input.autonomy ? { autonomy: input.autonomy } : {}),
-        ...(input.lane ? { lane: input.lane } : {}),
-        ...(input.priority ? { priority: input.priority } : {}),
-        ...(input.project ? { project: input.project } : {}),
-      });
-      return { taskId: child.id, parentTaskId: taskId };
+      if (input.taskId && input.taskId !== taskId)
+        return yield* invalid("Complete only this lease's task.");
+      const receipt = yield* factory.complete(binding, input);
+      yield* settleThread({
+        commandId: CommandId.make("factory:shipped:" + binding.lease_id),
+        threadId: caller,
+        byOwnAgent: true,
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new FactoryError({
+              cause,
+              status: 503,
+              message: "Task accepted. Retry complete to settle the thread.",
+            }),
+        ),
+      );
+      return { taskId, status: receipt.state };
     }
   }
   return undefined;
@@ -258,8 +192,6 @@ export const make = Effect.gen(function* () {
       const result = yield* leasedTask(factory, threads.settleThread, caller, input);
       if (result) return result;
     }
-    if (action === "already_fixed" || action === "close_no_change")
-      return yield* invalid(`${action} requires this thread’s Factory lease.`);
     if (action === "list") {
       const page = yield* ops.searchTasks({
         environmentId,
@@ -294,61 +226,6 @@ export const make = Effect.gen(function* () {
             environmentId: t.environmentId,
           })),
       };
-    }
-    if (action === "adopt_subtasks") {
-      const children = [...new Set(input.childTaskIds)];
-      if (!parentTaskId || !children.length || children.includes(parentTaskId))
-        return yield* invalid("Provide parentTaskId and distinct childTaskIds.");
-      for (const child of children) {
-        yield* ops
-          .graphAction({
-            environmentId,
-            action: "link",
-            nodeId: child,
-            edgeKind: "parent",
-            targetNodeId: parentTaskId,
-            reparent: true,
-          })
-          .pipe(
-            Effect.mapError(
-              (error) =>
-                new FactoryError({
-                  cause: error,
-                  status: isFactoryError(error) ? error.status : 503,
-                  message: `Adoption stopped at ${child}. ${children.indexOf(child)} updated. ${isFactoryError(error) ? error.message : "Check-In unavailable."}`,
-                }),
-            ),
-          );
-      }
-      return { parentTaskId, childTaskIds: children };
-    }
-    if (action === "create_subtask") {
-      if (!parentTaskId || !input.title) return yield* invalid("Provide parentTaskId and title.");
-      const { title, priority, mode, project } = input;
-      const description = input.brief ?? input.description;
-      const created = yield* ops.graphAction({
-        environmentId,
-        primaryCaller: caller,
-        action: "attach_child",
-        nodeId: parentTaskId,
-        title,
-        ...(description ? { description } : {}),
-        ...(input.acceptance ? { acceptance: input.acceptance } : {}),
-        ...(factory
-          ? {
-              intakeFields: {
-                ...(input.source_key ? { source_key: input.source_key } : {}),
-                ...(input.lane ? { lane: input.lane } : {}),
-                ...(input.autonomy ? { autonomy: input.autonomy } : {}),
-              },
-            }
-          : {}),
-        ...(priority ? { priority } : {}),
-        ...(mode ? { mode } : {}),
-        ...(project ? { project } : {}),
-        ...(domain ? { domain } : {}),
-      });
-      return { taskId: created.nodeId!, parentTaskId };
     }
     const nodeId =
       input.taskId ?? (action === "complete" ? yield* ops.linkedTaskId(caller) : undefined);
@@ -428,19 +305,6 @@ export const make = Effect.gen(function* () {
     if (action === "link") {
       const threadId = input.threadId ?? caller;
       if (input.addToLineup && !factory) return yield* invalid("Factory is unavailable.");
-      let origin;
-      if (factory) {
-        const remote = yield* factory.client.task(nodeId);
-        if (remote.origin.kind === "legacy") {
-          const linked = yield* factory.client.setOrigin(nodeId, {
-            expected_revision: remote.revision,
-            origin: { kind: "chat", thread_id: threadId, environment_id: environmentId },
-          });
-          origin = linked.origin;
-        } else {
-          origin = remote.origin;
-        }
-      }
       yield* ops.graphAction({ ...target, action: "link_thread", threadId });
       const result = input.addToLineup
         ? yield* update((roster) => changeRoster(roster, "add", nodeKey(nodeId))).pipe(
@@ -455,7 +319,7 @@ export const make = Effect.gen(function* () {
             ),
           )
         : {};
-      return { taskId: nodeId, threadId, environmentId, ...(origin ? { origin } : {}), ...result };
+      return { taskId: nodeId, threadId, environmentId, ...result };
     }
     yield* ops.graphAction({ ...target, action });
     return { taskId: nodeId, triageState: action === "park" ? "parked" : "placed" };

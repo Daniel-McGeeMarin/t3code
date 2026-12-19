@@ -85,9 +85,6 @@ export class FactoryClient {
   edit(task: string, body: API["TaskEdit"]) {
     return this.request<API["Task"]>(`tasks/${id(task)}`, body, "PATCH");
   }
-  setOrigin(task: string, body: API["OriginEdit"]) {
-    return this.request<API["Task"]>(`tasks/${id(task)}/origin`, body, "PUT");
-  }
   gate(
     task: string,
     body: Omit<API["RaiseGate"], "decision"> & {
@@ -101,17 +98,6 @@ export class FactoryClient {
   }
   ship(task: string, body: API["Ship"]) {
     return this.request<API["ShipReceipt"]>(`tasks/${id(task)}/ship`, body);
-  }
-  closeNoChange(task: string, body: API["CloseNoChange"]) {
-    return this.request<API["CloseNoChangeReceipt"]>(`tasks/${id(task)}/close-no-change`, body);
-  }
-  alreadyFixed(task: string, body: { proof: API["Proof"]; pr_number: number; summary: string }) {
-    return this.request<{
-      task: API["Task"];
-      pr_number: number;
-      pr_url: string;
-      merged_sha: string;
-    }>(`tasks/${id(task)}/already-fixed`, body);
   }
   create(body: API["NewTaskInput"]) {
     return this.request<API["Task"]>("tasks", body);
@@ -127,9 +113,6 @@ export class FactoryClient {
   }
   setLineup(task_ids: string[]) {
     return this.request<API["Lineup"]>("lineup", { task_ids }, "PUT");
-  }
-  subtask(task: string, body: API["NewTaskInput"] & { proof?: API["Proof"] }) {
-    return this.request<API["Task"]>(`tasks/${id(task)}/subtasks`, body);
   }
   board() {
     return this.request<API["Board"]>("board");

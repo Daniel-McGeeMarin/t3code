@@ -3,10 +3,6 @@ import {
   ThreadStageInput,
   FocusStage,
   ArtifactPublishInput,
-  ArtifactAwaitInput,
-  DetourInput,
-  SpinoffInput,
-  FactorySplitResult,
 } from "@t3tools/contracts";
 import {
   OrchestratorMcpCapabilitiesInput,
@@ -429,39 +425,15 @@ const LedgerNote = Tool.make("t3_ledger_note", {
 }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 const Publish = Tool.make("t3_artifact_publish", {
   ...factoryTool,
-  description:
-    "Publish a named immutable artifact reference. Matching fields satisfy waiting threads.",
+  description: "Publish a named immutable artifact reference.",
   parameters: ArtifactPublishInput,
   success: entryId,
-}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
-const Await = Tool.make("t3_await", {
-  ...factoryTool,
-  description:
-    "Register an artifact wait with a future ISO deadline. Predicate keys must match published fields. End the turn when parked.",
-  parameters: ArtifactAwaitInput,
-  success: Schema.Struct({ parked: Schema.Boolean, artifactId: Schema.NullOr(Schema.String) }),
-}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
-const Detour = Tool.make("t3_detour", {
-  ...factoryTool,
-  description:
-    "Launch one blocking delivery and wait for its named artifact. End the turn when parked. Reconsider further detours at depth three.",
-  parameters: DetourInput,
-  success: FactorySplitResult,
-}).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
-const Spinoff = Tool.make("t3_spinoff", {
-  ...factoryTool,
-  description: "Launch an independent linked errand without waiting for its result.",
-  parameters: SpinoffInput,
-  success: FactorySplitResult,
 }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 export const OrchestratorToolkit = Toolkit.make(
   Stage,
   LedgerNote,
   Publish,
-  Await,
-  Detour,
-  Spinoff,
   OrchestratorCapabilitiesTool,
   DelegateTaskTool,
   TaskStatusTool,

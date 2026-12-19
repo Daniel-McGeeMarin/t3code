@@ -6,7 +6,6 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { digest, type Candidate, type Feed } from "./BoardProjection.ts";
 import { generationOf } from "./PagerSource.ts";
-import { nowIso } from "./ThreadLedger.ts";
 
 const text = Schema.optional(Schema.NullOr(Schema.String));
 const details = Schema.Struct({
@@ -118,16 +117,6 @@ export const local = Effect.gen(function* () {
       AND NOT (a.source='agent' AND EXISTS (SELECT 1 FROM factory_leases l
         WHERE l.thread_id=a.thread_id))
       ORDER BY a.triggered_at`;
-  const waits = yield* sql<{
-    threadId: string;
-    title: string;
-    deadlineAt: string;
-    breached: number;
-  }>`
-    SELECT t.thread_id AS threadId, t.title, min(w.deadline) AS deadlineAt, max(w.breached_at IS NOT NULL OR w.deadline<=${yield* nowIso}) AS breached
-      FROM factory_awaits w JOIN orchestration_v2_projection_threads t ON t.thread_id=w.consumer
-      WHERE w.done_at IS NULL AND w.artifact_id IS NULL AND t.is_factory=1 AND t.deleted_at IS NULL AND t.archived_at IS NULL
-      GROUP BY t.thread_id ORDER BY deadlineAt`;
   const rows: Candidate[] = [];
   for (const a of alerts) {
     const agent = a.source === "agent";
@@ -148,14 +137,5 @@ export const local = Effect.gen(function* () {
         : {}),
     });
   }
-  for (const w of waits)
-    rows.push({
-      id: "await:" + w.threadId,
-      links: [{ threadId: w.threadId }],
-      title: w.title,
-      lane: "waiting",
-      deadlineAt: w.deadlineAt,
-      ...(w.breached ? { kind: "deadline", recommendation: "The artifact has not arrived." } : {}),
-    });
   return { rows } satisfies Feed;
 });

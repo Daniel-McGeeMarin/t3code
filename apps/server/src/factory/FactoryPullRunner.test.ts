@@ -6,7 +6,6 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
-import * as FactoryWorker from "./FactoryWorker.ts";
 import { CommandId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { OrchestratorV2, type OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
 import * as Effect from "effect/Effect";
@@ -425,7 +424,7 @@ it.effect("nudges once per lease, waits for the next turn and gates its final ve
         type: "message.dispatch",
         threadId: id,
         commandId: "factory:nudge:lease-2:0",
-        text: expect.stringContaining('t3_factory_task(action:"close_no_change"'),
+        text: expect.stringContaining('t3_factory_task(action:"complete"'),
       },
     ]);
     yield* turn(2, "completed");
@@ -715,88 +714,6 @@ it.effect("fences restart continuations on boot, ambiguity, expiration and revoc
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect("records only a matching merged PR and replays its receipt without another request", () =>
-  Effect.gen(function* () {
-    const { factory, runner, requests, sql } = yield* setup;
-    yield* runner.tick();
-    const [b] = yield* factory.inventory;
-    const id = b!.thread_id;
-    const input = { prNumber: 1, summary: "Verified the fix on the default branch" };
-    yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES(${id},'agent',${time}),(${id},'liveness',${time})`;
-    yield* Effect.flip(factory.alreadyFixed({ ...b!, state: "revoked" }, input));
-    expect(requests.some((r) => r.path.endsWith("/already-fixed"))).toBe(false);
-    yield* Effect.flip(factory.alreadyFixed(b!, { ...input, prNumber: 2 }));
-    expect((yield* factory.binding(id))?.state).toBe("active");
-    expect(yield* sql`SELECT source FROM thread_alerts`).toHaveLength(2);
-    const receipt = yield* factory.alreadyFixed(b!, input);
-    expect(requests.at(-1)).toMatchObject({
-      path: "/v1/tasks/example/already-fixed",
-      body: { proof: Authority.proof(b!), pr_number: 1, summary: input.summary },
-    });
-    expect(yield* sql`SELECT source FROM thread_alerts`).toEqual([{ source: "liveness" }]);
-    const shipped = (yield* factory.binding(id))!;
-    expect(shipped.state).toBe("shipped");
-    expect(JSON.parse(shipped.receipt_json!)).toEqual(receipt);
-    const count = requests.length;
-    expect(yield* factory.alreadyFixed(shipped, input)).toEqual(receipt);
-    yield* Effect.flip(factory.alreadyFixed(shipped, { ...input, prNumber: 2 }));
-    yield* Effect.flip(factory.complete(shipped, ship));
-    expect(requests).toHaveLength(count);
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect("closes only a confirmed investigation and replays its own receipt", () =>
-  Effect.gen(function* () {
-    const { factory, runner, control, requests, sql } = yield* setup;
-    control.lane = "hardening";
-    yield* runner.tick();
-    const [b] = yield* factory.inventory;
-    const id = b!.thread_id;
-    const input = { summary: "The regression test passes on the default branch." };
-    yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES(${id},'agent',${time}),(${id},'liveness',${time})`;
-    const count = requests.length;
-    yield* Effect.flip(factory.closeNoChange(b!, { summary: "  too short  " }));
-    yield* Effect.flip(factory.closeNoChange({ ...b!, state: "revoked" }, input));
-    expect(requests).toHaveLength(count);
-    control.closedTask.done.outcome = "waived";
-    yield* Effect.flip(factory.closeNoChange(b!, input));
-    expect(yield* factory.binding(id)).toMatchObject({ state: "active", receipt_json: null });
-    expect(yield* sql`SELECT source FROM thread_alerts`).toHaveLength(2);
-    control.closedTask.done.outcome = "closed";
-    const receipt = yield* factory.closeNoChange(b!, input);
-    expect(receipt).toEqual({ ok: true, outcome: "closed" });
-    expect(requests.at(-1)).toEqual({
-      path: "/v1/tasks/example/close-no-change",
-      auth: "Bearer test-token",
-      body: { proof: Authority.proof(b!), summary: input.summary },
-    });
-    expect(yield* sql`SELECT source FROM thread_alerts`).toEqual([{ source: "liveness" }]);
-    const shipped = (yield* factory.binding(id))!;
-    expect(shipped.state).toBe("shipped");
-    expect(JSON.parse(shipped.receipt_json!)).toEqual({ task_id: "example", outcome: "closed" });
-    expect(yield* factory.closeNoChange(shipped, input)).toEqual(receipt);
-    yield* Effect.flip(factory.closeNoChange({ ...shipped, factory_task_id: "other" }, input));
-    yield* Effect.flip(factory.complete(shipped, ship));
-    expect(requests).toHaveLength(count + 2);
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect("preserves the lease when Factory refuses a non-hardening closure", () =>
-  Effect.gen(function* () {
-    const { runner, factory } = yield* setup;
-    yield* runner.tick();
-    const [b] = yield* factory.inventory;
-    const error = yield* Effect.flip(
-      factory.closeNoChange(b!, { summary: "No regression reproduced." }),
-    );
-    expect(error).toMatchObject({ status: 409, message: "Hardening investigations only." });
-    expect(yield* factory.binding(b!.thread_id)).toMatchObject({
-      state: "active",
-      receipt_json: null,
-    });
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
 it.effect("raises a fenced andon and records only an accepted shipped receipt", () =>
   Effect.gen(function* () {
     const { factory, runner, control, requests, sql } = yield* setup;
@@ -830,19 +747,6 @@ it.effect("raises a fenced andon and records only an accepted shipped receipt", 
         settled.push(threadId);
         return { sequence: 1 };
       });
-    const order = {
-      title: "New child",
-      source_key: "child:1",
-      brief: "Build",
-      acceptance: "Tests pass",
-      lane: "repair",
-      autonomy: "human",
-    } as const;
-    yield* leasedTask(factory, settle, id, { action: "create_subtask", ...order });
-    expect(requests.at(-1)).toMatchObject({
-      path: "/v1/tasks/example/subtasks",
-      body: { ...order, created_by: "lab", proof: Authority.proof(b!) },
-    });
     yield* Effect.flip(leasedTask(factory, settle, id, { action: "complete", ...ship }));
     expect(settled).toEqual([]);
     expect((yield* factory.binding(id))?.state).toBe("active");
@@ -881,49 +785,6 @@ it("coalesces consecutive normalized failures and resets on a successful action"
   expect(cycles[1]?.error_fingerprint).toBeNull();
   expect(JSON.stringify(cycles)).not.toContain("failed pid");
 });
-
-it.effect.each(["post_merge_review", "post_merge_structural_smell", "flake_ledger", "manual"])(
-  "offers evidence-based closure at launch and on idle for eligible %s tasks",
-  (sourceKind) =>
-    Effect.gen(function* () {
-      const { runner, sql, launched, factory, control, commands } = yield* setup;
-      control.sourceKind = sourceKind;
-      yield* runner.tick();
-      control.noWork = true;
-      const b = launched[0]!;
-      const messages: string[] = [];
-      const launcher = yield* Pull.makeLauncher.pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            ServerSettingsService.layerTest({}),
-            NodeFileSystem.layer,
-            threadLaunchLayer((input) =>
-              Effect.sync(() => {
-                messages.push(input.initialMessage!.text);
-                return {
-                  threadId: input.threadId!,
-                  resumed: false,
-                  projection: idleThreadProjection(liveThreadShell(input.threadId!)),
-                };
-              }),
-            ),
-          ),
-        ),
-      );
-      yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
-      VALUES('repo','repo',${import.meta.dirname},'[]',${time},${time})`;
-      yield* launcher(b, factory.client.url);
-      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
-      VALUES('turn',${b.thread_id},1,'codex','completed',${time},'1970-01-01T00:00:00.000Z','{}')`;
-      yield* TestClock.adjust(100);
-      yield* runner.tick();
-      const guidance = expect.stringContaining('t3_factory_task(action:"close_no_change"');
-      const expected =
-        sourceKind === "manual" ? expect.not.stringContaining("close_no_change") : guidance;
-      expect(messages).toEqual([expected]);
-      expect(commands).toMatchObject([{ type: "message.dispatch", text: expected }]);
-    }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
 
 it.effect("preserves the attempt workspace and private references without a scratch fallback", () =>
   Effect.gen(function* () {
@@ -976,8 +837,9 @@ it.effect("preserves the attempt workspace and private references without a scra
                 prior_attempt_context: lease.previous_attempt,
                 environment: Authority.variables(b, factory.client.url),
               });
-              expect(starter).toContain('t3_factory_task(action:"already_fixed", prNumber:');
-              expect(starter).toContain('t3_factory_task(action:"close_no_change"');
+              expect(starter).not.toContain("already_fixed");
+              expect(starter).not.toContain("close_no_change");
+              expect(starter).not.toContain("## Origin");
               expect(starter).toContain("FACTORY_FENCING_TOKEN");
               expect(starter).not.toContain("test-token");
               return {
@@ -1286,35 +1148,3 @@ it.effect("keeps the connector dormant without a URL", () =>
     expect(yield* sql`SELECT * FROM factory_boots`).toHaveLength(0);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
-
-it.effect("never sends finish_linked to Check-In for a bound worker", () =>
-  Effect.gen(function* () {
-    const { runner, factory, launched } = yield* setup;
-    yield* runner.tick();
-    const worker = yield* FactoryWorker.makeWithDispatch(
-      () => Effect.die("unexpected dispatch"),
-      environmentId,
-    ).pipe(
-      Effect.provideService(Authority.FactoryAuthority, factory),
-      Effect.provideService(ProcessRunner, {
-        run: ({ command }) =>
-          command === "git"
-            ? Effect.succeed(successfulProcess)
-            : Effect.die("unexpected Check-In write"),
-      }),
-    );
-    yield* worker.settle(launched[0]!.thread_id, time, true);
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it("includes immutable chat origin guidance in the worker prompt", () => {
-  const prompt = Pull.originPrompt({
-    kind: "chat",
-    thread_id: "thread-1",
-    environment_id: "env-1",
-    pr_url: "https://github.com/org/repo/pull/1",
-  });
-  expect(prompt).toContain("Origin chat: thread thread-1 on environment env-1.");
-  expect(prompt).toContain("Origin PR: https://github.com/org/repo/pull/1");
-  expect(prompt).toContain("Read the origin chat with t3_thread_read");
-});

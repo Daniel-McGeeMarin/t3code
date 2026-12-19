@@ -21,7 +21,6 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import {
   projectMessage,
-  deadline,
   thread,
   threadManagementLayer,
   threadLaunchLayer,
@@ -48,8 +47,6 @@ import {
   type CapturedTurn,
 } from "../orchestration-v2/testkit/CapturingCodexAdapter.ts";
 import { layerFromAdapters } from "../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ReviewBudgetService from "./ReviewBudgetService.ts";
-import * as SplitTools from "./SplitTools.ts";
 import * as Queries from "./FactoryQueries.ts";
 
 const isRecall = Schema.is(FactoryRecall);
@@ -67,10 +64,6 @@ it.effect(
       const ledger = yield* ThreadLedger.make;
       const goal = "Keep the old scope. Use v1. " + "🦊".repeat(900);
       yield* message("first", goal);
-      expect((yield* ledger.entries("root"))[0]).toMatchObject({
-        kind: "charter",
-        evidenceMessageId: "first",
-      });
       yield* message("answer", "Acknowledged.", "assistant", "agent");
       yield* message("bot", "New scope", "user", "agent");
       expect((yield* ledger.read("root")).capsule.latestCharter).toEqual(goal);
@@ -78,6 +71,10 @@ it.effect(
       const old = yield* ledger.note("root", {
         kind: "constraint",
         text: "Keep the old scope.",
+        evidenceMessageId: "first",
+      });
+      expect((yield* ledger.entries("root"))[0]).toMatchObject({
+        kind: "charter",
         evidenceMessageId: "first",
       });
       const oldVersion = yield* ledger.note("root", {
@@ -120,79 +117,43 @@ it.effect(
 );
 
 it.effect(
-  "detours wait for a matching immutable artifact, spinoffs stay independent and recall includes settled family members",
+  "publishes immutable artifacts, inherits parent constraints via lineage and recalls settled family members",
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* thread("root");
+      yield* thread("child");
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json='{"lineage":{"parentThreadId":"root","relationshipToParent":"spinoff"}}'
+        WHERE thread_id='child'`;
       yield* message("human", "Use SQLite.");
-      const { ledger, split } = yield* SplitTools.make;
+      const ledger = yield* ThreadLedger.make;
       yield* ledger.note("root", {
         kind: "constraint",
         text: "Use SQLite.",
         evidenceMessageId: "human",
       });
-      const request = {
-        title: "Report",
-        task: "Write report",
-        deadline,
-        name: "benchmark",
-        predicate: { verified: true },
-      };
-      for (const [parent, child] of [
-        ["root", "one"],
-        ["one", "two"],
-        ["two", "three"],
-      ] as const) {
-        const result = yield* split(parent, request, () =>
-          thread(child).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie),
-        );
-        expect(result.parked).toBe(true);
-        expect(result.yakShaveCheckRequired).toBe(child === "three");
-      }
-      expect(yield* ledger.activeBindings("three")).toContain("Use SQLite.");
-      const independent = yield* split("root", { title: "Research", task: "Find examples" }, () =>
-        thread("side").pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie),
-      );
-      expect(independent.parked).toBe(false);
-      expect(independent.relationship).toBe("spinoff");
+      expect(yield* ledger.activeBindings("child")).toContain("Use SQLite.");
       const artifact = {
         name: "benchmark",
         ref: "sha256:abc",
         fields: { verified: true, part: 1 },
       };
-      const id = yield* ledger.publish("one", artifact);
-      expect(yield* ledger.publish("one", artifact)).toBe(id);
+      const id = yield* ledger.publish("child", artifact);
+      expect(yield* ledger.publish("child", artifact)).toBe(id);
       expect(
-        yield* Effect.flip(ledger.publish("one", { ...artifact, ref: "other" })),
+        yield* Effect.flip(ledger.publish("child", { ...artifact, ref: "other" })),
       ).toBeInstanceOf(ThreadLedger.FactoryError);
-      expect((yield* ledger.read("one")).capsule.openLoops).toHaveLength(0);
-      yield* ledger.publish("two", { ...artifact, fields: { verified: false } });
-      expect((yield* ledger.read("two")).capsule.openLoops).toHaveLength(1);
-      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"settledOverride":"settled","settledAt":"2026-02-01"}' WHERE thread_id='one'`;
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json='{"lineage":{"parentThreadId":"root","relationshipToParent":"spinoff"},"settledOverride":"settled","settledAt":"2026-02-01"}'
+        WHERE thread_id='child'`;
       const queries = yield* Queries.make;
       const recall = yield* queries.recall("benchmark");
       expect(isRecall(recall)).toBe(true);
       expect(recall.groups).toHaveLength(1);
       expect(recall.groups[0]?.rootThreadId).toBe("root");
-      expect(recall.groups[0]?.matchingNodes.length).toBeGreaterThan(1);
+      expect(recall.groups[0]?.matchingNodes.length).toBeGreaterThanOrEqual(1);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect("review rounds are serialized and receipt replays cost nothing", () =>
-  Effect.gen(function* () {
-    const reviews = yield* ReviewBudgetService.make;
-    const results = yield* Effect.forEach(["a", "b", "c"], (key) => reviews.reserve("root", key), {
-      concurrency: 3,
-    });
-    expect(results.filter((r) => r === "reserved")).toHaveLength(2);
-    expect(yield* reviews.reserve("root", "a")).toBe("replay");
-    expect(yield* reviews.reserve("root", "d")).toBe("exhausted");
-    yield* reviews.release("root", "b");
-    expect(yield* reviews.reserve("root", "d")).toBe("reserved");
-    yield* reviews.release("root", "d");
-    expect(yield* reviews.reserve("root", "e")).toBe("reserved");
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 const layer = Layer.mergeAll(
@@ -328,9 +289,7 @@ it.effect(
       expect((yield* call("thread/missing/capsule")).status).toBe(404);
       expect((yield* call("ops-action", {})).status).toBe(403);
       expect((yield* call("ops-action", {}, "operate")).status).toBe(400);
-      const reviews = yield* ReviewBudgetService.make;
       yield* create("finish");
-      for (const key of ["a", "b", "c"]) yield* reviews.reserve("finish", key);
       yield* ThreadAlerts.update(ThreadId.make("finish"), "needs_human", "Confirm the release");
       const strip = yield* call("ops-strip");
       const board = yield* Effect.promise(() => strip.json()).pipe(
@@ -370,27 +329,6 @@ it.effect(
       expect((yield* call("ops-action", action, "operate")).status).toBe(200);
       expect((yield* call("ops-action", action, "operate")).status).toBe(409);
     }).pipe(Effect.provide(layer)),
-);
-
-it.effect(
-  "starts a new review cycle only for human follow-ups, including before the cap opens",
-  () =>
-    Effect.gen(function* () {
-      yield* thread("root");
-      const reviews = yield* ReviewBudgetService.make;
-      for (const key of ["a", "b", "c"]) yield* reviews.reserve("root", key);
-      yield* message("bot", "Wake", "user", "agent");
-      yield* message("agent", "Done", "assistant", "agent");
-      expect(yield* reviews.reserve("root", "d")).toBe("exhausted");
-      yield* message("human", "Try a new direction");
-      expect(yield* reviews.reserve("root", "d")).toBe("reserved");
-      expect(yield* reviews.reserve("root", "e")).toBe("reserved");
-      yield* message("next", "Check one more thing");
-      expect(yield* reviews.reserve("root", "f")).toBe("reserved");
-      expect(yield* reviews.reserve("root", "g")).toBe("reserved");
-      yield* message("next", "Edit the same message");
-      expect(yield* reviews.reserve("root", "h")).toBe("exhausted");
-    }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect(
@@ -464,7 +402,6 @@ it.effect(
         expect(working).toContain("opening this thread cold");
         expect(working).toContain("concrete Option A versus Option B behavior");
         expect(working).toContain("decisionNeeded");
-        expect(yield* stages.current(threadId)).toBeUndefined();
         yield* stages.set(threadId, {
           stage: "waiting",
           waitingOn: "CI",
@@ -491,15 +428,9 @@ it.effect(
         expect(review).toContain("whatChanged");
         expect(review).toContain('t3_thread_stage(stage:"shipping")');
         expect(review).toContain('t3_thread_stage(stage:"working")');
-        const questions = sql`SELECT question_text FROM review_followups WHERE thread_id=${threadId} ORDER BY id`;
         yield* send("yes to 1 and 2");
-        expect(yield* questions).toEqual([
-          { question_text: "What changed?" },
-          { question_text: "yes to 1 and 2" },
-        ]);
         const approval = (yield* engine.getThreadProjection(threadId)).runs.at(-1)!;
         yield* stages.set(threadId, { stage: "shipping" }, approval.id);
-        expect(yield* questions).toEqual([{ question_text: "What changed?" }]);
         const shipping = yield* send("Ship");
         expect(shipping).toContain("NEVER manage rollout");
         expect(shipping).not.toContain("Prod Release Train");
@@ -523,25 +454,6 @@ it.effect(
         });
         yield* stages.initialize(chatId, "working");
         expect(yield* stages.instructions(chatId)).toBe("");
-        // Failing the hook must also roll back the appended metadata event and projection.
-        yield* sql`CREATE TEMP TRIGGER reject_rename BEFORE INSERT ON factory_pending_renames
-          BEGIN SELECT RAISE(ABORT,'rename rejected'); END`;
-        const rejected = yield* Effect.exit(
-          engine.dispatch({
-            type: "thread.metadata.update",
-            commandId: CommandId.make("chat:rejected"),
-            threadId: chatId,
-            title: "Rejected rename",
-          }),
-        );
-        expect(rejected._tag).toBe("Failure");
-        yield* sql`DROP TRIGGER reject_rename`;
-        expect(
-          yield* sql`SELECT title FROM orchestration_v2_projection_threads WHERE thread_id=${chatId}`,
-        ).toEqual([{ title: "Normal chat" }]);
-        expect(
-          yield* sql`SELECT 1 FROM orchestration_events WHERE command_id='chat:rejected'`,
-        ).toEqual([]);
         // A task can be linked after creation. Later thread events must keep its mode.
         const manager = yield* ThreadManagementService;
         yield* manager.promoteToFactory(chatId);

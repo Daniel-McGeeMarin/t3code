@@ -2937,26 +2937,6 @@ describe("OrchestratorMcpService provider resolution", () => {
               text: "Create a thread.",
               evidenceMessageId: "parent:message",
             });
-            const side = yield* service.split(scope, {
-              title: "Research",
-              task: "Find examples.",
-              clientRequestId: "side",
-            });
-            assert.isFalse(side.parked);
-            const delivery = yield* service.split(scope, {
-              title: "Report",
-              task: "Run benchmarks.",
-              name: "benchmark",
-              deadline: "2099-01-01T00:00:00.000Z",
-              clientRequestId: "delivery",
-            });
-            assert.isTrue(delivery.parked);
-            const prompt =
-              (yield* orchestrator.getThreadProjection(ThreadId.make(delivery.threadId)))
-                .messages[0]?.text ?? "";
-            assert.include(prompt, "Binding human constraints\n- Create a thread.");
-            assert.include(prompt, "Detour from MCP parent · Depth 1");
-            assert.include(prompt, "t3_artifact_publish");
             const review = (clientRequestId: string, caller = scope) =>
               service.delegateTask(caller, {
                 mode: "async",
@@ -2972,8 +2952,6 @@ describe("OrchestratorMcpService provider resolution", () => {
               requestNamespace: scope.requestNamespace + "-another",
             });
             assert.notEqual(secondReview.taskId, firstReview.taskId);
-            const denied = yield* review("review-3").pipe(Effect.flip);
-            assert.include(denied.message, "Review budget exhausted");
           }
           yield* settings.updateSettings({
             projectSettingsOverrides: {

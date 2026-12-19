@@ -121,7 +121,11 @@ describe("runMigrations", () => {
         assert.deepStrictEqual((yield* history).slice(0, before.length), before);
         yield* checkTriggers;
         assert.deepStrictEqual(
-          yield* sql`SELECT name FROM sqlite_master WHERE name IN ('review_decisions','capture_requested_shipment')`,
+          yield* sql`SELECT name FROM sqlite_master WHERE name IN (
+            'review_decisions','capture_requested_shipment',
+            'factory_splits','factory_awaits','factory_settlements',
+            'factory_exports','factory_launches','factory_pending_renames'
+          )`,
           [],
         );
         const check = Effect.gen(function* () {

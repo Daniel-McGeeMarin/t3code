@@ -25,28 +25,6 @@ import { encodeJson, FactoryError, invalid } from "./ThreadLedger.ts";
 
 const decode = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
-export function originPrompt(origin: API["Task"]["origin"] | undefined): string {
-  if (!origin) return "Origin: not recorded.";
-  switch (origin.kind) {
-    case "chat":
-      return [
-        `Origin chat: thread ${origin.thread_id} on environment ${origin.environment_id}.`,
-        ...(origin.pr_url ? [`Origin PR: ${origin.pr_url}`] : []),
-        "Read the origin chat with t3_thread_read and the origin PR before editing. Use them as context; the Brief and Acceptance below remain the work order. If the origin is unreachable, say so in your first status note and continue from the Brief.",
-      ].join("\n");
-    case "incident":
-      return [
-        `Origin chat: War Room for incident ${origin.incident_key} (thread ${origin.thread_id} on environment ${origin.environment_id}).`,
-        ...(origin.pr_url ? [`Origin PR: ${origin.pr_url}`] : []),
-        "Read the origin chat with t3_thread_read and the origin PR before editing. Use them as context; the Brief and Acceptance below remain the work order. If the origin is unreachable, say so in your first status note and continue from the Brief.",
-      ].join("\n");
-    case "system":
-      return `Origin: automated (${origin.incident_key ?? "system"}). No originating chat exists. The Brief and the evidence notes are the full context.`;
-    case "legacy":
-      return "Origin: not recorded.";
-  }
-}
-
 export const makeLauncher = Effect.gen(function* () {
   const launch = yield* ThreadLaunchService;
   const defaults = yield* makeLaunchDefaults;
@@ -102,7 +80,6 @@ export const makeLauncher = Effect.gen(function* () {
       branch_name: b.branch_name,
       prior_attempt_context: previous_attempt ?? null,
       environment: variables(b, url),
-      origin: task.origin,
     };
     yield* launch.launch({
       ...launchOptions,
@@ -118,12 +95,8 @@ export const makeLauncher = Effect.gen(function* () {
           workspace
             ? "Execute this Factory work order in its isolated checkout. Preserve prior work and verify it before continuing."
             : "Execute this Factory work order in this workspace. Preserve prior work and verify it before continuing.",
-          'If a PR merged into the default branch already fixed this task, call t3_factory_task(action:"already_fixed", prNumber:<N>, summary:"...") instead of raising an Andon gate.',
           "After shipping, call t3_factory_task complete with the same intent_id, pr_number and pr_url. Factory verifies the receipt and owns merge reconciliation.",
-          ...(Liveness.canCloseNoChange(task) ? [Liveness.closeNoChangeGuidance] : []),
           "Whenever you pause for a human (review, needs_human, or an Andon gate), assume they are opening this thread cold. Lead in plain English with what happened in real life, what you built or found and why you need them, then give numbered choices with concrete behavior and your recommendation. Keep real systems terms. Never mirror the technical metadata block or dump raw function names, config keys, SHAs, or bare task IDs in the lead summary. Put technical details below or provide them on request.",
-          "## Origin (read before your first edit)",
-          originPrompt(task.origin),
           "## Task",
           `Title: ${task.title}`,
           ...(task.brief?.trim() ? [`Brief: ${task.brief}`] : []),

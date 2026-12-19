@@ -2,7 +2,6 @@ import {
   LedgerEntry,
   OrchestrationV2RunJson,
   OrchestrationV2TurnItemJson,
-  type ArtifactAwaitInput,
   type ArtifactPublishInput,
   type FactoryCapsule,
   type LedgerNoteInput,
@@ -253,8 +252,8 @@ export const make = Effect.gen(function* () {
     );
   const activeBindings = Effect.fn("ThreadLedger.activeBindings")(function* (id: string) {
     const rows = yield* sql<{ text: string }>`WITH RECURSIVE parents(id) AS (VALUES(${id}) UNION
-      SELECT coalesce(s.parent_id,json_extract(t.payload_json,'$.lineage.parentThreadId')) FROM parents p
-      JOIN orchestration_v2_projection_threads t ON t.thread_id=p.id LEFT JOIN factory_splits s ON s.child_id=t.thread_id)
+      SELECT json_extract(t.payload_json,'$.lineage.parentThreadId') FROM parents p
+      JOIN orchestration_v2_projection_threads t ON t.thread_id=p.id)
       SELECT l.text FROM current_thread_ledger l JOIN parents p ON p.id=l.thread_id
       WHERE l.status='active' AND l.kind='constraint' AND l.basis='human_ratified' ORDER BY l.created_at,l.seq`;
     return rows.length
@@ -315,29 +314,6 @@ export const make = Effect.gen(function* () {
       ) + "\n\n"
     );
   });
-  const satisfy = Effect.fn("ThreadLedger.satisfy")(function* (
-    producer: string,
-    name: string,
-    entryId: string,
-    fields: LedgerEntry["check"],
-  ) {
-    const waits = yield* sql<{
-      consumer: string;
-      want_id: string | null;
-      predicate: string;
-    }>`SELECT consumer,want_id,predicate FROM factory_awaits WHERE producer=${producer} AND name=${name} AND artifact_id IS NULL AND done_at IS NULL`;
-    for (const wait of waits) {
-      if (
-        !Object.entries(decodeFields(wait.predicate)).every(([key, value]) =>
-          NodeUtil.isDeepStrictEqual(fields?.[key], value),
-        )
-      )
-        continue;
-      yield* sql`UPDATE factory_awaits SET artifact_id=${entryId}, attempts=0, next_attempt_at='', dead_lettered_at=NULL WHERE consumer=${wait.consumer} AND producer=${producer} AND name=${name}`;
-      if (wait.want_id)
-        yield* sql`INSERT INTO ledger_transitions VALUES(${producer},${wait.want_id},'retired',${entryId})`;
-    }
-  });
   const publish = (id: string, input: ArtifactPublishInput) =>
     sql.withTransaction(
       Effect.gen(function* () {
@@ -350,68 +326,16 @@ export const make = Effect.gen(function* () {
         );
         if (existing && !NodeUtil.isDeepStrictEqual(existing.check, check))
           return yield* invalid("This artifact name already has an immutable reference.");
-        const entryId =
+        return (
           existing?.id ??
           (yield* append(id, {
             kind: "artifact",
             text: trim240(input.name + " · " + input.ref),
             basis: "measured",
             check,
-          }));
-        yield* satisfy(id, input.name, entryId, check);
-        return entryId;
-      }),
-    );
-  const register = (consumer: string, input: ArtifactAwaitInput) =>
-    sql.withTransaction(
-      Effect.gen(function* () {
-        const producer = input.producerThreadId;
-        if (
-          consumer === producer ||
-          !input.name.trim() ||
-          !(Date.parse(input.deadline) > DateTime.toEpochMillis(yield* DateTime.now))
-        )
-          return yield* invalid("Choose another producer, an artifact name and a future deadline.");
-        yield* workspace(consumer);
-        yield* seed(producer);
-        const deadline = DateTime.formatIso(DateTime.makeUnsafe(Date.parse(input.deadline)));
-        const [prior] = yield* sql<{
-          deadline: string;
-          predicate: string;
-          done_at: string | null;
-          artifact_id: string | null;
-        }>`
-      SELECT deadline,predicate,done_at,artifact_id FROM factory_awaits WHERE consumer=${consumer} AND producer=${producer} AND name=${input.name}`;
-        if (
-          prior &&
-          (!NodeUtil.isDeepStrictEqual(decodeFields(prior.predicate), input.predicate ?? {}) ||
-            prior.deadline !== deadline)
-        )
-          return yield* invalid(
-            "An existing wait for this named delivery has a different deadline or predicate.",
-          );
-        if (prior?.done_at) return { parked: false, artifactId: prior.artifact_id };
-        const inserted =
-          yield* sql`INSERT OR IGNORE INTO factory_awaits(consumer,producer,name,predicate,deadline)
-      VALUES(${consumer},${producer},${input.name},${encodeJson(input.predicate ?? {})},${deadline}) RETURNING name`;
-        if (inserted.length && input.pinWant) {
-          const want = yield* append(producer, {
-            kind: "want",
-            basis: "argued",
-            text: input.name,
-            check: { consumer, deadline: input.deadline, predicate: input.predicate ?? {} },
-          });
-          yield* sql`UPDATE factory_awaits SET want_id=${want} WHERE consumer=${consumer} AND producer=${producer} AND name=${input.name}`;
-        }
-        const artifact = (yield* entries(producer)).find(
-          (e) => e.kind === "artifact" && e.check?.name === input.name,
+          }))
         );
-        if (artifact) yield* satisfy(producer, input.name, artifact.id, artifact.check);
-        const [row] = yield* sql<{
-          artifact_id: string | null;
-        }>`SELECT artifact_id FROM factory_awaits WHERE consumer=${consumer} AND producer=${producer} AND name=${input.name}`;
-        return { parked: row!.artifact_id === null, artifactId: row!.artifact_id };
       }),
     );
-  return { workspace, spine, entries, note, activeBindings, read, render, publish, register };
+  return { workspace, spine, entries, note, activeBindings, read, render, publish };
 });

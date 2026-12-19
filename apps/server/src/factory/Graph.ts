@@ -9,6 +9,7 @@ import {
   type FactoryGraphResponse,
   type FactoryOpsStrip,
   type FactoryRosterSettings,
+  type FocusOverview,
   type FocusTask,
 } from "@t3tools/contracts";
 import {
@@ -42,7 +43,6 @@ import {
   type Todo,
 } from "./GraphSource.ts";
 import * as ThreadStages from "./ThreadStages.ts";
-import * as ReviewBriefs from "./ReviewBriefs.ts";
 import { decode, type SourceIO } from "./SourceIO.ts";
 import { encodeJson, FactoryError, invalid, nowIso } from "./ThreadLedger.ts";
 
@@ -71,7 +71,6 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   const sql = yield* SqlClient.SqlClient;
   const factory = yield* FactoryAuthority;
   const threads = yield* ThreadManagementService;
-  const briefs = yield* ReviewBriefs.make;
   const stageStore = yield* ThreadStages.make;
   const lock = yield* Semaphore.make(1);
   const settings = yield* ServerSettingsService;
@@ -148,8 +147,8 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       nodeId,
       source: "checkin",
       tier: report.tier,
-      summary: ReviewBriefs.cleanReport(report.summary),
-      body: ReviewBriefs.cleanReport(report.body),
+      summary: report.summary.trim(),
+      body: report.body.trim(),
       verifiedStatus: report.verified_status ?? null,
       safeToClose: report.safe_to_close ?? null,
     };
@@ -163,24 +162,22 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(nodeId)) return yield* invalid("Choose a task.");
     if (factory) {
       const row = tasks(yield* snapshot).find((t) => t.id === nodeId);
-      if (row?.factoryTask) return yield* briefs.fallback(environmentId, row, localIds(row)[0]);
+      if (row?.factoryTask)
+        return yield* new FactoryError({
+          status: 404,
+          message: "No report has been recorded for this task.",
+        });
     }
     return yield* storedReport(nodeId).pipe(
       Effect.catchIf(
         (error) => error.status !== 401,
         () =>
-          Effect.gen(function* () {
-            const data = yield* snapshot.pipe(Effect.option);
-            const row =
-              data._tag === "Some" ? tasks(data.value).find((t) => t.id === nodeId) : undefined;
-            const task =
-              row ?? (yield* io.todo("GET", "/" + nodeId).pipe(Effect.flatMap(receipt))).todo;
-            if (task.id !== nodeId)
-              return yield* new FactoryError({ status: 404, message: "Task not found." });
-            const cached = task.report_ref ? reports.get(task.report_ref) : undefined;
-            if (cached?.nodeId === nodeId) return cached;
-            return yield* briefs.fallback(environmentId, task, localIds(task)[0]);
-          }),
+          Effect.fail(
+            new FactoryError({
+              status: 404,
+              message: "No report has been recorded for this task.",
+            }),
+          ),
       ),
     );
   });
@@ -690,7 +687,23 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       }
     }
     const factoryThreadIds = [...factoryIdSet];
-    const reviews = yield* briefs.summaries(linked, reports, stages);
+    const reviews: FocusOverview[] = stages.flatMap((s): FocusOverview[] =>
+      s.stage === "review"
+        ? [
+            {
+              threadId: s.threadId,
+              runId: s.runId,
+              goal: linked.get(s.threadId)?.title ?? "",
+              verdict: s.verdict!,
+              whatChanged: s.whatChanged!,
+              verifiedStatus: s.verified ?? "",
+              sharpestRisk: s.risk ?? "",
+              ...(s.decisionNeeded ? { decisionNeeded: s.decisionNeeded } : {}),
+              safeToClose: null,
+            },
+          ]
+        : [],
+    );
     return {
       factorySnapshot,
       reviews,
@@ -725,18 +738,6 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
           .promoteToFactory(ThreadId.make(row.thread_id))
           .pipe(Effect.catch(() => Effect.logWarning("Factory thread promotion pending")));
     }
-    if (!board.reviews?.length) return;
-    const data = yield* snapshot;
-    const pending = new Set(board.reviews.map((r) => String(r.threadId)));
-    const missing = tasks(data).filter(
-      (t) =>
-        t.report_ref && !reports.has(t.report_ref) && localIds(t).some((id) => pending.has(id)),
-    );
-    yield* Effect.forEach(
-      missing.slice(0, 4),
-      (t) => storedReport(t.id, t.report_ref).pipe(Effect.ignore),
-      { concurrency: 2, discard: true },
-    );
   });
   const action = Effect.fn("FactoryGraph.action")(function* (input: GraphActions.GraphAction) {
     if (input.action === "set_lineup") {

@@ -5,7 +5,6 @@ import {
   applyOrchestrationV2ThreadVisit,
   pendingGuestMessageCount,
 } from "@t3tools/contracts";
-import * as FactoryProjectionHooks from "../factory/FactoryProjectionHooks.ts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
@@ -2856,7 +2855,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       { readonly sequence: number; readonly index: TimelineIndex }
     >();
 
-    const factory = FactoryProjectionHooks.make(sql);
     const apply: ProjectionStoreV2Shape["apply"] =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(
@@ -2925,10 +2923,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "thread.model-selection-updated":
             case "thread.provider-switched":
             case "thread.guest-share-updated": {
-              const thread = yield* factory.beforeThread(event.payload);
+              const thread = event.payload;
               const payloadJson = yield* encodeThreadPayload(thread);
               const payload = parseEncodedPayload(payloadJson);
               const settledAt = nullableStringField(payload, "settledAt");
+              if (thread.deletedAt !== null || thread.archivedAt !== null) {
+                yield* sql`DELETE FROM thread_alerts WHERE thread_id = ${event.threadId}`;
+              } else if (thread.settledOverride === "settled" && settledAt !== null) {
+                yield* sql`DELETE FROM thread_alerts WHERE thread_id = ${event.threadId} AND source = 'agent'`;
+              }
               if (
                 event.type === "thread.settled" &&
                 event.payload.settledOverride === "settled" &&
@@ -2989,13 +2992,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 provider_instance_id = excluded.provider_instance_id,
                 runtime_mode = excluded.runtime_mode,
                 interaction_mode = excluded.interaction_mode,
-                is_factory = excluded.is_factory,
+                is_factory = CASE WHEN orchestration_v2_projection_threads.is_factory = 1 THEN 1 ELSE excluded.is_factory END,
                 active_provider_thread_id = excluded.active_provider_thread_id,
                 created_at = excluded.created_at,
                 updated_at = excluded.updated_at,
                 archived_at = excluded.archived_at,
                 deleted_at = excluded.deleted_at,
-                payload_json = excluded.payload_json
+                payload_json = CASE
+                  WHEN orchestration_v2_projection_threads.is_factory = 1
+                    AND json_type(excluded.payload_json, '$.isFactory') IS NOT 'true'
+                    THEN json_set(excluded.payload_json, '$.isFactory', json('true'))
+                  ELSE excluded.payload_json
+                END
             `;
               // EventSink applies committed events serially; retries retain the original membership.
               if (event.type === "thread.created" && event.payload.forkedFrom?.type === "run") {
@@ -3066,7 +3074,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ),
                 )}
             `;
-              yield* factory.afterRun(event.payload);
+              switch (event.payload.status) {
+                case "completed":
+                case "failed":
+                case "cancelled":
+                case "interrupted":
+                case "rolled_back":
+                  yield* sql`DELETE FROM thread_alerts WHERE thread_id = ${event.payload.threadId} AND run_id = ${event.payload.id}`;
+              }
               break;
             }
             case "run.background-work-cancelled": {
@@ -3516,7 +3531,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               const payloadJson = yield* encodeMessagePayload(event.payload);
               const createdAt = yield* encodePayloadTimestamp(event.payload.createdAt);
               const updatedAt = yield* encodePayloadTimestamp(event.payload.updatedAt);
-              const capture = yield* factory.isNewHumanMessage(event.payload);
               yield* sql`
               INSERT INTO orchestration_v2_projection_messages (
                 message_id,
@@ -3554,7 +3568,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 payload_json = excluded.payload_json,
                 search_text = excluded.search_text
             `;
-              if (capture) yield* factory.afterHumanMessage(event.payload);
               break;
             }
             case "plan.updated": {

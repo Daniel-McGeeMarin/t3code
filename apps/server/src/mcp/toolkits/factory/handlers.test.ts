@@ -5,15 +5,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import * as SqlClient from "effect/sql/SqlClient";
-import { HttpServerResponse } from "effect/http";
-import * as Authority from "../../../factory/FactoryAuthority.ts";
-import { FactoryClient } from "../../../factory/FactoryClient.ts";
 import { McpSchema, McpServer } from "effect/ai";
 import { ServerEnvironmentIdentity } from "../../../environment/ServerEnvironment.ts";
 import {
   environmentId,
-  serveFactory,
   successfulProcess,
   thread,
   threadLaunchLayer,
@@ -176,13 +171,6 @@ it.effect("rejects related and foreign links before reporting, completing or set
 it.effect("completes the caller’s linked task and settles without a lineup service", () => {
   const { layer, task, writes, tasks, settlements } = harness();
   return Effect.gen(function* () {
-    expect(
-      (yield* task("already_fixed", { taskId: "middle", prNumber: 7, summary: "Verified" }))
-        .isError,
-    ).toBe(true);
-    expect(
-      (yield* task("close_no_change", { summary: "Verified on the default branch." })).isError,
-    ).toBe(true);
     expect((yield* task("complete", { taskId: "blocked" })).isError).toBe(true);
     expect(settlements).toEqual([]);
     expect(
@@ -203,65 +191,6 @@ it.effect("completes the caller’s linked task and settles without a lineup ser
   }).pipe(Effect.provide(layer));
 });
 
-it.effect.each(["already_fixed", "close_no_change"] as const)(
-  "settles a leased task through %s and retries only settlement",
-  (action) =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      const prUrl = "https://example.test/org/repo/pull/7";
-      const mergedSha = "c".repeat(40);
-      let posts = 0;
-      const url = yield* serveFactory((request) => {
-        const send = HttpServerResponse.jsonUnsafe;
-        if (request.url?.endsWith("/reconcile"))
-          return send({ leases: [], ownership_uncertain: false, draining: false });
-        if (request.method === "POST" && request.url === "/v1/tasks/example/close-no-change") {
-          posts++;
-          return send({ task: { id: "example", state: "done", done: { outcome: "closed" } } });
-        }
-        if (request.method === "POST" && request.url === "/v1/tasks/example/already-fixed") {
-          posts++;
-          return send({
-            task: { id: "example", state: "done" },
-            pr_number: 7,
-            pr_url: prUrl,
-            merged_sha: mergedSha,
-          });
-        }
-        return HttpServerResponse.empty({ status: 404 });
-      });
-      const factory = yield* Authority.make(new FactoryClient(url, "worker"), environmentId);
-      yield* factory.reconcile();
-      yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
-      VALUES(${caller},${environmentId},'example','lease',1,1,'auto','work','active','{}')`;
-      const input =
-        action === "already_fixed"
-          ? { prNumber: 7, summary: "Verified" }
-          : { summary: "The regression test passes on the default branch." };
-      const expected =
-        action === "already_fixed"
-          ? { ok: true, prNumber: 7, prUrl, mergedSha }
-          : { ok: true, outcome: "closed" };
-      for (const reject of [true, false]) {
-        const { task, layer, settlements } = harness(reject);
-        yield* Effect.gen(function* () {
-          if (reject) {
-            expect((yield* task(action, { summary: "Verified" })).isError).toBe(true);
-            expect((yield* task(action, { ...input, taskId: "other" })).isError).toBe(true);
-            expect(posts).toBe(0);
-          }
-          const response = yield* task(action, input);
-          if (reject) expect(response.isError).toBe(true);
-          else expect(response.structuredContent).toEqual(expected);
-          expect(settlements).toMatchObject([
-            { threadId: caller, byOwnAgent: true, commandId: "factory:shipped:lease" },
-          ]);
-          expect(posts).toBe(1);
-        }).pipe(Effect.provide(layer), Effect.provideService(Authority.FactoryAuthority, factory));
-      }
-    }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
 it.effect("reports a failed settlement after confirmed completion", () => {
   const { layer, task, settlements } = harness(true);
   return Effect.gen(function* () {
@@ -275,7 +204,7 @@ it.effect("finds native tools by roster, queue and task vocabulary", () => {
   return Effect.gen(function* () {
     for (const [query, name] of [
       ["lineup roster queue", "t3_factory_lineup"],
-      ["adopt complete subtasks", "t3_factory_task"],
+      ["park complete task", "t3_factory_task"],
     ]) {
       expect((yield* call("tool_search", { query })).structuredContent).toMatchObject({
         tools: expect.arrayContaining([expect.objectContaining({ name })]),
@@ -293,45 +222,16 @@ it.effect("rejects lineup reads and writes without Factory", () => {
   }).pipe(Effect.provide(layer));
 });
 
-it.effect("adopts, creates, filters, parks and reports through the Check-In graph actions", () => {
+it.effect("filters, parks, unparks and reports through the Check-In graph actions", () => {
   const { layer, writes, task, tasks } = harness();
   return Effect.gen(function* () {
-    expect(
-      (yield* task("adopt_subtasks", { parentTaskId: "first", childTaskIds: ["middle", "last"] }))
-        .structuredContent,
-    ).toMatchObject({ childTaskIds: ["middle", "last"] });
-    expect(writes).toEqual(
-      ["middle", "last"].map((id) => ({
-        path: "/" + id,
-        body: { parent_todo_id: "first", expected_revision: 2 },
-      })),
-    );
-    expect(
-      (yield* task("create_subtask", {
-        parentTaskId: "first",
-        title: "Check the change",
-        description: "Run tests",
-        domain: "factory",
-        mode: "ship",
-        priority: "p1",
-        project: "sample",
-      })).structuredContent,
-    ).toMatchObject({ taskId: "new" });
-    expect(writes.at(-1)).toMatchObject({
-      path: "",
-      body: {
-        parent_todo_id: "first",
-        domain: "factory",
-        mode: "ship",
-        priority: "p1",
-        project: "sample",
-      },
-    });
+    tasks.get("middle")!.parent_todo_id = "first";
+    tasks.get("last")!.parent_todo_id = "first";
     yield* task("park", { taskId: "last" });
     expect(
       (yield* task("list", { domain: "factory", status: "ready", parentTaskId: "first" }))
         .structuredContent,
-    ).toMatchObject({ tasks: [{ taskId: "middle" }, { taskId: "new" }] });
+    ).toMatchObject({ tasks: [{ taskId: "middle" }] });
     expect((yield* task("list", { domain: "personal" })).structuredContent).toMatchObject({
       tasks: [{ taskId: "personal" }],
     });
@@ -343,15 +243,18 @@ it.effect("adopts, creates, filters, parks and reports through the Check-In grap
       ]),
     });
     yield* task("unpark", { taskId: "last" });
-    tasks.get("new")!.t3_thread_id = caller;
-    yield* task("complete", { taskId: "new", summary: "Passed", reportBody: "All checks passed." });
+    yield* task("complete", {
+      taskId: "middle",
+      summary: "Passed",
+      reportBody: "All checks passed.",
+    });
     expect(writes.slice(-3)).toMatchObject([
       { path: "/last", body: { triage_state: "placed" } },
-      { path: "/new/report", body: { summary: "Passed", body: "All checks passed." } },
-      { path: "/new/done", body: { completion_note: "Passed" } },
+      { path: "/middle/report", body: { summary: "Passed", body: "All checks passed." } },
+      { path: "/middle/done", body: { completion_note: "Passed" } },
     ]);
     expect((yield* task("list", { status: "done" })).structuredContent).toMatchObject({
-      tasks: [{ taskId: "new" }],
+      tasks: [{ taskId: "middle" }],
     });
   }).pipe(Effect.provide(layer));
 });

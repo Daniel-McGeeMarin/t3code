@@ -2,6 +2,7 @@ import {
   canDismissIncident,
   incidentVerdict,
   isIncidentClosed,
+  ThreadId,
   type FocusIncident,
   type FactoryGraphActionResult,
   type FactoryGraphAction,
@@ -19,15 +20,21 @@ import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { AgentAwarenessRelay } from "../relay/AgentAwarenessRelay.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Workflows from "../workflows/Workflows.ts";
-import { entries, type Feed, type Feeds, projectBoard, withFactory } from "./BoardProjection.ts";
+import {
+  entries,
+  type Entry,
+  type Feed,
+  type Feeds,
+  projectBoard,
+  withFactory,
+} from "./BoardProjection.ts";
 import * as CheckIn from "./CheckInSource.ts";
 import * as Commands from "./Commands.ts";
 import * as Graph from "./Graph.ts";
 import * as Pager from "./PagerSource.ts";
 import * as PipelineHealth from "./PipelineHealth.ts";
 import * as SourceIO from "./SourceIO.ts";
-import { compact, FactoryError, nowIso } from "./ThreadLedger.ts";
-import * as ThreadLinks from "./ThreadLinks.ts";
+import { compact, encodeJson, FactoryError, nowIso } from "./ThreadLedger.ts";
 import * as WorkflowSource from "./WorkflowSource.ts";
 
 const isFactoryError = Schema.is(FactoryError);
@@ -122,8 +129,57 @@ export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const io = yield* SourceIO.make;
   const workflows = yield* Workflows.Workflows;
-  const link = yield* ThreadLinks.make;
   const submit = yield* Commands.make;
+  const resolveLinks = Effect.fn("Focus.resolveLinks")(function* (
+    rows: readonly Entry[],
+    pagerFeed: Feed,
+  ) {
+    const resolved = new Map<string, ThreadId>();
+    if (pagerFeed.incidentRunKeys?.size) {
+      const chats = yield* sql<{ generation: string; thread_id: string }>`
+        SELECT fire.key AS generation, step.thread_id
+        FROM json_each(${encodeJson(Object.fromEntries(pagerFeed.incidentRunKeys))}) AS fire
+        CROSS JOIN workflow_runs AS run
+          ON run.workflow = 'incident' AND run.idempotency_key = fire.value
+        JOIN workflow_steps AS step ON step.rowid = (
+          SELECT rowid FROM workflow_steps
+          WHERE run_id = run.run_id AND kind = 'agent' AND thread_id GLOB 'workflow:*'
+            AND name NOT GLOB 'stage1-*' AND name NOT GLOB 'repair-*'
+            AND name NOT GLOB 'fix-*' AND name NOT GLOB 'root-cause-pr*'
+          ORDER BY started_at DESC, rowid DESC LIMIT 1
+        )
+        JOIN orchestration_v2_projection_threads t ON t.thread_id = step.thread_id
+        WHERE (step.environment_id IS NULL OR step.environment_id = ${environmentId})
+          AND t.deleted_at IS NULL AND t.archived_at IS NULL`;
+      for (const chat of chats)
+        resolved.set("incident:" + chat.generation, ThreadId.make(chat.thread_id));
+    }
+    const candidates = new Map<string, string[]>();
+    for (const row of rows) {
+      const ids = candidates.get(row.ref) ?? [];
+      for (const link of row.links ?? []) {
+        if (link.environmentId && link.environmentId !== environmentId) continue;
+        if (row.source === "workflows") ids.unshift(link.threadId);
+        else ids.push(link.threadId);
+      }
+      candidates.set(row.ref, ids);
+    }
+    for (const [generation, chats] of pagerFeed.incidentThreadIds ?? []) {
+      const ref = "incident:" + generation;
+      candidates.set(ref, [...(candidates.get(ref) ?? []), ...chats]);
+    }
+    const ids = [...new Set([...candidates.values()].flat())];
+    if (!ids.length) return resolved;
+    const active = yield* sql<{ thread_id: string }>`
+      SELECT thread_id FROM orchestration_v2_projection_threads
+      WHERE deleted_at IS NULL AND archived_at IS NULL AND thread_id IN (SELECT value FROM json_each(${encodeJson(ids)}))`;
+    const available = new Set(active.map((t) => t.thread_id));
+    for (const [ref, candidateIds] of candidates) {
+      const id = candidateIds.find((candidate) => available.has(candidate));
+      if (id && !resolved.has(ref)) resolved.set(ref, ThreadId.make(id));
+    }
+    return resolved;
+  });
   const dependencyGraph = yield* Graph.make(io, environmentId);
   const pipeline = yield* PipelineHealth.make;
   const lock = yield* Semaphore.make(1);
@@ -186,7 +242,7 @@ export const make = Effect.gen(function* () {
     if (mode !== "local") feeds = current;
     if (readExternal) externalReadAt = Date.parse(at);
     const rows = entries(current, environmentId);
-    const links = yield* link(environmentId, rows, current.pager);
+    const links = yield* resolveLinks(rows, current.pager);
     return {
       ...projectBoard(environmentId, current, rows, links, at),
       workflows: current.workflows.rows,

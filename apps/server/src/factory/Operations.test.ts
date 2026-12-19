@@ -7,7 +7,6 @@ import { expect, it } from "@effect/vitest";
 import {
   CommandId,
   EventId,
-  ScheduledTaskId,
   EnvironmentId,
   MessageId,
   ProjectId,
@@ -54,7 +53,6 @@ import {
   environmentId,
   successfulProcess,
   projectEvent,
-  projectMessage,
   thread,
   serveFactory,
   threadLaunchLayer,
@@ -985,12 +983,7 @@ it.effect("keeps plans, reviews and waits visible without synthesizing composer 
     yield* stages.initialize(threadId, "working");
     expect((yield* ops.strip()).planning).toEqual([]);
     expect(yield* stages.instructions(threadId)).toContain('stage="working"');
-    yield* manager.dispatch({
-      type: "thread.interaction-mode.set",
-      commandId: CommandId.make("plan:gate"),
-      threadId,
-      interactionMode: "plan",
-    });
+    yield* stages.set(threadId, { stage: "plan" });
     const before = yield* ops.strip();
     expect(before.planning).toEqual([threadId]);
     expect(before).not.toHaveProperty("planActions");
@@ -1072,27 +1065,7 @@ const decisionThread = Effect.gen(function* () {
   return { ...services, stages, threadId };
 });
 
-it.effect(
-  "excludes completed workflow steps from legacy briefs while preserving explicit reviews",
-  () =>
-    Effect.gen(function* () {
-      const { ops, sql } = yield* setup;
-      const workflow = ThreadId.make("workflow:summary");
-      for (const id of [workflow, "step", "plain"]) {
-        yield* thread(id);
-        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
-        VALUES(${id},${id},1,'test','completed',${time},${time},'{}')`;
-        yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
-        VALUES(${id},${id},${id},'assistant',0,${time},${time},'{"text":"What changed: Verified the release package."}')`;
-      }
-      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"workflowRun":{"step":"run"}}' WHERE thread_id='step'`;
-      expect((yield* ops.strip()).reviews.map((r) => r.threadId)).toEqual(["plain"]);
-      yield* (yield* ThreadStages.make).set(workflow, reviewPacket);
-      expect((yield* ops.strip()).reviews.map((r) => r.threadId)).toEqual([workflow, "plain"]);
-    }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect("keeps explicit plans and errands out of legacy reviews", () =>
+it.effect("keeps explicit plans and errands out of reviews", () =>
   Effect.gen(function* () {
     const { ops, sql, options } = yield* setup;
     options.peers = [
@@ -1118,76 +1091,6 @@ it.effect("keeps explicit plans and errands out of legacy reviews", () =>
     expect(board).not.toHaveProperty("planActions");
     expect(yield* stages.instructions("root")).toContain('stage="plan"');
     expect(yield* stages.instructions("quick")).toContain('stage="working"');
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect("records only human web and mobile chat with the review packet at insert time", () =>
-  Effect.gen(function* () {
-    const { stages, threadId, sql, manager } = yield* decisionThread;
-    const send = (
-      id: string,
-      creationSource: "web" | "mobile" | "mcp" | "server",
-      createdBy: "agent" | "user" = "user",
-    ) =>
-      manager.dispatch({
-        type: "message.dispatch",
-        threadId,
-        commandId: CommandId.make("send:" + id),
-        messageId: MessageId.make(id),
-        text: id,
-        createdBy,
-        creationSource,
-        attachments: [],
-        dispatchMode: { type: "queue_after_active" },
-      });
-    yield* send("Before review", "web");
-    const saved = yield* stages.set(threadId, reviewPacket);
-    yield* TestClock.adjust("1 second");
-    const sentAt = yield* nowIso;
-    yield* send("What about cold starts?", "web");
-    yield* send("Is it safe to ship?", "mobile");
-    yield* send("Tool", "mcp", "agent");
-    yield* send("Automation", "server", "agent");
-    for (const fields of [
-      { creationSource: "mcp" },
-      { creationSource: "server" },
-      { createdBy: "agent" },
-      { createdBy: "system" },
-      { senderThreadId: ThreadId.make("other") },
-      { linkedSender: { environmentId, threadId, title: "Peer" } },
-      { scheduledTaskId: ScheduledTaskId.make("timer") },
-      { notification: { source: { kind: "system" }, outcome: "updated", summary: "Notice" } },
-      { delegatedCompletion: { parentRunId: RunId.make("parent"), generation: 1, taskIds: [] } },
-      { idleCompaction: "onReturn" },
-      { workflowScript: true },
-    ] as const) {
-      yield* projectMessage(threadId, JSON.stringify(fields), "Synthetic", fields);
-    }
-    expect(yield* stages.current(threadId)).toEqual(saved);
-    yield* stages.set(threadId, { stage: "working" });
-    yield* send("After review", "mobile");
-    const questions = ["What about cold starts?", "Is it safe to ship?"];
-    expect(
-      yield* sql`SELECT f.*,m.created_at AS message_time FROM review_followups f
-      JOIN orchestration_v2_projection_messages m USING(message_id) ORDER BY f.id`,
-    ).toEqual(
-      questions.map((question, index) => ({
-        id: index + 1,
-        thread_id: threadId,
-        message_id: question,
-        question_text: question,
-        provider_instance_id: globalModel.instanceId,
-        model: globalModel.model,
-        stage_updated_at: saved.updatedAt,
-        verdict: reviewPacket.verdict,
-        what_changed: reviewPacket.whatChanged,
-        verified: reviewPacket.verified,
-        risk: reviewPacket.risk,
-        decision_needed: reviewPacket.decisionNeeded,
-        created_at: sentAt,
-        message_time: sentAt,
-      })),
-    );
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
@@ -1362,7 +1265,7 @@ it.effect("persists externally linked Factory primaries when the worker syncs", 
 
 it.effect("renames only the linked primary chat on Graph edits", () =>
   Effect.gen(function* () {
-    const { ops, options, manager, sql } = yield* setup;
+    const { ops, options, manager } = yield* setup;
     const threadId = ThreadId.make("primary");
     yield* manager.dispatch({
       type: "thread.create",
@@ -1390,9 +1293,6 @@ it.effect("renames only the linked primary chat on Graph edits", () =>
     yield* ops.graphAction(input);
     expect((yield* manager.getThreadProjection(threadId)).thread.title).toBe("Cache builds");
     expect(options.patches).toEqual([{ landmark: "Cache builds", expected_revision: 3 }]);
-    expect(
-      yield* sql`SELECT title FROM factory_pending_renames WHERE thread_id=${threadId}`,
-    ).toEqual([{ title: "Cache builds" }]);
     options.taskOverride = { ...options.taskOverride, t3_environment_id: "remote" };
     yield* ops.graphAction({ ...input, landmark: "Remote name" });
     expect((yield* manager.getThreadProjection(threadId)).thread.title).toBe("Cache builds");
@@ -1554,7 +1454,6 @@ it.effect(
       yield* thread("/root/worker");
       yield* thread("scratch");
       yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{"worktreePath":"/home/dev/.t3/scratch/job"}' WHERE thread_id='scratch'`;
-      yield* sql`INSERT INTO factory_splits VALUES ('child','root','spinoff')`;
       yield* sql`UPDATE orchestration_v2_projection_threads SET title='Live title' WHERE thread_id='root'`;
       yield* (yield* ThreadStages.make).set(ThreadId.make("root"), {
         stage: "waiting",
@@ -2574,83 +2473,6 @@ it.effect(
 );
 
 it.effect(
-  "prepares a review from evidence, omits peer acknowledgements and serves an archived report without an agent",
-  () =>
-    Effect.gen(function* () {
-      const { ops, options, sql, launched } = yield* setup;
-      options.rich = true;
-      options.taskOverride = { status: "review_pending" };
-      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
-      VALUES('run','root',1,'test','completed',${time},${time},'{}')`;
-      for (const [id, role, text] of [
-        ["1", "user", "Keep the cache warm"],
-        [
-          "2",
-          "assistant",
-          "[5m] Cache report\n### What changed\n- Reused **manifests**.\n- Warmed `cache`.\n**Verified:** 12 checks passed.\nRisk: Missing cache key.",
-        ],
-        ["3", "assistant", 'assistant to=functions.exec\n{"cmd":"ignored"}'],
-        ["4", "assistant", "Copy that."],
-      ] as const)
-        yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json,search_text)
-      VALUES(${id},'root','run',${role},0,${time},${time},${JSON.stringify({ text, createdBy: role === "user" ? "user" : "agent" })},${text})`;
-      const first = yield* ops.strip();
-      expect(first.reviews).toMatchObject([
-        {
-          threadId: "root",
-          goal: "Keep the cache warm",
-          whatChanged: "- Reused **manifests**.\n- Warmed `cache`.",
-          verifiedStatus: "12 checks passed.",
-          sharpestRisk: "Missing cache key.",
-          safeToClose: null,
-        },
-      ]);
-      expect((yield* ops.strip()).reviews[0]).toBe(first.reviews[0]);
-      expect(first).not.toHaveProperty("reviewActions");
-      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at=${time} WHERE thread_id='root'`;
-      expect((yield* ops.strip()).reviews).toEqual([]);
-      const report = yield* ops.graphReport("a");
-      expect(report).toMatchObject({
-        tier: "5m",
-        source: "ledger",
-        body: expect.stringContaining("Reused **manifests**."),
-      });
-      expect(report.body).not.toMatch(/Copy that|functions|ignored/);
-      expect(launched).toEqual([]);
-    }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect(
-  "uses only this run's final answer for a review, retaining older evidence for an archived report",
-  () =>
-    Effect.gen(function* () {
-      const { ops, sql, options } = yield* setup;
-      options.rich = true;
-      for (const [ordinal, id] of ["earlier", "latest"].entries())
-        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
-      VALUES(${id},'root',${ordinal + 1},'test','completed',${time},${time},'{}')`;
-      for (const [id, phase, body] of [
-        [
-          "earlier",
-          "final_answer",
-          "What changed: shipped a different task.\\nVerified: Earlier run passed.",
-        ],
-        ["latest", "commentary", "Verified: stale progress."],
-        ["ack", "final_answer", "Copy that."],
-      ] as const) {
-        const run = id === "earlier" ? "earlier" : "latest";
-        yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json,search_text)
-        VALUES(${id},'root',${run},'assistant',0,${time},${time},${JSON.stringify({ text: body })},${body})`;
-        yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
-        VALUES(${id},'root',${run},1,'assistant_message','completed',${time},${JSON.stringify({ messageId: id, phase })})`;
-      }
-      expect(yield* ops.strip()).toMatchObject({ reviews: [] });
-      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at=${time} WHERE thread_id='root'`;
-      expect((yield* ops.graphReport("a")).body).toContain("Earlier run passed.");
-    }).pipe(Effect.provide(Sqlite.layerMemory)),
-);
-
-it.effect(
   "projects pager observations, verified temporary fixes and recent outcomes without leaking ownership",
   () =>
     Effect.gen(function* () {
@@ -2970,7 +2792,7 @@ it.effect.each(["command-0", "diagnose-novel-1"])(
   "opens only the current responder during %s and dismisses at the reviewed revision",
   (responder) =>
     Effect.gen(function* () {
-      const { ops, options, launched, writes, sql } = yield* setup;
+      const { ops, options, launched, writes } = yield* setup;
       const store = yield* WorkflowStore.make;
       options.incidents = [
         {
@@ -3022,8 +2844,6 @@ it.effect.each(["command-0", "diagnose-novel-1"])(
       yield* start("private");
       yield* store.runTags("private", ["incident", "sample", "phase:active-fire"]);
       yield* store.stepStarted("private", responder, "agent");
-      const ref = "incident:" + generation;
-      yield* sql`INSERT INTO factory_launches(ref, thread_id) VALUES(${ref}, 'root')`;
       expect(yield* Effect.flip(ops.graphAction(chat))).toMatchObject({
         status: 409,
         message: "Responder is still starting up — try again in a second.",
@@ -3042,9 +2862,6 @@ it.effect.each(["command-0", "diagnose-novel-1"])(
       for (const result of results)
         expect(result).toEqual({ environmentId, nodeId: null, threadId });
       expect(launched).toEqual([]);
-      expect(yield* sql`SELECT thread_id FROM factory_launches WHERE ref = ${ref}`).toEqual([
-        { thread_id: "root" },
-      ]);
       const brief = board.incidents[0]?.brief;
       expect(brief).toContain("### Example · checks.yml");
       expect(brief).toContain("- **Verdict:** Needs you · Active alarms 1");
@@ -4049,35 +3866,17 @@ it.effect(
         title: "New work",
       });
       expect(requests.at(-1)).toMatchObject({ path: "POST /v1/tasks", auth: "Bearer operator" });
-      yield* ops.graphAction({
-        action: "attach_child",
-        environmentId,
-        nodeId: "eng",
-        title: "New work",
-      });
-      expect(requests.at(-1)?.path).toBe("POST /v1/tasks/eng/subtasks");
+      expect(
+        yield* Effect.flip(
+          ops.graphAction({
+            action: "attach_child",
+            environmentId,
+            nodeId: "eng",
+            title: "New work",
+          }),
+        ),
+      ).toMatchObject({ status: 400 });
       const unleased = ThreadId.make("unleased");
-      yield* tools.task(unleased, {
-        action: "create_subtask",
-        parentTaskId: "eng",
-        title: "Child",
-        brief: "Verify",
-        acceptance: "Passing",
-        autonomy: "auto",
-        lane: "repair",
-        source_key: "child",
-      });
-      expect(requests.at(-1)).toMatchObject({
-        path: "POST /v1/tasks/eng/subtasks",
-        auth: "Bearer operator",
-        body: {
-          brief: "Verify",
-          acceptance: "Passing",
-          autonomy: "auto",
-          lane: "repair",
-          source_key: "child",
-        },
-      });
       yield* tools.task(unleased, { action: "park", taskId: "eng" });
       expect(requests.at(-1)).toMatchObject({
         path: "POST /v1/tasks/eng/transition",
@@ -4129,18 +3928,16 @@ it.effect(
         });
       }
       expect(
-        yield* ops.graphAction({
-          action: "set_domain",
-          environmentId,
-          nodeId: "personal",
-          domain: "factory",
-          expectedRevision: 3,
-        }),
-      ).toMatchObject({ nodeId: "new" });
-      expect(requests.at(-1)).toMatchObject({
-        path: "POST /v1/tasks",
-        body: { source_kind: "t3.personal", source_key: "personal" },
-      });
+        yield* Effect.flip(
+          ops.graphAction({
+            action: "set_domain",
+            environmentId,
+            nodeId: "personal",
+            domain: "factory",
+            expectedRevision: 3,
+          }),
+        ),
+      ).toMatchObject({ status: 400 });
       expect(writes).toEqual([]);
       yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.settledOverride','settled') WHERE thread_id='root'`;
       yield* sql`INSERT INTO thread_alerts(thread_id,source,triggered_at) VALUES('root','agent',${time})`;
