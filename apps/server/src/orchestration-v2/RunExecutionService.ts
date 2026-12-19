@@ -2510,7 +2510,9 @@ export const layer: Layer.Layer<
                   Effect.flatMap((owned) =>
                     owned
                       ? isDirectHumanFollowup
-                        ? factory.markHumanResumed(input.run.threadId, input.run.ordinal)
+                        ? factory
+                            .markHumanResumed(input.run.threadId, input.run.ordinal)
+                            .pipe(Effect.mapError(() => invalid("Failed to record human resume")))
                         : Effect.void
                       : Effect.fail(invalid("Factory lease lost before provider start")),
                   ),
