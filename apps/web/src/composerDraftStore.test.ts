@@ -796,6 +796,82 @@ describe("composerDraftStore project draft thread mapping", () => {
     expect(hydrated.logicalProjectDraftThreadKeyByLogicalProjectKey[logicalKey]).toBe(draftId);
   });
 
+  it("opens one draft per Factory task, keeps the user's edits and survives a reload", () => {
+    const logicalKey = scopedProjectKey(projectRef);
+    const task = {
+      environmentId: TEST_ENVIRONMENT_ID,
+      projectId,
+      logicalProjectKey: logicalKey,
+      nodeId: "task-cutover",
+      title: "Plan the cutover",
+      prompt: "Draft the cutover plan.",
+      revision: 3,
+    };
+    const first = useComposerDraftStore.getState().openFactoryTaskDraft(task);
+    let state = useComposerDraftStore.getState();
+    expect(state.getDraftSession(first)).toMatchObject({
+      environmentId: TEST_ENVIRONMENT_ID,
+      projectId,
+      isFactory: true,
+      factoryTask: {
+        environmentId: TEST_ENVIRONMENT_ID,
+        nodeId: "task-cutover",
+        title: "Plan the cutover",
+        revision: 3,
+      },
+      promotedTo: null,
+    });
+    expect(state.getComposerDraft(first)?.prompt).toBe("Draft the cutover plan.");
+    // It is the task's draft, never the one an ordinary New thread opens for the project.
+    expect(state.getDraftSessionByLogicalProjectKey(logicalKey)).toBeNull();
+    expect(state.getDraftSessionByProjectRef(projectRef)).toBeNull();
+
+    // Opening the task again returns the same draft. The task's details move on; the text stays.
+    state.setPrompt(first, "Draft the cutover plan. Start with the database.");
+    const again = useComposerDraftStore.getState().openFactoryTaskDraft({
+      ...task,
+      title: "Plan the database cutover",
+      prompt: "A newer brief.",
+      revision: 4,
+    });
+    expect(again).toBe(first);
+    state = useComposerDraftStore.getState();
+    expect(state.getComposerDraft(first)?.prompt).toBe(
+      "Draft the cutover plan. Start with the database.",
+    );
+    expect(state.getDraftSession(first)?.factoryTask).toMatchObject({
+      title: "Plan the database cutover",
+      revision: 4,
+    });
+    expect(state.openFactoryTaskDraft({ ...task, nodeId: "task-other" })).not.toBe(first);
+    expect(
+      state.openFactoryTaskDraft({ ...task, environmentId: OTHER_TEST_ENVIRONMENT_ID }),
+    ).not.toBe(first);
+
+    const hydrated = useComposerDraftStore.persist.getOptions().merge!(
+      JSON.parse(
+        JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+      ),
+      useComposerDraftStore.getInitialState(),
+    );
+    expect(hydrated.draftThreadsByThreadKey[first]).toMatchObject({
+      isFactory: true,
+      factoryTask: { environmentId: TEST_ENVIRONMENT_ID, nodeId: "task-cutover", revision: 4 },
+    });
+    expect(hydrated.draftsByThreadKey[first]?.prompt).toBe(
+      "Draft the cutover plan. Start with the database.",
+    );
+
+    // An emptied draft takes the brief again, and a sent one is never reopened.
+    state.setPrompt(first, "");
+    expect(state.openFactoryTaskDraft(task)).toBe(first);
+    expect(useComposerDraftStore.getState().getComposerDraft(first)?.prompt).toBe(
+      "Draft the cutover plan.",
+    );
+    state.markDraftThreadPromoting(first, scopeThreadRef(TEST_ENVIRONMENT_ID, threadId));
+    expect(useComposerDraftStore.getState().openFactoryTaskDraft(task)).not.toBe(first);
+  });
+
   it("rotates a failed bootstrap thread id without losing its draft", () => {
     const store = useComposerDraftStore.getState();
     const retryThreadId = ThreadId.make("thread-retry");

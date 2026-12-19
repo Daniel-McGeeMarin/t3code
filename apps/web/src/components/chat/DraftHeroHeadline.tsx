@@ -93,6 +93,9 @@ export function DraftHeroHeadline({
   const groupName = useComposerDraftStore((store) =>
     draftId ? (store.getDraftSession(draftId)?.group?.name ?? null) : null,
   );
+  const startsFactoryTask = useComposerDraftStore((store) =>
+    draftId ? store.getDraftSession(draftId)?.factoryTask !== undefined : false,
+  );
   // A machine with Thread groups off starts the thread ungrouped, so the draft names no group.
   const sendsToGroup =
     environments.find((entry) => entry.environmentId === activeProjectRef?.environmentId)
@@ -278,7 +281,8 @@ export function DraftHeroHeadline({
           <span className="min-w-0 truncate">{gt`In group ${{ name: groupName }}`}</span>
         </p>
       )}
-      {draftId === null || activeProjectRef === null ? null : (
+      {/* A Factory task draft always starts its task, so it offers no Chat mode. */}
+      {draftId === null || activeProjectRef === null || startsFactoryTask ? null : (
         <DraftModeToggle draftId={draftId} environmentId={activeProjectRef.environmentId} />
       )}
     </div>

@@ -8,14 +8,21 @@ import {
   unpinFromQueue,
   reorderQueuePinned,
   taskRosterKey,
+  readdToRoster,
   removeFromRoster,
   resizeRoster,
   resolveFactoryRoster,
   rosterWrite,
   selectFocus,
+  type FocusLineupHistoryRow,
   type FocusRow,
 } from "@t3tools/client-runtime/state/focus";
-import type { FactoryRosterSettings } from "@t3tools/contracts/settings";
+import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { MAX_FACTORY_ROSTER_SIZE, type FactoryRosterSettings } from "@t3tools/contracts/settings";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -28,6 +35,7 @@ import { threadFamilies } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../state/focus";
 import { useQuietThreadShells } from "../state/entities";
+import { toastManager } from "../components/ui/toast";
 import { useUpdateEnvironmentSettings } from "./useSettings";
 
 const factoryRosterServerAtom = Atom.make((get) => {
@@ -78,7 +86,19 @@ export const factoryRosterLabels = {
   markDone: "Done",
   markDoneTooltip: "Mark done and remove from lineup",
   unlockDoneTooltip: "Remove finished task from lineup",
-  recent: "Recently done",
+  lineupHistory: "Lineup history",
+  lineupHistoryEmpty:
+    "Tasks that leave your lineup appear here so you can reopen or re-add them anytime.",
+  searchLineupHistory: "Search lineup history",
+  readd: "Re-add to lineup",
+  readdFailed: "Couldn\u2019t re-add the task",
+  lineupFull: `The lineup is full at ${MAX_FACTORY_ROSTER_SIZE} tasks. Remove one, then re-add this task.`,
+  factoryLogs: "Factory logs",
+  searchFactoryLogs: "Search factory logs",
+  noTasksMatch: "No Factory tasks match.",
+  openInGraph: "Open in Graph",
+  queuedTitle: "Task approved and queued",
+  queuedDescription: "Its chat will open as soon as a worker slot frees up.",
   finished: "Task is finished",
   unlock: "Unlock from roster",
   unlockAndSettle: "Unlock & settle",
@@ -113,9 +133,61 @@ export function useFactoryRosterSettings() {
       else onSaved?.();
     });
   };
+  const readdFailed = (description: string) =>
+    toastManager.add({ type: "error", title: factoryRosterLabels.readdFailed, description });
   return {
     settings,
     add: (key: string) => write(addToRoster(settings, key)),
+    /**
+     * Puts a task that left the lineup back in it, growing the lineup by one seat when it is
+     * full. A parked or trashed task is brought back to the board first.
+     */
+    readd: async (
+      nodeId: string,
+      options?: {
+        state?: FocusLineupHistoryRow["state"];
+        environmentId?: EnvironmentId;
+        revision?: number | string | null;
+      },
+    ): Promise<boolean> => {
+      const key = taskRosterKey(nodeId);
+      const next = readdToRoster(settings, key);
+      if (settings.locked.includes(key)) return true;
+      if (next === settings) {
+        readdFailed(factoryRosterLabels.lineupFull);
+        return false;
+      }
+      const environmentId = options?.environmentId ?? rosterEnvId;
+      if (!environmentId || !rosterEnvId) return false;
+      const expectedRevision =
+        typeof options?.revision === "number" ? { expectedRevision: options.revision } : {};
+      // Trashed returns to Parked, and Parked returns to the board. The second step follows
+      // the first one's new revision, so it sends none.
+      const revive =
+        options?.state === "trashed"
+          ? ([{ action: "restore", ...expectedRevision }, { action: "unpark" }] as const)
+          : options?.state === "parked"
+            ? ([{ action: "unpark", ...expectedRevision }] as const)
+            : [];
+      for (const step of revive) {
+        const result = await graphAction({
+          environmentId,
+          input: { environmentId, nodeId, ...step },
+        });
+        if (result._tag === "Success") continue;
+        if (!isAtomCommandInterrupted(result)) {
+          const failure = squashAtomCommandFailure(result);
+          readdFailed(
+            isFocusRequestError(failure)
+              ? failure.message
+              : "Check the latest graph before trying again.",
+          );
+        }
+        return false;
+      }
+      write(next);
+      return true;
+    },
     remove: (key: string, onSaved?: () => void) => write(removeFromRoster(settings, key), onSaved),
     pinToQueue: (key: string) => write(pinToQueueTop(settings, key)),
     unpinFromQueue: async (

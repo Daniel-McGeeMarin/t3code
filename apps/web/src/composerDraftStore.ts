@@ -98,6 +98,8 @@ import { persist, type PersistStorage, type StorageValue } from "zustand/middlew
 import { useShallow } from "zustand/react/shallow";
 import { draftModelSelectionApplies } from "./lib/chatThreadActions";
 import { createDeferredStorage, createMemoryStorage } from "./lib/storage";
+// Read when an action runs, so the cycle through utils (which brands DraftId) never bites at load.
+import { randomUUID } from "./lib/utils";
 import { getDefaultServerModel } from "./providerModels";
 import {
   replaceComposerContextReferences,
@@ -444,6 +446,14 @@ const PersistedDraftThreadState = Schema.Struct({
   worktreeRepositories: Schema.optionalKey(Schema.Array(Schema.String)),
   group: Schema.optionalKey(ThreadGroup),
   isFactory: Schema.optionalKey(Schema.Boolean),
+  factoryTask: Schema.optionalKey(
+    Schema.Struct({
+      environmentId: Schema.String,
+      nodeId: Schema.String,
+      title: Schema.String,
+      revision: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+    }),
+  ),
   promotedTo: Schema.optionalKey(
     Schema.NullOr(
       Schema.Struct({
@@ -556,7 +566,50 @@ export interface DraftSessionState {
   group?: ThreadGroup;
   /** Set when the first send starts a Factory thread. Absent starts a normal chat. */
   isFactory?: boolean;
+  /**
+   * The unstarted Factory task this draft approves and starts when sent. Such a draft is never a
+   * project's ordinary draft: its send launches the task's own chat instead of a new thread.
+   */
+  factoryTask?: DraftFactoryTask;
   promotedTo?: ScopedThreadRef | null;
+}
+
+export interface DraftFactoryTask {
+  readonly environmentId: EnvironmentId;
+  readonly nodeId: string;
+  readonly title: string;
+  readonly revision?: number | null;
+}
+
+function draftFactoryTasksEqual(
+  left: DraftFactoryTask | undefined,
+  right: DraftFactoryTask | undefined,
+): boolean {
+  return (
+    left === right ||
+    (left?.environmentId === right?.environmentId &&
+      left?.nodeId === right?.nodeId &&
+      left?.title === right?.title &&
+      (left?.revision ?? null) === (right?.revision ?? null))
+  );
+}
+
+function normalizePersistedDraftFactoryTask(value: unknown): DraftFactoryTask | null {
+  if (!value || typeof value !== "object") return null;
+  const { environmentId, nodeId, title, revision } = value as Record<string, unknown>;
+  if (
+    typeof environmentId !== "string" ||
+    environmentId.length === 0 ||
+    typeof nodeId !== "string" ||
+    nodeId.length === 0
+  )
+    return null;
+  return {
+    environmentId: environmentId as EnvironmentId,
+    nodeId,
+    title: typeof title === "string" ? title : "",
+    ...(typeof revision === "number" ? { revision } : {}),
+  };
 }
 
 export type DraftThreadState = DraftSessionState;
@@ -675,6 +728,20 @@ interface ComposerDraftStoreState {
   ) => void;
   /** Chooses whether the draft's first send starts a Factory thread or a normal chat. */
   setDraftFactoryMode: (threadRef: ComposerThreadTarget, isFactory: boolean) => void;
+  /**
+   * Opens the draft that approves and starts an unstarted Factory task, with its prompt in the
+   * composer. One draft per task: opening the task again returns the same draft and keeps the
+   * text the user has in it.
+   */
+  openFactoryTaskDraft: (input: {
+    environmentId: EnvironmentId;
+    projectId: ProjectId;
+    logicalProjectKey: string;
+    nodeId: string;
+    title: string;
+    prompt: string;
+    revision?: number | null;
+  }) => DraftId;
   clearProjectDraftThreadId: (projectRef: ScopedProjectRef) => void;
   clearProjectDraftThreadById: (
     projectRef: ScopedProjectRef,
@@ -1861,6 +1928,7 @@ function createDraftThreadState(
       : {}),
     ...(group ? { group } : {}),
     ...(existingThread?.isFactory === true ? { isFactory: true } : {}),
+    ...(existingThread?.factoryTask ? { factoryTask: existingThread.factoryTask } : {}),
     promotedTo: null,
   };
 }
@@ -1927,6 +1995,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     left.group?.id === right.group?.id &&
     left.group?.name === right.group?.name &&
     (left.isFactory === true) === (right.isFactory === true) &&
+    draftFactoryTasksEqual(left.factoryTask, right.factoryTask) &&
     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
   );
 }
@@ -2075,6 +2144,9 @@ function normalizePersistedDraftThreads(
         continue;
       }
       const normalizedEnvironmentId = environmentId as EnvironmentId;
+      const persistedFactoryTask = normalizePersistedDraftFactoryTask(
+        candidateDraftThread.factoryTask,
+      );
       draftThreadsByThreadKey[threadKey] = {
         threadId,
         environmentId: normalizedEnvironmentId,
@@ -2123,6 +2195,7 @@ function normalizePersistedDraftThreads(
           : {}),
         ...(isThreadGroup(candidateDraftThread.group) ? { group: candidateDraftThread.group } : {}),
         ...(candidateDraftThread.isFactory === true ? { isFactory: true } : {}),
+        ...(persistedFactoryTask ? { factoryTask: persistedFactoryTask } : {}),
         promotedTo,
       };
     }
@@ -2920,6 +2993,14 @@ function toHydratedDraftThreadState(
       : {}),
     ...(persistedDraftThread.group ? { group: persistedDraftThread.group } : {}),
     ...(persistedDraftThread.isFactory === true ? { isFactory: true } : {}),
+    ...(persistedDraftThread.factoryTask
+      ? {
+          factoryTask: {
+            ...persistedDraftThread.factoryTask,
+            environmentId: persistedDraftThread.factoryTask.environmentId as EnvironmentId,
+          },
+        }
+      : {}),
     promotedTo: persistedDraftThread.promotedTo
       ? scopeThreadRef(
           persistedDraftThread.promotedTo.environmentId as EnvironmentId,
@@ -2983,7 +3064,8 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             }
           }
           for (const [draftId, draftThread] of Object.entries(state.draftThreadsByThreadKey)) {
-            if (isDraftThreadPromoting(draftThread)) {
+            // A Factory task draft belongs to its task, never to the project as its draft.
+            if (isDraftThreadPromoting(draftThread) || draftThread.factoryTask) {
               continue;
             }
             if (
@@ -3221,6 +3303,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...(worktreeRepositories ? { worktreeRepositories } : {}),
               ...(existing.group ? { group: existing.group } : {}),
               ...(existing.isFactory === true ? { isFactory: true } : {}),
+              ...(existing.factoryTask ? { factoryTask: existing.factoryTask } : {}),
               promotedTo: existing.promotedTo ?? null,
             };
             const isUnchanged =
@@ -3288,6 +3371,60 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               },
             };
           });
+        },
+        openFactoryTaskDraft: (input) => {
+          const factoryTask: DraftFactoryTask = {
+            environmentId: input.environmentId,
+            nodeId: input.nodeId,
+            title: input.title,
+            ...(typeof input.revision === "number" ? { revision: input.revision } : {}),
+          };
+          const draftId = findFactoryTaskDraftId(get(), input) ?? DraftId.make(randomUUID());
+          set((state) => {
+            const existing = state.draftThreadsByThreadKey[draftId];
+            const composer = state.draftsByThreadKey[draftId];
+            // The task's title and revision move on while a draft waits; the user's text does not.
+            const nextSession: DraftThreadState = existing
+              ? { ...existing, factoryTask }
+              : {
+                  threadId: ThreadId.make(randomUUID()),
+                  environmentId: input.environmentId,
+                  projectId: input.projectId,
+                  logicalProjectKey: logicalProjectDraftKey(input.logicalProjectKey),
+                  // The task belongs to this machine's Factory, so routing never moves the draft.
+                  environmentSelection: "manual",
+                  createdAt: new Date().toISOString(),
+                  runtimeMode: DEFAULT_RUNTIME_MODE,
+                  interactionMode: DEFAULT_INTERACTION_MODE,
+                  branch: null,
+                  worktreePath: null,
+                  envMode: "local",
+                  startFromOrigin: false,
+                  isFactory: true,
+                  factoryTask,
+                  promotedTo: null,
+                };
+            const seedsPrompt = !composerDraftHasUserContent(composer) && input.prompt.length > 0;
+            if (draftThreadsEqual(existing, nextSession) && !seedsPrompt) return state;
+            return {
+              draftThreadsByThreadKey: {
+                ...state.draftThreadsByThreadKey,
+                [draftId]: nextSession,
+              },
+              ...(seedsPrompt
+                ? {
+                    draftsByThreadKey: {
+                      ...state.draftsByThreadKey,
+                      [draftId]: {
+                        ...(composer ?? createEmptyThreadDraft()),
+                        prompt: input.prompt,
+                      },
+                    },
+                  }
+                : {}),
+            };
+          });
+          return draftId;
         },
         clearProjectDraftThreadId: (projectRef) => {
           set((state) => {
@@ -4995,6 +5132,22 @@ export function usePromotingDraftThreadKeys(): ReadonlyArray<string> {
       ),
     ),
   );
+}
+
+/** The unsent draft that starts this Factory task, when one is open. */
+export function findFactoryTaskDraftId(
+  state: Pick<ComposerDraftStoreState, "draftThreadsByThreadKey">,
+  task: Pick<DraftFactoryTask, "environmentId" | "nodeId">,
+): DraftId | null {
+  for (const [draftId, session] of Object.entries(state.draftThreadsByThreadKey)) {
+    if (
+      session.factoryTask?.environmentId === task.environmentId &&
+      session.factoryTask.nodeId === task.nodeId &&
+      !isDraftThreadPromoting(session)
+    )
+      return DraftId.make(draftId);
+  }
+  return null;
 }
 
 export function markPromotedDraftThreadByRef(threadRef: ScopedThreadRef): void {

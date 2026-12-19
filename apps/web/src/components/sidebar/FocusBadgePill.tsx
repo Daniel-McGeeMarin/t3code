@@ -21,9 +21,12 @@ export function FocusBadgePill({
         "inline-flex shrink-0 items-center rounded-sm px-1 text-2xs/4 font-medium whitespace-nowrap",
         kind === "needs_you" || kind === "approval"
           ? "bg-status-critical/15 text-status-critical"
-          : inLineup || kind === "review"
-            ? "bg-success/15 text-success-foreground"
-            : "bg-info/12 text-info-foreground",
+          : // Factory starts a queued task by itself, so the pill stays quiet and is no button.
+            kind === "queued"
+            ? "bg-sidebar-foreground/8 text-sidebar-muted-foreground"
+            : inLineup || kind === "review"
+              ? "bg-success/15 text-success-foreground"
+              : "bg-info/12 text-info-foreground",
         className,
       )}
     >

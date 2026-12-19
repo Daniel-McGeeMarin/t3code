@@ -168,6 +168,7 @@ import type { ProviderInstanceEntry } from "../../providerInstances";
 import type { SessionPhase } from "../../types";
 import type { DraftSessionState } from "../../composerDraftStore";
 import { draftSendGroup } from "../../lib/draftThreadGroup";
+import { factoryTaskTextOnlyNotice, useFactoryTaskDraftSend } from "./factoryTaskDraftSend";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import type { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
 import type { useDraftEnvironmentRouting } from "./useDraftEnvironmentRouting";
@@ -424,6 +425,7 @@ export function useComposerSend(input: ComposerSendInput) {
   });
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const clearComposerDraftContent = useComposerDraftStore((store) => store.clearComposerContent);
+  const startFactoryTaskDraft = useFactoryTaskDraftSend();
   const sendToMultipleModels = useMultipleModelSend({
     environmentId,
     routeThreadKey,
@@ -1010,6 +1012,30 @@ export function useComposerSend(input: ComposerSendInput) {
           description: m(msg("This draft no longer points to an available project.")),
         }),
       );
+      return;
+    }
+    const factoryTask = isLocalDraftThread ? draftThread?.factoryTask : undefined;
+    if (factoryTask && draftId) {
+      // The task's brief is text, so an attachment would be dropped without a word.
+      if (!composerHoldsOnlyText || multipleModelSelections !== null) {
+        toastManager.add(stackedThreadToast({ type: "warning", ...factoryTaskTextOnlyNotice }));
+        return;
+      }
+      sendInFlightRef.current = true;
+      const showsWait = isCurrentRouteThread();
+      if (showsWait) beginLocalDispatch({ submissionIntent: "foreground" });
+      await startFactoryTaskDraft({
+        draftId,
+        factoryTask,
+        prompt: trimmed,
+        // The task starts on its own machine; a project from another one means nothing there.
+        projectId:
+          activeProject.environmentId === factoryTask.environmentId ? activeProject.id : null,
+        isCurrentRoute: isCurrentRouteThread,
+      }).finally(() => {
+        sendInFlightRef.current = false;
+        if (showsWait && isCurrentRouteThread()) resetLocalDispatch();
+      });
       return;
     }
     const threadIdForSend = activeThread.id;

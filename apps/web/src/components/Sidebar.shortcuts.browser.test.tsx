@@ -1,8 +1,11 @@
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import { createMemoryHistory } from "@tanstack/react-router";
-import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
-import { AuthStandardClientScopes, AuthOrchestrationReadScope } from "@t3tools/contracts";
+import {
+  AuthStandardClientScopes,
+  AuthOrchestrationReadScope,
+  type FactoryLineupHistoryItem,
+} from "@t3tools/contracts";
 import { DEFAULT_KEYBINDINGS, compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import { DEFAULT_CLIENT_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
@@ -40,7 +43,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentSession } from "../state/session";
 import { focusEnvironment } from "../state/focus";
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
-import { readComposerDraftPrompt } from "../composerDraftStore";
+import { DraftId, readComposerDraftPrompt, useComposerDraftStore } from "../composerDraftStore";
 import { graphApi, graphTask } from "../../test/graphFixture";
 import { openFocus } from "../../test/openFocus";
 import { WarRoomAllClear, WarRoomCoveragePill } from "./watch/WarRoom";
@@ -287,97 +290,354 @@ it.each(["Unlock from roster", "Unlock & settle"])(
   },
 );
 
-it("pages completed Factory tasks and finds an older task by chat name in the sidebar", async () => {
-  const { focusApi } = graphApi();
+const historyItem = (
+  nodeId: string,
+  title: string,
+  minutesAgo: number,
+  props: Partial<FactoryLineupHistoryItem> = {},
+): FactoryLineupHistoryItem => {
+  const at = new Date(Date.parse(focusTime) - minutesAgo * 60_000).toISOString();
+  return {
+    nodeId,
+    title,
+    state: "ready",
+    autonomy: "auto",
+    priority: "p1",
+    project: null,
+    starterPrompt: null,
+    threadId: null,
+    environmentId: null,
+    firstAddedAt: at,
+    lastAddedAt: at,
+    lastRemovedAt: at,
+    lastReason: "removed",
+    lastActivityAt: at,
+    updatedAt: at,
+    revision: 3,
+    ...props,
+  };
+};
+const quietBoard = () => {
+  const board = data();
+  return {
+    ...board,
+    needsYou: [],
+    activeSlots: { ...board.activeSlots, items: [], used: 0 },
+    factoryBoard: factoryBoard(),
+  };
+};
+const sidebarOf = (screen: { container: HTMLElement }) =>
+  screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
+const rowIds = (root: HTMLElement, attribute: string) =>
+  [...root.querySelectorAll(`[${attribute}]`)].map((row) => row.getAttribute(attribute));
+
+it("keeps what left the lineup under Lineup history, reopens it, re-adds it and starts a task from its draft", async () => {
+  const { focusApi, state } = graphApi();
+  state.board = {
+    ...quietBoard(),
+    lineupHistory: [
+      historyItem("trashed", "Retired importer", 20, { state: "trashed", lastReason: "trashed" }),
+      historyItem("brief", "Failover rehearsal", 5, {
+        autonomy: "human",
+        starterPrompt: "Rehearse the failover with on-call.",
+      }),
+      historyItem("shipped", "Release notes", 1, {
+        state: "done",
+        doneOutcome: "merged",
+        lastReason: "done",
+        threadId: threads[2]!.id,
+        environmentId,
+      }),
+      historyItem("parked", "Cold storage move", 10, { state: "parked", lastReason: "parked" }),
+    ],
+  };
+  await using screen = await openFocus(268, {
+    focusApi: async (request) => {
+      const response = await focusApi(request);
+      const last = state.actions.at(-1);
+      // As the server does, list every lineup member as a ready task, so it has a row to sit in.
+      if (last?.action === "set_lineup")
+        state.board = {
+          ...state.board,
+          readyTasks: last.after.map((nodeId) => ({
+            environmentId,
+            nodeId,
+            title: nodeId,
+            autonomy: "auto" as const,
+            priority: "p1",
+            unlocksCount: 0,
+            mode: "ship" as const,
+            starterReady: true,
+            project: null,
+            deadlineAt: null,
+            updatedAt: focusTime,
+            revision: 4,
+          })),
+        };
+      return response;
+    },
+    ...roomy,
+  });
+  refresh();
+  const root = sidebarOf(screen);
+  const sidebar = page.elementLocator(root);
+  const shelf = sidebar.getByRole("button", { name: /^Lineup history/ });
+  await expect.element(shelf).toHaveTextContent("Lineup history(4)");
+  await expect.element(shelf).toHaveAttribute("aria-expanded", "false");
+  // Factory logs is the last shelf, right below Lineup history, and both start closed.
+  expect(
+    rowIds(root, "data-sidebar-row")
+      .filter((id) => id?.startsWith("shelf:"))
+      .slice(-2),
+  ).toEqual(["shelf:lineup-history", "shelf:factory-logs"]);
+  expect(root.querySelector("[data-lineup-history]")).toBeNull();
+  expect(sidebar.getByRole("button", { name: /^Recently done/ }).query()).toBeNull();
+
+  using _clock = afterSidebarShift();
+  await shelf.click();
+  // Most recently active first, whatever order the server listed them in.
+  await vi.waitFor(() =>
+    expect(rowIds(root, "data-lineup-history")).toEqual(["shipped", "brief", "parked", "trashed"]),
+  );
+  const status = (id: string) =>
+    root.querySelector<HTMLElement>(`[data-lineup-history="${id}"] [data-task-status]`)!;
+  expect(status("shipped").textContent).toBe("Done");
+  expect(status("shipped").dataset.taskDetail).toBe("Merged");
+  expect(status("brief").textContent).toBe("Removed");
+  expect(status("parked").textContent).toBe("Parked");
+  expect(status("trashed").textContent).toBe("Trashed");
+  // A short history carries no filter box, and a finished task cannot rejoin the lineup.
+  expect(sidebar.getByRole("searchbox", { name: "Search lineup history" }).query()).toBeNull();
+  expect(root.querySelector('[data-lineup-history-readd="shipped"]')).toBeNull();
+
+  // A parked task returns to the board before it takes a seat.
+  await sidebar.getByRole("button", { name: "Re-add to lineup: Cold storage move" }).click();
+  await vi.waitFor(() =>
+    expect(state.actions).toMatchObject([
+      { environmentId, nodeId: "parked", action: "unpark", expectedRevision: 3 },
+      { action: "set_lineup", before: [], after: ["parked"] },
+    ]),
+  );
+  await vi.waitFor(() =>
+    expect(rowIds(root, "data-lineup-history")).toEqual(["shipped", "brief", "trashed"]),
+  );
+  // A trashed one is restored, then unparked on the revision the restore produced.
+  await sidebar.getByRole("button", { name: "Re-add to lineup: Retired importer" }).click();
+  await vi.waitFor(() =>
+    expect(state.actions.slice(2)).toMatchObject([
+      { environmentId, nodeId: "trashed", action: "restore", expectedRevision: 3 },
+      { environmentId, nodeId: "trashed", action: "unpark" },
+      { action: "set_lineup", before: ["parked"], after: ["parked", "trashed"] },
+    ]),
+  );
+  expect(state.actions[3]).not.toHaveProperty("expectedRevision");
+
+  // A task with a chat opens that chat.
+  await sidebar.getByRole("button", { name: /^Release notes/ }).click();
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[2]!.id}`),
+  );
+  // An unstarted task that waits on a person opens as a draft holding its prompt.
+  const composer = page.getByTestId("composer-editor");
+  await sidebar.getByRole("button", { name: /^Failover rehearsal/ }).click();
+  await vi.waitFor(() => expect(screen.router.state.location.pathname).toMatch(/^\/draft\//));
+  const draftPath = screen.router.state.location.pathname;
+  await expect.element(composer).toHaveTextContent("Rehearse the failover with on-call.");
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-factory-task-draft="brief"]')?.textContent).toContain(
+      "Failover rehearsal",
+    ),
+  );
+  // Leaving and reopening the task returns to the same draft, with the edit made in it. The edit
+  // goes through the draft store: where a keystroke lands in pre-filled text is the editor's
+  // business, and not what this covers.
+  const edited = "Rehearse the failover with on-call. Start with the database.";
+  useComposerDraftStore.getState().setPrompt(DraftId.make(draftPath.split("/").at(-1)!), edited);
+  await expect.element(composer).toHaveTextContent(edited);
+  await sidebar.getByRole("button", { name: /^Release notes/ }).click();
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[2]!.id}`),
+  );
+  await sidebar.getByRole("button", { name: /^Failover rehearsal/ }).click();
+  await vi.waitFor(() => expect(screen.router.state.location.pathname).toBe(draftPath));
+  await expect.element(composer).toHaveTextContent(edited);
+
+  // Sending approves and starts the task with the edited prompt, then opens the chat it returns.
+  const before = state.actions.length;
+  await userEvent.click(composer);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(state.actions).toHaveLength(before + 1));
+  expect(state.actions.at(-1)).toMatchObject({
+    environmentId,
+    nodeId: "brief",
+    action: "start",
+    expectedRevision: 3,
+    starterPrompt: edited,
+    projectId: expect.any(String),
+  });
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[2]!.id}`),
+  );
+  expect(document.querySelector("[data-factory-task-draft]")).toBeNull();
+});
+
+it("logs every Factory task newest first under Factory logs, filters and searches it, and opens its chat or the Graph", async () => {
+  const { focusApi, state } = graphApi();
+  state.board = quietBoard();
+  const searches: URLSearchParams[] = [];
+  const live = graphTask("task-live", "Queue analysis", { status: "running" });
+  const latest = graphTask("task-latest", "Latest release", { status: "done" });
+  const older = graphTask("task-older", "Earlier release", {
+    status: "done",
+    deliveryStage: "merged",
+    lane: "repair",
+    threadTitle: "Compiler review",
+    threadId: threads[2]!.id,
+    environmentId,
+  });
   await using screen = await openFocus(268, {
     focusApi: async (request) => {
       const { pathname, searchParams } = new URL(request.url);
       if (!pathname.endsWith("/graph/search")) return focusApi(request);
-      expect(searchParams.get("domain")).toBe("factory");
-      expect(searchParams.get("status")).toBe("done");
+      searches.push(searchParams);
+      const status = searchParams.get("status");
       const query = searchParams.get("q") ?? "";
-      const older = searchParams.get("cursor") === "older" || query === "compiler";
+      const last = searchParams.get("cursor") === "older" || query === "compiler";
+      const items = last ? [older] : status === "done" ? [latest] : [live, latest];
+      const complete = last || status === "open";
       return Response.json({
         environmentId,
-        items: [
-          older
-            ? graphTask("task-older", "Earlier release", {
-                status: "done",
-                threadTitle: "Compiler review",
-              })
-            : graphTask("task-latest", "Latest release", { status: "done" }),
-        ],
+        items: status === "open" ? [live] : items,
         query,
-        total: query ? 1 : 2,
-        nextCursor: older ? null : "older",
+        total: status === "open" || query ? 1 : status === "done" ? 2 : 3,
+        nextCursor: complete ? null : "older",
       });
     },
   });
-  const sidebar = page.elementLocator(
-    screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!,
-  );
-  await sidebar.getByRole("button", { name: /^Recently done/ }).click();
-  const latest = sidebar.getByRole("link", { name: "Latest release" });
-  await expect.element(latest).toBeVisible();
-  await sidebar.getByRole("button", { name: "Show more tasks" }).click();
-  const older = sidebar.getByRole("link", { name: /Compiler review/ });
-  await expect
-    .element(older)
-    .toHaveAttribute("href", "/graph?env=" + environmentId + "&node=task-older");
-  await sidebar.getByRole("searchbox", { name: "Search completed tasks" }).fill("compiler");
-  await expect.element(latest).not.toBeInTheDocument();
-  await expect.element(older).toBeVisible();
-});
-
-it("opens recently completed Factory chats below the clean state and keeps collapsed rows out of navigation", async () => {
-  const history = Array.from({ length: 26 }, (_, index) => ({
-    ...threadWithHistory("past-" + String(index).padStart(2, "0"), 1),
-    title: "Past release " + index,
-    olderSettled: true as const,
-    isFactory: index < 10 || index === 25,
-  }));
-  const board = data();
-  await using screen = await openFocus(
-    268,
-    {
-      focusApi: () =>
-        Response.json({
-          ...board,
-          needsYou: [],
-          activeSlots: { ...board.activeSlots, items: [], used: 0 },
-        }),
-    },
-    [{ ...threads[0]!, isFactory: false }, ...history],
-  );
   refresh();
-  const sidebar = page.elementLocator(
-    screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!,
-  );
-  const shelf = sidebar.getByRole("button", { name: /^Recently done/ });
-  await expect.element(sidebar.getByText(/Factory is clean/)).toBeVisible();
-  await expect.element(shelf).toHaveTextContent("Recently done");
+  const root = sidebarOf(screen);
+  const sidebar = page.elementLocator(root);
+  const shelf = sidebar.getByRole("button", { name: /^Factory logs/ });
   await expect.element(shelf).toHaveAttribute("aria-expanded", "false");
-  const rows = sidebar.getByRole("button", { name: /Past release/ });
-  await expect.element(rows).not.toBeInTheDocument();
+  // A closed shelf asks the server for nothing.
+  expect(searches).toHaveLength(0);
   using _clock = afterSidebarShift();
   await shelf.click();
-  await expect.element(rows).toHaveLength(10);
-  await expect.element(shelf).toHaveTextContent("Recently done(10+)");
-  (rows.first().element() as HTMLElement).focus();
-  await userEvent.keyboard("{ArrowLeft}");
-  await expect.element(shelf).toHaveFocus();
-  await userEvent.keyboard("{ArrowLeft}");
-  await expect.element(rows).not.toBeInTheDocument();
-  await userEvent.keyboard("{ArrowRight}");
-  await expect.element(rows).toHaveLength(10);
-  await sidebar.getByRole("button", { name: "Show more" }).click();
-  await expect.element(rows).toHaveLength(11);
-  await expect.element(shelf).toHaveTextContent("Recently done(11)");
-  const target = rows.last();
-  const ref = parseScopedThreadKey(target.element().getAttribute("data-sidebar-row")!)!;
-  await target.click();
+  const ids = () => rowIds(root, "data-factory-log");
+  await vi.waitFor(() => expect(ids()).toEqual(["task-live", "task-latest"]));
+  expect(searches[0]!.get("domain")).toBe("factory");
+  expect(searches[0]!.get("status")).toBe("all");
+  await expect.element(shelf).toHaveTextContent("Factory logs(3)");
+  const status = (id: string) =>
+    root.querySelector(`[data-factory-log="${id}"] [data-task-status]`)!.textContent;
+  expect(status("task-live")).toBe("Running");
+  expect(status("task-latest")).toBe("Done");
+
+  await sidebar.getByRole("button", { name: "Show more", exact: true }).click();
+  await vi.waitFor(() => expect(ids()).toEqual(["task-live", "task-latest", "task-older"]));
+  expect(status("task-older")).toBe("Merged");
+  expect(root.querySelector('[data-factory-log="task-older"]')!.textContent).toContain("repair");
+  expect(sidebar.getByRole("button", { name: "Show more", exact: true }).query()).toBeNull();
+
+  await sidebar.getByRole("radio", { name: "Done", exact: true }).click();
+  await vi.waitFor(() => expect(ids()).toEqual(["task-latest"]));
+  expect(searches.at(-1)!.get("status")).toBe("done");
+  await sidebar.getByRole("radio", { name: "Active", exact: true }).click();
+  await vi.waitFor(() => expect(ids()).toEqual(["task-live"]));
+  expect(searches.at(-1)!.get("status")).toBe("open");
+  await sidebar.getByRole("radio", { name: "All", exact: true }).click();
+  await vi.waitFor(() => expect(ids()).toEqual(["task-live", "task-latest"]));
+
+  // A search that matches only the chat's name says which chat it matched.
+  await sidebar.getByRole("searchbox", { name: "Search factory logs" }).fill("compiler");
+  await vi.waitFor(() => expect(ids()).toEqual(["task-older"]));
+  const hit = sidebar.getByRole("button", { name: /^Earlier release/ });
+  expect(hit.element().textContent).toContain("Compiler review");
+  // The row opens the task's chat. Its own Graph button opens the task there instead.
+  await hit.click();
   await vi.waitFor(() =>
-    expect(screen.router.state.location.pathname).toBe(`/${ref.environmentId}/${ref.threadId}`),
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threads[2]!.id}`),
+  );
+  await page
+    .elementLocator(root.querySelector<HTMLElement>('[data-factory-log="task-older"]')!)
+    .getByRole("button", { name: "Open in Graph" })
+    .click();
+  await vi.waitFor(() =>
+    expect(screen.router.state.location).toMatchObject({
+      pathname: "/graph",
+      search: { env: environmentId, node: "task-older" },
+    }),
+  );
+});
+
+it("shows a task the Factory starts by itself as Queued with no Start, and opens a task that waits on a person as a draft", async () => {
+  const { focusApi, state } = graphApi();
+  const ready = {
+    environmentId,
+    priority: "p1",
+    unlocksCount: 0,
+    mode: "ship" as const,
+    domain: "factory" as const,
+    starterReady: true,
+    project: null,
+    deadlineAt: null,
+    updatedAt: focusTime,
+    revision: 3,
+  };
+  state.board = {
+    ...quietBoard(),
+    factoryBoard: factoryBoard("auto-task", "human-task"),
+    readyTasks: [
+      { ...ready, nodeId: "auto-task", title: "Refresh the cache", autonomy: "auto" as const },
+      { ...ready, nodeId: "human-task", title: "Plan the cutover", autonomy: "human" as const },
+    ],
+  };
+  let briefReads = 0;
+  await using screen = await openFocus(296, {
+    focusApi: async (request) => {
+      if (!new URL(request.url).pathname.endsWith("/graph/task")) return focusApi(request);
+      briefReads += 1;
+      return Response.json({
+        environmentId,
+        node: graphTask("human-task", "Plan the cutover", {
+          starterPrompt: "Draft the cutover plan and list its risks.",
+        }),
+        edges: [],
+      });
+    },
+  });
+  refresh();
+  const root = sidebarOf(screen);
+  const task = (id: string) => root.querySelector<HTMLElement>(`[data-focus-task="${id}"]`);
+  await vi.waitFor(() => {
+    expect(task("auto-task")?.querySelector('[data-focus-badge="queued"]')?.textContent).toBe(
+      "Queued",
+    );
+    // No Start: nothing on the row pretends a click would launch it.
+    expect(task("auto-task")?.querySelector("[data-sidebar-action-for]")).toBeNull();
+    expect(task("auto-task")?.querySelector("[data-focus-task-graph]")).toBeNull();
+    expect(task("human-task")?.querySelector("[data-focus-task-graph]")).not.toBeNull();
+  });
+  expect(page.getByRole("button", { name: "Start Refresh the cache" }).query()).toBeNull();
+  await expect.element(page.getByRole("button", { name: "Start Plan the cutover" })).toBeEnabled();
+
+  using _clock = afterSidebarShift();
+  // The board carried no prompt for this row, so the brief is read once before the draft opens.
+  await page.getByRole("button", { name: "Plan the cutover", exact: true }).click();
+  await vi.waitFor(() => expect(screen.router.state.location.pathname).toMatch(/^\/draft\//));
+  await expect
+    .element(page.getByTestId("composer-editor"))
+    .toHaveTextContent("Draft the cutover plan and list its risks.");
+  expect(briefReads).toBe(1);
+  expect(document.querySelector('[data-factory-task-draft="human-task"]')).not.toBeNull();
+  expect(state.actions.filter((action) => action.action === "start")).toEqual([]);
+  // The task that starts by itself still opens in the Graph.
+  await page.getByRole("button", { name: "Refresh the cache", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(screen.router.state.location).toMatchObject({
+      pathname: "/graph",
+      search: { env: environmentId, node: "auto-task" },
+    }),
   );
 });
 

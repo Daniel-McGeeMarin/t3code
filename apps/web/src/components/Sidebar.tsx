@@ -98,10 +98,7 @@ import {
   type ThreadGroup,
   type ThreadId,
 } from "@t3tools/contracts";
-import {
-  resolveListedAncestorThreadRef,
-  wantedOlderSettledPages,
-} from "@t3tools/client-runtime/state/threads";
+import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
 
 import { ChevronDownIcon, PlusIcon } from "lucide-react";
 import {
@@ -167,6 +164,7 @@ import {
   useThreadPriorityActions,
 } from "../hooks/useThreadPriority";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
+import { useOpenFactoryTaskDraft } from "../hooks/useOpenFactoryTaskDraft";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
@@ -613,16 +611,15 @@ function useSidebarThreads(input: {
 
   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
     partition;
-  const [factorySettledLimit, setFactorySettledLimit] = useState(0);
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
-  // Keep pages mounted across Factory <-> Chat switches while either shelf is expanded so
+  // Keep pages mounted across Factory <-> Chat switches while the shelf is expanded so
   // switching tabs never evicts and refetches loaded pages; Factory sets visibleCount to 0.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
       environmentIds: [...serverConfigs.keys()],
       scopedProjectKeys,
     }),
-    expanded: settledShelfExpanded || factorySettledLimit > 0,
+    expanded: settledShelfExpanded,
     visibleCount: input.factory ? 0 : settledVisibleCount,
   });
   const unloadedSettledCount = olderSettledShelf.unloadedCount(partition.visibleThreads);
@@ -653,9 +650,6 @@ function useSidebarThreads(input: {
     visibleSnoozedThreads,
     visibleWorkingThreads,
   } = shelves;
-  const hasOlder =
-    unloadedSettledCount > 0 &&
-    [...olderSettledShelf.environments.values()].some(({ pages }) => pages.frontier !== null);
   const projectFolders =
     folderGroups === null
       ? null
@@ -704,27 +698,6 @@ function useSidebarThreads(input: {
   }
   return {
     ...partition,
-    factorySettled: {
-      limit: factorySettledLimit,
-      hasOlder,
-      loading: olderSettledShelf.loading,
-      failed: olderSettledShelf.failed,
-      show: (limit: number, loaded: number) => {
-        setFactorySettledLimit(limit);
-        if (limit <= loaded || !hasOlder) return;
-        if (olderSettledShelf.failed) return olderSettledShelf.retry();
-        // Older pages mix Chats and Factory. Read one page per request so a sparse
-        // Factory history never fetches the whole account to fill the preview.
-        olderSettledShelf.grow(
-          wantedOlderSettledPages({
-            requested: olderSettledShelf.pages,
-            environments: olderSettledShelf.environments,
-            listedCount: loaded,
-            visibleCount: limit,
-          }),
-        );
-      },
-    },
     threads,
     highPriorityThreadKeys: new Set(
       threads
@@ -1533,7 +1506,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     highPriorityThreadKeys,
     orderedThreadKeys: allOrderedThreadKeys,
     threadByKey: nativeThreadByKey,
-    factorySettled,
     settledThreadKeys,
     snoozedThreadKeys,
     sectionByThreadKey,
@@ -1584,7 +1556,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
   const focus = useSidebarFocus({
     threads: searchableThreads,
-    factorySettled,
     highPriorityThreadKeys,
     allThreads: listedThreads,
     scopedProjectKeys,
@@ -1595,11 +1566,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ? new Map(focus.rows.map((row) => [threadShellKey(row.thread), row]))
     : null;
   const threadByKey = focus.view
-    ? new Map(
-        [...focus.rows.map(({ thread }) => thread), ...focus.visibleSettled].map(
-          (thread) => [threadShellKey(thread), thread] as const,
-        ),
-      )
+    ? new Map(focus.rows.map(({ thread }) => [threadShellKey(thread), thread] as const))
     : nativeThreadByKey;
   const focusKeys = focus.view ? [...threadByKey.keys()] : null;
   const orderedThreadKeys = focusKeys ?? nativeThreadKeys;
@@ -1807,6 +1774,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
     void router.navigate({ to: "/draft/$draftId", params: { draftId } });
   };
+
+  const openTaskDraft = useOpenFactoryTaskDraft(navigateToDraft);
 
   const clearThreadSearch = () => {
     useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
@@ -4156,17 +4125,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       return (
                         <FocusShelves
                           focus={focus}
-                          renderSettled={(thread) =>
-                            renderThreadRow(
-                              thread,
-                              thread.settledAt || thread.settledOverride === "settled"
-                                ? "settled"
-                                : "active",
-                              "shelf:settled",
-                            )
-                          }
                           onOpen={navigateToThread}
                           onStartTask={startTask}
+                          onOpenTaskDraft={openTaskDraft}
                           canOperate={(id) => operableEnvironments.has(id)}
                           onSettle={attemptSettleStable}
                           onSnooze={(ref) =>

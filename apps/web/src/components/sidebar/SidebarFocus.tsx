@@ -20,9 +20,14 @@ import {
   WorkflowIcon,
   XIcon,
 } from "lucide-react";
-import { Input } from "../ui/input";
 import { FocusBadgePill } from "./FocusBadgePill";
-import { useTaskPages } from "../../hooks/useTaskPages";
+import {
+  FactoryLogsShelf,
+  LineupHistoryShelf,
+  sidebarActionStyle as actionStyle,
+  useOpenGraphNode,
+} from "./FactoryHistoryShelves";
+import type { FactoryTaskDraftTarget } from "../../hooks/useOpenFactoryTaskDraft";
 import { TaskMarkdown } from "../graph/TaskMarkdown";
 import { TaskPriorityPill } from "../graph/TaskPriorityPill";
 import { toggleTaskGraph } from "../graph/navigation";
@@ -47,6 +52,7 @@ import {
   visibleFocusRows,
   defaultFocusExpansion,
   type FocusLane,
+  type FocusLineupHistoryRow,
   type FocusRow,
   type FocusTaskRow,
   type FocusThreadRow,
@@ -61,10 +67,6 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import {
-  THREAD_LIST_SETTLED_INITIAL_COUNT,
-  THREAD_LIST_SETTLED_PAGE_COUNT,
-} from "@t3tools/client-runtime/state/thread-list";
 import { workflowOneLine } from "@t3tools/client-runtime/workflows";
 import { T, useGT, useMessages } from "gt-react";
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -116,13 +118,6 @@ function useGraphAction() {
 
 export function useSidebarFocus(input: {
   readonly threads: readonly EnvironmentThreadShell[];
-  readonly factorySettled: {
-    readonly limit: number;
-    readonly hasOlder: boolean;
-    readonly loading: boolean;
-    readonly failed: boolean;
-    readonly show: (limit: number, loaded: number) => void;
-  };
   readonly allThreads: readonly EnvironmentThreadShell[];
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   readonly highPriorityThreadKeys: ReadonlySet<string>;
@@ -152,6 +147,9 @@ export function useSidebarFocus(input: {
   );
   const graphAction = useGraphAction();
   const [expanded, setExpanded] = useState(defaultFocusExpansion);
+  // Both history shelves start closed, and stay as left across Factory and Chat.
+  const [historyExpanded, setHistoryExpanded] = useState(false);
+  const [logsExpanded, setLogsExpanded] = useState(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the command exists only on a sidebar connected to a supporting server
   useEffect(() => {
     if (!available) return;
@@ -253,8 +251,14 @@ export function useSidebarFocus(input: {
     },
     view,
     rows,
-    factorySettled: input.factorySettled,
-    visibleSettled: view?.settled.slice(0, input.factorySettled.limit) ?? [],
+    preferredEnvironmentId,
+    historyExpanded,
+    toggleHistory: () => setHistoryExpanded((current) => !current),
+    logsExpanded,
+    toggleLogs: () => setLogsExpanded((current) => !current),
+    /** Returns a task that left the lineup to it, bringing it back from Parked or Trash first. */
+    readdFromHistory: (row: FocusLineupHistoryRow) =>
+      lineup.readd(row.nodeId, { state: row.state, revision: row.revision }),
     expanded,
     personalTasks,
     tasksExpanded,
@@ -450,8 +454,6 @@ export function FocusSwitch({
   );
 }
 
-const actionStyle =
-  "inline-flex min-h-7 items-center rounded-md px-2 text-xs font-medium text-sidebar-foreground hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 function ConnectSignIn() {
   const { openAuthPrompt } = useT3ConnectAuthPrompt();
   return (
@@ -534,12 +536,10 @@ function QueueRow({
 export function FocusShelves({
   focus,
   renderRow,
-  renderSettled,
   ...actions
 }: FocusActions & {
   focus: SidebarFocus;
   renderRow: (row: FocusThreadRow, lane: FocusLane, cardFooter?: ReactNode) => ReactNode;
-  renderSettled: (thread: EnvironmentThreadShell) => ReactNode;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -773,133 +773,22 @@ export function FocusShelves({
           ) : null}
         </li>
       ) : null}
-      <FactorySettled focus={focus} renderRow={renderSettled} />
-    </>
-  );
-}
-
-function DoneTasks({
-  environmentId,
-  visible,
-}: {
-  environmentId: EnvironmentId;
-  visible: readonly EnvironmentThreadShell[];
-}) {
-  const gt = useGT();
-  const [text, setText] = useState("");
-  const [q, search] = useState("");
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Debounce the history request while typing.
-  useEffect(() => {
-    const timer = setTimeout(() => search(text.trim()), 200);
-    return () => clearTimeout(timer);
-  }, [text]);
-  const page = useTaskPages({ environmentId, status: "done", domain: "factory", q, limit: 20 });
-  const tasks = page.items.filter(
-    (node) =>
-      q ||
-      !visible.some(
-        (thread) =>
-          thread.id === node.threadId &&
-          thread.environmentId === (node.environmentId ?? environmentId),
-      ),
-  );
-  return (
-    <li data-thread-selection-safe className="mx-1 space-y-1 py-1">
-      <Input
-        type="search"
-        aria-label={gt`Search completed tasks`}
-        placeholder={gt`Search completed tasks`}
-        value={text}
-        onChange={(event) => setText(event.target.value)}
+      <LineupHistoryShelf
+        rows={view.lineupHistory}
+        expanded={focus.historyExpanded}
+        onToggle={focus.toggleHistory}
+        onReadd={focus.readdFromHistory}
+        preferredEnvironmentId={focus.preferredEnvironmentId}
+        actions={actions}
       />
-      {tasks.map((node) => (
-        <Link
-          key={node.id}
-          to="/graph"
-          search={{ env: environmentId, node: node.id }}
-          className="block truncate rounded-md px-2 py-1 text-xs hover:bg-foreground/5"
-        >
-          {node.landmark || node.title}
-          {node.threadTitle && node.threadTitle !== node.title && (
-            <span className="block truncate text-sidebar-muted-foreground">{node.threadTitle}</span>
-          )}
-        </Link>
-      ))}
-      {page.error ? (
-        <button type="button" className={actionStyle} onClick={page.retry}>{gt`Retry`}</button>
-      ) : (
-        page.more && (
-          <button
-            type="button"
-            className={actionStyle}
-            onClick={page.more}
-          >{gt`Show more tasks`}</button>
-        )
-      )}
-    </li>
-  );
-}
-
-function FactorySettled({
-  focus,
-  renderRow,
-}: {
-  focus: SidebarFocus;
-  renderRow: (thread: EnvironmentThreadShell) => ReactNode;
-}) {
-  const gt = useGT();
-  const { factorySettled, visibleSettled, view } = focus;
-  const count = view?.settled.length ?? 0;
-  const { limit, hasOlder, loading, failed, show } = factorySettled;
-  const expanded = limit > 0;
-  const environmentId = useAtomValue(defaultGraphEnvironmentAtom);
-  if (!environmentId && !expanded && !count && !hasOlder) return null;
-  return (
-    <>
-      <li data-thread-selection-safe className="mx-0.5 mt-1">
-        <CollapsibleSectionHeader
-          data-sidebar-row="shelf:settled"
-          expanded={expanded}
-          onClick={() => show(expanded ? 0 : THREAD_LIST_SETTLED_INITIAL_COUNT, count)}
-          accessory={
-            count || !hasOlder ? (
-              <span className="shrink-0 font-normal tabular-nums">
-                ({count}
-                {hasOlder ? "+" : ""})
-              </span>
-            ) : null
-          }
-        >
-          {factoryRosterLabels.recent}
-        </CollapsibleSectionHeader>
-      </li>
-      {expanded && environmentId && (
-        <DoneTasks key={environmentId} environmentId={environmentId} visible={visibleSettled} />
-      )}
-      {visibleSettled.map(renderRow)}
-      {expanded && (count > limit || hasOlder) ? (
-        <li data-thread-selection-safe>
-          <button
-            type="button"
-            data-sidebar-row="settled:more"
-            data-sidebar-parent="shelf:settled"
-            aria-disabled={loading}
-            className={cn(actionStyle, "text-sidebar-muted-foreground")}
-            onClick={() => {
-              if (!loading)
-                show(
-                  failed ? limit : visibleSettled.length + THREAD_LIST_SETTLED_PAGE_COUNT,
-                  count,
-                );
-            }}
-          >
-            {loading
-              ? gt`Loading`
-              : failed
-                ? gt`Could not load older threads. Retry`
-                : gt`Show more`}
-          </button>
-        </li>
+      {focus.preferredEnvironmentId ? (
+        <FactoryLogsShelf
+          key={focus.preferredEnvironmentId}
+          environmentId={focus.preferredEnvironmentId}
+          expanded={focus.logsExpanded}
+          onToggle={focus.toggleLogs}
+          actions={actions}
+        />
       ) : null}
     </>
   );
@@ -909,14 +798,21 @@ interface FocusActions {
   onOpen: (ref: ScopedThreadRef) => void;
   /** Opens the chat a task just started, with the server's draft when it sent none. */
   onStartTask: (ref: ScopedThreadRef, draft?: string) => void;
+  /** Opens an unstarted Factory task as a chat draft with its prompt in the composer. */
+  onOpenTaskDraft: (task: FactoryTaskDraftTarget) => void;
   canOperate: (environmentId: EnvironmentId) => boolean;
   onSettle: (ref: ScopedThreadRef) => void;
   onSnooze: (ref: ScopedThreadRef) => void;
 }
 
-type TaskActions = Pick<FocusActions, "onStartTask" | "canOperate">;
+type TaskActions = Pick<FocusActions, "onStartTask" | "canOperate"> &
+  Partial<Pick<FocusActions, "onOpenTaskDraft">>;
 
-/** A ready task with no chat yet. The title opens it in the graph. Start creates its chat. */
+/**
+ * A ready task with no chat yet. A Factory task that waits on a person opens as a chat draft
+ * holding its prompt, and Start launches it as is. Any other task opens in the graph. A task
+ * the Factory starts by itself shows Queued and offers no Start.
+ */
 function FocusTask({
   row,
   parent,
@@ -934,13 +830,16 @@ function FocusTask({
   const gt = useGT();
   const m = useMessages();
   const id = useId();
-  const router = useRouter();
-  const { isMobile, setOpenMobile } = useSidebar();
+  const openGraph = useOpenGraphNode();
   const command = useGraphAction();
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const { environmentId, nodeId } = row;
   const rowKey = focusRowKey(row);
+  const openDraft =
+    row.badgeKind === "start" && row.domain === "factory" && row.autonomy === "human"
+      ? actions.onOpenTaskDraft
+      : undefined;
   const start = async () => {
     if (pending.current) return;
     pending.current = true;
@@ -959,6 +858,13 @@ function FocusTask({
     if (result._tag === "Success") {
       if (result.value.threadId)
         actions.onStartTask({ environmentId, threadId: result.value.threadId }, result.value.draft);
+      // Approved, but every worker slot is busy: say so, or the click looks like it did nothing.
+      else if (result.value.queued)
+        toastManager.add({
+          type: "info",
+          title: factoryRosterLabels.queuedTitle,
+          description: factoryRosterLabels.queuedDescription,
+        });
     }
   };
   return (
@@ -980,11 +886,14 @@ function FocusTask({
           data-sidebar-parent={parent}
           className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md py-1.5 ps-(--sidebar-row-content-inset) pe-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           onClick={() => {
-            if (isMobile) setOpenMobile(false);
-            void router.navigate({
-              to: "/graph",
-              search: { env: environmentId, node: nodeId },
-              state: { graphOrigin: router.state.location.state.__TSR_index },
+            if (!openDraft) return openGraph(environmentId, nodeId);
+            openDraft({
+              environmentId,
+              nodeId,
+              title: row.landmark ?? row.title,
+              project: row.project,
+              starterPrompt: row.starterPrompt,
+              revision: row.revision,
             });
           }}
         >
@@ -1007,7 +916,19 @@ function FocusTask({
             </span>
           ) : null}
         </button>
-        {row.badgeKind === "needs_you" ? (
+        {openDraft ? (
+          // The title opens the draft, so the graph keeps a way in of its own.
+          <button
+            type="button"
+            data-focus-task-graph=""
+            aria-label={factoryRosterLabels.openInGraph}
+            className="hidden size-6 shrink-0 items-center justify-center rounded-md text-sidebar-muted-foreground outline-none group-focus-within/focus-task:inline-flex group-hover/focus-task:inline-flex pointer-coarse:inline-flex hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            onClick={() => openGraph(environmentId, nodeId)}
+          >
+            <WorkflowIcon aria-hidden className="size-3.5" />
+          </button>
+        ) : null}
+        {row.badgeKind !== "start" ? (
           <FocusBadgePill kind={row.badgeKind} inLineup={row.inRoster} />
         ) : (
           <button
