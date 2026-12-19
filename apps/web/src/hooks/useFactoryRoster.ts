@@ -111,6 +111,7 @@ export const queuePinLabel = (pinned: boolean) =>
 export function useFactoryRosterSettings() {
   useAtomMount(lockedThreads);
   const graphAction = useAtomCommand(focusEnvironment.graphAction);
+  const quietGraphAction = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
   const { environmentId: rosterEnvId } = useAtomValue(factoryRosterServerAtom);
   const saved = useAtomValue(factoryRosterSettingsAtom);
   const servers = useAtomValue(focusEnvironment.servers);
@@ -170,7 +171,7 @@ export function useFactoryRosterSettings() {
             ? ([{ action: "unpark", ...expectedRevision }] as const)
             : [];
       for (const step of revive) {
-        const result = await graphAction({
+        const result = await quietGraphAction({
           environmentId,
           input: { environmentId, nodeId, ...step },
         });
@@ -185,8 +186,35 @@ export function useFactoryRosterSettings() {
         }
         return false;
       }
-      write(next);
-      return true;
+      setDraft({ base: saved, next });
+      const target = rosterWrite(rosterEnvId, settings, next);
+      if (target.kind === "settings") {
+        return await new Promise<boolean>((resolve) => {
+          update(target.patch, {
+            onSaved: () => resolve(true),
+            onFailed: () => {
+              setDraft(null);
+              readdFailed("Check the latest graph before trying again.");
+              resolve(false);
+            },
+          });
+        });
+      }
+      const savedLineup = await quietGraphAction({
+        environmentId: rosterEnvId,
+        input: target.input,
+      });
+      if (savedLineup._tag === "Success") return true;
+      setDraft(null);
+      if (!isAtomCommandInterrupted(savedLineup)) {
+        const failure = squashAtomCommandFailure(savedLineup);
+        readdFailed(
+          isFocusRequestError(failure)
+            ? failure.message
+            : "Check the latest graph before trying again.",
+        );
+      }
+      return false;
     },
     remove: (key: string, onSaved?: () => void) => write(removeFromRoster(settings, key), onSaved),
     pinToQueue: (key: string) => write(pinToQueueTop(settings, key)),

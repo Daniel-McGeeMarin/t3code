@@ -258,7 +258,11 @@ export function useSidebarFocus(input: {
     toggleLogs: () => setLogsExpanded((current) => !current),
     /** Returns a task that left the lineup to it, bringing it back from Parked or Trash first. */
     readdFromHistory: (row: FocusLineupHistoryRow) =>
-      lineup.readd(row.nodeId, { state: row.state, revision: row.revision }),
+      lineup.readd(row.nodeId, {
+        state: row.state,
+        environmentId: row.factoryEnvironmentId,
+        revision: row.revision,
+      }),
     expanded,
     personalTasks,
     tasksExpanded,

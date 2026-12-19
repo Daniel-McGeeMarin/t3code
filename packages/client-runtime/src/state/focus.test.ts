@@ -250,6 +250,31 @@ describe("Focus", () => {
     );
     expect(view.lineupHistory.map((row) => row.nodeId)).toEqual(["history-task"]);
     expect(view.lineupHistory[0]?.thread?.id).toBe(historyThread.id);
+    expect(view.lineupHistory[0]?.factoryEnvironmentId).toBe(a);
+
+    // An optimistically re-added history task leaves history immediately even before it reappears as a candidate.
+    const readdedView = selectFocus({
+      servers: [
+        live({
+          ...board(b),
+          lineupHistory: [
+            history,
+            {
+              ...history,
+              nodeId: "cross-env-history",
+              environmentId: a,
+              threadId: historyThread.id,
+            },
+          ],
+        }),
+      ],
+      threads: [historyThread],
+      now,
+      roster: { ...lineup, size: 2, locked: [taskRosterKey("history-task")] },
+    });
+    expect(readdedView.lineupHistory.map((row) => row.nodeId)).toEqual(["cross-env-history"]);
+    expect(readdedView.lineupHistory[0]?.factoryEnvironmentId).toBe(b);
+    expect(readdedView.lineupHistory[0]?.environmentId).toBe(a);
   });
 
   it("offers regeneration only for idle automatically started open Factory chats", () => {

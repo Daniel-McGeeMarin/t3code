@@ -278,11 +278,8 @@ export function LineupHistoryShelf({
       ) : null}
       {expanded
         ? shown.map((row) => {
-            // A started task lives where its chat runs; the Factory that owns it is the graph's.
-            const factoryEnvironmentId =
-              (row.threadId ? preferredEnvironmentId : row.environmentId) ??
-              row.environmentId ??
-              preferredEnvironmentId;
+            // The Factory that owns this task is the board's server; a started chat may live on another machine.
+            const factoryEnvironmentId = row.factoryEnvironmentId;
             const threadEnvironmentId = row.environmentId ?? preferredEnvironmentId;
             const title = row.landmark || row.title;
             const open = () => {

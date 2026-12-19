@@ -539,6 +539,7 @@ export interface FocusLineupHistoryRow extends Omit<
   FactoryLineupHistoryItem,
   "environmentId" | "threadId"
 > {
+  readonly factoryEnvironmentId: EnvironmentId;
   readonly environmentId?: EnvironmentId | null;
   readonly threadId?: ThreadId | null;
   readonly thread?: EnvironmentThreadShell;
@@ -1299,7 +1300,7 @@ export function selectFocus(input: {
     for (const item of server.board?.lineupHistory ?? []) {
       const environmentId = item.environmentId ?? server.environmentId;
       if (input.environmentId && environmentId !== input.environmentId) continue;
-      if (dealt.roster.keys.has(taskRosterKey(item.nodeId))) continue;
+      if (lockedKeys.has(taskRosterKey(item.nodeId))) continue;
       const thread = item.threadId
         ? known.get(
             scopedThreadKey({
@@ -1316,6 +1317,7 @@ export function selectFocus(input: {
         ]) ?? item.lastActivityAt;
       const next: FocusLineupHistoryRow = {
         ...item,
+        factoryEnvironmentId: server.environmentId,
         environmentId,
         ...(thread ? { thread } : {}),
         lastActivityAt,
