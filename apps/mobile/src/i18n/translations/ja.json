@@ -13808,5 +13808,8 @@
   "765a621dfbae4512": ["Ringing — ", ["reason"]],
   "3fb1f7fae6b18bf3": "Ringing",
   "b52b4f13e7d4a994": "Silence",
-  "8c7eac7fcd7ed73e": "Couldn’t silence thread"
+  "8c7eac7fcd7ed73e": "Couldn’t silence thread",
+  "4ac4849cee4e53c6": "Choose the chat for the new turn",
+  "ae604b386ae98daa": "Continue from last turn's chat",
+  "7509b492f20f7e57": "Start new turn in new chat"
 }

@@ -21,7 +21,13 @@ import { FilterBar, TrashBin } from "./Controls";
 import type { AstraGraphViewProps } from "./AstraGraphView";
 import { factoryStats } from "./factory";
 import { EmergencyPill } from "../../watch/FactoryHud";
-import { AutonomyToggle, FactoryMeta, NeedsYouCard, WakeButton } from "./FactoryControls";
+import {
+  AutonomyToggle,
+  FactoryMeta,
+  NeedsYouCard,
+  ReopenTurn,
+  WakeButton,
+} from "./FactoryControls";
 import { FactoryStrip } from "./FactoryStrip";
 import { FleetBanner } from "./FleetBanner";
 import { buildFlow, type AstraFilter } from "./flow";
@@ -808,12 +814,54 @@ it("restores section choices across remounts, reveals search matches and reopens
   await expect.element(needs()).toHaveAttribute("aria-expanded", "false");
   await expect.element(done()).toHaveAttribute("aria-expanded", "true");
   await userEvent.click(screen.getByRole("button", { name: "New turn + Lineup" }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Continue from last turn's chat" }));
   expect(submit).toHaveBeenCalledExactlyOnceWith({
     action: "reopen_in_lineup",
     environmentId,
     taskId: "finished",
+    reuse_thread: true,
   });
   expect(pick).toHaveBeenCalledExactlyOnceWith("finished");
+  await userEvent.click(screen.getByRole("button", { name: "New turn + Lineup" }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Start new turn in new chat" }));
+  expect(submit).toHaveBeenLastCalledWith({
+    action: "reopen_in_lineup",
+    environmentId,
+    taskId: "finished",
+    reuse_thread: false,
+  });
+});
+
+it("lets Reopen turn choose whether to reuse the previous chat", async () => {
+  const { commands: api, submit } = commands();
+  const node = task("finished", { state: "done", status: "done", doneAt: stamp });
+  await using screen = await render(<ReopenTurn node={node} commands={api} />);
+  await userEvent.click(screen.getByRole("button", { name: "Reopen turn" }).first());
+  const popup = page.getByRole("dialog", { name: "Reopen turn" });
+  await userEvent.click(popup.getByRole("radio", { name: "Start new turn in new chat" }));
+  await userEvent.click(popup.getByRole("button", { name: "Reopen turn", exact: true }));
+  expect(submit).toHaveBeenCalledExactlyOnceWith({
+    action: "intervene_task",
+    environmentId,
+    taskId: "finished",
+    interveneAction: "reopen_turn",
+    reason: "Reopened from the task inspector",
+    reuse_thread: false,
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Reopen turn" }).first());
+  expect(popup.getByRole("radio", { name: "Continue from last turn's chat" })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  await userEvent.click(popup.getByRole("button", { name: "Reopen turn", exact: true }));
+  expect(submit).toHaveBeenLastCalledWith({
+    action: "intervene_task",
+    environmentId,
+    taskId: "finished",
+    interveneAction: "reopen_turn",
+    reason: "Reopened from the task inspector",
+    reuse_thread: true,
+  });
 });
 
 it("makes the main revert explicit and forwards the custom repair instructions", async () => {

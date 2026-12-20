@@ -236,6 +236,67 @@ function FollowUpTurn({ task, environmentId, busy, submit }: DetailsProps) {
   );
 }
 
+function ReopenLineupTurn({ task, environmentId, busy, submit }: DetailsProps) {
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  if (!open)
+    return (
+      <Button
+        fullWidth
+        label={gt`New turn + Lineup`}
+        tone="primary"
+        loading={busy}
+        onPress={() => setOpen(true)}
+      />
+    );
+  return (
+    <View className="gap-2 rounded-xl border border-primary/40 p-3">
+      <Text className="text-sm font-t3-medium">{gt`Choose the chat for the new turn`}</Text>
+      <Button
+        fullWidth
+        label={gt`Continue from last turn's chat`}
+        tone="primary"
+        disabled={busy}
+        onPress={async () => {
+          if (
+            await submit({
+              action: "reopen_in_lineup",
+              environmentId,
+              taskId: task.id,
+              reuse_thread: true,
+            })
+          )
+            setOpen(false);
+        }}
+      />
+      <Button
+        fullWidth
+        label={gt`Start new turn in new chat`}
+        tone="secondary"
+        disabled={busy}
+        onPress={async () => {
+          if (
+            await submit({
+              action: "reopen_in_lineup",
+              environmentId,
+              taskId: task.id,
+              reuse_thread: false,
+            })
+          )
+            setOpen(false);
+        }}
+      />
+      <Button
+        fullWidth
+        tone="text"
+        label={gt`Cancel`}
+        disabled={busy}
+        onPress={() => setOpen(false)}
+      />
+    </View>
+  );
+}
+
 export function FactoryTaskDetails(props: DetailsProps) {
   const gt = useGT();
   const { task, environmentId, readOnly, busy, submit, onOpen } = props;
@@ -257,17 +318,7 @@ export function FactoryTaskDetails(props: DetailsProps) {
           </Text>
         ) : null}
       </View>
-      {!readOnly && task.state === "done" ? (
-        <Button
-          fullWidth
-          label={gt`New turn + Lineup`}
-          tone="primary"
-          loading={busy}
-          onPress={() =>
-            void submit({ action: "reopen_in_lineup", environmentId, taskId: task.id })
-          }
-        />
-      ) : null}
+      {!readOnly && task.state === "done" ? <ReopenLineupTurn key={task.id} {...props} /> : null}
       {!readOnly ? <FollowUpTurn key={task.id + evictionAction(task)} {...props} /> : null}
       {task.state === "waiting_release" && task.waitOnTasks?.length ? (
         <View className="gap-2">

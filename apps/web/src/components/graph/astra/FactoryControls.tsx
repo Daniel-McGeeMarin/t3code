@@ -4,6 +4,7 @@ import type { Task } from "@t3tools/client-runtime/state/task-graph";
 import {
   ArrowRightIcon,
   BotIcon,
+  CheckIcon,
   HandIcon,
   MessageSquareIcon,
   RotateCcwIcon,
@@ -16,6 +17,7 @@ import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";
 import { Textarea } from "../../ui/textarea";
 import { Input } from "../../ui/input";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { Toggle, ToggleGroup } from "../../ui/toggle-group";
 import type { GraphCommands } from "../GraphControls";
@@ -265,27 +267,105 @@ export function NewTurnButton({
   commands: GraphCommands;
   onOpen: () => void;
 }) {
+  const [open, setOpen] = useState(false);
   if (commands.readOnly) return null;
   return (
-    <Button
-      size="xs-multiline"
-      variant="outline"
-      type="button"
-      className="min-w-0"
-      disabled={commands.busy}
-      onClick={async () => {
-        if (
-          await commands.submit({
-            action: "reopen_in_lineup",
-            taskId,
-            environmentId: commands.environmentId,
-          })
-        )
-          onOpen();
-      }}
-    >
-      New turn + Lineup
-    </Button>
+    <Menu open={open} onOpenChange={setOpen}>
+      <MenuTrigger
+        render={
+          <Button
+            size="xs-multiline"
+            variant="outline"
+            type="button"
+            className="min-w-0"
+            disabled={commands.busy}
+          />
+        }
+      >
+        New turn + Lineup
+      </MenuTrigger>
+      <MenuPopup align="start" width="content" aria-label="New turn + Lineup">
+        <MenuItem
+          closeOnClick={false}
+          disabled={commands.busy}
+          onClick={async () => {
+            if (
+              await commands.submit({
+                action: "reopen_in_lineup",
+                taskId,
+                environmentId: commands.environmentId,
+                reuse_thread: true,
+              })
+            ) {
+              setOpen(false);
+              onOpen();
+            }
+          }}
+        >
+          Continue from last turn's chat
+        </MenuItem>
+        <MenuItem
+          closeOnClick={false}
+          disabled={commands.busy}
+          onClick={async () => {
+            if (
+              await commands.submit({
+                action: "reopen_in_lineup",
+                taskId,
+                environmentId: commands.environmentId,
+                reuse_thread: false,
+              })
+            ) {
+              setOpen(false);
+              onOpen();
+            }
+          }}
+        >
+          Start new turn in new chat
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
+  );
+}
+
+function ThreadReuseChoices({
+  disabled,
+  value = true,
+  onSelect,
+}: {
+  disabled: boolean;
+  value?: boolean;
+  onSelect: (reuseThread: boolean) => void | Promise<void>;
+}) {
+  const options = [
+    [true, "Continue from last turn's chat"],
+    [false, "Start new turn in new chat"],
+  ] as const;
+  return (
+    <div role="radiogroup" aria-label="Chat for the new turn" className="grid gap-1">
+      {options.map(([reuseThread, label]) => (
+        <button
+          key={label}
+          type="button"
+          role="radio"
+          aria-checked={value === reuseThread}
+          disabled={disabled}
+          className={cn(
+            "flex min-h-9 items-center gap-2 rounded-md px-2.5 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            value === reuseThread
+              ? "bg-foreground/10 text-foreground"
+              : "text-muted-foreground hover:bg-foreground/5 hover:text-foreground",
+          )}
+          onClick={() => void onSelect(reuseThread)}
+        >
+          <CheckIcon
+            aria-hidden
+            className={cn("size-3.5 shrink-0", value !== reuseThread && "opacity-0")}
+          />
+          {label}
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -403,6 +483,7 @@ export function ReopenTurn({ node, commands }: { node: Task; commands: GraphComm
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState(initial);
   const [brief, setBrief] = useState("");
+  const [reuseThread, setReuseThread] = useState(true);
   if (node.state !== "done" && node.state !== "parked" && node.state !== "waiting_release")
     return null;
   const submit = async () => {
@@ -413,12 +494,14 @@ export function ReopenTurn({ node, commands }: { node: Task; commands: GraphComm
       taskId: node.id,
       interveneAction: "reopen_turn",
       reason: reason.trim(),
+      reuse_thread: reuseThread,
       ...(brief.trim() ? { brief: brief.trim() } : {}),
     });
     if (!result) return;
     setOpen(false);
     setReason(initial);
     setBrief("");
+    setReuseThread(true);
   };
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -444,6 +527,11 @@ export function ReopenTurn({ node, commands }: { node: Task; commands: GraphComm
           }}
         >
           <p className="text-muted-foreground">Starts a new turn on this task.</p>
+          <ThreadReuseChoices
+            value={reuseThread}
+            disabled={commands.busy}
+            onSelect={setReuseThread}
+          />
           <Input
             size="sm"
             value={reason}
