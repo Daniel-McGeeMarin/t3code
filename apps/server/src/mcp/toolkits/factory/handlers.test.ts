@@ -13,6 +13,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { HttpServerResponse } from "effect/http";
 import { TurnEndInput } from "../../../factory/AgentTools.ts";
 import * as Authority from "../../../factory/FactoryAuthority.ts";
+import { prepareHumanChat } from "../../../factory/FactoryClaims.ts";
 import { FactoryClient } from "../../../factory/FactoryClient.ts";
 import { digest } from "../../../factory/BoardProjection.ts";
 import { McpSchema, McpServer } from "effect/ai";
@@ -58,7 +59,7 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
 }) {
   const sql = yield* SqlClient.SqlClient;
   const requests: { path: string; auth: string | undefined; body: Record<string, unknown> }[] = [];
-  const control = { owned: true };
+  const control = { owned: true, state: "running", conflict: false };
   const url = yield* serveFactory((req, text) => {
     const body = JSON.parse(text || "{}");
     const path = req.url;
@@ -68,6 +69,26 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
       return send({ draining: false, ownership_uncertain: false, leases: [] });
     if (path.endsWith("/validate"))
       return send({ ownership: control.owned ? "owned" : "revoked", lease_expires_at: deadline });
+    if (path.endsWith("/reply")) {
+      if (control.conflict) return send({}, { status: 409 });
+      const task = { id: "job", title: "Example", state: "running" };
+      return send({
+        task,
+        lease: {
+          task,
+          lease_id: "next",
+          fencing_token: 18,
+          attempt_num: 3,
+          phase: "active",
+          turn: { id: "new", task_id: "job", role: "execute", turn_seq: 2, state: "active" },
+          disallowed_tools: [],
+          prior_turns: [],
+          lease_expires_at: deadline,
+        },
+      });
+    }
+    if (path === "/v1/turns/new/end")
+      return send({ task: { id: "job" }, turn_id: "new", ending: body.ending });
     if (path.endsWith("/end"))
       return send({ task: { id: "job" }, turn_id: "current", ending: body.ending });
     if (path.startsWith("/v1/tasks?")) return send({ items: [{ id: "job" }], next_cursor: null });
@@ -84,12 +105,14 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
       return send({
         id: "job",
         revision: 7,
+        state: control.state,
         repo: "example/repo",
         events: [
           { kind: "ship", payload: { merged_sha: "b".repeat(40) } },
           { kind: "release", payload: { merged_sha: "a".repeat(40) } },
         ],
-        active_agent: { thread_id: caller, environment_id: environmentId },
+        active_agent:
+          control.state === "running" ? { thread_id: caller, environment_id: environmentId } : null,
       });
     if (path.startsWith("/v1/tasks/idle?"))
       return send({ id: "idle", active_agent: null, inactive_reason: "sleeping" });
@@ -163,6 +186,7 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
     call("t3_factory_" + name, args).pipe(Effect.provide(layer));
   return {
     invoke,
+    factory,
     requests,
     bind,
     control,
@@ -171,6 +195,75 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
   };
 });
 const harness = makeHarness();
+
+it.effect("keeps live replies in turn and binds only a waiting human reply before turn_end", () =>
+  Effect.gen(function* () {
+    const { invoke, factory, requests, control, sql, bind } = yield* harness;
+    yield* bind();
+    const message = { id: "answer", text: "Continue" };
+    const prepare = prepareHumanChat(factory, sql, caller, message, 5);
+    for (const state of ["active", "launching"]) {
+      yield* sql`UPDATE factory_leases SET state=${state}`;
+      expect((yield* prepare)?.id).toBe("current");
+    }
+    expect(requests.filter((r) => r.path.startsWith("/v1/tasks/"))).toHaveLength(0);
+    yield* sql`UPDATE factory_leases SET state='stopped',receipt_json='{}',human_resumed_ordinal=3`;
+    for (const state of ["done", "parked", "running"]) {
+      control.state = state;
+      expect(yield* prepare).toBeUndefined();
+    }
+    expect(requests.some((r) => r.path.endsWith("/reply"))).toBe(false);
+    control.state = "waiting_human";
+    control.conflict = true;
+    expect(yield* prepare).toBeUndefined();
+    expect((yield* factory.binding(caller))?.state).toBe("stopped");
+    control.conflict = false;
+    expect(yield* prepare).toMatchObject({ turn_seq: 2, role: "execute" });
+    expect(requests.at(-1)).toEqual({
+      path: "/v1/tasks/job/reply",
+      auth: "Bearer worker",
+      body: {
+        message: "Continue",
+        claim_immediately: true,
+        worker_id: environmentId,
+        thread_id: caller,
+        environment_id: environmentId,
+        thread_bookmark_msg_id: "answer",
+        reuse_thread: true,
+      },
+    });
+    const binding = (yield* factory.binding(caller))!;
+    expect(binding).toMatchObject({
+      state: "active",
+      lease_id: "next",
+      fencing_token: 18,
+      attempt_num: 3,
+      human_resumed_ordinal: null,
+      receipt_json: null,
+    });
+    expect(yield* Authority.readClaim(binding)).toMatchObject({
+      previousRunOrdinal: 4,
+      turn: { thread_bookmark_msg_id: "answer" },
+    });
+    expect(yield* Authority.sessionVariables(binding, factory.client.url)).toMatchObject({
+      FACTORY_LEASE_ID: "next",
+      FACTORY_FENCING_TOKEN: "18",
+    });
+    expect(yield* factory.client.boardChanged.close).toBe(true);
+    yield* prepare;
+    expect(requests.filter((r) => r.path.endsWith("/reply"))).toHaveLength(2);
+    const result = yield* invoke("turn_end", {
+      ending: "done",
+      outcome: "completed",
+      evidence: ["verified"],
+    });
+    expect(result.structuredContent).toMatchObject({ turn_id: "new" });
+    expect(requests.at(-1)).toMatchObject({
+      path: "/v1/turns/new/end",
+      body: { lease_id: "next", fencing_token: 18 },
+    });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
 
 it.effect("routes all task tools with typed inputs and caller-bound proof", () =>
   Effect.gen(function* () {
@@ -240,6 +333,16 @@ it.effect("routes all task tools with typed inputs and caller-bound proof", () =
     expect(requests.at(-1)).toMatchObject({
       path: "/v1/tasks/job/intervene",
       body: { ...proof, action: "evict_mq", reason: "blocked", brief: "retry" },
+    });
+    yield* invoke("task_intervene", {
+      taskId: "job",
+      action: "reopen_turn",
+      reason: "retry",
+      reuse_thread: true,
+    });
+    expect(requests.at(-1)).toMatchObject({
+      path: "/v1/tasks/job/intervene",
+      body: { ...proof, action: "reopen_turn", reason: "retry", reuse_thread: true },
     });
     yield* invoke("task_create", {
       title: "Task",

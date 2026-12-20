@@ -66,6 +66,8 @@ import {
 import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as SqlClient from "effect/sql/SqlClient";
+import { FactoryAuthority } from "../factory/FactoryAuthority.ts";
+import { isHumanChat, prepareHumanChat, turnHeader } from "../factory/FactoryClaims.ts";
 import * as ThreadStages from "../factory/ThreadStages.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { canForkBusySourceNatively, isActiveRun } from "./CommandPolicy.ts";
@@ -466,6 +468,8 @@ export const layer: Layer.Layer<
     const eventSink = yield* EventSink.EventSinkV2;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const stages = yield* ThreadStages.make;
+    const factory = yield* FactoryAuthority;
+    const sql = yield* SqlClient.SqlClient;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const fileSystem = yield* FileSystem.FileSystem;
@@ -1504,6 +1508,16 @@ export const layer: Layer.Layer<
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
+      // Session credentials are compared under the provider open lock. Bind before opening.
+      const factoryTurn =
+        factory &&
+        isHumanChat(message) &&
+        !manualResume &&
+        (yield* isCurrentAttemptInStatus("starting"))
+          ? yield* prepareHumanChat(factory, sql, threadId, message, run.ordinal).pipe(
+              Effect.mapError((cause) => new ProviderTurnStartError({ runId, cause })),
+            )
+          : undefined;
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
@@ -1757,10 +1771,12 @@ export const layer: Layer.Layer<
         session.providerSession.capabilities.turns.supportsNativeGoals === true;
       const goalCommand = goalDriver && parseGoalCommand(providerMessage) !== null;
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
-      const userText =
+      const requestBody =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? messageText
           : `${messageText}\n\n${outputInstructions(run.outputSchema)}`;
+      const userText =
+        factoryTurn && !slashCommand ? `${turnHeader(factoryTurn)}\n${requestBody}` : requestBody;
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(
         run,

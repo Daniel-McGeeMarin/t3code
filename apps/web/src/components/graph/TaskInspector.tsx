@@ -809,7 +809,7 @@ export function TaskInspector({
         {preparing && !readOnly && (
           <AgentControls external={false} node={node} commands={commands} agent={agent} />
         )}
-        <TurnHistory task={node} environmentId={environmentId} onOpen={onOpen} />
+        <TurnHistory task={node} environmentId={environmentId} onOpen={(ref) => onOpen(ref)} />
         {owner ? (
           <AgentControls external node={node} commands={commands} agent={agent} />
         ) : !readOnly && !done ? (

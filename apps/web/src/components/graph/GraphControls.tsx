@@ -49,6 +49,7 @@ export interface GraphCommands {
   readonly environmentId: EnvironmentId;
   readonly readOnly: boolean;
   readonly busy: boolean;
+  readonly dismissEmergency: (taskId: string, dismissed?: boolean) => Promise<boolean>;
   readonly submit: (input: FactoryGraphAction) => Promise<FactoryGraphActionResult | null>;
 }
 export type Creation =

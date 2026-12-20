@@ -1,3 +1,4 @@
+import { useThreadMessageJump, highlightThreadMessage } from "../../lib/threadMessageJump";
 import { readAloudController } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
 import { readAloudSourceAt } from "../../speech/readAloudHighlight";
@@ -368,6 +369,7 @@ interface MessagesTimelineProps {
   /** Composer space to center the empty state against; held steady through collapse. */
   emptyPlaceholderInset: number;
   topFadeEnabled?: boolean;
+  turnDividers?: ReadonlyMap<string, string>;
   historyControls?: MessagesTimelineHistoryControls | undefined;
   findExpanded?: boolean;
   findQuery?: string;
@@ -481,6 +483,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   emptyPlaceholderInset,
   topFadeEnabled = false,
   historyControls,
+  turnDividers,
 }: MessagesTimelineProps) {
   const windowsHost =
     useAtomValue(serverEnvironment.configValueAtom(activeThreadEnvironmentId))?.environment.platform
@@ -643,6 +646,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const toolCallVisibility =
     findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
+  const jump = useThreadMessageJump((state) =>
+    state.pending?.threadKey === listIdentityKey ? state.pending : null,
+  );
+  const highlighted = useThreadMessageJump((state) =>
+    state.highlighted?.threadKey === listIdentityKey ? state.highlighted.messageId : null,
+  );
   const revealedMessageId = citationRequest?.citation.messageId ?? null;
   // Imported turns and post-steer work fold under synthetic keys, not the entries' run ids.
   const findFoldRunIds = findActive
@@ -901,6 +910,73 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onManualNavigation: navigateTimeline,
   });
   const [findListReady, setFindListReady] = useState(false);
+  const pinnedId = jump?.messageId ?? highlighted;
+  const pinnedRowKey = pinnedId
+    ? rows.find((row) => row.kind === "message" && row.message.id === pinnedId)?.id
+    : undefined;
+  const loadTarget = useStableCallback((messageId: string) =>
+    historyControls?.onLoadEarlier(messageId),
+  );
+  const canPage = !!historyControls && !historyControls.loading && !historyControls.error;
+  const requestedPage = useRef<typeof jump>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- request older pages through the bookmark, including deferred turns
+  useEffect(() => {
+    if (!jump || pinnedRowKey || !canPage || requestedPage.current === jump) return;
+    if (
+      timelineEntries.some(
+        (entry) => entry.kind === "message" && entry.message.id === jump.messageId,
+      )
+    )
+      return;
+    // A targeted load fetches the page around the message, even across a gap.
+    requestedPage.current = jump;
+    loadTarget(jump.messageId);
+  }, [jump, pinnedRowKey, canPage, timelineEntries, loadTarget]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- wait for LegendList to mount the pinned row after restoring the thread
+  useEffect(() => {
+    if (
+      !jump ||
+      !pinnedRowKey ||
+      !findListReady ||
+      restoringThreadPosition ||
+      !timelineViewportElement
+    )
+      return;
+    const list = listRef.current;
+    if (!list) return;
+    viewportRef.current?.navigate({ releasesFollow: true });
+    let cancelled = false;
+    void list
+      .scrollToKey({ key: pinnedRowKey, viewPosition: 0.5, animated: !prefersReducedMotion })
+      .then(() => {
+        if (
+          cancelled ||
+          list !== listRef.current ||
+          useThreadMessageJump.getState().pending !== jump
+        )
+          return;
+        const target = timelineViewportElement.querySelector<HTMLElement>(
+          `[data-message-id="${CSS.escape(jump.messageId)}"]`,
+        );
+        if (!target) return;
+        target.scrollIntoView({
+          behavior: prefersReducedMotion ? "instant" : "smooth",
+          block: "center",
+        });
+        highlightThreadMessage(jump);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    jump,
+    pinnedRowKey,
+    listRef,
+    findListReady,
+    restoringThreadPosition,
+    timelineViewportElement,
+    prefersReducedMotion,
+  ]);
   const handleListLoad = () => {
     onCitationListLoad();
     setFindListReady(true);
@@ -924,6 +1000,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     ...(firstMessageRow ? [firstMessageRow.id] : []),
     ...(lastMessageRow && lastMessageRow !== firstMessageRow ? [lastMessageRow.id] : []),
     ...(citationAlwaysRender?.keys ?? []),
+    ...(pinnedRowKey ? [pinnedRowKey] : []),
     ...(fullscreenAppRowId === null ? [] : [fullscreenAppRowId]),
     ...new Set(
       [...playingAudioRows].filter(([audio]) => audio.isConnected).map(([, rowId]) => rowId),
@@ -1675,7 +1752,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
           data-timeline-root="true"
         >
           <AudioPreviewUnmountContext value={onAudioUnmount}>
-            <TimelineRowContent row={item} />
+            <TimelineRowContent
+              row={item}
+              divider={item.kind === "message" ? turnDividers?.get(item.message.id) : undefined}
+              highlighted={item.kind === "message" && item.message.id === highlighted}
+            />
           </AudioPreviewUnmountContext>
         </div>
       </div>
@@ -1684,6 +1765,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const listExtraData = {
     identity: listIdentityKey,
     rowCount: rows.length,
+    turnDividers,
+    highlighted,
     sharedState,
     gapRowsKey,
     gapLoading: gapSeamsByRow.size > 0 && historyLoading,
@@ -1786,7 +1869,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
               renderItem={renderItem}
               estimatedItemSize={90}
               initialScrollAtEnd={
-                !findActive && citationRequest === null && rememberedPosition?.atEnd !== false
+                !pinnedId &&
+                !findActive &&
+                citationRequest === null &&
+                rememberedPosition?.atEnd !== false
               }
               // Legend needs a data refresh to mount new pins without a scroll event.
               dataVersion={`${readyCitationRequest?.key ?? listIdentityKey}:${alwaysRenderKeys.join(",")}`}
@@ -1795,6 +1881,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
               contentInsetEndAdjustment={anchoredEndSpace ? contentInsetEndAdjustment : 0}
               maintainScrollAtEnd={
+                pinnedId ||
                 citationPositioning ||
                 (restoringThreadPosition && rememberedPosition?.atEnd === false) ||
                 anchoredEndSpace ||
@@ -1808,7 +1895,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               // A restore owns the scroll position until it lands. Anchoring would
               // move it for the previous thread's header as the list swaps threads.
               maintainVisibleContentPosition={
-                findActive || citationPositioning || restoringThreadPosition
+                pinnedId || findActive || citationPositioning || restoringThreadPosition
                   ? false
                   : maintainVisibleContentPosition
               }
@@ -1999,7 +2086,15 @@ function getItemType(item: MessagesTimelineRow) {
     : `message:${item.message.id}`;
 }
 
-const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
+const TimelineRowContent = memo(function TimelineRowContent({
+  row,
+  divider,
+  highlighted,
+}: {
+  row: TimelineRow;
+  divider: string | undefined;
+  highlighted: boolean;
+}) {
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
   const isWorkLogEvent =
     row.kind === "event" &&
@@ -2046,7 +2141,16 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
         row.kind === "message" || row.kind === "assistant-meta" ? row.message.id : undefined
       }
       data-message-role={row.kind === "message" ? row.message.role : undefined}
+      data-jump-highlighted={highlighted || undefined}
     >
+      {divider ? (
+        <div
+          data-turn-divider=""
+          className="my-4 flex items-center gap-3 text-2xs font-medium text-muted-foreground tabular-nums before:h-px before:flex-1 before:bg-border/60 after:h-px after:flex-1 after:bg-border/60"
+        >
+          {divider}
+        </div>
+      ) : null}
       {isWorkLogRow ? (
         <WorkLogBlock
           continues={row.continuesWorkLog}

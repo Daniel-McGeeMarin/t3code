@@ -43,7 +43,8 @@ export const FactoryToolkit = Toolkit.make(
   }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("t3_factory_task_intervene", {
     ...shared,
-    description: "Intervene in a Factory task with a reason and optional brief.",
+    description:
+      "Intervene in a Factory task with a reason and optional brief. For reopen_turn, set reuse_thread to continue in the previous chat.",
     parameters: Inputs.TaskInterveneInput,
   }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("t3_factory_task_create", {

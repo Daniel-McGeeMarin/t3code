@@ -4,6 +4,11 @@ import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
+import { HttpServerResponse } from "effect/http";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import { FactoryClient } from "./FactoryClient.ts";
+import * as Authority from "./FactoryAuthority.ts";
+import { serveFactory } from "./factory.testkit.ts";
 import * as PipelineHealth from "./PipelineHealth.ts";
 
 const item = (key: string, severity: string, extra: object = {}) => ({
@@ -53,6 +58,34 @@ const setup = Effect.gen(function* () {
 });
 
 it.layer(NodeServices.layer)("pipeline health", (it) => {
+  it.effect("prefers the shared report and falls back to disk only for a missing endpoint", () =>
+    Effect.gen(function* () {
+      const { start, write } = yield* setup;
+      const now = "2026-12-16T14:20:00Z";
+      yield* write(report(now, [item("local", "warn")]));
+      const calls: string[] = [];
+      let status = 200;
+      const url = yield* serveFactory((req) => {
+        calls.push([req.method, req.url, req.headers.authorization].join(" "));
+        return HttpServerResponse.jsonUnsafe(
+          { report: { ok: false, items: [item("remote", "critical")] }, updated_at: now },
+          { status },
+        );
+      });
+      const authority = yield* Authority.make(new FactoryClient(url, "worker"), "test");
+      const read = Effect.flatMap(
+        start.pipe(Effect.provideService(Authority.FactoryAuthority, authority)),
+        (health) => health.read(now),
+      );
+      expect(yield* read).toMatchObject({ updatedAt: now, items: [{ key: "remote" }] });
+      expect(calls).toEqual(["GET /v1/ops/pipeline-health Bearer worker"]);
+      status = 404;
+      expect((yield* read).items[0]?.key).toBe("local");
+      status = 503;
+      expect((yield* read).items[0]?.key).toBe("pipeline_health_malformed");
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+  );
+
   it.effect("reads a missing file as healthy and writes nothing", () =>
     Effect.gen(function* () {
       const { fileSystem, health, seenPath } = yield* setup;

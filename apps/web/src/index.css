@@ -2985,3 +2985,24 @@ code {
     opacity: 0.48;
   }
 }
+
+[data-jump-highlighted] {
+  border-radius: 0.625rem;
+  background-color: color-mix(in oklab, var(--color-info-foreground) 12%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-jump-highlighted] {
+    animation: thread-message-jump 1.5s ease-out forwards;
+  }
+}
+
+@keyframes thread-message-jump {
+  0%,
+  100% {
+    background-color: transparent;
+  }
+  20% {
+    background-color: color-mix(in oklab, var(--color-info-foreground) 14%, transparent);
+  }
+}

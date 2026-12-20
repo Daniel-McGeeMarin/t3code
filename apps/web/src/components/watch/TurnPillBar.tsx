@@ -10,7 +10,7 @@ import type { EnvironmentId, FactoryWaitFor, ScopedThreadRef } from "@t3tools/co
 import { ChevronDownIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "../../lib/utils";
-import { TurnTimeline } from "../graph/astra/TaskRun";
+import { TurnTimeline, useViewedTurn } from "../graph/astra/TaskRun";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 
 type Run = TaskRun & {
@@ -48,17 +48,11 @@ export function TurnPillBar({
   task: Run;
   environmentId: EnvironmentId;
   current?: ScopedThreadRef | undefined;
-  onOpen?: (ref: ScopedThreadRef) => void;
+  onOpen?: (ref: ScopedThreadRef, bookmark?: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
   const turns = orderedTurns(task);
-  const viewed =
-    current &&
-    turns.findLast(
-      (turn) =>
-        turn.threadId === current.threadId &&
-        (turn.environmentId ?? environmentId) === current.environmentId,
-    );
+  const viewed = useViewedTurn(turns, environmentId, current);
   const active = task.activeAgent ?? activeTurn(task);
   const turn = viewed ?? active;
   const human = current && !turns.length;
@@ -138,9 +132,10 @@ export function TurnPillBar({
           environmentId={environmentId}
           current={current}
           className="-mx-1 max-h-[min(50dvh,22rem)] overflow-y-auto"
-          onOpen={(ref) => {
+          onOpen={(ref, bookmark) => {
             setOpen(false);
-            onOpen(ref);
+            if (bookmark) onOpen(ref, bookmark);
+            else onOpen(ref);
           }}
         />
       </PopoverPopup>

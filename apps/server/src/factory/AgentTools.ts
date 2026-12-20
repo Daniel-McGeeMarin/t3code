@@ -134,6 +134,7 @@ export const TaskInterveneInput = Schema.Struct({
   action: Schema.Literals(["evict_mq", "evict_main", "reopen_turn", "unpause"]),
   reason: text,
   brief: optional(text),
+  reuse_thread: optional(Schema.Boolean),
 });
 export const TaskCreateInput = Schema.Struct({
   title: text,

@@ -1,5 +1,4 @@
 import { HttpServerResponse } from "effect/http";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Authority from "./FactoryAuthority.ts";
 import { FactoryClient } from "./FactoryClient.ts";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -3683,6 +3682,8 @@ it.effect(
               escalated: 1,
               unlaunchableCount: 3,
             });
+          case "GET /v1/ops/pipeline-health":
+            return send({ report: null, updated_at: null });
           case "GET /v1/health/factory":
             if (offline) {
               return send({}, { status: 503 });
@@ -3706,7 +3707,7 @@ it.effect(
           case "PATCH /v1/tasks/eng":
             return send({ ...running.task, autonomy: "human" });
           case "POST /v1/tasks/decide/reply":
-          case "POST /v1/tasks/eng/emergency/dismiss":
+          case "POST /v1/tasks/eng/dismiss-emergency":
           case "POST /v1/providers/main":
           case "POST /v1/founder-overrides/request/resolve":
           case "POST /v1/tasks/eng/wake":
@@ -3716,16 +3717,15 @@ it.effect(
             return send({}, { status: 404 });
         }
       });
+      const authority = yield* Authority.make(
+        new FactoryClient(url + "/", "worker"),
+        environmentId,
+        1,
+        environmentId,
+        new FactoryClient(url, "operator"),
+      );
       const { ops, tools, options, writes, sql, config } = yield* setup.pipe(
-        Effect.provide(Authority.layer),
-        Effect.provideService(HostProcess.Environment, {
-          GRAPHIDE_FACTORY_URL: url + "/",
-          GRAPHIDE_FACTORY_TOKEN: "worker",
-          GRAPHIDE_FACTORY_OPERATOR_TOKEN: "operator",
-        }),
-        Effect.provideService(ServerEnvironmentIdentity, {
-          getEnvironmentId: Effect.succeed(environmentId),
-        }),
+        Effect.provideService(Authority.FactoryAuthority, authority),
       );
       options.peers = [
         {
@@ -3843,7 +3843,8 @@ it.effect(
           q: "past",
         })).items.map((n) => n.id),
       ).toEqual(["past-new", "past"]);
-      expect(requests).toHaveLength(5);
+      expect(requests.filter((r) => r.path === "GET /v1/ops/pipeline-health")).toHaveLength(1);
+      expect(requests).toHaveLength(6);
       expect(requests.every((r) => r.auth === "Bearer worker")).toBe(true);
       const decode = Schema.decodeUnknownEffect(FactoryGraphAction);
       const change = {
@@ -3871,7 +3872,12 @@ it.effect(
           "tasks/decide/reply",
           { message: "go\nafter review" },
         ],
-        [{ action: "dismiss_emergency", taskId: "eng" }, "tasks/eng/emergency/dismiss", {}],
+        [{ action: "dismiss_emergency", taskId: "eng" }, "tasks/eng/dismiss-emergency", {}],
+        [
+          { action: "dismiss_emergency", taskId: "eng", dismissed: false },
+          "tasks/eng/dismiss-emergency",
+          { dismissed: false },
+        ],
         [
           { action: "provider_action", providerId: "main", providerAction: "pause" },
           "providers/main",
@@ -3886,6 +3892,17 @@ it.effect(
           { action: "wake_task", taskId: "eng", message: "retry" },
           "tasks/eng/wake",
           { message: "retry" },
+        ],
+        [
+          {
+            action: "intervene_task",
+            taskId: "eng",
+            interveneAction: "reopen_turn",
+            reason: "retry",
+            reuse_thread: false,
+          },
+          "tasks/eng/intervene",
+          { action: "reopen_turn", reason: "retry", reuse_thread: false },
         ],
         [
           { action: "intervene_task", taskId: "eng", interveneAction: "evict_mq", reason: "fix" },

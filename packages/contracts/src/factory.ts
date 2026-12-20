@@ -1115,6 +1115,7 @@ export const FactoryGraphAction = Schema.Union([
   Schema.Struct({
     environmentId: EnvironmentId,
     action: Schema.Literal("dismiss_emergency"),
+    dismissed: Schema.optionalKey(Schema.Boolean),
     taskId: nodeId,
   }),
   Schema.Struct({
@@ -1138,11 +1139,13 @@ export const FactoryGraphAction = Schema.Union([
   Schema.Struct({
     environmentId: EnvironmentId,
     action: Schema.Literal("reopen_in_lineup"),
+    reuse_thread: Schema.optionalKey(Schema.Boolean),
     taskId: nodeId,
   }),
   Schema.Struct({
     environmentId: EnvironmentId,
     action: Schema.Literal("intervene_task"),
+    reuse_thread: Schema.optionalKey(Schema.Boolean),
     taskId: nodeId,
     interveneAction: Schema.Literals(["evict_mq", "evict_main", "reopen_turn", "unpause"]),
     reason: Schema.NonEmptyString,

@@ -41,5 +41,7 @@ export function useGraphCommands(
     }
     return null;
   };
-  return { environmentId, busy, readOnly, submit };
+  const dismissEmergency = async (taskId: string, dismissed = true) =>
+    (await submit({ environmentId, action: "dismiss_emergency", taskId, dismissed })) !== null;
+  return { environmentId, busy, readOnly, submit, dismissEmergency };
 }

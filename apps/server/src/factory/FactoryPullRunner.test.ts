@@ -521,12 +521,15 @@ it.effect("withholds worker credentials from plan turns", () =>
     const plan = { ...b, lease_json: JSON.stringify({ ...lease, disallowed_tools: ["ship"] }) };
     expect(yield* Authority.sessionVariables(plan, factory.client.url)).toBeUndefined();
     const vars = yield* Authority.sessionVariables(b, factory.client.url);
+    const urlKey = Object.keys(vars ?? {}).find((key) => key.endsWith("FACTORY_URL"));
+    expect(urlKey).toBeDefined();
+    const prefix = urlKey!.slice(0, -3);
     const env = {
-      GRAPHIDE_FACTORY_URL: factory.client.url,
-      GRAPHIDE_FACTORY_TOKEN: "worker-secret",
+      [urlKey!]: factory.client.url,
+      [prefix + "TOKEN"]: "worker-secret",
       PATH: "/bin",
     };
-    const serverEnv = { ...env, GRAPHIDE_FACTORY_OPERATOR_TOKEN: "operator-secret" };
+    const serverEnv = { ...env, [prefix + "OPERATOR_TOKEN"]: "operator-secret" };
     const inherited = { ...serverEnv, FACTORY_INCIDENT_KEY: "previous" };
     expect(yield* sessionEnvironment({ ...inherited, ...vars })).toEqual({ PATH: "/bin" });
     expect(
@@ -650,7 +653,7 @@ it.effect("launches a repo-less human task in scratch without checking a worktre
     };
     yield* launcher(repoLessHuman);
     expect(checked).toBe(false);
-    expect(firstLine).toBe("Factory turn 2 · execute");
+    expect(firstLine).toBe("[Factory Turn 2 · execute · task example · lease active]");
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 

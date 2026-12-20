@@ -288,7 +288,7 @@ function TaskRow({
           <TurnTimeline
             task={task}
             environmentId={commands.environmentId}
-            onOpen={onOpenChat}
+            onOpen={(ref) => onOpenChat(ref)}
             className="mx-4 max-w-lg border-s border-border ps-3 pb-3"
           />
         )}

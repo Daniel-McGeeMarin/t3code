@@ -1,3 +1,6 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { useThreadMessageJump } from "../../../lib/threadMessageJump";
+import { TurnPillBar } from "../../watch/TurnPillBar";
 import { graphIndex, type Task } from "@t3tools/client-runtime/state/task-graph";
 import {
   EnvironmentId,
@@ -164,7 +167,13 @@ const health: FactoryHealth = {
 
 function commands(readOnly = false) {
   const submit = vi.fn(async (_input: FactoryGraphAction) => ({ environmentId, nodeId: "raised" }));
-  const graphCommands: GraphCommands = { environmentId, busy: false, readOnly, submit };
+  const graphCommands: GraphCommands = {
+    environmentId,
+    busy: false,
+    readOnly,
+    submit,
+    dismissEmergency: vi.fn(),
+  };
   return { submit, commands: graphCommands };
 }
 
@@ -261,6 +270,7 @@ it("shows the question without letting a read-only viewer answer it", async () =
 it("keeps an emergency on the HUD until a person dismisses it, whatever the task says", async () => {
   const onOpen = vi.fn();
   const onDismiss = vi.fn(async () => true);
+  const onOpenGraph = vi.fn();
   // The agent already called the task done. The alert is not its to clear.
   const fire = snapshot({
     state: "done",
@@ -269,7 +279,14 @@ it("keeps an emergency on the HUD until a person dismisses it, whatever the task
   });
   await using screen = await render(
     <ul className="w-72">
-      <EmergencyPill task={fire} canDismiss busy={false} onOpen={onOpen} onDismiss={onDismiss} />
+      <EmergencyPill
+        task={fire}
+        onOpenGraph={onOpenGraph}
+        canDismiss
+        busy={false}
+        onOpen={onOpen}
+        onDismiss={onDismiss}
+      />
     </ul>,
   );
 
@@ -286,16 +303,12 @@ it("keeps an emergency on the HUD until a person dismisses it, whatever the task
   expect(onOpen).toHaveBeenCalledOnce();
   expect(onDismiss).not.toHaveBeenCalled();
 
-  await userEvent.click(
-    screen.getByRole("button", { name: "Emergency actions for Checkout returns errors" }),
-  );
-  const menu = page.getByRole("dialog", { name: "Emergency actions" });
-  await expect
-    .element(menu.getByText("Clears alert HUD only; underlying task continues."))
-    .toBeVisible();
-  await userEvent.click(menu.getByRole("button", { name: "Mitigated / Dismiss" }));
+  await userEvent.click(screen.getByRole("button", { name: "Open task in Factory" }));
+  expect(onOpenGraph).toHaveBeenCalledOnce();
+  expect(onDismiss).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Mitigated / Dismiss" }));
   expect(onDismiss).toHaveBeenCalledOnce();
-  await expect.element(menu).not.toBeInTheDocument();
+  expect(onOpen).toHaveBeenCalledOnce();
 });
 
 it("leaves the dismiss to an operator", async () => {
@@ -312,10 +325,7 @@ it("leaves the dismiss to an operator", async () => {
     </ul>,
   );
 
-  await userEvent.click(
-    screen.getByRole("button", { name: "Emergency actions for Checkout returns errors" }),
-  );
-  await expect.element(page.getByRole("button", { name: "Mitigated / Dismiss" })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "Mitigated / Dismiss" })).toBeDisabled();
   expect(onDismiss).not.toHaveBeenCalled();
 });
 
@@ -326,6 +336,7 @@ it("lists a task's turns in order and jumps to the chat of the one picked", asyn
     turn(1, "plan", {
       environmentId: EnvironmentId.make("other"),
       threadId: ThreadId.make("thread-2"),
+      threadBookmarkMsgId: "first",
     }),
     turn(2, "execute", { state: "active", ending: null }),
   ];
@@ -349,10 +360,61 @@ it("lists a task's turns in order and jumps to the chat of the one picked", asyn
   await expect.element(screen.getByRole("button", { name: /^Turn #3 review/ })).toBeDisabled();
 
   await userEvent.click(screen.getByRole("button", { name: /^Turn #1 plan/ }));
-  expect(onOpen).toHaveBeenCalledExactlyOnceWith({
-    environmentId: EnvironmentId.make("other"),
-    threadId: ThreadId.make("thread-2"),
+  const ref = { environmentId: EnvironmentId.make("other"), threadId: ThreadId.make("thread-2") };
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(ref, "first");
+  expect(useThreadMessageJump.getState().pending).toEqual({
+    threadKey: scopedThreadKey(ref),
+    messageId: "first",
   });
+});
+
+it("selects the picked turn when two bookmarks share the open chat", async () => {
+  const current = { environmentId, threadId: ThreadId.make("same") };
+  const onOpen = vi.fn();
+  const turns = [
+    turn(1, "plan", { ...current, threadBookmarkMsgId: "plan" }),
+    turn(2, "execute", {
+      ...current,
+      threadBookmarkMsgId: "execute",
+      state: "active",
+      ending: null,
+    }),
+  ];
+  await using screen = await render(
+    <TurnPillBar
+      task={{ turns }}
+      current={current}
+      environmentId={environmentId}
+      onOpen={onOpen}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: /T2 · execute/ }));
+  await userEvent.click(page.getByRole("button", { name: /Turn #1 plan/ }));
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(current, "plan");
+  expect(useThreadMessageJump.getState().pending).toEqual({
+    threadKey: scopedThreadKey(current),
+    messageId: "plan",
+  });
+  await expect.element(screen.getByRole("button", { name: /T1 · plan/ })).toBeVisible();
+  await screen.rerender(
+    <TurnPillBar
+      task={{
+        turns: [
+          ...turns,
+          turn(3, "repair", {
+            ...current,
+            threadBookmarkMsgId: "next",
+            state: "active",
+            ending: null,
+          }),
+        ],
+      }}
+      current={current}
+      environmentId={environmentId}
+      onOpen={onOpen}
+    />,
+  );
+  await expect.element(screen.getByRole("button", { name: /T3 · repair/ })).toBeVisible();
 });
 
 it("says a provider outage once for the fleet, with its controls", async () => {

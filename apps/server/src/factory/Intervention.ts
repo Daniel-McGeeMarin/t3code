@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { ProcessRunner } from "../processRunner.ts";
-import type { API, FactoryClient } from "./FactoryClient.ts";
+import type { Intervention, FactoryClient } from "./FactoryClient.ts";
 import { mergedSha } from "./FactoryProjection.ts";
 import { makeLaunchDefaults } from "./GraphActions.ts";
 import { encodeJson, FactoryError, invalid } from "./ThreadLedger.ts";
@@ -29,8 +29,10 @@ export const makeIntervention = Effect.gen(function* () {
   return Effect.fn("Factory.intervene")(function* (
     client: FactoryClient,
     taskId: string,
-    body: API["Intervene"],
+    body: Intervention,
   ) {
+    if (body.reuse_thread !== undefined && body.action !== "reopen_turn")
+      return yield* invalid("Only reopen_turn can reuse a thread.");
     if (!command || body.action !== "evict_main") return yield* client.interveneTask(taskId, body);
 
     const task = yield* client.inspectTask(taskId);

@@ -1,6 +1,7 @@
 import type { FactoryEmergencyPhase, FactoryTurnEnding, FactoryWaitFor } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest } from "effect/http";
+import * as Latch from "effect/Latch";
 import * as Schema from "effect/Schema";
 import type { components, operations } from "./generated/factory-types.ts";
 import { FactoryError } from "./ThreadLedger.ts";
@@ -45,6 +46,8 @@ export type Claim = Omit<API["ClaimResponse"], "task" | "turn" | "prior_turns" |
   task: Task;
   turn: Turn;
   prior_turns: Turn[];
+  shipping_allowed?: boolean;
+  boot_generation?: number;
 };
 export type Heartbeat = API["HeartbeatV3"] &
   API["ValidateLease"] & {
@@ -87,7 +90,18 @@ export function taskWait(wait: FactoryWaitFor): API["WaitFor"] {
 const id = encodeURIComponent;
 const isFactoryError = Schema.is(FactoryError);
 
+export type Intervention = Wire["Intervene"] & { reuse_thread?: boolean };
+type DirectReply = {
+  claim_immediately: true;
+  worker_id: string;
+  thread_id: string;
+  environment_id: string;
+  thread_bookmark_msg_id: string;
+  reuse_thread: true;
+};
+
 export class FactoryClient {
+  readonly boardChanged = Latch.makeUnsafe();
   readonly url: string;
   readonly #token: string;
   constructor(url: string, token: string) {
@@ -171,7 +185,7 @@ export class FactoryClient {
   wakeTask(task: string, body: Wire["WakeTask"] = {}) {
     return this.request<Wire["WakeResponse"]>(`tasks/${id(task)}/wake`, body);
   }
-  interveneTask(task: string, body: Wire["Intervene"]) {
+  interveneTask(task: string, body: Intervention) {
     return this.request<Wire["InterveneResponse"]>(`tasks/${id(task)}/intervene`, body);
   }
   createTask(body: NewTask) {
@@ -180,14 +194,17 @@ export class FactoryClient {
   endTurn(turnId: string, body: TurnEnd & LeaseProof) {
     return this.request<TurnResult>(`turns/${id(turnId)}/end`, body);
   }
-  replyTask(task: string, body: Wire["TaskReply"]) {
-    return this.request<Wire["ReplyResponse"]>(`tasks/${id(task)}/reply`, body);
+  replyTask(task: string, body: Wire["TaskReply"] | (Wire["TaskReply"] & DirectReply)) {
+    return this.request<Wire["ReplyResponse"] | { task: Task; lease: Claim }>(
+      `tasks/${id(task)}/reply`,
+      body,
+    );
   }
   alarmAction(task: string, body: Wire["AlarmAction"]) {
     return this.request<Wire["AlarmResponse"]>(`tasks/${id(task)}/alarm`, body);
   }
-  dismissEmergency(task: string) {
-    return this.request<Wire["DismissResponse"]>(`tasks/${id(task)}/emergency/dismiss`, {});
+  dismissEmergency(task: string, body: { dismissed?: boolean } = {}) {
+    return this.request<Wire["DismissResponse"]>(`tasks/${id(task)}/dismiss-emergency`, body);
   }
   createFounderOverride(body: Override) {
     return this.request<OverrideResult>("founder-overrides", body);
@@ -222,6 +239,9 @@ export class FactoryClient {
       if (value !== undefined) query.set(key, String(value));
     const suffix = query.toString();
     return this.request<Graph>(`graph${suffix ? "?" + suffix : ""}`);
+  }
+  pipelineHealth() {
+    return this.request<{ report: unknown; updated_at: string | null }>("ops/pipeline-health");
   }
   health() {
     return this.request<Wire["Health"]>("health/factory");

@@ -33,6 +33,7 @@ import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { requestThreadMessageJump } from "../../lib/threadMessageJump";
 import { environmentThreadDetails } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { RevertConfirmHost, openRevertConfirm } from "./ChatOverlayHosts";
@@ -278,6 +279,45 @@ function setup({ scheduledTasks = [] as ReadonlyArray<{ id: string; title: strin
 
 const TASK_ID = ScheduledTaskId.make("task-1");
 const AUTOMATION_PROMPT = "Triage the inbox\n\nLabel every new issue and close duplicates.";
+
+it("reveals and highlights bookmarked messages before and after opening the chat", async () => {
+  const props = baseProps();
+  const entries = Array.from({ length: 80 }, (_, index) =>
+    message("Prompt " + index, {}, "m-" + index),
+  );
+  const turnDividers = new Map([
+    ["m-12", "Turn 2 · execute"],
+    ["m-65", "Turn 3 · repair"],
+  ]);
+  requestThreadMessageJump(props.routeThreadKey, "m-12");
+  const onLoadEarlier = vi.fn();
+  await using screen = await renderTimeline(entries.slice(40), {
+    ...props,
+    turnDividers,
+    historyControls: { hasMoreHistory: true, loading: false, error: null, onLoadEarlier },
+  });
+  await vi.waitFor(() => expect(onLoadEarlier).toHaveBeenCalledWith("m-12"));
+  await screen.rerender(
+    <MessagesTimeline {...props} timelineEntries={entries} turnDividers={turnDividers} />,
+  );
+  const highlighted = () => screen.container.querySelector<HTMLElement>("[data-jump-highlighted]");
+  const expectVisible = async (id: string) =>
+    vi.waitFor(
+      () => {
+        expect(highlighted()?.dataset.messageId).toBe(id);
+        const viewport = props.listRef.current!.getScrollableNode()!.getBoundingClientRect();
+        const row = highlighted()!.getBoundingClientRect();
+        expect(row.top).toBeGreaterThanOrEqual(viewport.top);
+        expect(row.bottom).toBeLessThanOrEqual(viewport.bottom);
+      },
+      { timeout: 5000 },
+    );
+  await expectVisible("m-12");
+  expect(highlighted()?.querySelector("[data-turn-divider]")?.textContent).toBe("Turn 2 · execute");
+  await act(async () => requestThreadMessageJump(props.routeThreadKey, "m-65"));
+  await expectVisible("m-65");
+  expect(highlighted()?.querySelector("[data-turn-divider]")?.textContent).toBe("Turn 3 · repair");
+});
 
 it("opens Edit on the first destination prompt and only offers a conversation rewind", async () => {
   const props = baseProps();

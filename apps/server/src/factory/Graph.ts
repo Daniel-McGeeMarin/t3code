@@ -758,6 +758,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         yield* interveneTask(client, taskId, {
           action: "reopen_turn",
           reason: "New turn from Lineup",
+          ...(input.reuse_thread === undefined ? {} : { reuse_thread: input.reuse_thread }),
         });
         yield* lineup((roster) => {
           const next = readdToRoster(roster, key);
@@ -776,6 +777,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       } else {
         yield* interveneTask(client, taskId, {
           action: input.interveneAction,
+          ...(input.reuse_thread === undefined ? {} : { reuse_thread: input.reuse_thread }),
           reason: input.reason,
           ...(input.brief ? { brief: input.brief } : {}),
         });

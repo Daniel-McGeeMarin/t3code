@@ -34,7 +34,9 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
-import { HttpServer } from "effect/http";
+import { HttpServer, HttpServerResponse } from "effect/http";
+import { prepareHumanChat } from "../factory/FactoryClaims.ts";
+import { deadline, serveFactory } from "../factory/factory.testkit.ts";
 
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -979,10 +981,28 @@ function runBrowserAccessScenario(input: {
 it.effect("reopens a cached provider only when its Factory credentials change", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const factory = yield* Authority.make(
-      new FactoryClient("https://example.invalid", "test"),
-      "test",
-    );
+    const url = yield* serveFactory((request) => {
+      const task = { id: "task", state: "running", title: "Example" };
+      return HttpServerResponse.jsonUnsafe(
+        request.url.endsWith("/reply")
+          ? {
+              task,
+              lease: {
+                task,
+                phase: "active",
+                lease_id: "third",
+                fencing_token: 3,
+                attempt_num: 2,
+                lease_expires_at: deadline,
+                turn: { id: "new", role: "execute", task_id: task.id, turn_seq: 2 },
+                disallowed_tools: [],
+                prior_turns: [],
+              },
+            }
+          : { ...task, state: "waiting_human" },
+      );
+    });
+    const factory = yield* Authority.make(new FactoryClient(url, "worker"), "test");
     const state = yield* Ref.make(emptyState);
     const opened: (Record<string, string> | undefined)[] = [];
     const beforeOpen = () =>
@@ -1029,7 +1049,8 @@ it.effect("reopens a cached provider only when its Factory credentials change", 
       assert.equal((yield* Effect.flip(unsafeOpen))._tag, "ProviderSessionOpenError");
       const running = yield* open;
       assert.strictEqual(yield* open, running);
-      yield* bind("third", 3, false);
+      yield* sql`UPDATE factory_leases SET state='stopped' WHERE thread_id=${threadId}`;
+      yield* prepareHumanChat(factory, sql, threadId, { id: "answer", text: "Proceed" }, 2);
       yield* open;
       yield* bind("last", 4, true);
       yield* open;

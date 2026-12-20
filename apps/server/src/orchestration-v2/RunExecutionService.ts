@@ -1,4 +1,5 @@
 import { invalid } from "../factory/ThreadLedger.ts";
+import { isHumanChat } from "../factory/FactoryClaims.ts";
 import { FactoryAuthority } from "../factory/FactoryAuthority.ts";
 import * as Clock from "effect/Clock";
 import { RunLivenessSupervisor } from "./RunLivenessSupervisor.ts";
@@ -2489,12 +2490,7 @@ export const layer: Layer.Layer<
                             ),
                     ),
                   );
-        const isDirectHumanFollowup =
-          input.message.createdBy === "user" &&
-          !input.message.senderThreadId &&
-          !input.message.scheduledTaskId &&
-          (input.message.creationSource === "web" ||
-            input.message.creationSource === "mobile");
+        const isDirectHumanFollowup = isHumanChat(input.message);
         const authorized =
           factory && bound
             ? factory

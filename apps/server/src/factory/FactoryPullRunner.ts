@@ -23,6 +23,7 @@ import type { OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ServerConfig from "../config.ts";
 import { digest } from "./BoardProjection.ts";
+import { insertClaim, turnHeader } from "./FactoryClaims.ts";
 import { canShip, readClaim, type Authority, type Binding } from "./FactoryAuthority.ts";
 import type { Claim, Command, Heartbeat } from "./FactoryClient.ts";
 import * as Liveness from "./FactoryLiveness.ts";
@@ -62,7 +63,7 @@ const turnMessage = (b: Binding, claim: Claim) => {
     ),
     attachments: [],
     text: [
-      `Factory turn ${turn.turn_seq} · ${turn.role}`,
+      turnHeader(turn),
       turn.role === "emergency"
         ? [
             `incident_key: ${task.incident_key || "unavailable"}`,
@@ -384,68 +385,6 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
       ),
     );
   });
-  const insertClaim = Effect.fn("Factory.insertClaim")(function* (lease: Claim) {
-    if (
-      !(Date.parse(lease.lease_expires_at) > (yield* Clock.currentTimeMillis)) ||
-      !lease.lease_id ||
-      !lease.task?.id ||
-      !lease.task.title ||
-      !Number.isSafeInteger(lease.fencing_token) ||
-      lease.fencing_token < 1 ||
-      lease.attempt_num < 1 ||
-      !Number.isSafeInteger(lease.attempt_num) ||
-      !["active", "launch_pending"].includes(lease.phase) ||
-      !lease.turn?.id ||
-      lease.turn.task_id !== lease.task.id ||
-      !Array.isArray(lease.prior_turns) ||
-      !Array.isArray(lease.disallowed_tools) ||
-      lease.task.state !== "running"
-    )
-      return yield* invalid("Invalid Factory lease.");
-    const { turns: prior_turns } = yield* factory.locateTurns(lease.task.id, lease.prior_turns);
-    const prior =
-      lease.reuse_thread &&
-      prior_turns
-        .filter(
-          (t) =>
-            t.task_id === lease.task.id &&
-            t.environment_id === identity.environment_id &&
-            t.thread_id,
-        )
-        .sort((a, b) => b.turn_seq - a.turn_seq)[0];
-    const thread = (prior && prior.thread_id) || "factory-turn-" + lease.turn.id;
-    // Reclaiming the same turn after a provider failure also needs a new message.
-    // Persist the launch mode and bookmark before dispatch so replay uses the same command.
-    const [existing] = yield* sql<{ ordinal: number; cursor: string }>`
-      SELECT coalesce((SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id),0) ordinal,
-        coalesce((SELECT max(updated_at || ':' || turn_item_id) FROM orchestration_v2_projection_turn_items
-          WHERE thread_id=t.thread_id AND type IN ('command_execution','dynamic_tool','file_change')
-            AND status IN ('completed','failed')),'') cursor
-      FROM orchestration_v2_projection_threads t WHERE t.thread_id=${thread} AND t.deleted_at IS NULL`;
-    const stored = {
-      ...lease,
-      prior_turns,
-      ...(prior || existing ? { previousRunOrdinal: existing?.ordinal ?? 0 } : {}),
-      turn: {
-        ...lease.turn,
-        thread_id: thread,
-        environment_id: identity.environment_id,
-        thread_bookmark_msg_id: `factory:turn:${lease.turn.id}:${lease.attempt_num}`,
-      },
-    };
-    const [binding] =
-      yield* sql<Binding>`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,
-          fencing_token,attempt_num,autonomy,branch_name,lease_json,cursor) VALUES(${thread},${identity.environment_id},
-          ${lease.task.id},${lease.lease_id},${lease.fencing_token},${lease.attempt_num},${lease.task.autonomy === "human" ? "human" : "auto"},
-          ${lease.branch_name ?? "work/" + thread},${encodeJson(stored)},${existing?.cursor ?? ""}) ON CONFLICT(lease_id) DO NOTHING
-          ON CONFLICT(thread_id) DO UPDATE SET lease_id=excluded.lease_id, fencing_token=excluded.fencing_token,
-            attempt_num=excluded.attempt_num, autonomy=excluded.autonomy, branch_name=excluded.branch_name,
-            lease_json=excluded.lease_json, state='launching', seq=0, human_resumed_ordinal=NULL, pending_json=NULL, cursor=excluded.cursor, diff=NULL, progress=NULL, receipt_json=NULL
-          WHERE factory_leases.state IN ('stopped','shipped') AND factory_leases.factory_task_id=excluded.factory_task_id
-            AND factory_leases.environment_id=excluded.environment_id AND factory_leases.attempt_num<excluded.attempt_num RETURNING *`;
-    return binding ?? null;
-  });
-
   factory.registerClaimTask((taskId) =>
     Effect.gen(function* () {
       if (factory.draining() || !factory.connected() || factory.hasUncertain()) return null;
@@ -459,7 +398,7 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
       });
       if (!lease || factory.draining() || !factory.connected()) return null;
       yield* factory.checkOwner;
-      const binding = yield* insertClaim(lease);
+      const binding = yield* insertClaim(factory, sql, lease);
       if (!binding) return null;
       const launchSucceeded = yield* isolated(binding);
       const [currentBinding] = yield* sql<{
@@ -516,7 +455,7 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
           claimId = undefined;
           break;
         }
-        const b = yield* insertClaim(lease);
+        const b = yield* insertClaim(factory, sql, lease);
         claimId = undefined;
         if (!b) continue;
         if (!factory.connected() || factory.draining()) break;

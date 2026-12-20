@@ -16,14 +16,7 @@ import {
   type FactoryFounderOverride,
   type FactoryTaskSnapshot,
 } from "@t3tools/contracts";
-import {
-  CheckIcon,
-  ChevronDownIcon,
-  EllipsisIcon,
-  ShieldAlertIcon,
-  SirenIcon,
-  WorkflowIcon,
-} from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ShieldAlertIcon, SirenIcon, WorkflowIcon } from "lucide-react";
 import { useState } from "react";
 import { useFactoryCommand } from "../../hooks/useFactoryCommand";
 import { useNowSecond } from "../../hooks/useNowSecond";
@@ -32,6 +25,8 @@ import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentScope } from "../../state/session";
 import { FounderOverrideCard } from "../graph/astra/FounderOverrides";
 import { RunStateBadge } from "../graph/astra/TaskRun";
+import { useGraphCommands } from "../graph/useGraphCommands";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -71,7 +66,6 @@ export function EmergencyPill({
   onDismiss: () => Promise<boolean> | boolean | void;
 }) {
   const now = useNowSecond();
-  const [menu, setMenu] = useState(false);
   const alarm = alarmLabel(task, now);
   const turn = taskTurnLabel(task);
   const ringing = task.alarmState === "firing";
@@ -114,70 +108,40 @@ export function EmergencyPill({
           {turn ? <span data-emergency-turn="">{turn}</span> : null}
         </span>
       </button>
-      <Popover open={menu} onOpenChange={setMenu}>
-        <PopoverTrigger
+      <div className="flex shrink-0 flex-col justify-center gap-0.5 pe-1">
+        <SharedTooltipTrigger
+          label="Mitigated / Dismiss (clears alert HUD only; task continues)"
           render={
-            <button
+            <Button
               type="button"
-              data-emergency-menu=""
-              aria-label={`Emergency actions for ${task.title}`}
-              className="flex w-7 shrink-0 cursor-pointer items-center justify-center outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-popup-open:bg-foreground/5"
-            />
+              size="icon-xs"
+              variant="ghost"
+              data-emergency-dismiss=""
+              aria-label="Mitigated / Dismiss"
+              disabled={busy || !canDismiss}
+              onClick={() => void onDismiss()}
+            >
+              <CheckIcon aria-hidden />
+            </Button>
           }
-        >
-          <EllipsisIcon aria-hidden className="size-4" />
-        </PopoverTrigger>
-        <PopoverPopup side="bottom" align="start" width="md" aria-label="Emergency actions">
-          <div className="space-y-3 text-xs">
-            <div className="space-y-1">
-              <p dir="auto" className="text-sm leading-snug font-semibold wrap-anywhere">
-                {task.title}
-              </p>
-              <p className="flex flex-wrap items-center gap-1 text-muted-foreground">
-                <RunStateBadge task={task} />
-                {turn ? <span>{turn}</span> : null}
-                {alarm ? <span>· {alarm}</span> : null}
-              </p>
-            </div>
-            <div className="space-y-1.5">
+        />
+        {onOpenGraph ? (
+          <SharedTooltipTrigger
+            label="Open task in Factory"
+            render={
               <Button
-                size="sm"
-                variant="destructive-outline"
-                className="w-full"
-                data-emergency-dismiss=""
-                aria-describedby={`emergency-dismiss-${task.id}`}
-                disabled={busy || !canDismiss}
-                onClick={async () => {
-                  if ((await onDismiss()) !== false) setMenu(false);
-                }}
-              >
-                <CheckIcon />
-                Mitigated / Dismiss
-              </Button>
-              <p id={`emergency-dismiss-${task.id}`} className="text-muted-foreground">
-                Clears alert HUD only; underlying task continues.
-              </p>
-              {canDismiss ? null : (
-                <p className="text-muted-foreground">Sign in as an operator to dismiss it.</p>
-              )}
-            </div>
-            {onOpenGraph ? (
-              <Button
-                size="sm"
+                type="button"
+                size="icon-xs"
                 variant="ghost"
-                className="w-full justify-start"
-                onClick={() => {
-                  setMenu(false);
-                  onOpenGraph();
-                }}
+                aria-label="Open task in Factory"
+                onClick={onOpenGraph}
               >
-                <WorkflowIcon />
-                Open task in Factory
+                <WorkflowIcon aria-hidden />
               </Button>
-            ) : null}
-          </div>
-        </PopoverPopup>
-      </Popover>
+            }
+          />
+        ) : null}
+      </div>
     </li>
   );
 }
@@ -199,7 +163,7 @@ function Emergency({
   const router = useRouter();
   const closeSidebar = useCloseSidebar();
   const canDismiss = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const { busy, submit } = useFactoryCommand();
+  const { busy, dismissEmergency } = useGraphCommands(environmentId, !canDismiss);
   const openGraph = () => {
     closeSidebar();
     void router.navigate({ to: "/graph", search: factoryTaskSearch(environmentId, task.id) });
@@ -217,7 +181,7 @@ function Emergency({
         void router.navigate({ to: "/$environmentId/$threadId", params: ref });
       }}
       onOpenGraph={openGraph}
-      onDismiss={() => submit({ environmentId, action: "dismiss_emergency", taskId: task.id })}
+      onDismiss={() => dismissEmergency(task.id)}
     />
   );
 }

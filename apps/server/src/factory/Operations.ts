@@ -32,6 +32,7 @@ import * as CheckIn from "./CheckInSource.ts";
 import * as Commands from "./Commands.ts";
 import * as Graph from "./Graph.ts";
 import * as Pager from "./PagerSource.ts";
+import { FactoryAuthority } from "./FactoryAuthority.ts";
 import * as PipelineHealth from "./PipelineHealth.ts";
 import * as SourceIO from "./SourceIO.ts";
 import { compact, encodeJson, FactoryError, nowIso } from "./ThreadLedger.ts";
@@ -417,6 +418,7 @@ export const make = Effect.gen(function* () {
   });
   return {
     strip,
+    clear: dependencyGraph.clear,
     action,
     sync,
     graph,
@@ -439,12 +441,21 @@ export const make = Effect.gen(function* () {
 export const makeScoped = Effect.gen(function* () {
   const ops = yield* make;
   const relay = yield* AgentAwarenessRelay;
+  const changed = (yield* FactoryAuthority)?.client.boardChanged;
   yield* forkParked(
     Effect.forever(
       ops.sync().pipe(
         Effect.flatMap((board) => relay.syncFocus(board)),
         Effect.catch(() => Effect.logWarning("Unable to refresh Focus")),
-        Effect.andThen(Effect.sleep("5 seconds")),
+        Effect.andThen(
+          changed
+            ? changed.await.pipe(
+                Effect.timeoutOption("5 seconds"),
+                Effect.flatMap(() => changed.close),
+                Effect.flatMap((dirty) => (dirty ? ops.clear : Effect.void)),
+              )
+            : Effect.sleep("5 seconds"),
+        ),
       ),
     ),
   );

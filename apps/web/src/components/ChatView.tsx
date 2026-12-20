@@ -365,7 +365,11 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { findTaskLink, taskRosterKey } from "@t3tools/client-runtime/state/focus";
-import { factoryRosterLabels, useFactoryRosterSettings } from "../hooks/useFactoryRoster";
+import {
+  factoryRosterLabels,
+  factoryTasksAtom,
+  useFactoryRosterSettings,
+} from "../hooks/useFactoryRoster";
 import { useThreadActions } from "../hooks/useThreadActions";
 import { focusEnvironment } from "../state/focus";
 import { ChatHeader } from "./chat/ChatHeader";
@@ -2001,6 +2005,18 @@ export default function ChatView(props: ChatViewProps) {
   );
   const displayedTimelineKey = activeThreadKey ?? routeThreadKey;
   const displayedThreadRef = parseScopedThreadKey(displayedTimelineKey);
+  const taskEntry = useAtomValue(factoryTasksAtom, (tasks) =>
+    tasks.byThread.get(displayedTimelineKey),
+  );
+  const turnDividers = new Map<string, string>();
+  for (const turn of taskEntry?.task.turns ?? []) {
+    if (
+      turn.threadBookmarkMsgId &&
+      turn.threadId === displayedThreadRef?.threadId &&
+      (turn.environmentId ?? taskEntry?.environmentId) === displayedThreadRef?.environmentId
+    )
+      turnDividers.set(turn.threadBookmarkMsgId, `Turn ${turn.turnSeq} · ${turn.role}`);
+  }
   const {
     worktreeSetup,
     isPreparingWorktree,
@@ -4300,6 +4316,7 @@ export default function ChatView(props: ChatViewProps) {
                   }
                   routeThreadKey={displayedTimelineKey}
                   displayThreadKey={displayedTimelineKey}
+                  turnDividers={turnDividers}
                   announceTurnStatus={!isProviderSubagent}
                   onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
                   // A fork would promote the side chat.

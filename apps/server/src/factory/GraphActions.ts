@@ -934,7 +934,10 @@ export const make = Effect.fn("GraphActions.make")(function* (
           break;
         }
         case "dismiss_emergency":
-          yield* client.dismissEmergency(input.taskId);
+          yield* client.dismissEmergency(
+            input.taskId,
+            input.dismissed === undefined ? {} : { dismissed: input.dismissed },
+          );
           break;
         case "wake_task":
           yield* client.wakeTask(input.taskId, input.message ? { message: input.message } : {});

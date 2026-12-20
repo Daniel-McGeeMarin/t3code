@@ -1,3 +1,5 @@
+import { encodeJson } from "./ThreadLedger.ts";
+import { FactoryAuthority } from "./FactoryAuthority.ts";
 import * as NodeOS from "node:os";
 import type { PipelineHealth, PipelineHealthItem } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -106,13 +108,8 @@ const webUrl = (value: string | undefined) =>
 
 const configuredPath = Config.String("T3_PIPELINE_HEALTH_PATH").pipe(Config.option);
 
-/**
- * Reads the summary `gcb-pipeline-health` writes beside the T3 data. Only a
- * missing file reads as healthy, so a machine without the checker shows
- * nothing. A file that is there but cannot be read in full is itself a
- * finding: a broken checker must not look like a healthy pipeline.
- */
 export const make = Effect.gen(function* () {
+  const client = (yield* FactoryAuthority)?.client;
   const fileSystem = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
   const path = Option.getOrElse(
@@ -159,7 +156,11 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const report = Effect.fn("PipelineHealth.report")(function* (reading: Reading, now: string) {
+  const report = Effect.fn("PipelineHealth.report")(function* (
+    reading: Reading,
+    now: string,
+    origin: string,
+  ) {
     const before = yield* recall;
     const unreadable: ReadonlyArray<ReportItem> =
       reading.problems.length === 0
@@ -171,12 +172,12 @@ export const make = Effect.gen(function* () {
               severity: "warn",
               summary:
                 "The pipeline checker's report could not be read in full, so problems may be missing from this list.",
-              detail: [...reading.problems, `File: ${path}`].join("\n"),
+              detail: [...reading.problems, origin].join("\n"),
             },
           ];
     if (unreadable.length > 0)
-      yield* Effect.logWarning("Pipeline health file could not be read in full", {
-        path,
+      yield* Effect.logWarning("Pipeline health report could not be read in full", {
+        origin,
         problems: reading.problems,
       });
     // A problem keeps the time it was first reported for as long as it lasts,
@@ -211,20 +212,51 @@ export const make = Effect.gen(function* () {
     };
   });
 
-  /** One small local read per call, interpreted again only when the file's text changes. */
-  const read = Effect.fn("PipelineHealth.read")(function* (now: string) {
+  const local = Effect.gen(function* () {
     const attempt = yield* Effect.result(fileSystem.readFileString(path));
-    if (Result.isFailure(attempt) && attempt.failure.reason._tag === "NotFound") {
+    if (Result.isFailure(attempt) && attempt.failure.reason._tag === "NotFound") return null;
+    return {
+      origin: `File: ${path}`,
+      source: Result.isSuccess(attempt) ? attempt.success : null,
+      error: Result.isSuccess(attempt)
+        ? null
+        : `The file could not be opened: ${attempt.failure.message}`,
+    };
+  });
+  const load = client
+    ? yield* Effect.cachedWithTTL(
+        Effect.gen(function* () {
+          const result = yield* Effect.result(client.pipelineHealth());
+          const origin = "Factory pipeline health";
+          if (Result.isFailure(result)) {
+            if (result.failure.status === 404) return yield* local;
+            return {
+              origin,
+              source: null,
+              error: `Factory request failed (HTTP ${result.failure.status}).`,
+            };
+          }
+          const { report, updated_at } = result.success;
+          if (report === null && updated_at === null) return null;
+          if (!report || typeof report !== "object" || Array.isArray(report))
+            return { origin, source: null, error: "Factory returned an invalid report." };
+          return { origin, source: encodeJson({ updated_at, ...report }), error: null };
+        }),
+        "5 seconds",
+      )
+    : local;
+
+  const read = Effect.fn("PipelineHealth.read")(function* (now: string) {
+    const reading = yield* load;
+    if (!reading) {
       cached = null;
       yield* remember(new Map());
       return healthy;
     }
-    const source = Result.isSuccess(attempt) ? attempt.success : null;
-    const error = Result.isSuccess(attempt) ? null : attempt.failure.message;
+    const { source, error, origin } = reading;
     if (!cached || cached.source !== source || cached.error !== error) {
-      const reading =
-        source === null ? unread(`The file could not be opened: ${error}`) : interpret(source);
-      cached = { source, error, report: yield* report(reading, now) };
+      const parsed = source === null ? unread(error ?? "Report unavailable.") : interpret(source);
+      cached = { source, error, report: yield* report(parsed, now, origin) };
     }
     const { updatedAt } = cached.report;
     const age = updatedAt === null ? 0 : Date.parse(now) - Date.parse(updatedAt);

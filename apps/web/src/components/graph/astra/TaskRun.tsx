@@ -30,6 +30,8 @@ import {
   TriangleAlertIcon,
   type LucideIcon,
 } from "lucide-react";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { requestThreadMessageJump, useThreadMessageJump } from "../../../lib/threadMessageJump";
 import { cn } from "../../../lib/utils";
 
 const pill =
@@ -225,10 +227,30 @@ function TurnMark({ turn }: { turn: FactoryTurn }) {
   return <CheckIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />;
 }
 
-/**
- * A task's turns in order, each one a jump to the chat that ran it. Several turns can
- * share a chat, so every turn of the open chat is marked, not one alone.
- */
+export function useViewedTurn(
+  turns: readonly FactoryTurn[],
+  environmentId: EnvironmentId,
+  current?: ScopedThreadRef,
+) {
+  const key = current && scopedThreadKey(current);
+  const viewed = useThreadMessageJump((state) =>
+    state.viewed?.threadKey === key ? state.viewed : null,
+  );
+  // A newly claimed turn supersedes a previous selection in the same chat.
+  const bookmark =
+    viewed?.latestTurn === undefined || viewed.latestTurn === turns.at(-1)?.turnSeq
+      ? viewed?.messageId
+      : undefined;
+  if (!current) return;
+  const here = (turn: FactoryTurn) =>
+    turn.threadId === current.threadId &&
+    (turn.environmentId ?? environmentId) === current.environmentId;
+  return (
+    (bookmark && turns.find((turn) => here(turn) && turn.threadBookmarkMsgId === bookmark)) ||
+    turns.findLast(here)
+  );
+}
+
 export function TurnTimeline({
   task,
   environmentId,
@@ -241,18 +263,16 @@ export function TurnTimeline({
   environmentId: EnvironmentId;
   /** The chat on screen, when the timeline sits beside one. */
   current?: ScopedThreadRef | undefined;
-  onOpen: (ref: ScopedThreadRef) => void;
+  onOpen: (ref: ScopedThreadRef, bookmark?: string | null) => void;
   className?: string;
 }) {
   const turns = orderedTurns(task);
+  const viewed = useViewedTurn(turns, environmentId, current);
   if (!turns.length) return null;
   return (
     <ol data-turn-timeline="" aria-label="Turns" className={cn("flex flex-col gap-px", className)}>
       {turns.map((turn) => {
-        const here =
-          !!current &&
-          turn.threadId === current.threadId &&
-          (turn.environmentId ?? environmentId) === current.environmentId;
+        const here = turn.id === viewed?.id;
         const { threadId } = turn;
         return (
           <li key={turn.id}>
@@ -276,8 +296,12 @@ export function TurnTimeline({
                 here && "bg-accent",
               )}
               onClick={() => {
-                if (threadId)
-                  onOpen({ environmentId: turn.environmentId ?? environmentId, threadId });
+                if (!threadId) return;
+                const ref = { environmentId: turn.environmentId ?? environmentId, threadId };
+                const bookmark = turn.threadBookmarkMsgId;
+                if (!bookmark) return onOpen(ref);
+                requestThreadMessageJump(scopedThreadKey(ref), bookmark, turns.at(-1)?.turnSeq);
+                onOpen(ref, bookmark);
               }}
             >
               <TurnMark turn={turn} />
