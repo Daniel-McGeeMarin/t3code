@@ -13,6 +13,7 @@ import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
+import { threadKey } from "./entities.ts";
 import { PrimaryConnectionTarget } from "../connection/model.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import type { EnvironmentShellState } from "./shell.ts";
@@ -87,6 +88,28 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
 }
 
 describe("v2 thread shell lists", () => {
+  it("scopes live rings by environment and drops cleared and disconnected rings", () => {
+    const { registry, threads, snapshotAtom, connectionPhaseAtom } = makeHarness([
+      environmentId,
+      remoteEnvironmentId,
+    ]);
+    const rings = () => registry.get(threads.ringsAtom);
+    const ring = { reason: "Review", triggeredAt: "2026-01-02T00:00:00.000Z" };
+    for (const id of [environmentId, remoteEnvironmentId]) {
+      registry.set(snapshotAtom(id), { ...v2ShellSnapshot, threads: [{ ...v2ThreadShell, ring }] });
+    }
+    expect(rings().size).toBe(2);
+    registry.set(connectionPhaseAtom(environmentId), "offline");
+    expect([...rings()]).toEqual([
+      [
+        threadKey({ environmentId: remoteEnvironmentId, threadId: v2ThreadShell.id }),
+        ring.triggeredAt,
+      ],
+    ]);
+    registry.set(snapshotAtom(remoteEnvironmentId), v2ShellSnapshot);
+    expect(rings().size).toBe(0);
+  });
+
   it("reads a machine's threads as ungrouped while its Thread groups setting is off", () => {
     const { registry, threads, snapshotAtom, threadGroupsEnabledAtom } = makeHarness([
       environmentId,

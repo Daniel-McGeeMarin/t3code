@@ -284,7 +284,7 @@ export const make = Effect.gen(function* () {
     { taskId, ...input }: typeof TaskInterveneInput.Type,
   ) {
     const { client, proof } = yield* writer(caller);
-    return yield* client.interveneTask(taskId, { ...input, ...proof });
+    return yield* ops.interveneTask(client, taskId, { ...input, ...proof });
   });
   const createTask = Effect.fn("Factory.taskCreate")(function* (
     caller: ThreadId,

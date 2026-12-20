@@ -5537,6 +5537,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return {
             ...thread,
             archivedAt: now,
+            ring: null,
             titleRegeneration: null,
             guestShare: null,
             pullRequests: thread.pullRequests?.map((link) => withPullRequestWatch(link, undefined)),
@@ -5705,6 +5706,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.factory.promote":
           return { ...thread, isFactory: true };
         case "thread.metadata.update": {
+          // A second ring in the same clock tick must still chime. A delayed Silence
+          // click from another client can only acknowledge the ring that it saw.
+          let ring = thread.ring;
+          if (command.ring && "reason" in command.ring) {
+            const timestamp = Math.max(
+              DateTime.toEpochMillis(now),
+              ring ? Date.parse(ring.triggeredAt) + 1 : 0,
+            );
+            ring = {
+              reason: command.ring.reason,
+              triggeredAt: DateTime.formatIso(DateTime.makeUnsafe(timestamp)),
+            };
+          } else if (command.ring && command.ring.silence === ring?.triggeredAt) {
+            ring = null;
+          }
           const previousRecovery =
             thread.limitRecovery?.runId === command.limitRecovery?.runId &&
             thread.limitRecovery?.resetAt === command.limitRecovery?.resetAt
@@ -5728,6 +5744,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(command.regenerateTitle || command.title !== undefined
               ? { needsRefinement: false }
               : {}),
+            ...(ring === thread.ring ? {} : { ring }),
             ...(command.limitRecovery === undefined ? {} : { limitRecovery }),
             ...(command.limitRecovery !== undefined &&
             limitRecovery?.snooze === true &&
@@ -8322,6 +8339,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.notification !== undefined ||
       command.delegatedCompletion !== undefined ||
       command.scheduledTaskId !== undefined;
+    if (
+      projection.thread.ring &&
+      !automaticWake &&
+      command.createdBy === "user" &&
+      command.senderThreadId === undefined &&
+      command.linkedSender === undefined
+    ) {
+      const event = yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.metadata-updated",
+        threadId: command.threadId,
+        providerInstanceId: projection.thread.providerInstanceId,
+        occurredAt: yield* DateTime.now,
+        payload: { ...projection.thread, ring: null },
+      });
+      projection = applyToProjection(projection, event);
+    }
     if (projection.thread.snoozedUntil != null && !automaticWake) {
       const now = yield* DateTime.now;
       const thread: OrchestrationV2AppThread = {

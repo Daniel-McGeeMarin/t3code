@@ -4131,6 +4131,44 @@ export default function ChatView(props: ChatViewProps) {
           </header>
         )}
 
+        {activeThreadShell?.ring && isServerThread ? (
+          <div
+            role="alert"
+            className="flex shrink-0 items-center gap-3 border-b border-thread-alarm-dot/40 bg-thread-alarm px-4 py-2 text-sm text-thread-alarm-text"
+          >
+            <span
+              aria-hidden
+              className="size-2 shrink-0 rounded-full bg-thread-alarm-dot motion-safe:animate-pulse"
+            />
+            <span className="min-w-0 flex-1 font-medium wrap-anywhere">
+              {gt`Ringing`}
+              {activeThreadShell.ring.reason ? (
+                <>
+                  {/* oxlint-disable-next-line t3code/no-em-dash-copy -- Shared alarm label across clients. */}{" "}
+                  — <bdi>{activeThreadShell.ring.reason}</bdi>
+                </>
+              ) : null}
+            </span>
+            <button
+              type="button"
+              disabled={!canOperateThread}
+              className="shrink-0 rounded-md bg-thread-alarm-text px-3 py-1 text-xs font-semibold text-thread-alarm hover:bg-white focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white disabled:opacity-50"
+              onClick={async () => {
+                const result = await updateThreadMetadata({
+                  environmentId,
+                  input: {
+                    threadId: activeThreadShell.id,
+                    silenceRingAt: activeThreadShell.ring!.triggeredAt,
+                  },
+                });
+                if (result._tag === "Failure" && !isAtomCommandInterrupted(result))
+                  toastManager.add({ type: "error", title: gt`Couldn’t silence thread` });
+              }}
+            >
+              {gt`Silence`}
+            </button>
+          </div>
+        ) : null}
         {activeThreadRef && isServerThread && !embedded ? (
           <FinishedTaskBar thread={activeThreadRef} canOperate={canOperateThread} />
         ) : null}

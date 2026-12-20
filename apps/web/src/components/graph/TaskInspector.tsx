@@ -57,7 +57,13 @@ import { toastManager } from "../ui/toast";
 import { randomUUID } from "../../lib/utils";
 import { FactoryProgress, OwnershipPill, Phase, TaskIcon, OwnerPill } from "./GraphPrimitives";
 import { autonomyOf, ownership } from "./astra/factory";
-import { AutonomyToggle, FactoryMeta, NeedsYouCard, ReopenTurn } from "./astra/FactoryControls";
+import {
+  AutonomyToggle,
+  FactoryMeta,
+  NeedsYouCard,
+  NewTurnButton,
+  ReopenTurn,
+} from "./astra/FactoryControls";
 import { FounderOverrideList } from "./astra/FounderOverrides";
 import { TurnHistory, TurnsBadge, TurnProgressBar } from "./astra/TaskRun";
 import { TurnStatusView } from "./astra/TurnStatusView";
@@ -1062,6 +1068,9 @@ export function TaskInspector({
               </Button>
             ) : null}
 
+            {reopenable && node.state === "done" ? (
+              <NewTurnButton taskId={node.id} commands={commands} onOpen={() => onPick(node.id)} />
+            ) : null}
             {reopenable ? <ReopenTurn node={node} commands={commands} /> : null}
             {manage ? (
               <Button

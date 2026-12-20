@@ -13,6 +13,7 @@ import type {
   FactoryWaitFor,
   ScopedThreadRef,
 } from "@t3tools/contracts";
+import { threadKey } from "./entities.ts";
 import type { FocusServer } from "./focusServer.ts";
 import { watchClock } from "./warRoom.ts";
 
@@ -34,6 +35,42 @@ export type TaskRun = Partial<
     | "alarmFireAt"
   >
 >;
+
+export function taskRing(
+  rings: ReadonlyMap<string, string>,
+  task: TaskRun &
+    Partial<{ threadId: ScopedThreadRef["threadId"] | null; environmentId: EnvironmentId | null }>,
+  environmentId: EnvironmentId,
+) {
+  if (!rings.size) return;
+  for (const turn of [task.activeAgent, task, ...(task.turns ?? [])]) {
+    if (!turn?.threadId) continue;
+    const at = rings.get(
+      threadKey({ threadId: turn.threadId, environmentId: turn.environmentId ?? environmentId }),
+    );
+    if (at) return at;
+  }
+}
+
+export function evictionAction(
+  task: Pick<
+    Partial<FactoryTaskSnapshot>,
+    "state" | "waitOnTasks" | "deliveryStage" | "mergedSha" | "doneOutcome" | "deliveryIntentId"
+  >,
+) {
+  if (
+    task.waitOnTasks?.length ||
+    task.state === "trashed" ||
+    task.deliveryStage === "evicted" ||
+    task.deliveryStage === "superseded"
+  )
+    return null;
+  // A reopened task retains the previous merge SHA. A new delivery in queue takes precedence.
+  if (task.deliveryStage && task.deliveryStage !== "merged") return "evict_mq";
+  if (task.mergedSha || task.deliveryStage === "merged" || task.doneOutcome === "merged")
+    return "evict_main";
+  return task.state === "waiting_release" || task.deliveryIntentId ? "evict_mq" : null;
+}
 
 export const taskStateName: Record<FactoryTaskState, string> = {
   unstarted: "Not started",

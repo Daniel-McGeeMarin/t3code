@@ -12,7 +12,10 @@ import {
   taskRosterKey,
 } from "@t3tools/client-runtime/state/focus";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import { useGraphCommands } from "../graph/useGraphCommands";
+import { NewTurnButton } from "../graph/astra/FactoryControls";
+import { useEnvironmentScope } from "../../state/session";
+import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
@@ -137,6 +140,10 @@ export function ThreadDetailsFactoryCard({
   const { servers, thread, link, nodeId, graphEnvId, graph, node, task, connected } =
     useThreadFactoryTask(threadRef);
   const lineup = useFactoryLineup();
+  const commands = useGraphCommands(
+    graphEnvId,
+    !useEnvironmentScope(graphEnvId, AuthOrchestrationOperateScope),
+  );
   const settle = useAtomCommand(threadEnvironment.settle);
   const graphAction = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
   if (!connected) return null;
@@ -221,7 +228,9 @@ export function ThreadDetailsFactoryCard({
         </div>
       ) : null}
       <div className="flex flex-wrap items-center gap-1.5">
-        {link?.domain !== "personal" ? (
+        {nodeId && link?.domain !== "personal" && task?.state === "done" ? (
+          <NewTurnButton taskId={nodeId} commands={commands} onOpen={openInFactory} />
+        ) : link?.domain !== "personal" ? (
           inLineup ? (
             <Button
               type="button"

@@ -617,6 +617,20 @@ it("opens live turns and inspects shipping without resuming a past chat", async 
   await userEvent.click(screen.getByRole("button", { name: raised.title, exact: true }));
   expect(onOpenChat).toHaveBeenLastCalledWith({ environmentId, threadId: "thread-2" });
   expect(submit).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Evict + follow-up turn" }));
+  await userEvent.fill(
+    screen.getByRole("textbox", { name: "Follow-up message" }),
+    "Retry after reproducing.",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Evict from MQ + start turn" }));
+  expect(submit).toHaveBeenCalledExactlyOnceWith({
+    action: "intervene_task",
+    environmentId,
+    taskId: "release",
+    interveneAction: "evict_mq",
+    reason: "A fix is needed before release.",
+    brief: "Retry after reproducing.",
+  });
 });
 
 it("separates Needs You, My Crafts and active work and filters by owner", async () => {
@@ -686,4 +700,91 @@ it("separates Needs You, My Crafts and active work and filters by owner", async 
   expect(change).toHaveBeenLastCalledWith({ ...filter, owner: "escalated" });
   await userEvent.click(screen.getByRole("button", { name: /^Repair\s*2$/ }));
   expect(change).toHaveBeenLastCalledWith({ ...filter, lane: "repair" });
+});
+
+it("restores section choices across remounts, reveals search matches and reopens Done tasks in Lineup", async () => {
+  const key = "t3.factory.sectionOpen.v1";
+  localStorage.removeItem(key);
+  using _cleanup = { [Symbol.dispose]: () => localStorage.removeItem(key) };
+  const { commands: api, submit } = commands();
+  const pick = vi.fn();
+  const data = graph([raised, task("finished", { state: "done", status: "done", doneAt: stamp })]);
+  const index = graphIndex(data);
+  const list = (query?: string) => {
+    const filter: AstraFilter = {
+      allOwners: false,
+      coreOnly: false,
+      includeParked: true,
+      domainScope: "factory",
+      ...(query ? { query } : {}),
+    };
+    return (
+      <FactoryList
+        flow={buildFlow(data, index, filter, Date.parse(stamp))}
+        filter={filter}
+        selected={null}
+        commands={api}
+        now={stamp}
+        pick={pick}
+        onOpenChat={vi.fn()}
+        roster={{ size: 2, filled: 0, emptySlots: 2, keys: new Set(), offKeys: new Set() }}
+        reset={vi.fn()}
+        toggleLineup={vi.fn()}
+      />
+    );
+  };
+  await using screen = await render(list());
+  const needs = () => screen.getByRole("button", { name: /^Needs You/ });
+  const done = () => screen.getByRole("button", { name: /^Done/ });
+  await expect.element(done()).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(needs());
+  await userEvent.click(done());
+  await screen.rerender(<div />);
+  await screen.rerender(list(raised.title));
+  await expect.element(needs()).toHaveAttribute("aria-expanded", "true");
+  await screen.rerender(list());
+  await expect.element(needs()).toHaveAttribute("aria-expanded", "false");
+  await expect.element(done()).toHaveAttribute("aria-expanded", "true");
+  await userEvent.click(screen.getByRole("button", { name: "New turn + Lineup" }));
+  expect(submit).toHaveBeenCalledExactlyOnceWith({
+    action: "reopen_in_lineup",
+    environmentId,
+    taskId: "finished",
+  });
+  expect(pick).toHaveBeenCalledExactlyOnceWith("finished");
+});
+
+it("makes the main revert explicit and forwards the custom repair instructions", async () => {
+  const { commands: api, submit } = commands();
+  const node = task("released", {
+    state: "done",
+    doneOutcome: "merged",
+    mergedSha: "a".repeat(40),
+  });
+  await using screen = await render(
+    <TurnStatusView
+      node={node}
+      commands={api}
+      locked={false}
+      blockers={[]}
+      index={graphIndex(graph([node]))}
+      onPick={vi.fn()}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Evict + follow-up turn" }));
+  await userEvent.fill(screen.getByRole("textbox", { name: "Reason" }), "Regression");
+  await userEvent.fill(
+    screen.getByRole("textbox", { name: "Follow-up message" }),
+    "Add a regression test.",
+  );
+  expect(submit).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Revert from main + start turn" }));
+  expect(submit).toHaveBeenCalledExactlyOnceWith({
+    action: "intervene_task",
+    environmentId,
+    taskId: "released",
+    interveneAction: "evict_main",
+    reason: "Regression",
+    brief: "Add a regression test.",
+  });
 });

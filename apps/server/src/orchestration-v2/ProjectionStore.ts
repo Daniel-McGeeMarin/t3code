@@ -2320,6 +2320,7 @@ export function threadShellFromProjection(
     opens: projection.thread.opens ?? null,
     titleRegeneration: projection.thread.titleRegeneration ?? null,
     lastTitleRegeneration: projection.thread.lastTitleRegeneration ?? null,
+    ...(projection.thread.ring ? { ring: projection.thread.ring } : {}),
     limitRecovery: projection.thread.limitRecovery ?? null,
     deletedAt: projection.thread.deletedAt,
   };
@@ -2639,6 +2640,7 @@ function shellFromState(input: {
     opens: input.state.thread.opens ?? null,
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
     lastTitleRegeneration: input.state.thread.lastTitleRegeneration ?? null,
+    ...(input.state.thread.ring ? { ring: input.state.thread.ring } : {}),
     limitRecovery: input.state.thread.limitRecovery ?? null,
     deletedAt: input.state.thread.deletedAt,
   };
@@ -12103,7 +12105,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           -- A superset of isLiveSubagentShell: the sources of its run status, pending request,
           -- and pending background work. Each source is one list for the whole read, found
           -- through its partial index, so finished threads cost no lookups.
-          (${mayBeLiveSql}) AS may_be_live,
+          (${mayBeLiveSql} OR t.thread_id IN (
+            SELECT thread_id FROM orchestration_v2_projection_threads
+            WHERE CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.ring') = 'object' ELSE 0 END
+          )) AS may_be_live,
           -- One list for the whole read, found through the child_thread_id index. A lookup per
           -- thread would parse the payload of every subagent row.
           t.thread_id IN (

@@ -16,6 +16,27 @@ class FakeAudioContext {
   decodeAudioData() {
     return Promise.resolve({ duration: SOUND_SECONDS });
   }
+  createGain() {
+    return {
+      gain: {
+        setValueAtTime() {},
+        linearRampToValueAtTime() {},
+        exponentialRampToValueAtTime() {},
+      },
+      connect() {},
+      disconnect() {},
+    };
+  }
+  createOscillator() {
+    return {
+      frequency: { value: 0 },
+      connect: (node: GainNode) => node,
+      start() {
+        audio.started++;
+      },
+      stop() {},
+    };
+  }
   createBufferSource() {
     return {
       buffer: null,
@@ -45,6 +66,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -58,4 +80,57 @@ describe("playNotificationSound", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(audio.started).toBe(2);
   });
+});
+
+it("chimes once per fresh ring and repeats until the last thread is silenced", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", new EventTarget());
+  const { createRingChime } = await import("./threadNotifications");
+  const chime = createRingChime();
+  chime.update(new Map([["first", "1"]]));
+  chime.update(new Map([["first", "1"]]));
+  expect(audio.started).toBe(2);
+  chime.update(
+    new Map([
+      ["first", "2"],
+      ["second", "1"],
+    ]),
+  );
+  chime.update(new Map([["second", "1"]]));
+  expect(audio.started).toBe(4);
+  vi.advanceTimersByTime(6000);
+  expect(audio.started).toBe(6);
+  chime.update(new Map());
+  vi.advanceTimersByTime(12000);
+  expect(audio.started).toBe(6);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("retries suspended audio on a gesture and never restarts a silenced chime", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", new EventTarget());
+  let allowed = false;
+  vi.stubGlobal(
+    "AudioContext",
+    class extends FakeAudioContext {
+      override state = "suspended";
+      override resume() {
+        if (!allowed) return Promise.reject(new Error("Gesture required"));
+        this.state = "running";
+        return Promise.resolve();
+      }
+    },
+  );
+  const { createRingChime } = await import("./threadNotifications");
+  const chime = createRingChime();
+  chime.update(new Map([["a", "1"]]));
+  expect(audio.started).toBe(0);
+  allowed = true;
+  document.dispatchEvent(new Event("pointerdown"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(audio.started).toBe(2);
+  chime.stop();
+  document.dispatchEvent(new Event("keydown"));
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(audio.started).toBe(2);
 });

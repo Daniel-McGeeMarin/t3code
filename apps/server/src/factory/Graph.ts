@@ -14,6 +14,7 @@ import {
 } from "@t3tools/contracts";
 import {
   addToRoster,
+  readdToRoster,
   removeFromRoster,
   setRosterSize,
   taskRosterKey,
@@ -28,6 +29,7 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import { FactoryAuthority } from "./FactoryAuthority.ts";
 import * as FactoryProjection from "./FactoryProjection.ts";
 import * as GraphActions from "./GraphActions.ts";
+import { makeIntervention } from "./Intervention.ts";
 import {
   load,
   byThread,
@@ -121,6 +123,9 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     },
     (effect, change) => withLineupLock(change ? effect.pipe(Effect.ensuring(clear)) : effect),
   );
+  const intervene = yield* makeIntervention;
+  const interveneTask: typeof intervene = (client, id, body) =>
+    intervene(client, id, body).pipe(Effect.ensuring(clear), Effect.ensuring(io.clearBoard));
   const apply = yield* GraphActions.make(
     io,
     snapshot.pipe(
@@ -730,6 +735,53 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     }
   });
   const action = Effect.fn("FactoryGraph.action")(function* (input: GraphActions.GraphAction) {
+    if (input.action === "intervene_task" || input.action === "reopen_in_lineup") {
+      if (!factory) return yield* invalid("Factory is unavailable.");
+      const client = yield* factory.operator;
+      const { taskId } = input;
+      if (input.action === "reopen_in_lineup") {
+        const key = taskRosterKey(taskId);
+        const current = yield* lineup(undefined);
+        if (!readdToRoster(current, key).locked.includes(key))
+          return yield* invalid("Lineup is full. Free a seat before reopening this task.");
+        const task = yield* client.inspectTask(taskId, "summary");
+        if (task.id !== taskId || task.state !== "done")
+          return yield* invalid("This task is no longer done. Refresh the task.");
+        if (task.autonomy !== "human") {
+          const changed = yield* client.editTask(taskId, {
+            expected_revision: task.revision,
+            autonomy: "human",
+          });
+          if (changed.id !== taskId || changed.autonomy !== "human" || changed.state !== "done")
+            return yield* invalid("Factory could not confirm human control of this task.");
+        }
+        yield* interveneTask(client, taskId, {
+          action: "reopen_turn",
+          reason: "New turn from Lineup",
+        });
+        yield* lineup((roster) => {
+          const next = readdToRoster(roster, key);
+          return next.locked.includes(key) ? next : "Lineup is full.";
+        }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new FactoryError({
+                cause,
+                status: 409,
+                message:
+                  "Turn reopened. Could not confirm its seat. Refresh and add the open task to Lineup.",
+              }),
+          ),
+        );
+      } else {
+        yield* interveneTask(client, taskId, {
+          action: input.interveneAction,
+          reason: input.reason,
+          ...(input.brief ? { brief: input.brief } : {}),
+        });
+      }
+      return { environmentId, nodeId: taskId };
+    }
     if (input.action === "set_lineup") {
       yield* lineup((current) => {
         if (
@@ -763,6 +815,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     factoryEnabled: !!factory,
     clear,
     lineup,
+    interveneTask,
     linkedTaskId,
     getTask,
     searchTasks,

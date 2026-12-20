@@ -25,6 +25,11 @@ import {
   RocketIcon,
   XIcon,
 } from "lucide-react";
+import { useAtomValue } from "@effect/atom-react";
+import * as Schema from "effect/Schema";
+import { taskRing } from "@t3tools/client-runtime/state/factory-board";
+import { environmentThreadShells } from "../../../state/threads";
+import { useLocalStorage } from "../../../hooks/useLocalStorage";
 import { useLayoutEffect, useRef, useState } from "react";
 import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";
@@ -32,7 +37,7 @@ import { hasTurnChat, openTurnChat, type GraphCommands } from "../GraphControls"
 import { ClusterDot, FactoryProgress, OwnerPill } from "../GraphPrimitives";
 import { PipelineBlockingPill } from "../PipelineBlockingPill";
 import { TaskPriorityPill } from "../TaskPriorityPill";
-import { NeedsYouCard } from "./FactoryControls";
+import { NeedsYouCard, NewTurnButton } from "./FactoryControls";
 import { isNarrowed, lineupState, type AstraFilter, type Flow, type ListRow } from "./flow";
 import { TurnProgressBar, TurnTimeline, TurnsBadge } from "./TaskRun";
 
@@ -96,6 +101,9 @@ function TaskRow({
   const open = () => void openTurnChat(task, commands, onOpenChat);
   const inspect = () => pick(task.id);
   const title = landmark(task);
+  const ringing = useAtomValue(environmentThreadShells.ringsAtom, (rings) =>
+    taskRing(rings, task, commands.environmentId),
+  );
   const done = group === "done";
   const waiting = group === "needs_you";
   const question = task.humanQuestion?.trim() || task.gate?.question || "Waiting for your answer";
@@ -113,6 +121,7 @@ function TaskRow({
     >
       <article
         data-task-card={task.id}
+        data-thread-ringing={ringing}
         data-subtask={subtask ? task.id : undefined}
         data-blocker={row.parent}
         data-task-owner={entry.ownership}
@@ -209,6 +218,9 @@ function TaskRow({
             />
           </button>
           <div className="flex max-w-[42%] shrink-0 flex-wrap items-center justify-end gap-1 @2xl/list:w-56">
+            {task.state === "done" && !owner && (
+              <NewTurnButton commands={commands} taskId={task.id} onOpen={inspect} />
+            )}
             {waiting && task.state === "waiting_human" && !owner && !commands.readOnly && (
               <Button
                 size="xs"
@@ -290,6 +302,8 @@ function TaskRow({
   );
 }
 
+const sectionPreferences = Schema.Record(Schema.String, Schema.Boolean);
+
 function TaskGroup({
   section,
   selected,
@@ -305,11 +319,14 @@ function TaskGroup({
   const { group, rows, count } = section;
   const { title, icon: Icon, tone } = groups[group];
   const containsSelection = !!selected && rows.some((row) => row.entry.task.id === selected);
-  const [open, setOpen] = useState(group !== "done" || searching || containsSelection);
+  const [preferences, save] = useLocalStorage("t3.factory.sectionOpen.v1", {}, sectionPreferences);
+  const [temporary, setTemporary] = useState<boolean | null>(null);
+  const open =
+    temporary ?? (searching || (preferences[group] ?? (group !== "done" || containsSelection)));
   const [revealed, setRevealed] = useState(selected);
   if (selected !== revealed) {
     setRevealed(selected);
-    if (containsSelection) setOpen(true);
+    setTemporary(containsSelection ? true : null);
   }
   return (
     <section data-board-group={group} role="group" aria-label={title}>
@@ -318,7 +335,13 @@ function TaskGroup({
           className="flex h-10 w-full cursor-pointer items-center gap-2 px-3 text-xs font-semibold hover:bg-foreground/[.03] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring @lg/list:px-4"
           type="button"
           aria-expanded={open}
-          onClick={() => setOpen(!open)}
+          onClick={() => {
+            if (searching) setTemporary(!open);
+            else {
+              setTemporary(null);
+              save((before) => ({ ...before, [group]: !open }));
+            }
+          }}
         >
           <Icon className={cn("size-3.5", tone)} aria-hidden />
           {title}
@@ -385,11 +408,11 @@ export function FactoryList({
       <div className="mx-auto max-w-[90rem] pb-6">
         {flow.sections.map((section) => (
           <TaskGroup
-            key={section.group + (filter.query ? "-search" : "")}
+            key={section.group + (isNarrowed(filter) ? JSON.stringify(filter) : "")}
             section={section}
             selected={selected}
             now={now}
-            searching={!!filter.query}
+            searching={isNarrowed(filter)}
             {...actions}
           />
         ))}

@@ -422,6 +422,7 @@ export const make = Effect.gen(function* () {
     graph,
     graphAction,
     lineup: dependencyGraph.lineup,
+    interveneTask: dependencyGraph.interveneTask,
     linkedTaskId: dependencyGraph.linkedTaskId,
     searchTasks: dependencyGraph.searchTasks,
     getTask: (input: import("@t3tools/contracts").FactoryGetTaskInput) =>

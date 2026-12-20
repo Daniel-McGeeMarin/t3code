@@ -1,17 +1,13 @@
+import { useGraphCommands } from "./useGraphCommands";
 import { useAtomValue } from "@effect/atom-react";
 import { useLocation, useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { useFactoryLineup } from "../../hooks/useFactoryRoster";
 import { useTaskPages } from "../../hooks/useTaskPages";
-import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {
   graphIndex,
   mergeTaskPages,
   type GraphIndex,
 } from "@t3tools/client-runtime/state/task-graph";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
@@ -20,7 +16,7 @@ import {
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { LoaderCircleIcon, XIcon } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { readComposerDraftPrompt, useComposerDraftStore } from "../../composerDraftStore";
 import { isElectron } from "../../env";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
@@ -30,47 +26,12 @@ import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadShells } from "../../state/threads";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { SidebarInset } from "../ui/sidebar";
-import { toastManager } from "../ui/toast";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { AstraGraphView } from "./astra/AstraGraphView";
-import { GraphSearchContext, type GraphCommands } from "./GraphControls";
+import { GraphSearchContext } from "./GraphControls";
 import { toggleTaskGraph } from "./navigation";
-
-function useGraphCommands(
-  environmentId: EnvironmentId,
-  readOnly: boolean,
-  onConflict?: () => void,
-): GraphCommands {
-  const gt = useGT();
-  const action = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
-  const [busy, setBusy] = useState(false);
-  const inFlight = useRef(false);
-  const submit: GraphCommands["submit"] = async (input) => {
-    if (inFlight.current || readOnly || input.environmentId !== environmentId) return null;
-    inFlight.current = true;
-    setBusy(true);
-    const result = await action({ environmentId, input });
-    inFlight.current = false;
-    setBusy(false);
-    if (result._tag === "Success") return result.value;
-    if (!isAtomCommandInterrupted(result)) {
-      const failure = squashAtomCommandFailure(result);
-      if (isFocusRequestError(failure) && failure.status === 409) onConflict?.();
-      toastManager.add({
-        type: "error",
-        title: gt`Couldn’t confirm the task update`,
-        description: isFocusRequestError(failure)
-          ? failure.message
-          : gt`Refresh Factory before trying again.`,
-      });
-    }
-    return null;
-  };
-  return { environmentId, busy, readOnly, submit };
-}
 
 /** The one Factory toolbar. It is also the window's drag area in the desktop app. */
 function GraphBar({ children }: { children: React.ReactNode }) {

@@ -15,6 +15,8 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Dialog from "../../components/ui/Dialog";
+import { AppText } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
@@ -1802,7 +1804,37 @@ function ThreadDetailBody(
         <View className="flex-1" />
       )}
 
-      {showContent ? (
+      {showContent && props.selectedThread.ring ? (
+        <View
+          accessibilityRole="alert"
+          className="absolute inset-x-3 flex-row items-center gap-2 rounded-xl bg-rose-950 px-3 py-1.5"
+          style={{ top: navigationHeaderHeight + 4 }}
+        >
+          <View className="size-2 rounded-full bg-rose-400" />
+          <AppText className="flex-1 text-sm font-t3-medium text-rose-50">
+            {props.selectedThread.ring.reason
+              ? // oxlint-disable-next-line t3code/no-em-dash-copy -- Shared alarm label across clients.
+                gt`Ringing — ${{ reason: props.selectedThread.ring.reason }}`
+              : gt`Ringing`}
+          </AppText>
+          <Button
+            size="compact"
+            label={gt`Silence`}
+            disabled={!props.canOperateThread}
+            onPress={async () => {
+              const result = await updateMetadata({
+                environmentId: props.environmentId,
+                input: {
+                  threadId: props.selectedThread.id,
+                  silenceRingAt: props.selectedThread.ring!.triggeredAt,
+                },
+              });
+              if (result._tag === "Failure" && !isAtomCommandInterrupted(result))
+                Dialog.alert(gt`Couldn’t silence thread`);
+            }}
+          />
+        </View>
+      ) : showContent ? (
         <ThreadBrowserFloat
           key={selectedThreadKey}
           environmentId={props.environmentId}

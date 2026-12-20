@@ -17,12 +17,32 @@ export type FactoryNode = Node & { attemptNum?: number };
 
 const doneOutcome = (task: Task) => task.done_outcome ?? task.done?.outcome;
 
-function turnFields(task: Task) {
+export function mergedSha(task: Task) {
+  return task.merged_sha || (task.done?.outcome === "merged" ? task.done.merged_sha : undefined);
+}
+
+function deliveryFields(task: Task) {
   const outcome = doneOutcome(task);
+  const sha = mergedSha(task);
+  return {
+    ...(outcome ? { doneOutcome: outcome } : {}),
+    deliveryStage:
+      task.delivery_stage ??
+      (outcome === "superseded"
+        ? outcome
+        : outcome === "merged" || sha
+          ? ("merged" as const)
+          : null),
+    ...(sha ? { mergedSha: sha } : {}),
+    ...(task.delivery_intent_id ? { deliveryIntentId: task.delivery_intent_id } : {}),
+  };
+}
+
+function turnFields(task: Task) {
   const wait = task.wait_for;
   const agent = task.active_agent;
   return {
-    ...(outcome ? { doneOutcome: outcome } : {}),
+    ...deliveryFields(task),
     autoStart: task.auto_start ?? false,
     starterTurn: task.starter_turn ?? null,
     turns: (task.turns ?? []).map((turn) => ({
@@ -132,7 +152,6 @@ export function fields(node: FactoryNode | undefined, mode: Todo["mode"], status
   const autonomy =
     task?.autonomy ?? (mode === "ship" ? "auto" : mode === "probe" ? "human" : "unclassified");
   const fields = task ? turnFields(task) : undefined;
-  const outcome = fields?.doneOutcome;
   return {
     ...(task && fields
       ? { state: task.state, factoryTask: snapshot(task, fields), ...fields }
@@ -142,7 +161,7 @@ export function fields(node: FactoryNode | undefined, mode: Todo["mode"], status
     gate: null,
     lane: task?.lane ?? null,
     attemptNum: node?.attemptNum ?? null,
-    deliveryStage: outcome === "merged" || outcome === "superseded" ? outcome : null,
+    deliveryStage: fields?.deliveryStage ?? null,
   } satisfies Partial<FactoryGraphNode>;
 }
 

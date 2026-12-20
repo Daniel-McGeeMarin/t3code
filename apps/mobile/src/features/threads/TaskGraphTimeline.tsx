@@ -1,3 +1,4 @@
+import { TaskRing } from "./ThreadRing";
 import { LegendList } from "@legendapp/list/react-native";
 import { useIsFocused } from "@react-navigation/native";
 import { focusCountdown, focusTime, taskRosterKey } from "@t3tools/client-runtime/state/focus";
@@ -432,6 +433,7 @@ function CardButton({
 }
 
 interface CardHandlers {
+  readonly environmentId: EnvironmentId;
   readonly pick: (id: string) => void;
   readonly chat: (task: Task) => void;
   readonly toggleLineup: (task: Task) => void;
@@ -598,6 +600,7 @@ function TaskCard({
         done && "bg-transparent",
       )}
     >
+      <TaskRing task={task} environmentId={handlers.environmentId} />
       {/* Urgency owns the edge. Without a deadline it carries the cluster's color. */}
       {deadline === "overdue" || deadline === "due_soon" || tone ? (
         <View
@@ -1103,6 +1106,7 @@ export function TaskGraphTimeline({
       void actions.submit({ ...graphSubject(data.environmentId, node), action: "unpark" });
   };
   const handlers: CardHandlers = {
+    environmentId,
     pick: actions.pick,
     chat: (task) => void chat(task),
     toggleLineup,

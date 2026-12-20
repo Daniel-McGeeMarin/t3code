@@ -13,6 +13,7 @@ import {
   getThreadListV2NewBranchMenuTitle,
   getThreadListV2RowAppearance,
 } from "./thread-list-v2-row-appearance";
+import { ThreadRing } from "./ThreadRing";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { FactoryTaskSheet, TurnProgress } from "./FactoryTurns";
 import { currentChat, runLabel, showTaskStatus } from "./factoryRun";
@@ -2734,6 +2735,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     return (
       <View style={rowAppearance.swipeContainerStyle}>
         {rowContent(() => {})}
+        {thread.ring ? <ThreadRing key={thread.ring.triggeredAt} /> : null}
         {sheet}
       </View>
     );
@@ -2778,6 +2780,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           </Menu>
         )}
       </ThreadSwipeable>
+      {thread.ring ? <ThreadRing key={thread.ring.triggeredAt} /> : null}
     </View>
   );
 });

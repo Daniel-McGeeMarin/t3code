@@ -5,6 +5,8 @@ import { useRouter } from "@tanstack/react-router";
 import { RotateCcwIcon, WorkflowIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
+import { useGraphCommands } from "../graph/useGraphCommands";
+import { NewTurnButton } from "../graph/astra/FactoryControls";
 import { factoryRosterLabels } from "../../hooks/useFactoryRoster";
 import type { FactoryTaskDraftTarget } from "../../hooks/useOpenFactoryTaskDraft";
 import { useTaskPages } from "../../hooks/useTaskPages";
@@ -95,6 +97,19 @@ export function factoryLogStatus(
   if (node.status === "received" || node.triageState === "intake")
     return { label: "Intake", tone: "muted" };
   return { label: sentence(node.status), tone: "muted" };
+}
+
+function HistoryNewTurn({
+  environmentId,
+  taskId,
+  onOpen,
+}: {
+  environmentId: EnvironmentId;
+  taskId: string;
+  onOpen: () => void;
+}) {
+  const commands = useGraphCommands(environmentId, false);
+  return <NewTurnButton taskId={taskId} commands={commands} onOpen={onOpen} />;
 }
 
 function StatusPill({ status }: { status: TaskStatus }) {
@@ -311,7 +326,15 @@ export function LineupHistoryShelf({
                 at={row.lastActivityAt}
                 onOpen={open}
               >
-                {row.state !== "done" ? (
+                {row.state === "done" &&
+                factoryEnvironmentId &&
+                actions.canOperate(factoryEnvironmentId) ? (
+                  <HistoryNewTurn
+                    environmentId={factoryEnvironmentId}
+                    taskId={row.nodeId}
+                    onOpen={() => openGraph(factoryEnvironmentId, row.nodeId)}
+                  />
+                ) : row.state !== "done" ? (
                   <SharedTooltipTrigger
                     label={factoryRosterLabels.readd}
                     render={
@@ -361,7 +384,7 @@ export function FactoryLogsShelf({
   environmentId: EnvironmentId;
   expanded: boolean;
   onToggle: () => void;
-  actions: Pick<FactoryHistoryActions, "onOpen">;
+  actions: Pick<FactoryHistoryActions, "onOpen" | "canOperate">;
 }) {
   const openGraph = useOpenGraphNode();
   const [text, setText] = useState("");
@@ -453,6 +476,9 @@ export function FactoryLogsShelf({
                 note={chat}
                 onOpen={thread ? () => actions.onOpen(thread) : inGraph}
               >
+                {node.state === "done" && actions.canOperate(environmentId) ? (
+                  <HistoryNewTurn environmentId={environmentId} taskId={node.id} onOpen={inGraph} />
+                ) : null}
                 {thread ? <OpenInFactory onClick={inGraph} /> : null}
               </HistoryRow>
             );

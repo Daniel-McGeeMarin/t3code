@@ -192,6 +192,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 }
 
 @theme inline {
+  --color-thread-alarm: var(--color-rose-950);
+  --color-thread-alarm-text: var(--color-rose-50);
+  --color-thread-alarm-dot: var(--color-rose-400);
   /* Two steps below Tailwind's text-xs (12px) for dense UI: metadata rows,
      badges, counters, keyboard hints and diagnostics tables. 2xs is 11px,
      3xs is 10px. Provider icon overlays use 4xs (8px) and 5xs (7px) to fit
@@ -2951,4 +2954,34 @@ code {
     from color-mix(in srgb, var(--sidebar) 94%, var(--color-status-attention, currentColor) 6%) r g
       b / 1
   );
+}
+
+[data-thread-ringing] {
+  position: relative;
+  isolation: isolate;
+}
+
+[data-thread-ringing]::after {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  z-index: 2;
+  border-radius: 0.45rem;
+  box-shadow:
+    inset 0 0 0 1.5px #f43f5e,
+    inset 0 0 14px #f43f5e30;
+  background: radial-gradient(circle at 6px 50%, #f43f5e 3px, transparent 3.5px);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-thread-ringing]::after {
+    animation: thread-ring 1.6s ease-in-out infinite;
+  }
+}
+
+@keyframes thread-ring {
+  50% {
+    opacity: 0.48;
+  }
 }

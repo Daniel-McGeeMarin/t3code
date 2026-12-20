@@ -1,6 +1,7 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   activeTurn,
+  evictionAction,
   orderedTurns,
   remainingMs,
   replyAction,
@@ -166,6 +167,75 @@ function FactoryQuestion({ task, environmentId, readOnly, busy, submit }: Detail
   );
 }
 
+function FollowUpTurn({ task, environmentId, busy, submit }: DetailsProps) {
+  const gt = useGT();
+  const action = evictionAction(task);
+  const main = action === "evict_main";
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState(gt`A fix is needed before release.`);
+  const [brief, setBrief] = useState(
+    gt`Investigate the issue, fix it and verify the change before shipping again.`,
+  );
+  if (!action) return null;
+  if (!open)
+    return (
+      <Button label={gt`Evict + follow-up turn`} disabled={busy} onPress={() => setOpen(true)} />
+    );
+  return (
+    <View className="gap-2 rounded-xl border border-danger/40 p-3">
+      <Text className="text-sm font-t3-medium">
+        {main
+          ? gt`Revert from main and start a repair turn`
+          : gt`Remove from the merge queue and start a repair turn`}
+      </Text>
+      <Text className="text-xs text-foreground-muted">{gt`Reason`}</Text>
+      <AppTextInput
+        accessibilityLabel={gt`Reason`}
+        editable={!busy}
+        value={reason}
+        maxLength={500}
+        onChangeText={setReason}
+      />
+      <Text className="text-xs text-foreground-muted">{gt`Follow-up message`}</Text>
+      <AppTextInput
+        multiline
+        accessibilityLabel={gt`Follow-up message`}
+        editable={!busy}
+        value={brief}
+        maxLength={2000}
+        onChangeText={setBrief}
+      />
+      <Button
+        fullWidth
+        tone="danger"
+        loading={busy}
+        disabled={!reason.trim() || !brief.trim()}
+        label={main ? gt`Revert from main + start turn` : gt`Evict from MQ + start turn`}
+        onPress={async () => {
+          if (
+            await submit({
+              action: "intervene_task",
+              environmentId,
+              taskId: task.id,
+              interveneAction: action,
+              reason: reason.trim(),
+              brief: brief.trim(),
+            })
+          )
+            setOpen(false);
+        }}
+      />
+      <Button
+        fullWidth
+        tone="text"
+        label={gt`Cancel`}
+        disabled={busy}
+        onPress={() => setOpen(false)}
+      />
+    </View>
+  );
+}
+
 export function FactoryTaskDetails(props: DetailsProps) {
   const gt = useGT();
   const { task, environmentId, readOnly, busy, submit, onOpen } = props;
@@ -187,6 +257,18 @@ export function FactoryTaskDetails(props: DetailsProps) {
           </Text>
         ) : null}
       </View>
+      {!readOnly && task.state === "done" ? (
+        <Button
+          fullWidth
+          label={gt`New turn + Lineup`}
+          tone="primary"
+          loading={busy}
+          onPress={() =>
+            void submit({ action: "reopen_in_lineup", environmentId, taskId: task.id })
+          }
+        />
+      ) : null}
+      {!readOnly ? <FollowUpTurn key={task.id + evictionAction(task)} {...props} /> : null}
       {task.state === "waiting_release" && task.waitOnTasks?.length ? (
         <View className="gap-2">
           <Text className="text-base font-t3-bold">{gt`Waiting for all tasks to finish`}</Text>
@@ -373,7 +455,15 @@ export function FactoryTaskSheet({
           task={detail ?? task}
           submit={async (input) => {
             const success = await action.submit(input);
-            if (success) onClose();
+            if (success) {
+              onClose();
+              if (input.action === "reopen_in_lineup" || input.action === "intervene_task")
+                navigation.navigate("TaskGraph", {
+                  environmentId,
+                  nodeId: task.id,
+                  explicit: true,
+                });
+            }
             return success;
           }}
           onOpen={(ref) => {

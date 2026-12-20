@@ -4,6 +4,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import { Tool, Toolkit } from "effect/ai";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -39,16 +40,16 @@ const ThreadPriorityTool = Tool.make("t3_thread_priority", {
 
 const ThreadAlertTool = Tool.make("t3_thread_alert", {
   description:
-    "Use needs_human when blocked on human input. The thread appears in Needs you until you clear the request. This leaves High Priority unchanged and does not ring phones. Omit threadId for this thread.",
+    "Use ring to flash the thread red and play a short in-app chime in T3 to grab the user's attention immediately (works on any thread, including Factory turns; purely in-app, does not ring phones). Use needs_human when blocked on human input. Use clear to clear active alerts/rings. Omit threadId for this thread.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
-    state: Schema.Literals(["needs_human", "clear"]),
+    state: Schema.Literals(["needs_human", "ring", "clear"]),
     reason: Schema.optional(Schema.String.check(Schema.isMaxLength(240))),
   }),
   success: Schema.Struct({
     threadId: ThreadId,
-    alert: Schema.Literals(["needs_human", "clear"]),
+    alert: Schema.Literals(["needs_human", "ring", "clear"]),
     triggeredAt: Schema.optionalKey(Schema.String),
   }),
   failure: OrchestratorMcpFailure,
@@ -57,6 +58,7 @@ const ThreadAlertTool = Tool.make("t3_thread_alert", {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     SqlClient.SqlClient,
+    SecureRandom.SecureRandom,
   ],
 })
   .annotate(Tool.Title, "Update thread alert")

@@ -567,7 +567,22 @@ const doneOutcome = Schema.optionalKey(
   ]),
 );
 const turnFields = {
+  deliveryStage: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Literals([
+        "intent",
+        "pr_verified",
+        "enqueue_pending",
+        "enqueued",
+        "merged",
+        "evicted",
+        "superseded",
+      ]),
+    ),
+  ),
   doneOutcome,
+  mergedSha: Schema.optionalKey(Schema.String),
+  deliveryIntentId: Schema.optionalKey(Schema.String),
   autoStart: Schema.Boolean,
   starterTurn: Schema.NullOr(Schema.Literals(["execute", "plan", "emergency"])),
   turns: Schema.optionalKey(Schema.Array(FactoryTurn)),
@@ -804,6 +819,8 @@ export const FactoryGraphNode = Schema.Struct({
   doneOutcome,
   state: Schema.optionalKey(FactoryTaskState),
   factoryTask: Schema.optionalKey(FactoryTaskSnapshot),
+  mergedSha: turnFields.mergedSha,
+  deliveryIntentId: turnFields.deliveryIntentId,
   turns: turnFields.turns,
   activeAgent: turnFields.activeAgent,
   inactiveReason: turnFields.inactiveReason,
@@ -833,19 +850,7 @@ export const FactoryGraphNode = Schema.Struct({
   gate: Schema.optionalKey(Schema.NullOr(FactoryGate)),
   lane: Schema.optionalKey(Schema.NullOr(Schema.Literals(["repair", "product", "hardening"]))),
   attemptNum: Schema.optionalKey(Schema.NullOr(Schema.Int)),
-  deliveryStage: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Literals([
-        "intent",
-        "pr_verified",
-        "enqueue_pending",
-        "enqueued",
-        "merged",
-        "evicted",
-        "superseded",
-      ]),
-    ),
-  ),
+  deliveryStage: turnFields.deliveryStage,
   threadTitle: Schema.optionalKey(nullable),
   detailLoaded: Schema.optionalKey(Schema.Boolean),
   hasStarterPrompt: Schema.optionalKey(Schema.Boolean),
@@ -1129,6 +1134,11 @@ export const FactoryGraphAction = Schema.Union([
     action: Schema.Literal("wake_task"),
     taskId: nodeId,
     message: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
+    environmentId: EnvironmentId,
+    action: Schema.Literal("reopen_in_lineup"),
+    taskId: nodeId,
   }),
   Schema.Struct({
     environmentId: EnvironmentId,

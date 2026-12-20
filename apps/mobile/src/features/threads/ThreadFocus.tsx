@@ -52,6 +52,7 @@ import {
 } from "../../state/use-composer-drafts";
 import { FactoryHud } from "./FactoryHud";
 import { FactoryTaskSheet, TurnProgress } from "./FactoryTurns";
+import { TaskRing } from "./ThreadRing";
 import { nodeRun, type FactoryRun } from "./factoryRun";
 import { useFactoryRun } from "./useFactoryRun";
 import { useFactoryRoster } from "./useFactoryRoster";
@@ -827,6 +828,7 @@ function MobileTask({
   };
   return (
     <View className={cn(pane === "sidebar" ? "ps-3 pe-1.5" : "ps-5 pe-3.5")}>
+      {task ? <TaskRing task={task} environmentId={environmentId} /> : null}
       <View className={cn("flex-row items-center gap-1", row.receded && "opacity-60")}>
         <Pressable
           accessibilityRole="button"

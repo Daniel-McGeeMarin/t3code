@@ -26,13 +26,17 @@ export const clear = Effect.fn("ThreadAlerts.clear")(function* (
 
 export const update = Effect.fn("ThreadAlerts.update")(function* (
   threadId: ThreadId,
-  state: "needs_human" | "clear",
+  state: "needs_human" | "ring" | "clear",
   reason?: string,
+  ringingSince?: string,
 ) {
+  // Rings travel with the thread metadata event so the shell stream, replay and
+  // cold snapshots all observe the same state, independently of Factory polling.
+  if (state === "ring") return { ring: { reason: reason?.trim() || null } };
   const sql = yield* SqlClient.SqlClient;
   if (state === "clear") {
     yield* clear(sql, threadId);
-    return {};
+    return ringingSince ? { ring: { silence: ringingSince } } : {};
   }
   // A binding outlives both the lease and the configured Factory connection.
   const binding = yield* threadBinding(sql, threadId);

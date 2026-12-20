@@ -2,6 +2,7 @@ import { installPermissionUpdateNotice } from "./features/connection/permissionU
 import { installComposerAttachmentUploads } from "./state/composer-attachment-uploads";
 import { installThreadOutboxDelivery } from "./state/threadOutboxDelivery";
 import * as Linking from "expo-linking";
+import * as Haptics from "expo-haptics";
 import * as SplashScreen from "expo-splash-screen";
 import { requireNativeModule } from "expo";
 import { useLocale } from "gt-react-native";
@@ -225,7 +226,21 @@ function installForegroundReturns(): () => void {
   return () => subscription.remove();
 }
 
+function installRingHaptics() {
+  let previous: ReadonlyMap<string, string> = new Map();
+  return appAtomRegistry.subscribe(
+    environmentThreadShells.ringsAtom,
+    (rings) => {
+      if ([...rings].some(([key, at]) => previous.get(key) !== at))
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+      previous = rings;
+    },
+    { immediate: true },
+  );
+}
+
 const appServiceDisposers = [
+  installRingHaptics(),
   installUiRuntimeMemoryWarningGc(),
   installForegroundReturns(),
   subscribeComposerDraftModelReconciliation({

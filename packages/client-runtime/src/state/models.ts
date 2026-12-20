@@ -216,6 +216,7 @@ export interface EnvironmentThreadShell {
   readonly workflowRun: OrchestrationV2ThreadShell["workflowRun"] | null;
   /** True only for Factory mode threads; normal/legacy chats are false. */
   readonly isFactory?: boolean;
+  readonly ring?: OrchestrationV2ThreadShell["ring"];
   readonly activeProviderThreadId: OrchestrationV2ThreadShell["activeProviderThreadId"];
   readonly latestRun: ThreadRunSummary | null;
   readonly runtime: ThreadRuntimeSummary | null;
@@ -399,6 +400,7 @@ export function presentThreadShell(
     handoff: thread.handoff ?? null,
     workflowRun: thread.workflowRun ?? null,
     isFactory: thread.isFactory === true,
+    ...(thread.ring ? { ring: thread.ring } : {}),
     activeProviderThreadId: thread.activeProviderThreadId,
     latestRun,
     runtime,

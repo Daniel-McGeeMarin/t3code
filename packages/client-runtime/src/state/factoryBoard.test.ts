@@ -13,6 +13,7 @@ import {
   alarmLabel,
   compactAlarmLabel,
   emergencySummary,
+  evictionAction,
   fleetEmergencies,
   fleetOverrides,
   overrideMutations,
@@ -312,4 +313,12 @@ describe("replies", () => {
     });
     expect(replyAction(a, "t1", { text: "   " })).toBeNull();
   });
+});
+
+it("targets the current delivery, even if a new queue entry retains a past merge SHA", () => {
+  expect(evictionAction({ state: "waiting_release", waitOnTasks: ["other"] })).toBeNull();
+  expect(evictionAction({ state: "waiting_release" })).toBe("evict_mq");
+  expect(evictionAction({ state: "done", doneOutcome: "merged" })).toBe("evict_main");
+  expect(evictionAction({ mergedSha: "a".repeat(40), deliveryStage: "enqueued" })).toBe("evict_mq");
+  expect(evictionAction({ deliveryStage: "evicted", mergedSha: "a".repeat(40) })).toBeNull();
 });

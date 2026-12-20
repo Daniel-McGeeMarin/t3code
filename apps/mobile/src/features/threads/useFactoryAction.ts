@@ -20,7 +20,15 @@ import { useAtomCommand } from "../../state/use-atom-command";
 
 type Action = Extract<
   FactoryGraphAction,
-  { action: "wake_task" | "reply_task" | "dismiss_emergency" | "resolve_override" }
+  {
+    action:
+      | "wake_task"
+      | "reply_task"
+      | "dismiss_emergency"
+      | "resolve_override"
+      | "intervene_task"
+      | "reopen_in_lineup";
+  }
 >;
 
 export function useFactoryAction(environmentId: EnvironmentId) {

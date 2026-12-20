@@ -14602,5 +14602,19 @@
   "61446b1d476c0ccb": "All",
   "55395316e5df828a": "1 Emergency",
   "96ff71a87ca7cbcf": [["count"], " Emergencies"],
-  "e081715a389c8765": "Waiting for all tasks to finish"
+  "e081715a389c8765": "Waiting for all tasks to finish",
+  "1e7f68d95759ffc8": "A fix is needed before release.",
+  "8365e2c8b7dd700d": "Investigate the issue, fix it and verify the change before shipping again.",
+  "356477b7b0440991": "Evict + follow-up turn",
+  "987dc0f77edd902a": "Revert from main and start a repair turn",
+  "f2f5fa58e661b5fb": "Remove from the merge queue and start a repair turn",
+  "e861546c2df47d46": "Reason",
+  "c7e154c9c9b0a3c3": "Follow-up message",
+  "1994b1784f22f665": "Revert from main + start turn",
+  "1163cc227a66daf6": "Evict from MQ + start turn",
+  "eb26579cd22660fe": "New turn + Lineup",
+  "765a621dfbae4512": ["Ringing — ", ["reason"]],
+  "3fb1f7fae6b18bf3": "Ringing",
+  "b52b4f13e7d4a994": "Silence",
+  "8c7eac7fcd7ed73e": "Couldn’t silence thread"
 }

@@ -9,7 +9,7 @@ import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";
 import type { GraphCommands } from "../GraphControls";
 import { TaskMarkdown } from "../TaskMarkdown";
-import { ReopenTurn, WakeButton } from "./FactoryControls";
+import { EvictTurn, ReopenTurn, WakeButton } from "./FactoryControls";
 import { StarterMeta, WaitFor } from "./TaskRun";
 
 const stages = [
@@ -53,6 +53,7 @@ export function TurnStatusView({
   onPick: (id: string) => void;
 }) {
   const { state } = node;
+  const evict = locked ? null : <EvictTurn node={node} commands={commands} />;
   if (state === "sleeping")
     return (
       <section data-turn-status={state} className="space-y-3 border-y border-border/70 py-4">
@@ -67,6 +68,7 @@ export function TurnStatusView({
         )}
         {node.sleepUntil && <Countdown at={node.sleepUntil} wake />}
         {!locked && <WakeButton node={node} commands={commands} primary />}
+        {evict}
       </section>
     );
   if (state === "waiting_release" && node.waitOnTasks?.length)
@@ -117,15 +119,16 @@ export function TurnStatusView({
         </ol>
         {node.waitDeadlineAt && <Countdown at={node.waitDeadlineAt} />}
         <WaitFor task={node} compact />
-        {!locked && (
-          <div className="flex flex-wrap gap-2">
-            <ReopenTurn node={node} commands={commands} />
-            <ReopenTurn node={node} commands={commands} intervene />
-          </div>
-        )}
+        {evict}
       </section>
     );
-  if (state !== "unstarted" && state !== "ready") return <WaitFor task={node} />;
+  if (state !== "unstarted" && state !== "ready")
+    return (
+      <>
+        <WaitFor task={node} />
+        {evict}
+      </>
+    );
   const brief = node.factoryTask?.brief || node.description || node.starterPrompt;
   const acceptance = node.acceptance || node.factoryTask?.acceptance;
   return (
@@ -160,6 +163,7 @@ export function TurnStatusView({
         })}
       </div>
       <WaitFor task={node} />
+      {evict}
     </section>
   );
 }

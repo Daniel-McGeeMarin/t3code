@@ -1,3 +1,7 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Operations from "../../../factory/Operations.ts";
+import * as Runner from "../../../processRunner.ts";
 import { expect, it } from "@effect/vitest";
 import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -16,6 +20,7 @@ import { ServerEnvironmentIdentity } from "../../../environment/ServerEnvironmen
 import {
   environmentId,
   successfulProcess,
+  time,
   serveFactory,
   deadline,
   projectMessage,
@@ -46,7 +51,11 @@ const client = McpSchema.McpServerClient.of({
   getClient: Effect.die("unused"),
 });
 
-const harness = Effect.gen(function* () {
+const makeHarness = Effect.fnUntraced(function* (revert?: {
+  command: string;
+  runner: ProcessRunner["Service"];
+  fs: FileSystem.FileSystem;
+}) {
   const sql = yield* SqlClient.SqlClient;
   const requests: { path: string; auth: string | undefined; body: Record<string, unknown> }[] = [];
   const control = { owned: true };
@@ -62,10 +71,24 @@ const harness = Effect.gen(function* () {
     if (path.endsWith("/end"))
       return send({ task: { id: "job" }, turn_id: "current", ending: body.ending });
     if (path.startsWith("/v1/tasks?")) return send({ items: [{ id: "job" }], next_cursor: null });
+    if (path.startsWith("/v1/tasks/done?") || path === "/v1/tasks/done")
+      return send({
+        id: "done",
+        revision: 9,
+        autonomy: body.autonomy ?? "auto",
+        state: "done",
+        merged_sha: "a".repeat(40),
+        first_completed_at: time,
+      });
     if (path.startsWith("/v1/tasks/job?"))
       return send({
         id: "job",
         revision: 7,
+        repo: "example/repo",
+        events: [
+          { kind: "ship", payload: { merged_sha: "b".repeat(40) } },
+          { kind: "release", payload: { merged_sha: "a".repeat(40) } },
+        ],
         active_agent: { thread_id: caller, environment_id: environmentId },
       });
     if (path.startsWith("/v1/tasks/idle?"))
@@ -95,10 +118,17 @@ const harness = Effect.gen(function* () {
     Layer.provideMerge(
       Layer.mergeAll(
         makeLiveThreadsLayer(),
-        Layer.succeed(ProcessRunner, { run: () => Effect.succeed(successfulProcess) }),
+        Layer.succeed(
+          HostProcess.Environment,
+          revert ? { FACTORY_EVICT_MAIN_CMD: revert.command } : {},
+        ),
+        Layer.succeed(
+          ProcessRunner,
+          revert?.runner ?? { run: () => Effect.succeed(successfulProcess) },
+        ),
         Layer.succeed(Authority.FactoryAuthority, factory),
         Layer.succeed(SqlClient.SqlClient, sql),
-        FileSystem.layerNoop({}),
+        revert ? Layer.succeed(FileSystem.FileSystem, revert.fs) : FileSystem.layerNoop({}),
         Path.layer,
         ServerSettingsService.layerTest(),
         Workflows.layerDisabled,
@@ -131,8 +161,16 @@ const harness = Effect.gen(function* () {
 
   const invoke = (name: string, args: Record<string, unknown> = {}) =>
     call("t3_factory_" + name, args).pipe(Effect.provide(layer));
-  return { invoke, requests, bind, control, sql };
+  return {
+    invoke,
+    requests,
+    bind,
+    control,
+    sql,
+    operations: Operations.make.pipe(Effect.provide(layer)),
+  };
 });
+const harness = makeHarness();
 
 it.effect("routes all task tools with typed inputs and caller-bound proof", () =>
   Effect.gen(function* () {
@@ -347,4 +385,111 @@ it.effect("requires explicit human approval of the specific override in an unlea
       body: input,
     });
   }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "takes human control before reopening a finished turn and pins it beside the existing lineup",
+  () =>
+    Effect.gen(function* () {
+      const { operations, requests } = yield* harness;
+      const ops = yield* operations;
+      const result = yield* ops.graphAction({
+        environmentId,
+        action: "reopen_in_lineup",
+        taskId: "done",
+      });
+      expect(result.nodeId).toBe("done");
+      expect(
+        requests.filter((r) => Object.keys(r.body).length && !r.path.endsWith("/reconcile")),
+      ).toEqual([
+        {
+          path: "/v1/tasks/done",
+          auth: "Bearer operator",
+          body: { expected_revision: 9, autonomy: "human" },
+        },
+        {
+          path: "/v1/tasks/done/intervene",
+          auth: "Bearer operator",
+          body: { action: "reopen_turn", reason: "New turn from Lineup" },
+        },
+        { path: "/v1/lineup", auth: "Bearer operator", body: { task_ids: ["job", "done"] } },
+      ]);
+      yield* ops.graphAction({
+        environmentId,
+        action: "intervene_task",
+        taskId: "job",
+        interveneAction: "evict_main",
+        reason: "regression",
+        brief: "fix it",
+      });
+      expect(requests.at(-1)?.body).toEqual({
+        action: "evict_main",
+        reason: "regression",
+        brief: "fix it",
+      });
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "runs the main revert for both callers, keeping lease proof and rejecting an unconfirmed PR",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const command = root + "/revert";
+      yield* fs.writeFileString(
+        command,
+        `#!/usr/bin/env node
+const request=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+if (request.repo!==__dirname || request.repo_slug!=="example/repo" || request.culprit_sha!=="a".repeat(40) || request.task_id!=="job") process.exit(1);
+if (request.reason==="error") process.exit(2);
+console.log(JSON.stringify(request.reason==="regression" ? {status:"evicted",pr_url:"https://example.test/pull/42"} : {status:"ineligible",reason:"No revert"}));
+`,
+      );
+      yield* fs.chmod(command, 0o755);
+      const { operations, invoke, bind, requests, sql } = yield* makeHarness({
+        command,
+        fs,
+        runner: yield* Runner.make(),
+      });
+      yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+    VALUES('project','repo',${root},'[]',${time},${time})`;
+      yield* bind();
+      const input = {
+        taskId: "job",
+        action: "evict_main",
+        reason: "regression",
+        brief: "Keep this note.",
+      };
+      const body = {
+        action: "evict_main",
+        reason: "regression",
+        brief: "Keep this note.\n\nRevert PR: https://example.test/pull/42",
+      };
+      const result = yield* invoke("task_intervene", input);
+      expect(result.isError).not.toBe(true);
+      expect(requests.at(-1)).toEqual({
+        path: "/v1/tasks/job/intervene",
+        auth: "Bearer worker",
+        body: { ...body, lease_id: "lease", fencing_token: 17 },
+      });
+      const ops = yield* operations;
+      const action = {
+        ...input,
+        environmentId,
+        action: "intervene_task",
+        interveneAction: "evict_main",
+      } as const;
+      yield* ops.graphAction(action);
+      expect(requests.at(-1)).toEqual({
+        path: "/v1/tasks/job/intervene",
+        auth: "Bearer operator",
+        body,
+      });
+      for (const reason of ["error", "conflict"]) {
+        const failure = yield* ops.graphAction({ ...action, reason }).pipe(Effect.flip);
+        expect(failure.message).toContain("Main revert failed");
+      }
+      expect(requests.filter((r) => r.path.endsWith("/intervene"))).toHaveLength(2);
+    }).pipe(Effect.provide(Layer.merge(Sqlite.layerMemory, NodeServices.layer))),
 );

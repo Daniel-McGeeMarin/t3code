@@ -22,12 +22,19 @@ export type TurnEnd = Omit<API["TurnEndRequest"], "ending" | keyof LeaseProof> &
     | { ending: "wait"; wait_on_tasks: readonly string[] }
   );
 export type Task = Omit<API["V3Task"], "turns" | "wait_for"> & {
+  merged_sha?: string | null;
+  delivery_stage?: API["DeliveryStage"];
+  first_completed_at?: string | null;
   turns?: Turn[];
   emergency_phase?: FactoryEmergencyPhase;
   wait_for?: API["WaitFor"] | { kind: "tasks"; task_ids: string[] };
   done_outcome?: API["Done"]["outcome"] | null;
 };
-export type TaskDetail = Omit<API["TaskDetail"], "turns" | "wait_for"> & Task & { turns: Turn[] };
+export type TaskDetail = Omit<API["TaskDetail"], "turns" | "wait_for"> &
+  Task & {
+    turns: Turn[];
+    events?: Array<{ kind: string; payload?: { merged_sha?: string; repo?: string } }>;
+  };
 export type TurnResult = Omit<API["TurnResult"], "task" | "turn" | "ending"> & {
   task: Task;
   turn: Turn;

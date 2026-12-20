@@ -246,7 +246,7 @@ export const makeLaunchDefaults = Effect.gen(function* () {
       createdBy: "user",
       creationSource: "server",
     } as const;
-    return { launchOptions, settings: current };
+    return { launchOptions, settings: current, workspaceRoot: project?.root };
   });
 });
 
@@ -876,7 +876,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
   });
 
   return Effect.fn("GraphActions.apply")(function* (
-    input: GraphAction,
+    input: Exclude<GraphAction, { action: "intervene_task" | "reopen_in_lineup" }>,
   ): Effect.fn.Return<
     FactoryGraphActionResult,
     FactoryError | import("effect/sql/SqlError").SqlError
@@ -914,8 +914,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
       action === "resolve_override" ||
       action === "reply_task" ||
       action === "dismiss_emergency" ||
-      action === "wake_task" ||
-      action === "intervene_task"
+      action === "wake_task"
     ) {
       if (!factory) return yield* invalid("Factory is unavailable.");
       const client = yield* factory.operator;
@@ -939,13 +938,6 @@ export const make = Effect.fn("GraphActions.make")(function* (
           break;
         case "wake_task":
           yield* client.wakeTask(input.taskId, input.message ? { message: input.message } : {});
-          break;
-        case "intervene_task":
-          yield* client.interveneTask(input.taskId, {
-            action: input.interveneAction,
-            reason: input.reason,
-            ...(input.brief ? { brief: input.brief } : {}),
-          });
           break;
       }
       return { environmentId, nodeId: "taskId" in input ? input.taskId : null };

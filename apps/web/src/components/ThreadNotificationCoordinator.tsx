@@ -38,6 +38,7 @@ import {
   hasDesktopNotifications,
   hasNotificationSound,
   playNotificationSound,
+  createRingChime,
   setNotificationBadge,
   threadNotificationTag,
   unlockNotificationAudio,
@@ -541,6 +542,10 @@ export function startThreadNotifications(
   const watchChanges = createWatchTransitionTracker();
   const watchNotifications = new Map<string, Notification>();
   const soundEnabled = () => hasNotificationSound(getClientSettings().notificationMode);
+  const chime = createRingChime();
+  const unsubscribeRings = registry.subscribe(environmentThreadShells.ringsAtom, chime.update, {
+    immediate: true,
+  });
   const unsubscribeFocus = registry.subscribe(
     focusEnvironment.servers,
     (servers) => {
@@ -647,6 +652,8 @@ export function startThreadNotifications(
   onSettings();
 
   return () => {
+    unsubscribeRings();
+    chime.stop();
     unsubscribeFocus();
     for (const notification of watchNotifications.values()) notification.close();
     watchNotifications.clear();

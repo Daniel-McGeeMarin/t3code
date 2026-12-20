@@ -20,6 +20,8 @@ import {
   WorkflowIcon,
   XIcon,
 } from "lucide-react";
+import { taskRing } from "@t3tools/client-runtime/state/factory-board";
+import { environmentThreadShells } from "../../state/threads";
 import { FocusBadgePill } from "./FocusBadgePill";
 import {
   FactoryLogsShelf,
@@ -861,6 +863,9 @@ function LineupTask({
   const gt = useGT();
   const { task, environmentId } = entry;
   const current = currentTurnChat(task, environmentId);
+  const ringing = useAtomValue(environmentThreadShells.ringsAtom, (rings) =>
+    taskRing(rings, task, environmentId),
+  );
   const selected = useLocation({
     select: (location) =>
       location.pathname === "/graph"
@@ -874,6 +879,9 @@ function LineupTask({
     <li
       data-thread-selection-safe
       data-focus-task={task.id}
+      data-thread-ringing={
+        ringing ?? (row.kind === "thread" ? row.thread.ring?.triggeredAt : undefined)
+      }
       data-lineup-state={row.kind === "thread" && !task.state ? row.lineupState : undefined}
       className={cn(
         "group/task relative mx-0.5 rounded-md px-2 py-1.5 text-sidebar-foreground hover:bg-sidebar-row-hover",

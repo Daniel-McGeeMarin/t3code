@@ -478,6 +478,25 @@ export function createEnvironmentThreadShellAtoms(input: {
     }).pipe(Atom.withLabel(`environment-threads:${environmentId}`)),
   );
 
+  const ringsAtom = Atom.make((get): ReadonlyMap<string, string> => {
+    const next = new Map<string, string>();
+    for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
+      if (get(input.connectionPhaseAtom(environmentId)) !== "connected") continue;
+      for (const thread of get(environmentThreadsAtom(environmentId))) {
+        if (thread.ring && thread.archivedAt === null && thread.deletedAt === null)
+          next.set(threadKey({ environmentId, threadId: thread.id }), thread.ring.triggeredAt);
+      }
+    }
+    const prior = get.self<ReadonlyMap<string, string>>();
+    if (
+      prior._tag === "Some" &&
+      prior.value.size === next.size &&
+      [...next].every(([key, at]) => prior.value.get(key) === at)
+    )
+      return prior.value;
+    return next;
+  }).pipe(Atom.withLabel("thread-rings"));
+
   // Parents with a task at work on another connected environment.
   let previousRemoteWork: ReadonlySet<string> = new Set();
   const remoteWorkAtom = Atom.make((get) => {
@@ -1182,6 +1201,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     environmentThreadRefsByProjectAtom,
     threadRefsAtom,
     threadShellsAtom,
+    ringsAtom,
     visibleThreadShellsAtom,
     hiddenThreadKeysAtom,
     anyEnvironmentHidingAtom,

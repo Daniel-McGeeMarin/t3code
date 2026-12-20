@@ -106,8 +106,12 @@ export function unlockNotificationAudio() {
   // Firefox's dom.webaudio.enabled=false removes AudioContext.
   if (typeof AudioContext === "undefined") return;
   const firstUnlock = audioContext === undefined;
-  audioContext ??= new AudioContext();
-  void audioContext.resume().catch(() => undefined);
+  try {
+    audioContext ??= new AudioContext();
+    void audioContext.resume().catch(() => undefined);
+  } catch {
+    return;
+  }
   if (!firstUnlock) return;
   // Fetch and decode during interaction so the first alert is ready when the thread finishes.
   for (const url of [completionUrl, inputUrl]) {
@@ -135,4 +139,82 @@ export async function playNotificationSound(
   } catch {
     // A failed load is retried on the next alert.
   }
+}
+
+/** One cadence for the whole app, even when several environments ring at once. */
+export function createRingChime() {
+  let previous: ReadonlyMap<string, string> = new Map();
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let output: GainNode | undefined;
+  let waiting = false;
+  const play = () => {
+    if (!previous.size || typeof AudioContext === "undefined") return;
+    try {
+      audioContext ??= new AudioContext();
+      const context = audioContext;
+      if (context.state !== "running") {
+        waiting = true;
+        return;
+      }
+      waiting = false;
+      output?.disconnect();
+      output = context.createGain();
+      output.connect(context.destination);
+      for (const [delay, frequency] of [
+        [0, 659.25],
+        [0.19, 987.77],
+      ] as const) {
+        const start = context.currentTime + delay;
+        const tone = context.createOscillator();
+        const envelope = context.createGain();
+        tone.frequency.value = frequency;
+        envelope.gain.setValueAtTime(0, start);
+        envelope.gain.linearRampToValueAtTime(0.16, start + 0.012);
+        envelope.gain.exponentialRampToValueAtTime(0.0001, start + 0.65);
+        tone.connect(envelope).connect(output);
+        tone.start(start);
+        tone.stop(start + 0.68);
+      }
+    } catch {
+      // Some browsers disable Web Audio. The visual alert stays actionable.
+    }
+  };
+  const unlock = () => {
+    if (!waiting || !audioContext) return;
+    try {
+      void audioContext
+        .resume()
+        .then(() => {
+          if (waiting) play();
+        })
+        .catch(() => undefined);
+    } catch {
+      // A restricted context can also reject resume synchronously.
+    }
+  };
+  const stop = () => {
+    clearInterval(timer);
+    timer = undefined;
+    waiting = false;
+    previous = new Map();
+    output?.disconnect();
+    output = undefined;
+    document.removeEventListener("pointerdown", unlock);
+    document.removeEventListener("keydown", unlock);
+  };
+  return {
+    stop,
+    update(next: ReadonlyMap<string, string>) {
+      if (!next.size) return stop();
+      const fresh = [...next].some(([key, at]) => previous.get(key) !== at);
+      previous = next;
+      if (!fresh) return;
+      document.addEventListener("pointerdown", unlock);
+      document.addEventListener("keydown", unlock);
+      play();
+      if (waiting) unlock();
+      clearInterval(timer);
+      timer = setInterval(play, 6000);
+    },
+  };
 }

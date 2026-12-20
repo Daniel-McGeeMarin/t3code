@@ -303,13 +303,17 @@ function hiddenChildAncestorIds(
   return ancestorIds;
 }
 
+// An alarm stays reachable after the issuing run ends, even on a hidden child.
+const keepLiveShell = (thread: OrchestrationV2ThreadShell) =>
+  thread.ring != null || isLiveSubagentShell(thread);
+
 function omitIdleSubagentShellsWith(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
   facts: Pick<ShellTrimFacts, "remoteTaskParentIds">,
 ): ReadonlyArray<OrchestrationV2ThreadShell> {
   const kept = subagentChainIds(
     threads,
-    (thread) => isLiveSubagentShell(thread) || facts.remoteTaskParentIds.has(thread.id),
+    (thread) => keepLiveShell(thread) || facts.remoteTaskParentIds.has(thread.id),
   );
   const keptAncestors = hiddenChildAncestorIds(
     threads.filter((thread) => kept.has(thread.id) || thread.lineage.sideChat === true),
@@ -319,7 +323,7 @@ function omitIdleSubagentShellsWith(
     // Idle workflow-step threads have no sidebar row; clients mount them on demand via thread families.
     if (thread.lineage.workflowStep === true) {
       return (
-        isLiveSubagentShell(thread) ||
+        keepLiveShell(thread) ||
         facts.remoteTaskParentIds.has(thread.id) ||
         keptAncestors.has(thread.id)
       );
@@ -353,7 +357,7 @@ function omitOlderSettledShellsWith(
       !isOlderSettledThreadShell(thread, beforeMs) ||
       thread.pinnedAt != null ||
       (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs) ||
-      isLiveSubagentShell(thread) ||
+      keepLiveShell(thread) ||
       ancestorIds.has(thread.id) ||
       facts.nestedSubagentAncestorIds.has(thread.id) ||
       facts.remoteTaskParentIds.has(thread.id),
@@ -1140,7 +1144,7 @@ const nextInWalk = (thread: OrchestrationV2ThreadShell) =>
 
 /** A live child row's walk must reach its listed ancestor to show what it is doing there. */
 const needsChain = (thread: OrchestrationV2ThreadShell) =>
-  !isListedThreadLineage(thread.lineage) && isLiveSubagentShell(thread);
+  !isListedThreadLineage(thread.lineage) && keepLiveShell(thread);
 
 function firstMissingAncestor(
   thread: OrchestrationV2ThreadShell,
