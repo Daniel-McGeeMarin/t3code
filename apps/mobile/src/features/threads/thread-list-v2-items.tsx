@@ -98,6 +98,11 @@ import { useSwipeRowDormant } from "../home/swipe-row-activation";
 import { ThreadSwipeable } from "../home/thread-swipe-actions";
 import { buildThreadTitleRegenerationMenuItems } from "./thread-title-regeneration-menu";
 import { useCanMoveThreadWorkspace } from "./useThreadWorkspace";
+import {
+  FACTORY_MANAGER_MENU_ID,
+  factoryManagerMenuItems,
+  type FactoryManagerRowAction,
+} from "./factoryManager";
 import { canTurnThreadIntoProject, turnThreadIntoProject } from "./turnThreadIntoProject";
 import { threadCanArchive } from "../home/threadArchive";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
@@ -1151,6 +1156,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly onQueuePin?:
     | ((thread: EnvironmentThreadShell, key: string, factory: FactoryRowState) => void)
     | undefined;
+  /** Set on a normal chat while the Factory is reachable: take the Factory Manager slot, or leave it. */
+  readonly factoryManagerAction?: FactoryManagerRowAction | undefined;
+  readonly onFactoryManagerAction?:
+    | ((thread: EnvironmentThreadShell, action: FactoryManagerRowAction) => void)
+    | undefined;
   readonly snoozePresetMinute: string | undefined;
   readonly resolvedSnoozePresets: ReadonlyArray<SnoozePreset> | undefined;
   readonly project: EnvironmentProject | null;
@@ -1239,6 +1249,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     onToggleMultiSelect,
     onRosterAction,
     onQueuePin,
+    onFactoryManagerAction,
     factory,
     rosterKey,
   } = props;
@@ -1685,8 +1696,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     [gt, props.autoSettleOptOutSupported, thread.autoSettleDisabledAt],
   );
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
+  // A Factory row never takes the slot, whatever its list passes.
+  const factoryManagerAction =
+    factoryRow || !onFactoryManagerAction ? undefined : props.factoryManagerAction;
   const secondaryMetaItems = useMemo<MenuAction[]>(
     () => [
+      ...factoryManagerMenuItems(factoryManagerAction, m),
       ...(thread.latestRun?.completedAt != null && threadCanArchive(thread.runtime)
         ? [{ id: "mark-unread", title: gt`Mark unread`, image: "envelope.badge" }]
         : []),
@@ -1699,6 +1714,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       ),
     ],
     [
+      factoryManagerAction,
       gt,
       m,
       props.titleRegenerationSupported,
@@ -1888,6 +1904,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (nativeEvent.event === "settle") void handleSettle();
       if (nativeEvent.event === "roster") handleRosterAction();
       if (nativeEvent.event === "queue-pin") handleQueuePin();
+      if (nativeEvent.event === FACTORY_MANAGER_MENU_ID && factoryManagerAction)
+        onFactoryManagerAction?.(thread, factoryManagerAction);
       if (nativeEvent.event === "unsettle") handleUnsettle();
       if (nativeEvent.event === "unsnooze") handleUnsnooze();
       if (nativeEvent.event === "pin") handlePin();
@@ -1969,6 +1987,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       onStartMultiSelect,
       thread,
       navigation,
+      factoryManagerAction,
+      onFactoryManagerAction,
       handleArchive,
       handleDelete,
       handleRegenerateTitle,

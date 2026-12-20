@@ -1,5 +1,6 @@
 import {
   DEFAULT_FACTORY_ROSTER_SETTINGS,
+  type FactoryManagerThreadSetting,
   FocusSource,
   hasChangeSummary,
   isIncidentClosed,
@@ -10,6 +11,7 @@ import type {
   EnvironmentId,
   FactoryRosterSettings,
   FactoryGraphNode,
+  FactoryTaskSnapshot,
   FactoryLineupHistoryItem,
   FactoryOpsStrip,
   FocusItem,
@@ -29,6 +31,8 @@ import {
   rosterAliases,
   resolveRosterLocks,
 } from "@t3tools/shared/factoryRoster";
+import { AsyncResult, Atom } from "effect/reactivity";
+import type { createFocusEnvironmentAtoms } from "./factory.ts";
 import { mFallback, msg, type M } from "gt-i18n";
 import { scopedProjectKey, scopedThreadKey } from "../environment/scoped.ts";
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
@@ -814,10 +818,123 @@ export function isFactoryThread(
   return false;
 }
 
+export interface FactoryTaskEntry {
+  readonly environmentId: EnvironmentId;
+  readonly task: FactoryTaskSnapshot | FactoryGraphNode;
+}
+
+// The primary link moves when a new turn starts. Keep older chats addressable by their own
+// environment and thread, using the same cached graph and board the sidebar already reads.
+export function createFactoryTasksAtom(
+  focusEnvironment: Pick<ReturnType<typeof createFocusEnvironmentAtoms>, "servers" | "graph">,
+  defaultGraphEnvironmentAtom: Atom.Atom<EnvironmentId | null>,
+) {
+  return Atom.make((get) => {
+    const servers = get(focusEnvironment.servers);
+    const preferred = get(defaultGraphEnvironmentAtom);
+    const byId = new Map<string, FactoryTaskEntry>();
+    const byThread = new Map<string, FactoryTaskEntry>();
+    for (const { board, environmentId, status } of orderServersForSharedTasks(servers, preferred)) {
+      if (status !== "live" && status !== "stale") continue;
+      const snapshot = board?.board;
+      if (!snapshot) continue;
+      for (const bucket of [
+        snapshot.emergencies,
+        snapshot.needsYou,
+        snapshot.running,
+        snapshot.sleeping,
+        snapshot.waitingRelease,
+        snapshot.ready,
+        snapshot.turnsWarnings,
+      ]) {
+        for (const task of bucket) {
+          if (!byId.has(task.id)) byId.set(task.id, { environmentId, task });
+        }
+      }
+    }
+    if (preferred && supportsFocus(servers)) {
+      const graph = AsyncResult.getOrElse(
+        get(focusEnvironment.graph({ environmentId: preferred })),
+        () => null,
+      );
+      if (graph) {
+        for (const nodes of [graph.nodes, graph.completedNodes]) {
+          for (const node of nodes) {
+            if (node.domain === "personal") continue;
+            const entry = byId.get(node.id);
+            const task = node.factoryTask ?? node;
+            if (
+              !entry ||
+              (typeof entry.task.revision === "number" &&
+                typeof task.revision === "number" &&
+                task.revision > entry.task.revision)
+            ) {
+              byId.set(node.id, { environmentId: preferred, task });
+            } else if (!entry.task.turns?.length && task.turns?.length) {
+              byId.set(node.id, { ...entry, task: { ...entry.task, turns: task.turns } });
+            }
+          }
+        }
+      }
+    }
+    for (const entry of byId.values()) {
+      const remember = (ref: {
+        environmentId: EnvironmentId | null;
+        threadId: ThreadId | null;
+      }) => {
+        if (!ref.threadId) return;
+        const key = scopedThreadKey({
+          environmentId: ref.environmentId ?? entry.environmentId,
+          threadId: ref.threadId,
+        });
+        if (ref === entry.task.activeAgent || !byThread.has(key)) byThread.set(key, entry);
+      };
+      if (entry.task.activeAgent) remember(entry.task.activeAgent);
+      for (const turn of entry.task.turns ?? []) remember(turn);
+    }
+    return { byId, byThread };
+  }).pipe(Atom.withLabel("factory-tasks"));
+}
+
+export type FactoryManagerCandidate = Pick<
+  EnvironmentThreadShell,
+  "id" | "environmentId" | "isFactory" | "lineage" | "archivedAt" | "deletedAt"
+>;
+
+export function canManageFactory(
+  thread: FactoryManagerCandidate,
+  rosterEnvId: EnvironmentId | null,
+  servers: readonly FocusServer[],
+  tasks: ReadonlyMap<string, FactoryTaskEntry>,
+): boolean {
+  return (
+    thread.environmentId === rosterEnvId &&
+    thread.archivedAt == null &&
+    thread.deletedAt == null &&
+    thread.lineage.relationshipToParent !== "subagent" &&
+    thread.lineage.sideChat !== true &&
+    !isFactoryThread(thread, servers) &&
+    !tasks.has(scopedThreadKey({ environmentId: thread.environmentId, threadId: thread.id }))
+  );
+}
+
+export function isFactoryManagerThread(
+  ref: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId },
+  managerThread: FactoryManagerThreadSetting | null | undefined,
+): boolean {
+  return (
+    managerThread?.environmentId === ref.environmentId && managerThread.threadId === ref.threadId
+  );
+}
+
 /** The threads outside the Factory, as the Chats list shows them. */
 export function selectChatThreads<
   T extends Pick<EnvironmentThreadShell, "id" | "environmentId" | "isFactory">,
->(threads: readonly T[], servers: readonly FocusServer[]): readonly T[] {
+>(
+  threads: readonly T[],
+  servers: readonly FocusServer[],
+  excludedThread?: FactoryManagerThreadSetting | null,
+): readonly T[] {
   // A shell can predate its Factory flag, so the board's list and Factory task links also count.
   const factory = new Set<string>();
   for (const { board, environmentId } of servers) {
@@ -836,7 +953,11 @@ export function selectChatThreads<
   return threads.filter(
     (thread) =>
       thread.isFactory !== true &&
-      !factory.has(scopedThreadKey({ environmentId: thread.environmentId, threadId: thread.id })),
+      !factory.has(scopedThreadKey({ environmentId: thread.environmentId, threadId: thread.id })) &&
+      !isFactoryManagerThread(
+        { environmentId: thread.environmentId, threadId: thread.id },
+        excludedThread,
+      ),
   );
 }
 

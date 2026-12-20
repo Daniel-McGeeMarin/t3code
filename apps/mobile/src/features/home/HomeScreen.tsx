@@ -740,6 +740,7 @@ export function HomeScreen(props: HomeScreenProps) {
           canOperate={(id) => rowPermissionsByEnvironmentId.get(id)?.canOperateThread ?? false}
           onOpen={props.onOpenThread}
           focus={focus}
+          selectedThreadKey={selectedThreadKey}
           pane={sidebarSurface ? "sidebar" : "screen"}
         />
       );
@@ -809,6 +810,8 @@ export function HomeScreen(props: HomeScreenProps) {
         onOpenTurn={props.onOpenThread}
         focusFooter={item.item.focusFooter}
         onQueuePin={focus.pinQueueRow}
+        factoryManagerAction={focus.manager.rowAction(thread)}
+        onFactoryManagerAction={focus.manager.changeRow}
         highPriority={item.item.highPriority === true}
         wokeAt={item.item.wokeAt}
         snoozePresetMinute={item.snoozePresetMinute}
@@ -898,6 +901,7 @@ export function HomeScreen(props: HomeScreenProps) {
     environmentLabelsById,
     searchQuery: props.searchQuery,
     selectedThreadKey,
+    factoryManagerKey: focus.manager.key,
     selectionMode,
     selectedThreadKeys,
     preferredFolderProjectKey,

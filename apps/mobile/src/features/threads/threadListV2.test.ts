@@ -182,7 +182,9 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
       pendingTasks: [],
     });
   };
+  // The Factory Manager slot leads the lineup.
   expect(rows(false).map((i) => i.key)).toEqual([
+    "focus-manager",
     "focus-now",
     "v2-thread:environment-1:child",
     "v2-thread:environment-1:wait",
@@ -191,6 +193,7 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
   ]);
   // The unused slot stays visible even without a Queue.
   expect(rows(false).map((i) => (i.type === "v2-focus" ? i.kind : i.type))).toEqual([
+    "manager",
     "now",
     "v2-thread",
     "v2-thread",
@@ -207,15 +210,16 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     rows(false, [
       makeThread({ id: ThreadId.make("fourth"), title: "Fourth", isFactory: true }),
       worker,
-    ]).slice(0, 3),
+    ]).slice(0, 4),
   ).toMatchObject([
+    { key: "focus-manager" },
     { key: "focus-blocked" },
     { item: { thread: worker, focusBadgeKind: "approval", factory: { shelf: "blocked" } } },
     { key: "focus-now" },
   ]);
   // A request says what it needs on its badge, so it carries no footer.
-  expect(rows(false)[1]).toMatchObject({ item: { focusFooter: undefined } });
-  expect(rows(false)[1]).toMatchObject({
+  expect(rows(false)[2]).toMatchObject({ item: { focusFooter: undefined } });
+  expect(rows(false)[2]).toMatchObject({
     item: {
       rosterAction: "remove",
       rosterKey: "node:feedback",
@@ -227,7 +231,7 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
       factory: { shelf: "lineup", taskDone: false, queuePinned: false },
     },
   });
-  expect(rows(false)[1]).toMatchObject({ item: { thread: child, taskPriority: "p1" } });
+  expect(rows(false)[2]).toMatchObject({ item: { thread: child, taskPriority: "p1" } });
   const reviews = Array.from({ length: 12 }, (_, i) =>
     makeThread({
       id: ThreadId.make("task-" + i),
@@ -342,6 +346,7 @@ it("holds a finished lineup member until it is unlocked, then lists it under Rec
   };
   // Locked in: the row stays in the lineup, marked done, and offers Unlock.
   expect(rows(["node:ship"], false)).toMatchObject([
+    { key: "focus-manager" },
     { key: "focus-now" },
     {
       key: "v2-thread:environment-1:shipped",
@@ -361,7 +366,12 @@ it("holds a finished lineup member until it is unlocked, then lists it under Rec
   );
   // Unlocked: the shelf is closed until asked for, then lists the chat as a slim row.
   // With nothing live the Factory reads as clean, and its history still follows.
-  expect(rows([], false).map((i) => i.key)).toEqual(["focus-empty", "focus-recent"]);
+  // The Factory Manager slot stays above a clear lineup.
+  expect(rows([], false).map((i) => i.key)).toEqual([
+    "focus-manager",
+    "focus-empty",
+    "focus-recent",
+  ]);
   expect(rows([], true).at(-1)).toMatchObject({
     key: "v2-thread:environment-1:shipped",
     item: { variant: "slim", factory: { shelf: "recent", taskDone: true } },

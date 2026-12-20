@@ -42,6 +42,7 @@ import * as WorkflowStore from "../workflows/WorkflowStore.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as AgentTools from "./AgentTools.ts";
+import { digest } from "./BoardProjection.ts";
 import * as Operations from "./Operations.ts";
 import { generationOf } from "./PagerSource.ts";
 import * as WorkflowSource from "./WorkflowSource.ts";
@@ -52,6 +53,7 @@ import {
   environmentId,
   successfulProcess,
   projectEvent,
+  projectMessage,
   thread,
   serveFactory,
   threadLaunchLayer,
@@ -4043,4 +4045,82 @@ it.effect(
       expect((yield* ops.strip()).factoryHealth?.escalatedCount).toBe(1);
       expect((yield* ops.strip()).factoryBoard?.needsYou).toEqual(["decide"]);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("gives only the slotted unleased chat permanent founder override", () =>
+  Effect.gen(function* () {
+    const calls: { path: string; body: unknown }[] = [];
+    const url = yield* serveFactory((req, text) => {
+      const body = JSON.parse(text || "{}");
+      calls.push({ path: req.url, body });
+      const send = HttpServerResponse.jsonUnsafe;
+      if (req.url.includes("/environments/") && req.url.endsWith("/reconcile"))
+        return send({ draining: false, ownership_uncertain: false, leases: [] });
+      if (req.url.includes("/leases/") && req.url.endsWith("/validate"))
+        return send({
+          ownership: "owned",
+          lease_expires_at: "2099-01-01T00:00:00.000Z",
+        });
+      if (req.url.endsWith("/founder-overrides"))
+        return send({
+          id: "override",
+          status: "approved",
+          approved: true,
+          reason: body.reason,
+          actions: body.actions,
+        });
+      return send({}, { status: 404 });
+    });
+    const factory = yield* Authority.make(
+      new FactoryClient(url, "worker"),
+      environmentId,
+      1,
+      environmentId,
+      new FactoryClient(url, "operator"),
+    );
+    yield* factory.reconcile();
+    const { tools, config, sql } = yield* setup.pipe(
+      Effect.provideService(Authority.FactoryAuthority, factory),
+    );
+    const { threadId: manager } = yield* thread("manager", false);
+    const normalThread = ThreadId.make("normal");
+    const { threadId: leasedThread } = yield* thread("leased", false);
+    const actions = [{ action: "cleanup" }];
+    yield* config.updateSettings({ factoryManagerThread: { environmentId, threadId: manager } });
+    const approved = yield* tools.founderOverride(manager, {
+      reason: "cleanup",
+      actions,
+      approved: true,
+    });
+    expect(approved).toMatchObject({ id: "override", approved: true });
+
+    yield* thread(normalThread, false);
+    const approve = tools.founderOverride(normalThread, {
+      reason: "cleanup",
+      actions,
+      approved: true,
+    });
+    const confirmation =
+      "Approve Factory override " + digest(normalThread, "cleanup", actions).slice(0, 16);
+    const required = `Show the operator the actions and request this exact confirmation in chat: ${confirmation}`;
+    expect((yield* Effect.flip(approve)).message).toBe(required);
+    yield* config.updateSettings({
+      factoryManagerThread: { environmentId: EnvironmentId.make("other"), threadId: normalThread },
+    });
+    yield* projectMessage(normalThread, "wrong", confirmation + " extra");
+    expect((yield* Effect.flip(approve)).message).toBe(required);
+    yield* projectMessage(normalThread, "exact", confirmation);
+    expect(yield* approve).toMatchObject({ approved: true });
+
+    yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
+      VALUES (${leasedThread},${environmentId},'task','lease',1,1,'auto','branch','active','{}')`;
+    yield* config.updateSettings({
+      factoryManagerThread: { environmentId, threadId: leasedThread },
+    });
+    const leased = yield* Effect.flip(
+      tools.founderOverride(leasedThread, { reason: "cleanup", actions, approved: true }),
+    );
+    expect(leased.message).toBe("Leased turns cannot approve overrides.");
+    expect(calls.filter(({ path }) => path.endsWith("/founder-overrides"))).toHaveLength(2);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

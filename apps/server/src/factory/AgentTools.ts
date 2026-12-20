@@ -23,6 +23,8 @@ import { taskWait } from "./FactoryClient.ts";
 import { digest } from "./BoardProjection.ts";
 import * as Operations from "./Operations.ts";
 import { humanMessage, invalid } from "./ThreadLedger.ts";
+import { isFactoryManagerThread } from "./FactoryManagerPrompt.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 
 const optional = Schema.optionalKey;
 const taskId = text.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/));
@@ -216,6 +218,7 @@ export const make = Effect.gen(function* () {
   const authority = yield* FactoryAuthority;
   const sql = yield* SqlClient.SqlClient;
   const ops = yield* Operations.make;
+  const serverSettings = yield* ServerSettingsService;
   const configured = authority
     ? Effect.succeed(authority)
     : Effect.fail(invalid("Factory is unavailable."));
@@ -317,22 +320,35 @@ export const make = Effect.gen(function* () {
     caller: ThreadId,
     input: typeof FounderOverrideInput.Type,
   ) {
-    const { binding, client, proof } = yield* writer(caller);
+    const factory = yield* configured;
+    const binding = yield* factory.binding(caller);
     if (input.approved) {
       if (binding) return yield* invalid("Leased turns cannot approve overrides.");
-      // Bind explicit approval to the exact request. Agent-generated messages cannot grant it.
-      const confirmation =
-        "Approve Factory override " + digest(caller, input.reason, input.actions).slice(0, 16);
-      const [message] = yield* sql<{
-        body: string;
-      }>`SELECT json_extract(m.payload_json,'$.text') body
-        FROM orchestration_v2_projection_messages m WHERE m.thread_id=${caller} AND ${humanMessage(sql)}
-        ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`;
-      if (message?.body?.trim() !== confirmation)
-        return yield* invalid(
-          `Show the operator the actions and request this exact confirmation in chat: ${confirmation}`,
-        );
+      if (
+        !(yield* isFactoryManagerThread(
+          sql,
+          serverSettings,
+          factory.identity.environment_id,
+          caller,
+        ))
+      ) {
+        // Bind explicit approval to the exact request. Agent-generated messages cannot grant it.
+        const confirmation =
+          "Approve Factory override " + digest(caller, input.reason, input.actions).slice(0, 16);
+        const [message] = yield* sql<{
+          body: string;
+        }>`SELECT json_extract(m.payload_json,'$.text') body
+          FROM orchestration_v2_projection_messages m WHERE m.thread_id=${caller} AND ${humanMessage(sql)}
+          ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`;
+        if (message?.body?.trim() !== confirmation)
+          return yield* invalid(
+            `Show the operator the actions and request this exact confirmation in chat: ${confirmation}`,
+          );
+      }
     }
+    if (binding) yield* factory.requireOwned(binding);
+    const client = binding ? factory.client : yield* factory.operator;
+    const proof = binding ? leaseProof(binding) : {};
     return yield* client.createFounderOverride({
       ...input,
       ...proof,

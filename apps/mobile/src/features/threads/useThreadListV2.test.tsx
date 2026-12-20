@@ -799,3 +799,95 @@ it("anchors a scrolled thread list only when new active chats are inserted", () 
   ).toBe(false);
   expect(isSimpleActiveInsertion(base, list([pinned, row("n1"), a2, a1, settled]))).toBe(false);
 });
+
+it("keeps the Factory Manager's chat out of Chats until its slot clears or moves", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  const shelfAtom = Atom.make<ReadonlyMap<EnvironmentId, OlderSettledShelfEnvironment>>(new Map());
+  vi.mocked(olderSettledThreads.shelfAtom).mockReturnValue(shelfAtom);
+  const registry = AtomRegistry.make();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const environmentId = EnvironmentId.make("environment-1");
+  const thread = (id: string, isFactory = false) =>
+    presentThreadShell(
+      environmentId,
+      makeRawThreadShell({
+        id: ThreadId.make(id),
+        title: id,
+        settledOverride: "active",
+        settledAt: null,
+        ...(isFactory ? { isFactory: true } : {}),
+      }),
+    );
+  const threads = [thread("manager"), thread("chat"), thread("task", true)];
+  const environmentIds = new Set([environmentId]);
+  const base: Parameters<typeof useThreadListV2>[0] = {
+    threads,
+    pendingTasks: [],
+    environmentId: null,
+    projectRefs: null,
+    searchQuery: "",
+    searchMatches: new Map(),
+    settlementEnvironmentIds: environmentIds,
+    snoozeEnvironmentIds: environmentIds,
+    pinReorderEnvironmentIds: environmentIds,
+    activeReorderEnvironmentIds: environmentIds,
+    queuedThreadKeys: new Set(),
+    settledLimit: 10,
+    now: "2026-01-02T00:00:00.000Z",
+    pendingOrder: null,
+    shelfPreferencesLoaded: true,
+    workingShelfEnabled: false,
+    workingShelfExpanded: false,
+    snoozedShelfExpanded: false,
+    settledShelfExpanded: true,
+    selectedThreadKey: null,
+  };
+  const servers: NonNullable<typeof base.chats>["servers"] = [];
+  /** The Chats tab's input, with `slot` in the Factory Manager slot. */
+  const chats = (slot: string | null): typeof base => ({
+    ...base,
+    chats: {
+      servers,
+      tasksExpanded: true,
+      allTasksShown: false,
+      factoryManagerThread: slot === null ? null : { environmentId, threadId: ThreadId.make(slot) },
+    },
+  });
+  let latest!: ReturnType<typeof useThreadListV2>;
+  function ListProbe(props: { input: typeof base }) {
+    const result = useThreadListV2(props.input);
+    useLayoutEffect(() => {
+      latest = result;
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  const listed = async (input: typeof base) => {
+    await act(async () =>
+      root.render(
+        <RegistryContext value={registry}>
+          <ListProbe input={input} />
+        </RegistryContext>,
+      ),
+    );
+    return latest.items
+      .flatMap((item) => (item.type === "v2-thread" ? [item.item.thread.id] : []))
+      .sort();
+  };
+
+  // Chats never lists Factory task threads; the slot takes one more chat out.
+  expect(await listed(chats(null))).toEqual(["chat", "manager"]);
+  expect(await listed(chats("manager"))).toEqual(["chat"]);
+  // A new settings object naming the same chat rebuilds nothing.
+  const hidden = latest.items;
+  await listed(chats("manager"));
+  expect(latest.items).toBe(hidden);
+  // Swapped: the old chat returns as the new one leaves.
+  expect(await listed(chats("chat"))).toEqual(["manager"]);
+  // Removed: both are back.
+  expect(await listed(chats(null))).toEqual(["chat", "manager"]);
+  // Outside the Chats tab, such as a search, nothing is hidden.
+  expect(await listed(base)).toEqual(["chat", "manager", "task"]);
+});

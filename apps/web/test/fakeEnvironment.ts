@@ -489,11 +489,28 @@ const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>
 
 const handlers: Record<string, (input: never) => unknown> = {
   // Recorded, and accepted only when the scenario asks, since a pending command holds every
-  // later command on its thread. Accepted commands' events never arrive.
+  // later command on its thread. Only a created thread and a side chat fork reach the shell.
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
     Effect.suspend(() => {
       dispatched.push(command);
       if (acceptCommands && !holdCommand(command)) {
+        if (command.type === "thread.create" && shellSubscriber !== null) {
+          const created: FakeThread = {
+            id: command.threadId,
+            title: command.title,
+            isFactory: command.isFactory === true,
+            runs: [],
+            items: [],
+          };
+          threads = [...threads, created];
+          sequence += 1;
+          return Queue.offer(shellSubscriber, {
+            kind: "thread.updated",
+            sequence,
+            location: "active",
+            thread: { ...shellOf(created), projectId: command.projectId },
+          }).pipe(Effect.as({ sequence }));
+        }
         if (command.type !== "thread.fork" || !command.sideChat || shellSubscriber === null)
           return Effect.succeed({ sequence: sequence + 1 });
         const fork: FakeThread = {

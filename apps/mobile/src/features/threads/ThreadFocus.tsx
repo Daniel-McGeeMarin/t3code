@@ -50,11 +50,14 @@ import {
   isComposerDraftEmpty,
   setComposerDraftText,
 } from "../../state/use-composer-drafts";
+import { factoryManagerRowAction } from "./factoryManager";
 import { FactoryHud } from "./FactoryHud";
+import { FactoryManagerSlot } from "./FactoryManagerSlot";
 import { FactoryTaskSheet, TurnProgress } from "./FactoryTurns";
 import { TaskRing } from "./ThreadRing";
 import { nodeRun, type FactoryRun } from "./factoryRun";
 import { useFactoryRun } from "./useFactoryRun";
+import { useFactoryManager } from "./useFactoryManager";
 import { useFactoryRoster } from "./useFactoryRoster";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
@@ -122,6 +125,7 @@ export function useThreadFocus(
   );
   const allThreads = useAtomValue(active ? steadyFocusThreadShellsAtom : noThreads);
   const lineup = useFactoryRoster(graphEnvironmentId);
+  const manager = useFactoryManager(graphEnvironmentId);
   const ancestor = useSidebarRowThreadKey(openThreadKey);
   const direct =
     active &&
@@ -158,6 +162,22 @@ export function useThreadFocus(
         }
       : undefined,
     lineup,
+    manager: {
+      /** Changes with the slot, for lists that must redraw their rows' menus. */
+      key: manager.setting ? scopedThreadKey(manager.setting) : null,
+      /** What a row's menu offers for the slot. A search still offers it. */
+      rowAction: (thread: EnvironmentThreadShell) =>
+        factoryManagerRowAction({
+          supported,
+          thread,
+          context: manager.context,
+          managerThread: manager.setting,
+        }),
+      changeRow: (thread: EnvironmentThreadShell, action: "set" | "remove") =>
+        action === "set"
+          ? manager.setFactoryManager({ environmentId: thread.environmentId, threadId: thread.id })
+          : manager.clearFactoryManager(),
+    },
     /** Unlocking a finished member is a removal: its chat moves on to Recently done. */
     changeRoster: (key: string, action: FactoryRosterAction) =>
       action === "add" ? lineup.add(key) : lineup.remove(key),
@@ -178,7 +198,11 @@ export function useThreadFocus(
     },
     showMoreRecent: () => setRecentLimit((limit) => limit + FACTORY_RECENT_PAGE_COUNT),
     // The Chats tab lists threads outside the Factory, under its ready personal tasks.
-    chats: available && selected === "all" ? { servers, tasksExpanded, allTasksShown } : undefined,
+    // The Factory Manager's chat is listed in its slot instead.
+    chats:
+      available && selected === "all"
+        ? { servers, tasksExpanded, allTasksShown, factoryManagerThread: manager.setting }
+        : undefined,
     toggleTasks: () => setTasksExpanded((previous) => !previous),
     toggleAllTasks: () => setAllTasksShown((previous) => !previous),
     select: (value: FocusMode) => {
@@ -261,11 +285,14 @@ export function ThreadFocusShelf({
   item,
   focus,
   pane,
+  selectedThreadKey,
   ...actions
 }: MobileActions & {
   item: FocusListItem;
   focus: ReturnType<typeof useThreadFocus>;
   pane: "screen" | "sidebar";
+  /** The row the list highlights, which a new-task draft clears. */
+  selectedThreadKey: string | null;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -296,6 +323,16 @@ export function ThreadFocusShelf({
       </View>
     );
   }
+  if (kind === "manager")
+    return (
+      <FactoryManagerSlot
+        environmentId={focus.environmentId}
+        selectedThreadKey={selectedThreadKey}
+        pane={pane}
+        onOpen={actions.onOpen}
+        canOperate={actions.canOperate}
+      />
+    );
   if (kind === "actions")
     return (
       <View className="flex-row flex-wrap gap-2 px-2">

@@ -65,6 +65,7 @@ import {
 import { buildPhysicalToLogicalProjectKeyMap } from "../sidebarProjectGrouping";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { useCopyToClipboard } from "./useCopyToClipboard";
+import { readFactoryManagerMenuItem, useFactoryManagerActions } from "./useFactoryManager";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
 import { readThreadHighPriority, useThreadPriorityActions } from "./useThreadPriority";
@@ -138,6 +139,7 @@ export function useThreadActionMenu(input: {
   });
 
   const { setPriority } = useThreadPriorityActions();
+  const { setFactoryManager, clearFactoryManager } = useFactoryManagerActions();
   /** The thread's menu as of now, and a runner for its actions. Null until the thread loads. */
   const readMenu = (shortcutLabel?: ThreadActionMenuState["shortcutLabel"]) => {
     if (threadRef === null) return null;
@@ -157,6 +159,7 @@ export function useThreadActionMenu(input: {
     const groups = joinableGroups([thread]);
     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
     const wasPoppedOut = isThreadPoppedOut(threadRef);
+    const factoryManager = readFactoryManagerMenuItem(thread);
     const items = buildThreadActionMenuItems({
       canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
       canTriage: threadTriagePermitted(threadRef.environmentId),
@@ -186,6 +189,7 @@ export function useThreadActionMenu(input: {
       canContinueElsewhere:
         threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+      ...(factoryManager ? { factoryManager } : {}),
       ...(shortcutLabel ? { shortcutLabel } : {}),
     });
     const run = async (action: ThreadActionMenuId) => {
@@ -345,6 +349,12 @@ export function useThreadActionMenu(input: {
           return;
         case "share-guest":
           openGuestShareDialog(threadRef);
+          return;
+        case "factory-manager:set":
+          void setFactoryManager(threadRef);
+          return;
+        case "factory-manager:remove":
+          void clearFactoryManager();
           return;
         case "turn-into-project": {
           const result = await turnThreadIntoProject(threadRef);

@@ -537,6 +537,7 @@ export interface FocusListItem {
   readonly key: string;
   readonly kind:
     | FocusLane
+    | "manager"
     | "empty"
     | "actions"
     | "watch"
@@ -787,13 +788,14 @@ export function buildThreadListV2ListItems(input: {
       recent,
     });
     const recentCount = view.settled.length;
+    // The Factory Manager slot leads the lineup, and stays when the lineup is clear.
     const result: ThreadListV2ListItem[] = view.empty
       ? view.watchHealth
-        ? [row("watch"), row("empty")]
-        : [row("empty")]
+        ? [row("watch"), row("manager"), row("empty")]
+        : [row("manager"), row("empty")]
       : view.watch.length || view.watchHealth
-        ? [row("watch")]
-        : [];
+        ? [row("watch"), row("manager")]
+        : [row("manager")];
     let index = 0;
     for (const lane of view.empty ? [] : factoryLanes) {
       // Nothing asks for you and nothing waits: the shelf would be a header over no rows.

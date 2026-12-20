@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { taskRing } from "@t3tools/client-runtime/state/factory-board";
 import { environmentThreadShells } from "../../state/threads";
+import { FactoryManagerSlot, type FactoryManagerSlotActions } from "./FactoryManagerSlot";
 import { FocusBadgePill } from "./FocusBadgePill";
 import {
   FactoryLogsShelf,
@@ -74,6 +75,7 @@ import { T, useGT, useMessages } from "gt-react";
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
+import { factoryManagerThreadMountAtom } from "../../hooks/useFactoryManager";
 import {
   factoryRosterLabels,
   factoryTasksAtom,
@@ -144,6 +146,7 @@ export function useSidebarFocus(input: {
   const active = available && selected && !input.searching;
   // Keep Factory rows mounted whenever Focus is available so switching Lineup and Chat never refetches.
   useAtomMount(available ? focusEnvironment.mountRows : focusEnvironment.inactive);
+  useAtomMount(available ? factoryManagerThreadMountAtom : focusEnvironment.inactive);
   const graphAction = useGraphAction();
   const [expanded, setExpanded] = useState(defaultFocusExpansion);
   // Both history shelves start closed, and stay as left across Lineup and Chat.
@@ -613,6 +616,10 @@ export function FocusShelves({
   } satisfies Record<FocusLane, string>;
   return (
     <>
+      <FactoryManagerSlot
+        onOpen={actions.onOpen}
+        onThreadContextMenu={actions.onThreadContextMenu}
+      />
       {emptyState}
       {(view.empty ? [] : focusLanes).map((lane) => {
         const shelf = view.shelves[lane];
@@ -838,8 +845,7 @@ export function FocusShelves({
   );
 }
 
-interface FocusActions {
-  onOpen: (ref: ScopedThreadRef) => void;
+interface FocusActions extends FactoryManagerSlotActions {
   /** Opens the chat a task just started, with the server's draft when it sent none. */
   onStartTask: (ref: ScopedThreadRef, draft?: string) => void;
   /** Opens an unstarted Factory task as a chat draft with its prompt in the composer. */

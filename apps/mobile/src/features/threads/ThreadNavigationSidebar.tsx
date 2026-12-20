@@ -519,6 +519,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     snoozeMenuLocale,
     activeNewTask,
     selectedThreadKey: selectedThreadKey ?? "",
+    factoryManagerKey: focus.manager.key,
     selectionMode,
     selectedThreadKeys,
     preferredFolderProjectKey,
@@ -623,6 +624,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             onOpenTurn={props.onOpenThread}
             focusFooter={item.item.focusFooter}
             onQueuePin={focus.pinQueueRow}
+            factoryManagerAction={focus.manager.rowAction(thread)}
+            onFactoryManagerAction={focus.manager.changeRow}
             highPriority={item.item.highPriority === true}
             wokeAt={item.item.wokeAt}
             snoozePresetMinute={item.snoozePresetMinute}
@@ -727,6 +730,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             item={item}
             focus={focus}
             pane="sidebar"
+            selectedThreadKey={activeNewTask ? null : selectedThreadKey}
             canOperate={(id) => rowPermissionsByEnvironmentId.get(id)?.canOperateThread ?? false}
             onOpen={props.onOpenThread}
           />

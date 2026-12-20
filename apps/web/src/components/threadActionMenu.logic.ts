@@ -36,8 +36,11 @@ export type ThreadActionMenuId =
   | "copy-branch"
   | "copy-thread"
   | "copy-thread-id"
+  | FactoryManagerMenuId
   | "archive"
   | "delete";
+
+export type FactoryManagerMenuId = "factory-manager:set" | "factory-manager:remove";
 
 /** `group` opens the dialog. `group:<id>` joins that group. `groups` is the submenu itself. */
 export type GroupMenuId = "groups" | "group" | `group:${string}` | "ungroup";
@@ -144,6 +147,8 @@ export interface ThreadActionMenuState {
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  /** Fork-specific: fills or empties the Factory Manager slot. The caller owns its English label. */
+  readonly factoryManager?: { readonly id: FactoryManagerMenuId; readonly label: string };
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
   readonly shortcutLabel?: (command: KeybindingCommand) => string | null;
 }
@@ -182,6 +187,9 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "copy-branch",
     "copy-thread",
     "copy-thread-id",
+    // A server setting, which the settings write checks for itself.
+    "factory-manager:set",
+    "factory-manager:remove",
   ].includes(action);
 }
 
@@ -508,6 +516,7 @@ export function buildSidebarThreadMenuItems(
         },
         organize,
       ),
+      ...(state.factoryManager ? [state.factoryManager] : []),
     ],
     [
       ...(state.canPopout
@@ -689,6 +698,7 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
+    ...(state.factoryManager ? [{ ...state.factoryManager, icon: "hard-hat" }] : []),
     ...(state.supports.autoSettleOptOut
       ? [
           {

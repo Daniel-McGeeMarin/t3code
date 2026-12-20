@@ -43,6 +43,7 @@ import {
   rosterHasOpenSlot,
   rosterWrite,
   selectChatThreads,
+  isFactoryManagerThread,
   selectFocus,
   taskRosterKey,
   threadRosterKey,
@@ -2458,6 +2459,21 @@ describe("Focus", () => {
     const stale = shell("factory-work", a, false);
     expect(selectChatThreads([factoryThread, normalChat, stale], servers)).toEqual([normalChat]);
     expect(selectChatThreads([factoryThread, normalChat], [])).toEqual([normalChat]);
+    expect(
+      isFactoryManagerThread(
+        { environmentId: a, threadId: normalChat.id },
+        {
+          environmentId: a,
+          threadId: normalChat.id,
+        },
+      ),
+    ).toBe(true);
+    expect(
+      selectChatThreads([factoryThread, normalChat], servers, {
+        environmentId: a,
+        threadId: normalChat.id,
+      }),
+    ).toEqual([]);
     const personal = selectPersonalTasks({ servers });
     expect(personal.map((t) => [t.nodeId, t.taskKind])).toEqual([
       ["p-cram", "task"],

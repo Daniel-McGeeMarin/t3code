@@ -17,6 +17,11 @@ import {
   queueCollisions,
   useSidebarFocus,
 } from "./sidebar/SidebarFocus";
+import {
+  factoryManagerThreadAtom,
+  readFactoryManagerMenuItem,
+  useFactoryManagerActions,
+} from "../hooks/useFactoryManager";
 import { factoryTasksAtom } from "../hooks/useFactoryRoster";
 import { useFocusPreference } from "../hooks/useFocusPreference";
 import { focusEnvironment } from "../state/focus";
@@ -515,8 +520,11 @@ function useWorldThreads(
   chatOnly: boolean,
 ): readonly EnvironmentThreadShell[] {
   const { byThread } = useAtomValue(factoryTasksAtom);
+  const factoryManagerThread = useAtomValue(factoryManagerThreadAtom);
   const next = chatOnly
-    ? selectChatThreads(threads, servers).filter((thread) => !byThread.has(threadShellKey(thread)))
+    ? selectChatThreads(threads, servers, factoryManagerThread).filter(
+        (thread) => !byThread.has(threadShellKey(thread)),
+      )
     : threads;
   const [retained, setRetained] = useState(next);
   if (!arrayElementsEqual(retained, next)) {
@@ -1541,6 +1549,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
 
   const setThreadGroups = useSetThreadGroups();
+  const { setFactoryManager, clearFactoryManager } = useFactoryManagerActions();
   const {
     outlines,
     groupOutlines,
@@ -3339,10 +3348,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           await handleMultiSelectContextMenu(position, source);
           return;
         }
-        // Search results also reach threads in collapsed shelves, which are not rendered rows.
+        // Search results also reach threads in collapsed shelves, which are not rendered rows,
+        // and the Factory Manager slot can hold a chat no list has loaded.
         const thread =
           threadByKeyRef.current.get(threadKey) ??
-          searchableThreads.find((candidate) => threadShellKey(candidate) === threadKey);
+          searchableThreads.find((candidate) => threadShellKey(candidate) === threadKey) ??
+          readThreadShell(threadRef);
         if (!thread) return;
         const threadWorkspacePath =
           thread.worktreePath ??
@@ -3360,6 +3371,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
+        const factoryManager = readFactoryManagerMenuItem(thread);
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildSidebarThreadMenuItems({
@@ -3388,6 +3400,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 threadCanStartHandoff(thread.handoff) &&
                 readCanMoveThreads(threadRef.environmentId),
               canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+              ...(factoryManager ? { factoryManager } : {}),
               canRename: !fromSearch,
               // With Labs off, an open window still offers its way back.
               canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
@@ -3485,6 +3498,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "share-guest":
             openGuestShareDialog(threadRef);
+            return;
+          case "factory-manager:set":
+            void setFactoryManager(threadRef);
+            return;
+          case "factory-manager:remove":
+            void clearFactoryManager();
             return;
           case "move-workspace":
             openThreadWorkspaceDialog(threadRef, "project");
@@ -4140,6 +4159,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         <FocusShelves
                           focus={focus}
                           onOpen={navigateToThread}
+                          onThreadContextMenu={handleThreadContextMenu}
                           onStartTask={startTask}
                           onOpenTaskDraft={openTaskDraft}
                           canOperate={(id) => operableEnvironments.has(id)}

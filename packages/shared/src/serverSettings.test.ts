@@ -1,5 +1,6 @@
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -7,6 +8,7 @@ import {
   SecretProviderKind,
   ServerSettings,
   ServerSettingsPatch,
+  ThreadId,
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
@@ -78,6 +80,20 @@ describe("fallbackTextGenerationModelSelection", () => {
 });
 
 describe("serverSettings helpers", () => {
+  it("sets and clears the slotted Factory Manager thread", () => {
+    const managerThread = {
+      environmentId: EnvironmentId.make("environment-a"),
+      threadId: ThreadId.make("thread-manager"),
+    };
+    const set = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      factoryManagerThread: managerThread,
+    });
+    expect(set.factoryManagerThread).toEqual(managerThread);
+    expect(applyServerSettingsPatch(set, { factoryManagerThread: null }).factoryManagerThread).toBe(
+      null,
+    );
+  });
+
   it("translates a shipped client's idle compaction switch into a mode", () => {
     const off = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, { idleCompaction: "off" });
     expect([off.idleCompaction, off.compactIdleThreads]).toEqual(["off", false]);

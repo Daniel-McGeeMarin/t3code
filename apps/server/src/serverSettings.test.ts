@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   type ManagedPolicyDocument,
   ModelSelection,
   ProjectId,
@@ -15,6 +16,7 @@ import {
   UsageLimitSourceId,
   type SettingsSecretValue,
   type SimlockDeviceHostConfig,
+  ThreadId,
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { assert, it } from "@effect/vitest";
@@ -215,6 +217,21 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           emptySlots: 0,
           queuePinned: [],
         });
+      }),
+    ).pipe(Effect.provide(layerServerSettings())),
+  );
+  it.effect("persists and clears the Factory Manager thread setting", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const environmentId = EnvironmentId.make("environment-a");
+        const threadId = ThreadId.make("thread-manager");
+        const updated = yield* service.updateSettings({
+          factoryManagerThread: { environmentId, threadId },
+        });
+        assert.deepEqual(updated.factoryManagerThread, { environmentId, threadId });
+        const cleared = yield* service.updateSettings({ factoryManagerThread: null });
+        assert.isNull(cleared.factoryManagerThread);
       }),
     ).pipe(Effect.provide(layerServerSettings())),
   );

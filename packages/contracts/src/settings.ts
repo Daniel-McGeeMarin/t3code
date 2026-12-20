@@ -158,6 +158,12 @@ export const DEFAULT_FACTORY_ROSTER_SETTINGS: FactoryRosterSettings = {
   emptySlots: 0,
 };
 
+export const FactoryManagerThreadSetting = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+});
+export type FactoryManagerThreadSetting = typeof FactoryManagerThreadSetting.Type;
+
 /** `after` wakes a fixed time from now. `at` wakes at a local time; a weekday is its next occurrence after today. */
 export const SnoozePresetSetting = Schema.Union([
   Schema.Struct({
@@ -1596,6 +1602,9 @@ export const ServerSettings = Schema.Struct({
   factoryRoster: FactoryRosterSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_FACTORY_ROSTER_SETTINGS)),
   ),
+  factoryManagerThread: Schema.NullOr(FactoryManagerThreadSetting).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   /** Clients hide threads with these tags while `hideTaggedThreads` is on. Bad entries drop alone, so a hand edit cannot reset settings. */
   hiddenThreadTags: Schema.Array(Schema.Unknown).pipe(
     Schema.decodeTo(
@@ -2336,6 +2345,7 @@ export const ServerSettingsPatch = Schema.Struct({
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),
   factoryRoster: Schema.optionalKey(FactoryRosterSettings),
+  factoryManagerThread: Schema.optionalKey(Schema.NullOr(FactoryManagerThreadSetting)),
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),

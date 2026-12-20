@@ -44,6 +44,10 @@ vi.mock("../components/ThreadGroupDialog", () => ({
   ungrouped: vi.fn(),
   useSetThreadGroups: () => vi.fn(),
 }));
+vi.mock("./useFactoryManager", () => ({
+  readFactoryManagerMenuItem: () => undefined,
+  useFactoryManagerActions: () => ({ setFactoryManager: vi.fn(), clearFactoryManager: vi.fn() }),
+}));
 vi.mock("./useThreadPriority", () => ({
   readThreadHighPriority: () => false,
   useThreadPriorityActions: () => ({

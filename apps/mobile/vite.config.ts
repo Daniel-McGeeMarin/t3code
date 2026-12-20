@@ -8,6 +8,8 @@ const reactTests = [
   "src/features/settings/ReadAloudSection.test.tsx",
   "src/features/threads/ThreadGuestShareSheet.test.tsx",
   "src/features/threads/FactoryTurns.test.tsx",
+  "src/features/threads/FactoryManagerSlot.test.tsx",
+  "src/features/threads/useFactoryManager.test.tsx",
   "src/features/threads/useThreadDecision.test.tsx",
   "src/features/threads/useSubmitAfterNativeImages.test.tsx",
   "src/features/threads/useHandoffProject.test.tsx",

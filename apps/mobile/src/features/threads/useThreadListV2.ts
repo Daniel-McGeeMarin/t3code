@@ -21,7 +21,7 @@ import {
 } from "@t3tools/client-runtime/state/focus";
 import { wantedOlderSettledPages } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId } from "@t3tools/contracts";
-import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
+import type { FactoryManagerThreadSetting, SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { useLocale, useMessages } from "gt-react-native";
 import { useMemo, useState, useSyncExternalStore } from "react";
 
@@ -181,6 +181,8 @@ export function useThreadListV2(input: {
         readonly servers: readonly FocusServer[];
         readonly tasksExpanded: boolean;
         readonly allTasksShown: boolean;
+        /** The chat in the Factory Manager slot. It is listed there, so it leaves this list. */
+        readonly factoryManagerThread?: FactoryManagerThreadSetting | null | undefined;
       }
     | undefined;
   readonly threads: LayoutInput["threads"];
@@ -213,9 +215,21 @@ export function useThreadListV2(input: {
   const messages = useMessages();
   const { workingShelfEnabled, projectFolders = null } = input;
   const chatServers = input.chats?.servers;
+  // The setting is a new object on every settings update, so the memo keys on its ids.
+  const managerEnvironmentId = input.chats?.factoryManagerThread?.environmentId ?? null;
+  const managerThreadId = input.chats?.factoryManagerThread?.threadId ?? null;
   const filteredThreads = useMemo(
-    () => (chatServers ? selectChatThreads(input.threads, chatServers) : input.threads),
-    [input.threads, chatServers],
+    () =>
+      chatServers
+        ? selectChatThreads(
+            input.threads,
+            chatServers,
+            managerEnvironmentId !== null && managerThreadId !== null
+              ? { environmentId: managerEnvironmentId, threadId: managerThreadId }
+              : null,
+          )
+        : input.threads,
+    [input.threads, chatServers, managerEnvironmentId, managerThreadId],
   );
   const [retainedThreads, setRetainedThreads] = useState(filteredThreads);
   const threads = arrayElementsEqual(retainedThreads, filteredThreads)

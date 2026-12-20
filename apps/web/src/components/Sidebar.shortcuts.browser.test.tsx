@@ -4,11 +4,17 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import {
   AuthStandardClientScopes,
   AuthOrchestrationReadScope,
+  ProjectId,
+  WS_METHODS,
   type FactoryLineupHistoryItem,
   type FactoryTurn,
 } from "@t3tools/contracts";
 import { DEFAULT_KEYBINDINGS, compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
-import { DEFAULT_CLIENT_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  ServerSettingsError,
+  type ServerSettings,
+} from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -16,6 +22,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { AppRoot } from "~/AppRoot";
 // The thread route loads ChatView lazily; its first transform would eat the test's timeout.
 import "~/components/ChatView";
+import { setSidebarFocus } from "~/hooks/useFocusPreference";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import {
@@ -290,6 +297,183 @@ it.each(["Unlock from roster", "Unlock & settle"])(
     else expect(settlements()).toEqual([]);
   },
 );
+
+const chat = (name: string, title: string) => ({
+  ...threadWithHistory(name, 1),
+  title,
+  isFactory: false,
+});
+const managerSlot = (root: HTMLElement) =>
+  root.querySelector<HTMLElement>("[data-factory-manager-slot]")!;
+const isAbove = (upper: Element, lower: Element) =>
+  Boolean(upper.compareDocumentPosition(lower) & Node.DOCUMENT_POSITION_FOLLOWING);
+const menuItem = (name: string) => page.getByRole("menuitem", { name, exact: true });
+/** Answers settings writes as the server does, and keeps each patch. */
+const recordSettings = (patches: Array<Partial<ServerSettings>>) =>
+  answerRpc("server.updateSettings", (input: { patch: Partial<ServerSettings> }) => {
+    patches.push(input.patch);
+    return Effect.succeed(publishServerSettings(input.patch));
+  });
+
+it("offers a new Factory Manager chat above an empty lineup and opens the chat it creates", async () => {
+  const open = chat("open-chat", "Weekend plans");
+  const scratch = ProjectId.make("project-scratch");
+  const patches: Array<Partial<ServerSettings>> = [];
+  using _save = recordSettings(patches);
+  using _scratch = answerRpc(WS_METHODS.projectsEnsureScratch, () =>
+    Effect.succeed({ projectId: scratch }),
+  );
+  await using screen = await openFocus(
+    268,
+    {
+      acceptCommands: true,
+      focusApi: () => Response.json(quietBoard()),
+      extraProjects: [{ id: scratch, title: "scratch" }],
+      scratchWorkspaceRoot: "/workspace/scratch",
+    },
+    [open],
+    open.id,
+  );
+  const root = sidebarOf(screen);
+  const empty = page.getByText("Your lineup is empty. Pick a task in Factory.");
+  await expect.element(empty).toBeVisible();
+  const create = button("New Factory Manager chat");
+  await expect.element(create).toBeVisible();
+  expect(managerSlot(root).dataset.factoryManagerSlot).toBe("empty");
+  expect(isAbove(managerSlot(root), empty.element())).toBe(true);
+
+  await create.click();
+  await vi.waitFor(() => expect(patches).toHaveLength(1));
+  const created = dispatchedCommands().filter((command) => command.type === "thread.create");
+  expect(created).toMatchObject([{ projectId: scratch, title: "Factory Manager" }]);
+  // A normal chat: the Factory would otherwise file it as a task thread.
+  expect(created[0]).not.toHaveProperty("isFactory");
+  const threadId = created[0]!.threadId;
+  expect(patches).toEqual([{ factoryManagerThread: { environmentId, threadId } }]);
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threadId}`),
+  );
+  await expect
+    .element(button("Factory Manager: Factory Manager"))
+    .toHaveAttribute("aria-current", "page");
+  expect(managerSlot(root).dataset.factoryManagerSlot).toBe("occupied");
+  // Still an empty lineup: the manager is no lineup member.
+  await expect.element(empty).toBeVisible();
+});
+
+it("discards one unused Factory Manager chat when a double click meets a failed save", async () => {
+  const open = chat("open-chat", "Weekend plans");
+  using _save = answerRpc("server.updateSettings", () =>
+    Effect.fail(
+      new ServerSettingsError({ settingsPath: "settings.json", operation: "write-file" }),
+    ),
+  );
+  await using screen = await openFocus(
+    268,
+    { acceptCommands: true, focusApi: () => Response.json(quietBoard()) },
+    [open],
+    open.id,
+  );
+  const create = button("New Factory Manager chat");
+  await expect.element(create).toBeVisible();
+  const target = create.element() as HTMLButtonElement;
+  target.click();
+  target.click();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands().filter((command) => command.type === "thread.delete")).toHaveLength(
+      1,
+    ),
+  );
+  const created = dispatchedCommands().filter((command) => command.type === "thread.create");
+  expect(created).toHaveLength(1);
+  expect(dispatchedCommands()).toContainEqual(
+    expect.objectContaining({
+      type: "thread.delete",
+      threadId: created[0]!.threadId,
+      onlyIfUnused: true,
+    }),
+  );
+  expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${open.id}`);
+  await expect.element(create).toBeEnabled();
+});
+
+it("keeps the slotted chat out of Chats until it is replaced or removed, and never offers the slot to a Factory task", async () => {
+  const manager = chat("manager-chat", "Ops desk");
+  const other = chat("other-chat", "Side quest");
+  const task = { ...threadWithHistory("factory-task", 1), title: "Ship importer" };
+  const patches: Array<Partial<ServerSettings>> = [];
+  using _save = recordSettings(patches);
+  // The tab is remembered across scenarios, and this one visits Chats.
+  using _tab = { [Symbol.dispose]: () => setSidebarFocus(true) };
+  await using screen = await openFocus(
+    268,
+    {
+      focusApi: () =>
+        Response.json({
+          ...quietBoard(),
+          factoryBoard: factoryBoard("release"),
+          taskLinks: [
+            { threadId: task.id, nodeId: "release", mode: "ship", domain: "factory", phase: null },
+          ],
+        }),
+      settings: { factoryManagerThread: { environmentId, threadId: manager.id } },
+    },
+    [manager, other, task],
+    other.id,
+  );
+  refresh();
+  const root = sidebarOf(screen);
+  const sidebar = page.elementLocator(root);
+  const row = (title: string) => sidebar.getByText(title, { exact: true });
+  const slotted = (title: string) =>
+    sidebar.getByRole("button", { name: `Factory Manager: ${title}`, exact: true });
+  const tab = (name: "Lineup" | "Chat") => sidebar.getByRole("button", { name, exact: true });
+  using _clock = afterSidebarShift();
+
+  // Lineup: the manager sits in its slot above the lineup, and is no lineup row.
+  await expect.element(slotted("Ops desk")).toBeVisible();
+  await expect.element(lineupHeader()).toBeVisible();
+  expect(isAbove(managerSlot(root), lineupHeader().element())).toBe(true);
+  expect(root.querySelectorAll("[data-factory-manager-slot]")).toHaveLength(1);
+
+  // A Factory task thread has a menu, without the way into the slot.
+  await expect.element(row("Ship importer")).toBeVisible();
+  await userEvent.click(row("Ship importer"), { button: "right" });
+  await expect.element(menuItem("Rename…")).toBeVisible();
+  expect(menuItem("Set as Factory Manager").query()).toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(menuItem("Rename…")).not.toBeInTheDocument();
+
+  // Chats: the slotted chat is hidden, the other one is listed and can take the slot.
+  await tab("Chat").click();
+  await expect.element(row("Ops desk")).not.toBeInTheDocument();
+  await expect.element(row("Side quest")).toBeVisible();
+  const search = page.getByRole("combobox", { name: "Search threads" });
+  await search.fill("Ops desk");
+  await expect.element(page.getByRole("option", { name: /Ops desk/ })).toBeVisible();
+  await search.fill("");
+  await userEvent.click(row("Side quest"), { button: "right" });
+  await menuItem("Set as Factory Manager").click();
+  await vi.waitFor(() =>
+    expect(patches).toEqual([{ factoryManagerThread: { environmentId, threadId: other.id } }]),
+  );
+  // The swap returns the previous manager to Chats.
+  await expect.element(row("Ops desk")).toBeVisible();
+  await expect.element(row("Side quest")).not.toBeInTheDocument();
+  await userEvent.click(row("Ops desk"), { button: "right" });
+  await expect.element(menuItem("Set as Factory Manager")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+
+  // Lineup: the new manager holds the slot, and removing it empties the slot.
+  await tab("Lineup").click();
+  await expect.element(slotted("Side quest")).toBeVisible();
+  await sidebar.getByRole("button", { name: "Remove from Factory Manager", exact: true }).click();
+  await vi.waitFor(() => expect(patches.at(-1)).toEqual({ factoryManagerThread: null }));
+  await expect.element(button("New Factory Manager chat")).toBeVisible();
+  await tab("Chat").click();
+  await expect.element(row("Side quest")).toBeVisible();
+  await expect.element(row("Ops desk")).toBeVisible();
+});
 
 const historyItem = (
   nodeId: string,

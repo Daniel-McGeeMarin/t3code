@@ -14619,5 +14619,16 @@
   "8c7eac7fcd7ed73e": "Couldn’t silence thread",
   "4ac4849cee4e53c6": "Choose the chat for the new turn",
   "ae604b386ae98daa": "Continue from last turn's chat",
-  "7509b492f20f7e57": "Start new turn in new chat"
+  "7509b492f20f7e57": "Start new turn in new chat",
+  "6b760ca9645398c2": "Factory Manager",
+  "32ccb0c8eb83c510": "Remove from Factory Manager",
+  "7ef3866beb34bc48": "New Factory Manager chat",
+  "f60c1e3872705016": "Starting chat",
+  "51e5d13c9e4d6366": "Loading the Factory Manager chat",
+  "41691d9483490c2a": ["Factory Manager, ", ["title"]],
+  "ee5cd8bc5603d230": "Opens the Factory Manager chat",
+  "5691cd5eaf51ca8a": "Set as Factory Manager",
+  "36919c9303385c22": "Factory Manager chat not started",
+  "c179aea432feccf4": "No model is available on this machine.",
+  "be76374be0736edd": "Could not create the chat."
 }

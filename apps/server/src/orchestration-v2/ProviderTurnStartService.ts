@@ -69,6 +69,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { invalid } from "../factory/ThreadLedger.ts";
 import { FactoryAuthority } from "../factory/FactoryAuthority.ts";
 import { isHumanChat, prepareHumanChat, turnHeader } from "../factory/FactoryClaims.ts";
+import { factoryManagerInstructions } from "../factory/FactoryManagerPrompt.ts";
 import * as ThreadStages from "../factory/ThreadStages.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { canForkBusySourceNatively, isActiveRun } from "./CommandPolicy.ts";
@@ -1848,6 +1849,14 @@ export const layer: Layer.Layer<
                     new ProjectionStore.ProjectionStoreReadError({ threadId: run.threadId, cause }),
                 ),
               ),
+        factory && !slashCommand && !factoryTurn && !projection.thread.isFactory
+          ? yield* factoryManagerInstructions(
+              sql,
+              serverSettings,
+              factory.identity.environment_id,
+              run.threadId,
+            )
+          : "",
       ]
         .filter((part) => part !== "")
         .join("\n\n");

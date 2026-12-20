@@ -320,6 +320,22 @@ describe("server model preferences", () => {
   });
 });
 
+describe("Factory Manager thread setting", () => {
+  it("defaults legacy settings to null and accepts a nullable patch", () => {
+    expect(decodeServerSettings({}).factoryManagerThread).toBeNull();
+    const thread = { environmentId: "environment-a", threadId: "thread-manager" };
+    expect(decodeServerSettings({ factoryManagerThread: thread }).factoryManagerThread).toEqual(
+      thread,
+    );
+    expect(decodeServerSettingsPatch({ factoryManagerThread: thread })).toEqual({
+      factoryManagerThread: thread,
+    });
+    expect(decodeServerSettingsPatch({ factoryManagerThread: null })).toEqual({
+      factoryManagerThread: null,
+    });
+  });
+});
+
 it.each(["chatgpt", "openai"])(
   "disables retired %s read aloud without resetting other preferences",
   (provider) => {
