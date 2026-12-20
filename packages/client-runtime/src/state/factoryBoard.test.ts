@@ -11,6 +11,8 @@ import {
   activeEmergencies,
   activeTurn,
   alarmLabel,
+  compactAlarmLabel,
+  emergencySummary,
   fleetEmergencies,
   fleetOverrides,
   overrideMutations,
@@ -148,6 +150,21 @@ describe("emergencies", () => {
       [b, "fire"],
       [b, "second"],
     ]);
+  });
+
+  it("keeps the earliest alarm and any ringing alert visible in a collapsed group", () => {
+    const entries = [
+      task("quiet", { emergencyPhase: "contained" }),
+      task("unknown", { alarmState: "armed" }),
+      task("later", { alarmState: "armed", alarmFireAt: "2026-12-14T16:04:32Z" }),
+      task("first", { alarmState: "armed", alarmFireAt: "2026-12-14T16:01:23Z" }),
+    ].map((task) => ({ environmentId: a, task }));
+    const summary = emergencySummary(entries);
+    expect(summary.calm).toBe(false);
+    expect(compactAlarmLabel(summary.alarm!, now)).toBe("1:23");
+    expect(emergencySummary(entries.slice(0, 1))).toMatchObject({ calm: true, phase: "Contained" });
+    const ringing = task("ring", { alarmState: "firing" });
+    expect(emergencySummary([...entries, { environmentId: b, task: ringing }]).alarm).toBe(ringing);
   });
 
   it("puts the alarm in words, counting down to the minute it rings", () => {

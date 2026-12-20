@@ -49,7 +49,6 @@ import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Authority from "../factory/FactoryAuthority.ts";
 import { FactoryClient } from "../factory/FactoryClient.ts";
-import { FactorySession } from "../factory/FactorySession.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -988,7 +987,7 @@ it.effect("reopens a cached provider only when its Factory credentials change", 
     const opened: (Record<string, string> | undefined)[] = [];
     const beforeOpen = () =>
       Effect.gen(function* () {
-        opened.push(yield* FactorySession);
+        opened.push(yield* ProviderAdapter.SessionEnvironment);
       });
     yield* Effect.gen(function* () {
       const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;

@@ -20,7 +20,8 @@ import { ProcessRunner } from "../processRunner.ts";
 import * as Authority from "./FactoryAuthority.ts";
 import { FactoryClient, type API, type Command } from "./FactoryClient.ts";
 import { aggregate } from "./FactoryProgress.ts";
-import { FactorySession, sessionEnvironment } from "./FactorySession.ts";
+import { SessionEnvironment } from "@t3tools/provider-core/server/ProviderAdapter";
+import { sessionEnvironment } from "./FactorySession.ts";
 import * as Pull from "./FactoryPullRunner.ts";
 import * as ThreadAlerts from "./ThreadAlerts.ts";
 import {
@@ -469,12 +470,18 @@ it.effect("publishes the new lease and ship permission before each reused turn d
           if (cmd.type !== "message.dispatch" || cmd.threadId !== threadId)
             return yield* Effect.die("Expected a turn on the same thread");
           const current = (yield* factory.binding(threadId).pipe(Effect.orDie))!;
+          if (control.claim.turn.role === "emergency") {
+            expect(cmd.text).toContain("incident_key: incident");
+            expect(cmd.text).toContain("t3_factory_alarm");
+            expect(cmd.text).toContain("t3_factory_turn_end");
+            expect(cmd.text).not.toContain("FACTORY_FENCING_TOKEN");
+          }
           environments.push(yield* Authority.sessionVariables(current, factory.client.url));
           return { sequence: environments.length, storedEvents: [] };
         }),
       () => Effect.die("Unexpected new thread"),
     ).pipe(Effect.provideService(ProcessRunner, { run: () => Effect.succeed(successfulProcess) }));
-    for (const role of ["execute", "plan"]) {
+    for (const role of ["execute", "emergency", "rollout", "plan"]) {
       const old = (yield* factory.binding(threadId))!;
       const prior = (yield* Authority.readClaim(old)).turn;
       yield* factory.endTurn(old, { ending: "sleep", duration_seconds: 30 });
@@ -485,11 +492,22 @@ it.effect("publishes the new lease and ship permission before each reused turn d
       control.claim.turn.turn_seq++;
       control.claim.prior_turns = [prior];
       control.claim.reuse_thread = true;
-      control.claim.disallowed_tools = role === "plan" ? ["ship"] : [];
+      control.claim.disallowed_tools = [];
+      control.claim.task = {
+        ...lease.task,
+        ...(role === "emergency" ? { incident_key: "incident" } : {}),
+      };
       yield* reused.tick();
     }
     expect(environments).toEqual([
       expect.objectContaining({ FACTORY_LEASE_ID: "execute", FACTORY_FENCING_TOKEN: "50" }),
+      expect.objectContaining({
+        FACTORY_TASK_ID: "example",
+        FACTORY_LEASE_ID: "emergency",
+        FACTORY_FENCING_TOKEN: "51",
+        FACTORY_INCIDENT_KEY: "incident",
+      }),
+      expect.objectContaining({ FACTORY_LEASE_ID: "rollout", FACTORY_FENCING_TOKEN: "52" }),
       undefined,
     ]);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
@@ -509,9 +527,10 @@ it.effect("withholds worker credentials from plan turns", () =>
       PATH: "/bin",
     };
     const serverEnv = { ...env, GRAPHIDE_FACTORY_OPERATOR_TOKEN: "operator-secret" };
-    expect(yield* sessionEnvironment({ ...serverEnv, ...vars })).toEqual({ PATH: "/bin" });
+    const inherited = { ...serverEnv, FACTORY_INCIDENT_KEY: "previous" };
+    expect(yield* sessionEnvironment({ ...inherited, ...vars })).toEqual({ PATH: "/bin" });
     expect(
-      yield* sessionEnvironment(serverEnv).pipe(Effect.provideService(FactorySession, vars)),
+      yield* sessionEnvironment(inherited).pipe(Effect.provideService(SessionEnvironment, vars)),
     ).toEqual({ ...env, ...vars });
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

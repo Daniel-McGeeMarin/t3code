@@ -625,14 +625,21 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
               cwd: workspace,
             });
             const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
-            const session = yield* h.instance.orchestrationAdapter.openSession({
-              threadId,
-              providerSessionId: ProviderSessionId.make(
-                "provider-session-antigravity-process-environment",
-              ),
-              modelSelection,
-              runtimePolicy,
-            });
+            const session = yield* h.instance.orchestrationAdapter
+              .openSession({
+                threadId,
+                providerSessionId: ProviderSessionId.make(
+                  "provider-session-antigravity-process-environment",
+                ),
+                modelSelection,
+                runtimePolicy,
+              })
+              .pipe(
+                Effect.provideService(ProviderAdapter.SessionEnvironment, {
+                  FACTORY_LEASE_ID: "current",
+                  FACTORY_INCIDENT_KEY: "incident",
+                }),
+              );
             yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
           }),
         );
@@ -644,6 +651,8 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         );
         expect(agentLaunches).toHaveLength(2);
         expect(agentLaunches[1]?.environment).toMatchObject({
+          FACTORY_LEASE_ID: "current",
+          FACTORY_INCIDENT_KEY: "incident",
           T3CODE_THREAD_ID: threadId,
           T3_ACP_MCP_ENDPOINT: endpoint,
           T3_ACP_MCP_AUTHORIZATION: "Bearer antigravity-thread-token",

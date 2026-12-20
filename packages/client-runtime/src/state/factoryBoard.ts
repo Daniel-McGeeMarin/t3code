@@ -29,6 +29,7 @@ export type TaskRun = Partial<
     | "turnsTotal"
     | "turnsWarning"
     | "hardStopLimit"
+    | "waitOnTasks"
     | "alarmState"
     | "alarmFireAt"
   >
@@ -49,6 +50,7 @@ export const taskStateName: Record<FactoryTaskState, string> = {
 export const turnEndingName: Record<FactoryTurnEnding, string> = {
   done: "Done",
   ship: "Shipped",
+  wait: "Waited for tasks",
   handoff: "Handed off",
   sleep: "Slept",
   needs_human: "Asked you",
@@ -60,6 +62,13 @@ export const waitTargetName: Record<FactoryWaitFor["target"], string> = {
   dev_live: "Live on Dev",
   prod_live: "Live on Prod",
 };
+
+const destinations = { merged: "Merge", dev_live: "Dev", prod_live: "Prod" };
+
+export function waitLabel(task: Partial<Pick<FactoryTaskSnapshot, "waitFor" | "waitOnTasks">>) {
+  if (task.waitOnTasks?.length) return "Waiting on tasks";
+  return task.waitFor ? `Shipping → ${destinations[task.waitFor.target]}` : "Shipping";
+}
 
 export const starterTurnName: Record<FactoryTurnRole | "blank", string> = {
   execute: "Execute",
@@ -101,15 +110,55 @@ export function fleetEmergencies(servers: readonly FocusServer[]) {
   );
 }
 
+export function emergencyPhaseLabel(task: FactoryTaskSnapshot) {
+  switch (task.emergencyPhase) {
+    case "contained":
+      return "Contained";
+    case "non_fire":
+      return "Non-fire";
+    case "resolved":
+      return "Resolved";
+    default:
+      return null;
+  }
+}
+
+export function emergencySummary(emergencies: ReturnType<typeof fleetEmergencies>) {
+  let next: FactoryTaskSnapshot | undefined;
+  let deadline = Infinity;
+  for (const { task } of emergencies) {
+    if (task.alarmState === "firing") return { calm: false, alarm: task, phase: null };
+    if (task.alarmState !== "armed") continue;
+    const at = task.alarmFireAt ? Date.parse(task.alarmFireAt) : NaN;
+    if (!next || at < deadline) {
+      next = task;
+      deadline = Number.isFinite(at) ? at : Infinity;
+    }
+  }
+  const first = emergencies[0]?.task;
+  const calm = !!first && emergencies.every(({ task }) => emergencyPhaseLabel(task) !== null);
+  const samePhase =
+    calm && emergencies.every(({ task }) => task.emergencyPhase === first.emergencyPhase);
+  return { calm, alarm: next, phase: samePhase ? emergencyPhaseLabel(first) : null };
+}
+
+export function compactAlarmLabel(task: FactoryTaskSnapshot, now: number) {
+  if (task.alarmState === "firing") return "Ringing";
+  const remaining = remainingMs(task.alarmFireAt, now);
+  if (remaining === null) return "Armed";
+  return remaining === 0 ? "Due" : watchClock(remaining);
+}
+
 /** Every pending founder override across the connected servers, each listed once. */
 export function fleetOverrides(servers: readonly FocusServer[]) {
   const seen = new Set<string>();
   return boardServers(servers).flatMap(({ environmentId, board }) =>
     pendingOverrides(board?.founderOverrides ?? board?.board?.founderOverrides).flatMap(
       (override) => {
-        if (override.id && seen.has(override.id)) return [];
-        if (override.id) seen.add(override.id);
-        return [{ environmentId, override }];
+        const key = override.id ?? JSON.stringify([environmentId, override]);
+        if (seen.has(key)) return [];
+        seen.add(key);
+        return [{ environmentId, override, key }];
       },
     ),
   );

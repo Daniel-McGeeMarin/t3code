@@ -78,6 +78,15 @@ it("projects active agents and full turn details including the exact bookmark", 
       deadlineHours: 4,
     },
   });
+  const waiting = node({
+    ...value,
+    state: "waiting_release",
+    wait_for: { kind: "tasks", task_ids: ["first", "second"] },
+  });
+  expect(FactoryProjection.fields(waiting, "ship")).toMatchObject({
+    waitOnTasks: ["first", "second"],
+    waitFor: null,
+  });
   expect(node(task("legacy", "t3.thread:env"))).toMatchObject({
     threadId: "legacy-source",
     environmentId: "env",

@@ -69,6 +69,27 @@ export function TurnStatusView({
         {!locked && <WakeButton node={node} commands={commands} primary />}
       </section>
     );
+  if (state === "waiting_release" && node.waitOnTasks?.length)
+    return (
+      <section data-turn-status={state} className="space-y-3 border-y border-border/70 py-4">
+        <h3 className="font-medium">Waiting for all tasks to finish</h3>
+        <div className="flex flex-wrap gap-1.5">
+          {node.waitOnTasks.map((id) => {
+            const task = index.tasks.get(id);
+            return task ? (
+              <Button key={id} variant="secondary" size="xs-multiline" onClick={() => onPick(id)}>
+                <bdi className="line-clamp-2 wrap-anywhere">{landmark(task)}</bdi>
+              </Button>
+            ) : (
+              <bdi key={id} className="text-xs wrap-anywhere">
+                {id}
+              </bdi>
+            );
+          })}
+        </div>
+        {!locked && <ReopenTurn node={node} commands={commands} />}
+      </section>
+    );
   if (state === "waiting_release")
     return (
       <section data-turn-status={state} className="space-y-3 border-y border-border/70 py-4">

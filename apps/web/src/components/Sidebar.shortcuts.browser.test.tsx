@@ -1933,8 +1933,44 @@ it("keeps all shelves, the fire strip and a cached review accessible at the narr
   refresh();
   await vi.waitFor(() => {
     expect(screen.container.querySelector("[data-emergency]")).not.toBeNull();
-    expect(fires()).toEqual(["queue"]);
+    expect(fires()).toEqual([]);
   });
+  const liveBoard = state.board.board!;
+  const fire = liveBoard.emergencies[0]!;
+  state.board = {
+    ...state.board,
+    factoryHealth: {
+      connected: true,
+      unlaunchableCount: 0,
+      runningCount: 2,
+      queuedCount: 0,
+      escalatedCount: 0,
+      shippedCount: 0,
+      doomLoopWarnings: 0,
+      longAutoWarnings: 0,
+      lanes: [],
+      items: [],
+    },
+    board: {
+      ...liveBoard,
+      emergencies: [fire, { ...fire, id: "other", incidentKey: null, alarmState: "firing" }],
+    },
+  };
+  refresh();
+  const summary = page.getByRole("button", { name: /2 Emergencies/ });
+  await expect.element(summary).toHaveAttribute("aria-expanded", "false");
+  expect(fires()).toEqual([]);
+  await expect.element(summary.getByText("Ringing")).toBeVisible();
+  await summary.click();
+  await vi.waitFor(() =>
+    expect(screen.container.querySelectorAll("[data-emergency]")).toHaveLength(2),
+  );
+  await summary.click();
+  await expect.element(summary).toHaveAttribute("aria-expanded", "false");
+  state.board = { ...state.board, board: { ...liveBoard, emergencies: [] } };
+  refresh();
+  await expect.element(summary).not.toBeInTheDocument();
+  expect(fires()).toEqual([]);
   state.board = beforeEmergency;
   refresh();
   await vi.waitFor(() => expect(fires()).toEqual(["second", "queue"]));

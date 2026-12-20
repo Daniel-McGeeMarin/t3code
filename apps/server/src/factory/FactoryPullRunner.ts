@@ -23,7 +23,7 @@ import type { OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ServerConfig from "../config.ts";
 import { digest } from "./BoardProjection.ts";
-import { readClaim, type Authority, type Binding } from "./FactoryAuthority.ts";
+import { canShip, readClaim, type Authority, type Binding } from "./FactoryAuthority.ts";
 import type { Claim, Command, Heartbeat } from "./FactoryClient.ts";
 import * as Liveness from "./FactoryLiveness.ts";
 import * as Progress from "./FactoryProgress.ts";
@@ -34,7 +34,8 @@ import { encodeJson, FactoryError, invalid } from "./ThreadLedger.ts";
 const decode = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const turnMessage = (b: Binding, claim: Claim) => {
-  const { task, turn, prior_turns, disallowed_tools } = claim;
+  const { task, turn, prior_turns } = claim;
+  const shipping = canShip(claim);
   const wait = claim.wait_for ?? task.wait_for;
   const history = prior_turns.map((prior) => {
     const link =
@@ -62,11 +63,15 @@ const turnMessage = (b: Binding, claim: Claim) => {
     attachments: [],
     text: [
       `Factory turn ${turn.turn_seq} · ${turn.role}`,
-      "Preserve and verify prior work. End this turn with t3_factory_turn_end. Use needs_human for a human decision.",
-      disallowed_tools.includes("ship") &&
+      turn.role === "emergency"
+        ? [
+            `incident_key: ${task.incident_key || "unavailable"}`,
+            `Alarm: ${claim.alarm_state || task.alarm_state}${task.alarm_fire_at ? " until " + task.alarm_fire_at : ""}. Use t3_factory_alarm (ring_now, cancel or snooze) with a reason.`,
+            `Finish with t3_factory_turn_end (done${shipping ? " | ship" : ""} | wait). For wait, list tasks in wait_on_tasks. All must be done to resume. Mark emergency_phase contained or non_fire when applicable.`,
+          ].join("\n")
+        : "Preserve and verify prior work. End this turn with t3_factory_turn_end. Use needs_human for a human decision.",
+      !shipping &&
         "Shipping is disabled for this turn. Do not use shipment tools or the ship ending.",
-      turn.role === "emergency" &&
-        `Emergency alarm ${claim.alarm_state || task.alarm_state}${task.alarm_fire_at ? " until " + task.alarm_fire_at : ""}. The default countdown is five minutes. Use t3_factory_alarm with ring_now, cancel, or snooze and a reason.`,
       "## Task",
       task.title,
       task.brief,

@@ -478,12 +478,21 @@ export type FactoryTurnState = typeof FactoryTurnState.Type;
 export const FactoryTurnEnding = Schema.Literals([
   "done",
   "ship",
+  "wait",
   "handoff",
   "sleep",
   "needs_human",
   "superseded",
 ]);
 export type FactoryTurnEnding = typeof FactoryTurnEnding.Type;
+export const FactoryEmergencyPhase = Schema.Literals([
+  "none",
+  "active_fire",
+  "contained",
+  "non_fire",
+  "resolved",
+]);
+export type FactoryEmergencyPhase = typeof FactoryEmergencyPhase.Type;
 export const FactoryAlarmState = Schema.Literals(["none", "armed", "firing", "cancelled", "acked"]);
 export type FactoryAlarmState = typeof FactoryAlarmState.Type;
 
@@ -565,6 +574,7 @@ const turnFields = {
   activeAgent: Schema.optionalKey(Schema.NullOr(FactoryActiveAgent)),
   inactiveReason: Schema.optionalKey(Schema.String),
   waitFor: Schema.NullOr(FactoryWaitFor),
+  waitOnTasks: Schema.optionalKey(Schema.Array(Schema.String)),
   waitDeadlineAt: nullable,
   sleepUntil: Schema.NullOr(IsoDateTimeWithOffset),
   sleepReason: Schema.NullOr(Schema.String),
@@ -577,6 +587,7 @@ const turnFields = {
   hardStopLimit: Schema.optionalKey(Schema.Int),
   isEmergency: Schema.Boolean,
   incidentKey: Schema.NullOr(Schema.String),
+  emergencyPhase: Schema.optionalKey(FactoryEmergencyPhase),
   emergencyDismissedAt: Schema.NullOr(IsoDateTimeWithOffset),
   alarmState: FactoryAlarmState,
   alarmFireAt: Schema.NullOr(IsoDateTimeWithOffset),
@@ -801,6 +812,7 @@ export const FactoryGraphNode = Schema.Struct({
   autoStart: Schema.optionalKey(turnFields.autoStart),
   starterTurn: Schema.optionalKey(turnFields.starterTurn),
   waitFor: Schema.optionalKey(turnFields.waitFor),
+  waitOnTasks: turnFields.waitOnTasks,
   waitDeadlineAt: Schema.optionalKey(turnFields.waitDeadlineAt),
   sleepUntil: Schema.optionalKey(turnFields.sleepUntil),
   sleepReason: Schema.optionalKey(turnFields.sleepReason),
@@ -811,6 +823,7 @@ export const FactoryGraphNode = Schema.Struct({
   nonMergeStreak: Schema.optionalKey(turnFields.nonMergeStreak),
   isEmergency: Schema.optionalKey(turnFields.isEmergency),
   incidentKey: Schema.optionalKey(turnFields.incidentKey),
+  emergencyPhase: turnFields.emergencyPhase,
   emergencyDismissedAt: Schema.optionalKey(turnFields.emergencyDismissedAt),
   alarmState: Schema.optionalKey(turnFields.alarmState),
   alarmFireAt: Schema.optionalKey(turnFields.alarmFireAt),

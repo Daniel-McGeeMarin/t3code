@@ -3,6 +3,7 @@ import {
   activeTurn,
   orderedTurns,
   taskStateName,
+  waitLabel,
   type TaskRun,
 } from "@t3tools/client-runtime/state/factory-board";
 import type { EnvironmentId, FactoryWaitFor, ScopedThreadRef } from "@t3tools/contracts";
@@ -38,8 +39,6 @@ export function currentTurnChat(task: Run, environmentId: EnvironmentId): Scoped
   return null;
 }
 
-const destination = { prod_live: "Prod", dev_live: "Dev", merged: "Merge" } as const;
-
 export function TurnPillBar({
   task,
   environmentId,
@@ -65,9 +64,7 @@ export function TurnPillBar({
   const human = current && !turns.length;
   const status =
     task.state === "waiting_release"
-      ? task.waitFor
-        ? `Shipping → ${destination[task.waitFor.target]}`
-        : "Shipping"
+      ? waitLabel(task)
       : task.state
         ? taskStateName[task.state]
         : null;

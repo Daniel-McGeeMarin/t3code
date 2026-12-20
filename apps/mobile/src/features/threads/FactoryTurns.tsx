@@ -187,7 +187,16 @@ export function FactoryTaskDetails(props: DetailsProps) {
           </Text>
         ) : null}
       </View>
-      {task.state === "waiting_release" ? (
+      {task.state === "waiting_release" && task.waitOnTasks?.length ? (
+        <View className="gap-2">
+          <Text className="text-base font-t3-bold">{gt`Waiting for all tasks to finish`}</Text>
+          {task.waitOnTasks.map((id) => (
+            <Text key={id} selectable className="text-sm">
+              {id}
+            </Text>
+          ))}
+        </View>
+      ) : task.state === "waiting_release" ? (
         <View className="gap-2">
           <Text className="text-base font-t3-bold">
             {wait

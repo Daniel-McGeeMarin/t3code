@@ -567,6 +567,12 @@ export const ProviderAdapterV2Error = Schema.Union([
 ]);
 export type ProviderAdapterV2Error = typeof ProviderAdapterV2Error.Type;
 
+// Bound while opening a dedicated session, never on the shared provider instance.
+export class SessionEnvironment extends Context.Reference<Record<string, string> | undefined>(
+  "t3/ProviderSessionEnvironment",
+  { defaultValue: () => undefined },
+) {}
+
 export interface ProviderAdapterV2OpenSessionInput {
   readonly threadId: ThreadId;
   readonly providerSessionId: ProviderSessionId;

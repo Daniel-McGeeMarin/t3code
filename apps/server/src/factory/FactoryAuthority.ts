@@ -9,7 +9,14 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { ThreadId } from "@t3tools/contracts";
 import { OwnershipLoss } from "../serverActivation.ts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
-import { FactoryClient, type API, type Claim, type Turn } from "./FactoryClient.ts";
+import {
+  FactoryClient,
+  type API,
+  type Claim,
+  type Turn,
+  type TurnEnd,
+  type TurnResult,
+} from "./FactoryClient.ts";
 import { encodeJson, FactoryError, invalid } from "./ThreadLedger.ts";
 
 export type Binding = API["Proof"] & {
@@ -54,7 +61,11 @@ export const readClaim = Effect.fn("Factory.readClaim")(function* (b: Binding) {
   return claim;
 });
 
-const variables = (b: Binding, url: string) => ({
+export const canShip = (claim: Claim) =>
+  claim.turn.role !== "plan" && !claim.disallowed_tools.includes("ship");
+
+const variables = (b: Binding, url: string, incidentKey?: string | null) => ({
+  ...(incidentKey ? { FACTORY_INCIDENT_KEY: incidentKey } : {}),
   FACTORY_TASK_ID: b.factory_task_id,
   FACTORY_LEASE_ID: b.lease_id,
   FACTORY_FENCING_TOKEN: String(b.fencing_token),
@@ -65,8 +76,8 @@ const variables = (b: Binding, url: string) => ({
 export const sessionVariables = Effect.fn("Factory.sessionVariables")(
   function* (b: Binding, url: string) {
     const claim = yield* readClaim(b);
-    if (claim.disallowed_tools.includes("ship")) return undefined;
-    return variables(b, url);
+    if (!canShip(claim)) return undefined;
+    return variables(b, url, claim.task?.incident_key);
   },
   Effect.orElseSucceed(() => undefined),
 );
@@ -327,7 +338,9 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
       if (terminal(b)) {
         if (humanFollowup) return true;
         if (allowHumanResumed && b.human_resumed_ordinal !== null) {
-          return continuationOrdinal === undefined || continuationOrdinal >= b.human_resumed_ordinal;
+          return (
+            continuationOrdinal === undefined || continuationOrdinal >= b.human_resumed_ordinal
+          );
         }
         return false;
       }
@@ -344,21 +357,18 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
   });
   type ClaimTask = (taskId: string) => Effect.Effect<ThreadId | null, FactoryError>;
   let claimTask: ClaimTask | undefined;
-  const endTurn = Effect.fn("Factory.endTurn")(function* (
-    b: Binding,
-    input: Omit<API["TurnEndRequest"], "lease_id" | "fencing_token">,
-  ) {
+  const endTurn = Effect.fn("Factory.endTurn")(function* (b: Binding, input: TurnEnd) {
     const claim = yield* readClaim(b);
-    if (input.ending === "ship" && claim.disallowed_tools.includes("ship"))
+    if (input.ending === "ship" && !canShip(claim))
       return yield* invalid("Shipping is disabled for this turn.");
-    const matches = (result: API["TurnResult"]) =>
+    const matches = (result: TurnResult) =>
       result?.task?.id === b.factory_task_id &&
       result.turn_id === claim.turn.id &&
       result.ending === input.ending;
     if (b.receipt_json) {
       const receipt = (yield* decode(b.receipt_json).pipe(
         Effect.mapError(() => invalid("Invalid Factory receipt.")),
-      )) as API["TurnResult"];
+      )) as TurnResult;
       if (!matches(receipt)) return yield* invalid("This turn has already ended.");
       return receipt;
     }

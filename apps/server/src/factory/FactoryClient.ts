@@ -1,4 +1,4 @@
-import type { FactoryWaitFor } from "@t3tools/contracts";
+import type { FactoryEmergencyPhase, FactoryTurnEnding, FactoryWaitFor } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest } from "effect/http";
 import * as Schema from "effect/Schema";
@@ -6,19 +6,35 @@ import type { components, operations } from "./generated/factory-types.ts";
 import { FactoryError } from "./ThreadLedger.ts";
 
 export type API = components["schemas"];
+type Phase = { emergency_phase?: Extract<FactoryEmergencyPhase, "contained" | "non_fire"> };
 type Wire = API;
 type JsonObject = Record<string, Schema.Json>;
 
 // Narrow free-form response fields at the HTTP boundary.
 export type Turn = Omit<API["Turn"], "ending"> & {
-  ending?: API["TurnEnding"] | null;
+  ending?: FactoryTurnEnding | null;
 };
-export type Task = Omit<API["V3Task"], "turns"> & {
+type LeaseProof = Pick<API["TurnEndRequest"], "lease_id" | "fencing_token">;
+export type TurnEnd = Omit<API["TurnEndRequest"], "ending" | keyof LeaseProof> &
+  Phase &
+  (
+    | { ending: API["TurnEndRequest"]["ending"]; repo?: string }
+    | { ending: "wait"; wait_on_tasks: readonly string[] }
+  );
+export type Task = Omit<API["V3Task"], "turns" | "wait_for"> & {
   turns?: Turn[];
+  emergency_phase?: FactoryEmergencyPhase;
+  wait_for?: API["WaitFor"] | { kind: "tasks"; task_ids: string[] };
   done_outcome?: API["Done"]["outcome"] | null;
 };
-export type TaskDetail = Omit<API["TaskDetail"], "turns"> & Task & { turns: Turn[] };
-export type Claim = Omit<API["ClaimResponse"], "task" | "turn" | "prior_turns"> & {
+export type TaskDetail = Omit<API["TaskDetail"], "turns" | "wait_for"> & Task & { turns: Turn[] };
+export type TurnResult = Omit<API["TurnResult"], "task" | "turn" | "ending"> & {
+  task: Task;
+  turn: Turn;
+  ending: FactoryTurnEnding;
+};
+export type Claim = Omit<API["ClaimResponse"], "task" | "turn" | "prior_turns" | "wait_for"> & {
+  wait_for?: Task["wait_for"];
   task: Task;
   turn: Turn;
   prior_turns: Turn[];
@@ -142,7 +158,7 @@ export class FactoryClient {
   inspectTask(task: string, detail: "summary" | "full" = "full") {
     return this.request<TaskDetail>(`tasks/${id(task)}?detail=${detail}`);
   }
-  editTask(task: string, body: Wire["TaskEdit"]) {
+  editTask(task: string, body: Wire["TaskEdit"] & Phase) {
     return this.request<Task>(`tasks/${id(task)}`, body, "PATCH");
   }
   wakeTask(task: string, body: Wire["WakeTask"] = {}) {
@@ -154,8 +170,8 @@ export class FactoryClient {
   createTask(body: NewTask) {
     return this.request<Wire["Task"]>("tasks", body);
   }
-  endTurn(turnId: string, body: Wire["TurnEndRequest"]) {
-    return this.request<Wire["TurnResult"]>(`turns/${id(turnId)}/end`, body);
+  endTurn(turnId: string, body: TurnEnd & LeaseProof) {
+    return this.request<TurnResult>(`turns/${id(turnId)}/end`, body);
   }
   replyTask(task: string, body: Wire["TaskReply"]) {
     return this.request<Wire["ReplyResponse"]>(`tasks/${id(task)}/reply`, body);

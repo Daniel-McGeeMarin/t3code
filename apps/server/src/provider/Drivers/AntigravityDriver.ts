@@ -87,6 +87,7 @@ import {
   makeAntigravityAdapterV2,
   type AntigravityAdapterV2RuntimeInput,
 } from "../../orchestration-v2/Adapters/AntigravityAdapterV2.ts";
+import { sessionEnvironment } from "../../factory/FactorySession.ts";
 import { makeAcpNativeLoggerFactory } from "@t3tools/provider-acp/server/nativeLogging";
 import { ProviderDriverError } from "../Errors.ts";
 import {
@@ -747,9 +748,7 @@ export const AntigravityDriver: ProviderDriver<
       const { processEnvironment: threadEnvironment, profileMcpLogFile, ...runtimeInput } = input;
       const { executable, spawn, profileMcpNames } = yield* prepareSpawn(
         runtimeInput.cwd,
-        threadEnvironment === undefined
-          ? processEnvironment
-          : { ...processEnvironment, ...threadEnvironment },
+        yield* sessionEnvironment({ ...processEnvironment, ...threadEnvironment }),
         profileMcpLogFile,
       );
       const runtime = yield* makeAntigravityAcpRuntime({

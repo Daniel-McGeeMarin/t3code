@@ -52,14 +52,16 @@ function turnFields(task: Task) {
         }
       : null,
     ...(task.inactive_reason ? { inactiveReason: task.inactive_reason } : {}),
-    waitFor: wait
-      ? {
-          target: wait.target,
-          ...(wait.deadline_hours != null ? { deadlineHours: wait.deadline_hours } : {}),
-          ...(wait.after_wait_items ? { afterWaitItems: wait.after_wait_items } : {}),
-          ...(wait.after_wait_role ? { afterWaitRole: wait.after_wait_role } : {}),
-        }
-      : null,
+    ...(wait && "task_ids" in wait ? { waitOnTasks: wait.task_ids } : {}),
+    waitFor:
+      wait && "target" in wait
+        ? {
+            target: wait.target,
+            ...(wait.deadline_hours != null ? { deadlineHours: wait.deadline_hours } : {}),
+            ...(wait.after_wait_items ? { afterWaitItems: wait.after_wait_items } : {}),
+            ...(wait.after_wait_role ? { afterWaitRole: wait.after_wait_role } : {}),
+          }
+        : null,
     waitDeadlineAt: task.wait_deadline_at ?? null,
     sleepUntil: task.sleep_until ?? null,
     sleepReason: task.sleep_reason ?? null,
@@ -72,6 +74,7 @@ function turnFields(task: Task) {
     ...(task.hard_stop_limit != null ? { hardStopLimit: task.hard_stop_limit } : {}),
     isEmergency: task.is_emergency ?? false,
     incidentKey: task.incident_key ?? null,
+    ...(task.emergency_phase ? { emergencyPhase: task.emergency_phase } : {}),
     emergencyDismissedAt: task.emergency_dismissed_at ?? null,
     alarmState: task.alarm_state || "none",
     alarmFireAt: task.alarm_fire_at ?? null,
@@ -290,7 +293,11 @@ function healthView(
       board?.escalated ??
       graph?.nodes.filter((n) => n.display.escalated).length ??
       0,
-    shippedCount: graph?.nodes.filter((n) => n.task.state === "waiting_release").length ?? 0,
+    shippedCount:
+      graph?.nodes.filter(
+        ({ task }) =>
+          task.state === "waiting_release" && !(task.wait_for && "task_ids" in task.wait_for),
+      ).length ?? 0,
     doomLoopWarnings: loops.length,
     longAutoWarnings: long.length,
     lanes: lanes.map(({ lane, occupied, capacity, runnable }) => ({

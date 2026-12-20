@@ -4,8 +4,10 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { HttpServerResponse } from "effect/http";
+import { TurnEndInput } from "../../../factory/AgentTools.ts";
 import * as Authority from "../../../factory/FactoryAuthority.ts";
 import { FactoryClient } from "../../../factory/FactoryClient.ts";
 import { digest } from "../../../factory/BoardProjection.ts";
@@ -167,11 +169,24 @@ it.effect("routes all task tools with typed inputs and caller-bound proof", () =
       deadline_hours: 3,
       after_wait_role: "review",
     };
-    yield* invoke("task_edit", { taskId: "job", brief: "Repair", auto_start: false, wait_for });
+    yield* invoke("task_edit", {
+      taskId: "job",
+      brief: "Repair",
+      auto_start: false,
+      wait_for,
+      emergency_phase: "non_fire",
+    });
     expect(requests.at(-1)).toMatchObject({
       path: "/v1/tasks/job",
       auth: "Bearer worker",
-      body: { ...proof, brief: "Repair", expected_revision: 7, auto_start: false, wait_for },
+      body: {
+        ...proof,
+        brief: "Repair",
+        expected_revision: 7,
+        auto_start: false,
+        wait_for,
+        emergency_phase: "non_fire",
+      },
     });
     yield* invoke("task_wake", { taskId: "job", message: "resume" });
     expect(requests.at(-1)).toMatchObject({
@@ -240,6 +255,17 @@ it.effect("routes all task tools with typed inputs and caller-bound proof", () =
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it("requires a PR reference for ship and a nonempty list of task IDs for wait", () => {
+  const accepts = Schema.is(TurnEndInput);
+  expect(accepts({ ending: "ship", intent_id: "delivery" })).toBe(false);
+  expect(accepts({ ending: "ship", pr_number: 0 })).toBe(false);
+  expect(accepts({ ending: "wait" })).toBe(false);
+  expect(accepts({ ending: "wait", wait_on_tasks: [] })).toBe(false);
+  expect(accepts({ ending: "wait", wait_on_tasks: [{ taskId: "first", step: "merge" }] })).toBe(
+    false,
+  );
+});
+
 it.effect.each([
   { ending: "done", outcome: "completed", evidence: ["verified"] },
   {
@@ -249,6 +275,9 @@ it.effect.each([
     intent_id: "delivery",
     wait_for: { target: "prod_live" },
   },
+  { ending: "ship", pr_url: "https://example.test/pull/8" },
+  { ending: "ship", repo: "org/repo", pr_number: 9 },
+  { ending: "wait", wait_on_tasks: ["first", "second"], emergency_phase: "contained" },
   { ending: "handoff", next_role: "review", brief: "review", reuse_thread: false },
   { ending: "sleep", duration_seconds: 90, reason: "waiting" },
   { ending: "needs_human", question: "Proceed?", options: ["yes", "no"], recommended: "yes" },

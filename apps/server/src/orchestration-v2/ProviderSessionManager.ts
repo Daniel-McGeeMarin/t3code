@@ -1,6 +1,5 @@
 import * as NodeUtil from "node:util";
 import { FactoryAuthority, sessionVariables } from "../factory/FactoryAuthority.ts";
-import { FactorySession } from "../factory/FactorySession.ts";
 import { processActivity } from "@t3tools/provider-core/server/processActivity";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -3711,7 +3710,7 @@ export const layerWithOptions = (
                   }),
                 )
                 .pipe(
-                  Effect.provideService(FactorySession, factoryVariables),
+                  Effect.provideService(ProviderAdapter.SessionEnvironment, factoryVariables),
                   Effect.provideService(Scope.Scope, sessionScope),
                   // Bound scope close after cleanup; a wedged finalizer must not hold the open lock or interrupter.
                   Effect.onError(() =>

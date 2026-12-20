@@ -4,6 +4,7 @@ import {
   activeTurn,
   orderedTurns,
   taskStateName,
+  waitLabel,
 } from "@t3tools/client-runtime/state/factory-board";
 import { orderServersForSharedTasks, type FocusServer } from "@t3tools/client-runtime/state/focus";
 import {
@@ -35,23 +36,14 @@ export function needsRunDetail(task: FactoryRun) {
     !task.state ||
     (!task.turns && task.turnsTotal !== 0) ||
     (task.turnsTotal ?? 0) > (task.turns?.length ?? 0) ||
-    (task.state === "waiting_release" && !task.waitFor) ||
+    (task.state === "waiting_release" && !task.waitFor && !task.waitOnTasks?.length) ||
     (task.state === "sleeping" && !task.sleepUntil) ||
     ((task.state === "ready" || task.state === "unstarted") && !task.brief)
   );
 }
 
 export function runLabel(task: FactoryRun) {
-  if (task.state === "waiting_release") {
-    const target = task.waitFor?.target;
-    return target === "prod_live"
-      ? "Shipping → Prod"
-      : target === "dev_live"
-        ? "Shipping → Dev"
-        : target === "merged"
-          ? "Shipping → Merge"
-          : "Shipping";
-  }
+  if (task.state === "waiting_release") return waitLabel(task);
   if (task.state && task.state !== "running") return taskStateName[task.state];
   const current = task.activeAgent ?? activeTurn(task) ?? orderedTurns(task).at(-1);
   if (current) return `Turn ${current.turnSeq} · ${current.role}`;

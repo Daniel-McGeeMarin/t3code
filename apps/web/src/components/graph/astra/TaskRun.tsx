@@ -7,6 +7,7 @@ import {
   turnEndingName,
   turnLabel,
   turnsAlert,
+  waitLabel,
   waitTargetName,
   type TaskRun,
 } from "@t3tools/client-runtime/state/factory-board";
@@ -55,8 +56,6 @@ const stateIcon: Partial<Record<FactoryTaskState, LucideIcon>> = {
 
 type RunState = TaskRun & Partial<Pick<FactoryTaskSnapshot, "sleepUntil" | "waitFor">>;
 
-const destinations = { merged: "Merge", dev_live: "Dev", prod_live: "Prod" };
-
 export function TurnProgressBar({
   task,
   compact = false,
@@ -66,7 +65,7 @@ export function TurnProgressBar({
   compact?: boolean;
   className?: string;
 }) {
-  const { state, waitFor } = task;
+  const { state } = task;
   const turns = orderedTurns(task);
   const current = task.activeAgent ?? activeTurn(task);
   const last = current ?? turns.findLast((turn) => turn.state !== "queued");
@@ -76,9 +75,7 @@ export function TurnProgressBar({
   const total = count === 1 ? "1 turn" : `${count} turns`;
   const phase =
     state === "waiting_release"
-      ? waitFor
-        ? `Shipping → ${destinations[waitFor.target]}`
-        : "Shipping"
+      ? waitLabel(task)
       : state === "waiting_human"
         ? "Needs you"
         : state
@@ -161,14 +158,15 @@ export function TurnProgressBar({
 export function RunStateBadge({ task, className }: { task: RunState; className?: string }) {
   const { state } = task;
   if (!state) return null;
-  const Icon = stateIcon[state];
+  const tasks = state === "waiting_release" && task.waitOnTasks?.length;
+  const Icon = tasks ? CircleDashedIcon : stateIcon[state];
   const wakes = state === "sleeping" && task.sleepUntil ? focusTime(task.sleepUntil, true) : "";
   const target = state === "waiting_release" ? task.waitFor?.target : undefined;
   return (
     <>
       <span data-run-state={state} className={cn(pill, stateTone[state], className)}>
         {Icon ? <Icon aria-hidden className="size-3 shrink-0" strokeWidth={2} /> : null}
-        {taskStateName[state]}
+        {tasks ? waitLabel(task) : taskStateName[state]}
         {wakes ? (
           <time dateTime={task.sleepUntil ?? undefined} className="font-normal tabular-nums">
             until {wakes}
@@ -207,6 +205,7 @@ export function TurnsBadge({ task, className }: { task: TaskRun; className?: str
 const endingTone: Record<FactoryTurnEnding, string> = {
   done: "bg-success/10 text-success-foreground",
   ship: "bg-success/10 text-success-foreground",
+  wait: quiet,
   handoff: quiet,
   sleep: quiet,
   needs_human: "bg-warning/15 text-warning-foreground",

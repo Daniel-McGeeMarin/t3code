@@ -3661,6 +3661,7 @@ it.effect(
                 {
                   ...running.task,
                   is_emergency: true,
+                  emergency_phase: "contained",
                   incident_key: "incident",
                   alarm_state: "armed",
                   alarm_fire_at: time,
@@ -3771,6 +3772,7 @@ it.effect(
         attemptNum: 2,
         activeAgent: { threadId: "root", turnId: "active" },
         isEmergency: true,
+        emergencyPhase: "contained",
         alarmState: "armed",
         alarmFireAt: time,
       });
@@ -3786,7 +3788,7 @@ it.effect(
       expect(graph.board).toMatchObject({
         providers: [{ providerId: "main", status: "paused", lastError: "quota" }],
         founderOverrides: [{ id: "request" }],
-        emergencies: [{ id: "eng", incidentKey: "incident" }],
+        emergencies: [{ id: "eng", incidentKey: "incident", emergencyPhase: "contained" }],
         turnsWarnings: [{ id: "eng" }],
       });
       expect(graph.completedNodes[0]?.deliveryStage).toBe("merged");

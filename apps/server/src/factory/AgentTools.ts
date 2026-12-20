@@ -36,7 +36,8 @@ const waitFor = Schema.Struct({
   after_wait_items: optional(strings),
   after_wait_role: optional(FactoryTurnRole),
 });
-const report = { reason: optional(text), evidence: optional(strings) };
+const phase = { emergency_phase: optional(Schema.Literals(["contained", "non_fire"])) };
+const report = { ...phase, reason: optional(text), evidence: optional(strings) };
 export const TurnEndInput = Schema.Union([
   Schema.Struct({
     ending: Schema.Literal("done"),
@@ -59,14 +60,25 @@ export const TurnEndInput = Schema.Union([
   Schema.Struct({
     ending: Schema.Literal("ship"),
     ...report,
-    pr_url: text,
-    pr_number: Schema.Int,
-    intent_id: text,
+    pr_url: optional(text),
+    pr_number: optional(Schema.Int.check(Schema.isGreaterThan(0))),
+    repo: optional(text),
+    intent_id: optional(text),
     head_sha: optional(text),
     wait_for: optional(waitFor),
+  }).check(
+    Schema.makeFilter(
+      (input) => !!(input.pr_url || input.pr_number) || "Ship requires pr_url or pr_number.",
+    ),
+  ),
+  Schema.Struct({
+    ending: Schema.Literal("wait"),
+    ...report,
+    wait_on_tasks: Schema.NonEmptyArray(taskId),
   }),
   Schema.Struct({
     ending: Schema.Literal("handoff"),
+    ...phase,
     next_role: FactoryTurnRole,
     brief: text,
     model_hint: optional(text),
@@ -74,12 +86,14 @@ export const TurnEndInput = Schema.Union([
   }),
   Schema.Struct({
     ending: Schema.Literal("sleep"),
+    ...phase,
     sleep_until: optional(text),
     duration_seconds: optional(Schema.Int),
     reason: optional(text),
   }),
   Schema.Struct({
     ending: Schema.Literal("needs_human"),
+    ...phase,
     question: text,
     options: optional(strings),
     recommended: optional(text),
@@ -99,6 +113,7 @@ export const TaskInspectInput = Schema.Struct({
 });
 export const TaskEditInput = Schema.Struct({
   taskId,
+  ...phase,
   expected_revision: optional(Schema.Int),
   title: optional(text),
   brief: optional(text),

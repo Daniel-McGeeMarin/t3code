@@ -7631,7 +7631,6 @@
   ],
   "902116e86a4329e5": "의미 기반 접두사",
   "90251c9e5d7e29b6": [["parent"], " already has a chat"],
-  "902687485360a1f4": "Factory emergency",
   "9028c87074e02483": "계정 이메일 표시",
   "9058ed450ed87a7a": "하드웨어 키보드",
   "9079cb6102d596dd": "해당 브라우저 프로필이 더 이상 없습니다.",
@@ -13710,5 +13709,8 @@
   "695f8db594d0533a": "Not sorted yet. Choose who runs it.",
   "2373fbd4cb3d7649": "The Factory runs and ships it, and escalates when it needs you.",
   "763402b033f43e63": "It waits for you at plan and review.",
-  "61446b1d476c0ccb": "All"
+  "61446b1d476c0ccb": "All",
+  "55395316e5df828a": "1 Emergency",
+  "96ff71a87ca7cbcf": [["count"], " Emergencies"],
+  "e081715a389c8765": "Waiting for all tasks to finish"
 }

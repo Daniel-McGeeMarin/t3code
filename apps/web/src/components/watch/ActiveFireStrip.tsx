@@ -31,6 +31,14 @@ export function ActiveFireStrip() {
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const inRoom = useLocation({ select: (location) => location.pathname === WAR_ROOM_PATH });
   const servers = useAtomValue(focusEnvironment.servers);
+  // A live Factory owns the whole HUD, including the empty state after dismissal.
+  if (
+    servers.some(
+      ({ status, board }) =>
+        status === "live" && (board?.factoryHealth?.connected ?? !!board?.board),
+    )
+  )
+    return null;
   const shown = new Set(fleetEmergencies(servers).map(({ task }) => task.incidentKey));
   const fires = selectCustomerWatch(servers).filter(
     (item) => item.phase === "active_fire" && !shown.has(item.incident.id),

@@ -2,6 +2,9 @@ import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import {
   alarmLabel,
+  compactAlarmLabel,
+  emergencyPhaseLabel,
+  emergencySummary,
   fleetEmergencies,
   fleetOverrides,
   overrideMutations,
@@ -20,7 +23,10 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { Sheet } from "../../components/ui/Sheet";
+import { cn } from "../../lib/cn";
 import { focusEnvironment } from "../../state/focus";
+import { currentChat } from "./factoryRun";
+import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { TurnProgress } from "./FactoryTurns";
 import { useFactoryAction } from "./useFactoryAction";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
@@ -46,23 +52,32 @@ function Emergency({
 }) {
   const gt = useGT();
   const navigation = useNavigation();
+  const chat = currentChat(task, environmentId);
+  const openChat = useOpenLinkedThread();
+  const phase = emergencyPhaseLabel(task);
   const { busy, readOnly, submit } = useFactoryAction(environmentId);
   return (
-    <View className="gap-2 border-b border-border pb-4">
+    <View className="gap-1 border-b border-border px-2 py-2">
       <Pressable
         accessibilityRole="button"
-        accessibilityHint={gt`Open in Factory`}
+        accessibilityHint={chat ? gt`Open chat` : gt`Open in Factory`}
         className="min-h-[44px] gap-2 active:opacity-60"
         onPress={() => {
           close();
+          if (chat) return openChat(chat);
           navigation.navigate("TaskGraph", { environmentId, nodeId: task.id, explicit: true });
         }}
       >
         <View className="flex-row items-center gap-2">
-          <Text className="min-w-0 flex-1 text-base font-t3-bold">{task.title}</Text>
+          <Text numberOfLines={2} className="min-w-0 flex-1 text-sm font-t3-bold">
+            {task.title}
+          </Text>
           <SymbolView name="chevron.right" size={15} tintColorClassName="accent-foreground-muted" />
         </View>
         <View className="flex-row flex-wrap items-center gap-2">
+          {phase ? (
+            <Text className="text-xs font-t3-medium text-adaptive-amber-700-300">{phase}</Text>
+          ) : null}
           <TurnProgress task={task} />
           <Alarm task={task} />
         </View>
@@ -84,6 +99,55 @@ function Emergency({
             })
           }
         />
+      ) : null}
+    </View>
+  );
+}
+
+function Emergencies({ entries }: { entries: ReturnType<typeof fleetEmergencies> }) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  const { calm, alarm, phase } = emergencySummary(entries);
+  const now = useVisibleSecondClock(alarm?.alarmState === "armed");
+  const tone = calm ? "text-adaptive-amber-700-300" : "text-danger-foreground";
+  const count = entries.length;
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        className={cn(
+          "min-h-[44px] flex-row items-center gap-2 rounded-xl px-3 active:opacity-60",
+          calm ? "bg-adaptive-amber-700-300/10" : "bg-danger-foreground/10",
+        )}
+        onPress={() => setExpanded(!expanded)}
+      >
+        <View
+          className={cn(
+            "size-2 rounded-full",
+            calm ? "bg-adaptive-amber-700-300" : "bg-danger-foreground",
+          )}
+        />
+        <Text numberOfLines={1} className={cn("min-w-0 flex-1 text-sm font-t3-bold", tone)}>
+          {count === 1 ? gt`1 Emergency` : gt`${{ count }} Emergencies`}
+        </Text>
+        {alarm || phase ? (
+          <Text numberOfLines={1} className={cn("text-xs font-t3-medium tabular-nums", tone)}>
+            {alarm ? compactAlarmLabel(alarm, now) : phase}
+          </Text>
+        ) : null}
+        <SymbolView
+          name={expanded ? "chevron.down" : "chevron.right"}
+          size={14}
+          tintColorClassName={calm ? "accent-adaptive-amber-700-300" : "accent-danger-foreground"}
+        />
+      </Pressable>
+      {expanded ? (
+        <ScrollView className="max-h-64" nestedScrollEnabled>
+          {entries.map((entry) => (
+            <Emergency key={entry.task.id} {...entry} close={() => setExpanded(false)} />
+          ))}
+        </ScrollView>
       ) : null}
     </View>
   );
@@ -152,49 +216,18 @@ export function FactoryHud() {
   const servers = useAtomValue(focusEnvironment.servers);
   const emergencies = fleetEmergencies(servers);
   const overrides = fleetOverrides(servers);
-  const [show, setShow] = useState<"emergency" | "override" | null>(null);
-  const close = () => setShow(null);
-  const first = emergencies[0]?.task;
-  if (show === "emergency" ? !first : show === "override" && !overrides.length) close();
-  if (!first && !overrides.length) return null;
-  const emergency = gt`Factory emergency`;
+  const [showOverrides, setShowOverrides] = useState(false);
+  if (showOverrides && !overrides.length) setShowOverrides(false);
+  if (!emergencies.length && !overrides.length) return null;
   const approval = gt`Founder override`;
   return (
     <View className="gap-1 px-3 pb-1">
-      {first ? (
-        <Pressable
-          accessibilityRole="button"
-          className="min-h-[48px] flex-row items-center gap-2 rounded-xl bg-danger-foreground/10 px-3 py-1.5 active:opacity-60"
-          onPress={() => setShow("emergency")}
-        >
-          <SymbolView
-            name="exclamationmark.triangle"
-            size={17}
-            tintColorClassName="accent-danger-foreground"
-          />
-          <View className="min-w-0 flex-1">
-            <View className="flex-row flex-wrap items-center gap-x-2">
-              <Text className="text-xs font-t3-bold text-danger-foreground">
-                {emergency} · {emergencies.length}
-              </Text>
-              <Alarm task={first} />
-            </View>
-            <Text numberOfLines={1} className="text-sm font-t3-medium">
-              {first.title}
-            </Text>
-          </View>
-          <SymbolView
-            name="chevron.right"
-            size={14}
-            tintColorClassName="accent-danger-foreground"
-          />
-        </Pressable>
-      ) : null}
+      {emergencies.length ? <Emergencies entries={emergencies} /> : null}
       {overrides.length ? (
         <Pressable
           accessibilityRole="button"
           className="min-h-[44px] flex-row items-center gap-2 rounded-xl bg-adaptive-amber-700-300/10 px-3 active:opacity-60"
-          onPress={() => setShow("override")}
+          onPress={() => setShowOverrides(true)}
         >
           <SymbolView
             name="exclamationmark.shield"
@@ -211,19 +244,15 @@ export function FactoryHud() {
           />
         </Pressable>
       ) : null}
-      {show ? (
-        <Sheet title={show === "emergency" ? emergency : approval} onClose={close}>
+      {showOverrides ? (
+        <Sheet title={approval} onClose={() => setShowOverrides(false)}>
           <ScrollView
             contentInsetAdjustmentBehavior="automatic"
             contentContainerClassName="gap-4 px-5 pt-3 pb-10"
           >
-            {show === "emergency"
-              ? emergencies.map((entry) => (
-                  <Emergency key={entry.task.id} {...entry} close={close} />
-                ))
-              : overrides.map((entry, index) => (
-                  <Override key={entry.override.id ?? index} {...entry} />
-                ))}
+            {overrides.map(({ key, environmentId, override }) => (
+              <Override key={key} environmentId={environmentId} override={override} />
+            ))}
           </ScrollView>
         </Sheet>
       ) : null}
