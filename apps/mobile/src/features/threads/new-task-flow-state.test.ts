@@ -9,6 +9,7 @@ import {
   pruneNewTaskFlowStates,
   readNewTaskFlowState,
   resolveRouteDraft,
+  showFactoryDraftMode,
   stampedEnvironmentProjectsLoading,
   updateNewTaskFlowState,
 } from "./new-task-flow-state";
@@ -18,6 +19,18 @@ function draftRoute(key: string, draftId: string) {
 }
 
 describe("new task flow state", () => {
+  it("offers Factory only on an unsubmitted draft with Factory connected", () => {
+    const draft = newTaskFlowKey(draftRoute("route", "draft"));
+    const submitted = newTaskFlowKey({
+      key: "route",
+      params: { environmentId: "env", threadId: "chat" },
+    });
+    expect(showFactoryDraftMode(draft, false, true)).toBe(true);
+    expect(showFactoryDraftMode(draft, true, true)).toBe(false);
+    expect(showFactoryDraftMode(draft, false, false)).toBe(false);
+    expect(showFactoryDraftMode(submitted, false, true)).toBe(false);
+  });
+
   it("keeps a covered draft route's flow while another draft route is pushed above it", () => {
     const routeA = draftRoute("route-a", "draft-a");
     const routeB = draftRoute("route-b", "draft-b");

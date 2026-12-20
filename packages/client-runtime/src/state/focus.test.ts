@@ -4,6 +4,7 @@ import {
   decodeSparseServerSettings,
   encodeSparseServerSettings,
   EnvironmentId,
+  MessageId,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -18,7 +19,12 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { createTaskLinkAtoms } from "./taskLinks.ts";
 import { describe, expect, it } from "vite-plus/test";
 import { previewThreads } from "../threadRowPreviewThreads.ts";
-import { matchesGraphAction, readFocusServer, FocusRequestError } from "./factory.ts";
+import {
+  latestFactoryChatStart,
+  matchesGraphAction,
+  readFocusServer,
+  FocusRequestError,
+} from "./factory.ts";
 import {
   addToRoster,
   boardRoster,
@@ -52,6 +58,7 @@ import {
   settlementTask,
   taskPriorityTag,
   supportsFocus,
+  canStartFactoryChat,
   focusCountdown,
   createFocusInterruptTracker,
   preferredGraphEnvironment,
@@ -185,6 +192,17 @@ const live = (data = board()): FocusServer => ({
 });
 
 describe("Focus", () => {
+  it("refreshes the board and graph once a new Factory chat starts running", () => {
+    const lineage = { ...sample.lineage, factoryEnrollmentMessageId: MessageId.make("first") };
+    const started = DateTime.makeUnsafe(now);
+    const plain = { lineage: sample.lineage, latestRunStartedAt: started };
+    const queued = { lineage, latestRunStartedAt: null };
+    expect(latestFactoryChatStart([plain, queued])).toBe(0);
+    const running = { lineage, latestRunStartedAt: started };
+    expect(latestFactoryChatStart([running, plain])).toBe(Date.parse(now));
+    expect(latestFactoryChatStart([plain, running])).toBe(Date.parse(now));
+  });
+
   it("labels automatic tasks queued and merges lineup history outside the active roster", () => {
     const historyThread = {
       ...shell("history-thread"),
@@ -468,6 +486,17 @@ describe("Focus", () => {
         items: [],
       },
     });
+    expect(canStartFactoryChat([other], a)).toBe(true);
+    expect(canStartFactoryChat([other], b)).toBe(false);
+    expect(canStartFactoryChat([other], null)).toBe(false);
+    expect(canStartFactoryChat([local], a)).toBe(false);
+    expect(canStartFactoryChat([{ ...other, status: "stale" }], a)).toBe(false);
+    expect(
+      canStartFactoryChat(
+        [live({ ...board(), factoryHealth: { ...other.board!.factoryHealth!, connected: false } })],
+        a,
+      ),
+    ).toBe(false);
     const disabled = { ...policy, loadBalancingEnabled: false };
     expect(preferredGraphEnvironment([cached, other], b, disabled)).toBe(a);
     expect(factoryRosterServer([other, factory], b)).toBe(factory);

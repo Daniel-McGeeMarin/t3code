@@ -1,5 +1,20 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
+import { useAtomValue } from "@effect/atom-react";
+import { useRouter } from "@tanstack/react-router";
 import { secondTick } from "@t3tools/client-runtime/clock";
-import { focusCountdown, focusTime } from "@t3tools/client-runtime/state/focus";
+import {
+  alarmLabel,
+  fleetEmergencies,
+  orderedTurns,
+  turnThread,
+} from "@t3tools/client-runtime/state/factory-board";
+import {
+  focusCountdown,
+  focusPriority,
+  focusTime,
+  taskPriorityTag,
+  type FocusServer,
+} from "@t3tools/client-runtime/state/focus";
 import {
   watchBottomLine,
   watchClock,
@@ -13,33 +28,58 @@ import {
 } from "@t3tools/client-runtime/state/war-room";
 import {
   AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type FactoryTaskSnapshot,
   type FocusItem,
   type IncidentPhase,
+  type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import {
   ArrowLeftIcon,
+  BellIcon,
   BellOffIcon,
+  BellRingIcon,
   CheckIcon,
   ChevronDownIcon,
   ExternalLinkIcon,
+  HistoryIcon,
   MessageSquareIcon,
+  PinIcon,
+  PinOffIcon,
+  RadarIcon,
   ShieldCheckIcon,
   ShieldOffIcon,
+  SirenIcon,
   TriangleAlertIcon,
   WorkflowIcon,
+  type LucideIcon,
 } from "lucide-react";
-import { useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import { factoryTasksAtom } from "../../hooks/useFactoryRoster";
 import { useFocusAnswer } from "../../hooks/useFocusAnswer";
+import { useNowSecond } from "../../hooks/useNowSecond";
 import { useWatchActions } from "../../hooks/useWatchActions";
 import { cn } from "../../lib/utils";
+import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentScope } from "../../state/session";
+import { RunStateBadge, TurnProgressBar, TurnTimeline, TurnsBadge } from "../graph/astra/TaskRun";
 import { TaskMarkdown } from "../graph/TaskMarkdown";
+import { TaskPriorityPill } from "../graph/TaskPriorityPill";
+import { useGraphCommands } from "../graph/useGraphCommands";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
+import { factoryTaskSearch } from "./TurnPillBar";
 
 /** What the rail lists: everything still open, or one phase. */
 export type WarRoomFilter = "open" | IncidentPhase;
@@ -1109,5 +1149,567 @@ export function WarRoomAllClear({
         </Button>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * A Factory emergency as the room lists it. A board snapshot carries every field and a
+ * graph node any of them, so finished emergencies read from the graph fit here too.
+ */
+export type EmergencyTask = Pick<FactoryTaskSnapshot, "id" | "title"> &
+  Partial<Omit<FactoryTaskSnapshot, "id" | "title" | "priority" | "revision">> & {
+    readonly priority?: string | undefined;
+  };
+export interface EmergencyEntry {
+  readonly environmentId: EnvironmentId;
+  readonly task: EmergencyTask;
+}
+export type EmergencySection = "pinned" | "monitoring" | "resolved";
+
+/** The Factory owns the room once any reachable server carries its board. */
+export function hasFactoryRoom(servers: readonly FocusServer[]) {
+  return servers.some(
+    ({ status, board }) =>
+      (status === "live" || status === "stale") &&
+      !!board?.board &&
+      board.factoryHealth?.connected !== false,
+  );
+}
+
+const alarmRank = { firing: 0, armed: 1, none: 2, acked: 2, cancelled: 2 };
+const stateRank: Partial<Record<FactoryTaskSnapshot["state"], number>> = {
+  waiting_human: 0,
+  running: 1,
+  waiting_release: 2,
+  sleeping: 3,
+};
+const alarmAt = ({ alarmFireAt }: EmergencyTask) =>
+  (alarmFireAt && Date.parse(alarmFireAt)) || Infinity;
+const calmPhase = ({ emergencyPhase }: EmergencyTask) =>
+  emergencyPhase === "contained" || emergencyPhase === "non_fire";
+
+/** When an emergency last moved: its latest turn, or the moment it left the HUD. */
+export function emergencySettledAt(task: EmergencyTask) {
+  const last = orderedTurns(task).findLast((turn) => turn.endedAt ?? turn.startedAt);
+  return last?.endedAt ?? last?.startedAt ?? task.emergencyDismissedAt ?? null;
+}
+
+/**
+ * Every Factory emergency, sorted into where a person finds it: still on the HUD,
+ * dismissed from it but not finished, or finished. `hud` is what the HUD shows, so the
+ * first section always matches it. The loudest row leads each section.
+ */
+export function emergencyRoom(hud: readonly EmergencyEntry[], tasks: Iterable<EmergencyEntry>) {
+  const onHud = new Set(hud.map(({ task }) => task.id));
+  const all = new Map<string, EmergencyEntry>();
+  for (const entry of tasks) {
+    if (entry.task.isEmergency && entry.task.state !== "trashed") all.set(entry.task.id, entry);
+  }
+  for (const entry of hud) if (!all.has(entry.task.id)) all.set(entry.task.id, entry);
+  const pinned: EmergencyEntry[] = [];
+  const monitoring: EmergencyEntry[] = [];
+  const resolved: EmergencyEntry[] = [];
+  for (const entry of all.values()) {
+    const section = onHud.has(entry.task.id)
+      ? pinned
+      : entry.task.state === "done"
+        ? resolved
+        : monitoring;
+    section.push(entry);
+  }
+  pinned.sort(
+    ({ task: a }, { task: b }) =>
+      alarmRank[a.alarmState ?? "none"] - alarmRank[b.alarmState ?? "none"] ||
+      Number(calmPhase(a)) - Number(calmPhase(b)) ||
+      alarmAt(a) - alarmAt(b),
+  );
+  monitoring.sort(
+    ({ task: a }, { task: b }) =>
+      (stateRank[a.state ?? "ready"] ?? 4) - (stateRank[b.state ?? "ready"] ?? 4),
+  );
+  const settled = (entry: EmergencyEntry) => Date.parse(emergencySettledAt(entry.task) ?? "") || 0;
+  resolved.sort((a, b) => settled(b) - settled(a));
+  return { pinned, monitoring, resolved };
+}
+
+const chip =
+  "inline-flex h-4.5 shrink-0 items-center gap-1 rounded-full px-1.5 text-2xs leading-none font-medium whitespace-nowrap";
+const quietChip = "bg-foreground/5 text-muted-foreground";
+
+const alarmLook: Record<FactoryTaskSnapshot["alarmState"], readonly [LucideIcon, string] | null> = {
+  none: null,
+  armed: [BellIcon, "bg-warning/20 text-warning-foreground"],
+  firing: [BellRingIcon, "bg-destructive text-white"],
+  cancelled: [BellOffIcon, "bg-foreground/8 text-muted-foreground"],
+  acked: [CheckIcon, "bg-foreground/8 text-muted-foreground"],
+};
+
+function AlarmCountdown({ task }: { task: EmergencyTask }) {
+  return <>{alarmLabel(task, useNowSecond())}</>;
+}
+
+/** The alarm in words. Only an armed alarm ticks, so only that one follows the clock. */
+function AlarmChip({ task }: { task: EmergencyTask }) {
+  const state = task.alarmState ?? "none";
+  const look = alarmLook[state];
+  if (!look) return null;
+  const [Icon, tone] = look;
+  return (
+    <span data-alarm-status={state} className={cn(chip, "font-semibold tabular-nums", tone)}>
+      <Icon aria-hidden className="size-3 shrink-0" strokeWidth={2} />
+      {state === "armed" ? <AlarmCountdown task={task} /> : alarmLabel(task, 0)}
+    </span>
+  );
+}
+
+const phaseLook: Record<
+  NonNullable<FactoryTaskSnapshot["emergencyPhase"]>,
+  readonly [label: string, tone: string]
+> = {
+  none: ["Active", "bg-destructive/12 text-destructive-foreground"],
+  active_fire: ["Active", "bg-destructive/12 text-destructive-foreground"],
+  contained: ["Contained", "bg-warning/15 text-warning-foreground"],
+  non_fire: ["Non-fire", quietChip],
+  resolved: ["Resolved", "bg-success/10 text-success-foreground"],
+};
+
+function PhasePill({ task }: { task: EmergencyTask }) {
+  const phase = task.emergencyPhase ?? "none";
+  const [label, tone] = phaseLook[phase];
+  return (
+    <span data-emergency-phase={phase} className={cn(chip, "font-semibold", tone)}>
+      {label === "Active" ? (
+        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />
+      ) : null}
+      {label}
+    </span>
+  );
+}
+
+function OutcomePill({ task }: { task: EmergencyTask }) {
+  const outcome = task.doneOutcome;
+  const words = outcome === "duplicate_of" ? "duplicate" : (outcome ?? "done");
+  const label = words.replaceAll("_", " ");
+  return (
+    <span
+      data-done-outcome={outcome ?? "done"}
+      className={cn(
+        chip,
+        outcome === "error"
+          ? "bg-destructive/10 text-destructive-foreground"
+          : !outcome || outcome === "merged" || outcome === "completed"
+            ? "bg-success/10 text-success-foreground"
+            : quietChip,
+      )}
+    >
+      {label[0]?.toUpperCase()}
+      {label.slice(1)}
+    </span>
+  );
+}
+
+/**
+ * One emergency, whichever section holds it: what it is, how loud it is, where its run
+ * stands, and the three things a person does about it without opening a menu.
+ */
+export function EmergencyRow({
+  entry,
+  section,
+  focused = false,
+  canOperate,
+  busy,
+  onOpenChat,
+  onOpenFactory,
+  onSetDismissed,
+}: {
+  entry: EmergencyEntry;
+  section: EmergencySection;
+  /** The row a link into the room asked for. */
+  focused?: boolean;
+  canOperate: boolean;
+  busy: boolean;
+  onOpenChat: (ref: ScopedThreadRef) => void;
+  onOpenFactory: () => void;
+  /** True clears the task from the HUD. False returns it there. */
+  onSetDismissed: (dismissed: boolean) => void;
+}) {
+  const { task, environmentId } = entry;
+  const [turnsOpen, setTurnsOpen] = useState(false);
+  const pinned = section === "pinned";
+  const history = section === "resolved";
+  // The HUD keeps a finished emergency until a person dismisses it, so a pinned row can be done.
+  const done = task.state === "done";
+  const ringing = task.alarmState === "firing";
+  const chat = turnThread(task, environmentId);
+  const turns = task.turns?.length ?? 0;
+  // A summary can list fewer turns than the task took. The Factory has them all.
+  const allTurns = turns > 0 && (task.turnsTotal ?? 0) <= turns;
+  const settledAt = history ? emergencySettledAt(task) : null;
+  const question = task.state === "waiting_human" ? task.humanQuestion?.trim() : "";
+  const progress = (
+    <TurnProgressBar
+      task={task}
+      compact
+      className="w-full max-w-md @5xl/list:w-44 @5xl/list:shrink-0"
+    />
+  );
+  return (
+    <li>
+      <article
+        aria-label={task.title}
+        data-emergency-row={task.id}
+        data-emergency-section={section}
+        data-alarm={task.alarmState ?? "none"}
+        data-selected={focused || undefined}
+        className={cn(
+          "relative overflow-hidden rounded-lg border bg-card",
+          pinned && "ps-1 before:absolute before:inset-y-0 before:start-0 before:w-1",
+          !pinned
+            ? "border-border/70"
+            : ringing
+              ? "border-destructive bg-destructive/8 before:bg-destructive"
+              : calmPhase(task)
+                ? "border-warning/35 before:bg-warning"
+                : "border-destructive/45 before:bg-destructive",
+          focused && "ring-1 ring-ring",
+        )}
+      >
+        <div className="flex flex-col gap-3 px-4 py-3.5 @5xl/list:flex-row @5xl/list:items-center @5xl/list:gap-5">
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <h3 className="min-w-0 text-sm/5 font-medium">
+              <bdi className={cn("line-clamp-2 wrap-anywhere", history && "text-foreground/80")}>
+                {task.title}
+              </bdi>
+            </h3>
+            <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-2xs text-muted-foreground tabular-nums">
+              {history ? null : (
+                <TaskPriorityPill tag={taskPriorityTag(focusPriority(task.priority), false)} />
+              )}
+              {done ? <OutcomePill task={task} /> : <PhasePill task={task} />}
+              <AlarmChip task={task} />
+              {done ? null : <RunStateBadge task={task} />}
+              <TurnsBadge task={task} />
+              {settledAt ? <time dateTime={settledAt}>{focusTime(settledAt, true)}</time> : null}
+            </p>
+            {question ? (
+              <bdi className="line-clamp-2 text-xs wrap-anywhere text-foreground/85">
+                {question}
+              </bdi>
+            ) : null}
+          </div>
+          {turns > 0 ? (
+            <button
+              type="button"
+              data-emergency-turns=""
+              aria-expanded={allTurns ? turnsOpen : undefined}
+              aria-label={
+                allTurns ? `Turns for ${task.title}` : `Turns for ${task.title}. Open in Factory`
+              }
+              className={cn(
+                "-m-1.5 cursor-pointer rounded-md p-1.5 text-start hover:bg-foreground/[.04]",
+                focusRing,
+              )}
+              onClick={() => (allTurns ? setTurnsOpen(!turnsOpen) : onOpenFactory())}
+            >
+              {progress}
+            </button>
+          ) : (
+            progress
+          )}
+          <div
+            data-emergency-actions=""
+            className="flex shrink-0 flex-wrap items-center gap-1.5 @5xl/list:w-96 @5xl/list:flex-nowrap @5xl/list:justify-end"
+          >
+            <Button
+              size="xs"
+              variant={history ? "ghost" : "outline"}
+              data-emergency-chat=""
+              aria-label={`Open chat for ${task.title}`}
+              disabled={!chat}
+              onClick={() => chat && onOpenChat(chat)}
+            >
+              <MessageSquareIcon />
+              <span className="@max-lg/list:hidden">Open chat</span>
+              <span className="@lg/list:hidden">Chat</span>
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              data-emergency-factory=""
+              aria-label={`Open ${task.title} in Factory`}
+              onClick={onOpenFactory}
+            >
+              <WorkflowIcon />
+              <span className="@max-lg/list:hidden">Open in Factory</span>
+              <span className="@lg/list:hidden">Factory</span>
+            </Button>
+            <Button
+              size="xs"
+              variant={pinned ? "ghost-muted" : history ? "ghost" : "outline"}
+              data-emergency-pin={pinned ? "dismiss" : "pin"}
+              aria-label={
+                pinned
+                  ? `Dismiss ${task.title} from the Emergency HUD`
+                  : `Pin ${task.title} to the Emergency HUD`
+              }
+              disabled={busy || !canOperate}
+              onClick={() => onSetDismissed(pinned)}
+            >
+              {pinned ? <PinOffIcon /> : <PinIcon />}
+              {pinned ? "Dismiss from HUD" : "Pin to HUD"}
+            </Button>
+          </div>
+        </div>
+        {turnsOpen && allTurns ? (
+          <TurnTimeline
+            task={task}
+            environmentId={environmentId}
+            onOpen={onOpenChat}
+            className="mx-4 mb-3.5 max-w-lg border-s border-border ps-3"
+          />
+        ) : null}
+      </article>
+    </li>
+  );
+}
+
+function LiveEmergencyRow(props: {
+  entry: EmergencyEntry;
+  section: EmergencySection;
+  focused: boolean;
+}) {
+  const { environmentId, task } = props.entry;
+  const router = useRouter();
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const { busy, dismissEmergency } = useGraphCommands(environmentId, !canOperate);
+  return (
+    <EmergencyRow
+      {...props}
+      canOperate={canOperate}
+      busy={busy}
+      onOpenChat={(ref) => void router.navigate({ to: "/$environmentId/$threadId", params: ref })}
+      onOpenFactory={() =>
+        void router.navigate({ to: "/graph", search: factoryTaskSearch(environmentId, task.id) })
+      }
+      onSetDismissed={(dismissed) => void dismissEmergency(task.id, dismissed)}
+    />
+  );
+}
+
+const sectionLook: Record<
+  EmergencySection,
+  { title: string; note: string; icon: LucideIcon; tone: string }
+> = {
+  pinned: {
+    title: "Pinned to Emergency HUD",
+    note: "On the alert HUD until dismissed",
+    icon: SirenIcon,
+    tone: "text-destructive-foreground",
+  },
+  monitoring: {
+    title: "Ongoing",
+    note: "Monitoring, off the HUD",
+    icon: RadarIcon,
+    tone: "text-info-foreground",
+  },
+  resolved: {
+    title: "Resolved",
+    note: "History",
+    icon: HistoryIcon,
+    tone: "text-muted-foreground",
+  },
+};
+
+function EmergencyGroup({
+  section,
+  count,
+  open,
+  onToggle,
+  children,
+}: {
+  section: EmergencySection;
+  count: number;
+  /** Only a section that folds takes these. */
+  open?: boolean;
+  onToggle?: () => void;
+  children: ReactNode;
+}) {
+  const { title, note, icon: Icon, tone } = sectionLook[section];
+  const heading = (
+    <>
+      <Icon aria-hidden className={cn("size-3.5 shrink-0", tone)} />
+      <span className="truncate">{title}</span>
+      <span className="font-normal text-muted-foreground tabular-nums">{count}</span>
+      <span className="truncate font-normal text-muted-foreground @max-lg/list:hidden">{note}</span>
+    </>
+  );
+  const bar = "flex h-10 w-full min-w-0 items-center gap-2 px-1 text-xs font-semibold";
+  return (
+    <section data-emergency-group={section} aria-label={`${title}, ${note}`}>
+      <h2 className="sticky top-0 z-1 border-b border-border/70 bg-background">
+        {onToggle ? (
+          <button
+            type="button"
+            aria-expanded={open}
+            className={cn(bar, "cursor-pointer rounded-md hover:bg-foreground/[.03]", focusRing)}
+            onClick={onToggle}
+          >
+            {heading}
+            <ChevronDownIcon
+              aria-hidden
+              className={cn(
+                "ms-auto size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none",
+                !open && "-rotate-90",
+              )}
+            />
+          </button>
+        ) : (
+          <span className={bar}>{heading}</span>
+        )}
+      </h2>
+      {(open ?? true) ? children : null}
+    </section>
+  );
+}
+
+/** The quiet state: nothing on the HUD. It says what is still being watched, if anything. */
+function EmergencyAllClear({ monitoring, compact }: { monitoring: number; compact: boolean }) {
+  const detail = monitoring
+    ? `Nothing is pinned to the Emergency HUD. ${monitoring} ${monitoring === 1 ? "emergency is" : "emergencies are"} still being monitored below.`
+    : "Nothing is pinned to the Emergency HUD and no emergency is running.";
+  const icon = (
+    <span
+      className={cn(
+        "flex shrink-0 items-center justify-center rounded-lg border border-success-foreground/35 bg-card text-success-foreground",
+        compact ? "size-8" : "size-11",
+      )}
+    >
+      <ShieldCheckIcon aria-hidden className={compact ? "size-4" : "size-5"} />
+    </span>
+  );
+  if (compact)
+    return (
+      <div
+        role="status"
+        data-emergency-empty=""
+        className="my-3 flex min-w-0 items-center gap-3 rounded-lg border border-border/70 bg-card px-4 py-3"
+      >
+        {icon}
+        <p className="min-w-0 text-sm/5">
+          <span className="font-medium">All clear. No active emergencies.</span>
+          <span className="block text-xs/5 text-muted-foreground">{detail}</span>
+        </p>
+      </div>
+    );
+  return (
+    <div
+      role="status"
+      data-emergency-empty=""
+      className="flex flex-col items-center gap-4 px-6 py-16 text-center"
+    >
+      {icon}
+      <div className="space-y-1.5">
+        <h2 className="text-base/6 font-semibold tracking-tight">
+          All clear. No active emergencies.
+        </h2>
+        <p className="mx-auto max-w-[52ch] text-sm/5 text-secondary-label">{detail}</p>
+      </div>
+    </div>
+  );
+}
+
+/** The three sections, drawn from rows the caller wires to its own actions. */
+export function EmergencyRoomView({
+  pinned,
+  monitoring,
+  resolved,
+  live,
+  focus,
+  renderRow,
+}: ReturnType<typeof emergencyRoom> & {
+  /** False while the board shown is the last one a server sent before it dropped. */
+  live: boolean;
+  /** The incident a link into the room asked for. */
+  focus?: string | undefined;
+  renderRow: (entry: EmergencyEntry, section: EmergencySection, focused: boolean) => ReactNode;
+}) {
+  const focused = (entry: EmergencyEntry) => !!focus && entry.task.incidentKey === focus;
+  const [historyOverride, setHistoryOverride] = useState<boolean | null>(null);
+  const historyOpen = historyOverride ?? resolved.some(focused);
+  const viewport = useRef<HTMLDivElement>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reveal the emergency a link into the room asked for.
+  useLayoutEffect(() => {
+    if (focus)
+      viewport.current
+        ?.querySelector<HTMLElement>("[data-selected]")
+        ?.scrollIntoView({ block: "nearest" });
+  }, [focus]);
+  const rows = (section: EmergencySection, entries: readonly EmergencyEntry[]) => (
+    <ul className="space-y-2 py-3">
+      {entries.map((entry) => renderRow(entry, section, focused(entry)))}
+    </ul>
+  );
+  return (
+    <div
+      ref={viewport}
+      role="region"
+      aria-label="Emergency command center"
+      data-emergency-room=""
+      tabIndex={0}
+      className="@container/list scrollbar-gutter-both min-h-0 min-w-0 flex-1 scroll-pt-12 overflow-y-auto overscroll-contain outline-none"
+    >
+      <div className="mx-auto max-w-6xl space-y-3 px-4 pt-1 pb-10 @lg/list:px-6">
+        {live ? null : (
+          <p role="status" className="pt-3 text-xs text-muted-foreground">
+            Reconnecting to the Factory. This is the last known board.
+          </p>
+        )}
+        {pinned.length || monitoring.length ? (
+          <EmergencyGroup section="pinned" count={pinned.length}>
+            {pinned.length ? (
+              rows("pinned", pinned)
+            ) : (
+              <EmergencyAllClear compact monitoring={monitoring.length} />
+            )}
+          </EmergencyGroup>
+        ) : (
+          <EmergencyAllClear compact={false} monitoring={0} />
+        )}
+        {monitoring.length ? (
+          <EmergencyGroup section="monitoring" count={monitoring.length}>
+            {rows("monitoring", monitoring)}
+          </EmergencyGroup>
+        ) : null}
+        {resolved.length ? (
+          <EmergencyGroup
+            section="resolved"
+            count={resolved.length}
+            open={historyOpen}
+            onToggle={() => setHistoryOverride(!historyOpen)}
+          >
+            {rows("resolved", resolved)}
+          </EmergencyGroup>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The room while the Factory is connected: every emergency it knows, in the three places
+ * a person looks for one. The incident rail and workbench stay for a server without it.
+ */
+export function EmergencyRoom({ focus }: { focus?: string | undefined }) {
+  const servers = useAtomValue(focusEnvironment.servers);
+  const tasks = useAtomValue(factoryTasksAtom);
+  return (
+    <EmergencyRoomView
+      {...emergencyRoom(fleetEmergencies(servers), tasks.byId.values())}
+      live={servers.some(({ status, board }) => status === "live" && !!board?.board)}
+      focus={focus}
+      renderRow={(entry, section, focused) => (
+        <LiveEmergencyRow key={entry.task.id} entry={entry} section={section} focused={focused} />
+      )}
+    />
   );
 }

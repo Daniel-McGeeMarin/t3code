@@ -24,6 +24,14 @@ export function newTaskFlowKey(route: {
   return draft ? `${route.key}:${draftRouteIdentity(draft)}` : undefined;
 }
 
+export function showFactoryDraftMode(
+  flowKey: string | undefined,
+  submitting: boolean,
+  factoryConnected: boolean,
+) {
+  return flowKey !== undefined && !submitting && factoryConnected;
+}
+
 export interface NewTaskFlowState {
   readonly environmentId: EnvironmentId | null;
   readonly projectKey: string | null;

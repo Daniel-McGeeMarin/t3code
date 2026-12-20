@@ -30,6 +30,12 @@ export const layer = McpToolAccess.toLayer(
   FactoryToolkit,
   Effect.gen(function* () {
     const service = yield* AgentTools.make;
+    const editTask = McpToolAccess.actsAsCaller((input: typeof AgentTools.TaskEditInput.Type) =>
+      Effect.gen(function* () {
+        const id = yield* caller("write");
+        return yield* service.editTask(id, input).pipe(Effect.mapError(failure));
+      }),
+    );
     return {
       t3_factory_turn_end: McpToolAccess.actsAsCaller((input) =>
         Effect.gen(function* () {
@@ -49,12 +55,8 @@ export const layer = McpToolAccess.toLayer(
           return yield* service.inspectTask(input).pipe(Effect.mapError(failure));
         }),
       ),
-      t3_factory_task_edit: McpToolAccess.actsAsCaller((input) =>
-        Effect.gen(function* () {
-          const id = yield* caller("write");
-          return yield* service.editTask(id, input).pipe(Effect.mapError(failure));
-        }),
-      ),
+      t3_factory_task_update: editTask,
+      t3_factory_task_edit: editTask,
       t3_factory_task_wake: McpToolAccess.actsAsCaller((input) =>
         Effect.gen(function* () {
           const id = yield* caller("write");

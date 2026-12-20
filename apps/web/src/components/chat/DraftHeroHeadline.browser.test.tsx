@@ -67,6 +67,7 @@ it("starting without a project moves focus to the newly mounted No project trigg
     router: false,
   });
 
+  await expect.element(page.getByRole("radio", { name: "Factory" })).not.toBeInTheDocument();
   const startScratchButton = page.getByRole("button", { name: "or start without a project" });
   await expect.element(startScratchButton).toBeVisible();
   startScratchButton.element().focus();
@@ -84,7 +85,24 @@ it("starting without a project moves focus to the newly mounted No project trigg
 });
 
 it("offers Chat or Factory for a new thread only on a machine with the Factory", async () => {
-  using _environment = installFakeEnvironment([], { focusApi: () => Response.json(data()) });
+  using _environment = installFakeEnvironment([], {
+    focusApi: () =>
+      Response.json({
+        ...data(),
+        factoryHealth: {
+          connected: true,
+          unlaunchableCount: 0,
+          runningCount: 0,
+          queuedCount: 0,
+          escalatedCount: 0,
+          shippedCount: 0,
+          doomLoopWarnings: 0,
+          longAutoWarnings: 0,
+          lanes: [],
+          items: [],
+        },
+      }),
+  });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -110,4 +128,6 @@ it("offers Chat or Factory for a new thread only on a machine with the Factory",
   await expect.element(chat).toBeChecked();
   await expect.element(chat).toHaveFocus();
   expect(useComposerDraftStore.getState().getDraftSession(draft)?.isFactory).toBeUndefined();
+  useComposerDraftStore.getState().markDraftThreadPromoting(draft);
+  await expect.element(factory).not.toBeInTheDocument();
 });

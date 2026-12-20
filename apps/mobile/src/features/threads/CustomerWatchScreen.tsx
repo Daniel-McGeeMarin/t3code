@@ -17,7 +17,13 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useNowMinuteMs } from "../../lib/clock";
 import { focusEnvironment } from "../../state/focus";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
-import { WarRoomCard, WarRoomGroupLabel, WarRoomHealthPill } from "./WarRoom";
+import {
+  EmergencyRoom,
+  hasFactoryRoom,
+  WarRoomCard,
+  WarRoomGroupLabel,
+  WarRoomHealthPill,
+} from "./WarRoom";
 
 export function CustomerWatchScreen() {
   const gt = useGT();
@@ -29,6 +35,7 @@ export function CustomerWatchScreen() {
   const all = selectCustomerWatchHistory(servers);
   const groups = groupWatchByPhase(all);
   const health = selectWatchHealth(servers);
+  const factory = hasFactoryRoom(servers);
   const active = all.length - groups.closed.length;
   const [closedOverride, setClosedOverride] = useState<boolean | null>(null);
   // Closed incidents stay out of the way while anything is open.
@@ -46,57 +53,63 @@ export function CustomerWatchScreen() {
         >
           <View className="gap-5 p-4">
             {health ? <WarRoomHealthPill health={health} /> : null}
-            {!fresh ? (
-              <Text className="text-sm text-foreground-muted">
-                {servers.some((s) => s.status === "loading")
-                  ? gt`Loading incidents…`
-                  : gt`Connect to a live server to verify incident status.`}
-              </Text>
-            ) : null}
-            {fresh && active === 0 ? (
-              <Text className="text-sm text-foreground-muted">
-                {health
-                  ? gt`No active incidents reported. Detector coverage is reduced.`
-                  : gt`No active incidents`}
-              </Text>
-            ) : null}
-            {watchPhases.map((phase) => {
-              const items = groups[phase];
-              if (!items.length) return null;
-              const closed = phase === "closed";
-              return (
-                <View key={phase} className="gap-2">
-                  {closed ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityState={{ expanded: closedExpanded }}
-                      className="min-h-[44px] flex-row items-center gap-1.5 active:opacity-70"
-                      onPress={() => setClosedOverride(!closedExpanded)}
-                    >
-                      <SymbolView
-                        name={closedExpanded ? "chevron.down" : "chevron.right"}
-                        size={12}
-                        tintColorClassName="accent-foreground-muted"
-                      />
-                      <WarRoomGroupLabel phase={phase} count={items.length} />
-                      <Text className="text-[11px] text-foreground-muted">{gt`Last 24 hours`}</Text>
-                    </Pressable>
-                  ) : (
-                    <WarRoomGroupLabel phase={phase} count={items.length} />
-                  )}
-                  {closed && !closedExpanded
-                    ? null
-                    : items.map((item) => (
-                        <WarRoomCard
-                          key={item.incident.generation + ":" + item.incident.evidenceRev}
-                          item={item}
-                          now={now}
-                          onOpen={open}
-                        />
-                      ))}
-                </View>
-              );
-            })}
+            {factory ? (
+              <EmergencyRoom />
+            ) : (
+              <>
+                {!fresh ? (
+                  <Text className="text-sm text-foreground-muted">
+                    {servers.some((s) => s.status === "loading")
+                      ? gt`Loading incidents…`
+                      : gt`Connect to a live server to verify incident status.`}
+                  </Text>
+                ) : null}
+                {fresh && active === 0 ? (
+                  <Text className="text-sm text-foreground-muted">
+                    {health
+                      ? gt`No active incidents reported. Detector coverage is reduced.`
+                      : gt`No active incidents`}
+                  </Text>
+                ) : null}
+                {watchPhases.map((phase) => {
+                  const items = groups[phase];
+                  if (!items.length) return null;
+                  const closed = phase === "closed";
+                  return (
+                    <View key={phase} className="gap-2">
+                      {closed ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityState={{ expanded: closedExpanded }}
+                          className="min-h-[44px] flex-row items-center gap-1.5 active:opacity-70"
+                          onPress={() => setClosedOverride(!closedExpanded)}
+                        >
+                          <SymbolView
+                            name={closedExpanded ? "chevron.down" : "chevron.right"}
+                            size={12}
+                            tintColorClassName="accent-foreground-muted"
+                          />
+                          <WarRoomGroupLabel phase={phase} count={items.length} />
+                          <Text className="text-[11px] text-foreground-muted">{gt`Last 24 hours`}</Text>
+                        </Pressable>
+                      ) : (
+                        <WarRoomGroupLabel phase={phase} count={items.length} />
+                      )}
+                      {closed && !closedExpanded
+                        ? null
+                        : items.map((item) => (
+                            <WarRoomCard
+                              key={item.incident.generation + ":" + item.incident.evidenceRev}
+                              item={item}
+                              now={now}
+                              onOpen={open}
+                            />
+                          ))}
+                    </View>
+                  );
+                })}
+              </>
+            )}
           </View>
         </ScrollView>
       </ScreenContent>

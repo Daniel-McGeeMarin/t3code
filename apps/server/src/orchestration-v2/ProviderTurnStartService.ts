@@ -66,6 +66,7 @@ import {
 import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as SqlClient from "effect/sql/SqlClient";
+import { invalid } from "../factory/ThreadLedger.ts";
 import { FactoryAuthority } from "../factory/FactoryAuthority.ts";
 import { isHumanChat, prepareHumanChat, turnHeader } from "../factory/FactoryClaims.ts";
 import * as ThreadStages from "../factory/ThreadStages.ts";
@@ -1509,15 +1510,27 @@ export const layer: Layer.Layer<
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
       // Session credentials are compared under the provider open lock. Bind before opening.
-      const factoryTurn =
-        factory &&
-        isHumanChat(message) &&
-        !manualResume &&
-        (yield* isCurrentAttemptInStatus("starting"))
-          ? yield* prepareHumanChat(factory, sql, threadId, message, run.ordinal).pipe(
-              Effect.mapError((cause) => new ProviderTurnStartError({ runId, cause })),
-            )
-          : undefined;
+      const enrollment = projection.thread.lineage.factoryEnrollmentMessageId;
+      const enrolling = enrollment === providerMessage.id;
+      if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      const preparation = yield* Effect.result(
+        !factory && enrollment
+          ? Effect.fail(invalid("Factory is unavailable on this server."))
+          : factory && isHumanChat(providerMessage) && (!manualResume || enrolling)
+            ? prepareHumanChat(factory, sql, threadId, providerMessage, run.ordinal, enrollment)
+            : Effect.undefined,
+      );
+      if (preparation._tag === "Failure") {
+        const error = preparation.failure;
+        yield* settleStartFailure({
+          signal: "factory-preparation-failure",
+          title: enrolling ? "Factory enrollment failed" : "Factory turn failed to start",
+          error,
+          message: `Could not start Factory turn: ${error.message}`,
+        });
+        return;
+      }
+      const factoryTurn = preparation.success;
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
@@ -1776,7 +1789,9 @@ export const layer: Layer.Layer<
           ? messageText
           : `${messageText}\n\n${outputInstructions(run.outputSchema)}`;
       const userText =
-        factoryTurn && !slashCommand ? `${turnHeader(factoryTurn)}\n${requestBody}` : requestBody;
+        factoryTurn && (enrolling || !slashCommand)
+          ? `${turnHeader(factoryTurn, enrolling)}\n${requestBody}`
+          : requestBody;
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(
         run,

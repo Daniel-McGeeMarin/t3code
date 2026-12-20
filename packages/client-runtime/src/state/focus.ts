@@ -133,6 +133,18 @@ export function preferredGraphEnvironment(
   );
 }
 
+export function canStartFactoryChat(
+  servers: readonly FocusServer[],
+  environmentId: EnvironmentId | null,
+) {
+  return servers.some(
+    (server) =>
+      server.environmentId === environmentId &&
+      server.status === "live" &&
+      server.board?.factoryHealth?.connected === true,
+  );
+}
+
 /** An explicit machine filter should fall back to All on an older server.
  * With no filter, any capable server enables the merged view. */
 export function supportsFocus(

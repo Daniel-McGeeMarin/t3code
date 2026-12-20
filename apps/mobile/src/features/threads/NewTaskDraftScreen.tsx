@@ -84,7 +84,7 @@ import {
 } from "../../state/use-remote-environment-registry";
 import { useNewTaskFlow } from "./new-task-flow-provider";
 import { DraftModeToggle } from "./DraftModeToggle";
-import { supportsFocus } from "@t3tools/client-runtime/state/focus";
+import { canStartFactoryChat } from "@t3tools/client-runtime/state/focus";
 import { focusEnvironment } from "../../state/focus";
 import {
   nextEnvironmentId,
@@ -103,7 +103,7 @@ import {
   useIncomingShare,
 } from "../sharing/IncomingShareProvider";
 import { idleShareFlagAtom, idleShareImportPhaseAtom } from "./incomingShareImport";
-import { newTaskFlowKey } from "./new-task-flow-state";
+import { newTaskFlowKey, showFactoryDraftMode } from "./new-task-flow-state";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -179,16 +179,14 @@ export function NewTaskDraftScreen(props: {
   const [isFactory, setIsFactory] = useState(false);
   const projects = useProjects();
   const flow = useNewTaskFlow();
-  const factoryEnvironmentId = flow.selectedProject?.environmentId ?? null;
-  const factorySupported = useAtomValue(
-    focusEnvironment.servers,
-    (servers) => factoryEnvironmentId !== null && supportsFocus(servers, factoryEnvironmentId),
-  );
   const navigation = useNavigation();
   const isFocused = useIsFocused();
   const goBack = useWorkspaceBackNavigation();
   const currentRoute = useRoute();
   const flowKey = newTaskFlowKey(currentRoute);
+  const factoryConnected = useAtomValue(focusEnvironment.servers, (servers) =>
+    canStartFactoryChat(servers, flow.selectedProject?.environmentId ?? null),
+  );
   const { getShare, isLoading: isIncomingShareInboxLoading } = useIncomingShare();
   const { projectScopes, selectedProject, selectedProjectKey, setProject } = flow;
   // selectedProject falls back to the environment's first project; remember only a chosen one.
@@ -723,7 +721,7 @@ export function NewTaskDraftScreen(props: {
       enqueueThreadOutboxMessage({
         ...message,
         ...(action === "errand" ? { asErrand: true } : {}),
-        ...(isFactory && factorySupported && message.creation
+        ...(isFactory && message.creation
           ? { creation: { ...message.creation, isFactory: true } }
           : {}),
       }),
@@ -806,7 +804,7 @@ export function NewTaskDraftScreen(props: {
       <T>The shared content is no longer in the inbox. You can continue editing this task draft.</T>
     </Text>
   ) : null;
-  const modeToggle = factorySupported ? (
+  const modeToggle = showFactoryDraftMode(flowKey, flow.submitting, factoryConnected) ? (
     <DraftModeToggle
       isFactory={isFactory}
       disabled={isComposerInteractionLocked}

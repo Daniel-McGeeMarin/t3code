@@ -300,6 +300,19 @@ it.effect("routes all task tools with typed inputs and caller-bound proof", () =
       deadline_hours: 3,
       after_wait_role: "review",
     };
+    const details = {
+      title: "Repair the build",
+      priority: "p1",
+      repo: "org/repo",
+      brief: "Repair",
+      acceptance: "Build passes",
+    };
+    yield* invoke("task_update", { taskId: "job", ...details });
+    expect(requests.at(-1)).toMatchObject({
+      path: "/v1/tasks/job",
+      auth: "Bearer worker",
+      body: { ...proof, ...details, expected_revision: 7 },
+    });
     yield* invoke("task_edit", {
       taskId: "job",
       brief: "Repair",

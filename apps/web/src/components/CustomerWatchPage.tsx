@@ -20,6 +20,8 @@ import { Button } from "./ui/button";
 import { Kbd } from "./ui/kbd";
 import { SidebarInset } from "./ui/sidebar";
 import {
+  EmergencyRoom,
+  hasFactoryRoom,
   WarRoomAllClear,
   WarRoomCoveragePill,
   WarRoomFilters,
@@ -31,8 +33,9 @@ import { toggleWarRoom } from "./watch/navigation";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 
 /**
- * The War Room: every incident on a rail, one incident on the workbench.
- * Wide, both panes show. Narrow, the rail drills into the workbench.
+ * The War Room. With the Factory connected it is the emergency command center. Without
+ * it, every incident sits on a rail beside one incident on the workbench, and narrow,
+ * the rail drills into the workbench.
  */
 export function CustomerWatchPage() {
   const gt = useGT();
@@ -47,6 +50,7 @@ export function CustomerWatchPage() {
   const all = selectCustomerWatchHistory(servers);
   const groups = groupWatchByPhase(all);
   const coverage = selectWatchCoverage(servers);
+  const factory = hasFactoryRoom(servers);
   const open = all.length - groups.closed.length;
   const loading = servers.some((s) => s.status === "loading");
   const fresh = servers.some(
@@ -97,7 +101,7 @@ export function CustomerWatchPage() {
           ) : null}
           <WarRoomCoveragePill coverage={coverage} fresh={fresh} loading={loading} />
           <span className="min-w-0 flex-1" />
-          {filters("hidden @5xl/war:flex")}
+          {factory ? null : filters("hidden @5xl/war:flex")}
           <Button
             variant="ghost-muted"
             size="icon-sm"
@@ -107,64 +111,71 @@ export function CustomerWatchPage() {
             <XIcon />
           </Button>
         </WorkspacePageHeader>
-        <div className="shrink-0 overflow-x-auto border-b border-border px-3 py-1.5 @5xl/war:hidden">
-          {filters("w-max")}
-        </div>
-        <div className="flex min-h-0 flex-1">
-          <WarRoomRail
-            groups={groups}
-            filter={filter}
-            selected={shown?.incident.generation}
-            pinned={!!incident}
-            now={now}
-            loading={loading}
-            closedExpanded={closedExpanded}
-            onToggleClosed={() => setClosedOverride(!closedExpanded)}
-            onSelect={select}
-            className={cn(
-              "w-full @3xl/war:flex @3xl/war:w-80 @3xl/war:shrink-0 @3xl/war:border-e @3xl/war:border-border",
-              incident ? "hidden" : "flex",
-            )}
-          />
-          <main
-            className={cn(
-              "min-h-0 min-w-0 flex-1 flex-col @3xl/war:flex",
-              incident ? "flex" : "hidden",
-            )}
-          >
-            {shown ? (
-              <WarRoomWorkbench
-                key={shown.incident.generation}
-                item={shown}
+        {factory ? (
+          // A link to an incident lands on the emergency the Factory opened for it.
+          <EmergencyRoom focus={linked?.incident.id ?? incident} />
+        ) : (
+          <>
+            <div className="shrink-0 overflow-x-auto border-b border-border px-3 py-1.5 @5xl/war:hidden">
+              {filters("w-max")}
+            </div>
+            <div className="flex min-h-0 flex-1">
+              <WarRoomRail
+                groups={groups}
+                filter={filter}
+                selected={shown?.incident.generation}
+                pinned={!!incident}
                 now={now}
-                onBack={back}
-              />
-            ) : incident && fresh && !loading ? (
-              <div
-                role="status"
-                className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center"
-              >
-                <p className="text-sm text-secondary-label">
-                  <T>This incident is no longer in the last 24 hours.</T>
-                </p>
-                <Button variant="outline" size="sm" onClick={back}>
-                  <T>All incidents</T>
-                </Button>
-              </div>
-            ) : (
-              <WarRoomAllClear
-                coverage={coverage}
-                fresh={fresh}
                 loading={loading}
-                closed={groups.closed.length}
-                onInspectClosed={() => {
-                  setFilter("closed");
-                  if (incident) back();
-                }}
+                closedExpanded={closedExpanded}
+                onToggleClosed={() => setClosedOverride(!closedExpanded)}
+                onSelect={select}
+                className={cn(
+                  "w-full @3xl/war:flex @3xl/war:w-80 @3xl/war:shrink-0 @3xl/war:border-e @3xl/war:border-border",
+                  incident ? "hidden" : "flex",
+                )}
               />
-            )}
-          </main>
-        </div>
+              <main
+                className={cn(
+                  "min-h-0 min-w-0 flex-1 flex-col @3xl/war:flex",
+                  incident ? "flex" : "hidden",
+                )}
+              >
+                {shown ? (
+                  <WarRoomWorkbench
+                    key={shown.incident.generation}
+                    item={shown}
+                    now={now}
+                    onBack={back}
+                  />
+                ) : incident && fresh && !loading ? (
+                  <div
+                    role="status"
+                    className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center"
+                  >
+                    <p className="text-sm text-secondary-label">
+                      <T>This incident is no longer in the last 24 hours.</T>
+                    </p>
+                    <Button variant="outline" size="sm" onClick={back}>
+                      <T>All incidents</T>
+                    </Button>
+                  </div>
+                ) : (
+                  <WarRoomAllClear
+                    coverage={coverage}
+                    fresh={fresh}
+                    loading={loading}
+                    closed={groups.closed.length}
+                    onInspectClosed={() => {
+                      setFilter("closed");
+                      if (incident) back();
+                    }}
+                  />
+                )}
+              </main>
+            </div>
+          </>
+        )}
       </div>
     </SidebarInset>
   );

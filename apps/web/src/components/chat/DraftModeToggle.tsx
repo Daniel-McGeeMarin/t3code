@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { supportsFocus } from "@t3tools/client-runtime/state/focus";
+import { canStartFactoryChat } from "@t3tools/client-runtime/state/focus";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { FactoryIcon, MessageSquareIcon } from "lucide-react";
@@ -22,14 +22,15 @@ export function DraftModeToggle({
 }) {
   const gt = useGT();
   const supported = useAtomValue(focusEnvironment.servers, (servers) =>
-    supportsFocus(servers, environmentId),
+    canStartFactoryChat(servers, environmentId),
   );
-  const isFactory = useComposerDraftStore(
-    (store) => store.getDraftSession(draftId)?.isFactory === true,
-  );
+  const isFactory = useComposerDraftStore((store) => {
+    const draft = store.getDraftSession(draftId);
+    return draft && !draft.promotedTo && !draft.factoryTask ? draft.isFactory === true : null;
+  });
   const chat = useRef<HTMLButtonElement>(null);
   const factory = useRef<HTMLButtonElement>(null);
-  if (!supported) return null;
+  if (isFactory === null || !supported) return null;
   const select = (next: boolean) =>
     useComposerDraftStore.getState().setDraftFactoryMode(draftId, next);
   const options = [

@@ -17,6 +17,7 @@ import {
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadIssueKeysEqual } from "@t3tools/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
+import { isHumanChat } from "../factory/FactoryClaims.ts";
 import { FactoryAuthority } from "../factory/FactoryAuthority.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
@@ -4491,6 +4492,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         parentThreadId: null,
         relationshipToParent: null,
         rootThreadId: command.threadId,
+        ...(command.isFactory &&
+        command.initialMessage &&
+        isHumanChat({ ...command, ...command.initialMessage })
+          ? { factoryEnrollmentMessageId: command.initialMessage.messageId }
+          : {}),
         ...(command.workflowRun === undefined ? {} : { workflowStep: true }),
       },
       forkedFrom: null,

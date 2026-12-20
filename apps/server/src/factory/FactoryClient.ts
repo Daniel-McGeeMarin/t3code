@@ -113,6 +113,7 @@ export class FactoryClient {
     path: string,
     body?: object,
     method: "POST" | "GET" | "PUT" | "PATCH" = body === undefined ? "GET" : "POST",
+    expectedStatus = 200,
   ) {
     const url = this.url + "/v1/" + path;
     const headers = { Authorization: "Bearer " + this.#token, "Content-Type": "application/json" };
@@ -125,7 +126,7 @@ export class FactoryClient {
         }),
       );
       if (response.status === 204 && path === "leases/claim") return null as T;
-      if (response.status !== 200) {
+      if (response.status !== expectedStatus) {
         const problem = (yield* response.json.pipe(Effect.orElseSucceed(() => null))) as
           | Wire["Problem"]
           | null;
@@ -190,6 +191,9 @@ export class FactoryClient {
   }
   createTask(body: NewTask) {
     return this.request<Wire["Task"]>("tasks", body);
+  }
+  createChatTask(body: NewTask & Omit<DirectReply, "reuse_thread"> & { role: "execute" }) {
+    return this.request<Task & { lease: Claim }>("tasks", body, "POST", 201);
   }
   endTurn(turnId: string, body: TurnEnd & LeaseProof) {
     return this.request<TurnResult>(`turns/${id(turnId)}/end`, body);

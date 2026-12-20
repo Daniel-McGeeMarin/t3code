@@ -15,12 +15,17 @@ import {
   FactoryOpsStrip,
   FactoryRecall,
 } from "@t3tools/contracts";
+import { SessionEnvironment } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Authority from "./FactoryAuthority.ts";
+import { FactoryClient } from "./FactoryClient.ts";
 import * as ThreadAlerts from "./ThreadAlerts.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import {
   projectMessage,
+  serveFactory,
+  deadline,
   thread,
   threadManagementLayer,
   threadLaunchLayer,
@@ -329,6 +334,193 @@ it.effect(
       expect((yield* call("ops-action", action, "operate")).status).toBe(200);
       expect((yield* call("ops-action", action, "operate")).status).toBe(409);
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "enrolls a new Factory chat before opening the provider and keeps replies on turn one",
+  () =>
+    Effect.gen(function* () {
+      const turns = yield* Ref.make<readonly CapturedTurn[]>([]);
+      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "test" };
+      const agent = makeCapturingCodexAdapter(turns, { response: "Done", modelSelection });
+      const opened: (Record<string, string> | undefined)[] = [];
+      const creates: { auth?: string | undefined; body: unknown }[] = [];
+      const url = yield* serveFactory((request, text) => {
+        const send = HttpServerResponse.jsonUnsafe;
+        if (request.url.endsWith("/reconcile"))
+          return send({ draining: false, ownership_uncertain: false, leases: [] });
+        if (request.url.endsWith("/validate"))
+          return send({ ownership: "owned", lease_expires_at: deadline });
+        if (request.method !== "POST" || request.url !== "/v1/tasks")
+          return send({ message: "Unexpected request" }, { status: 400 });
+        const body = JSON.parse(text);
+        creates.push({ auth: request.headers.authorization, body });
+        if (body.thread_id === "offline")
+          return send({ message: "Factory unavailable" }, { status: 503 });
+        const task = { id: "example", title: body.title, state: "running", autonomy: "human" };
+        const turn = {
+          id: "first",
+          turn_seq: 1,
+          task_id: task.id,
+          role: "execute",
+          state: "active",
+          environment_id: "lab",
+          thread_id: body.thread_id,
+          thread_bookmark_msg_id: body.thread_bookmark_msg_id,
+        };
+        return send(
+          {
+            ...task,
+            turns: [turn],
+            lease: {
+              lease_id: "lease",
+              task,
+              turn,
+              attempt_num: 1,
+              phase: "active",
+              shipping_allowed: true,
+              boot_generation: 1,
+              fencing_token: 9,
+              lease_expires_at: deadline,
+              prior_turns: [],
+              disallowed_tools: [],
+              reuse_thread: true,
+            },
+          },
+          { status: 201 },
+        );
+      });
+      const worker = new FactoryClient(url, "worker");
+      const authority = Layer.effect(
+        Authority.FactoryAuthority,
+        Authority.make(worker, "lab", 1, "tester", new FactoryClient(url, "operator")).pipe(
+          Effect.tap((factory) => factory.reconcile()),
+        ),
+      ).pipe(Layer.provide(Sqlite.layerMemory));
+      const layer = layerWithRegistry(
+        { name: "factory-chat" },
+        layerFromAdapters([
+          {
+            ...agent,
+            openSession: (input) =>
+              Effect.gen(function* () {
+                opened.push(yield* SessionEnvironment);
+                return yield* agent.openSession(input);
+              }),
+          },
+        ]),
+        { databaseLayer: Sqlite.layerMemory },
+      ).pipe(Layer.provideMerge(authority));
+      yield* Effect.gen(function* () {
+        const engine = yield* Orchestrator.OrchestratorV2;
+        const factory = (yield* Authority.FactoryAuthority)!;
+        const brief = "Check the build\nInclude the logs.";
+        const send = Effect.fnUntraced(function* (name: string, first: boolean) {
+          const threadId = ThreadId.make(name);
+          const messageId = MessageId.make(name + (first ? "-start" : "-reply"));
+          const common = {
+            threadId,
+            commandId: CommandId.make("send-" + messageId),
+            createdBy: "user" as const,
+            creationSource: first ? ("mobile" as const) : ("web" as const),
+          };
+          const sent = yield* engine.dispatch(
+            first
+              ? {
+                  ...common,
+                  type: "thread.create",
+                  projectId: ProjectId.make("project"),
+                  title: "New thread",
+                  modelSelection,
+                  runtimeMode: "full-access",
+                  interactionMode: "default",
+                  isFactory: true,
+                  branch: null,
+                  worktreePath: null,
+                  initialMessage: { messageId, text: brief, attachments: [] },
+                }
+              : {
+                  ...common,
+                  type: "message.dispatch",
+                  messageId,
+                  text: "Continue",
+                  attachments: [],
+                  dispatchMode: { type: "start_immediately" },
+                },
+          );
+          yield* engine.streamStoredEventsFrom({ threadId, afterSequence: sent.sequence }).pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.userMessageId === messageId &&
+                (event.payload.status === "completed" || event.payload.status === "failed"),
+            ),
+            Stream.runHead,
+          );
+          return yield* engine.getThreadProjection(threadId);
+        });
+        const first = yield* send("new", true);
+        expect(first.messages.find((message) => message.id === "new-start")?.text).toBe(brief);
+        expect(creates).toEqual([
+          {
+            auth: "Bearer operator",
+            body: expect.objectContaining({
+              title: "Check the build",
+              brief,
+              autonomy: "human",
+              role: "execute",
+              claim_immediately: true,
+              worker_id: "lab",
+              environment_id: "lab",
+              thread_id: "new",
+              thread_bookmark_msg_id: "new-start",
+              source_kind: "human",
+              source_key: expect.any(String),
+              created_by: "tester",
+            }),
+          },
+        ]);
+        const binding = yield* factory.binding("new");
+        expect(binding).toMatchObject({
+          state: "active",
+          factory_task_id: "example",
+          lease_id: "lease",
+        });
+        expect(yield* Authority.readClaim(binding!)).toMatchObject({
+          shipping_allowed: true,
+          turn: { turn_seq: 1, role: "execute", thread_bookmark_msg_id: "new-start" },
+        });
+        expect(worker.boardChanged.isOpen()).toBe(true);
+        expect(opened).toEqual([
+          expect.objectContaining({
+            FACTORY_LEASE_ID: "lease",
+            FACTORY_TASK_ID: "example",
+            FACTORY_FENCING_TOKEN: "9",
+          }),
+        ]);
+        expect(first.runs.at(-1)?.status).toBe("completed");
+        expect((yield* send("new", false)).runs.at(-1)?.status).toBe("completed");
+        expect(creates).toHaveLength(1);
+        const prompts = (yield* Ref.get(turns)).map((turn) => turn.text);
+        expect(prompts[0]).toContain(
+          "[Factory Turn 1 · execute · task example · lease active — enrolled from new Factory chat. First call t3_factory_task_update",
+        );
+        expect(prompts[0]?.endsWith(brief)).toBe(true);
+        expect(prompts[1]).toBe(
+          "[Factory Turn 1 · execute · task example · lease active]\nContinue",
+        );
+        const failed = yield* send("offline", true);
+        expect(failed.runs.at(-1)?.status).toBe("failed");
+        expect(failed.turnItems.some((item) => item.title === "Factory enrollment failed")).toBe(
+          true,
+        );
+        expect((yield* send("offline", false)).runs.at(-1)?.status).toBe("failed");
+        expect(creates).toHaveLength(2);
+        expect(yield* factory.binding("offline")).toBeUndefined();
+        expect(opened).toHaveLength(1);
+        expect(yield* Ref.get(turns)).toHaveLength(2);
+      }).pipe(Effect.provide(layer));
+    }),
 );
 
 it.effect(

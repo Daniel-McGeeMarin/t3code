@@ -19,6 +19,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -158,6 +159,22 @@ export function matchesGraphAction(input: FactoryGraphAction, result: FactoryGra
   );
 }
 
+// A run starts only after its lease has been bound. Refresh both views on that
+// transition, without fetching on every streaming update or waiting for a poll.
+export function latestFactoryChatStart(
+  threads: readonly Pick<
+    OrchestrationV2ShellSnapshot["threads"][number],
+    "lineage" | "latestRunStartedAt"
+  >[],
+) {
+  let latest = 0;
+  for (const thread of threads) {
+    if (thread.lineage.factoryEnrollmentMessageId && thread.latestRunStartedAt)
+      latest = Math.max(latest, DateTime.toEpochMillis(thread.latestRunStartedAt));
+  }
+  return latest;
+}
+
 export function createFocusEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | HttpClient.HttpClient | R, E>,
   configs: Atom.Atom<ReadonlyMap<EnvironmentId, ServerConfig>>,
@@ -165,8 +182,12 @@ export function createFocusEnvironmentAtoms<R, E>(
   snapshot: (id: EnvironmentId) => Atom.Atom<OrchestrationV2ShellSnapshot | null>,
   mountFamily: (environmentId: EnvironmentId, threadId: ThreadId, scope: string) => Atom.Atom<null>,
 ) {
+  const chatStart = Atom.family((id: EnvironmentId) =>
+    Atom.make((get) => latestFactoryChatStart(get(snapshot(id))?.threads ?? [])),
+  );
   const query = createEnvironmentQueryAtomFamily(runtime, {
     label: "focus:threads",
+    refreshTrigger: ({ environmentId }) => chatStart(environmentId),
     refreshIntervalMs: 10_000,
     staleTimeMs: 5_000,
     execute: (_: null) => requestFocus("ops-strip", FactoryOpsStrip),
@@ -249,11 +270,14 @@ export function createFocusEnvironmentAtoms<R, E>(
     }),
   );
   const graphVersion = Atom.family((_id: EnvironmentId) => Atom.make(0));
+  const graphRefresh = Atom.family((id: EnvironmentId) =>
+    Atom.make((get) => `${get(graphVersion(id))}:${get(chatStart(id))}`),
+  );
   const graphQuery = createEnvironmentQueryAtomFamily(runtime, {
     label: "focus:graph",
     staleTimeMs: 30_000,
     refreshIntervalMs: 30_000,
-    refreshTrigger: ({ environmentId }) => graphVersion(environmentId),
+    refreshTrigger: ({ environmentId }) => graphRefresh(environmentId),
     execute: ({
       environmentId,
       includeParked,

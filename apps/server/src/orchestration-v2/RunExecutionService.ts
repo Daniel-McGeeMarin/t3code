@@ -2490,30 +2490,32 @@ export const layer: Layer.Layer<
                             ),
                     ),
                   );
-        const isDirectHumanFollowup = isHumanChat(input.message);
-        const authorized =
-          factory && bound
-            ? factory
-                .canContinue(
-                  input.run.threadId,
-                  isDirectHumanFollowup
-                    ? true
-                    : input.message.scheduledTaskId
-                      ? { humanFollowup: false, allowHumanResumed: false }
-                      : { humanFollowup: false, continuationOrdinal: input.run.ordinal },
-                )
-                .pipe(
-                  Effect.flatMap((owned) =>
-                    owned
-                      ? isDirectHumanFollowup
-                        ? factory
-                            .markHumanResumed(input.run.threadId, input.run.ordinal)
-                            .pipe(Effect.mapError(() => invalid("Failed to record human resume")))
-                        : Effect.void
-                      : Effect.fail(invalid("Factory lease lost before provider start")),
-                  ),
-                )
-            : Effect.void;
+        const authorized = Effect.gen(function* () {
+          const enrollment = input.appThread.lineage.factoryEnrollmentMessageId;
+          if (!factory || !bound) {
+            if (enrollment)
+              return yield* invalid("Factory enrollment is missing. Retry the first message.");
+            return;
+          }
+          if (enrollment === input.message.messageId) {
+            if (bound === true) return yield* invalid("Could not read the first Factory lease.");
+            return yield* factory.requireOwned(bound);
+          }
+          const followup = isHumanChat(input.message);
+          const owned = yield* factory.canContinue(
+            input.run.threadId,
+            followup
+              ? true
+              : input.message.scheduledTaskId
+                ? { humanFollowup: false, allowHumanResumed: false }
+                : { humanFollowup: false, continuationOrdinal: input.run.ordinal },
+          );
+          if (!owned) return yield* invalid("Factory lease lost before provider start");
+          if (followup)
+            yield* factory
+              .markHumanResumed(input.run.threadId, input.run.ordinal)
+              .pipe(Effect.mapError(() => invalid("Failed to record human resume")));
+        });
         yield* Effect.andThen(shouldStart, Effect.andThen(authorized, startTurn)).pipe(
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.

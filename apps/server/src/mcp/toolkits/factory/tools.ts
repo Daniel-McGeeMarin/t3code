@@ -30,6 +30,12 @@ export const FactoryToolkit = Toolkit.make(
       "Inspect a task, its active agent or inactivity reason, and optionally the full turn history.",
     parameters: Inputs.TaskInspectInput,
   }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("t3_factory_task_update", {
+    ...shared,
+    description:
+      "Update a Factory task by taskId. On enrollment set title, priority, repo, brief and acceptance. Omit unchanged fields.",
+    parameters: Inputs.TaskEditInput,
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("t3_factory_task_edit", {
     ...shared,
     description:

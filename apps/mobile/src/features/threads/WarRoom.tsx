@@ -1,5 +1,19 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
+import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
-import { focusCountdown, focusTime } from "@t3tools/client-runtime/state/focus";
+import {
+  alarmLabel,
+  fleetEmergencies,
+  orderedTurns,
+  turnThread,
+} from "@t3tools/client-runtime/state/factory-board";
+import {
+  focusCountdown,
+  focusPriority,
+  focusTime,
+  taskPriorityTag,
+  type FocusServer,
+} from "@t3tools/client-runtime/state/focus";
 import {
   watchBottomLine,
   watchFixStatusLabel,
@@ -12,10 +26,12 @@ import {
 import {
   AuthOrchestrationOperateScope,
   canDismissIncident,
+  type FactoryTaskSnapshot,
   type FocusItem,
   type IncidentPhase,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react-native";
 import { useState, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
@@ -24,12 +40,18 @@ import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { cn } from "../../lib/cn";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
-import { focusEnvironment } from "../../state/focus";
+import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { factoryRuns, type FactoryRun, type LocatedRun } from "./factoryRun";
+import { FactoryTaskSheet, TurnProgress } from "./FactoryTurns";
 import { TaskMarkdown } from "./TaskMarkdown";
+import { TaskPriorityPill } from "./TaskPriorityPill";
+import { useFactoryAction } from "./useFactoryAction";
 import { useIncidentActions } from "./useIncidentActions";
+import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useThreadDecision } from "./useThreadDecision";
+import { useVisibleSecondClock } from "./use-visible-second-clock";
 
 const phaseSymbols: Record<IncidentPhase, AppSymbolName> = {
   active_fire: "flame",
@@ -641,5 +663,425 @@ export function WarRoomRow({ item, now }: { item: CustomerWatchItem; now: string
         {stale ? gt` · Last known` : null}
       </Text>
     </Pressable>
+  );
+}
+
+export type EmergencySection = "pinned" | "monitoring" | "resolved";
+
+/** The Factory owns the room once any reachable server carries its board. */
+export function hasFactoryRoom(servers: readonly FocusServer[]) {
+  return servers.some(
+    ({ status, board }) =>
+      (status === "live" || status === "stale") &&
+      !!board?.board &&
+      board.factoryHealth?.connected !== false,
+  );
+}
+
+const alarmRank = { firing: 0, armed: 1, none: 2, acked: 2, cancelled: 2 };
+const stateRank: Partial<Record<FactoryTaskSnapshot["state"], number>> = {
+  waiting_human: 0,
+  running: 1,
+  waiting_release: 2,
+  sleeping: 3,
+};
+const alarmAt = ({ alarmFireAt }: FactoryRun) =>
+  (alarmFireAt && Date.parse(alarmFireAt)) || Infinity;
+const calmPhase = ({ emergencyPhase }: FactoryRun) =>
+  emergencyPhase === "contained" || emergencyPhase === "non_fire";
+
+/** When an emergency last moved: its latest turn, or the moment it left the HUD. */
+function emergencySettledAt(task: FactoryRun) {
+  const last = orderedTurns(task).findLast((turn) => turn.endedAt ?? turn.startedAt);
+  return last?.endedAt ?? last?.startedAt ?? task.emergencyDismissedAt ?? null;
+}
+
+/**
+ * Every Factory emergency, sorted into where a person finds it: still on the HUD,
+ * dismissed from it but not finished, or finished. `hud` is what the HUD shows, so the
+ * first section always matches it. The loudest row leads each section.
+ */
+export function emergencyRoom(hud: readonly LocatedRun[], tasks: Iterable<LocatedRun>) {
+  const onHud = new Set(hud.map(({ task }) => task.id));
+  const all = new Map<string, LocatedRun>();
+  for (const entry of tasks) {
+    if (entry.task.isEmergency && entry.task.state !== "trashed") all.set(entry.task.id, entry);
+  }
+  for (const entry of hud) if (!all.has(entry.task.id)) all.set(entry.task.id, entry);
+  const pinned: LocatedRun[] = [];
+  const monitoring: LocatedRun[] = [];
+  const resolved: LocatedRun[] = [];
+  for (const entry of all.values()) {
+    const section = onHud.has(entry.task.id)
+      ? pinned
+      : entry.task.state === "done"
+        ? resolved
+        : monitoring;
+    section.push(entry);
+  }
+  pinned.sort(
+    ({ task: a }, { task: b }) =>
+      alarmRank[a.alarmState ?? "none"] - alarmRank[b.alarmState ?? "none"] ||
+      Number(calmPhase(a)) - Number(calmPhase(b)) ||
+      alarmAt(a) - alarmAt(b),
+  );
+  monitoring.sort(
+    ({ task: a }, { task: b }) =>
+      (stateRank[a.state ?? "ready"] ?? 4) - (stateRank[b.state ?? "ready"] ?? 4),
+  );
+  const settled = (entry: LocatedRun) => Date.parse(emergencySettledAt(entry.task) ?? "") || 0;
+  resolved.sort((a, b) => settled(b) - settled(a));
+  return { pinned, monitoring, resolved };
+}
+
+// The open graph page adds finished emergencies, which the board no longer lists.
+const emergencyRoomAtom = Atom.make((get) => {
+  const servers = get(focusEnvironment.servers);
+  const environmentId = get(defaultGraphEnvironmentAtom);
+  const page = environmentId
+    ? AsyncResult.getOrElse(get(focusEnvironment.graph({ environmentId })), () => null)
+    : null;
+  return emergencyRoom(fleetEmergencies(servers), factoryRuns(servers, page).tasks.values());
+});
+
+const pill = "overflow-hidden rounded-full px-2 py-0.5 text-[11px] font-t3-medium";
+const quietPill = "bg-secondary text-foreground-muted";
+const amberPill = "bg-adaptive-amber-700-300/15 text-adaptive-amber-700-300";
+const emeraldPill = "bg-adaptive-emerald-700-300/15 text-adaptive-emerald-700-300";
+
+const alarmTone: Record<FactoryTaskSnapshot["alarmState"], string> = {
+  none: "",
+  armed: amberPill,
+  firing: "bg-danger-foreground text-screen",
+  cancelled: quietPill,
+  acked: quietPill,
+};
+
+/** The alarm in words. Only an armed alarm ticks, and only while its screen shows. */
+function EmergencyAlarm({ task }: { task: FactoryRun }) {
+  const state = task.alarmState ?? "none";
+  const now = useVisibleSecondClock(state === "armed");
+  const label = alarmLabel(task, now);
+  return label ? <Text className={cn(pill, "tabular-nums", alarmTone[state])}>{label}</Text> : null;
+}
+
+const phaseLook: Record<
+  NonNullable<FactoryTaskSnapshot["emergencyPhase"]>,
+  readonly [label: string, tone: string]
+> = {
+  none: ["Active", "bg-danger-foreground/15 text-danger-foreground"],
+  active_fire: ["Active", "bg-danger-foreground/15 text-danger-foreground"],
+  contained: ["Contained", amberPill],
+  non_fire: ["Non-fire", quietPill],
+  resolved: ["Resolved", emeraldPill],
+};
+
+function EmergencyOutcome({ task }: { task: FactoryRun }) {
+  const outcome = task.doneOutcome;
+  const words = (outcome === "duplicate_of" ? "duplicate" : (outcome ?? "done")).replaceAll(
+    "_",
+    " ",
+  );
+  return (
+    <Text
+      className={cn(
+        pill,
+        outcome === "error"
+          ? "bg-danger-foreground/15 text-danger-foreground"
+          : !outcome || outcome === "merged" || outcome === "completed"
+            ? emeraldPill
+            : quietPill,
+      )}
+    >
+      {words.charAt(0).toUpperCase() + words.slice(1)}
+    </Text>
+  );
+}
+
+function EmergencyAction({
+  icon,
+  label,
+  accessibilityLabel,
+  disabled = false,
+  quiet = false,
+  onPress,
+}: {
+  icon: AppSymbolName;
+  label: string;
+  accessibilityLabel: string;
+  disabled?: boolean;
+  /** An outline, for the action that takes a row off the HUD. */
+  quiet?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      className={cn(
+        "min-h-[44px] flex-row items-center justify-center gap-1.5 rounded-full px-3.5 active:opacity-60",
+        quiet ? "border border-border" : "bg-secondary",
+        disabled && "opacity-45",
+      )}
+      onPress={onPress}
+    >
+      <SymbolView
+        name={icon}
+        size={15}
+        tintColorClassName={quiet ? "accent-foreground-muted" : "accent-foreground"}
+      />
+      <Text
+        numberOfLines={1}
+        className={cn(
+          "text-[13px] font-t3-medium",
+          quiet ? "text-foreground-muted" : "text-foreground",
+        )}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+/**
+ * One emergency, whichever section holds it: what it is, how loud it is, where its run
+ * stands, and the three things a person does about it, each one tap away.
+ */
+function EmergencyCard({ entry, section }: { entry: LocatedRun; section: EmergencySection }) {
+  const { task, environmentId } = entry;
+  const navigation = useNavigation();
+  const openChat = useOpenLinkedThread();
+  const { busy, readOnly, submit } = useFactoryAction(environmentId);
+  const [sheet, setSheet] = useState(false);
+  const pinned = section === "pinned";
+  const history = section === "resolved";
+  // The HUD keeps a finished emergency until a person dismisses it, so a pinned card can be done.
+  const done = task.state === "done";
+  const ringing = task.alarmState === "firing";
+  const chat = turnThread(task, environmentId);
+  const [phase, phaseTone] = phaseLook[task.emergencyPhase ?? "none"];
+  const priority = "priority" in task && typeof task.priority === "string" ? task.priority : "";
+  const settledAt = history ? emergencySettledAt(task) : null;
+  const question = task.state === "waiting_human" ? task.humanQuestion?.trim() : "";
+  return (
+    <View
+      className={cn(
+        "gap-3 rounded-2xl border bg-card p-3.5",
+        !pinned
+          ? "border-border"
+          : ringing
+            ? "border-danger-foreground bg-danger-foreground/10"
+            : calmPhase(task)
+              ? "border-adaptive-amber-700-300/45"
+              : "border-danger-foreground/55",
+      )}
+    >
+      <View className="gap-2">
+        <Text
+          numberOfLines={3}
+          className={cn(
+            "text-[15px] leading-5 font-t3-bold",
+            history ? "text-foreground-muted" : "text-foreground",
+          )}
+        >
+          {task.title}
+        </Text>
+        <View className="flex-row flex-wrap items-center gap-1.5">
+          {history ? null : (
+            <TaskPriorityPill tag={taskPriorityTag(focusPriority(priority), false)} />
+          )}
+          {done ? (
+            <EmergencyOutcome task={task} />
+          ) : (
+            <Text className={cn(pill, phaseTone)}>{phase}</Text>
+          )}
+          <EmergencyAlarm task={task} />
+          {settledAt ? (
+            <Text className="text-[11px] tabular-nums text-foreground-muted">
+              {focusTime(settledAt, true)}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+      {question ? (
+        <Text numberOfLines={2} className="text-[13px] leading-[18px] text-foreground">
+          {question}
+        </Text>
+      ) : null}
+      <View className="flex-row flex-wrap items-center gap-x-2">
+        <TurnProgress task={task} onPress={() => setSheet(true)} />
+        {task.state === "sleeping" && task.sleepUntil ? (
+          <Text className="text-xs tabular-nums text-foreground-muted">
+            until {focusTime(task.sleepUntil, true)}
+          </Text>
+        ) : null}
+      </View>
+      <View className="flex-row flex-wrap gap-2">
+        <EmergencyAction
+          icon="bubble.left"
+          label="Chat"
+          accessibilityLabel={`Open chat for ${task.title}`}
+          disabled={!chat}
+          onPress={() => chat && openChat(chat)}
+        />
+        <EmergencyAction
+          icon="point.3.connected.trianglepath.dotted"
+          label="Factory"
+          accessibilityLabel={`Open ${task.title} in Factory`}
+          onPress={() =>
+            navigation.navigate("TaskGraph", { environmentId, nodeId: task.id, explicit: true })
+          }
+        />
+        <EmergencyAction
+          icon={pinned ? "pin.slash" : "pin"}
+          label={pinned ? "Dismiss from HUD" : "Pin to HUD"}
+          accessibilityLabel={
+            pinned
+              ? `Dismiss ${task.title} from the Emergency HUD`
+              : `Pin ${task.title} to the Emergency HUD`
+          }
+          quiet={pinned}
+          disabled={busy || readOnly}
+          onPress={() =>
+            void submit({
+              environmentId,
+              action: "dismiss_emergency",
+              taskId: task.id,
+              dismissed: pinned,
+            })
+          }
+        />
+      </View>
+      {sheet ? (
+        <FactoryTaskSheet
+          task={task}
+          environmentId={environmentId}
+          onClose={() => setSheet(false)}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+const sectionLook: Record<
+  EmergencySection,
+  { title: string; note: string; symbol: AppSymbolName; text: string; tint: string }
+> = {
+  pinned: {
+    title: "Pinned to Emergency HUD",
+    note: "",
+    symbol: "flame",
+    text: "text-danger-foreground",
+    tint: "accent-danger-foreground",
+  },
+  monitoring: {
+    title: "Ongoing",
+    note: "Monitoring, off the HUD",
+    symbol: "eye",
+    text: "text-adaptive-sky-600-400",
+    tint: "accent-adaptive-sky-600-400",
+  },
+  resolved: {
+    title: "Resolved",
+    note: "History",
+    symbol: "archivebox",
+    text: "text-foreground-muted",
+    tint: "accent-foreground-muted",
+  },
+};
+
+function EmergencyGroupLabel({ section, count }: { section: EmergencySection; count: number }) {
+  const { title, note, symbol, text, tint } = sectionLook[section];
+  return (
+    <View className="min-w-0 shrink flex-row items-center gap-1.5">
+      <SymbolView name={symbol} size={13} tintColorClassName={tint} />
+      <Text accessibilityRole="header" className={cn("shrink text-[13px] font-t3-bold", text)}>
+        {title}
+      </Text>
+      <Text className="text-[13px] tabular-nums text-foreground-muted">{count}</Text>
+      {note ? (
+        <Text numberOfLines={1} className="shrink text-xs text-foreground-muted">
+          {note}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function EmergencyAllClear({ monitoring }: { monitoring: number }) {
+  return (
+    <View
+      accessible
+      accessibilityLiveRegion="polite"
+      className={cn(
+        "items-center gap-2 rounded-2xl border border-border bg-card px-5",
+        monitoring ? "py-5" : "py-10",
+      )}
+    >
+      <SymbolView
+        name="checkmark.shield"
+        size={monitoring ? 22 : 28}
+        tintColorClassName="accent-adaptive-emerald-700-300"
+      />
+      <Text className="text-center text-[15px] font-t3-bold text-foreground">
+        All clear. No active emergencies.
+      </Text>
+      <Text className="text-center text-[13px] leading-[18px] text-foreground-muted">
+        {monitoring
+          ? `Nothing is pinned to the Emergency HUD. ${monitoring} ${monitoring === 1 ? "emergency is" : "emergencies are"} still being monitored below.`
+          : "Nothing is pinned to the Emergency HUD and no emergency is running."}
+      </Text>
+    </View>
+  );
+}
+
+/**
+ * The room while the Factory is connected: every emergency it knows, in the three places
+ * a person looks for one. The incident cards stay for a server without it.
+ */
+export function EmergencyRoom() {
+  const { pinned, monitoring, resolved } = useAtomValue(emergencyRoomAtom);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const cards = (section: EmergencySection, entries: readonly LocatedRun[]) =>
+    entries.map((entry) => <EmergencyCard key={entry.task.id} entry={entry} section={section} />);
+  return (
+    <>
+      <View className="gap-2.5">
+        {pinned.length ? <EmergencyGroupLabel section="pinned" count={pinned.length} /> : null}
+        {pinned.length ? (
+          cards("pinned", pinned)
+        ) : (
+          <EmergencyAllClear monitoring={monitoring.length} />
+        )}
+      </View>
+      {monitoring.length ? (
+        <View className="gap-2.5">
+          <EmergencyGroupLabel section="monitoring" count={monitoring.length} />
+          {cards("monitoring", monitoring)}
+        </View>
+      ) : null}
+      {resolved.length ? (
+        <View className="gap-2.5">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: historyOpen }}
+            className="min-h-[44px] flex-row items-center gap-1.5 active:opacity-70"
+            onPress={() => setHistoryOpen(!historyOpen)}
+          >
+            <EmergencyGroupLabel section="resolved" count={resolved.length} />
+            <View className="ml-auto">
+              <SymbolView
+                name={historyOpen ? "chevron.down" : "chevron.right"}
+                size={12}
+                tintColorClassName="accent-foreground-muted"
+              />
+            </View>
+          </Pressable>
+          {historyOpen ? cards("resolved", resolved) : null}
+        </View>
+      ) : null}
+    </>
   );
 }

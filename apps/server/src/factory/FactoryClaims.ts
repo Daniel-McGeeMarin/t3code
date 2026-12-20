@@ -1,12 +1,18 @@
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
+import { digest } from "./BoardProjection.ts";
 import { readClaim, type Authority, type Binding } from "./FactoryAuthority.ts";
 import type { Claim, Turn } from "./FactoryClient.ts";
 import { encodeJson, invalid } from "./ThreadLedger.ts";
 
-export const turnHeader = (turn: Turn) =>
-  `[Factory Turn ${turn.turn_seq} · ${turn.role} · task ${turn.task_id} · lease active]`;
+export const turnHeader = (turn: Turn, enrolled = false) => {
+  const instruction = enrolled
+    ? // oxlint-disable-next-line t3code/no-em-dash-copy -- Preserve the provider-only enrollment prompt.
+      " — enrolled from new Factory chat. First call t3_factory_task_update to set a crisp title, priority, repo, description/brief, and acceptance criteria (and create/note dependencies as needed), then immediately proceed with the user's request."
+    : "";
+  return `[Factory Turn ${turn.turn_seq} · ${turn.role} · task ${turn.task_id} · lease active${instruction}]`;
+};
 
 export const insertClaim = Effect.fn("Factory.insertClaim")(function* (
   factory: Authority,
@@ -97,15 +103,85 @@ export const isHumanChat = (message: {
   !message.scheduledTaskId &&
   (message.creationSource === "web" || message.creationSource === "mobile");
 
-export const prepareHumanChat = Effect.fn("Factory.prepareHumanChat")(function* (
+const enrollChat = Effect.fn("Factory.enrollChat")(function* (
   factory: Authority,
   sql: SqlClient.SqlClient,
   thread: string,
   message: { id: string; text: string },
   ordinal: number,
 ) {
+  yield* factory.checkOwner;
+  const operator = yield* factory.operator;
+  if (!factory.connected()) return yield* invalid("Factory worker is disconnected.");
+  const { environment_id, boot_generation } = factory.identity;
+  const firstLine = message.text.trim().split(/[\r\n]/, 1)[0] || "New Factory chat";
+  const { id, lease } = yield* operator.createChatTask({
+    source_kind: "human",
+    source_key: digest("chat", environment_id, thread, message.id),
+    created_by: factory.actor,
+    title: Array.from(firstLine).slice(0, 80).join(""),
+    ...(message.text.trim() ? { brief: message.text } : {}),
+    autonomy: "human",
+    claim_immediately: true,
+    worker_id: environment_id,
+    environment_id,
+    thread_id: thread,
+    thread_bookmark_msg_id: message.id,
+    role: "execute",
+  });
+  if (
+    !id ||
+    lease?.task?.id !== id ||
+    lease.task.autonomy !== "human" ||
+    lease.phase !== "active" ||
+    lease.boot_generation !== boot_generation ||
+    lease.shipping_allowed !== true ||
+    !Array.isArray(lease.disallowed_tools) ||
+    lease.disallowed_tools.includes("ship") ||
+    lease.turn?.turn_seq !== 1 ||
+    lease.turn.role !== "execute" ||
+    lease.turn.state !== "active" ||
+    lease.turn.thread_id !== thread ||
+    lease.turn.environment_id !== environment_id ||
+    lease.turn.thread_bookmark_msg_id !== message.id
+  )
+    return yield* invalid("Factory did not confirm the first turn lease.");
+  yield* factory.checkOwner;
+  const bound = yield* insertClaim(factory, sql, lease, { thread, messageId: message.id, ordinal });
+  if (!bound) return yield* invalid("Factory could not bind the first turn lease.");
+  yield* factory.client.boardChanged.open;
+  return lease.turn;
+});
+
+export const prepareHumanChat = Effect.fn("Factory.prepareHumanChat")(function* (
+  factory: Authority,
+  sql: SqlClient.SqlClient,
+  thread: string,
+  message: { id: string; text: string },
+  ordinal: number,
+  enrollmentMessageId?: string,
+) {
   const previous = yield* factory.binding(thread);
-  if (!previous || previous.environment_id !== factory.identity.environment_id) return;
+  if (!previous) {
+    if (!enrollmentMessageId) return;
+    if (message.id !== enrollmentMessageId)
+      return yield* invalid("Factory enrollment failed. Retry the first message.");
+    return yield* enrollChat(factory, sql, thread, message, ordinal);
+  }
+  if (previous.environment_id !== factory.identity.environment_id) {
+    if (enrollmentMessageId) return yield* invalid("Wrong Factory environment.");
+    return;
+  }
+  if (message.id === enrollmentMessageId) {
+    const { turn } = yield* readClaim(previous);
+    if (
+      previous.state !== "active" ||
+      turn.turn_seq !== 1 ||
+      turn.thread_bookmark_msg_id !== message.id
+    )
+      return yield* invalid("The first Factory lease is no longer active.");
+    return turn;
+  }
   if (previous.state === "active" || previous.state === "launching") {
     const claim = yield* readClaim(previous);
     return claim.turn;

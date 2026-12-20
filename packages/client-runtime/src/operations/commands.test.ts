@@ -282,6 +282,7 @@ describe("V2 environment commands", () => {
             branch: "feature",
             worktreePath: "/workspace/project-worktrees/feature",
             createdAt: "2026-06-20T00:00:00.000Z",
+            isFactory: true,
             group: { id: "group-1", name: "Launch" },
           },
         },
@@ -290,7 +291,13 @@ describe("V2 environment commands", () => {
       expect(launches[0]).toMatchObject({
         threadId: v2ThreadId,
         title: "Continue here",
-        initialMessage: { asErrand: true, text: "Continue here" },
+        isFactory: true,
+        interactionMode: "default",
+        initialMessage: {
+          messageId: "message-existing-worktree",
+          asErrand: true,
+          text: "Continue here",
+        },
         generateTitle: true,
         // A group draft's thread starts in its group.
         group: { id: "group-1", name: "Launch" },
