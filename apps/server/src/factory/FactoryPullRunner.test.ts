@@ -6,7 +6,13 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
-import { ThreadId, RunId } from "@t3tools/contracts";
+import {
+  type ModelSelection,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { OwnershipLoss } from "../serverActivation.ts";
@@ -1076,5 +1082,312 @@ it.effect(
       expect(commands).toMatchObject([
         { threadId: old.thread_id, text: expect.stringContaining("[factory-turn-turn-2](") },
       ]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "launches emergency turns on Astra 6.3 High priority while keeping non-emergency turns off priority",
+  () =>
+    Effect.gen(function* () {
+      const { runner, sql, launched } = yield* setup;
+      yield* runner.tick();
+      const baseBinding = launched[0]!;
+      yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+        VALUES('repo','repo',${import.meta.dirname},'[]',${time},${time})`;
+
+      const defaultNeonSelection = {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        model: "gemini-4-neon",
+        options: [{ id: "thought_level", value: "high" }],
+      } satisfies ModelSelection;
+
+      const launchWith = (
+        overrides: {
+          role?: string;
+          isEmergency?: boolean;
+          providerHint?: string;
+        },
+        settingsOverrides: Parameters<typeof ServerSettingsService.layerTest>[0] = {
+          defaultModelSelection: defaultNeonSelection,
+        },
+      ) =>
+        Effect.gen(function* () {
+          let captured: ModelSelection | undefined;
+          const launcher = yield* Pull.makeLauncher.pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                ServerSettingsService.layerTest(settingsOverrides),
+                NodeFileSystem.layer,
+                threadLaunchLayer((input) =>
+                  Effect.sync(() => {
+                    captured = input.modelSelection;
+                    return {
+                      threadId: input.threadId!,
+                      resumed: false,
+                      projection: idleThreadProjection(liveThreadShell(input.threadId!)),
+                    };
+                  }),
+                ),
+              ),
+            ),
+          );
+          const customBinding = {
+            ...baseBinding,
+            lease_json: JSON.stringify({
+              ...lease,
+              provider_hint: overrides.providerHint ?? "",
+              turn: { ...lease.turn, role: overrides.role ?? "execute" },
+              task: {
+                ...lease.task,
+                ...(overrides.isEmergency === undefined
+                  ? {}
+                  : { is_emergency: overrides.isEmergency }),
+              },
+            }),
+          };
+          yield* launcher(customBinding);
+          return captured;
+        });
+
+      const astraPriority: ModelSelection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-6.3-astra",
+        options: [
+          { id: "reasoningEffort", value: "high" },
+          { id: "serviceTier", value: "priority" },
+        ],
+      };
+
+      expect(yield* launchWith({ role: "emergency", providerHint: "codex:gpt-6.3-astra" })).toEqual(
+        astraPriority,
+      );
+
+      expect(yield* launchWith({ role: "emergency", providerHint: "codex:gpt-6-luna" })).toEqual(
+        astraPriority,
+      );
+
+      expect(yield* launchWith({ role: "execute", isEmergency: true, providerHint: "" })).toEqual(
+        astraPriority,
+      );
+
+      expect(
+        yield* launchWith(
+          { role: "emergency", providerHint: "" },
+          {
+            defaultModelSelection: defaultNeonSelection,
+            providerInstances: {
+              [ProviderInstanceId.make("codex")]: {
+                driver: ProviderDriverKind.make("codex"),
+                enabled: false,
+                config: {},
+              },
+            },
+          },
+        ),
+      ).toEqual(defaultNeonSelection);
+
+      const customCodexId = ProviderInstanceId.make("codex-alt");
+      expect(
+        yield* launchWith(
+          { role: "emergency", providerHint: "" },
+          {
+            defaultModelSelection: {
+              instanceId: customCodexId,
+              model: "gpt-6-luna",
+              options: [{ id: "serviceTier", value: "default" }],
+            },
+            providerInstances: {
+              [ProviderInstanceId.make("codex")]: {
+                driver: ProviderDriverKind.make("codex"),
+                enabled: false,
+                config: {},
+              },
+              [customCodexId]: {
+                driver: ProviderDriverKind.make("codex"),
+                enabled: true,
+                config: {},
+              },
+            },
+          },
+        ),
+      ).toEqual({
+        ...astraPriority,
+        instanceId: customCodexId,
+      });
+
+      expect(
+        yield* launchWith({ role: "emergency", providerHint: "claudeAgent:claude-opus-5-5" }),
+      ).toEqual({
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-opus-5-5",
+        options: [{ id: "effort", value: "high" }],
+      });
+
+      expect(
+        yield* launchWith({ role: "emergency", providerHint: "antigravity:gemini-4-neon" }),
+      ).toEqual({
+        instanceId: ProviderInstanceId.make("antigravity"),
+        model: "gemini-4-neon",
+        options: [{ id: "thought_level", value: "high" }],
+      });
+
+      expect(
+        yield* launchWith({
+          role: "execute",
+          isEmergency: false,
+          providerHint: "codex:gpt-6.3-astra",
+        }),
+      ).toEqual({
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-6.3-astra",
+        options: [{ id: "serviceTier", value: "default" }],
+      });
+
+      expect(
+        yield* launchWith(
+          { role: "execute", isEmergency: false, providerHint: "" },
+          { defaultModelSelection: astraPriority },
+        ),
+      ).toEqual({
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-6.3-astra",
+        options: [
+          { id: "reasoningEffort", value: "high" },
+          { id: "serviceTier", value: "default" },
+        ],
+      });
+
+      expect(yield* launchWith({ role: "execute", isEmergency: false, providerHint: "" })).toEqual(
+        defaultNeonSelection,
+      );
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "applies emergency model options on reused-thread turns without leaking priority to normal turns",
+  () =>
+    Effect.gen(function* () {
+      const { factory, runner, control, commands, launched, sql } = yield* makeSetup().pipe(
+        Effect.provide(ServerSettingsService.layerTest({})),
+      );
+      yield* runner.tick();
+      const first = (yield* factory.binding(launched[0]!.thread_id))!;
+
+      const queueNext = (input: {
+        leaseId: string;
+        role: string;
+        providerHint: string;
+        isEmergency?: boolean;
+      }) =>
+        Effect.gen(function* () {
+          const current = (yield* factory.binding(first.thread_id))!;
+          const prior = {
+            ...(yield* Authority.readClaim(current)).turn,
+            thread_id: first.thread_id,
+            environment_id: environmentId,
+          };
+          yield* factory.endTurn(current, { ending: "sleep", duration_seconds: 30 });
+          control.claimLeaseId = input.leaseId;
+          control.claim.fencing_token++;
+          control.claim.attempt_num++;
+          control.claim.turn.role = input.role;
+          control.claim.turn.turn_seq++;
+          control.claim.provider_hint = input.providerHint;
+          control.claim.prior_turns = [prior];
+          control.claim.reuse_thread = true;
+          control.claim.task = {
+            ...lease.task,
+            ...(input.isEmergency === undefined ? {} : { is_emergency: input.isEmergency }),
+          };
+          yield* runner.tick();
+          return commands.at(-1);
+        });
+
+      const astraPriority = {
+        instanceId: "codex",
+        model: "gpt-6.3-astra",
+        options: [
+          { id: "reasoningEffort", value: "high" },
+          { id: "serviceTier", value: "priority" },
+        ],
+      };
+
+      expect(
+        yield* queueNext({
+          leaseId: "em-codex",
+          role: "emergency",
+          providerHint: "codex:gpt-6.3-astra",
+        }),
+      ).toMatchObject({
+        type: "message.dispatch",
+        modelSelection: astraPriority,
+      });
+
+      // Persist the emergency priority selection on the thread projection to verify normal reuse resets it.
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.modelSelection', json(${JSON.stringify(astraPriority)}))
+        WHERE thread_id = ${first.thread_id}`;
+
+      expect(
+        yield* queueNext({
+          leaseId: "normal-unhinted-after-em",
+          role: "execute",
+          isEmergency: false,
+          providerHint: "",
+        }),
+      ).toMatchObject({
+        type: "message.dispatch",
+        modelSelection: {
+          instanceId: "codex",
+          model: "gpt-6.3-astra",
+          options: [
+            { id: "reasoningEffort", value: "high" },
+            { id: "serviceTier", value: "default" },
+          ],
+        },
+      });
+
+      expect(
+        yield* queueNext({
+          leaseId: "em-unset",
+          role: "execute",
+          isEmergency: true,
+          providerHint: "",
+        }),
+      ).toMatchObject({
+        type: "message.dispatch",
+        modelSelection: astraPriority,
+      });
+
+      expect(
+        yield* queueNext({
+          leaseId: "em-claude",
+          role: "emergency",
+          providerHint: "claudeAgent:claude-opus-5-5",
+        }),
+      ).toMatchObject({
+        type: "message.dispatch",
+        modelSelection: {
+          instanceId: "claudeAgent",
+          model: "claude-opus-5-5",
+          options: [{ id: "effort", value: "high" }],
+        },
+      });
+
+      expect(
+        yield* queueNext({
+          leaseId: "normal-codex",
+          role: "execute",
+          isEmergency: false,
+          providerHint: "codex:gpt-6.3-astra",
+        }),
+      ).toMatchObject({
+        type: "message.dispatch",
+        modelSelection: {
+          instanceId: "codex",
+          model: "gpt-6.3-astra",
+          options: [{ id: "serviceTier", value: "default" }],
+        },
+      });
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
