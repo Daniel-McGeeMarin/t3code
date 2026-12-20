@@ -579,28 +579,31 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
           updatedAt: t.updated_at ?? data.value.generated_at ?? now,
           revision: t.revision ?? null,
         };
-        if (domain === "factory" && allLinks.length === 0 && gatedIds.has(t.id)) {
-          gatedTasks.push(taskRow);
-        } else if (
+        const gated = domain === "factory" && allLinks.length === 0 && gatedIds.has(t.id);
+        if (gated) gatedTasks.push(taskRow);
+        // A lineup seat can precede its thread or point to a disconnected machine.
+        if (domain === "factory" && data.value.lockedIds.has(t.id) && t.status !== "done") {
+          readyTasks.push(taskRow);
+          continue;
+        }
+        if (gated || allLinks.length > 0) continue;
+        if (
           domain === "factory" &&
-          (data.value.lockedIds.has(t.id) ||
-            ((!data.value.factory || data.value.factory.nodes.get(t.id)?.display.runnable) &&
-              active &&
-              t.status !== "snoozed" &&
-              t.status !== "blocked" &&
-              t.kind !== "incident" &&
-              t.kind !== "errand" &&
-              !blocked.has(t.id) &&
-              (Boolean(t.crammed_at || t.queue_top_at) ||
-                (t.triage_state !== "intake" &&
-                  t.kind !== "goal" &&
-                  (t.status === "open" || t.status === "ready" || t.status === "active"))))) &&
-          allLinks.length === 0
+          (!data.value.factory || data.value.factory.nodes.get(t.id)?.display.runnable) &&
+          active &&
+          t.status !== "snoozed" &&
+          t.status !== "blocked" &&
+          t.kind !== "incident" &&
+          t.kind !== "errand" &&
+          !blocked.has(t.id) &&
+          (Boolean(t.crammed_at || t.queue_top_at) ||
+            (t.triage_state !== "intake" &&
+              t.kind !== "goal" &&
+              (t.status === "open" || t.status === "ready" || t.status === "active")))
         ) {
           readyTasks.push(taskRow);
         } else if (
           domain === "personal" &&
-          allLinks.length === 0 &&
           active &&
           t.status !== "snoozed" &&
           t.status !== "blocked" &&

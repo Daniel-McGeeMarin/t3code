@@ -1863,18 +1863,54 @@ describe("Focus", () => {
       ]);
     });
 
+    it.each([a, b])("fills a locked seat before its thread arrives on %s", (environmentId) => {
+      const thread = shell("attempt", environmentId);
+      const input = {
+        now,
+        threads: [],
+        servers: [
+          live({
+            ...board(),
+            taskLinks: [
+              {
+                ...link("attempt", "p2"),
+                environmentId,
+                nodeId: "job",
+                domain: "factory" as const,
+                phase: "working" as const,
+              },
+            ],
+            readyTasks: [{ ...ready("job", "p2"), autonomy: "auto" as const, runnable: false }],
+          }),
+        ],
+      };
+      expect(selectFocus(input).shelves.waiting.rows).toEqual([]);
+      const roster = lockedRoster("node:job");
+      const pending = selectFocus({ ...input, roster });
+      expect(pending.roster.filled).toBe(1);
+      expect(pending.shelves.now.rows).toMatchObject([
+        { kind: "task", nodeId: "job", badgeKind: "queued", slot: 1 },
+      ]);
+      const launched = selectFocus({ ...input, roster, allThreads: [thread] });
+      expect(launched.roster.filled).toBe(1);
+      expect(launched.shelves.now.rows).toMatchObject([{ kind: "thread", thread, slot: 1 }]);
+      expect(launched.shelves.waiting.rows).toEqual([]);
+    });
+
     it("retains a finished lock from older shells until explicit unlock, even when settled", () => {
       const member = { ...shell("finished", a, false), settledAt: now };
       const servers = [
         live({
           ...board(),
           taskLinks: [{ ...link("finished", "p2"), domain: "factory", phase: "completed" }],
+          readyTasks: [ready("finished", "p2")],
         }),
       ];
       const input = { servers, threads: [], allThreads: [member], now };
       const locked = addToRoster(lineup, "node:finished");
       const before = selectFocus({ ...input, roster: locked });
       expect(before.shelves.now.rows).toMatchObject([{ taskCompleted: true, inRoster: true }]);
+      expect(before.shelves.waiting.rows).toEqual([]);
       expect(before.settled).toEqual([]);
       const after = selectFocus({ ...input, roster: removeFromRoster(locked, "node:finished") });
       expect(after.roster.emptySlots).toBe(4);
@@ -1884,10 +1920,13 @@ describe("Focus", () => {
       for (const hidden of [
         { ...member, archivedAt: now },
         { ...member, deletedAt: now },
-      ])
-        expect(selectFocus({ ...input, roster: locked, allThreads: [hidden] }).roster.filled).toBe(
-          0,
-        );
+      ]) {
+        for (const roster of [locked, lineup]) {
+          const view = selectFocus({ ...input, roster, allThreads: [hidden] });
+          expect(view.roster.filled).toBe(0);
+          expect(view.shelves.waiting.rows).toEqual([]);
+        }
+      }
     });
 
     it("keeps every unlocked candidate in Queue until Fill, even when a higher priority blocker arrives", () => {

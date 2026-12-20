@@ -3547,6 +3547,48 @@ it.effect.each(["active", "cancelling"] as const)(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("keeps unfinished lineup tasks available before a linked thread exists", () =>
+  Effect.gen(function* () {
+    const running = {
+      id: "job",
+      title: "Build",
+      state: "running",
+      autonomy: "auto",
+      active_agent: {
+        thread_id: "launching",
+        environment_id: environmentId,
+        turn_id: "turn",
+        turn_seq: 1,
+        role: "execute",
+      },
+    };
+    const url = yield* serveFactory((req) => {
+      const send = HttpServerResponse.jsonUnsafe;
+      if (req.url !== "/v1/board") return send({}, { status: 404 });
+      return send({
+        lineup: { task_ids: ["job", "intake", "past"] },
+        tasks: [
+          { id: "intake", title: "Intake", state: "unstarted" },
+          { id: "past", title: "Finished", state: "done" },
+        ],
+        running: [running],
+        needsYou: [],
+        lanes: [],
+      });
+    });
+    const client = new FactoryClient(url, "worker");
+    const factory = yield* Authority.make(client, environmentId, 1, environmentId, client);
+    const { ops } = yield* setup.pipe(Effect.provideService(Authority.FactoryAuthority, factory));
+    const strip = yield* ops.strip();
+    expect(isBoard(strip)).toBe(true);
+    expect(strip.taskLinks).toContainEqual(
+      expect.objectContaining({ nodeId: "job", threadId: "launching" }),
+    );
+    expect(strip.readyTasks?.map((row) => row.nodeId).sort()).toEqual(["intake", "job"]);
+    expect(strip.readyTasks?.find((row) => row.nodeId === "job")?.autonomy).toBe("auto");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect(
   "joins paged Factory work with personal goals and sends revision-checked operator actions",
   () =>

@@ -1088,10 +1088,20 @@ export function selectFocus(input: {
   const planning = new Set<string>();
   const tasks = new Map<string, NonNullable<FactoryOpsStrip["taskLinks"]>[number]>();
   const linkedNodeIds = new Set<string>();
+  const representedThreadNodeIds = new Set<string>();
   for (const s of input.servers) {
     const { board, environmentId } = s;
     if (!board || board.environmentId !== environmentId) continue;
-    for (const t of board.taskLinks ?? []) linkedNodeIds.add(t.nodeId);
+    for (const link of board.taskLinks ?? []) {
+      linkedNodeIds.add(link.nodeId);
+      if (link.primary === false) continue;
+      const key = scopedThreadKey({
+        environmentId: taskLinkEnvironmentId(board, link),
+        threadId: link.threadId,
+      });
+      // Known threads own the seat even when settled, archived or deleted.
+      if (known.has(key) || listed.has(key)) representedThreadNodeIds.add(link.nodeId);
+    }
   }
   const shipping = new Set<string>();
   const reviewRequests = new Set<string>();
@@ -1145,7 +1155,6 @@ export function selectFocus(input: {
       if (input.environmentId && linkEnv !== input.environmentId) continue;
       const key = scopedThreadKey({ environmentId: linkEnv, threadId: t.threadId });
       if (!tasks.has(key) || linkEnv === environmentId) tasks.set(key, t);
-      linkedNodeIds.add(t.nodeId);
       // Completed links may only be present in the older, settled shell pages.
       if (t.phase === "completed") {
         const thread = known.get(key);
@@ -1378,7 +1387,9 @@ export function selectFocus(input: {
       const gates = new Set(s.status === "live" ? board.gatedTasks : undefined);
       for (const task of [...gates, ...(board.readyTasks ?? [])]) {
         if (task.domain === "personal") continue;
-        if (linkedNodeIds.has(task.nodeId) || seenTasks.has(task.nodeId)) continue;
+        const rosterKey = taskRosterKey(task.nodeId);
+        if (seenTasks.has(task.nodeId) || representedThreadNodeIds.has(task.nodeId)) continue;
+        if (linkedNodeIds.has(task.nodeId) && !lockedKeys.has(rosterKey)) continue;
         seenTasks.add(task.nodeId);
         const gated = gates.has(task);
         const priority = focusPriority(task.priority);
@@ -1393,7 +1404,7 @@ export function selectFocus(input: {
           ...(task.runnable !== undefined ? { runnable: task.runnable } : {}),
           environmentId,
           nodeId: task.nodeId,
-          rosterKey: taskRosterKey(task.nodeId),
+          rosterKey,
           inRoster: false,
           title: task.title,
           ...(task.landmark ? { landmark: task.landmark } : {}),
