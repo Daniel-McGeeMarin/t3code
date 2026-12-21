@@ -39,14 +39,26 @@ export const FactoryToolkit = Toolkit.make(
   Tool.make("t3_factory_task_update", {
     ...shared,
     description:
-      "Update a Factory task by taskId. On enrollment set title, priority, repo, brief and acceptance. Omit unchanged fields.",
+      "Update a Factory task by taskId. On enrollment set title, priority, repo, brief and acceptance. Omit unchanged fields. Pass depends_on in its own operator call to replace blockers atomically.",
     parameters: Inputs.TaskEditInput,
   }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("t3_factory_task_edit", {
     ...shared,
     description:
-      "Patch a Factory task, including its release wait or emergency_phase (contained or non_fire). Omit fields to leave them unchanged.",
+      "Patch a Factory task, including release wait or emergency_phase (contained or non_fire). Omit fields to leave them unchanged. Pass depends_on in its own operator call to replace blockers atomically.",
     parameters: Inputs.TaskEditInput,
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("t3_factory_reparent_dependencies", {
+    ...shared,
+    description:
+      "Operator only. Atomically move all live task dependencies and task waits from fromTaskId onto toTaskId, rejecting cycles.",
+    parameters: Inputs.ReparentDependenciesInput,
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("t3_factory_merge_tasks", {
+    ...shared,
+    description:
+      "Operator only. Atomically reparent live dependents from absorbedTaskId onto dominantTaskId, optionally inherit non-cyclic blockers, record absorbed provenance and close absorbedTaskId as duplicate_of.",
+    parameters: Inputs.MergeTasksInput,
   }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("t3_factory_task_wake", {
     ...shared,
