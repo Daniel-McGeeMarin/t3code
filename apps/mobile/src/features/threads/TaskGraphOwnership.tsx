@@ -147,7 +147,9 @@ export function useProgressDetail() {
                   ? gt`Evicted from queue`
                   : stage === "superseded"
                     ? gt`Superseded`
-                    : null;
+                    : stage === "awaiting_review"
+                      ? gt`Awaiting review`
+                      : null;
     const attempt =
       task.attemptNum && (full || task.attemptNum > 1)
         ? gt`Attempt ${{ number: task.attemptNum }}`

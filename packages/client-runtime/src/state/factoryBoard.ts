@@ -171,6 +171,10 @@ export const turnEndingName: Record<FactoryTurnEnding, string> = {
   handoff: "Handed off",
   sleep: "Slept",
   needs_human: "Asked you",
+  approve: "Approved",
+  repair: "Changes requested",
+  redesign: "Redesign requested",
+  escalate_human: "Escalated to you",
   superseded: "Superseded",
 };
 

@@ -32,6 +32,7 @@ export const laneName: Record<Lane, string> = {
 const stageName: Record<NonNullable<Task["deliveryStage"]>, string> = {
   intent: "Ship intent",
   pr_verified: "PR verified",
+  awaiting_review: "Awaiting review",
   enqueue_pending: "Queueing",
   enqueued: "In merge queue",
   merged: "Merged",

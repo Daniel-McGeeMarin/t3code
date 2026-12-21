@@ -129,6 +129,27 @@ const makeToolsHarness = Effect.fnUntraced(function* (options?: { operator?: boo
   return { tools, requests, control, bind };
 });
 
+it("requires reproducible review findings, structural evidence and a valid escalation", () => {
+  const accepts = Schema.is(AgentTools.TurnEndInput);
+  const finding = { file: "src/check.ts", line: 3, repro: "Run checks", fix_plan: "Restore guard" };
+  expect(accepts({ ending: "repair" })).toBe(false);
+  expect(accepts({ ending: "repair", findings: [] })).toBe(false);
+  for (const field of Object.keys(finding)) {
+    const incomplete = { ...finding, [field]: undefined };
+    expect(accepts({ ending: "repair", finding: incomplete })).toBe(false);
+    expect(accepts({ ending: "repair", findings: [finding, incomplete] })).toBe(false);
+  }
+  for (const line of [0, -1, 1.5])
+    expect(accepts({ ending: "repair", finding: { ...finding, line } })).toBe(false);
+  expect(accepts({ ending: "repair", finding: { ...finding, severity: "p2" } })).toBe(false);
+  expect(accepts({ ending: "redesign", structural_smell: "dual writers" })).toBe(false);
+  expect(accepts({ ending: "redesign", smell_evidence: "both write" })).toBe(false);
+  expect(accepts({ ending: "escalate_human", escalation_category: "product_call" })).toBe(false);
+  expect(accepts({ ending: "escalate_human", escalation_category: "other", question: "OK?" })).toBe(
+    false,
+  );
+});
+
 it("validates depends_on, reparent_dependencies, and merge_tasks MCP schemas", () => {
   const acceptsEdit = Schema.is(AgentTools.TaskEditInput);
   expect(acceptsEdit({ taskId: "task-a", depends_on: [] })).toBe(true);
