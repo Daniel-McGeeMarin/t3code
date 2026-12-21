@@ -22,7 +22,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { taskWait } from "./FactoryClient.ts";
 import { digest } from "./BoardProjection.ts";
 import * as Operations from "./Operations.ts";
-import { humanMessage, invalid } from "./ThreadLedger.ts";
+import { FactoryError, humanMessage, invalid } from "./ThreadLedger.ts";
 import { isFactoryManagerThread } from "./FactoryManagerPrompt.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 
@@ -135,7 +135,40 @@ export const TaskEditInput = Schema.Struct({
   wait_for: optional(Schema.NullOr(waitFor)),
   starter_turn: optional(starter),
   auto_start: optional(Schema.Boolean),
-});
+  depends_on: optional(Schema.Array(taskId)),
+}).check(
+  Schema.makeFilter((input) => {
+    if (input.depends_on === undefined) return true;
+    if (input.depends_on.includes(input.taskId)) return "A task cannot depend on itself.";
+    const otherFields = Object.keys(input).filter(
+      (key) => key !== "taskId" && key !== "expected_revision" && key !== "depends_on",
+    );
+    return (
+      otherFields.length === 0 ||
+      "Edit depends_on in its own call (without other patch fields) so dependency updates stay atomic."
+    );
+  }),
+);
+export const ReparentDependenciesInput = Schema.Struct({
+  fromTaskId: taskId,
+  toTaskId: taskId,
+}).check(
+  Schema.makeFilter(
+    (input) => input.fromTaskId !== input.toTaskId || "fromTaskId and toTaskId must differ.",
+  ),
+);
+export const MergeTasksInput = Schema.Struct({
+  dominantTaskId: taskId,
+  absorbedTaskId: taskId,
+  reason: text,
+  inheritBlockers: optional(Schema.Boolean),
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      input.dominantTaskId !== input.absorbedTaskId ||
+      "dominantTaskId and absorbedTaskId must differ.",
+  ),
+);
 export const TaskWakeInput = Schema.Struct({ taskId, message: text });
 export const TaskInterveneInput = Schema.Struct({
   taskId,
@@ -212,6 +245,17 @@ function changeRoster(
   }
 }
 
+function explainDependencyError(action: string) {
+  return (err: FactoryError) =>
+    err.status === 422 && err.code === "constraint"
+      ? new FactoryError({
+          status: err.status,
+          code: err.code,
+          message: `${action} rejected: ${err.message} (likely a dependency cycle, self-dependency, or unknown blocker task).`,
+        })
+      : err;
+}
+
 function describe(factoryRoster: FactoryRosterSettings) {
   const { locked, queuePinned = [], size } = factoryRoster;
   return {
@@ -250,6 +294,17 @@ export const make = Effect.gen(function* () {
     if (binding) yield* factory.requireOwned(binding);
     const client = binding ? factory.client : yield* factory.operator;
     return { factory, binding, client, proof: binding ? leaseProof(binding) : {} };
+  });
+  const operatorOnly = Effect.fn("Factory.operatorOnly")(function* (caller: ThreadId) {
+    const factory = yield* configured;
+    if (yield* factory.binding(caller))
+      return yield* new FactoryError({
+        status: 403,
+        code: "forbidden",
+        message:
+          "Leased turns cannot modify task dependencies, reparent dependencies, or merge tasks. Use an operator chat or request a founder override.",
+      });
+    return yield* factory.operator;
   });
   const lineup = Effect.fn("Factory.lineup")(function* (
     caller: ThreadId,
@@ -293,11 +348,50 @@ export const make = Effect.gen(function* () {
     caller: ThreadId,
     input: typeof TaskEditInput.Type,
   ) {
-    const { taskId, expected_revision, ...patch } = input;
+    const { taskId, expected_revision, depends_on, ...patch } = input;
+    if (depends_on !== undefined) {
+      if (Object.keys(patch).length > 0)
+        return yield* invalid(
+          "Edit depends_on in its own call (without other patch fields) so dependency updates stay atomic.",
+        );
+      if (depends_on.includes(taskId)) return yield* invalid("A task cannot depend on itself.");
+      const operator = yield* operatorOnly(caller);
+      const revision =
+        expected_revision ?? (yield* operator.inspectTask(taskId, "summary")).revision;
+      if (!revision) return yield* invalid("Missing task revision.");
+      return yield* operator
+        .dependencies(taskId, {
+          expected_revision: revision,
+          depends_on: [...new Set(depends_on)],
+        })
+        .pipe(Effect.mapError(explainDependencyError("Dependency update")));
+    }
     const { client, proof } = yield* writer(caller);
     const revision = expected_revision ?? (yield* client.inspectTask(taskId, "summary")).revision;
     if (!revision) return yield* invalid("Missing task revision.");
     return yield* client.editTask(taskId, { ...patch, expected_revision: revision, ...proof });
+  });
+  const reparentDependencies = Effect.fn("Factory.reparentDependencies")(function* (
+    caller: ThreadId,
+    { fromTaskId, toTaskId }: typeof ReparentDependenciesInput.Type,
+  ) {
+    const operator = yield* operatorOnly(caller);
+    return yield* operator
+      .reparentDependencies(fromTaskId, { to_task_id: toTaskId })
+      .pipe(Effect.mapError(explainDependencyError("Reparent dependencies")));
+  });
+  const mergeTasks = Effect.fn("Factory.mergeTasks")(function* (
+    caller: ThreadId,
+    { dominantTaskId, absorbedTaskId, reason, inheritBlockers }: typeof MergeTasksInput.Type,
+  ) {
+    const operator = yield* operatorOnly(caller);
+    return yield* operator
+      .mergeTasks(dominantTaskId, {
+        absorbed_task_id: absorbedTaskId,
+        reason,
+        ...(inheritBlockers !== undefined ? { inherit_blockers: inheritBlockers } : {}),
+      })
+      .pipe(Effect.mapError(explainDependencyError("Merge tasks")));
   });
   const wakeTask = Effect.fn("Factory.taskWake")(function* (
     caller: ThreadId,
@@ -385,6 +479,8 @@ export const make = Effect.gen(function* () {
     listTasks,
     inspectTask,
     editTask,
+    reparentDependencies,
+    mergeTasks,
     wakeTask,
     interveneTask,
     createTask,
