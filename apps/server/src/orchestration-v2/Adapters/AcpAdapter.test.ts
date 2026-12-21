@@ -761,57 +761,390 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("resends a resumable outcome failure's prompt once before failing the turn", () =>
-    Effect.gen(function* () {
-      const notFound = {
-        class: "provider_error",
-        message: "Requested entity was not found.",
-        code: "NOT_FOUND",
-        retryable: true,
-      } as const;
-      const promptTexts: Array<string> = [];
-      let checks = 0;
-      const watchedChecks: Array<unknown> = [];
-      const turnStarts: Array<unknown> = [];
-      const acp = yield* openAcpHarness({
-        flavor: {
-          steersWithPrompt: () => true,
-          watchPromptOutcome: (_sessionId, turnStart) =>
-            Effect.sync(() => {
-              const outcome =
-                ++checks === 2
-                  ? undefined
-                  : {
-                      failure: notFound,
-                      threadDisposition: "reusable" as const,
-                      resumeWith: "continue",
-                    };
-              const check = () => Effect.succeed(outcome);
-              watchedChecks.push(check);
-              turnStarts.push(turnStart);
-              return check;
-            }),
-        },
-        runtime: {
-          onPrompt: (payload) =>
-            Effect.sync(() => {
+  it.effect(
+    "resends a resumable outcome failure with bounded interruptible backoff (2s, 10s) up to twice per turn",
+    () =>
+      Effect.gen(function* () {
+        const notFound = {
+          class: "provider_error",
+          message: "Requested entity was not found.",
+          code: "NOT_FOUND",
+          retryable: true,
+        } as const;
+        const promptTexts: Array<string> = [];
+        // Check 2 recovers turn 1; checks 3-5 cap turn 2; check 6 tests Stop in backoff;
+        // check 7 blocks so Stop arrives before the outcome check resolves.
+        let checks = 0;
+        const watchedChecks: Array<unknown> = [];
+        const turnStarts: Array<unknown> = [];
+        const check7Started = yield* Deferred.make<void>();
+        const releaseCheck7 = yield* Deferred.make<void>();
+        const turn4Cancelled = yield* Deferred.make<void>();
+        const acp = yield* openAcpHarness({
+          flavor: {
+            steersWithPrompt: () => true,
+            restartRuntimeAfterInterrupt: true,
+            watchPromptOutcome: (_sessionId, turnStart) =>
+              Effect.sync(() => {
+                const call = ++checks;
+                const outcome =
+                  call === 2
+                    ? undefined
+                    : {
+                        failure: notFound,
+                        threadDisposition: "reusable" as const,
+                        resumeWith: "continue",
+                      };
+                const check = () =>
+                  call === 7
+                    ? Deferred.succeed(check7Started, undefined).pipe(
+                        Effect.andThen(Deferred.await(releaseCheck7)),
+                        Effect.as(outcome),
+                      )
+                    : Effect.succeed(outcome);
+                watchedChecks.push(check);
+                turnStarts.push(turnStart);
+                return check;
+              }),
+          },
+          runtime: {
+            onCancel: () =>
+              checks >= 7
+                ? Deferred.succeed(turn4Cancelled, undefined).pipe(Effect.asVoid)
+                : Effect.void,
+            onPrompt: Effect.fn("outcomeBackoff.onPrompt")(function* (payload, _o, ctrl) {
               promptTexts.push(promptText(payload));
+              // Emit a warning chunk on turn 2's first retry to verify retry attempt numbering
+              // does not reset from 2 back to 1 after output clears the active retry banner.
+              if (promptTexts.length === 4) {
+                yield* ctrl.emitSessionUpdate(u.msg("⚠ transient warning"));
+              }
               return END_TURN;
             }),
-        },
-      });
-      assert.equal((yield* acp.thread.turn("turn 1")).terminal.status, "completed");
-      assert.deepEqual(promptTexts.slice(1), ["continue"]);
-      assert.deepEqual(
-        acp.items().flatMap((i) => (i.type === "error" && i.retry !== undefined ? [i.title] : [])),
-        ["Provider retry", "Provider recovered"],
-      );
-      const t2 = yield* acp.thread.turn("turn 2");
-      assert.equal(t2.terminal.status, "failed");
-      assert.deepEqual(t2.terminal.failure, notFound);
-      assert.deepEqual(promptTexts.slice(3), ["continue"], "a turn resumes only once");
-      assert.deepEqual(turnStarts, [undefined, watchedChecks[0], undefined, watchedChecks[2]]);
-    }).pipe(Effect.provide(layerTest)),
+          },
+        });
+        const retryTitlesFor = (turnId: string | undefined) =>
+          acp
+            .items()
+            .flatMap((i) =>
+              turnId !== undefined &&
+              i.providerTurnId === turnId &&
+              i.type === "error" &&
+              i.retry !== undefined
+                ? [i.title]
+                : [],
+            );
+
+        // Turn 1: fails initial prompt, waits 2s, resends "continue", and recovers.
+        const t1 = yield* acp.thread.startTurn("turn 1");
+        yield* TestClock.adjust("1999 millis");
+        assert.equal(promptTexts.length, 1, "first retry must wait the full 2s backoff");
+        yield* TestClock.adjust("1 millis");
+        const t1Term = yield* t1.awaitTerminal();
+        assert.equal(t1Term.status, "completed");
+        assert.deepEqual(promptTexts.slice(1), ["continue"]);
+        assert.deepEqual(retryTitlesFor(yield* t1.providerTurnId), [
+          "Provider retry",
+          "Provider recovered",
+        ]);
+
+        // Turn 2: fails initial prompt + 2s retry + 10s retry, then fails after 2 attempts.
+        const t2 = yield* acp.thread.startTurn("turn 2");
+        yield* TestClock.adjust("1999 millis");
+        assert.equal(promptTexts.length, 3, "turn 2 first retry must wait 2s");
+        yield* TestClock.adjust("1 millis");
+        assert.equal(promptTexts.length, 4, "turn 2 sends first continue at 2s");
+        yield* TestClock.adjust("9999 millis");
+        assert.equal(promptTexts.length, 4, "turn 2 second retry must wait the full 10s backoff");
+        yield* TestClock.adjust("1 millis");
+        const t2Term = yield* t2.awaitTerminal();
+        assert.equal(t2Term.status, "failed");
+        assert.deepEqual(t2Term.failure, notFound);
+        const t2Id = yield* t2.providerTurnId;
+        assert.deepEqual(
+          acp.items().flatMap((i) =>
+            i.providerTurnId === t2Id &&
+            i.type === "error" &&
+            i.status === "running" &&
+            i.retry !== undefined
+              ? [
+                  {
+                    attempt: i.retry.attempt,
+                    maxAttempts: i.retry.maxAttempts,
+                    retryDelayMs: i.retry.retryDelayMs,
+                  },
+                ]
+              : [],
+          ),
+          [
+            { attempt: 1, maxAttempts: 2, retryDelayMs: 2_000 },
+            { attempt: 2, maxAttempts: 2, retryDelayMs: 10_000 },
+          ],
+          "retry attempt numbering must persist across intermediate output chunks",
+        );
+        assert.deepEqual(
+          promptTexts.slice(3),
+          ["continue", "continue"],
+          "a turn resumes at most twice with backoff and never resets count on steered resumes",
+        );
+        assert.deepEqual(turnStarts, [
+          undefined,
+          watchedChecks[0],
+          undefined,
+          watchedChecks[2],
+          watchedChecks[2],
+        ]);
+
+        // Turn 3: interrupting during backoff stops immediately without sending a delayed resume.
+        const t3 = yield* acp.thread.startTurn("turn 3");
+        yield* TestClock.adjust("500 millis");
+        assert.equal(promptTexts.length, 6);
+        yield* t3.interrupt({ requestRuntimeRestart: true });
+        assert.equal((yield* t3.awaitTerminal()).status, "interrupted");
+        yield* TestClock.adjust("15 seconds");
+        assert.equal(
+          promptTexts.length,
+          6,
+          "an interrupted backoff must not send a delayed resume prompt",
+        );
+
+        // Turn 4: Stop arriving while the async outcome check is blocked must finalize as
+        // interrupted once the check resolves, instead of scheduling a retry fiber and hanging.
+        const t4 = yield* acp.thread.startTurn("turn 4");
+        yield* Deferred.await(check7Started);
+        const stop4 = yield* Effect.forkChild(t4.interrupt({ requestRuntimeRestart: true }));
+        yield* Deferred.await(turn4Cancelled);
+        yield* Deferred.succeed(releaseCheck7, undefined);
+        yield* Fiber.join(stop4);
+        assert.equal((yield* t4.awaitTerminal()).status, "interrupted");
+        assert.deepEqual(
+          retryTitlesFor(yield* t4.providerTurnId),
+          [],
+          "Stop during an in-flight outcome check must not emit a retry item",
+        );
+        yield* TestClock.adjust("15 seconds");
+        assert.equal(
+          promptTexts.length,
+          7,
+          "Stop during an in-flight outcome check must not schedule a delayed resume prompt",
+        );
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "checks watchPromptOutcome on ACP wake-turns and auto-resumes hidden failures instead of silently completing",
+    () =>
+      Effect.gen(function* () {
+        const invalidArgument = {
+          class: "provider_error",
+          message: "Request contains an invalid argument.",
+          code: "INVALID_ARGUMENT",
+          retryable: true,
+        } as const;
+        const promptTexts: Array<string> = [];
+        // In-memory step log mirroring AntigravityTurnOutcome's newest-row + verified-index query.
+        type StepKind = "user" | "planner" | "invalid_argument" | "quota";
+        const stepLog: Array<StepKind> = [];
+        const baselines = new WeakMap<
+          object,
+          { readonly startIndex: number; lastVerifiedIndex: number }
+        >();
+        const acp = yield* openAcpHarness({
+          continuation: true,
+          flavor: {
+            deferFinalizeForBackgroundWork: true,
+            enablePostSettleContinuation: true,
+            steersWithPrompt: () => true,
+            watchPromptOutcome: (_sessionId, turnStart, watchOptions) =>
+              Effect.sync(() => {
+                const after =
+                  watchOptions?.afterCheck === undefined
+                    ? undefined
+                    : baselines.get(watchOptions.afterCheck);
+                const startIndex = after?.lastVerifiedIndex ?? stepLog.length - 1;
+                const turnStartBaseline =
+                  turnStart === undefined ? undefined : baselines.get(turnStart);
+                const turnStartIndex =
+                  turnStartBaseline !== undefined && turnStartBaseline.startIndex <= startIndex
+                    ? turnStartBaseline.startIndex
+                    : startIndex;
+                const baseline = { startIndex, lastVerifiedIndex: startIndex };
+                const check = () =>
+                  Effect.sync(() => {
+                    const lastIdx = stepLog.length - 1;
+                    if (lastIdx <= startIndex) return undefined;
+                    const last = stepLog[lastIdx]!;
+                    const reachedModel = stepLog
+                      .slice(turnStartIndex + 1)
+                      .some((step) => step === "planner");
+                    if (last === "invalid_argument") {
+                      return reachedModel
+                        ? {
+                            failure: invalidArgument,
+                            threadDisposition: "reusable" as const,
+                            resumeWith: "continue",
+                          }
+                        : {
+                            failure: { ...invalidArgument, retryable: false },
+                            threadDisposition: "reusable" as const,
+                          };
+                    }
+                    if (last === "quota") {
+                      return {
+                        failure: {
+                          class: "usage_limit" as const,
+                          message: "Quota exhausted.",
+                          code: "RESOURCE_EXHAUSTED",
+                          retryable: true,
+                        },
+                        threadDisposition: "reusable" as const,
+                      };
+                    }
+                    baseline.lastVerifiedIndex = Math.max(baseline.lastVerifiedIndex, lastIdx);
+                    return undefined;
+                  });
+                baselines.set(check, baseline);
+                return check;
+              }),
+          },
+          runtime: {
+            onPrompt: (payload) =>
+              Effect.sync(() => {
+                promptTexts.push(promptText(payload));
+                stepLog.push("user", "planner");
+                return END_TURN;
+              }),
+          },
+        });
+
+        assert.equal((yield* acp.thread.turn("turn 1")).terminal.status, "completed");
+
+        // Background wake writes planner + INVALID_ARGUMENT before continuation starts.
+        stepLog.push("planner", "invalid_argument");
+        yield* acp.controller().emitSessionUpdate(u.msg("⚠ INVALID_ARGUMENT (code 400)"));
+        assert.lengthOf(acp.offers, 1);
+
+        const t2 = yield* acp.thread.startTurn("Background task completed.", acp.continuation);
+        yield* TestClock.adjust("3 seconds");
+        assert.equal(promptTexts.length, 1, "wake-turn auto-resume must wait the 2s backoff");
+        yield* TestClock.adjust("2 seconds");
+        assert.equal((yield* t2.awaitTerminal()).status, "completed");
+        assert.deepEqual(promptTexts.slice(1), ["continue"]);
+
+        // An intervening user turn appends newer clean steps while wake traffic is buffered;
+        // capturing the wake outcome pre-dispatch prevents the user turn from masking the error.
+        stepLog.push("planner", "invalid_argument");
+        yield* acp.controller().emitSessionUpdate(u.msg("⚠ INVALID_ARGUMENT (code 400)"));
+        assert.equal(
+          (yield* acp.thread.turn("User turn won the continuation race.")).terminal.status,
+          "completed",
+        );
+
+        const t4 = yield* acp.thread.startTurn("Background task completed.", acp.continuation);
+        yield* TestClock.adjust("3 seconds");
+        assert.equal(promptTexts.length, 3, "buffered wake auto-resume must wait the 2s backoff");
+        yield* TestClock.adjust("2 seconds");
+        assert.equal((yield* t4.awaitTerminal()).status, "completed");
+        assert.equal(promptTexts[3], "continue");
+
+        // A wake-turn with a non-resumable hidden failure fails instead of silently completing.
+        stepLog.push("planner", "quota");
+        yield* acp.controller().emitSessionUpdate(u.msg("⚠ RESOURCE_EXHAUSTED (code 429)"));
+        const t5 = yield* acp.thread.startTurn("Background task completed.", acp.continuation);
+        yield* TestClock.adjust("3 seconds");
+        const t5Term = yield* t5.awaitTerminal();
+        assert.equal(t5Term.status, "failed");
+        assert.equal(t5Term.failure?.code, "RESOURCE_EXHAUSTED");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "checks watchPromptOutcome before deferred finalize when a fast wake fails inside a held turn",
+    () =>
+      Effect.gen(function* () {
+        const invalidArgument = {
+          class: "provider_error",
+          message: "Request contains an invalid argument.",
+          code: "INVALID_ARGUMENT",
+          retryable: true,
+        } as const;
+        const promptTexts: Array<string> = [];
+        type StepKind = "user" | "planner" | "invalid_argument";
+        const stepLog: Array<StepKind> = [];
+        const baselines = new WeakMap<
+          object,
+          { readonly startIndex: number; lastVerifiedIndex: number }
+        >();
+        const acp = yield* openAcpHarness({
+          continuation: true,
+          flavor: {
+            deferFinalizeForBackgroundWork: true,
+            enablePostSettleContinuation: true,
+            steersWithPrompt: () => true,
+            hasPendingReply: () => Effect.succeed(false),
+            extractBackgroundTaskId: (toolCall) =>
+              toolCall.toolCallId === "bg-tool-1" ? "bg-task-1" : undefined,
+            watchPromptOutcome: (_sessionId, turnStart, watchOptions) =>
+              Effect.sync(() => {
+                const after =
+                  watchOptions?.afterCheck === undefined
+                    ? undefined
+                    : baselines.get(watchOptions.afterCheck);
+                const startIndex = after?.lastVerifiedIndex ?? stepLog.length - 1;
+                const turnStartBaseline =
+                  turnStart === undefined ? undefined : baselines.get(turnStart);
+                const turnStartIndex =
+                  turnStartBaseline !== undefined && turnStartBaseline.startIndex <= startIndex
+                    ? turnStartBaseline.startIndex
+                    : startIndex;
+                const baseline = { startIndex, lastVerifiedIndex: startIndex };
+                const check = () =>
+                  Effect.sync(() => {
+                    const lastIdx = stepLog.length - 1;
+                    if (lastIdx <= startIndex) return undefined;
+                    const last = stepLog[lastIdx]!;
+                    const reachedModel = stepLog
+                      .slice(turnStartIndex + 1)
+                      .some((step) => step === "planner");
+                    if (last === "invalid_argument" && reachedModel) {
+                      return {
+                        failure: invalidArgument,
+                        threadDisposition: "reusable" as const,
+                        resumeWith: "continue",
+                      };
+                    }
+                    baseline.lastVerifiedIndex = Math.max(baseline.lastVerifiedIndex, lastIdx);
+                    return undefined;
+                  });
+                baselines.set(check, baseline);
+                return check;
+              }),
+          },
+          runtime: {
+            onPrompt: Effect.fn("heldTurnWake.onPrompt")(function* (payload, _o, ctrl) {
+              promptTexts.push(promptText(payload));
+              stepLog.push("user", "planner");
+              if (promptTexts.length === 1) {
+                yield* ctrl.emitSessionUpdate(
+                  u.tc("bg-tool-1", "Background job", "execute", "in_progress"),
+                );
+              }
+              return END_TURN;
+            }),
+          },
+        });
+
+        const t1 = yield* acp.thread.startTurn("turn 1");
+        yield* TestClock.adjust("100 millis");
+        // Background tool finishes and an in-turn wake fails fast before deferred finalize fires.
+        stepLog.push("planner", "invalid_argument");
+        yield* acp.controller().emitSessionUpdate(u.tcu("bg-tool-1", { status: "completed" }));
+        yield* TestClock.adjust("3 seconds");
+        assert.equal(promptTexts.length, 1, "held-turn wake auto-resume must wait the 2s backoff");
+        yield* TestClock.adjust("2 seconds");
+        assert.equal((yield* t1.awaitTerminal()).status, "completed");
+        assert.deepEqual(promptTexts.slice(1), ["continue"]);
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect(

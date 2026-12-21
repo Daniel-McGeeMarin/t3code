@@ -32,7 +32,10 @@ const MAX_PLANNER_PAYLOAD_BYTES = 1024 * 1024;
 const API_ERROR =
   /Error (\d{3}), Message: ((?:(?!, Status: |Error \d{3}, Message: ).)+), Status: ([A-Z_]+|\d{3}[^,\n]*)/s;
 // Antigravity 1.5 with a Google account writes "STATUS (code NNN): message".
-const STATUS_ERROR = /(?<![A-Z_])([A-Z_]+) \(code (\d{3})\): (\P{Cc}+)/u;
+// Match canonical gRPC status codes explicitly so preceding protobuf varint length bytes
+// (0x41-0x5A) cannot prefix the status name (e.g. 0x42 'B' -> BINVALID_ARGUMENT).
+const STATUS_ERROR =
+  /(CANCELLED|UNKNOWN|INVALID_ARGUMENT|DEADLINE_EXCEEDED|NOT_FOUND|ALREADY_EXISTS|PERMISSION_DENIED|RESOURCE_EXHAUSTED|FAILED_PRECONDITION|ABORTED|OUT_OF_RANGE|UNIMPLEMENTED|INTERNAL|UNAVAILABLE|DATA_LOSS|UNAUTHENTICATED) \(code (\d{3})\): (\P{Cc}+)/u;
 // Newer Antigravity builds attach the HTTP JSON body (pretty-printed or compact) to the error step.
 const ERROR_JSON_START = /\{\s*"error"\s*:/g;
 const decodeVerificationError = Schema.decodeUnknownOption(
@@ -94,6 +97,7 @@ const TRANSPORT_ERROR_LINE =
 const NATIVE_SESSION_ID = /^[\w-]+$/;
 
 interface LastStep {
+  readonly idx: number;
   readonly type: number;
   readonly status: number | null;
   readonly payload: Uint8Array | null;
@@ -155,20 +159,19 @@ const lastStepAfter =
          FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1`,
       )
       .get(MAX_ERROR_PAYLOAD_BYTES, index);
-    if (typeof row?.type !== "number") return undefined;
+    if (typeof row?.idx !== "number" || typeof row.type !== "number") return undefined;
     const status = typeof row.status === "number" ? row.status : null;
     // A DONE planner step with tool calls still expects tool execution, not turn completion.
     let plannerFinal = row.type === PLANNER_RESPONSE_STEP_TYPE && status === DONE_STEP_STATUS;
     // A steer's reply only counts once agy has read the steer.
     if (plannerFinal && steered) {
       plannerFinal =
-        typeof row.idx === "number" &&
         database
           .prepare("SELECT 1 FROM steps WHERE idx > ? AND idx < ? AND step_type = ? LIMIT 1")
           .get(index, row.idx, USER_INPUT_STEP_TYPE) !== undefined;
     }
     if (plannerFinal && hasFormat) {
-      if (row.format !== 0 || typeof row.idx !== "number") {
+      if (row.format !== 0) {
         plannerFinal = false;
       } else {
         const full = database
@@ -186,6 +189,7 @@ const lastStepAfter =
         .prepare("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1")
         .get(turnStartIndex, PLANNER_RESPONSE_STEP_TYPE) !== undefined;
     return {
+      idx: row.idx,
       type: row.type,
       status,
       payload: row.payload instanceof Uint8Array ? row.payload : null,
@@ -347,17 +351,26 @@ function turnFailure(
     );
   }
   const [, httpStatus, message, status] = apiError;
+  const trimmedMessage = message!.trim();
   const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
   // A 404 before the model answered is an unknown or unentitled model; after, a transient edge error.
   const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
+  // Mid-stream generic 400s happen after reasoning starts while the session remains reusable.
+  const transientInvalidArgument =
+    (httpStatus === "400" || status === "INVALID_ARGUMENT") &&
+    step?.reachedModel === true &&
+    /^Request contains an invalid argument\.?$/i.test(trimmedMessage);
+  const transientServerError = Number(httpStatus) >= 500;
   const failure = makeProviderFailure({
     class: rateLimited ? "usage_limit" : "provider_error",
-    message: message!.trim(),
+    message: trimmedMessage,
     code: status ?? null,
-    retryable: rateLimited || transientNotFound || Number(httpStatus) >= 500,
+    retryable: rateLimited || transientNotFound || transientInvalidArgument || transientServerError,
     resetAt: resetAtFrom(text, now) ?? null,
   });
-  return transientNotFound
+  return transientNotFound ||
+    transientInvalidArgument ||
+    (transientServerError && step?.reachedModel === true)
     ? { failure, threadDisposition: "reusable", resumeWith: "continue" }
     : reusable(failure);
 }
@@ -372,8 +385,9 @@ type PromptOutcomeCheck = (
 interface PromptBaseline {
   readonly root: string;
   readonly sessionId: string;
-  readonly identity: { readonly dev: number; readonly ino: number } | undefined;
+  identity: { readonly dev: number; readonly ino: number } | undefined;
   readonly startIndex: number;
+  lastVerifiedIndex: number;
 }
 
 // Where each check's prompt started, so a prompt-steer can read the whole turn.
@@ -389,6 +403,7 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
   profileDirectory: string,
   sessionId: string,
   turnStart?: PromptOutcomeCheck,
+  watchOptions?: { readonly afterCheck?: PromptOutcomeCheck },
 ) {
   const typedOnly: PromptOutcomeCheck = (result) =>
     DateTime.now.pipe(Effect.map((now) => turnFailure(result.stopReason, undefined, now)));
@@ -418,12 +433,27 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
     yield* Effect.logWarning("The Antigravity session log is not this session's own file.");
     return typedOnly;
   }
+  const sameBaselineFile = (candidate: PromptBaseline) =>
+    candidate.root === before.root &&
+    candidate.sessionId === sessionId &&
+    (candidate.identity === undefined ||
+      (before.identity !== undefined &&
+        candidate.identity.dev === before.identity.dev &&
+        candidate.identity.ino === before.identity.ino));
+  // Carry forward the last clean index verified by `afterCheck` so concurrent post-settle
+  // wake steps written before the next snapshot cannot fall into a gap between checks.
+  const afterBaseline =
+    watchOptions?.afterCheck === undefined
+      ? undefined
+      : promptBaselines.get(watchOptions.afterCheck);
   const startIndex =
-    before.startIndex ??
-    (yield* readSteps(NodePath.join(before.root, ...segments), lastStepIndex).pipe(
-      Effect.map((index) => index ?? -1),
-      Effect.orElseSucceed(() => undefined),
-    ));
+    afterBaseline !== undefined && sameBaselineFile(afterBaseline)
+      ? afterBaseline.lastVerifiedIndex
+      : (before.startIndex ??
+        (yield* readSteps(NodePath.join(before.root, ...segments), lastStepIndex).pipe(
+          Effect.map((index) => index ?? -1),
+          Effect.orElseSucceed(() => undefined),
+        )));
   if (startIndex === undefined) {
     yield* Effect.logWarning("Could not read the Antigravity session log before the prompt.");
     return typedOnly;
@@ -432,15 +462,17 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
   const turnBaseline = turnStart === undefined ? undefined : promptBaselines.get(turnStart);
   const turnStartIndex =
     turnBaseline !== undefined &&
-    turnBaseline.root === before.root &&
-    turnBaseline.sessionId === sessionId &&
-    turnBaseline.startIndex <= startIndex &&
-    (turnBaseline.identity === undefined ||
-      (before.identity !== undefined &&
-        turnBaseline.identity.dev === before.identity.dev &&
-        turnBaseline.identity.ino === before.identity.ino))
+    sameBaselineFile(turnBaseline) &&
+    turnBaseline.startIndex <= startIndex
       ? turnBaseline.startIndex
       : startIndex;
+  const baseline: PromptBaseline = {
+    root: before.root,
+    sessionId,
+    identity: before.identity,
+    startIndex,
+    lastVerifiedIndex: startIndex,
+  };
   const check: PromptOutcomeCheck = Effect.fn("AntigravityTurnOutcome.check")(function* (
     result: EffectAcpSchema.PromptResponse,
     options?: { readonly retired?: boolean },
@@ -469,15 +501,14 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
     const retired = options?.retired === true;
     const now = retired ? undefined : yield* DateTime.now;
     const failure = turnFailure(result.stopReason, step, now);
+    if (sameFile && failure === undefined && step !== undefined) {
+      baseline.identity ??= after.info;
+      baseline.lastVerifiedIndex = Math.max(baseline.lastVerifiedIndex, step.idx);
+    }
     // The reply finished but session/prompt never answered.
     const finished = retired && failure === undefined && step?.plannerFinal === true;
     return finished ? ("completed" as const) : failure;
   });
-  promptBaselines.set(check, {
-    root: before.root,
-    sessionId,
-    identity: before.identity,
-    startIndex,
-  });
+  promptBaselines.set(check, baseline);
   return check;
 });
