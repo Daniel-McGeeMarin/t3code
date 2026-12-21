@@ -3,293 +3,57 @@ import {
   dismissPipelineNotice,
   PipelineHealthDismissals,
   selectPipelineNotice,
-  selectPipelineQueue,
   type PipelineNotice,
-  type PipelineWait,
-  type PipelineWaitingTask,
 } from "@t3tools/client-runtime/pipeline-health";
-import { pipelineCluster } from "@t3tools/client-runtime/state/task-graph";
-import type { EnvironmentId, FactoryGraphResponse } from "@t3tools/contracts";
-import { Link, useRouter } from "@tanstack/react-router";
-import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
-import { T, useGT, useMessages } from "gt-react";
-import { ChevronDownIcon, TriangleAlertIcon, WorkflowIcon, XIcon } from "lucide-react";
-import { useId, useState } from "react";
+import { useGT, useMessages } from "gt-react";
+import { TriangleAlertIcon, XIcon } from "lucide-react";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useNowMinute } from "../../hooks/useNowMinute";
-import { cn } from "../../lib/utils";
-import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
-import { useEnvironmentQuerySelector } from "../../state/query";
+import { focusEnvironment } from "../../state/focus";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
-import { BlockingPill } from "../graph/PipelineBlockingPill";
-import { openTaskGraph } from "../graph/navigation";
-import { Button, InlineButton } from "../ui/button";
+import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { useSidebarMobile } from "../ui/sidebar";
 
 const DISMISSALS_KEY = "t3code:pipeline-health-dismissals:v2";
-const frame =
-  "mx-1 mb-1.5 overflow-hidden rounded-md border border-sidebar-border isolate bg-sidebar pipeline-surface";
-const focusRing =
-  "outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
-// The last graph the sidebar loaded, kept through a refetch and a failed one.
-const loadedGraph = (result: AsyncResult.AsyncResult<FactoryGraphResponse, unknown>) =>
-  Option.getOrNull(AsyncResult.value(result));
-
-/**
- * Factory work that waits on a person, under the fire strip on every tab: one
- * amber line that opens its tasks in place, each a click from its chat. Amber and never crimson,
- * because nothing here is a customer incident. Tasks an agent is shipping unattended stay out of
- * it, so with nothing waiting it renders nothing, unless the checks themselves went quiet.
- */
 export function PipelineHealthStrip() {
-  const gt = useGT();
-  const router = useRouter();
-  const { isMobile, setOpenMobile } = useSidebarMobile();
   const servers = useAtomValue(focusEnvironment.servers);
-  const environmentId = useAtomValue(defaultGraphEnvironmentAtom);
-  // The same cached query the Factory page reads. The sidebar already keeps it warm.
-  const graph = useEnvironmentQuerySelector(
-    environmentId ? focusEnvironment.graph({ environmentId }) : null,
-    loadedGraph,
-  );
   const [dismissed, setDismissed] = useLocalStorage(DISMISSALS_KEY, {}, PipelineHealthDismissals);
-  const [expanded, setExpanded] = useState(false);
-  const listId = useId();
-  const { waiting, autoFixing } = selectPipelineQueue(graph);
   const notice = selectPipelineNotice(servers, dismissed);
-  if (!environmentId || !waiting.length)
-    return notice ? (
-      // Built on what is stored at the click, so a hide for another server made since is kept.
-      <ChecksDownNotice
-        notice={notice}
-        onHide={() => setDismissed((stored) => dismissPipelineNotice(stored, notice))}
-      />
-    ) : null;
-  const closeSidebar = () => {
-    if (isMobile) setOpenMobile(false);
-  };
-  const openGraph = (node?: string) => {
-    closeSidebar();
-    void openTaskGraph(router, {
-      env: environmentId,
-      cluster: pipelineCluster,
-      ...(node ? { node } : {}),
-    });
-  };
-  const [first] = waiting;
-  const preview =
-    waiting.length > 1
-      ? gt`${{ count: waiting.length }} waiting on you`
-      : first!.blocking
-        ? gt`Blocking · ${{ title: first!.title }}`
-        : first!.title;
-  return (
-    <section
-      aria-label={gt`Factory tasks waiting on you`}
-      data-pipeline-health-strip="waiting"
-      data-thread-selection-safe
-      className={frame}
-    >
-      <div className="flex h-7 items-stretch">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          aria-controls={listId}
-          data-pipeline-toggle=""
-          className={cn(
-            "flex min-w-0 flex-1 items-center gap-1.5 ps-2 pe-1 text-start text-xs hover:bg-status-attention/10 aria-expanded:bg-status-attention/10",
-            focusRing,
-          )}
-          onClick={() => setExpanded(!expanded)}
-        >
-          <span className="shrink-0 font-medium text-sidebar-foreground">
-            <T>Factory</T>
-          </span>
-          <span
-            data-pipeline-count=""
-            className="shrink-0 rounded-md bg-status-attention/12 px-1.5 text-2xs/4 font-semibold text-status-attention tabular-nums"
-          >
-            {waiting.length}
-          </span>
-          <span aria-hidden className="text-sidebar-muted-foreground/60">
-            ·
-          </span>
-          <span
-            className="min-w-0 flex-1 truncate text-sidebar-muted-foreground tabular-nums"
-            dir="auto"
-          >
-            {preview}
-          </span>
-          <ChevronDownIcon
-            aria-hidden
-            className={cn(
-              "size-3 shrink-0 text-sidebar-muted-foreground transition-transform motion-reduce:transition-none",
-              expanded && "rotate-180",
-            )}
-          />
-        </button>
-        <SharedTooltipTrigger
-          label={gt`Open Factory`}
-          side="right"
-          render={
-            <button
-              type="button"
-              aria-label={gt`Open Factory`}
-              data-pipeline-graph=""
-              className={cn(
-                "inline-flex w-6 shrink-0 items-center justify-center border-s border-sidebar-border text-sidebar-muted-foreground hover:bg-status-attention/10 hover:text-status-attention",
-                focusRing,
-              )}
-              onClick={(event) => {
-                // The bar around it toggles the list. This button only leaves for the graph.
-                event.stopPropagation();
-                openGraph();
-              }}
-            />
-          }
-        >
-          <WorkflowIcon aria-hidden className="size-3" />
-        </SharedTooltipTrigger>
-      </div>
-      {expanded ? (
-        <div id={listId} className="bg-inherit border-t border-sidebar-border">
-          <ul className="bg-inherit max-h-[min(40dvh,18rem)] divide-y divide-sidebar-border/70 overflow-y-auto">
-            {waiting.map((row) => (
-              <WaitingRow
-                key={row.task.id}
-                row={row}
-                environmentId={environmentId}
-                onOpenTask={openGraph}
-                onNavigate={closeSidebar}
-              />
-            ))}
-          </ul>
-          <div className="bg-inherit flex min-h-6 items-center justify-between gap-2 border-t border-sidebar-border px-2 py-1 text-2xs text-sidebar-muted-foreground">
-            <InlineButton tone="muted" data-pipeline-open-all="" onClick={() => openGraph()}>
-              <T>Open all in Factory</T>
-            </InlineButton>
-            {autoFixing > 0 ? (
-              <span data-pipeline-auto-fixing="" className="min-w-0 truncate">
-                {gt`${{ count: autoFixing }} auto-fixing in background`}
-              </span>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-    </section>
-  );
+  return notice ? (
+    <HealthNotice
+      notice={notice}
+      onHide={() => setDismissed((stored) => dismissPipelineNotice(stored, notice))}
+    />
+  ) : null;
 }
 
-function WaitingRow({
-  row: { task, wait, blocking, title },
-  environmentId,
-  onOpenTask,
-  onNavigate,
-}: {
-  row: PipelineWaitingTask;
-  environmentId: EnvironmentId;
-  onOpenTask: (node: string) => void;
-  onNavigate: () => void;
-}) {
-  const gt = useGT();
-  const label = useWaitLabel(wait);
-  const className = cn(
-    "flex min-h-8 w-full min-w-0 items-start gap-1.5 px-2 py-1.5 text-start text-xs hover:bg-status-attention/10",
-    focusRing,
-  );
-  const content = (
-    <>
-      {blocking ? <BlockingPill className="mt-px" /> : null}
-      <span
-        className="line-clamp-2 min-w-0 flex-1 wrap-anywhere text-sidebar-foreground"
-        dir="auto"
-      >
-        {title}
-      </span>
-      <span
-        data-pipeline-wait={wait}
-        className={cn(
-          "mt-px inline-flex shrink-0 items-center rounded-sm px-1 text-2xs/4 font-medium whitespace-nowrap",
-          wait === "needs_you"
-            ? "bg-status-attention/15 text-status-attention"
-            : "bg-foreground/6 text-sidebar-muted-foreground",
-        )}
-      >
-        {label}
-      </span>
-    </>
-  );
-  return (
-    <li data-pipeline-task={task.id}>
-      {task.threadId ? (
-        <Link
-          to="/$environmentId/$threadId"
-          params={{ environmentId: task.environmentId ?? environmentId, threadId: task.threadId }}
-          aria-label={gt`${{ title }}: ${{ status: label }}. Open its chat`}
-          className={className}
-          onClick={onNavigate}
-        >
-          {content}
-        </Link>
-      ) : (
-        // Nothing has been started for it yet, so it opens where a chat can be.
-        <button
-          type="button"
-          aria-label={gt`${{ title }}: ${{ status: label }}. Open it in Factory`}
-          className={className}
-          onClick={() => onOpenTask(task.id)}
-        >
-          {content}
-        </button>
-      )}
-    </li>
-  );
-}
-
-function useWaitLabel(wait: PipelineWait) {
-  const gt = useGT();
-  switch (wait) {
-    case "needs_you":
-      return gt`Needs you`;
-    case "review":
-      return gt`Review`;
-    case "plan":
-      return gt`Plan`;
-    case "blocked":
-      return gt`Blocked`;
-    case "stalled":
-      return gt`Stalled`;
-    case "unassigned":
-      return gt`Unassigned`;
-    case "manual":
-      return gt`Manual`;
-  }
-}
-
-/** With no task waiting, the bar still says when the checks behind it stopped or broke. */
-function ChecksDownNotice({ notice, onHide }: { notice: PipelineNotice; onHide: () => void }) {
+function HealthNotice({ notice, onHide }: { notice: PipelineNotice; onHide: () => void }) {
   const gt = useGT();
   const m = useMessages();
   const now = Date.parse(`${useNowMinute()}:00Z`);
-  const { health } = notice;
-  const reported = health.updatedAt ? formatRelativeTimeLabel(health.updatedAt, now, m) : "";
-  const unreadable = health.items.find((item) => item.key === "pipeline_health_malformed");
-  // The server names what it could not read. That is the one detail worth a hover here.
-  const reason = unreadable?.detail || unreadable?.summary;
+  const { kind, health, detail } = notice;
+  const reported =
+    kind === "stale" && health?.updatedAt ? formatRelativeTimeLabel(health.updatedAt, now, m) : "";
+  const first = health?.items[0];
+  const text =
+    kind === "stale"
+      ? gt`Factory checks stopped`
+      : kind === "unreadable"
+        ? gt`Factory report unreadable`
+        : kind === "factory_unreachable"
+          ? gt`Factory unreachable`
+          : first?.title || first?.summary || gt`Factory checks degraded`;
   const label = <span className="min-w-0 flex-1 truncate font-medium text-status-attention" />;
-  const text = health.stale ? gt`Factory checks stopped` : gt`Factory report unreadable`;
   return (
     <div
       role="status"
-      data-pipeline-health-strip={health.stale ? "stale" : "unreadable"}
+      data-pipeline-health-strip={kind}
       data-thread-selection-safe
-      className={cn(frame, "flex h-6 items-center gap-1.5 ps-2 pe-1 text-xs")}
+      className="pipeline-surface mx-1 mb-1.5 flex h-6 items-center gap-1.5 overflow-hidden rounded-md border border-sidebar-border bg-sidebar ps-2 pe-1 text-xs"
     >
       <TriangleAlertIcon aria-hidden className="size-3 shrink-0 text-status-attention" />
-      <SharedTooltipTrigger label={reason ?? text} side="right" disabled={!reason} render={label}>
+      <SharedTooltipTrigger label={detail || text} side="right" disabled={!detail} render={label}>
         {text}
       </SharedTooltipTrigger>
       <span className="shrink-0 font-mono text-2xs text-sidebar-muted-foreground tabular-nums">

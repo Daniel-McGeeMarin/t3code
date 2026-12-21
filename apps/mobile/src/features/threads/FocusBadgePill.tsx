@@ -20,8 +20,7 @@ export function FocusBadgePill({
         "shrink-0 overflow-hidden rounded px-1.5 py-px text-[11px] leading-[15px] font-t3-medium",
         kind === "needs_you" || kind === "approval"
           ? "bg-danger-foreground/15 text-danger-foreground"
-          : // Factory starts a queued task by itself, so the pill stays quiet and is no button.
-            kind === "queued"
+          : kind === "queued" || kind === "planned"
             ? "bg-subtle-strong text-foreground-muted"
             : inLineup || kind === "review"
               ? "bg-adaptive-emerald-700-300/15 text-adaptive-emerald-700-300"

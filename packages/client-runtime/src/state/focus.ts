@@ -18,10 +18,12 @@ import type {
   FocusOverview,
   FocusSlot,
   FocusStage,
+  FocusTask,
   ScopedThreadRef,
   TaskDomain,
   ThreadId,
 } from "@t3tools/contracts";
+import { isUnexpectedlyBlockedTask } from "@t3tools/shared/factoryBlocked";
 import {
   addToRoster,
   readdToRoster,
@@ -50,6 +52,7 @@ import {
 
 export type { FocusServer } from "./focusServer.ts";
 export * from "./warRoom.ts";
+export { isUnexpectedlyBlockedTask };
 
 const QUICK_TURN_MS = 120_000;
 export const focusLanes = ["blocked", "now", "waiting", "working"] as const;
@@ -58,6 +61,7 @@ export type FocusBadgeKind =
   | "review"
   | "plan"
   | "start"
+  | "planned"
   | "queued"
   | "approval"
   | "needs_you"
@@ -202,7 +206,7 @@ export interface FocusThreadRow {
 
 export interface FocusTaskRow {
   readonly kind: "task";
-  readonly badgeKind: "start" | "queued" | "needs_you";
+  readonly badgeKind: "start" | "queued" | "planned" | "needs_you";
   readonly taskKind?: FactoryGraphNode["kind"];
   readonly domain?: TaskDomain;
   readonly autonomy?: FactoryLineupHistoryItem["autonomy"];
@@ -246,7 +250,13 @@ export function lineupAttentionState(row: FocusRow): LineupAttentionState {
   if (row.kind === "task") return row.badgeKind === "needs_you" ? "needs_you" : "unstarted";
   const { thread, stage } = row;
   const status = resolveThreadListStatus(thread);
-  if (row.wall || status === "approval" || status === "input" || status === "request")
+  if (
+    row.badgeKind === "needs_you" ||
+    row.wall ||
+    status === "approval" ||
+    status === "input" ||
+    status === "request"
+  )
     return "needs_you";
   if (
     stage === "waiting" ||
@@ -480,6 +490,8 @@ export function focusBadgeLabel(badgeKind: FocusBadgeKind, resolve: M = mFallbac
       return resolve(msg("Plan"));
     case "start":
       return resolve(msg("Start"));
+    case "planned":
+      return resolve(msg("Planned"));
     case "queued":
       return resolve(msg("Queued"));
     case "approval":
@@ -494,7 +506,12 @@ export function focusBadgeLabel(badgeKind: FocusBadgeKind, resolve: M = mFallbac
 /** A completed turn can still be waiting for a decision. Show the live
  * obligation before the last-turn badge on both clients. */
 export function focusRowLabel(row: FocusRow, resolve: M = mFallback) {
-  if (row.kind === "task" || row.badgeKind === "needs_you" || row.badgeKind === "approval")
+  if (
+    row.kind === "task" ||
+    row.badgeKind === "planned" ||
+    row.badgeKind === "needs_you" ||
+    row.badgeKind === "approval"
+  )
     return null;
   if (row.wall === "decision") return resolve(msg("Decision"));
   if (row.wall === "needs_human") return resolve(msg("Input"));
@@ -843,6 +860,54 @@ export interface FactoryTaskEntry {
   readonly task: FactoryTaskSnapshot | FactoryGraphNode;
 }
 
+function* factorySnapshots(servers: readonly FocusServer[], preferred?: EnvironmentId | null) {
+  for (const { board, environmentId, status } of orderServersForSharedTasks(servers, preferred)) {
+    if ((status !== "live" && status !== "stale") || board?.environmentId !== environmentId)
+      continue;
+    const snapshot = board.board;
+    if (!snapshot) continue;
+    for (const bucket of [
+      snapshot.needsYou,
+      snapshot.emergencies,
+      snapshot.running,
+      snapshot.sleeping,
+      snapshot.waitingRelease,
+      snapshot.ready,
+      snapshot.turnsWarnings,
+    ]) {
+      for (const task of bucket ?? []) yield { environmentId, task };
+    }
+  }
+}
+
+function factorySnapshotsById(servers: readonly FocusServer[], preferred?: EnvironmentId | null) {
+  const byId = new Map<string, FactoryTaskSnapshot>();
+  for (const { task } of factorySnapshots(servers, preferred)) {
+    if (!byId.has(task.id)) byId.set(task.id, task);
+  }
+  return byId;
+}
+
+function unexpectedGate(
+  snapshot: FactoryTaskSnapshot | undefined,
+  task: BoardTaskLink | FocusTask | undefined,
+  inLineup: boolean,
+  stage?: FocusStage["stage"],
+) {
+  const autonomy = snapshot?.autonomy ?? (task && "autonomy" in task ? task.autonomy : undefined);
+  // Legacy gates without a snapshot or an explicit human owner still need attention.
+  if (!snapshot && autonomy !== "human") return !inLineup;
+  return isUnexpectedlyBlockedTask({
+    ...snapshot,
+    state: snapshot?.state ?? "waiting_human",
+    autonomy: autonomy ?? (task?.mode === "ship" ? "auto" : undefined),
+    blockingDownstreamCount: snapshot?.blockingDownstreamCount ?? task?.unlocksCount,
+    phase: task && "phase" in task ? task.phase : undefined,
+    stage,
+    inLineup,
+  });
+}
+
 // The primary link moves when a new turn starts. Keep older chats addressable by their own
 // environment and thread, using the same cached graph and board the sidebar already reads.
 export function createFactoryTasksAtom(
@@ -854,23 +919,8 @@ export function createFactoryTasksAtom(
     const preferred = get(defaultGraphEnvironmentAtom);
     const byId = new Map<string, FactoryTaskEntry>();
     const byThread = new Map<string, FactoryTaskEntry>();
-    for (const { board, environmentId, status } of orderServersForSharedTasks(servers, preferred)) {
-      if (status !== "live" && status !== "stale") continue;
-      const snapshot = board?.board;
-      if (!snapshot) continue;
-      for (const bucket of [
-        snapshot.emergencies,
-        snapshot.needsYou,
-        snapshot.running,
-        snapshot.sleeping,
-        snapshot.waitingRelease,
-        snapshot.ready,
-        snapshot.turnsWarnings,
-      ]) {
-        for (const task of bucket) {
-          if (!byId.has(task.id)) byId.set(task.id, { environmentId, task });
-        }
-      }
+    for (const { environmentId, task } of factorySnapshots(servers, preferred)) {
+      if (!byId.has(task.id)) byId.set(task.id, { environmentId, task });
     }
     if (preferred && supportsFocus(servers)) {
       const graph = AsyncResult.getOrElse(
@@ -1093,6 +1143,7 @@ export function selectFocus(input: {
     ? input.servers.filter((s) => s.environmentId === input.environmentId)
     : input.servers;
   const watch = selectCustomerWatch(servers);
+  const factoryTaskById = factorySnapshotsById(servers, input.preferredEnvironmentId);
   const keyOf = (t: EnvironmentThreadShell) =>
     scopedThreadKey({ environmentId: t.environmentId, threadId: t.id });
   const known = new Map((input.allThreads ?? input.threads).map((t) => [keyOf(t), t]));
@@ -1225,7 +1276,9 @@ export function selectFocus(input: {
         !(item.kind === "decision" && item.options.length > 0)
       )
         continue;
-      if (admit(key, "blocked") && !walls.has(key)) walls.set(key, item);
+      const prior = walls.get(key);
+      if (admit(key, "blocked") && (!prior || prior.id.startsWith("factory:")))
+        walls.set(key, item);
     }
     for (const slot of board.activeSlots.items) {
       if (slot.environmentId !== environmentId || !itemIsFresh(s, slot)) continue;
@@ -1267,15 +1320,23 @@ export function selectFocus(input: {
   for (const [key, thread] of listed) {
     if (!permitted(thread) || incidents.has(key)) continue;
     const task = tasks.get(key);
-    const rosterKey = linkedRosterKey(thread, task);
+    const wall = walls.get(key);
+    const factoryWall = wall?.id.startsWith("factory:")
+      ? wall.id.slice("factory:".length)
+      : undefined;
+    const rosterKey =
+      !task && factoryWall ? taskRosterKey(factoryWall) : linkedRosterKey(thread, task);
     const explicitlyLocked = lockedKeys.has(rosterKey);
     const explicitlyPinned = pinnedKeys.has(rosterKey);
     const status = resolveThreadListStatus(thread);
     const autonomous = hasBackgroundWork(thread);
     const active = status === "working" || status === "preparing" || autonomous;
-    const wall = walls.get(key);
-    const explicit = wall?.kind === "needs_human";
-    const human = !!wall || status === "approval" || status === "input" || status === "request";
+    const nodeId = factoryWall ?? (task?.primary === false ? undefined : task?.nodeId);
+    const snapshot = nodeId ? factoryTaskById.get(nodeId) : undefined;
+    const factoryWait = !!factoryWall || snapshot?.state === "waiting_human";
+    const prompt = status === "approval" || status === "input" || status === "request";
+    const explicit = wall?.kind === "needs_human" || factoryWait;
+    const human = !!wall || prompt || factoryWait;
     // Task links cover only recent completions. A thread can outlive its link or resume work.
     const finished = !active && !human;
     const taskCompleted = finished && task?.phase === "completed" && task.domain !== "personal";
@@ -1304,6 +1365,12 @@ export function selectFocus(input: {
     const cached = reviews.get(key);
     const record = stages.get(key);
     const stage = record?.stage;
+    const planned =
+      factoryWait &&
+      !explicitlyLocked &&
+      !prompt &&
+      (!wall || !!factoryWall) &&
+      !unexpectedGate(snapshot, task, explicitlyLocked, stage);
     const workflow = thread.id.startsWith("workflow:") || !!thread.workflowRun;
     if (
       workflow &&
@@ -1353,7 +1420,9 @@ export function selectFocus(input: {
           (!active && (task?.planReady || queueTopAt !== ""))));
     const openFactoryTask = task?.domain === "factory" && task.phase !== "completed";
     const phase: RosterCandidate["state"] | null = human
-      ? "blocked"
+      ? planned || explicitlyLocked
+        ? "now"
+        : "blocked"
       : background || (active && !quickPlan)
         ? "working"
         : ready
@@ -1366,15 +1435,17 @@ export function selectFocus(input: {
                 ? "now"
                 : null;
     if (!phase) continue;
-    const badgeKind: FocusBadgeKind | undefined = human
-      ? status === "approval"
-        ? "approval"
-        : "needs_you"
-      : phase === "now"
-        ? ready
-          ? "review"
-          : "plan"
-        : undefined;
+    const badgeKind: FocusBadgeKind | undefined = planned
+      ? "planned"
+      : human
+        ? status === "approval"
+          ? "approval"
+          : "needs_you"
+        : phase === "now"
+          ? ready
+            ? "review"
+            : "plan"
+          : undefined;
     const rank =
       phase === "blocked"
         ? explicit
@@ -1400,14 +1471,19 @@ export function selectFocus(input: {
       receded: state ? state.status !== "live" : false,
       deadlineAt:
         wall?.deadlineAt ?? record?.checkAfter ?? wait?.deadlineAt ?? slot?.deadlineAt ?? null,
-      ...(wall ? { wall: wall.kind } : {}),
+      ...(wall && !planned ? { wall: wall.kind } : {}),
       ...(stage ? { stage } : {}),
       ...(queueTopAt ? { queueTopAt } : {}),
       ...(phase === "working" && (wait || stage === "waiting") ? { externalWait: true } : {}),
-      ...(stage === "waiting" && record?.waitingOn ? { waitingOn: record.waitingOn } : {}),
+      ...(!planned && stage === "waiting" && record?.waitingOn
+        ? { waitingOn: record.waitingOn }
+        : {}),
       ...(overview ? { overview } : {}),
     };
-    if (task && task.primary !== false) emittedThreadNodeIds.add(task.nodeId);
+    if (nodeId && task?.primary !== false) {
+      representedThreadNodeIds.add(nodeId);
+      emittedThreadNodeIds.add(nodeId);
+    }
     candidates.push({
       row,
       state: phase,
@@ -1440,10 +1516,20 @@ export function selectFocus(input: {
           continue;
         seenTasks.add(task.nodeId);
         const gated = gates.has(task);
+        const blocked =
+          gated &&
+          unexpectedGate(factoryTaskById.get(task.nodeId), task, lockedKeys.has(rosterKey));
+        const planned = gated && !blocked && !lockedKeys.has(rosterKey);
         const priority = focusPriority(task.priority);
         const row: FocusTaskRow = {
           kind: "task",
-          badgeKind: gated ? "needs_you" : task.autonomy === "auto" ? "queued" : "start",
+          badgeKind: planned
+            ? "planned"
+            : gated
+              ? "needs_you"
+              : task.autonomy === "auto"
+                ? "queued"
+                : "start",
           ...(task.kind ? { taskKind: task.kind } : {}),
           domain: task.domain ?? "factory",
           ...(task.autonomy ? { autonomy: task.autonomy } : {}),
@@ -1472,7 +1558,7 @@ export function selectFocus(input: {
         };
         candidates.push({
           row,
-          state: gated ? "blocked" : "now",
+          state: blocked ? "blocked" : "now",
           queueTopAt: task.queueTopAt ?? "",
           priority: priority ? priorities.indexOf(priority) : priorities.length,
           unlocksCount: task.unlocksCount,
@@ -1609,10 +1695,13 @@ export function selectFocus(input: {
     return task ? taskRosterKey(task.nodeId) : row.rosterKey;
   };
   const pins = new Map(rosterSettings.queuePinned?.map((key, index) => [key, index]));
+  // Preserve the old Queue placement for pins from servers without Factory snapshots.
+  const legacyPin = (row: FocusRow) =>
+    pins.has(row.rosterKey) && !factoryTaskById.has(rosterTaskId(row.rosterKey));
   const represented = new Set([
     ...dealt.members.map(({ row }) => attentionKey(row)),
     ...dealt.off
-      .filter(({ row, state }) => state === "blocked" && inScope(row) && pins.has(row.rosterKey))
+      .filter(({ row, state }) => state === "blocked" && inScope(row) && legacyPin(row))
       .map(({ row }) => attentionKey(row)),
   ]);
   const blocked: FocusRow[] = [];
@@ -1620,7 +1709,7 @@ export function selectFocus(input: {
   for (const candidate of dealt.off) {
     const { row, state } = candidate;
     if (!inScope(row)) continue;
-    if (state !== "blocked" || pins.has(row.rosterKey)) {
+    if (state !== "blocked" || legacyPin(row)) {
       queued.push(candidate);
       continue;
     }
@@ -1727,6 +1816,7 @@ export function createFocusInterruptTracker() {
   const prior = new Map<EnvironmentId, Set<string>>();
   return (servers: readonly FocusServer[]) => {
     const entered: FocusItem[] = [];
+    const factoryTaskById = factorySnapshotsById(servers);
     for (const server of servers) {
       const { environmentId, board } = server;
       if (!board || server.status !== "live" || board.sources.threads.status !== "fresh") continue;
@@ -1740,6 +1830,17 @@ export function createFocusInterruptTracker() {
           board.incidents.some((i) => i.threadId === item.threadId)
         )
           continue;
+        if (item.id.startsWith("factory:")) {
+          const nodeId = item.id.slice("factory:".length);
+          const snapshot = factoryTaskById.get(nodeId);
+          if (snapshot && !board.factoryBoard?.lineup.includes(nodeId)) {
+            const link = board.taskLinks?.find(
+              (task) => task.nodeId === nodeId && task.threadId === item.threadId,
+            );
+            const stage = board.stages?.find((row) => row.threadId === item.threadId)?.stage;
+            if (!unexpectedGate(snapshot, link, false, stage)) continue;
+          }
+        }
         next.add(item.id);
         if (before && !before.has(item.id)) entered.push(item);
       }

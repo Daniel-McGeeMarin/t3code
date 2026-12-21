@@ -1067,7 +1067,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           : runStatus;
   const focusBadge =
     props.focusBadgeKind &&
-    (lineupState || props.focusBadgeKind === "needs_you" || props.focusBadgeKind === "approval")
+    (lineupState ||
+      props.focusBadgeKind === "planned" ||
+      props.focusBadgeKind === "needs_you" ||
+      props.focusBadgeKind === "approval")
       ? focusBadgeLabel(props.focusBadgeKind, messages)
       : null;
   const topStatus =

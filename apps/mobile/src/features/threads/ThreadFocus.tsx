@@ -852,7 +852,7 @@ function MobileTask({
             <Text numberOfLines={1} className="text-sm font-t3-medium text-foreground">
               {name}
             </Text>
-            {task ? <TurnProgress task={task} /> : null}
+            {task && row.badgeKind !== "planned" ? <TurnProgress task={task} /> : null}
           </View>
           {!row.inRoster && row.priority ? (
             <TaskPriorityPill tag={taskPriorityTag(row.priority, false)} />
@@ -866,8 +866,7 @@ function MobileTask({
             </Text>
           ) : null}
         </Pressable>
-        {!canStart ? null : row.badgeKind !== "start" ? (
-          // Factory starts a queued task by itself, so it gets a quiet pill and never a Start button.
+        {!canStart && row.badgeKind !== "planned" ? null : row.badgeKind !== "start" ? (
           <FocusBadgePill kind={row.badgeKind} inLineup={row.inRoster} />
         ) : (
           <Pressable

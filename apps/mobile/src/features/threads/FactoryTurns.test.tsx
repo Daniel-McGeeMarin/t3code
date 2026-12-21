@@ -3,14 +3,12 @@ import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-const { Slot, gt } = vi.hoisted(() => ({
+const { Slot } = vi.hoisted(() => ({
   Slot: ({ children, onPress, ...props }: { children?: ReactNode; onPress?: () => void }) => (
     <div {...props} onClick={onPress}>
       {children}
     </div>
   ),
-  gt: (strings: TemplateStringsArray, ...values: unknown[]) =>
-    strings.reduce((result, string, index) => result + string + (values[index] ?? ""), ""),
 }));
 
 vi.mock("react-native", () => ({
@@ -19,7 +17,6 @@ vi.mock("react-native", () => ({
   View: Slot,
 }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({}) }));
-vi.mock("gt-react-native", () => ({ useGT: () => gt }));
 vi.mock("@t3tools/contracts", () => ({ MessageId: { make: (id: string) => id } }));
 vi.mock("@t3tools/client-runtime/environment", () => ({ scopedThreadKey: vi.fn() }));
 vi.mock("@t3tools/client-runtime/state/factory-board", () => ({

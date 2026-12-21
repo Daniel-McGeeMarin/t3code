@@ -93,6 +93,83 @@ it("projects active agents and full turn details including the exact bookmark", 
   });
 });
 
+it.effect("joins sparse board gates with graph evidence and counts distinct open dependents", () =>
+  Effect.gen(function* () {
+    const gate = {
+      ...task("gate", "manual"),
+      state: "waiting_human" as const,
+      pr_url: "https://example.com/pr/7",
+      pr_number: 7,
+      delivery_intent_id: "attempt",
+      delivery_stage: "intent" as const,
+      merged_sha: "abc",
+      turns: [
+        {
+          id: "first",
+          task_id: "gate",
+          turn_seq: 1,
+          role: "execute" as const,
+          state: "ended" as const,
+          reuse_thread: false,
+        },
+      ],
+    };
+    const client = {
+      graph: () =>
+        Effect.succeed({
+          nodes: [
+            { ...node(gate), unlocksIds: ["edge", "unlocks", "done", "trash", "missing"] },
+            node(task("edge", "manual")),
+            node(task("unlocks", "manual")),
+            { ...node(task("node", "manual")), blockedBy: ["gate"] },
+            node({ ...task("task", "manual"), blocked_by: ["gate"] }),
+            node({ ...task("trash", "manual"), state: "trashed" }),
+            node(task("quiet", "manual")),
+          ],
+          completedNodes: [node({ ...task("done", "manual"), state: "done" })],
+          edges: ["gate", "quiet"].flatMap((from) =>
+            (from === "gate" ? ["edge", "edge", "done", "trash"] : ["done", "trash"]).map((to) => ({
+              from,
+              to,
+              kind: "blocks",
+            })),
+          ),
+          nextCursor: null,
+          updatedAt: time,
+        }),
+      board: () =>
+        Effect.succeed({
+          lineup: { task_ids: [] },
+          lanes: [],
+          needsYou: ["gate", "quiet"].map((id) => ({
+            id,
+            state: "waiting_human",
+            title: "Board " + id,
+          })),
+        }),
+      health: () => Effect.succeed(null),
+    } as unknown as FactoryClient;
+    const result = yield* FactoryProjection.read(client, EnvironmentId.make("env"));
+    expect(result.view?.needsYou).toMatchObject([
+      {
+        title: "Board gate",
+        autonomy: "human",
+        blockingDownstreamCount: 4,
+        prUrl: gate.pr_url,
+        prNumber: 7,
+        deliveryIntentId: "attempt",
+        deliveryStage: "intent",
+        mergedSha: "abc",
+        turns: [{ role: "execute" }],
+      },
+      { title: "Board quiet", blockingDownstreamCount: 0 },
+    ]);
+    const joined = FactoryProjection.join({ ok: true, nodes: [], edges: [] }, result);
+    expect(joined.nodes.find((t) => t.id === "gate")?.unlocks_count).toBe(4);
+    expect(joined.nodes.find((t) => t.id === "quiet")?.unlocks_count).toBe(0);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("projects pool capacity ahead of the sum of lane capacities", () =>
   Effect.gen(function* () {
     const client = {

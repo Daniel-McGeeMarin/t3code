@@ -9,6 +9,7 @@ import {
   RunId,
   ThreadId,
   type FactoryOpsStrip,
+  type FactoryTaskSnapshot,
   type FocusIncident,
   type FocusItem,
 } from "@t3tools/contracts";
@@ -621,6 +622,208 @@ describe("Focus", () => {
     expect(tracker([server])).toEqual([request]);
   });
 
+  const factoryGate = (
+    change: Partial<FactoryTaskSnapshot> = {},
+    locked = false,
+  ): FactoryOpsStrip => {
+    const request = {
+      ...item("worker", "needs_human"),
+      id: "factory:gate",
+      source: "checkin" as const,
+    };
+    const snapshot: FactoryTaskSnapshot = {
+      id: "gate",
+      title: "Prepare rollout",
+      state: "waiting_human",
+      autonomy: "human",
+      brief: null,
+      acceptance: null,
+      repo: null,
+      autoStart: true,
+      starterTurn: "plan",
+      waitFor: null,
+      waitDeadlineAt: null,
+      sleepUntil: null,
+      sleepReason: null,
+      humanQuestion: "Proceed?",
+      humanRecommended: null,
+      turnsTotal: 1,
+      turnsWarning: false,
+      nonMergeStreak: 0,
+      isEmergency: false,
+      incidentKey: null,
+      emergencyDismissedAt: null,
+      alarmState: "none",
+      alarmFireAt: null,
+      turns: [
+        {
+          id: "first",
+          taskId: "gate",
+          role: "plan",
+          turnSeq: 1,
+          state: "ended",
+          ending: "needs_human",
+          threadId: request.threadId,
+          environmentId: a,
+          threadBookmarkMsgId: null,
+          reuseThread: false,
+          brief: null,
+          triggeredBy: null,
+          startedAt: null,
+          endedAt: now,
+        },
+      ],
+      ...change,
+    };
+    return {
+      ...board(a, [request]),
+      factoryBoard: { lineup: locked ? ["gate"] : [], needsYou: ["gate"], running: [] },
+      board: {
+        emergencies: [],
+        needsYou: [snapshot],
+        running: [],
+        sleeping: [],
+        waitingRelease: [],
+        ready: [],
+        providers: [],
+        founderOverrides: [],
+        turnsWarnings: [],
+      },
+      taskLinks: [
+        {
+          nodeId: "gate",
+          threadId: request.threadId,
+          domain: "factory",
+          mode: "probe",
+          phase: null,
+        },
+      ],
+    };
+  };
+
+  it("routes Factory waits consistently with and without a chat and interrupts only for attention", () => {
+    const turn = factoryGate().board!.needsYou[0]!.turns![0]!;
+    const cases: [Partial<FactoryTaskSnapshot>, boolean, "blocked" | "waiting" | "now"][] = [
+      [{ autonomy: "auto" }, false, "blocked"],
+      [{}, false, "waiting"],
+      [{ blockingDownstreamCount: 1 }, false, "blocked"],
+      [{ turns: [{ ...turn, role: "execute" }] }, false, "blocked"],
+      [{ prUrl: "https://example.com/pr/3" }, false, "blocked"],
+      [{}, true, "now"],
+      [{ autonomy: "auto" }, true, "now"],
+    ];
+    for (const [patch, locked, lane] of cases) {
+      const strip = factoryGate(patch, locked);
+      const servers = [live(strip)];
+      const tracker = createFocusInterruptTracker();
+      tracker([live()]);
+      expect(tracker(servers)).toEqual(lane === "waiting" ? [] : strip.needsYou);
+      const worker = { ...shell("worker"), settledAt: now };
+      const gated = {
+        ...strip,
+        taskLinks: [],
+        needsYou: [],
+        gatedTasks: [
+          {
+            nodeId: "gate",
+            environmentId: a,
+            title: "Prepare rollout",
+            priority: "p2",
+            unlocksCount: 0,
+            mode: "probe" as const,
+            starterReady: true,
+            project: null,
+            deadlineAt: null,
+            updatedAt: now,
+            revision: 1,
+          },
+        ],
+      };
+      for (const view of [
+        selectFocus({ servers, threads: [worker], now }),
+        selectFocus({
+          servers: [
+            live({
+              ...strip,
+              factoryBoard: { ...strip.factoryBoard!, queuePinned: locked ? [] : ["gate"] },
+            }),
+          ],
+          threads: [worker],
+          now,
+        }),
+        selectFocus({ servers: [live({ ...strip, needsYou: [] })], threads: [worker], now }),
+        selectFocus({ servers: [live({ ...strip, taskLinks: [] })], threads: [worker], now }),
+        selectFocus({ servers: [live(gated)], threads: [], now }),
+      ]) {
+        expect(view.settled).toEqual([]);
+        expect(view.shelves[lane].rows).toMatchObject([
+          { badgeKind: lane === "waiting" ? "planned" : "needs_you" },
+        ]);
+        expect(focusLanes.flatMap((key) => view.shelves[key].rows)).toHaveLength(1);
+        if (lane === "waiting") expect(view.shelves.waiting.rows[0]).not.toHaveProperty("wall");
+      }
+    }
+    expect(focusBadgeLabel("planned")).toBe("Planned");
+  });
+
+  it("prefers live task evidence over a stale copy on a second server", () => {
+    const stale: FocusServer = {
+      status: "stale",
+      environmentId: b,
+      board: { ...board(b), board: factoryGate({ autonomy: "auto" }).board! },
+    };
+    const threads = [shell("worker")];
+    const servers = [stale, live(factoryGate())];
+    expect(selectFocus({ servers, threads, now }).shelves.waiting.rows).toMatchObject([
+      { badgeKind: "planned" },
+    ]);
+    const tracker = createFocusInterruptTracker();
+    tracker([live()]);
+    expect(tracker(servers)).toEqual([]);
+  });
+
+  it("keeps prompts and other alerts visible alongside a planned gate", () => {
+    const strip = factoryGate();
+    for (const prompt of [
+      { hasPendingApprovals: true },
+      { hasPendingUserInput: true },
+      { pendingGuestMessageCount: 1 },
+    ]) {
+      const view = selectFocus({
+        servers: [live(strip)],
+        threads: [{ ...shell("worker"), ...prompt }],
+        now,
+      });
+      expect(view.shelves.blocked.rows.map(rowId)).toEqual(["worker"]);
+    }
+    for (const alert of [
+      item("worker", "needs_human"),
+      {
+        ...item("worker", "decision"),
+        source: "workflows" as const,
+        options: item("choice", "incident").options,
+      },
+    ]) {
+      const view = selectFocus({
+        servers: [live({ ...strip, needsYou: [...strip.needsYou, alert] })],
+        threads: [shell("worker")],
+        now,
+      });
+      expect(view.shelves.blocked.rows.map(rowId)).toEqual(["worker"]);
+    }
+    const tracker = createFocusInterruptTracker();
+    tracker([live(strip)]);
+    const escalated = live({ ...strip, taskLinks: [{ ...strip.taskLinks![0]!, unlocksCount: 1 }] });
+    expect(tracker([escalated])).toEqual(strip.needsYou);
+    expect(
+      selectFocus({
+        servers: [escalated],
+        threads: [shell("worker")],
+        now,
+      }).shelves.blocked.rows.map(rowId),
+    ).toEqual(["worker"]);
+  });
+
   it("counts every blocked request in the web and mobile header before expansion", () => {
     const view = selectFocus({
       threads: ["a", "b", "c", "d"].map((id) => ({ ...shell(id), hasPendingUserInput: true })),
@@ -734,6 +937,10 @@ describe("Focus", () => {
     const { shelves } = selectFocus(input);
     expect(shelves.blocked.rows).toMatchObject([{ nodeId: "triage", badgeKind: "needs_you" }]);
     expect(shelves.waiting.rows).toEqual([]);
+    const human = live({ ...board(), gatedTasks: [{ ...gate, autonomy: "human" }] });
+    expect(selectFocus({ ...input, servers: [human] }).shelves.waiting.rows).toMatchObject([
+      { nodeId: "triage", badgeKind: "planned" },
+    ]);
     const locked = selectFocus({ ...input, roster: lockedRoster("node:triage") });
     expect(locked.shelves.now.rows).toMatchObject([
       { nodeId: "triage", slot: 1, badgeKind: "needs_you" },

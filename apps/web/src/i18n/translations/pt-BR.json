@@ -1,4 +1,7 @@
 {
+  "d0533352556af52d": "Factory unreachable",
+  "a9aa3cec035efa0b": "Planned",
+  "1cf5f0170e953bfb": "Factory checks degraded",
   "46d5e45bf5be7152": "Primary",
   "98b2231e24c10877": ["Fallback ", ["number"]],
   "c5fcdeada0f8ab67": "This provider is not set up on the selected environment. It stays as configured.",
@@ -22564,10 +22567,6 @@
     ]
   ],
   "6e273cbecdaed47a": [["count"], " esperando por você"],
-  "907f031c3b38280f": ["Blocking · ", ["title"]],
-  "9e059a4ee3f116d6": [["count"], " auto-fixing in background"],
-  "71da50731e3ba1d8": [["title"], ": ", ["status"], ". Open its chat"],
-  "5a06944b3cd8eb05": "Stalled",
   "eea200a1bede92b3": [["count"], " aguardando"],
   "417e75621733422e": [["count"], " respondidas"],
   "63b544ca065ab8d5": "Ocultar puladas",
@@ -23933,12 +23932,8 @@
   "87fd426b81e9f88d": "Lineup",
   "fc74ec688a874d15": "Your lineup is empty. Pick a task in Factory.",
   "02e175c6cbff4954": "Open Factory",
-  "d12f685a94102a27": "Factory tasks waiting on you",
-  "6817c805eeb5398e": "Open Factory",
-  "42e1cc63d2abe5d8": [["title"], ": ", ["status"], ". Open it in Factory"],
   "b56f63044b086eb1": "Factory checks stopped",
   "8bc1612673da9e8c": "Factory report unreadable",
   "f4953460128597e9": "Hide the Factory warning until it changes",
-  "8280d3fb31b77590": "Open all in Factory",
   "18dd3466ca2f98d9": "Open fix in Factory"
 }
