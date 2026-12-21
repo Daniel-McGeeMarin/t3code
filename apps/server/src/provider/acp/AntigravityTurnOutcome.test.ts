@@ -90,6 +90,38 @@ const STATUS_NOT_FOUND_ERROR = Buffer.concat([
     'NOT_FOUND (code 404): Requested entity was not found.\u001a\u0080\u0001HTTP 404 Not Found\n\n{"error":{"code":404,"message":"Requested entity was not found.","status":"NOT_FOUND"}}',
   ),
 ]);
+// 66-byte string (0x42 = 'B') and 83-byte string (0x53 = 'S'): protobuf varint length bytes
+// in 0x41-0x5A directly precede the gRPC status code in the native step blob.
+const STATUS_INVALID_ARGUMENT_ERROR = Buffer.concat([
+  Buffer.from([0x12, 0x42]),
+  Buffer.from(
+    'INVALID_ARGUMENT (code 400): Request contains an invalid argument.\u001a\u0060HTTP 400 Bad Request\n\n{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}',
+  ),
+]);
+const STATUS_FAILED_PRECONDITION_ERROR = Buffer.concat([
+  Buffer.from([0x12, 0x53]),
+  Buffer.from(
+    "FAILED_PRECONDITION (code 400): Project does not have required API enabled to call.\u001aHTTP 400 Bad Request",
+  ),
+]);
+const STATUS_SPECIFIC_INVALID_ARGUMENT_ERROR = Buffer.concat([
+  Buffer.from([0x12, 0x4b]),
+  Buffer.from(
+    "INVALID_ARGUMENT (code 400): Invalid JSON payload received. Unknown name 'foo'.\u001aHTTP 400 Bad Request",
+  ),
+]);
+const STATUS_INTERNAL_ERROR = Buffer.concat([
+  Buffer.from([0x12, 0x36]),
+  Buffer.from(
+    "INTERNAL (code 500): Internal error encountered.\u001aHTTP 500 Internal Server Error",
+  ),
+]);
+const STATUS_UNAVAILABLE_ERROR = Buffer.concat([
+  Buffer.from([0x12, 0x3b]),
+  Buffer.from(
+    "UNAVAILABLE (code 503): The service is currently unavailable.\u001aHTTP 503 Service Unavailable",
+  ),
+]);
 // Antigravity 1.5 states the quota reset only as a Go duration in its message.
 const STATUS_QUOTA_ERROR = Buffer.concat([
   Buffer.from([0x12, 0x6e]),
@@ -342,6 +374,100 @@ describe("watchAntigravityPromptOutcome", () => {
         ]))?.failure.retryable,
         false,
       );
+      // Protobuf varint length bytes in 0x41-0x5A (e.g. 0x42 'B', 0x53 'S') must not corrupt
+      // canonical gRPC status codes, and pre-model 400s stay non-retryable without auto-resume.
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, STATUS_INVALID_ARGUMENT_ERROR],
+        ]),
+        reusable({
+          class: "provider_error",
+          message: "Request contains an invalid argument.",
+          code: "INVALID_ARGUMENT",
+          retryable: false,
+        }),
+      );
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, STATUS_FAILED_PRECONDITION_ERROR],
+        ]),
+        reusable({
+          class: "provider_error",
+          message: "Project does not have required API enabled to call.",
+          code: "FAILED_PRECONDITION",
+          retryable: false,
+        }),
+      );
+      // Mid-turn generic INVALID_ARGUMENT (after the model answered) is transient and auto-resumes.
+      for (const error of [INVALID_ARGUMENT_ERROR, STATUS_INVALID_ARGUMENT_ERROR]) {
+        assert.deepEqual(
+          yield* turn([
+            [USER_INPUT, input],
+            [PLANNER_RESPONSE, reply],
+            [ERROR_MESSAGE, error],
+          ]),
+          {
+            ...reusable({
+              class: "provider_error",
+              message: "Request contains an invalid argument.",
+              code: "INVALID_ARGUMENT",
+              retryable: true,
+            }),
+            resumeWith: "continue",
+          },
+        );
+      }
+      // Mid-turn specific 400 validation errors stay non-retryable without auto-resume.
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [PLANNER_RESPONSE, reply],
+          [ERROR_MESSAGE, STATUS_SPECIFIC_INVALID_ARGUMENT_ERROR],
+        ]),
+        reusable({
+          class: "provider_error",
+          message: "Invalid JSON payload received. Unknown name 'foo'.",
+          code: "INVALID_ARGUMENT",
+          retryable: false,
+        }),
+      );
+      // Mid-turn 5xx errors are retryable and auto-resume; pre-model 5xx stays retryable without auto-resume.
+      for (const [error, message, code] of [
+        [BAD_GATEWAY_ERROR, "Bad Gateway: Failed to connect to backend API", "502 Bad Gateway"],
+        [STATUS_INTERNAL_ERROR, "Internal error encountered.", "INTERNAL"],
+        [STATUS_UNAVAILABLE_ERROR, "The service is currently unavailable.", "UNAVAILABLE"],
+      ] as const) {
+        assert.deepEqual(
+          yield* turn([
+            [USER_INPUT, input],
+            [PLANNER_RESPONSE, reply],
+            [ERROR_MESSAGE, error],
+          ]),
+          {
+            ...reusable({
+              class: "provider_error",
+              message,
+              code,
+              retryable: true,
+            }),
+            resumeWith: "continue",
+          },
+        );
+      }
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, STATUS_INTERNAL_ERROR],
+        ]),
+        reusable({
+          class: "provider_error",
+          message: "Internal error encountered.",
+          code: "INTERNAL",
+          retryable: true,
+        }),
+      );
       // Mid-turn Go transport drops (EOF, network switches, stream idle timeouts) are retryable
       // transport errors and auto-resume once the turn has already reached the model.
       for (const error of [
@@ -427,6 +553,58 @@ describe("watchAntigravityPromptOutcome", () => {
           appendSteps(afterSteer);
           return failureOf(yield* check({ stopReason: "end_turn" }));
         });
+      // Carrying forward `afterCheck` preserves the last verified index so concurrent post-settle
+      // wake steps written before the next watcher is created cannot fall into a gap, while a new
+      // wake-turn still starts its own `reachedModel` boundary.
+      const turn1Check = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
+      appendSteps([
+        [USER_INPUT, input],
+        [PLANNER_RESPONSE, reply],
+      ]);
+      assert.isUndefined(failureOf(yield* turn1Check({ stopReason: "end_turn" })));
+      // Fast wake steps land before the post-settle watcher is registered.
+      appendSteps([
+        [PLANNER_RESPONSE, reply],
+        [ERROR_MESSAGE, STATUS_INVALID_ARGUMENT_ERROR],
+      ]);
+      const postSettleCheck = yield* watchAntigravityPromptOutcome(
+        profileDirectory,
+        sessionId,
+        undefined,
+        { afterCheck: turn1Check },
+      );
+      assert.deepEqual(failureOf(yield* postSettleCheck({ stopReason: "end_turn" })), {
+        ...reusable({
+          class: "provider_error",
+          message: "Request contains an invalid argument.",
+          code: "INVALID_ARGUMENT",
+          retryable: true,
+        }),
+        resumeWith: "continue",
+      });
+      // A pre-model 400 after a clean check must not inherit `reachedModel` from the prior turn.
+      const cleanTurnCheck = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
+      appendSteps([
+        [USER_INPUT, input],
+        [PLANNER_RESPONSE, reply],
+      ]);
+      assert.isUndefined(failureOf(yield* cleanTurnCheck({ stopReason: "end_turn" })));
+      appendSteps([[ERROR_MESSAGE, STATUS_INVALID_ARGUMENT_ERROR]]);
+      const nextTurnCheck = yield* watchAntigravityPromptOutcome(
+        profileDirectory,
+        sessionId,
+        undefined,
+        { afterCheck: cleanTurnCheck },
+      );
+      assert.deepEqual(
+        failureOf(yield* nextTurnCheck({ stopReason: "end_turn" })),
+        reusable({
+          class: "provider_error",
+          message: "Request contains an invalid argument.",
+          code: "INVALID_ARGUMENT",
+          retryable: false,
+        }),
+      );
       assert.deepEqual(
         yield* steered(
           [
@@ -498,7 +676,7 @@ describe("watchAntigravityPromptOutcome", () => {
         );
       }
       assert.isUndefined(yield* turn([[PLANNER_RESPONSE, verificationError(VERIFICATION_URL)]]));
-      // Saved history the harness or the model refuses fails every later prompt.
+      // Saved history the harness or the model refuses fails every later prompt, even mid-turn.
       for (const [error, code] of [
         [MISSING_SIGNATURE_ERROR, "INVALID_THINKING_SIGNATURE"],
         [INVALID_SIGNATURE_ERROR, "INVALID_THINKING_SIGNATURE"],
@@ -506,10 +684,12 @@ describe("watchAntigravityPromptOutcome", () => {
       ] as const) {
         const outcome = yield* turn([
           [USER_INPUT, input],
+          [PLANNER_RESPONSE, reply],
           [ERROR_MESSAGE, error],
         ]);
         assert.equal(outcome?.failure.code, code);
         assert.equal(outcome?.threadDisposition, "broken");
+        assert.isUndefined(outcome?.resumeWith);
       }
       // A completed tool keeps its usage, and the turn still fails.
       assert.equal(
