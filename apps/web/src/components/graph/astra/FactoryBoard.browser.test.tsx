@@ -28,6 +28,7 @@ import { EmergencyPill } from "../../watch/FactoryHud";
 import {
   AutonomyToggle,
   FactoryMeta,
+  FactoryThreadStatus,
   NeedsYouCard,
   ReopenTurn,
   WakeButton,
@@ -231,6 +232,58 @@ const raised = task("raised", {
   lane: "repair",
   attemptNum: 3,
   deliveryStage: "evicted",
+});
+
+it.each(["ship", "needs_human"] as const)(
+  "answers the live Factory question after %s",
+  async (ending) => {
+    const { submit, commands: graphCommands } = commands();
+    const current = { ...raised, escalated: false, turns: [turn(1, "execute", { ending })] };
+    await using screen = await render(
+      <FactoryThreadStatus task={current} commands={graphCommands} />,
+    );
+    await expect.element(screen.getByText(raised.humanQuestion!)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: /Retry once.*Recommended/ }));
+    expect(submit).toHaveBeenCalledWith({
+      environmentId,
+      action: "reply_task",
+      taskId: "raised",
+      message: "Retry once",
+      options: ["Retry once"],
+    });
+    await userEvent.fill(
+      screen.getByRole("textbox", { name: "Reply to the agent" }),
+      "Summarize the options",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Reply" }));
+    expect(submit).toHaveBeenLastCalledWith({
+      environmentId,
+      action: "reply_task",
+      taskId: "raised",
+      message: "Summarize the options",
+    });
+  },
+);
+
+it("keeps release follow-ups in chat without reopening the delivery", async () => {
+  const { submit, commands: graphCommands } = commands();
+  const focus = vi.fn();
+  const task = snapshot({
+    state: "waiting_release",
+    deliveryStage: "awaiting_review",
+    prUrl: "https://github.com/example/project/pull/1",
+    turns: [turn(1, "execute", { ending: "ship" })],
+  });
+  await using screen = await render(
+    <FactoryThreadStatus task={task} commands={graphCommands} focusComposer={focus} />,
+  );
+  await expect.element(screen.getByText("Awaiting review")).toBeVisible();
+  await expect
+    .element(screen.getByRole("link", { name: "View pull request" }))
+    .toHaveAttribute("href", task.prUrl!);
+  await userEvent.click(screen.getByRole("button", { name: "Start follow-up turn" }));
+  expect(focus).toHaveBeenCalledOnce();
+  expect(submit).not.toHaveBeenCalled();
 });
 
 it("answers a waiting task with an offered option, a typed note, or both", async () => {

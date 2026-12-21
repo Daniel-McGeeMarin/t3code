@@ -404,7 +404,11 @@ import {
   WorkspaceTitlebarControls,
 } from "./chat/PanelLayoutControls";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
-import { FactoryChatTurns, useFactoryRegenerateButton } from "./chat/ThreadDetailsFactoryCard";
+import {
+  FactoryComposerStatus,
+  FactoryChatTurns,
+  useFactoryRegenerateButton,
+} from "./chat/ThreadDetailsFactoryCard";
 import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
 import { NoActiveThreadState } from "./NoActiveThreadState";
 import {
@@ -4573,6 +4577,12 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    {isServerThread && activeThreadRef && (
+                      <FactoryComposerStatus
+                        threadRef={activeThreadRef}
+                        focusComposer={focusComposerStable}
+                      />
+                    )}
                     {isLocalDraftThread && draftThread?.factoryTask ? (
                       <FactoryTaskDraftBanner task={draftThread.factoryTask} />
                     ) : null}

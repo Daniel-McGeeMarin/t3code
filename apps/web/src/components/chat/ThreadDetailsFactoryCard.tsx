@@ -13,7 +13,7 @@ import {
 } from "@t3tools/client-runtime/state/focus";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useGraphCommands } from "../graph/useGraphCommands";
-import { NewTurnButton } from "../graph/astra/FactoryControls";
+import { FactoryThreadStatus, NewTurnButton } from "../graph/astra/FactoryControls";
 import { useEnvironmentScope } from "../../state/session";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -112,6 +112,22 @@ function useThreadFactoryTask(threadRef: ScopedThreadRef) {
   return { servers, thread, link, nodeId, graphEnvId, graph, node, task, connected };
 }
 
+export function FactoryComposerStatus({
+  threadRef,
+  focusComposer,
+}: {
+  threadRef: ScopedThreadRef;
+  focusComposer: () => void;
+}) {
+  const { task, graphEnvId, link } = useThreadFactoryTask(threadRef);
+  const commands = useGraphCommands(
+    graphEnvId,
+    !useEnvironmentScope(graphEnvId, AuthOrchestrationOperateScope),
+  );
+  if (!task || link?.domain === "personal") return null;
+  return <FactoryThreadStatus task={task} commands={commands} focusComposer={focusComposer} />;
+}
+
 export function FactoryChatTurns({ threadRef }: { threadRef: ScopedThreadRef }) {
   const navigate = useNavigate();
   const { task, graphEnvId, connected, link } = useThreadFactoryTask(threadRef);
@@ -207,9 +223,15 @@ export function ThreadDetailsFactoryCard({
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-1">
         <TurnPillBar task={task ?? {}} environmentId={graphEnvId} current={threadRef} />
-        {task?.state && task.state !== "running" ? <RunStateBadge task={task} /> : null}
+        {task?.state &&
+        !["running", "waiting_human", "waiting_release", "done", "parked"].includes(task.state) ? (
+          <RunStateBadge task={task} />
+        ) : null}
         {task ? <TurnsBadge task={task} /> : null}
       </div>
+      {task && link?.domain !== "personal" ? (
+        <FactoryThreadStatus task={task} commands={commands} />
+      ) : null}
       {task?.turns?.length ? (
         // Each turn can run in a chat of its own. This is the way between them.
         <TurnTimeline
