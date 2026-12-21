@@ -673,6 +673,10 @@ const turnFields = {
   alarmFireAt: Schema.NullOr(IsoDateTimeWithOffset),
 };
 export const FactoryTaskSnapshot = Schema.Struct({
+  autonomy: Schema.optionalKey(Schema.Literals(["auto", "human", "unclassified"])),
+  prUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  prNumber: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  blockingDownstreamCount: Schema.optionalKey(Schema.Int),
   id: Schema.String,
   title: Schema.String,
   brief: nullable,

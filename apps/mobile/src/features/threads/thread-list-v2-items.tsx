@@ -1330,11 +1330,18 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   );
   const syncing = !props.preview && liveSyncing;
   const badgeKind =
-    run && showTaskStatus(run.task) && props.focusBadgeKind !== "approval"
+    run &&
+    showTaskStatus(run.task) &&
+    props.focusBadgeKind !== "approval" &&
+    props.focusBadgeKind !== "planned"
       ? undefined
       : props.focusBadgeKind;
   const focusBadge =
-    badgeKind && (lineupState || badgeKind === "needs_you" || badgeKind === "approval")
+    badgeKind &&
+    (lineupState ||
+      badgeKind === "planned" ||
+      badgeKind === "needs_you" ||
+      badgeKind === "approval")
       ? focusBadgeLabel(badgeKind, m)
       : null;
   const statusEntry =
@@ -1420,7 +1427,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       : null;
   const rowAccessibilityLabel = [
     headedAccessibilityLabel,
-    run && runLabel(run.task),
+    run && badgeKind !== "planned" && runLabel(run.task),
     footerAccessibilityLabel,
   ]
     .filter(Boolean)
@@ -2453,7 +2460,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
 
   const inspect = run ? { name: "turns", label: gt`Show task and turns` } : null;
   const progress =
-    run && !selectionMode ? (
+    run && !selectionMode && badgeKind !== "planned" ? (
       <TurnProgress task={run.task} onPress={() => setInspecting(run.task.id)} />
     ) : null;
   const sheet =

@@ -3891,7 +3891,11 @@ it.effect(
             return send({
               nodes: [running],
               completedNodes: [],
-              edges: [],
+              edges: [
+                { from: "eng", to: "ship", kind: "blocks" },
+                { from: "decide", to: "intake", kind: "blocks" },
+                { from: "decide", to: "past", kind: "blocks" },
+              ],
               nextCursor: "next/page",
             });
           case "GET /v1/graph?cursor=next%2Fpage&limit=500&include_trashed=true":
@@ -4087,7 +4091,11 @@ it.effect(
         queuePinned: [],
         lineupSize: 4,
       });
-      expect(strip.gatedTasks?.map((task) => task.nodeId)).toEqual(["decide"]);
+      expect(strip.gatedTasks).toMatchObject([{ nodeId: "decide", unlocksCount: 1 }]);
+      expect(strip.taskLinks?.find((link) => link.nodeId === "eng")?.unlocksCount).toBe(1);
+      expect(strip.board?.needsYou).toMatchObject([
+        { id: "decide", autonomy: "auto", blockingDownstreamCount: 1 },
+      ]);
       expect(strip.activeSlots).toMatchObject({
         used: 1,
         cap: 4,

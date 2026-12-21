@@ -101,11 +101,19 @@ function turnFields(task: Task) {
   };
 }
 
-function snapshot(task: Task, fields = turnFields(task)): FactoryTaskSnapshot {
+function snapshot(
+  task: Task,
+  blockingDownstreamCount = 0,
+  fields = turnFields(task),
+): FactoryTaskSnapshot {
   return {
     id: task.id,
     title: task.title,
     state: task.state,
+    blockingDownstreamCount,
+    ...(task.autonomy ? { autonomy: task.autonomy } : {}),
+    ...(task.pr_url !== undefined ? { prUrl: task.pr_url } : {}),
+    ...(task.pr_number !== undefined ? { prNumber: task.pr_number } : {}),
     repo: task.repo ?? null,
     brief: task.brief ?? null,
     acceptance: task.acceptance ?? null,
@@ -115,8 +123,15 @@ function snapshot(task: Task, fields = turnFields(task)): FactoryTaskSnapshot {
   };
 }
 
-export function boardView(board: Board): FactoryBoard {
-  const bucket = (tasks: readonly Task[] | undefined) => (tasks ?? []).map((t) => snapshot(t));
+export function boardView(
+  board: Board,
+  nodes?: ReadonlyMap<string, FactoryNode>,
+  openDownstreamByTask?: ReadonlyMap<string, ReadonlySet<string>>,
+): FactoryBoard {
+  const bucket = (tasks: readonly Task[] | undefined) =>
+    (tasks ?? []).map((t) =>
+      snapshot({ ...nodes?.get(t.id)?.task, ...t }, openDownstreamByTask?.get(t.id)?.size),
+    );
   return {
     emergencies: bucket(board.emergencies),
     needsYou: bucket(board.needsYou),
@@ -154,7 +169,11 @@ export function fields(node: FactoryNode | undefined, mode: Todo["mode"], status
   const fields = task ? turnFields(task) : undefined;
   return {
     ...(task && fields
-      ? { state: task.state, factoryTask: snapshot(task, fields), ...fields }
+      ? {
+          state: task.state,
+          factoryTask: snapshot(task, node?.unlocksIds.length, fields),
+          ...fields,
+        }
       : {}),
     autonomy,
     escalated: task ? task.state === "waiting_human" : status === "needs_human",
@@ -215,6 +234,7 @@ function asTodo(node: Node): Todo {
     acceptance: task.acceptance,
     starter_prompt: task.brief,
     blocked_by: node.blockedBy,
+    unlocks_count: node.unlocksIds.length,
     t3_thread_id: threadId,
     t3_environment_id: environmentId,
     t3_status: task.state === "running" ? "running" : null,
@@ -371,6 +391,27 @@ export const read = Effect.fn("FactoryProjection.read")(function* (
       }
     }
   }
+  const openDownstreamByTask = new Map<string, Set<string>>();
+  const addBlock = (from: string, to: string) => {
+    const target = nodes.get(to);
+    if (from === to || !target || target.task.state === "done" || target.task.state === "trashed")
+      return;
+    const downstream = openDownstreamByTask.get(from) ?? new Set<string>();
+    downstream.add(to);
+    openDownstreamByTask.set(from, downstream);
+  };
+  for (const edge of graph?.edges ?? []) {
+    if (edge.kind === "blocks") addBlock(edge.from, edge.to);
+  }
+  for (const node of graph?.nodes ?? []) {
+    for (const from of node.blockedBy ?? []) addBlock(from, node.id);
+  }
+  for (const node of nodes.values()) {
+    for (const from of node.task.blocked_by ?? []) addBlock(from, node.id);
+    for (const to of node.unlocksIds) addBlock(node.id, to);
+  }
+  for (const node of nodes.values())
+    node.unlocksIds = [...(openDownstreamByTask.get(node.id) ?? [])];
   const bindings = yield* sql<{
     taskId: string;
     threadId: string;
@@ -478,7 +519,7 @@ export const read = Effect.fn("FactoryProjection.read")(function* (
     trashed,
     edges: graph?.edges ?? [],
     board,
-    view: board ? boardView(board) : undefined,
+    view: board ? boardView(board, nodes, openDownstreamByTask) : undefined,
     lineupHistory,
     slots,
     health: healthView(graph, board, health),

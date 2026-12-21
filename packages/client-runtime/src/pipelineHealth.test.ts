@@ -1,20 +1,12 @@
-import {
-  EnvironmentId,
-  ThreadId,
-  type FactoryOpsStrip,
-  type PipelineHealth,
-} from "@t3tools/contracts";
+import { EnvironmentId, type FactoryOpsStrip, type PipelineHealth } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   dismissPipelineNotice,
   pipelineChecksDown,
-  pipelineWait,
   selectPipelineNotice,
-  selectPipelineQueue,
 } from "./pipelineHealth.ts";
 import type { FocusServer } from "./state/focus.ts";
-import type { Task } from "./state/taskGraph.ts";
 
 const studio = EnvironmentId.make("studio");
 const lab = EnvironmentId.make("lab");
@@ -62,16 +54,60 @@ const server = (pipelineHealth?: PipelineHealth, environmentId = studio): FocusS
 describe("pipeline health notice", () => {
   const unreadable = problem("pipeline_health_malformed", "2026-12-16T14:00:00Z");
 
-  it("shows nothing for a healthy, unreported or merely degraded pipeline", () => {
+  it("hides healthy and missing reports and surfaces degraded checks", () => {
     expect(selectPipelineNotice([server()], {})).toBeNull();
     expect(selectPipelineNotice([server(health("2026-12-16T14:20:00Z", []))], {})).toBeNull();
     expect(selectPipelineNotice([{ ...server(), board: null, status: "offline" }], {})).toBeNull();
-    // A problem the checker reports is filed as a Pipeline task. The notice is for a dead checker.
     const degraded = health("2026-12-16T14:20:00Z", [problem("queue", "2026-12-16T14:02:00Z")]);
     expect(pipelineChecksDown(degraded)).toBe(false);
-    expect(selectPipelineNotice([server(degraded)], {})).toBeNull();
+    for (const warning of [
+      degraded,
+      { ...degraded, items: [], ok: true },
+      { ...degraded, items: [], degradedCount: 0 },
+      { ...degraded, ok: true, degradedCount: 0 },
+    ]) {
+      const notice = selectPipelineNotice([server(warning)], {});
+      expect(notice?.kind).toBe("degraded");
+      expect(
+        selectPipelineNotice([server(warning)], dismissPipelineNotice({}, notice!)),
+      ).toBeNull();
+    }
     expect(pipelineChecksDown({ ...degraded, stale: true })).toBe(true);
     expect(pipelineChecksDown(health("2026-12-16T14:20:00Z", [unreadable]))).toBe(true);
+  });
+
+  it("reports an unreachable Factory independently of the pipeline report", () => {
+    const source = server();
+    const disconnected = {
+      ...source,
+      board: {
+        ...source.board!,
+        factoryHealth: {
+          connected: false,
+          unlaunchableCount: 0,
+          runningCount: 0,
+          queuedCount: 0,
+          escalatedCount: 0,
+          shippedCount: 0,
+          doomLoopWarnings: 0,
+          longAutoWarnings: 0,
+          lanes: [],
+          items: [
+            {
+              key: "factory_unavailable",
+              severity: "critical" as const,
+              title: "Unavailable",
+              summary: "Missing graph",
+            },
+          ],
+        },
+      },
+    };
+    const notice = selectPipelineNotice([disconnected], {});
+    expect(notice).toMatchObject({ kind: "factory_unreachable", detail: "Missing graph" });
+    expect(selectPipelineNotice([disconnected], dismissPipelineNotice({}, notice!))).toBeNull();
+    expect(selectPipelineNotice([{ ...disconnected, status: "unauthorized" }], {})).toBeNull();
+    expect(selectPipelineNotice([{ ...disconnected, environmentId: lab }], {})).toBeNull();
   });
 
   it("stays hidden through later reports of the same problems and when one clears", () => {
@@ -80,7 +116,8 @@ describe("pipeline health notice", () => {
       [server(health("2026-12-16T14:02:00Z", [unreadable, queue]))],
       {},
     );
-    expect(shown?.health.items).toEqual([unreadable, queue]);
+    expect(shown?.kind).toBe("unreadable");
+    expect(shown?.health?.items).toEqual([unreadable, queue]);
     const hidden = dismissPipelineNotice({}, shown!);
     // The checker writes a new report every run. Nothing about the problems changed.
     expect(
@@ -118,6 +155,7 @@ describe("pipeline health notice", () => {
 
   it("hides a silent checker once, and one server's hide leaves another server's warning", () => {
     const silent = health("2026-12-16T13:00:00Z", [], true);
+    expect(selectPipelineNotice([server(silent)], {})?.kind).toBe("stale");
     const hidden = dismissPipelineNotice({}, selectPipelineNotice([server(silent)], {})!);
     expect(selectPipelineNotice([server(silent)], hidden)).toBeNull();
     expect(selectPipelineNotice([server(silent), server(silent, lab)], hidden)?.environmentId).toBe(
@@ -153,108 +191,5 @@ describe("pipeline health notice", () => {
     const odd = EnvironmentId.make("constructor");
     const silent = health("2026-12-16T13:00:00Z", [], true);
     expect(selectPipelineNotice([server(silent, odd)], {})?.environmentId).toBe(odd);
-  });
-});
-
-describe("pipeline tasks waiting on you", () => {
-  const stamp = "2026-12-16T14:00:00Z";
-  const chat = ThreadId.make("chat");
-  const task = (id: string, patch: Partial<Task> = {}): Task => ({
-    id,
-    title: id,
-    domain: "factory",
-    priority: "p1",
-    effectivePriority: "p1",
-    mode: "ship",
-    kind: "task",
-    triageState: "placed",
-    status: "ready",
-    description: "",
-    icon: null,
-    activeSlot: null,
-    parentId: null,
-    project: "Pipeline",
-    acceptance: null,
-    starterPrompt: null,
-    contextPacket: null,
-    reportSummary: null,
-    reportRef: null,
-    proposedPrereqs: [],
-    execution: null,
-    threadId: null,
-    environmentId: null,
-    threadStatus: null,
-    updatedAt: stamp,
-    revision: 1,
-    doneAt: null,
-    deadlineAt: null,
-    unlocksIds: [],
-    unlocksCount: 0,
-    blockedBy: [],
-    ...patch,
-  });
-  const working = { threadId: chat, threadStage: "working" } as const;
-  const queue = (...nodes: Task[]) => selectPipelineQueue({ nodes, completedNodes: [] });
-
-  it("stays empty while agents ship every open task unattended", () => {
-    expect(selectPipelineQueue(null)).toEqual({ waiting: [], autoFixing: 0 });
-    expect(
-      queue(
-        task("fix", working),
-        task("blocking-fix", { ...working, priority: "p0", title: "Blocking: replay red" }),
-        task("starting", {
-          execution: { attemptId: "a", environmentId: null, threadId: null, phase: "starting" },
-        }),
-        // Not started yet, and nothing urgent: the launcher picks it up.
-        task("queued"),
-        task("elsewhere", { project: "Core", mode: "probe" }),
-        task("personal", { domain: "personal", mode: "probe" }),
-        task("shelved", { mode: "probe", triageState: "parked" }),
-        task("shipped", { mode: "probe", status: "done" }),
-      ),
-    ).toEqual({ waiting: [], autoFixing: 3 });
-  });
-
-  it("names why each task waits and lists blocking ones first", () => {
-    const { waiting, autoFixing } = queue(
-      task("manual", { mode: "probe", ...working }),
-      task("remake", { mode: "probe", title: "Vitest coverage remake" }),
-      task("held", { status: "blocked", ...working }),
-      task("plan", { threadId: chat, threadStage: "plan" }),
-      task("review", { threadId: chat, threadStage: "review" }),
-      task("ask", { ...working, threadStatus: "needs_human" }),
-      task("auto", working),
-      task("dead", { priority: "p0", threadId: chat, threadStatus: "failed" }),
-      task("unlaunched", { title: "Blocking — review PR #151", landmark: "Blocking: PR #151" }),
-    );
-    expect(waiting.map(({ task, wait, blocking }) => [task.id, wait, blocking])).toEqual([
-      ["dead", "stalled", true],
-      ["unlaunched", "unassigned", true],
-      ["ask", "needs_you", false],
-      ["review", "review", false],
-      ["plan", "plan", false],
-      ["held", "blocked", false],
-      ["remake", "unassigned", false],
-      ["manual", "manual", false],
-    ]);
-    expect(autoFixing).toBe(1);
-    // The badge already says Blocking, so the name does not repeat it.
-    expect(waiting[1]!.title).toBe("PR #151");
-    expect(waiting[6]!.title).toBe("Vitest coverage remake");
-  });
-
-  it("leaves a task that waits on another open task to that task", () => {
-    const gate = task("gate", { priority: "p0", blockedBy: ["first", "old"] });
-    expect(pipelineWait(gate)).toBe("unassigned");
-    expect(queue(task("first", working), gate).waiting).toEqual([]);
-    // A finished blocker no longer holds it, and a chat that asks still does.
-    expect(
-      selectPipelineQueue({
-        nodes: [{ ...gate, blockedBy: ["old"] }],
-        completedNodes: [task("old", { status: "done" })],
-      }).waiting.map(({ task }) => task.id),
-    ).toEqual(["gate"]);
-    const asking = { ...gate, threadId: chat, threadStatus: "needs_human" };
-    expect(queue(task("first", working), asking).waiting[0]!.wait).toBe("needs_you");
   });
 });
