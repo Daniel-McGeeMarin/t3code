@@ -451,6 +451,21 @@ const publishConfig = () => {
   }
 };
 
+export function publishThreadRing(threadId: ThreadId, ring: OrchestrationV2ThreadShell["ring"]) {
+  const thread = threads.find((candidate) => candidate.id === threadId);
+  if (!thread || !shellSubscriber)
+    throw new Error("Expected an active thread and shell subscription");
+  sequence += 1;
+  Effect.runSync(
+    Queue.offer(shellSubscriber, {
+      kind: "thread.updated",
+      sequence,
+      location: "active",
+      thread: { ...shellOf(thread), ring },
+    }),
+  );
+}
+
 export function publishServerSettings(patch: Partial<ServerConfig["settings"]>) {
   baseServerConfig = { ...baseServerConfig, settings: { ...baseServerConfig.settings, ...patch } };
   publishConfig();

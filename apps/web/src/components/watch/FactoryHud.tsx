@@ -1,6 +1,7 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { useAtomValue } from "@effect/atom-react";
 import { useRouter } from "@tanstack/react-router";
+import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   alarmLabel,
   compactAlarmLabel,
@@ -10,19 +11,32 @@ import {
   fleetOverrides,
   taskTurnLabel,
 } from "@t3tools/client-runtime/state/factory-board";
+import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
   type FactoryFounderOverride,
   type FactoryTaskSnapshot,
 } from "@t3tools/contracts";
-import { CheckIcon, ChevronDownIcon, ShieldAlertIcon, SirenIcon, WorkflowIcon } from "lucide-react";
+import { useGT } from "gt-react";
+import {
+  BellOffIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ShieldAlertIcon,
+  SirenIcon,
+  WorkflowIcon,
+} from "lucide-react";
 import { useState } from "react";
 import { useFactoryCommand } from "../../hooks/useFactoryCommand";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { cn } from "../../lib/utils";
+import { useQuietThreadShell } from "../../state/entities";
+import { useEnvironmentIdentities } from "../../state/environments";
 import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentScope } from "../../state/session";
+import { environmentThreadShells, threadEnvironment } from "../../state/threads";
+import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { FounderOverrideCard } from "../graph/astra/FounderOverrides";
 import { RunStateBadge } from "../graph/astra/TaskRun";
 import { useGraphCommands } from "../graph/useGraphCommands";
@@ -30,6 +44,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { toastManager } from "../ui/toast";
 import { currentTurnChat, factoryTaskSearch } from "./TurnPillBar";
 import { useSidebarMobile } from "../ui/sidebar";
 
@@ -43,6 +58,20 @@ const alarmTone: Record<FactoryTaskSnapshot["alarmState"], string> = {
   acked: "bg-foreground/8 text-muted-foreground",
 };
 
+const openEmergency =
+  "flex min-w-0 flex-1 cursor-pointer flex-col gap-1 py-1.5 ps-2 pe-1 text-start outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+
+function emergencyRow(calm: boolean, ringing: boolean) {
+  return cn(
+    "relative flex min-w-0 flex-wrap items-stretch overflow-hidden rounded-md border ps-1",
+    "before:absolute before:inset-y-0 before:start-0 before:w-1",
+    calm
+      ? "border-warning/40 bg-warning/8 text-warning-foreground before:bg-warning"
+      : "border-destructive/55 bg-destructive/10 text-destructive-foreground before:bg-destructive",
+    ringing && "border-destructive bg-destructive/20",
+  );
+}
+
 /**
  * One emergency on the HUD. It stays until a person dismisses it, whatever the task
  * does, so it shows the alarm and the task's own state side by side: an agent that
@@ -50,6 +79,7 @@ const alarmTone: Record<FactoryTaskSnapshot["alarmState"], string> = {
  */
 export function EmergencyPill({
   task,
+  ringKeys = [],
   canDismiss,
   busy,
   onOpen,
@@ -57,6 +87,7 @@ export function EmergencyPill({
   onDismiss,
 }: {
   task: FactoryTaskSnapshot;
+  ringKeys?: readonly string[];
   /** Only a signed-in operator clears an alert. An agent has no way to. */
   canDismiss: boolean;
   busy: boolean;
@@ -68,27 +99,20 @@ export function EmergencyPill({
   const now = useNowSecond();
   const alarm = alarmLabel(task, now);
   const turn = taskTurnLabel(task);
-  const ringing = task.alarmState === "firing";
+  const ringing = ringKeys.length > 0 || task.alarmState === "firing";
   const phase = emergencyPhaseLabel(task);
   const calm = !!phase && !ringing;
   return (
     <li
       data-emergency={task.id}
       data-alarm={task.alarmState}
-      className={cn(
-        "relative flex min-w-0 items-stretch overflow-hidden rounded-md border ps-1",
-        "before:absolute before:inset-y-0 before:start-0 before:w-1",
-        calm
-          ? "border-warning/40 bg-warning/8 text-warning-foreground before:bg-warning"
-          : "border-destructive/55 bg-destructive/10 text-destructive-foreground before:bg-destructive",
-        ringing && "border-destructive bg-destructive/20",
-      )}
+      className={emergencyRow(calm, ringing)}
     >
       <button
         type="button"
         data-emergency-open=""
         aria-label={`Emergency: ${task.title}. Open its chat`}
-        className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 py-1.5 ps-2 pe-1 text-start outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className={openEmergency}
         onClick={onOpen}
       >
         <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
@@ -142,6 +166,9 @@ export function EmergencyPill({
           />
         ) : null}
       </div>
+      {ringKeys.map((key) => (
+        <RingingThread key={key} ringKey={key} taskTitle={task.title} />
+      ))}
     </li>
   );
 }
@@ -153,12 +180,80 @@ function useCloseSidebar() {
   };
 }
 
+function RingingThread({ ringKey, taskTitle }: { ringKey: string; taskTitle?: string }) {
+  const gt = useGT();
+  const router = useRouter();
+  const closeSidebar = useCloseSidebar();
+  const ref = parseThreadKey(ringKey);
+  const thread = useQuietThreadShell(ref);
+  const environments = useEnvironmentIdentities();
+  const label =
+    environments.length > 1
+      ? environments.find((env) => env.environmentId === ref.environmentId)?.label
+      : null;
+  const canOperate = useEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope);
+  const updateMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
+  const ring = thread?.ring;
+  if (!ring) return null;
+  const silence = async () => {
+    const result = await updateMetadata({
+      environmentId: ref.environmentId,
+      input: { threadId: ref.threadId, silenceRingAt: ring.triggeredAt },
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result))
+      toastManager.add({ type: "error", title: gt`Couldn’t silence thread` });
+  };
+  return (
+    <div data-thread-ringing={ring.triggeredAt} className="flex w-full min-w-0 items-center pe-1">
+      <button
+        type="button"
+        className={openEmergency}
+        onClick={() => {
+          closeSidebar();
+          void router.navigate({ to: "/$environmentId/$threadId", params: ref });
+        }}
+      >
+        <span className="flex min-w-0 max-w-full items-center gap-1.5 text-2xs">
+          <SirenIcon aria-hidden className="size-3.5 shrink-0" />
+          <span className={cn(chip, alarmTone.firing)}>{gt`Ringing`}</span>
+          {label ? <bdi className="truncate">{label}</bdi> : null}
+        </span>
+        {thread.title !== taskTitle ? (
+          <bdi className="line-clamp-2 text-xs font-semibold wrap-anywhere text-sidebar-foreground">
+            {thread.title}
+          </bdi>
+        ) : null}
+        {ring.reason ? <bdi className="text-2xs wrap-anywhere">{ring.reason}</bdi> : null}
+      </button>
+      <SharedTooltipTrigger
+        label={gt`Silence`}
+        render={
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Silence`}
+            disabled={!canOperate}
+            onClick={() => void silence()}
+          >
+            <BellOffIcon aria-hidden />
+          </Button>
+        }
+      />
+    </div>
+  );
+}
+
 function Emergency({
   environmentId,
   task,
+  ringKeys,
 }: {
   environmentId: EnvironmentId;
   task: FactoryTaskSnapshot;
+  ringKeys: readonly string[];
 }) {
   const router = useRouter();
   const closeSidebar = useCloseSidebar();
@@ -171,10 +266,13 @@ function Emergency({
   return (
     <EmergencyPill
       task={task}
+      ringKeys={ringKeys}
       canDismiss={canDismiss}
       busy={busy}
       onOpen={() => {
-        const ref = currentTurnChat(task, environmentId);
+        const ref = ringKeys[0]
+          ? parseThreadKey(ringKeys[0])
+          : currentTurnChat(task, environmentId);
         // Before the first turn has a chat, the task itself is the nearest thing to open.
         if (!ref) return openGraph();
         closeSidebar();
@@ -193,11 +291,45 @@ function Countdown({ task }: { task: FactoryTaskSnapshot }) {
   );
 }
 
-function Emergencies({ entries }: { entries: ReturnType<typeof fleetEmergencies> }) {
+type FactoryEmergencies = ReturnType<typeof fleetEmergencies>;
+
+// A task can reuse a chat across turns or have several different chats ringing at once.
+function groupRings(entries: FactoryEmergencies, rings: ReadonlyMap<string, string>) {
+  const standalone = new Set(rings.keys());
+  const tasks = entries.map(({ environmentId, task }) => {
+    const ringKeys: string[] = [];
+    if (standalone.size) {
+      for (const turn of [task.activeAgent, ...(task.turns ?? [])]) {
+        if (!turn?.threadId) continue;
+        const key = threadKey({
+          environmentId: turn.environmentId ?? environmentId,
+          threadId: turn.threadId,
+        });
+        if (standalone.delete(key)) ringKeys.push(key);
+      }
+    }
+    return { environmentId, task, ringKeys };
+  });
+  return { tasks, standalone: [...standalone] };
+}
+
+function Emergencies({
+  entries,
+  rings,
+}: {
+  entries: FactoryEmergencies;
+  rings: ReadonlyMap<string, string>;
+}) {
+  const gt = useGT();
   const [expanded, setExpanded] = useState<boolean>();
-  const { calm, alarm, phase } = emergencySummary(entries);
+  const { tasks, standalone } = groupRings(entries, rings);
+  const count = entries.length + standalone.length;
+  const summary = emergencySummary(entries);
+  const calm = !rings.size && summary.calm;
+  const alarm = rings.size ? null : summary.alarm;
+  const phase = rings.size ? gt`Ringing` : summary.phase;
   return (
-    <Collapsible open={expanded ?? entries.length === 1} onOpenChange={setExpanded}>
+    <Collapsible open={expanded ?? count === 1} onOpenChange={setExpanded}>
       <CollapsibleTrigger
         className={cn(
           "group flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md border px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
@@ -211,7 +343,7 @@ function Emergencies({ entries }: { entries: ReturnType<typeof fleetEmergencies>
           className={cn("size-1.5 shrink-0 rounded-full", calm ? "bg-warning" : "bg-destructive")}
         />
         <span className="min-w-0 flex-1 truncate text-start font-semibold">
-          {entries.length} {entries.length === 1 ? "Emergency" : "Emergencies"}
+          {count} {count === 1 ? "Emergency" : "Emergencies"}
         </span>
         {alarm || phase ? (
           <span className={cn(chip, "bg-background/60")}>
@@ -225,8 +357,18 @@ function Emergencies({ entries }: { entries: ReturnType<typeof fleetEmergencies>
       </CollapsibleTrigger>
       <CollapsiblePanel>
         <ul className="max-h-[min(40dvh,24rem)] space-y-1 overflow-y-auto overscroll-contain pt-1">
-          {entries.map(({ environmentId, task }) => (
-            <Emergency key={task.id} environmentId={environmentId} task={task} />
+          {standalone.map((key) => (
+            <li key={key} className={emergencyRow(false, true)}>
+              <RingingThread ringKey={key} />
+            </li>
+          ))}
+          {tasks.map(({ environmentId, task, ringKeys }) => (
+            <Emergency
+              key={task.id}
+              environmentId={environmentId}
+              task={task}
+              ringKeys={ringKeys}
+            />
           ))}
         </ul>
       </CollapsiblePanel>
@@ -283,15 +425,17 @@ export function OverridesPill({ count, children }: { count: number; children: Re
 }
 
 /**
- * The Factory's alerts, pinned above the sidebar on every page: each emergency until a
+ * Thread rings and Factory alerts, pinned above the sidebar on every page: each emergency until a
  * person dismisses it, and any override waiting on the founder. Renders nothing, and
  * takes no space, while there are none.
  */
 export function FactoryHud() {
   const servers = useAtomValue(focusEnvironment.servers);
+  const rings = useAtomValue(environmentThreadShells.ringsAtom);
   const emergencies = fleetEmergencies(servers);
   const overrides = fleetOverrides(servers);
-  if (!emergencies.length && !overrides.length) return null;
+  const hasEmergencies = emergencies.length > 0 || rings.size > 0;
+  if (!hasEmergencies && !overrides.length) return null;
   return (
     <section
       aria-label="Factory alerts"
@@ -299,7 +443,7 @@ export function FactoryHud() {
       data-thread-selection-safe
       className="mx-1 mb-1.5 space-y-1"
     >
-      {emergencies.length ? <Emergencies entries={emergencies} /> : null}
+      {hasEmergencies ? <Emergencies entries={emergencies} rings={rings} /> : null}
       {overrides.length ? (
         <OverridesPill count={overrides.length}>
           {overrides.map(({ environmentId, override, key }) => (

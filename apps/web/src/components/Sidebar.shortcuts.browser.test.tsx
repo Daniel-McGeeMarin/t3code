@@ -4,8 +4,10 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import {
   AuthStandardClientScopes,
   AuthOrchestrationReadScope,
+  EnvironmentId,
   ProjectId,
   WS_METHODS,
+  type FactoryBoard,
   type FactoryLineupHistoryItem,
   type FactoryTurn,
 } from "@t3tools/contracts";
@@ -32,6 +34,7 @@ import {
   PROJECT_ID,
   installFakeEnvironment,
   publishServerSettings,
+  publishThreadRing,
   threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
@@ -2036,6 +2039,116 @@ it("shows a fire's decision, bottom line, undo and silence on the workbench and 
     expect(part.scrollWidth).toBeLessThanOrEqual(part.clientWidth + 1);
 });
 
+const emergencyBoard: FactoryBoard = {
+  emergencies: [
+    {
+      id: "emergency",
+      title: "Sync conflict",
+      state: "running",
+      isEmergency: true,
+      incidentKey: "sync",
+      emergencyDismissedAt: null,
+      alarmState: "none",
+      alarmFireAt: null,
+      brief: null,
+      acceptance: null,
+      repo: null,
+      autoStart: true,
+      starterTurn: "emergency",
+      waitFor: null,
+      waitDeadlineAt: null,
+      sleepUntil: null,
+      sleepReason: null,
+      humanQuestion: null,
+      humanRecommended: null,
+      turnsTotal: 0,
+      turnsWarning: false,
+      nonMergeStreak: 0,
+    },
+  ],
+  needsYou: [],
+  running: [],
+  sleeping: [],
+  waitingRelease: [],
+  ready: [],
+  providers: [],
+  founderOverrides: [],
+  turnsWarnings: [],
+};
+
+it("counts each ringing chat once across Factory emergencies and standalone rings", async () => {
+  const { focusApi, state } = graphApi();
+  // A task can be contained while its chat is still ringing. Keep that ring in its card.
+  const chat = threads[3]!;
+  const other = threads[4]!;
+  const boardFor = (host: EnvironmentId): FactoryBoard => ({
+    ...emergencyBoard,
+    emergencies: [
+      {
+        ...emergencyBoard.emergencies[0]!,
+        emergencyPhase: "contained",
+        activeAgent: {
+          environmentId: host,
+          threadId: chat.id,
+          turnId: "response",
+          turnSeq: 1,
+          role: "emergency",
+        },
+      },
+    ],
+  });
+  state.board = { ...data(), board: boardFor(environmentId) };
+  await using screen = await openFocus(208, { focusApi });
+  refresh();
+  await expect.element(button("1 Emergency Contained")).toBeVisible();
+  publishThreadRing(chat.id, { triggeredAt: focusTime, reason: "Confirm the fix" });
+  publishThreadRing(other.id, { triggeredAt: focusTime, reason: null });
+  const summary = page.getByRole("button", { name: /2 Emergencies/ });
+  await expect.element(summary).toHaveAttribute("aria-expanded", "false");
+  await expect.element(summary.getByText("Ringing")).toBeVisible();
+  await summary.click();
+  const hud = page.getByRole("region", { name: "Factory alerts" });
+  await expect.element(hud.getByText(other.title)).toBeVisible();
+  const card = screen.container.querySelector<HTMLElement>('[data-emergency="emergency"]')!;
+  await expect.element(page.elementLocator(card).getByText("Confirm the fix")).toBeVisible();
+  expect(hud.element().querySelectorAll("li")).toHaveLength(2);
+  expect(card.textContent).toContain(chat.title);
+  // A turn on another machine with the same thread ID must not absorb the local ring.
+  state.board = { ...data(), board: boardFor(EnvironmentId.make("linked")) };
+  refresh();
+  await expect.element(hud.getByText("3 Emergencies")).toBeVisible();
+  publishThreadRing(chat.id, null);
+  publishThreadRing(other.id, null);
+  await expect.element(button("1 Emergency Contained")).toBeVisible();
+});
+
+it("opens and silences a ringing chat from Emergencies without a Factory", async () => {
+  const chat = threadWithHistory("ring-target", 1);
+  await using screen = await openFocus(208, { acceptCommands: true }, [threads[0]!, chat]);
+  const ring = { triggeredAt: focusTime, reason: "Check the timing" };
+  publishThreadRing(chat.id, ring);
+  const hud = page.getByRole("region", { name: "Factory alerts" });
+  await expect.element(hud.getByRole("button", { name: /1 Emergency.*Ringing/ })).toBeVisible();
+  const open = hud.getByRole("button", { name: /Check the timing/ });
+  await expect.element(open.getByText(chat.title)).toBeVisible();
+  await open.click();
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${chat.id}`),
+  );
+  await hud.getByRole("button", { name: "Silence", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "thread.metadata.update",
+        threadId: chat.id,
+        ring: { silence: ring.triggeredAt },
+      }),
+    ),
+  );
+  publishThreadRing(chat.id, null);
+  await expect.element(hud).not.toBeInTheDocument();
+});
+
 it("keeps all shelves, the fire strip and a cached review accessible at the narrowest sidebar width", async () => {
   const { focusApi, state } = graphApi();
   const members = [threads[1]!, threads[2]!, threads[6]!];
@@ -2077,42 +2190,7 @@ it("keeps all shelves, the fire strip and a cached review accessible at the narr
   const beforeEmergency = state.board;
   state.board = {
     ...beforeEmergency,
-    board: {
-      emergencies: [
-        {
-          id: "emergency",
-          title: "Sync conflict",
-          state: "running",
-          isEmergency: true,
-          incidentKey: "sync",
-          emergencyDismissedAt: null,
-          alarmState: "none",
-          alarmFireAt: null,
-          brief: null,
-          acceptance: null,
-          repo: null,
-          autoStart: true,
-          starterTurn: "emergency",
-          waitFor: null,
-          waitDeadlineAt: null,
-          sleepUntil: null,
-          sleepReason: null,
-          humanQuestion: null,
-          humanRecommended: null,
-          turnsTotal: 0,
-          turnsWarning: false,
-          nonMergeStreak: 0,
-        },
-      ],
-      needsYou: [],
-      running: [],
-      sleeping: [],
-      waitingRelease: [],
-      ready: [],
-      providers: [],
-      founderOverrides: [],
-      turnsWarnings: [],
-    },
+    board: emergencyBoard,
   };
   refresh();
   await vi.waitFor(() => {
