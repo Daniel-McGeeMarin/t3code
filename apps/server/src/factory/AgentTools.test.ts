@@ -66,6 +66,18 @@ const makeToolsHarness = Effect.fnUntraced(function* (options?: { operator?: boo
       control.revision += 1;
       return send({ id: "job", revision: control.revision, state: "unstarted", ...body });
     }
+    if (req.method === "POST" && path.endsWith("/reply")) {
+      if (control.error) return send(control.error, { status: control.error.status });
+      const taskId = path.split("/")[3]!;
+      return send({
+        task_id: taskId,
+        turn_id: "turn-reply-1",
+        state: "ready",
+        task: { id: taskId, revision: control.revision + 1, state: "ready" },
+        starter_turn: null,
+        disallowed_tools: [],
+      });
+    }
     if (req.method === "POST" && path.endsWith("/reparent-dependencies")) {
       if (control.error) return send(control.error, { status: control.error.status });
       const fromId = path.split("/")[3]!;
@@ -103,7 +115,7 @@ const makeToolsHarness = Effect.fnUntraced(function* (options?: { operator?: boo
     options?.operator === false ? undefined : new FactoryClient(url, "operator"),
   );
   yield* factory.reconcile();
-  yield* thread(caller);
+  yield* thread(caller, false);
   const bind = () =>
     sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
       VALUES(${caller},${environmentId},'job','lease',17,2,'auto','work/test','active',${JSON.stringify({ lease_id: "lease", fencing_token: 17, disallowed_tools: [], turn: { id: "current", task_id: "job" } })})`;
@@ -126,7 +138,7 @@ const makeToolsHarness = Effect.fnUntraced(function* (options?: { operator?: boo
       ),
     ),
   );
-  return { tools, requests, control, bind };
+  return { tools, requests, control, bind, sql };
 });
 
 it("requires reproducible review findings, structural evidence and a valid escalation", () => {
@@ -195,6 +207,19 @@ it("validates depends_on, reparent_dependencies, and merge_tasks MCP schemas", (
       reason: "   ",
     }),
   ).toBe(false);
+
+  const acceptsReply = Schema.is(AgentTools.TaskReplyInput);
+  expect(acceptsReply({ taskId: "task-a", message: "Proceed with option A" })).toBe(true);
+  expect(
+    acceptsReply({
+      taskId: "task-a",
+      message: "Proceed with option A",
+      selectedOption: "Option A",
+    }),
+  ).toBe(true);
+  expect(acceptsReply({ taskId: "task-a", message: "   " })).toBe(false);
+  expect(acceptsReply({ taskId: "task-a", message: "Proceed", selectedOption: "  " })).toBe(false);
+  expect(acceptsReply({ taskId: "bad id", message: "Proceed" })).toBe(false);
 });
 
 it.effect(
@@ -387,7 +412,7 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect("requires operator credentials for depends_on, reparent, and merge", () =>
+it.effect("requires operator credentials for depends_on, reparent, merge, and reply", () =>
   Effect.gen(function* () {
     const { tools, requests } = yield* makeToolsHarness({ operator: false });
     const err = yield* tools
@@ -395,6 +420,128 @@ it.effect("requires operator credentials for depends_on, reparent, and merge", (
       .pipe(Effect.flip);
     expect(err).toMatchObject({ _tag: "FactoryError", status: 403 });
     expect(err.message).toContain("operator credentials");
+    const replyErr = yield* tools
+      .replyTask(caller, { taskId: "job", message: "Approve" })
+      .pipe(Effect.flip);
+    expect(replyErr).toMatchObject({ _tag: "FactoryError", status: 403 });
+    expect(replyErr.message).toContain("operator credentials");
     expect(requests.filter((r) => r.path.startsWith("/v1/tasks/"))).toHaveLength(0);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "replies to waiting_human tasks as operator, handles conflicts, and blocks non-operator callers",
+  () =>
+    Effect.gen(function* () {
+      const { tools, requests, control, bind, sql } = yield* makeToolsHarness();
+
+      const replied = yield* tools.replyTask(caller, {
+        taskId: "job",
+        message: "Proceed with option A",
+      });
+      expect(replied).toMatchObject({
+        task_id: "job",
+        turn_id: "turn-reply-1",
+        state: "ready",
+        task: { id: "job", state: "ready" },
+      });
+      expect(requests.at(-1)).toEqual({
+        method: "POST",
+        path: "/v1/tasks/job/reply",
+        auth: "Bearer operator",
+        body: { message: "Proceed with option A" },
+      });
+
+      yield* tools.replyTask(caller, {
+        taskId: "job",
+        message: "Ship option B",
+        selectedOption: "Option B",
+      });
+      expect(requests.at(-1)).toEqual({
+        method: "POST",
+        path: "/v1/tasks/job/reply",
+        auth: "Bearer operator",
+        body: { message: "Ship option B", selected_option: "Option B" },
+      });
+
+      control.error = { status: 409, code: "conflict", message: "task is not awaiting a reply" };
+      const conflictErr = yield* tools
+        .replyTask(caller, { taskId: "job", message: "Late reply" })
+        .pipe(Effect.flip);
+      expect(conflictErr).toMatchObject({
+        _tag: "FactoryError",
+        status: 409,
+        code: "conflict",
+        message: "task is not awaiting a reply",
+      });
+
+      control.error = null;
+      requests.length = 0;
+
+      yield* sql`UPDATE orchestration_v2_projection_threads SET is_factory=1 WHERE thread_id=${caller}`;
+      const factoryModeErr = yield* tools
+        .replyTask(caller, { taskId: "job", message: "Factory mode" })
+        .pipe(Effect.flip);
+      expect(factoryModeErr).toMatchObject({
+        _tag: "FactoryError",
+        status: 403,
+        code: "forbidden",
+      });
+      expect(factoryModeErr.message).toContain("Only a live operator chat");
+
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET is_factory=0, payload_json='{"lineage":{"parentThreadId":"parent","relationshipToParent":"subagent"}}'
+        WHERE thread_id=${caller}`;
+      const subagentErr = yield* tools
+        .replyTask(caller, { taskId: "job", message: "Subagent" })
+        .pipe(Effect.flip);
+      expect(subagentErr).toMatchObject({ _tag: "FactoryError", status: 403, code: "forbidden" });
+      expect(subagentErr.message).toContain("Only a live operator chat");
+
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json='{"lineage":{"parentThreadId":"parent","sideChat":true}}'
+        WHERE thread_id=${caller}`;
+      const sideChatErr = yield* tools
+        .replyTask(caller, { taskId: "job", message: "Side chat" })
+        .pipe(Effect.flip);
+      expect(sideChatErr).toMatchObject({ _tag: "FactoryError", status: 403, code: "forbidden" });
+      expect(sideChatErr.message).toContain("Only a live operator chat");
+
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json='{"lineage":{"parentThreadId":null,"relationshipToParent":null},"delegatedFrom":{"environmentId":"remote","threadId":"parent","title":"Parent"}}'
+        WHERE thread_id=${caller}`;
+      const remoteDelegateErr = yield* tools
+        .replyTask(caller, { taskId: "job", message: "Remote delegate" })
+        .pipe(Effect.flip);
+      expect(remoteDelegateErr).toMatchObject({
+        _tag: "FactoryError",
+        status: 403,
+        code: "forbidden",
+      });
+      expect(remoteDelegateErr.message).toContain("Only a live operator chat");
+
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json='{"lineage":{"parentThreadId":null,"relationshipToParent":null,"workflowStep":true},"workflowRun":{"runId":"run-1","workflow":"release","step":"verify"}}'
+        WHERE thread_id=${caller}`;
+      const workflowStepErr = yield* tools
+        .replyTask(caller, { taskId: "job", message: "Workflow step" })
+        .pipe(Effect.flip);
+      expect(workflowStepErr).toMatchObject({
+        _tag: "FactoryError",
+        status: 403,
+        code: "forbidden",
+      });
+      expect(workflowStepErr.message).toContain("Only a live operator chat");
+
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET is_factory=1, payload_json='{"worktreePath":"/sample"}'
+        WHERE thread_id=${caller}`;
+      yield* bind();
+      const leasedErr = yield* tools
+        .replyTask(caller, { taskId: "job", message: "Self unblock" })
+        .pipe(Effect.flip);
+      expect(leasedErr).toMatchObject({ _tag: "FactoryError", status: 403, code: "forbidden" });
+      expect(leasedErr.message).toContain("Leased turns cannot");
+      expect(requests).toHaveLength(0);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

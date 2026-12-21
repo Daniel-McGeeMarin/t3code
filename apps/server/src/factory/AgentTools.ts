@@ -23,7 +23,7 @@ import { taskWait } from "./FactoryClient.ts";
 import { digest } from "./BoardProjection.ts";
 import * as Operations from "./Operations.ts";
 import { FactoryError, humanMessage, invalid } from "./ThreadLedger.ts";
-import { isFactoryManagerThread } from "./FactoryManagerPrompt.ts";
+import { isFactoryManagerThread, isLiveOperatorChat } from "./FactoryManagerPrompt.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 
 import { healthyChain } from "./FactoryProviderRecovery.ts";
@@ -220,6 +220,11 @@ export const MergeTasksInput = Schema.Struct({
   ),
 );
 export const TaskWakeInput = Schema.Struct({ taskId, message: text });
+export const TaskReplyInput = Schema.Struct({
+  taskId,
+  message: text,
+  selectedOption: optional(text),
+});
 export const TaskInterveneInput = Schema.Struct({
   taskId,
   action: Schema.Literals(["evict_mq", "evict_main", "reopen_turn", "unpause"]),
@@ -354,14 +359,22 @@ export const make = Effect.gen(function* () {
     const client = binding ? factory.client : yield* factory.operator;
     return { factory, binding, client, proof: binding ? leaseProof(binding) : {} };
   });
-  const operatorOnly = Effect.fn("Factory.operatorOnly")(function* (caller: ThreadId) {
+  const operatorOnly = Effect.fn("Factory.operatorOnly")(function* (
+    caller: ThreadId,
+    action = "modify task dependencies, reparent dependencies, or merge tasks",
+  ) {
     const factory = yield* configured;
     if (yield* factory.binding(caller))
       return yield* new FactoryError({
         status: 403,
         code: "forbidden",
-        message:
-          "Leased turns cannot modify task dependencies, reparent dependencies, or merge tasks. Use an operator chat or request a founder override.",
+        message: `Leased turns cannot ${action}. Use an operator chat or request a founder override.`,
+      });
+    if (!(yield* isLiveOperatorChat(sql, caller)))
+      return yield* new FactoryError({
+        status: 403,
+        code: "forbidden",
+        message: `Only a live operator chat can ${action}. Factory threads, subagents, delegates, workflow steps, and side chats cannot use operator credentials.`,
       });
     return yield* factory.operator;
   });
@@ -458,6 +471,16 @@ export const make = Effect.gen(function* () {
   ) {
     return yield* (yield* writer(caller)).client.wakeTask(taskId, { message });
   });
+  const replyTask = Effect.fn("Factory.taskReply")(function* (
+    caller: ThreadId,
+    { taskId, message, selectedOption }: typeof TaskReplyInput.Type,
+  ) {
+    const operator = yield* operatorOnly(caller, "reply to waiting_human tasks");
+    return yield* operator.replyTask(taskId, {
+      message,
+      ...(selectedOption !== undefined ? { selected_option: selectedOption } : {}),
+    });
+  });
   const interveneTask = Effect.fn("Factory.taskIntervene")(function* (
     caller: ThreadId,
     { taskId, ...input }: typeof TaskInterveneInput.Type,
@@ -541,6 +564,7 @@ export const make = Effect.gen(function* () {
     reparentDependencies,
     mergeTasks,
     wakeTask,
+    replyTask,
     interveneTask,
     createTask,
     alarm,

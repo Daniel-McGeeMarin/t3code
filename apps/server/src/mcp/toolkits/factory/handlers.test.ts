@@ -115,21 +115,33 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
     if (path.endsWith("/validate"))
       return send({ ownership: control.owned ? "owned" : "revoked", lease_expires_at: deadline });
     if (path.endsWith("/reply")) {
-      if (control.conflict) return send({}, { status: 409 });
-      const task = { id: "job", title: "Example", state: "running" };
-      return send({
-        task,
-        lease: {
+      if (control.conflict)
+        return send({ code: "conflict", message: "task is not awaiting a reply" }, { status: 409 });
+      if (body.claim_immediately) {
+        const task = { id: "job", title: "Example", state: "running" };
+        return send({
           task,
-          lease_id: "next",
-          fencing_token: 18,
-          attempt_num: 3,
-          phase: "active",
-          turn: { id: "new", task_id: "job", role: "execute", turn_seq: 2, state: "active" },
-          disallowed_tools: [],
-          prior_turns: [],
-          lease_expires_at: deadline,
-        },
+          lease: {
+            task,
+            lease_id: "next",
+            fencing_token: 18,
+            attempt_num: 3,
+            phase: "active",
+            turn: { id: "new", task_id: "job", role: "execute", turn_seq: 2, state: "active" },
+            disallowed_tools: [],
+            prior_turns: [],
+            lease_expires_at: deadline,
+          },
+        });
+      }
+      const taskId = path.split("/")[3]!;
+      return send({
+        task_id: taskId,
+        turn_id: "turn-reply-1",
+        state: "ready",
+        task: { id: taskId, title: "Example", state: "ready" },
+        starter_turn: null,
+        disallowed_tools: [],
       });
     }
     if (path === "/v1/turns/new/end")
@@ -206,7 +218,7 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
     new FactoryClient(url, "operator"),
   );
   yield* factory.reconcile();
-  yield* thread(caller);
+  yield* thread(caller, false);
   const bind = (
     disallowed_tools: string[] = [],
     role = "execute",
@@ -915,5 +927,124 @@ it.effect(
       });
       expect(denied.isError).toBe(true);
       expect(JSON.stringify(denied)).toContain("capability_denied");
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "exposes t3_factory_task_reply for operator chats, surfaces conflicts, and blocks non-operators",
+  () =>
+    Effect.gen(function* () {
+      const { invoke, requests, control, bind, sql } = yield* harness;
+
+      const replied = yield* invoke("task_reply", {
+        taskId: "job",
+        message: "Proceed with option A",
+      });
+      expect(replied.isError).not.toBe(true);
+      expect(replied.structuredContent).toMatchObject({
+        task_id: "job",
+        turn_id: "turn-reply-1",
+        state: "ready",
+        task: { id: "job", state: "ready" },
+      });
+      expect(requests.at(-1)).toEqual({
+        method: "POST",
+        path: "/v1/tasks/job/reply",
+        auth: "Bearer operator",
+        body: { message: "Proceed with option A" },
+      });
+
+      const withOption = yield* invoke("task_reply", {
+        taskId: "job",
+        message: "Approved",
+        selectedOption: "Option A",
+      });
+      expect(withOption.isError).not.toBe(true);
+      expect(requests.at(-1)).toEqual({
+        method: "POST",
+        path: "/v1/tasks/job/reply",
+        auth: "Bearer operator",
+        body: { message: "Approved", selected_option: "Option A" },
+      });
+
+      control.conflict = true;
+      const conflictResult = yield* invoke("task_reply", {
+        taskId: "job",
+        message: "Duplicate reply",
+      });
+      expect(conflictResult.isError).toBe(true);
+      expect(JSON.stringify(conflictResult)).toContain("invalid_request");
+      expect(JSON.stringify(conflictResult)).toContain("task is not awaiting a reply");
+      control.conflict = false;
+
+      requests.length = 0;
+      control.restricted = true;
+      const restrictedResult = yield* invoke("task_reply", {
+        taskId: "job",
+        message: "Blocked",
+      });
+      expect(restrictedResult.isError).toBe(true);
+      expect(JSON.stringify(restrictedResult)).toContain("capability_denied");
+      control.restricted = false;
+
+      yield* sql`UPDATE orchestration_v2_projection_threads SET is_factory=1 WHERE thread_id=${caller}`;
+      const factoryModeResult = yield* invoke("task_reply", {
+        taskId: "job",
+        message: "Factory thread",
+      });
+      expect(factoryModeResult.isError).toBe(true);
+      expect(JSON.stringify(factoryModeResult)).toContain("capability_denied");
+
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET is_factory=0, payload_json='{"lineage":{"parentThreadId":"parent","relationshipToParent":"subagent"}}'
+        WHERE thread_id=${caller}`;
+      const subagentResult = yield* invoke("task_reply", {
+        taskId: "job",
+        message: "Subagent reply",
+      });
+      expect(subagentResult.isError).toBe(true);
+      expect(JSON.stringify(subagentResult)).toContain("capability_denied");
+
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json='{"lineage":{"parentThreadId":"parent","sideChat":true}}'
+        WHERE thread_id=${caller}`;
+      const sideChatResult = yield* invoke("task_reply", {
+        taskId: "job",
+        message: "Side chat reply",
+      });
+      expect(sideChatResult.isError).toBe(true);
+      expect(JSON.stringify(sideChatResult)).toContain("capability_denied");
+
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json='{"lineage":{"parentThreadId":null,"relationshipToParent":null},"delegatedFrom":{"environmentId":"remote","threadId":"parent","title":"Parent"}}'
+        WHERE thread_id=${caller}`;
+      const remoteDelegateResult = yield* invoke("task_reply", {
+        taskId: "job",
+        message: "Remote delegate reply",
+      });
+      expect(remoteDelegateResult.isError).toBe(true);
+      expect(JSON.stringify(remoteDelegateResult)).toContain("capability_denied");
+
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json='{"lineage":{"parentThreadId":null,"relationshipToParent":null},"workflowRun":{"runId":"run-1","workflow":"release","step":"verify"}}'
+        WHERE thread_id=${caller}`;
+      const workflowStepResult = yield* invoke("task_reply", {
+        taskId: "job",
+        message: "Workflow step reply",
+      });
+      expect(workflowStepResult.isError).toBe(true);
+      expect(JSON.stringify(workflowStepResult)).toContain("capability_denied");
+
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET is_factory=1, payload_json='{"worktreePath":"/sample"}'
+        WHERE thread_id=${caller}`;
+      yield* bind();
+      const leasedResult = yield* invoke("task_reply", {
+        taskId: "job",
+        message: "Self reply",
+      });
+      expect(leasedResult.isError).toBe(true);
+      expect(JSON.stringify(leasedResult)).toContain("capability_denied");
+      expect(requests).toHaveLength(0);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

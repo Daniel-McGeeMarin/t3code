@@ -91,6 +91,12 @@ export const layer = McpToolAccess.toLayer(
           return yield* service.wakeTask(id, input).pipe(Effect.mapError(failure));
         }),
       ),
+      t3_factory_task_reply: McpToolAccess.actsAsCaller((input) =>
+        Effect.gen(function* () {
+          const id = yield* caller("write");
+          return yield* service.replyTask(id, input).pipe(Effect.mapError(failure));
+        }),
+      ),
       t3_factory_task_intervene: McpToolAccess.actsAsCaller((input) =>
         Effect.gen(function* () {
           const id = yield* caller("write");
