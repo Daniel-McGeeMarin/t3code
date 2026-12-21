@@ -204,8 +204,6 @@ export interface Preferences {
   readonly threadListSnoozedShelfExpanded?: boolean;
   readonly threadListWorkingShelfExpanded?: boolean;
   readonly threadListCollapsedProjectFolders?: readonly string[];
-  /** The Factory list's Recently done shelf. Closed until the user opens it. */
-  readonly factoryRecentExpanded?: boolean;
   /** The Factory list's Customer Watch card, and the emergencies it was collapsed over. */
   readonly factoryWatch?: FactoryWatchPreference;
   readonly threadListFilters?: ThreadListFilters;
@@ -314,7 +312,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadListSnoozedShelfExpanded?: boolean;
     threadListWorkingShelfExpanded?: boolean;
     threadListCollapsedProjectFolders?: readonly string[];
-    factoryRecentExpanded?: boolean;
     factoryWatch?: FactoryWatchPreference;
     threadListFilters?: ThreadListFilters;
     threadSearchHistory?: ReadonlyArray<string>;
@@ -539,8 +536,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
       ),
     ];
   }
-  if (typeof parsed.factoryRecentExpanded === "boolean")
-    preferences.factoryRecentExpanded = parsed.factoryRecentExpanded;
   const watch: unknown = parsed.factoryWatch;
   if (
     typeof watch === "object" &&

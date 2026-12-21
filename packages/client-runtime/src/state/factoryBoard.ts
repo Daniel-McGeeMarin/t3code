@@ -4,6 +4,8 @@ import type {
   FactoryBoard,
   FactoryFounderOverride,
   FactoryGraphAction,
+  FactoryGraphNode,
+  FactoryLineupHistoryItem,
   FactoryProviderHealth,
   FactoryTaskSnapshot,
   FactoryTaskState,
@@ -83,6 +85,84 @@ export const taskStateName: Record<FactoryTaskState, string> = {
   parked: "Parked",
   trashed: "Trashed",
 };
+
+export type FactoryHistoryTone = "success" | "info" | "warning" | "muted";
+/** The pill a history or log row leads with, the same on every client. */
+export interface FactoryHistoryStatus {
+  readonly label: string;
+  readonly tone: FactoryHistoryTone;
+  /** How a finished task ended, such as Merged. */
+  readonly detail?: string;
+}
+
+const sentence = (value: string) =>
+  value.charAt(0).toUpperCase() + value.slice(1).replace(/_/g, " ");
+
+/** The pill for a task that left the lineup. Every v3 task state has one. */
+export function lineupHistoryStatus(
+  row: Pick<FactoryLineupHistoryItem, "state" | "doneOutcome" | "lastReason">,
+): FactoryHistoryStatus {
+  // A task that can still start says why it sits here when it was taken out by hand.
+  const idle = (label: string): FactoryHistoryStatus => ({
+    label: row.lastReason === "removed" ? "Removed" : label,
+    tone: "muted",
+  });
+  switch (row.state) {
+    case "done":
+      return {
+        label: "Done",
+        tone: "success",
+        ...(row.doneOutcome ? { detail: sentence(row.doneOutcome) } : {}),
+      };
+    case "running":
+      return { label: "Running", tone: "info" };
+    case "waiting_release":
+      return { label: "Shipped", tone: "info" };
+    case "waiting_human":
+      return { label: "Waiting", tone: "warning" };
+    case "sleeping":
+      return { label: "Sleeping", tone: "muted" };
+    case "parked":
+      return { label: "Parked", tone: "warning" };
+    case "trashed":
+      return { label: "Trashed", tone: "muted" };
+    case "unstarted":
+      return idle("Unstarted");
+    case "ready":
+      return idle("Ready");
+  }
+  // A state added to the contract fails to compile here until it has a pill above.
+  return { label: sentence(row.state satisfies never), tone: "muted" };
+}
+
+/** The pill for a Factory log row. A v3 server sends a state; an older ledger only a status. */
+export function factoryLogStatus(
+  node: Pick<FactoryGraphNode, "state" | "status" | "triageState" | "deliveryStage">,
+): FactoryHistoryStatus {
+  const state = node.state ?? node.status;
+  if (state === "done")
+    return { label: node.deliveryStage === "merged" ? "Merged" : "Done", tone: "success" };
+  if (state === "trashed") return { label: "Trashed", tone: "muted" };
+  if (state === "parked" || node.triageState === "parked")
+    return { label: "Parked", tone: "warning" };
+  if (state === "running") return { label: "Running", tone: "info" };
+  if (state === "waiting_release" || state === "shipped") return { label: "Shipped", tone: "info" };
+  if (state === "waiting_human") return { label: "Waiting", tone: "warning" };
+  if (state === "sleeping") return { label: "Sleeping", tone: "muted" };
+  if (state === "unstarted") return { label: "Unstarted", tone: "muted" };
+  if (state === "ready") return { label: "Ready", tone: "muted" };
+  if (state === "received" || node.triageState === "intake")
+    return { label: "Intake", tone: "muted" };
+  return { label: sentence(state), tone: "muted" };
+}
+
+/** The Factory logs filter, in the order its chips show. */
+export const factoryLogFilters = [
+  { status: "all", label: "All" },
+  { status: "done", label: "Done" },
+  { status: "open", label: "Active" },
+] as const;
+export type FactoryLogFilter = (typeof factoryLogFilters)[number]["status"];
 
 export const turnEndingName: Record<FactoryTurnEnding, string> = {
   done: "Done",

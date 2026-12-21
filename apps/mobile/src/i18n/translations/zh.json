@@ -8005,7 +8005,6 @@
   "9928b8d47dd6995d": "已暂存、未暂存和未跟踪的文件",
   "993aae06fd910ae5": "为你分享的图片选择项目",
   "993cd6be4bbfd191": [["server"], " 应用"],
-  "9943b9aafe9fd267": "Moves this finished chat to Recently done.",
   "99509346327b9ec1": "返回",
   "9950fe1527269349": "未添加环境",
   "995c7e349939f9f2": [
@@ -8486,7 +8485,6 @@
   "a146ee1d9ef69ff7": "管理隐藏的模型",
   "a149aff06bdfa175": ["此项目中的智能体将不再在 ", ["name"], " 中工作。磁盘上的文件不受影响。"],
   "a15257510a1a91f5": "已是最新版本。",
-  "a15560a70267e19d": "Expands the finished Factory chats.",
   "a1578428b5f6df44": "文件评论",
   "a1959ad320a84f28": "命令",
   "a1a649d4ccc2fbc1": [["passed"], "/", ["total"]],
@@ -9223,7 +9221,6 @@
   "aff5dac41c1f2c66": "等待 T3 会话",
   "aff931ed5de6d89b": ["位于 ", ["path"]],
   "b00acc791a8e0a29": "用量消耗偏快",
-  "b0133b043353924a": "Recently done",
   "b0178bf62f018fa3": "再次轻点以更新并重启。正在运行的会话可能会被中断。",
   "b0207a2c1cec365b": [
     [
@@ -12784,7 +12781,6 @@
   "f5d52ecc6e4e824d": ["登录 ", ["product"], " 以查看智能体"],
   "f5de81fe9637381f": "新会话",
   "f5e7433b460e2114": "项目未添加",
-  "f5faf57bc8c68dcb": "Collapses the finished Factory chats.",
   "f5fc4bc69775b43d": "已连接的环境未报告任何项目。",
   "f6073c3a3b8a7b7a": "同一会话，全新上下文",
   "f60ebe9531017bac": "在“设置”中",
@@ -13352,8 +13348,6 @@
   "fff1c3d17603f394": "此提供方接受审查者 ID，但无法列出候选人。",
   "fff5e69a22e33d9f": "A new agent that reports back to the parent chat.",
   "fffee9da1a1944db": "设备偏好已保存。请更新旧版环境服务器，以在这些环境中应用此设置。",
-  "30c2f663667ff184": "Search completed tasks",
-  "7c61e51cfc93c4b2": "Show more tasks",
   "a479337ad9d2506f": "Auto",
   "f7d44cb362ec5f93": "For you",
   "59549e3588b1b217": "Escalated",
@@ -13434,5 +13428,6 @@
   "5691cd5eaf51ca8a": "Set as Factory Manager",
   "36919c9303385c22": "Factory Manager chat not started",
   "c179aea432feccf4": "No model is available on this machine.",
-  "be76374be0736edd": "Could not create the chat."
+  "be76374be0736edd": "Could not create the chat.",
+  "1b36167212d406e4": "Moves this finished task to Lineup history."
 }

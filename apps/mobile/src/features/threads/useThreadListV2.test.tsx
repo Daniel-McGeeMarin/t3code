@@ -13,7 +13,12 @@ import { createThreadListEnvironmentsAtom } from "../../state/thread-list-enviro
 import { olderSettledThreads } from "../../state/threads";
 import { makeRawThreadShell } from "../../test-fixtures";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
-import { buildThreadListV2ListItems, threadListV2ListItemsAreEqual } from "./threadListV2";
+import {
+  buildThreadListV2ListItems,
+  defaultFactoryHistoryExpansion,
+  threadListV2ListItemsAreEqual,
+  type FactoryHistoryExpansion,
+} from "./threadListV2";
 import { isSimpleActiveInsertion } from "./thread-list-scroll-anchor";
 import { useThreadListV2, useThreadListV2SnoozePresets } from "./useThreadListV2";
 
@@ -256,64 +261,46 @@ it("reuses a large thread list across tab renders and updates when its inputs ch
   expect(loaded.olderSettledShelf.isListed(threads[150]!)).toBe(true);
   expect(loaded.items).not.toBe(loading.items);
 
-  const factory = (expanded: boolean, limit: number) => ({
+  const factory = (history: FactoryHistoryExpansion) => ({
     ...input,
     environmentId,
-    threads: [threads[150]!],
-    focus: { servers: [], expanded: defaultFocusExpansion, recent: { expanded, limit } },
+    threads: [threads[150]!, { ...threads[152]!, isFactory: true }],
+    focus: { servers: [], expanded: defaultFocusExpansion, history },
   });
-  const page = (status: "ready" | "failed") =>
+  const latest = () => seen.at(-1)!;
+  await act(async () => {
     registry.set(
       shelfAtom,
       new Map([
         [
           environmentId,
-          {
-            older,
-            pages: { reads: [], frontier: { settledAt: before }, status },
-          },
+          { older, pages: { reads: [], frontier: { settledAt: before }, status: "ready" } },
         ],
       ]),
     );
-  const latest = () => seen.at(-1)!;
-  const more = () => {
-    const row = latest().items.at(-1);
-    if (row?.type !== "v2-focus" || row.kind !== "recentMore")
-      throw new Error("Missing history control");
-    return row.recent!.older!;
-  };
-  await act(async () => {
-    page("ready");
-    root.render(<Probe input={factory(false, 8)} tab="factory" />);
+    root.render(<Probe input={factory(defaultFactoryHistoryExpansion)} tab="factory" />);
   });
-  expect(latest().items.at(-1)?.key).toBe("focus-recent");
-  expect(latest().olderSettledShelf.pages.size).toBe(0);
-  await act(async () => root.render(<Probe input={factory(true, 8)} tab="factory" />));
-  expect(latest().olderSettledShelf.pages.get(environmentId)).toBe(1);
-  await act(async () => more().load());
-  expect(latest().olderSettledShelf.pages.get(environmentId)).toBe(2);
-  await act(async () => page("failed"));
-  expect(more().failed).toBe(true);
-  await act(async () => more().load());
-  expect(olderSettledThreads.retryPages).toHaveBeenCalledOnce();
-  expect(latest().olderSettledShelf.pages.get(environmentId)).toBe(2);
-  await act(async () => {
-    registry.set(shelfAtom, new Map());
-    root.render(
-      <Probe
-        input={{
-          ...factory(true, 16),
-          threads: [threads[150]!, { ...threads[152]!, isFactory: true }],
-        }}
-        tab="factory"
-      />,
-    );
-  });
+  // The Factory list ends with its two history shelves and never lists a settled chat itself.
+  const historyKeys = ["focus-lineupHistory", "focus-factoryLogs"];
   expect(
     latest()
       .items.slice(-2)
       .map((row) => row.key),
-  ).toEqual(["focus-recent", "v2-thread:environment-1:thread-152"]);
+  ).toEqual(historyKeys);
+  expect(latest().olderSettledShelf.pages.size).toBe(0);
+  // Both shelves read the Factory's own history, so opening them pages no settled chats.
+  await act(async () =>
+    root.render(
+      <Probe input={factory({ lineupHistory: true, factoryLogs: true })} tab="factory" />,
+    ),
+  );
+  expect(latest().olderSettledShelf.pages.size).toBe(0);
+  expect(
+    latest()
+      .items.slice(-2)
+      .map((row) => (row.type === "v2-focus" ? [row.key, row.history] : row.key)),
+  ).toEqual(historyKeys.map((key) => [key, { lineupHistory: true, factoryLogs: true }]));
+  expect(latest().items.some((row) => row.type === "v2-thread")).toBe(false);
 });
 
 it("keeps list layout, resolvers, and unaffected rows stable across 12 hosts becoming ready while updating real changes", async () => {

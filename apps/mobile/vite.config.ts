@@ -9,6 +9,8 @@ const reactTests = [
   "src/features/threads/ThreadGuestShareSheet.test.tsx",
   "src/features/threads/FactoryTurns.test.tsx",
   "src/features/threads/FactoryManagerSlot.test.tsx",
+  "src/features/threads/FactoryHistoryShelves.test.tsx",
+  "src/features/threads/useFactoryRoster.test.tsx",
   "src/features/threads/useFactoryManager.test.tsx",
   "src/features/threads/useThreadDecision.test.tsx",
   "src/features/threads/useSubmitAfterNativeImages.test.tsx",

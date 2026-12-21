@@ -45,6 +45,7 @@ import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
 import {
   buildThreadListV2Items,
   buildThreadListV2ListItems,
+  defaultFactoryHistoryExpansion,
   getThreadListV2OrderedSection,
   layoutThreadListV2RowMenuActions,
   resolveThreadListV2RowStatus,
@@ -52,6 +53,7 @@ import {
   resolveThreadListV2WokeAt,
   threadListV2ListItemsAreEqual,
   threadHasUnseenCompletion,
+  type FactoryHistoryExpansion,
 } from "./threadListV2";
 
 const environmentId = EnvironmentId.make("environment-1");
@@ -190,6 +192,8 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     "v2-thread:environment-1:wait",
     "v2-thread:environment-1:ask",
     "focus-empty-slot-0",
+    "focus-lineupHistory",
+    "focus-factoryLogs",
   ]);
   // The unused slot stays visible even without a Queue.
   expect(rows(false).map((i) => (i.type === "v2-focus" ? i.kind : i.type))).toEqual([
@@ -199,6 +203,8 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     "v2-thread",
     "v2-thread",
     "emptySlot",
+    "lineupHistory",
+    "factoryLogs",
   ]);
   const worker = makeThread({
     id: ThreadId.make("worker"),
@@ -241,8 +247,12 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     }),
   );
   const collapsed = rows(false, reviews);
-  // The queue is the last shelf: everything outside the lineup waits there.
-  expect(collapsed.at(-1)?.key).toBe("focus-waiting");
+  // The queue is the last live shelf: everything outside the lineup waits there, above history.
+  expect(collapsed.slice(-3).map((i) => i.key)).toEqual([
+    "focus-waiting",
+    "focus-lineupHistory",
+    "focus-factoryLogs",
+  ]);
   // Only the explicitly locked review joins the three existing members.
   const briefs = (items: typeof collapsed) =>
     items.flatMap((i) =>
@@ -291,7 +301,7 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
   ).toBe(false);
 });
 
-it("holds a finished lineup member until it is unlocked, then lists it under Recently done", () => {
+it("holds a finished lineup member until it is unlocked, then leaves it to Lineup history", () => {
   const shipped = makeThread({ id: ThreadId.make("shipped"), title: "Shipped", isFactory: true });
   const fresh = { status: "fresh", asOf: NOW } as const;
   const servers = [
@@ -313,6 +323,22 @@ it("holds a finished lineup member until it is unlocked, then lists it under Rec
           },
         ],
         needsYou: [],
+        lineupHistory: [
+          {
+            nodeId: "ship",
+            title: "Ship the fix",
+            state: "done",
+            doneOutcome: "merged",
+            threadId: shipped.id,
+            firstAddedAt: NOW,
+            lastAddedAt: NOW,
+            lastRemovedAt: NOW,
+            lastReason: "done",
+            lastActivityAt: NOW,
+            updatedAt: NOW,
+            revision: 1,
+          },
+        ],
         sources: {
           threads: fresh,
           workflows: fresh,
@@ -325,7 +351,7 @@ it("holds a finished lineup member until it is unlocked, then lists it under Rec
       },
     },
   ] as const;
-  const rows = (locked: string[], recentExpanded: boolean) => {
+  const rows = (locked: string[], history?: FactoryHistoryExpansion) => {
     const layout = buildThreadListV2Items({
       threads: [shipped],
       environmentId: null,
@@ -335,7 +361,7 @@ it("holds a finished lineup member until it is unlocked, then lists it under Rec
         servers,
         expanded: defaultFocusExpansion,
         roster: { size: 4, locked, benched: [], emptySlots: 0 },
-        recent: { expanded: recentExpanded, limit: 8 },
+        ...(history ? { history } : {}),
       },
     });
     return buildThreadListV2ListItems({
@@ -344,8 +370,14 @@ it("holds a finished lineup member until it is unlocked, then lists it under Rec
       pendingTasks: [],
     });
   };
-  // Locked in: the row stays in the lineup, marked done, and offers Unlock.
-  expect(rows(["node:ship"], false)).toMatchObject([
+  const historyOf = (items: ReturnType<typeof rows>) => {
+    const shelf = items.find((item) => item.key === "focus-lineupHistory");
+    if (shelf?.type !== "v2-focus") throw new Error("Missing Lineup history shelf");
+    return shelf;
+  };
+  // Locked in: the row stays in the lineup, marked done, and offers Unlock. Both history
+  // shelves close the list, collapsed, and history leaves out a task that holds a seat.
+  expect(rows(["node:ship"])).toMatchObject([
     { key: "focus-manager" },
     { key: "focus-now" },
     {
@@ -359,23 +391,35 @@ it("holds a finished lineup member until it is unlocked, then lists it under Rec
     { key: "focus-empty-slot-0" },
     { key: "focus-empty-slot-1" },
     { key: "focus-empty-slot-2" },
-    { key: "focus-recent" },
+    { key: "focus-lineupHistory", kind: "lineupHistory", history: defaultFactoryHistoryExpansion },
+    { key: "focus-factoryLogs", kind: "factoryLogs", history: defaultFactoryHistoryExpansion },
   ]);
-  expect(rows([`thread:${environmentId}:${shipped.id}`], false)).toEqual(
-    rows(["node:ship"], false),
-  );
-  // Unlocked: the shelf is closed until asked for, then lists the chat as a slim row.
-  // With nothing live the Factory reads as clean, and its history still follows.
+  expect(historyOf(rows(["node:ship"])).view.lineupHistory).toEqual([]);
+  expect(rows([`thread:${environmentId}:${shipped.id}`])).toEqual(rows(["node:ship"]));
+  // Unlocked: the finished chat is no row of the list any more. The task moves to Lineup
+  // history, which keeps the Factory that owns it and the chat a tap reopens.
   // The Factory Manager slot stays above a clear lineup.
-  expect(rows([], false).map((i) => i.key)).toEqual([
+  expect(rows([]).map((i) => i.key)).toEqual([
     "focus-manager",
     "focus-empty",
-    "focus-recent",
+    "focus-lineupHistory",
+    "focus-factoryLogs",
   ]);
-  expect(rows([], true).at(-1)).toMatchObject({
-    key: "v2-thread:environment-1:shipped",
-    item: { variant: "slim", factory: { shelf: "recent", taskDone: true } },
-  });
+  expect(historyOf(rows([])).view.lineupHistory).toMatchObject([
+    {
+      nodeId: "ship",
+      state: "done",
+      factoryEnvironmentId: environmentId,
+      environmentId,
+      threadId: shipped.id,
+    },
+  ]);
+  // Opening a shelf changes its item, so a recycled cell redraws instead of staying closed.
+  const opened = { lineupHistory: true, factoryLogs: false };
+  const closed = historyOf(rows([]));
+  expect(historyOf(rows([], opened)).history).toEqual(opened);
+  expect(threadListV2ListItemsAreEqual(closed, { ...closed })).toBe(true);
+  expect(threadListV2ListItemsAreEqual(closed, { ...closed, history: opened })).toBe(false);
 });
 
 describe("layoutThreadListV2RowMenuActions", () => {

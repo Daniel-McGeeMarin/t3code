@@ -1536,10 +1536,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const handleMoveDown = useCallback(() => onMoveThread?.(thread, "down"), [onMoveThread, thread]);
   const handleArchive = useCallback(() => onArchiveThread(thread), [onArchiveThread, thread]);
 
-  // A finished Factory chat is listed under Recently done whether or not it was settled.
-  const recentOpen =
-    factory?.shelf === "recent" && thread.settledOverride !== "settled" && !thread.settledAt;
-  const canUnsettle = variant === "slim" && !recentOpen;
+  const canUnsettle = variant === "slim";
   // The gate's only time-dependent edge is the queued-turn grace window, so its
   // expiry is known without a clock: evaluate at the message's own timestamp.
   // A gate held by runtime status has no expiry, and no clock tick opens it.
@@ -1550,7 +1547,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const snoozeGateNowMs = useNowAfter(snoozeGateExpiryMs === null ? null : snoozeGateExpiryMs + 1);
   const snoozeGateNow = new Date(snoozeGateNowMs).toISOString();
   const swipeActions = resolveThreadListV2SwipeActions({
-    variant: recentOpen ? "card" : variant,
+    variant,
     settlementSupported: props.settlementSupported,
     snoozeSupported: props.snoozeSupported,
     snoozable: canSnooze(thread, { now: snoozeGateNow }),
@@ -2287,7 +2284,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={gt`Unlock from lineup`}
-                accessibilityHint={gt`Moves this finished chat to Recently done.`}
+                accessibilityHint={gt`Moves this finished task to Lineup history.`}
                 hitSlop={ROW_CONTROL_HIT_SLOP}
                 className="ml-1.5 h-6 items-center justify-center rounded-full bg-adaptive-emerald-700-300/15 px-2.5 active:opacity-60"
                 onPress={handleRosterAction}

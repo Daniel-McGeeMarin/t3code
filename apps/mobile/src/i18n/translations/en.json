@@ -8537,7 +8537,6 @@
   "9928b8d47dd6995d": "Staged, unstaged, and untracked files",
   "993aae06fd910ae5": "Choose a project for the image you shared",
   "993cd6be4bbfd191": [["server"], " app"],
-  "9943b9aafe9fd267": "Moves this finished chat to Recently done.",
   "99509346327b9ec1": "Back",
   "9950fe1527269349": "Environment not added",
   "995c7e349939f9f2": [
@@ -9055,7 +9054,6 @@
     ". Files on disk are not touched."
   ],
   "a15257510a1a91f5": "You are up to date.",
-  "a15560a70267e19d": "Expands the finished Factory chats.",
   "a1578428b5f6df44": "File comment",
   "a1959ad320a84f28": "Commands",
   "a1a649d4ccc2fbc1": [["passed"], " of ", ["total"]],
@@ -9830,7 +9828,6 @@
   "aff5dac41c1f2c66": "Wait for a T3 thread",
   "aff931ed5de6d89b": ["Goes in ", ["path"]],
   "b00acc791a8e0a29": "Ahead of pace",
-  "b0133b043353924a": "Recently done",
   "b0178bf62f018fa3": "Tap again to update and restart. Running threads may be interrupted.",
   "b0207a2c1cec365b": [
     [
@@ -13668,7 +13665,6 @@
   "f5d52ecc6e4e824d": ["Sign in to ", ["product"], " to see agents"],
   "f5de81fe9637381f": "new threads",
   "f5e7433b460e2114": "Project not added",
-  "f5faf57bc8c68dcb": "Collapses the finished Factory chats.",
   "f5fc4bc69775b43d": "The connected environment did not report any projects.",
   "f6073c3a3b8a7b7a": "One thread, fresh session",
   "f60ebe9531017bac": "In Settings",
@@ -14280,8 +14276,6 @@
   "fff1c3d17603f394": "This provider accepts a reviewer ID but cannot list candidates.",
   "fff5e69a22e33d9f": "A new agent that reports back to the parent chat.",
   "fffee9da1a1944db": "The device preference was saved. Update older environment servers to apply the setting there.",
-  "30c2f663667ff184": "Search completed tasks",
-  "7c61e51cfc93c4b2": "Show more tasks",
   "a479337ad9d2506f": "Auto",
   "f7d44cb362ec5f93": "For you",
   "59549e3588b1b217": "Escalated",
@@ -14362,5 +14356,6 @@
   "5691cd5eaf51ca8a": "Set as Factory Manager",
   "36919c9303385c22": "Factory Manager chat not started",
   "c179aea432feccf4": "No model is available on this machine.",
-  "be76374be0736edd": "Could not create the chat."
+  "be76374be0736edd": "Could not create the chat.",
+  "1b36167212d406e4": "Moves this finished task to Lineup history."
 }

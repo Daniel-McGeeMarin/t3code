@@ -423,11 +423,11 @@ function focusFootersEqual(
   );
 }
 
-/** Join or leave the lineup, or release a finished member to Recently done. */
+/** Join or leave the lineup, or release a finished member to Lineup history. */
 export type FactoryRosterAction = "add" | "remove" | "unlock";
 
 export interface FactoryRowState {
-  readonly shelf: "lineup" | "blocked" | "queue" | "recent";
+  readonly shelf: "lineup" | "blocked" | "queue";
   /** The linked task is finished. In the lineup the row waits to be unlocked. */
   readonly taskDone: boolean;
   /** The user locked this member in, so finishing its chat has to release the slot too. */
@@ -451,21 +451,19 @@ function factoryRowStatesEqual(a: FactoryRowState | undefined, b: FactoryRowStat
   );
 }
 
-/** The Recently done shelf: closed until asked for, then a first page of finished chats. */
-export interface FactoryRecentShelf {
-  readonly expanded: boolean;
-  readonly limit: number;
-  readonly older?: {
-    readonly loading: boolean;
-    readonly failed: boolean;
-    readonly load: () => void;
-  };
+/** Lineup history and Factory logs, the two shelves that close the Factory list. Both start closed. */
+export interface FactoryHistoryExpansion {
+  readonly lineupHistory: boolean;
+  readonly factoryLogs: boolean;
 }
-export const FACTORY_RECENT_PAGE_COUNT = 8;
+export const defaultFactoryHistoryExpansion: FactoryHistoryExpansion = {
+  lineupHistory: false,
+  factoryLogs: false,
+};
 
 export interface ThreadListV2Layout {
   readonly focus?:
-    | { view: FocusView; expanded: FocusExpansion; recent?: FactoryRecentShelf | undefined }
+    | { view: FocusView; expanded: FocusExpansion; history: FactoryHistoryExpansion }
     | undefined;
   readonly items: ThreadListV2Item[];
   readonly projectFolders?: ReadonlyArray<ThreadListV2ProjectFolder> | null;
@@ -544,13 +542,14 @@ export interface FocusListItem {
     | "extraBlocked"
     | "emptySlot"
     | "task"
-    | "recent"
-    | "recentMore";
+    | "lineupHistory"
+    | "factoryLogs";
   /** A ready task with no chat yet, listed among the threads of its shelf. */
   readonly task?: FocusTaskRow;
   readonly view: FocusView;
   readonly expanded: FocusExpansion;
-  readonly recent?: FactoryRecentShelf | undefined;
+  /** On the item so a recycled cell redraws when either shelf opens or closes. */
+  readonly history: FactoryHistoryExpansion;
 }
 
 /** The Chats list's ready personal tasks and goals: a header, its rows, and a "Show more" row. */
@@ -610,7 +609,7 @@ export function threadListV2ListItemsAreEqual(
         previous.key === item.key &&
         previous.view === item.view &&
         previous.expanded === item.expanded &&
-        previous.recent === item.recent
+        previous.history === item.history
       );
     case "v2-personal":
       return (
@@ -778,16 +777,15 @@ export function buildThreadListV2ListItems(input: {
     };
   });
   if (input.focus) {
-    const { view, expanded, recent } = input.focus;
+    const { view, expanded, history } = input.focus;
     const row = (kind: FocusListItem["kind"]): FocusListItem => ({
       type: "v2-focus",
       key: "focus-" + kind,
       kind,
       view,
       expanded,
-      recent,
+      history,
     });
-    const recentCount = view.settled.length;
     // The Factory Manager slot leads the lineup, and stays when the lineup is clear.
     const result: ThreadListV2ListItem[] = view.empty
       ? view.watchHealth
@@ -818,15 +816,8 @@ export function buildThreadListV2ListItems(input: {
         result.push(row("extraBlocked"));
     }
     if (view.signIn.length || view.retry.length) result.push(row("actions"));
-    if (recentCount || recent) {
-      result.push(row("recent"));
-      const shown = recent?.expanded ? Math.min(recentCount, recent.limit) : 0;
-      for (let at = 0; at < shown; at++) {
-        const item = threadItems[index++];
-        if (item) result.push(item);
-      }
-      if (recent?.expanded && (recentCount > shown || recent.older)) result.push(row("recentMore"));
-    }
+    // The two history shelves always close the list. Each draws its own rows when opened.
+    result.push(row("lineupHistory"), row("factoryLogs"));
     return result;
   }
   const pendingItems = input.pendingTasks.map((pendingTask, index): ThreadListV2ListItem => ({
@@ -921,7 +912,7 @@ export function buildThreadListV2Items(input: {
         readonly expanded: FocusExpansion;
         readonly allThreads?: readonly EnvironmentThreadShell[];
         readonly roster?: FactoryRosterSettings;
-        readonly recent?: FactoryRecentShelf;
+        readonly history?: FactoryHistoryExpansion;
       }
     | undefined;
   readonly pendingOrder?: PendingThreadOrder | null;
@@ -1080,78 +1071,58 @@ export function buildThreadListV2Items(input: {
     });
     const open = rosterHasOpenSlot(view.roster);
     const snoozed = new Set(partition.snoozedThreads);
-    const recent = input.focus.recent;
-    const recentThreads = recent?.expanded ? view.settled.slice(0, recent.limit) : [];
     return {
-      focus: { view, expanded, recent },
-      items: [
-        ...factoryLanes.flatMap((lane) => {
-          // Tasks waiting to start are list items of their own, see buildThreadListV2ListItems.
-          const rows = visibleFocusRows(view, lane, expanded).filter(isFocusThreadRow);
-          return rows.map((row, index): ThreadListV2Item => {
-            const { thread, receded, deadlineAt } = row;
-            const focusWaiting = Boolean(focusWaitingReason(row, lane));
-            const taskDone = row.taskCompleted === true;
-            const focusFooter: ThreadListV2FocusFooter | undefined =
-              lane !== "blocked" && row.badgeKind === "review"
-                ? { kind: "brief", row }
-                : focusWaiting
-                  ? { kind: "waitingOn", row }
-                  : undefined;
-            return {
-              thread,
-              variant: "card",
-              snoozed: snoozed.has(thread),
-              // Pins and High Priority order the Chats list. The Factory orders by lineup and queue.
-              pinned: false,
-              highPriority: false,
-              wokeAt: resolveThreadListV2WokeAt(thread, { now }),
-              isLast: index === rows.length - 1,
-              receded,
-              focusWaiting,
-              taskPriority: taskPriorityTag(row.priority, row.errand),
-              focusBadgeKind: row.badgeKind,
-              lineupState: row.lineupState,
-              rosterKey: row.rosterKey,
-              rosterAction: row.inRoster
-                ? taskDone
-                  ? "unlock"
-                  : "remove"
-                : open
-                  ? "add"
-                  : undefined,
-              factory: {
-                shelf: row.inRoster ? "lineup" : lane === "blocked" ? "blocked" : "queue",
-                taskDone,
-                locked: row.inRoster,
-                queuePinned: !row.inRoster && row.queuePinned === true,
-                queuePromoted: !row.inRoster && Boolean(row.queueTopAt),
-              },
-              focusFooter,
-              countdown: taskDone
-                ? null
-                : ((row.badgeKind ? null : focusCountdown(deadlineAt, now, input.resolve)?.text) ??
-                  (focusWaiting ? null : focusRowLabel(row, input.resolve))),
-            };
-          });
-        }),
-        ...recentThreads.map((thread, index): ThreadListV2Item => ({
-          thread,
-          variant: "slim",
-          snoozed: false,
-          pinned: false,
-          highPriority: false,
-          wokeAt: null,
-          isLast: index === recentThreads.length - 1,
-          factory: {
-            shelf: "recent",
-            taskDone: true,
-            locked: false,
-            queuePinned: false,
-            queuePromoted: false,
-          },
-        })),
-      ],
+      focus: { view, expanded, history: input.focus.history ?? defaultFactoryHistoryExpansion },
+      items: factoryLanes.flatMap((lane) => {
+        // Tasks waiting to start are list items of their own, see buildThreadListV2ListItems.
+        const rows = visibleFocusRows(view, lane, expanded).filter(isFocusThreadRow);
+        return rows.map((row, index): ThreadListV2Item => {
+          const { thread, receded, deadlineAt } = row;
+          const focusWaiting = Boolean(focusWaitingReason(row, lane));
+          const taskDone = row.taskCompleted === true;
+          const focusFooter: ThreadListV2FocusFooter | undefined =
+            lane !== "blocked" && row.badgeKind === "review"
+              ? { kind: "brief", row }
+              : focusWaiting
+                ? { kind: "waitingOn", row }
+                : undefined;
+          return {
+            thread,
+            variant: "card",
+            snoozed: snoozed.has(thread),
+            // Pins and High Priority order the Chats list. The Factory orders by lineup and queue.
+            pinned: false,
+            highPriority: false,
+            wokeAt: resolveThreadListV2WokeAt(thread, { now }),
+            isLast: index === rows.length - 1,
+            receded,
+            focusWaiting,
+            taskPriority: taskPriorityTag(row.priority, row.errand),
+            focusBadgeKind: row.badgeKind,
+            lineupState: row.lineupState,
+            rosterKey: row.rosterKey,
+            rosterAction: row.inRoster
+              ? taskDone
+                ? "unlock"
+                : "remove"
+              : open
+                ? "add"
+                : undefined,
+            factory: {
+              shelf: row.inRoster ? "lineup" : lane === "blocked" ? "blocked" : "queue",
+              taskDone,
+              locked: row.inRoster,
+              queuePinned: !row.inRoster && row.queuePinned === true,
+              queuePromoted: !row.inRoster && Boolean(row.queueTopAt),
+            },
+            focusFooter,
+            countdown: taskDone
+              ? null
+              : ((row.badgeKind ? null : focusCountdown(deadlineAt, now, input.resolve)?.text) ??
+                (focusWaiting ? null : focusRowLabel(row, input.resolve))),
+          };
+        });
+      }),
       hiddenSettledCount: 0,
       listedSettledThreads: [],
       workingCount: 0,

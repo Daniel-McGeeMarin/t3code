@@ -9,6 +9,7 @@ import {
   supportsFocus,
   taskPriorityTag,
   type FocusLane,
+  type FocusLineupHistoryRow,
   type FocusMode,
   type FocusTaskRow,
 } from "@t3tools/client-runtime/state/focus";
@@ -33,10 +34,8 @@ import { steadyFocusThreadShellsAtom } from "../../state/threads";
 import { FocusBadgePill } from "./FocusBadgePill";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
 import { useGT, useMessages } from "gt-react-native";
-import { useEffect, useRef, useState } from "react";
-import { useEnvironmentQuery } from "../../state/query";
-import type { FactoryGraphNode } from "@t3tools/contracts";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { useRef, useState } from "react";
+import { Pressable, Text, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { cn } from "../../lib/cn";
@@ -51,11 +50,12 @@ import {
   setComposerDraftText,
 } from "../../state/use-composer-drafts";
 import { factoryManagerRowAction } from "./factoryManager";
+import { FactoryLogsShelf, LineupHistoryShelf } from "./FactoryHistoryShelves";
 import { FactoryHud } from "./FactoryHud";
 import { FactoryManagerSlot } from "./FactoryManagerSlot";
 import { FactoryTaskSheet, TurnProgress } from "./FactoryTurns";
 import { TaskRing } from "./ThreadRing";
-import { nodeRun, type FactoryRun } from "./factoryRun";
+import type { FactoryRun } from "./factoryRun";
 import { useFactoryRun } from "./useFactoryRun";
 import { useFactoryManager } from "./useFactoryManager";
 import { useFactoryRoster } from "./useFactoryRoster";
@@ -66,7 +66,7 @@ import { WarRoomCard, WarRoomGroupLabel, WarRoomHealthPill, WarRoomRow } from ".
 import { TaskPriorityPill } from "./TaskPriorityPill";
 import { ThreadShelfButton } from "./thread-list-v2-items";
 import {
-  FACTORY_RECENT_PAGE_COUNT,
+  defaultFactoryHistoryExpansion,
   type FactoryRosterAction,
   type FactoryRowState,
   type FocusListItem,
@@ -99,9 +99,8 @@ export function useThreadFocus(
   const [expanded, setExpanded] = useState(defaultFocusExpansion);
   const [tasksExpanded, setTasksExpanded] = useState(true);
   const [allTasksShown, setAllTasksShown] = useState(false);
-  const [recentLimit, setRecentLimit] = useState(FACTORY_RECENT_PAGE_COUNT);
-  const recentExpanded =
-    AsyncResult.isSuccess(preferences) && preferences.value.factoryRecentExpanded === true;
+  // Lineup history and Factory logs open closed on every launch, as they do on desktop.
+  const [history, setHistory] = useState(defaultFactoryHistoryExpansion);
   const supported = supportsFocus(servers, environmentId);
   const available = supported && searchQuery.trim() === "";
   const tapped = useAtomValue(tappedFocusModeAtom);
@@ -158,7 +157,7 @@ export function useThreadFocus(
           expanded,
           allThreads,
           roster: lineup.settings,
-          recent: { expanded: recentExpanded, limit: recentLimit },
+          history,
         }
       : undefined,
     lineup,
@@ -178,7 +177,7 @@ export function useThreadFocus(
           ? manager.setFactoryManager({ environmentId: thread.environmentId, threadId: thread.id })
           : manager.clearFactoryManager(),
     },
-    /** Unlocking a finished member is a removal: its chat moves on to Recently done. */
+    /** Unlocking a finished member is a removal: its task moves on to Lineup history. */
     changeRoster: (key: string, action: FactoryRosterAction) =>
       action === "add" ? lineup.add(key) : lineup.remove(key),
     toggleQueuePin,
@@ -190,13 +189,17 @@ export function useThreadFocus(
         promoted: factory.queuePromoted,
         environmentId: thread.environmentId,
       }),
-    toggleRecent: () => {
-      setRecentLimit(FACTORY_RECENT_PAGE_COUNT);
-      void save({
-        transform: (current) => ({ factoryRecentExpanded: current.factoryRecentExpanded !== true }),
-      });
-    },
-    showMoreRecent: () => setRecentLimit((limit) => limit + FACTORY_RECENT_PAGE_COUNT),
+    toggleHistory: () =>
+      setHistory((previous) => ({ ...previous, lineupHistory: !previous.lineupHistory })),
+    toggleLogs: () =>
+      setHistory((previous) => ({ ...previous, factoryLogs: !previous.factoryLogs })),
+    /** Returns a task that left the lineup to it, bringing it back from Parked or Trash first. */
+    readdFromHistory: (row: FocusLineupHistoryRow) =>
+      lineup.readd(row.nodeId, {
+        state: row.state,
+        environmentId: row.factoryEnvironmentId,
+        revision: row.revision,
+      }),
     // The Chats tab lists threads outside the Factory, under its ready personal tasks.
     // The Factory Manager's chat is listed in its slot instead.
     chats:
@@ -402,62 +405,30 @@ export function ThreadFocusShelf({
       </View>
     );
   }
-  if (kind === "recent")
+  if (kind === "lineupHistory")
     return (
-      <View>
-        <ThreadShelfButton
-          pane={pane}
-          label={gt`Recently done`}
-          accessibilityHint={
-            item.recent?.expanded
-              ? gt`Collapses the finished Factory chats.`
-              : gt`Expands the finished Factory chats.`
-          }
-          count={
-            view.settled.length || !item.recent?.older
-              ? `(${view.settled.length}${item.recent?.older ? "+" : ""})`
-              : null
-          }
-          expanded={item.recent?.expanded === true}
-          onToggle={focus.toggleRecent}
-        />
-        {item.recent?.expanded && focus.environmentId ? (
-          <DoneTasks
-            key={focus.environmentId}
-            environmentId={focus.environmentId}
-            visible={view.settled.slice(0, item.recent.limit)}
-          />
-        ) : null}
-      </View>
+      <LineupHistoryShelf
+        rows={view.lineupHistory}
+        fallbackEnvironmentId={focus.environmentId}
+        pane={pane}
+        expanded={item.history.lineupHistory}
+        onToggle={focus.toggleHistory}
+        onReadd={focus.readdFromHistory}
+        onOpenThread={actions.onOpen}
+        canOperate={actions.canOperate}
+      />
     );
-  if (kind === "recentMore") {
-    const hidden = view.settled.length - (item.recent?.limit ?? 0);
-    const older = item.recent?.older;
-    return (
-      <Pressable
-        accessibilityRole="button"
-        className={cn(
-          "min-h-[44px] justify-center active:opacity-60",
-          pane === "sidebar" ? "px-3" : "px-5",
-        )}
-        disabled={older?.loading}
-        onPress={() => {
-          older?.load();
-          if (!older?.failed) focus.showMoreRecent();
-        }}
-      >
-        <Text className="text-xs text-foreground-muted">
-          {older?.loading
-            ? gt({ context: "older threads are loading" })`Loading`
-            : older?.failed
-              ? gt`Could not load older threads. Retry`
-              : older
-                ? gt`Show more`
-                : gt`Show ${{ count: Math.min(hidden, FACTORY_RECENT_PAGE_COUNT) }} more`}
-        </Text>
-      </Pressable>
-    );
-  }
+  if (kind === "factoryLogs")
+    return focus.environmentId ? (
+      <FactoryLogsShelf
+        key={focus.environmentId}
+        environmentId={focus.environmentId}
+        pane={pane}
+        expanded={item.history.factoryLogs}
+        onToggle={focus.toggleLogs}
+        onOpenThread={actions.onOpen}
+      />
+    ) : null;
   if (kind === "extraBlocked")
     return (
       <Pressable
@@ -895,7 +866,8 @@ function MobileTask({
             </Text>
           ) : null}
         </Pressable>
-        {!canStart ? null : row.badgeKind === "needs_you" ? (
+        {!canStart ? null : row.badgeKind !== "start" ? (
+          // Factory starts a queued task by itself, so it gets a quiet pill and never a Start button.
           <FocusBadgePill kind={row.badgeKind} inLineup={row.inRoster} />
         ) : (
           <Pressable
@@ -967,101 +939,6 @@ function MobileTask({
         <Text accessibilityLiveRegion="polite" className="pb-2 text-xs text-danger-foreground">
           {failure}
         </Text>
-      ) : null}
-    </View>
-  );
-}
-
-function DoneTasks({
-  environmentId,
-  visible,
-}: {
-  environmentId: EnvironmentId;
-  visible: readonly EnvironmentThreadShell[];
-}) {
-  const gt = useGT();
-  const navigation = useNavigation();
-  const [text, setText] = useState("");
-  const [{ q, cursor, previous }, setPage] = useState<{
-    q: string;
-    cursor: string | null;
-    previous: readonly FactoryGraphNode[];
-  }>({ q: "", cursor: null, previous: [] });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Debounce the history request while typing.
-  useEffect(() => {
-    if (q === text.trim()) return;
-    const timer = setTimeout(() => setPage({ q: text.trim(), cursor: null, previous: [] }), 200);
-    return () => clearTimeout(timer);
-  }, [text, q]);
-  const page = useEnvironmentQuery(
-    focusEnvironment.searchTasks({
-      environmentId,
-      input: {
-        environmentId,
-        status: "done",
-        domain: "factory",
-        limit: 20,
-        q,
-        ...(cursor ? { cursor } : {}),
-      },
-    }),
-  );
-  const items = [...previous, ...(page.data?.items ?? [])];
-  const next = page.data?.nextCursor;
-  return (
-    <View className="px-3">
-      <TextInput
-        value={text}
-        onChangeText={setText}
-        placeholder={gt`Search completed tasks`}
-        accessibilityLabel={gt`Search completed tasks`}
-        className="min-h-[44px] rounded-lg bg-secondary px-3 text-sm text-foreground"
-      />
-      {items
-        .filter(
-          (node) =>
-            q ||
-            !visible.some(
-              (thread) =>
-                thread.id === node.threadId &&
-                thread.environmentId === (node.environmentId ?? environmentId),
-            ),
-        )
-        .map((node) => {
-          const task = nodeRun(node);
-          return (
-            <Pressable
-              key={node.id}
-              accessibilityRole="button"
-              className="min-h-[44px] justify-center px-2 active:bg-secondary"
-              onPress={() =>
-                navigation.navigate("TaskGraph", { environmentId, nodeId: node.id, explicit: true })
-              }
-            >
-              <Text numberOfLines={1} className="text-sm text-foreground">
-                {node.landmark || node.title}
-              </Text>
-              {task ? <TurnProgress task={task} /> : null}
-              {node.threadTitle && node.threadTitle !== node.title && (
-                <Text numberOfLines={1} className="text-xs text-foreground-muted">
-                  {node.threadTitle}
-                </Text>
-              )}
-            </Pressable>
-          );
-        })}
-      {page.error || (next && next !== cursor) ? (
-        <Pressable
-          accessibilityRole="button"
-          className="min-h-[44px] justify-center"
-          onPress={() =>
-            page.error ? page.refresh() : setPage({ q, cursor: next ?? null, previous: items })
-          }
-        >
-          <Text className="text-xs text-foreground-muted">
-            {page.error ? gt`Retry` : gt`Show more tasks`}
-          </Text>
-        </Pressable>
       ) : null}
     </View>
   );

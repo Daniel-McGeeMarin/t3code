@@ -8186,7 +8186,6 @@
   "9928b8d47dd6995d": "스테이징된 파일, 스테이징되지 않은 파일, 추적되지 않은 파일",
   "993aae06fd910ae5": "공유한 이미지의 프로젝트를 선택하세요",
   "993cd6be4bbfd191": [["server"], " 앱"],
-  "9943b9aafe9fd267": "Moves this finished chat to Recently done.",
   "99509346327b9ec1": "뒤로",
   "9950fe1527269349": "환경이 추가되지 않음",
   "995c7e349939f9f2": [
@@ -8688,7 +8687,6 @@
     "에서 작업하지 않습니다. 디스크의 파일은 그대로 유지됩니다."
   ],
   "a15257510a1a91f5": "최신 상태입니다.",
-  "a15560a70267e19d": "Expands the finished Factory chats.",
   "a1578428b5f6df44": "파일 댓글",
   "a1959ad320a84f28": "명령",
   "a1a649d4ccc2fbc1": [["total"], "개 중 ", ["passed"], "개"],
@@ -9432,7 +9430,6 @@
   "aff5dac41c1f2c66": "T3 스레드 기다리기",
   "aff931ed5de6d89b": [["path"], "에 저장"],
   "b00acc791a8e0a29": "예상보다 빠름",
-  "b0133b043353924a": "Recently done",
   "b0178bf62f018fa3": "업데이트하고 다시 시작하려면 다시 탭하세요. 실행 중인 스레드가 중단될 수 있습니다.",
   "b0207a2c1cec365b": [
     [
@@ -13088,7 +13085,6 @@
   "f5d52ecc6e4e824d": ["에이전트를 보려면 ", ["product"], "에 로그인하세요"],
   "f5de81fe9637381f": "새 스레드",
   "f5e7433b460e2114": "프로젝트가 추가되지 않았습니다",
-  "f5faf57bc8c68dcb": "Collapses the finished Factory chats.",
   "f5fc4bc69775b43d": "연결된 환경에서 보고한 프로젝트가 없습니다.",
   "f6073c3a3b8a7b7a": "스레드 하나, 새 세션",
   "f60ebe9531017bac": "설정에 표시",
@@ -13658,8 +13654,6 @@
   "fff1c3d17603f394": "이 제공자는 검토자 ID를 받지만 후보를 나열할 수 없습니다.",
   "fff5e69a22e33d9f": "A new agent that reports back to the parent chat.",
   "fffee9da1a1944db": "기기 설정이 저장되었습니다. 이전 환경 서버에도 설정을 적용하려면 해당 서버를 업데이트하세요.",
-  "30c2f663667ff184": "Search completed tasks",
-  "7c61e51cfc93c4b2": "Show more tasks",
   "a479337ad9d2506f": "Auto",
   "f7d44cb362ec5f93": "For you",
   "59549e3588b1b217": "Escalated",
@@ -13740,5 +13734,6 @@
   "5691cd5eaf51ca8a": "Set as Factory Manager",
   "36919c9303385c22": "Factory Manager chat not started",
   "c179aea432feccf4": "No model is available on this machine.",
-  "be76374be0736edd": "Could not create the chat."
+  "be76374be0736edd": "Could not create the chat.",
+  "1b36167212d406e4": "Moves this finished task to Lineup history."
 }

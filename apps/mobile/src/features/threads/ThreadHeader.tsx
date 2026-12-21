@@ -268,7 +268,7 @@ function FactoryThreadBar(props: {
           },
     );
   if (finished) {
-    // A finished member holds its slot until it is unlocked, then moves to Recently done.
+    // A finished member holds its slot until it is unlocked, then moves to Lineup history.
     if (inLineup)
       actions.push({
         accessibilityLabel: gt`Unlock from lineup`,

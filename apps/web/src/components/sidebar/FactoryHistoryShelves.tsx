@@ -1,6 +1,14 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory history labels stay in English.
+import {
+  factoryLogFilters,
+  factoryLogStatus,
+  lineupHistoryStatus,
+  type FactoryHistoryStatus,
+  type FactoryHistoryTone,
+  type FactoryLogFilter,
+} from "@t3tools/client-runtime/state/factory-board";
 import { focusTime, type FocusLineupHistoryRow } from "@t3tools/client-runtime/state/focus";
-import type { EnvironmentId, FactoryGraphNode, ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { useRouter } from "@tanstack/react-router";
 import { RotateCcwIcon, WorkflowIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
@@ -41,63 +49,12 @@ export function useOpenGraphNode() {
   };
 }
 
-type Tone = "success" | "info" | "warning" | "muted";
-interface TaskStatus {
-  readonly label: string;
-  readonly tone: Tone;
-  /** Shown on hover, such as how a finished task ended. */
-  readonly detail?: string;
-}
-
-const toneStyle: Record<Tone, string> = {
+const toneStyle: Record<FactoryHistoryTone, string> = {
   success: "bg-success/15 text-success-foreground",
   info: "bg-info/12 text-info-foreground",
   warning: "bg-warning/12 text-warning",
   muted: "bg-sidebar-foreground/8 text-sidebar-muted-foreground",
 };
-
-const sentence = (value: string) =>
-  value.charAt(0).toUpperCase() + value.slice(1).replaceAll("_", " ");
-
-export function lineupHistoryStatus(
-  row: Pick<FocusLineupHistoryRow, "state" | "doneOutcome" | "lastReason">,
-): TaskStatus {
-  switch (row.state) {
-    case "done":
-      return {
-        label: "Done",
-        tone: "success",
-        ...(row.doneOutcome ? { detail: sentence(row.doneOutcome) } : {}),
-      };
-    case "running":
-      return { label: "Running", tone: "info" };
-    case "waiting_release":
-      return { label: "Shipped", tone: "info" };
-    case "parked":
-      return { label: "Parked", tone: "warning" };
-    case "trashed":
-      return { label: "Trashed", tone: "muted" };
-    default:
-      // Still startable. Say why it sits here when it was taken out of the lineup by hand.
-      return { label: row.lastReason === "removed" ? "Removed" : "Ready", tone: "muted" };
-  }
-}
-
-export function factoryLogStatus(
-  node: Pick<FactoryGraphNode, "status" | "triageState" | "deliveryStage">,
-): TaskStatus {
-  if (node.status === "done")
-    return { label: node.deliveryStage === "merged" ? "Merged" : "Done", tone: "success" };
-  if (node.status === "trashed") return { label: "Trashed", tone: "muted" };
-  if (node.status === "parked" || node.triageState === "parked")
-    return { label: "Parked", tone: "warning" };
-  if (node.status === "running") return { label: "Running", tone: "info" };
-  if (node.status === "shipped") return { label: "Shipped", tone: "info" };
-  if (node.status === "ready") return { label: "Ready", tone: "muted" };
-  if (node.status === "received" || node.triageState === "intake")
-    return { label: "Intake", tone: "muted" };
-  return { label: sentence(node.status), tone: "muted" };
-}
 
 function HistoryNewTurn({
   environmentId,
@@ -112,7 +69,7 @@ function HistoryNewTurn({
   return <NewTurnButton taskId={taskId} commands={commands} onOpen={onOpen} />;
 }
 
-function StatusPill({ status }: { status: TaskStatus }) {
+function StatusPill({ status }: { status: FactoryHistoryStatus }) {
   const className = cn(
     "inline-flex shrink-0 items-center rounded-sm px-1 font-medium whitespace-nowrap",
     toneStyle[status.tone],
@@ -155,7 +112,7 @@ function HistoryRow({
   rowKey: string;
   parent: string;
   title: string;
-  status: TaskStatus;
+  status: FactoryHistoryStatus;
   lane?: string | null | undefined;
   at: string;
   /** A third line, such as the chat a search matched. */
@@ -367,13 +324,6 @@ export function LineupHistoryShelf({
   );
 }
 
-const LOG_FILTERS = [
-  { status: "all", label: "All" },
-  { status: "done", label: "Done" },
-  { status: "open", label: "Active" },
-] as const;
-type LogFilter = (typeof LOG_FILTERS)[number]["status"];
-
 /** Every task that has gone through the Factory, newest first, with search and a status filter. */
 export function FactoryLogsShelf({
   environmentId,
@@ -389,7 +339,7 @@ export function FactoryLogsShelf({
   const openGraph = useOpenGraphNode();
   const [text, setText] = useState("");
   const [q, search] = useState("");
-  const [status, setStatus] = useState<LogFilter>("all");
+  const [status, setStatus] = useState<FactoryLogFilter>("all");
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Debounce the log request while typing.
   useEffect(() => {
     const timer = setTimeout(() => search(text.trim()), 200);
@@ -429,7 +379,7 @@ export function FactoryLogsShelf({
               onChange={(event) => setText(event.target.value)}
             />
             <div role="radiogroup" aria-label="Filter factory logs" className="flex gap-1">
-              {LOG_FILTERS.map((filter) => (
+              {factoryLogFilters.map((filter) => (
                 <button
                   key={filter.status}
                   type="button"

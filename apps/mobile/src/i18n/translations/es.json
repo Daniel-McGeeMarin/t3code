@@ -8645,7 +8645,6 @@
   "9928b8d47dd6995d": "Archivos preparados, sin preparar y sin seguimiento",
   "993aae06fd910ae5": "Elige un proyecto para la imagen que compartiste",
   "993cd6be4bbfd191": ["App ", ["server"]],
-  "9943b9aafe9fd267": "Moves this finished chat to Recently done.",
   "99509346327b9ec1": "Atrás",
   "9950fe1527269349": "Entorno no añadido",
   "995c7e349939f9f2": [
@@ -9163,7 +9162,6 @@
     ". Los archivos en disco no se tocan."
   ],
   "a15257510a1a91f5": "Está todo actualizado.",
-  "a15560a70267e19d": "Expands the finished Factory chats.",
   "a1578428b5f6df44": "Comentario de archivo",
   "a1959ad320a84f28": "Comandos",
   "a1a649d4ccc2fbc1": [["passed"], " de ", ["total"]],
@@ -9961,7 +9959,6 @@
   "aff5dac41c1f2c66": "Esperar a un hilo de T3",
   "aff931ed5de6d89b": ["Va en ", ["path"]],
   "b00acc791a8e0a29": "Por encima del ritmo",
-  "b0133b043353924a": "Recently done",
   "b0178bf62f018fa3": "Toca de nuevo para actualizar y reiniciar. Los hilos en ejecución pueden interrumpirse.",
   "b0207a2c1cec365b": [
     [
@@ -13891,7 +13888,6 @@
   "f5d52ecc6e4e824d": ["Inicia sesión en ", ["product"], " para ver los agentes"],
   "f5de81fe9637381f": "nuevos hilos",
   "f5e7433b460e2114": "No se añadió el proyecto",
-  "f5faf57bc8c68dcb": "Collapses the finished Factory chats.",
   "f5fc4bc69775b43d": "El entorno conectado no informó de ningún proyecto.",
   "f6073c3a3b8a7b7a": "Un solo hilo, sesión nueva",
   "f60ebe9531017bac": "En Ajustes",
@@ -14507,8 +14503,6 @@
   "fff1c3d17603f394": "Este proveedor acepta un ID de revisor, pero no puede listar candidatos.",
   "fff5e69a22e33d9f": "A new agent that reports back to the parent chat.",
   "fffee9da1a1944db": "Se guardó la preferencia del dispositivo. Actualiza los servidores de entornos antiguos para aplicarles la preferencia.",
-  "30c2f663667ff184": "Search completed tasks",
-  "7c61e51cfc93c4b2": "Show more tasks",
   "a479337ad9d2506f": "Auto",
   "f7d44cb362ec5f93": "For you",
   "59549e3588b1b217": "Escalated",
@@ -14589,5 +14583,6 @@
   "5691cd5eaf51ca8a": "Set as Factory Manager",
   "36919c9303385c22": "Factory Manager chat not started",
   "c179aea432feccf4": "No model is available on this machine.",
-  "be76374be0736edd": "Could not create the chat."
+  "be76374be0736edd": "Could not create the chat.",
+  "1b36167212d406e4": "Moves this finished task to Lineup history."
 }

@@ -1,0 +1,448 @@
+import { useNavigation } from "@react-navigation/native";
+import {
+  factoryLogFilters,
+  factoryLogStatus,
+  lineupHistoryStatus,
+  type FactoryHistoryStatus,
+  type FactoryHistoryTone,
+  type FactoryLogFilter,
+} from "@t3tools/client-runtime/state/factory-board";
+import { focusTime, type FocusLineupHistoryRow } from "@t3tools/client-runtime/state/focus";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Pressable, View } from "react-native";
+
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { cn } from "../../lib/cn";
+import type { OpenThread } from "../home/HostPressurePill";
+import {
+  factoryHistoryLabels as labels,
+  factoryLogChatNote,
+  factoryLogDestination,
+  filterLineupHistory,
+  HISTORY_FILTER_THRESHOLD,
+  lineupHistoryDestination,
+  type FactoryHistoryDestination,
+} from "./factoryHistory";
+import { ThreadShelfButton } from "./thread-list-v2-items";
+import type { FactoryReaddResult } from "./useFactoryRoster";
+import { useTaskPages } from "./useTaskPages";
+
+type Pane = "screen" | "sidebar";
+
+const toneClassName: Record<FactoryHistoryTone, string> = {
+  success: "bg-adaptive-emerald-700-300/15 text-adaptive-emerald-700-300",
+  info: "bg-adaptive-blue-600-400/15 text-adaptive-blue-600-400",
+  warning: "bg-adaptive-amber-700-300/15 text-adaptive-amber-700-300",
+  muted: "bg-subtle-strong text-foreground-muted",
+};
+const pillClassName =
+  "shrink-0 overflow-hidden rounded px-1.5 py-px text-[11px] leading-[15px] font-t3-medium";
+
+/** Opens a row's chat, or its task in Factory when it has none. */
+function useOpenDestination(onOpenThread: OpenThread) {
+  const navigation = useNavigation();
+  return (destination: FactoryHistoryDestination) => {
+    if (destination.kind === "thread") return onOpenThread(destination);
+    navigation.navigate("TaskGraph", {
+      environmentId: destination.environmentId,
+      nodeId: destination.nodeId,
+      // The row names the Factory that owns this task, so the graph must not swap servers.
+      explicit: true,
+    });
+  };
+}
+
+function StatusPill({ status }: { status: FactoryHistoryStatus }) {
+  return (
+    <>
+      <Text numberOfLines={1} className={cn(pillClassName, toneClassName[status.tone])}>
+        {status.label}
+      </Text>
+      {/* There is no hover on a phone, so how a finished task ended sits beside its pill. */}
+      {status.detail ? (
+        <Text numberOfLines={1} className="shrink-0 text-xs text-foreground-muted">
+          {status.detail}
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
+function HistoryRow({
+  pane,
+  title,
+  status,
+  lane,
+  at,
+  note,
+  failure,
+  onOpen,
+  children,
+}: {
+  pane: Pane;
+  title: string;
+  status: FactoryHistoryStatus;
+  lane?: string | null | undefined;
+  at: string;
+  /** A third line, such as the chat a search matched. */
+  note?: string | undefined;
+  /** Why the row's action was refused. */
+  failure?: string | undefined;
+  onOpen: () => void;
+  /** Actions at the trailing edge, each a full touch target. */
+  children?: ReactNode;
+}) {
+  const time = focusTime(at, true);
+  return (
+    <View className={pane === "sidebar" ? "ps-3 pe-0.5" : "ps-5 pe-2"}>
+      <View className="flex-row items-center">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={[title, status.label, status.detail, lane, time]
+            .filter(Boolean)
+            .join(", ")}
+          className="min-h-[44px] min-w-0 flex-1 justify-center gap-1 py-1.5 active:opacity-60"
+          onPress={onOpen}
+        >
+          <Text numberOfLines={1} className="text-sm font-t3-medium text-foreground">
+            {title}
+          </Text>
+          <View className="flex-row items-center gap-1.5">
+            <StatusPill status={status} />
+            {lane ? (
+              <Text
+                numberOfLines={1}
+                className={cn(pillClassName, "border border-border py-0 text-foreground-muted")}
+              >
+                {lane}
+              </Text>
+            ) : null}
+            {time ? (
+              <Text
+                numberOfLines={1}
+                className="min-w-0 shrink text-xs text-foreground-muted"
+                style={{ fontVariant: ["tabular-nums"] }}
+              >
+                {time}
+              </Text>
+            ) : null}
+          </View>
+          {note ? (
+            <Text numberOfLines={1} className="text-xs text-foreground-muted">
+              {note}
+            </Text>
+          ) : null}
+        </Pressable>
+        {children}
+      </View>
+      {failure ? (
+        <Text accessibilityLiveRegion="polite" className="pb-2 text-xs text-danger-foreground">
+          {failure}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function RowAction({
+  symbol,
+  label,
+  busy,
+  disabled,
+  onPress,
+}: {
+  symbol: AppSymbolName;
+  label: string;
+  busy?: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: disabled === true, busy: busy === true }}
+      disabled={disabled}
+      className={cn(
+        "size-[44px] shrink-0 items-center justify-center active:opacity-60",
+        disabled && !busy && "opacity-40",
+      )}
+      onPress={onPress}
+    >
+      {busy ? (
+        <AppActivityIndicator size="small" />
+      ) : (
+        <SymbolView name={symbol} size={15} tintColorClassName="accent-foreground-muted" />
+      )}
+    </Pressable>
+  );
+}
+
+function ShelfNote({ pane, children }: { pane: Pane; children: ReactNode }) {
+  return (
+    <Text
+      accessibilityRole="text"
+      className={cn("py-2 text-xs text-foreground-muted", pane === "sidebar" ? "px-3" : "px-5")}
+    >
+      {children}
+    </Text>
+  );
+}
+
+function ShelfSearch({
+  pane,
+  label,
+  value,
+  onChangeText,
+}: {
+  pane: Pane;
+  label: string;
+  value: string;
+  onChangeText: (value: string) => void;
+}) {
+  return (
+    <View className={pane === "sidebar" ? "px-3" : "px-5"}>
+      <AppTextInput
+        value={value}
+        onChangeText={onChangeText}
+        placeholder={label}
+        accessibilityLabel={label}
+        autoCapitalize="none"
+        autoCorrect={false}
+        clearButtonMode="while-editing"
+        returnKeyType="search"
+        className="min-h-[44px] rounded-lg border-0 bg-secondary px-3 py-0 text-sm"
+      />
+    </View>
+  );
+}
+
+function ShelfLink({ pane, label, onPress }: { pane: Pane; label: string; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      className={cn(
+        "min-h-[44px] justify-center active:opacity-60",
+        pane === "sidebar" ? "px-3" : "px-5",
+      )}
+      onPress={onPress}
+    >
+      <Text className="text-xs text-foreground-muted">{label}</Text>
+    </Pressable>
+  );
+}
+
+interface ShelfProps {
+  readonly pane: Pane;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+  readonly onOpenThread: OpenThread;
+}
+
+/** Everything that has ever sat in the lineup and left it, most recently active first. */
+export function LineupHistoryShelf({
+  rows,
+  fallbackEnvironmentId,
+  onReadd,
+  canOperate,
+  pane,
+  expanded,
+  onToggle,
+  onOpenThread,
+}: ShelfProps & {
+  rows: readonly FocusLineupHistoryRow[];
+  /** Where a chat lives when its row does not say. */
+  fallbackEnvironmentId: EnvironmentId | null;
+  /** Resolves once the task is back in the lineup, or the attempt was refused. */
+  onReadd: (row: FocusLineupHistoryRow) => Promise<FactoryReaddResult>;
+  canOperate: (environmentId: EnvironmentId) => boolean;
+}) {
+  const open = useOpenDestination(onOpenThread);
+  const [filter, setFilter] = useState("");
+  const pending = useRef(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ nodeId: string; message: string } | null>(null);
+  const shown = filterLineupHistory(rows, filter);
+  const readd = async (row: FocusLineupHistoryRow) => {
+    // A second tap lands before the first one's state has drawn.
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(row.nodeId);
+    setFailure(null);
+    const result = await onReadd(row);
+    pending.current = false;
+    setBusy(null);
+    if (!result.ok) setFailure({ nodeId: row.nodeId, message: result.message });
+  };
+  return (
+    <View>
+      <ThreadShelfButton
+        pane={pane}
+        label={labels.lineupHistory}
+        count={`(${rows.length})`}
+        expanded={expanded}
+        onToggle={onToggle}
+      />
+      {expanded && rows.length > HISTORY_FILTER_THRESHOLD ? (
+        <ShelfSearch
+          pane={pane}
+          label={labels.searchLineupHistory}
+          value={filter}
+          onChangeText={setFilter}
+        />
+      ) : null}
+      {expanded && rows.length === 0 ? (
+        <ShelfNote pane={pane}>{labels.lineupHistoryEmpty}</ShelfNote>
+      ) : null}
+      {expanded && rows.length > 0 && shown.length === 0 ? (
+        <ShelfNote pane={pane}>{labels.noTasksMatch}</ShelfNote>
+      ) : null}
+      {expanded
+        ? shown.map((row) => {
+            const title = row.landmark || row.title;
+            return (
+              <HistoryRow
+                key={row.nodeId}
+                pane={pane}
+                title={title}
+                status={lineupHistoryStatus(row)}
+                at={row.lastActivityAt}
+                failure={failure?.nodeId === row.nodeId ? failure.message : undefined}
+                onOpen={() => open(lineupHistoryDestination(row, fallbackEnvironmentId))}
+              >
+                {row.state !== "done" ? (
+                  <RowAction
+                    symbol="arrow.uturn.backward"
+                    label={`${labels.readd}: ${title}`}
+                    busy={busy === row.nodeId}
+                    disabled={busy !== null || !canOperate(row.factoryEnvironmentId)}
+                    onPress={() => void readd(row)}
+                  />
+                ) : null}
+              </HistoryRow>
+            );
+          })
+        : null}
+    </View>
+  );
+}
+
+/** Every task that has gone through the Factory, newest first, with search and a status filter. */
+export function FactoryLogsShelf({
+  environmentId,
+  pane,
+  expanded,
+  onToggle,
+  onOpenThread,
+}: ShelfProps & { environmentId: EnvironmentId }) {
+  const open = useOpenDestination(onOpenThread);
+  const [text, setText] = useState("");
+  const [q, search] = useState("");
+  const [status, setStatus] = useState<FactoryLogFilter>("all");
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Debounce the log request while typing.
+  useEffect(() => {
+    const timer = setTimeout(() => search(text.trim()), 200);
+    return () => clearTimeout(timer);
+  }, [text]);
+  // A collapsed shelf asks the server for nothing.
+  const page = useTaskPages(
+    { environmentId, status, domain: "factory", q, limit: 20 },
+    expanded ? "" : null,
+  );
+  return (
+    <View>
+      <ThreadShelfButton
+        pane={pane}
+        label={labels.factoryLogs}
+        count={expanded && page.total !== undefined ? `(${page.total})` : null}
+        expanded={expanded}
+        onToggle={onToggle}
+      />
+      {expanded ? (
+        <>
+          <ShelfSearch
+            pane={pane}
+            label={labels.searchFactoryLogs}
+            value={text}
+            onChangeText={setText}
+          />
+          <View
+            accessibilityRole="radiogroup"
+            accessibilityLabel={labels.filterFactoryLogs}
+            className={cn("flex-row", pane === "sidebar" ? "px-1.5" : "px-3.5")}
+          >
+            {factoryLogFilters.map((filter) => {
+              const checked = status === filter.status;
+              return (
+                <Pressable
+                  key={filter.status}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked }}
+                  className="min-h-[44px] justify-center px-1.5 active:opacity-60"
+                  onPress={() => setStatus(filter.status)}
+                >
+                  <View className={cn("rounded-full px-3 py-1", checked && "bg-secondary")}>
+                    <Text
+                      className={cn(
+                        "text-xs font-t3-medium",
+                        checked ? "text-foreground" : "text-foreground-muted",
+                      )}
+                    >
+                      {filter.label}
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+          {page.items.map((node) => {
+            const title = node.landmark || node.title;
+            const destination = factoryLogDestination(node, environmentId);
+            const inFactory = () => open({ kind: "task", environmentId, nodeId: node.id });
+            return (
+              <HistoryRow
+                key={node.id}
+                pane={pane}
+                title={title}
+                status={factoryLogStatus(node)}
+                lane={node.lane}
+                at={node.doneAt ?? node.updatedAt}
+                note={factoryLogChatNote(node, q)}
+                onOpen={() => open(destination)}
+              >
+                {destination.kind === "thread" ? (
+                  <RowAction
+                    symbol="arrow.triangle.branch"
+                    label={`${labels.openInFactory}: ${title}`}
+                    onPress={inFactory}
+                  />
+                ) : null}
+              </HistoryRow>
+            );
+          })}
+          {page.loading ? (
+            <View
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              className={cn(
+                "my-3 h-3 w-3/5 rounded bg-secondary",
+                pane === "sidebar" ? "mx-3" : "mx-5",
+              )}
+            />
+          ) : null}
+          {page.items.length === 0 && !page.loading && !page.error ? (
+            <ShelfNote pane={pane}>{labels.noTasksMatch}</ShelfNote>
+          ) : null}
+          {page.error ? (
+            <ShelfLink pane={pane} label={labels.retry} onPress={page.retry} />
+          ) : page.more ? (
+            <ShelfLink pane={pane} label={labels.showMore} onPress={page.more} />
+          ) : null}
+        </>
+      ) : null}
+    </View>
+  );
+}

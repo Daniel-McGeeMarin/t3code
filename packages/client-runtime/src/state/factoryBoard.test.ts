@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  FactoryTaskState,
   ThreadId,
   type FactoryBoard,
   type FactoryOpsStrip,
@@ -14,8 +15,10 @@ import {
   compactAlarmLabel,
   emergencySummary,
   evictionAction,
+  factoryLogStatus,
   fleetEmergencies,
   fleetOverrides,
+  lineupHistoryStatus,
   overrideMutations,
   overrideTouches,
   pendingOverrides,
@@ -321,4 +324,77 @@ it("targets the current delivery, even if a new queue entry retains a past merge
   expect(evictionAction({ state: "done", doneOutcome: "merged" })).toBe("evict_main");
   expect(evictionAction({ mergedSha: "a".repeat(40), deliveryStage: "enqueued" })).toBe("evict_mq");
   expect(evictionAction({ deliveryStage: "evicted", mergedSha: "a".repeat(40) })).toBeNull();
+});
+
+describe("Factory history status pills", () => {
+  // Web and mobile both draw these, so one table covers both clients.
+  const pills: Record<FactoryTaskState, readonly [label: string, tone: string]> = {
+    unstarted: ["Unstarted", "muted"],
+    ready: ["Ready", "muted"],
+    running: ["Running", "info"],
+    sleeping: ["Sleeping", "muted"],
+    waiting_release: ["Shipped", "info"],
+    waiting_human: ["Waiting", "warning"],
+    done: ["Done", "success"],
+    parked: ["Parked", "warning"],
+    trashed: ["Trashed", "muted"],
+  };
+  const states = FactoryTaskState.literals;
+
+  it("gives a task that left the lineup one pill per v3 state", () => {
+    expect(
+      Object.fromEntries(
+        states.map((state) => {
+          const status = lineupHistoryStatus({ state, lastReason: "added" });
+          return [state, [status.label, status.tone]];
+        }),
+      ),
+    ).toEqual(pills);
+  });
+
+  it("says a still-startable task was removed by hand, and how a finished one ended", () => {
+    const removed = (state: FactoryTaskState) =>
+      lineupHistoryStatus({ state, lastReason: "removed" }).label;
+    expect(states.filter((state) => removed(state) === "Removed")).toEqual(["unstarted", "ready"]);
+    expect(removed("running")).toBe("Running");
+    expect(lineupHistoryStatus({ state: "done", lastReason: "done" })).toEqual({
+      label: "Done",
+      tone: "success",
+    });
+    expect(
+      (["merged", "completed", "closed", "no_change"] as const).map(
+        (doneOutcome) =>
+          lineupHistoryStatus({ state: "done", doneOutcome, lastReason: "done" }).detail,
+      ),
+    ).toEqual(["Merged", "Completed", "Closed", "No change"]);
+  });
+
+  it("gives a Factory log row one pill per v3 state, whichever field carries it", () => {
+    for (const state of states) {
+      const expected = { label: pills[state][0], tone: pills[state][1] };
+      // A v3 server sends the state. Its status repeats it, and intake marks an unstarted task.
+      expect(
+        factoryLogStatus({
+          state,
+          status: state,
+          triageState: state === "unstarted" ? "intake" : state === "parked" ? "parked" : "placed",
+        }),
+      ).toEqual(expected);
+      expect(factoryLogStatus({ status: state, triageState: "placed" })).toEqual(expected);
+    }
+  });
+
+  it("keeps the older ledger's log statuses readable", () => {
+    const label = (node: Parameters<typeof factoryLogStatus>[0]) => factoryLogStatus(node).label;
+    expect(label({ status: "done", triageState: "placed", deliveryStage: "merged" })).toBe(
+      "Merged",
+    );
+    expect(label({ status: "shipped", triageState: "placed" })).toBe("Shipped");
+    expect(label({ status: "received", triageState: "intake" })).toBe("Intake");
+    expect(label({ status: "running", triageState: "parked" })).toBe("Parked");
+    expect(factoryLogStatus({ status: "needs_review", triageState: "placed" })).toEqual({
+      label: "Needs review",
+      tone: "muted",
+    });
+  });
 });
