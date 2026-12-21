@@ -24,16 +24,23 @@ import {
   ReplyIcon,
   RocketIcon,
   SearchIcon,
+  TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import * as Schema from "effect/Schema";
-import { taskRing } from "@t3tools/client-runtime/state/factory-board";
+import {
+  isReleasePaused,
+  releasePauseReason,
+  taskRing,
+  waitLabel,
+} from "@t3tools/client-runtime/state/factory-board";
 import { environmentThreadShells } from "../../../state/threads";
 import { useLocalStorage } from "../../../hooks/useLocalStorage";
 import { useLayoutEffect, useRef, useState } from "react";
 import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";
+import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import { hasTurnChat, openTurnChat, type GraphCommands } from "../GraphControls";
 import { ClusterDot, FactoryProgress, OwnerPill } from "../GraphPrimitives";
 import { PipelineBlockingPill } from "../PipelineBlockingPill";
@@ -55,7 +62,7 @@ import {
   type ListRow,
   type SearchResultRow,
 } from "./flow";
-import { TurnProgressBar, TurnTimeline, TurnsBadge } from "./TaskRun";
+import { shownDeliveryPhase, TurnProgressBar, TurnTimeline, TurnsBadge } from "./TaskRun";
 
 const groups = {
   needs_you: { title: "Needs You", icon: HandIcon, tone: "text-warning-foreground" },
@@ -230,7 +237,7 @@ function TaskRow({
             <TurnProgressBar
               task={task}
               compact
-              className="w-full max-w-40 shrink-0 @2xl/list:w-40"
+              className="w-full max-w-48 shrink-0 @2xl/list:w-48"
             />
           </button>
           <div className="flex max-w-[42%] shrink-0 flex-wrap items-center justify-end gap-1 @2xl/list:w-56">
@@ -321,29 +328,39 @@ function TaskRow({
 /** The group a result would sit in on the board, said in a word, so a ranked list still shows state. */
 function StatePill({ entry }: { entry: Entry }) {
   const { group, task } = entry;
-  const { title, icon: Icon, tone } = groups[group];
-  const label =
-    group === "active"
-      ? task.state === "waiting_release"
-        ? "Shipping"
-        : task.state === "sleeping"
-          ? "Sleeping"
-          : "Running"
+  const { title, icon, tone } = groups[group];
+  const shipping = task.state === "waiting_release";
+  const paused = isReleasePaused(task);
+  const pauseReason = paused ? releasePauseReason(task) : null;
+  const Icon = paused ? TriangleAlertIcon : shipping ? RocketIcon : icon;
+  const label = shipping
+    ? waitLabel(task)
+    : group === "active"
+      ? task.state === "sleeping"
+        ? "Sleeping"
+        : "Running"
       : group === "auto"
         ? "Auto"
         : title;
-  return (
+  const badge = (
     <span
       data-search-state={group}
+      data-delivery-phase={shownDeliveryPhase(task)}
+      data-pause-reason={pauseReason ?? undefined}
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 rounded bg-foreground/5 px-1.5 py-0.5 text-2xs font-medium whitespace-nowrap",
-        tone,
+        "inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium whitespace-nowrap",
+        paused
+          ? "bg-warning/15 text-warning-foreground"
+          : shipping
+            ? "bg-info/10 text-info-foreground"
+            : ["bg-foreground/5", tone],
       )}
     >
       <Icon aria-hidden className="size-3" />
       {label}
     </span>
   );
+  return pauseReason ? <SharedTooltipTrigger label={pauseReason} render={badge} /> : badge;
 }
 
 function SearchRow({

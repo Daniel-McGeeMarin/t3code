@@ -24,10 +24,33 @@ export type TurnEnd = Omit<API["TurnEndRequest"], "ending" | "findings" | keyof 
     | { ending: API["TurnEndRequest"]["ending"]; repo?: string }
     | { ending: "wait"; wait_on_tasks: readonly string[] }
   );
+export type DeliveryPhase =
+  | "review"
+  | "ci_checks"
+  | "queueing"
+  | "merge_queue"
+  | "rolling_dev"
+  | "rolling_prod"
+  | "release_paused";
+export type FailedCheck = {
+  name: string;
+  conclusion: string;
+  details_url?: string;
+};
+export type DeliveryProjection = {
+  phase: DeliveryPhase;
+  pr_number?: number;
+  pr_url?: string;
+  stage_entered_at?: string | null;
+  dev_live_at?: string | null;
+  release_pause_reason?: string;
+  failed_checks?: FailedCheck[];
+};
 export type Task = Omit<API["V3Task"], "turns" | "wait_for"> & {
   pr_url?: string | null;
   pr_number?: number | null;
   merged_sha?: string | null;
+  delivery?: DeliveryProjection | null;
   delivery_stage?: API["DeliveryStage"];
   first_completed_at?: string | null;
   turns?: Turn[];

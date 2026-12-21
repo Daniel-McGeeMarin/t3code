@@ -13,22 +13,29 @@ import {
   activeTurn,
   alarmLabel,
   compactAlarmLabel,
+  deliveryPhaseLabel,
+  deliveryPipelineSteps,
+  deliveryPrLink,
+  deliveryStageElapsed,
   emergencySummary,
   evictionAction,
   factoryLogStatus,
   fleetEmergencies,
   fleetOverrides,
+  isReleasePaused,
   lineupHistoryStatus,
   overrideMutations,
   overrideTouches,
   pendingOverrides,
   providerCommands,
+  releasePauseReason,
   replyAction,
   taskTurnLabel,
   troubledProviders,
   turnLabel,
   turnThread,
   turnsAlert,
+  waitLabel,
 } from "./factoryBoard.ts";
 import type { FocusServer } from "./focusServer.ts";
 
@@ -396,5 +403,163 @@ describe("Factory history status pills", () => {
       label: "Needs review",
       tone: "muted",
     });
+  });
+});
+
+describe("delivery projection helpers", () => {
+  it("renders every live delivery phase in waitLabel and preserves legacy fallback", () => {
+    expect(waitLabel({ waitOnTasks: ["t2"], delivery: { phase: "merge_queue" } })).toBe(
+      "Waiting on tasks",
+    );
+    expect(
+      Object.fromEntries(
+        (
+          [
+            "review",
+            "ci_checks",
+            "queueing",
+            "merge_queue",
+            "rolling_dev",
+            "rolling_prod",
+            "release_paused",
+          ] as const
+        ).map((phase) => [phase, waitLabel({ delivery: { phase } })]),
+      ),
+    ).toEqual({
+      review: "Shipping · In Review",
+      ci_checks: "Shipping · CI Checks",
+      queueing: "Shipping · Queueing",
+      merge_queue: "Shipping · Merge Queue",
+      rolling_dev: "Shipping · Dev",
+      rolling_prod: "Shipping · Prod",
+      release_paused: "Shipping · Release Paused",
+    });
+    expect(deliveryPhaseLabel.release_paused).toBe("Shipping · Release Paused");
+    expect(waitLabel({ waitFor: { target: "prod_live" } })).toBe("Shipping → Prod");
+    expect(waitLabel({ waitFor: { target: "dev_live" } })).toBe("Shipping → Dev");
+    expect(waitLabel({ waitFor: { target: "merged" } })).toBe("Shipping → Merge");
+    expect(waitLabel({})).toBe("Shipping");
+  });
+
+  it("detects release_paused state, pause reason, PR links, and stage elapsed time", () => {
+    const paused = {
+      state: "waiting_release" as const,
+      delivery: {
+        phase: "release_paused" as const,
+        releasePauseReason: "  Canary rollback active  ",
+        prUrl: "https://github.com/GraphideHQ/graphide-ci-base/pull/585",
+        prNumber: 585,
+      },
+    };
+    expect(isReleasePaused(paused)).toBe(true);
+    expect(isReleasePaused({ ...paused, waitOnTasks: ["t2"] })).toBe(false);
+    expect(isReleasePaused({ state: "running", delivery: paused.delivery })).toBe(false);
+    expect(releasePauseReason(paused)).toBe("Canary rollback active");
+    expect(
+      releasePauseReason({ delivery: { phase: "release_paused", releasePauseReason: "  " } }),
+    ).toBeNull();
+    expect(deliveryPrLink(paused)).toEqual({
+      url: "https://github.com/GraphideHQ/graphide-ci-base/pull/585",
+      number: 585,
+    });
+    expect(
+      deliveryPrLink({
+        factoryTask: {
+          prUrl: "https://github.com/GraphideHQ/graphide-ci-base/pull/77",
+          prNumber: 77,
+        },
+      }),
+    ).toEqual({
+      url: "https://github.com/GraphideHQ/graphide-ci-base/pull/77",
+      number: 77,
+    });
+    expect(deliveryPrLink({ prUrl: "javascript:alert(1)" })).toBeNull();
+
+    expect(deliveryStageElapsed("2026-12-14T15:59:30Z", now)).toBe("<1m");
+    expect(deliveryStageElapsed("2026-12-14T15:46:00Z", now)).toBe("14m");
+    expect(deliveryStageElapsed("2026-12-14T13:48:00Z", now)).toBe("2h 12m");
+    expect(deliveryStageElapsed("2026-12-13T13:00:00Z", now)).toBe("1d 3h");
+    expect(deliveryStageElapsed(null, now)).toBeNull();
+  });
+
+  it("projects all 5 pipeline steps accurately across live phases and legacy fallback", () => {
+    const statuses = (input: Parameters<typeof deliveryPipelineSteps>[0]) =>
+      deliveryPipelineSteps(input).map((step) => [step.key, step.status]);
+
+    expect(statuses({ delivery: { phase: "review" }, waitFor: { target: "prod_live" } })).toEqual([
+      ["review", "active"],
+      ["ci_mq", "pending"],
+      ["merged", "pending"],
+      ["dev_live", "pending"],
+      ["prod_live", "pending"],
+    ]);
+    expect(statuses({ delivery: { phase: "merge_queue" } })).toEqual([
+      ["review", "completed"],
+      ["ci_mq", "active"],
+      ["merged", "pending"],
+      ["dev_live", "pending"],
+      ["prod_live", "pending"],
+    ]);
+    expect(
+      deliveryPipelineSteps({ delivery: { phase: "merge_queue" } }).find((s) => s.key === "ci_mq")
+        ?.detail,
+    ).toBe("Merge Queue");
+    expect(statuses({ delivery: { phase: "rolling_dev" } })).toEqual([
+      ["review", "completed"],
+      ["ci_mq", "completed"],
+      ["merged", "completed"],
+      ["dev_live", "active"],
+      ["prod_live", "pending"],
+    ]);
+    expect(statuses({ delivery: { phase: "rolling_prod" } })).toEqual([
+      ["review", "completed"],
+      ["ci_mq", "completed"],
+      ["merged", "completed"],
+      ["dev_live", "completed"],
+      ["prod_live", "active"],
+    ]);
+    expect(
+      statuses({
+        delivery: { phase: "release_paused", devLiveAt: stamp },
+        waitFor: { target: "prod_live" },
+      }),
+    ).toEqual([
+      ["review", "completed"],
+      ["ci_mq", "completed"],
+      ["merged", "completed"],
+      ["dev_live", "completed"],
+      ["prod_live", "paused"],
+    ]);
+    expect(
+      statuses({
+        delivery: { phase: "release_paused", devLiveAt: null },
+        waitFor: { target: "prod_live" },
+      }),
+    ).toEqual([
+      ["review", "completed"],
+      ["ci_mq", "completed"],
+      ["merged", "completed"],
+      ["dev_live", "active"],
+      ["prod_live", "paused"],
+    ]);
+    // Legacy fallback when delivery is absent
+    expect(statuses({ deliveryStage: "merged", waitFor: { target: "prod_live" } })).toEqual([
+      ["review", "completed"],
+      ["ci_mq", "completed"],
+      ["merged", "completed"],
+      ["dev_live", "active"],
+      ["prod_live", "pending"],
+    ]);
+    expect(
+      deliveryPipelineSteps({ deliveryStage: "enqueued", waitFor: { target: "merged" } }).map(
+        (step) => [step.key, step.target, step.beyondTarget],
+      ),
+    ).toEqual([
+      ["review", false, false],
+      ["ci_mq", false, false],
+      ["merged", true, false],
+      ["dev_live", false, true],
+      ["prod_live", false, true],
+    ]);
   });
 });

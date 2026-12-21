@@ -18,7 +18,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { render } from "../../../../test/render";
+import { fakeTimers, render } from "../../../../test/render";
 import { closeThreadFind, useThreadFindStore } from "../../chat/threadFindStore";
 import { GraphSearch, GraphSearchContext, TaskPicker, type GraphCommands } from "../GraphControls";
 import { FilterBar, TrashBin } from "./Controls";
@@ -38,7 +38,7 @@ import { FleetBanner } from "./FleetBanner";
 import { openFactorySearchResult, useSearchCursor } from "./FactorySearchMatch";
 import { buildFlow, domainFilter, type AstraFilter } from "./flow";
 import { FounderOverrideCard } from "./FounderOverrides";
-import { RunStateBadge, TurnsBadge, TurnTimeline } from "./TaskRun";
+import { RunStateBadge, TurnProgressBar, TurnsBadge, TurnTimeline } from "./TaskRun";
 import { FactoryList } from "./FactoryList";
 import { TurnStatusView } from "./TurnStatusView";
 
@@ -1344,4 +1344,310 @@ it("finds tasks and clusters by several words or a near miss, and shows where a 
   await vi.waitFor(() => expect(clusters()).toEqual(["Mobile readiness"]));
   await findCluster.fill("zzzz");
   await expect.element(page.getByText("No clusters found")).toBeVisible();
+});
+
+const pauseReason = "Prod canary error rate is above 2%.";
+const releasePr = "https://github.com/example/project/pull/123";
+const shipped = {
+  state: "waiting_release",
+  autonomy: "auto",
+  turns: [turn(1, "execute", { ending: "ship" })],
+  waitFor: { target: "prod_live" },
+} as const;
+
+it("names the live delivery phase on every surface and turns a paused release amber", async () => {
+  const queued = task("queued", {
+    ...shipped,
+    title: "Queue the rollout fix",
+    delivery: { phase: "merge_queue" },
+  });
+  const paused = task("paused", {
+    ...shipped,
+    title: "Hold the rollout",
+    delivery: { phase: "release_paused", releasePauseReason: ` ${pauseReason} ` },
+  });
+  // A human-owned shipping task lands in My Crafts, not Active & Shipping.
+  const craftPaused = task("craft-paused", {
+    ...shipped,
+    autonomy: "human",
+    title: "Craft rollout hold",
+    delivery: { phase: "release_paused", releasePauseReason: pauseReason },
+  });
+  const currentRef = { environmentId, threadId: ThreadId.make("thread-1") };
+  const data = graph([queued, paused, craftPaused]);
+  const filter = { ...board, query: "rollout" };
+  await using screen = await render(
+    <>
+      <div data-surface="badge">
+        <RunStateBadge task={queued} />
+        <RunStateBadge task={paused} />
+        <RunStateBadge task={{ ...paused, waitOnTasks: ["queued"] }} />
+      </div>
+      <div data-surface="progress" className="w-48">
+        <TurnProgressBar task={queued} compact />
+        <TurnProgressBar task={paused} compact />
+      </div>
+      <div data-surface="pill">
+        <TurnPillBar task={queued} environmentId={environmentId} current={currentRef} />
+        <TurnPillBar
+          task={{ ...paused, turns: [] }}
+          environmentId={environmentId}
+          current={currentRef}
+        />
+        <TurnPillBar
+          task={paused}
+          environmentId={environmentId}
+          current={currentRef}
+          onOpen={vi.fn()}
+        />
+      </div>
+      <FactoryList
+        flow={buildFlow(
+          data,
+          graphIndex(data),
+          filter,
+          Date.parse(stamp),
+          undefined,
+          {},
+          Date.parse(stamp),
+        )}
+        filter={filter}
+        selected={null}
+        commands={commands().commands}
+        now={stamp}
+        pick={vi.fn()}
+        onOpenChat={vi.fn()}
+        roster={seats}
+        reset={vi.fn()}
+        toggleLineup={vi.fn()}
+      />
+    </>,
+  );
+  await expect.element(screen.getByRole("group", { name: "Tasks" })).toBeVisible();
+  const shown = (within: string, phase: string) =>
+    screen.container.querySelector<HTMLElement>(`${within} [data-delivery-phase="${phase}"]`)!;
+
+  for (const surface of ["badge", "progress", "pill"]) {
+    const within = `[data-surface="${surface}"]`;
+    const live = shown(within, "merge_queue");
+    expect(live.textContent).toBe("Shipping · Merge Queue");
+    expect(live.className).not.toContain("text-warning-foreground");
+    const stopped = shown(within, "release_paused");
+    expect(stopped.textContent).toBe("Shipping · Release Paused");
+    expect(stopped.className).toContain("text-warning-foreground");
+    expect(stopped.querySelector("svg")).not.toBeNull();
+    // The reason is trimmed, and each surface carries it for a pointer to read.
+    expect(stopped.getAttribute("data-pause-reason") ?? stopped.title).toBe(pauseReason);
+  }
+  // The label already names the destination, so no second pill repeats it.
+  expect(screen.container.querySelector('[data-surface="badge"] [data-wait-target]')).toBeNull();
+  // A task waiting on other tasks names those, not the phase its own release is in.
+  const badges = screen.container.querySelectorAll('[data-surface="badge"] [data-run-state]');
+  expect(badges[2]!.textContent).toBe("Waiting on tasks");
+  expect(badges[2]!.hasAttribute("data-delivery-phase")).toBe(false);
+  // The paused pill stays the button that opens the turns, and empty-turn chat headers show shipping too.
+  expect(
+    [...screen.container.querySelectorAll('[data-surface="pill"] [data-delivery-phase]')].map(
+      (node) => node.textContent,
+    ),
+  ).toEqual(["Shipping · Merge Queue", "Shipping · Release Paused", "Shipping · Release Paused"]);
+  await expect
+    .element(screen.getByRole("button", { name: "Shipping · Release Paused. Show all turns" }))
+    .toHaveAttribute("title", pauseReason);
+
+  const result = (id: string) =>
+    screen.container.querySelector<HTMLElement>(`[data-task-card="${id}"] [data-search-state]`)!;
+  expect(result("queued").textContent).toBe("Shipping · Merge Queue");
+  expect(result("queued").hasAttribute("data-pause-reason")).toBe(false);
+  expect(result("paused").textContent).toBe("Shipping · Release Paused");
+  expect(result("paused").getAttribute("data-delivery-phase")).toBe("release_paused");
+  expect(result("paused").getAttribute("data-pause-reason")).toBe(pauseReason);
+  expect(result("paused").className).toContain("text-warning-foreground");
+  // My Crafts search rows also show live paused delivery status instead of hiding behind the group name.
+  expect(result("craft-paused").getAttribute("data-search-state")).toBe("crafts");
+  expect(result("craft-paused").textContent).toBe("Shipping · Release Paused");
+  expect(result("craft-paused").getAttribute("data-delivery-phase")).toBe("release_paused");
+  expect(result("craft-paused").getAttribute("data-pause-reason")).toBe(pauseReason);
+  expect(result("craft-paused").className).toContain("text-warning-foreground");
+
+  await userEvent.hover(shown('[data-surface="badge"]', "release_paused"));
+  await expect.element(page.getByText(pauseReason)).toBeVisible();
+});
+
+it("walks a release through five milestones with its pull request, time in stage, pause and failed checks", async () => {
+  const { commands: api } = commands();
+  const view = (node: Task) => (
+    <TurnStatusView
+      node={node}
+      commands={api}
+      locked
+      blockers={[]}
+      index={graphIndex(graph([node]))}
+      onPick={vi.fn()}
+    />
+  );
+  // A release Factory has not projected yet still draws, from the stage it last reported.
+  await using screen = await render(
+    view(task("legacy", { ...shipped, deliveryStage: "enqueued" })),
+  );
+  const items = () => [...screen.container.querySelectorAll("[data-pipeline-step]")];
+  const statuses = () =>
+    items().map((item) => [
+      item.getAttribute("data-pipeline-step"),
+      item.getAttribute("data-step-status"),
+    ]);
+  const step = (key: string) => screen.container.querySelector(`[data-pipeline-step="${key}"]`)!;
+  await expect.element(screen.getByRole("list", { name: "Release milestones" })).toBeVisible();
+  expect(items().map((item) => item.textContent)).toEqual([
+    "ReviewCompleted",
+    "CI / MQ",
+    "Merged",
+    "Dev live",
+    "Prod liveTarget",
+  ]);
+  expect(statuses()).toEqual([
+    ["review", "completed"],
+    ["ci_mq", "active"],
+    ["merged", "pending"],
+    ["dev_live", "pending"],
+    ["prod_live", "pending"],
+  ]);
+  expect(screen.container.querySelector("[data-run-state]")!.textContent).toBe("Shipping → Prod");
+  expect(
+    screen.container.querySelector(
+      "[data-delivery-pr], [data-stage-elapsed], [data-release-paused], [data-failed-checks]",
+    ),
+  ).toBeNull();
+
+  {
+    using _timers = fakeTimers();
+    vi.setSystemTime(new Date("2026-12-14T16:14:05.000Z"));
+    const enteredAt = "2026-12-14T16:00:00.000Z";
+    await screen.rerender(
+      view(
+        task("live", {
+          ...shipped,
+          waitFor: { target: "dev_live" },
+          delivery: {
+            phase: "merge_queue",
+            prNumber: 123,
+            prUrl: releasePr,
+            stageEnteredAt: enteredAt,
+          },
+        }),
+      ),
+    );
+    const pr = screen.container.querySelector<HTMLAnchorElement>("[data-delivery-pr]")!;
+    expect(pr.textContent).toBe("PR #123");
+    expect(pr.getAttribute("href")).toBe(releasePr);
+    expect(pr.getAttribute("target")).toBe("_blank");
+    expect(pr.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(statuses().map(([, status]) => status)).toEqual([
+      "completed",
+      "active",
+      "pending",
+      "pending",
+      "pending",
+    ]);
+    expect(step("ci_mq").getAttribute("aria-current")).toBe("step");
+    expect(step("ci_mq").querySelector("[data-step-detail]")!.textContent).toBe("Merge Queue");
+    expect(step("dev_live").hasAttribute("data-step-target")).toBe(true);
+    const elapsed = screen.container.querySelector("[data-stage-elapsed]")!;
+    expect(elapsed.textContent).toBe("In stage · 14m");
+    expect(elapsed.getAttribute("datetime")).toBe(enteredAt);
+  }
+
+  await screen.rerender(
+    view(
+      task("paused", {
+        ...shipped,
+        delivery: {
+          phase: "release_paused",
+          prUrl: releasePr,
+          devLiveAt: stamp,
+          releasePauseReason: pauseReason,
+          failedChecks: [
+            {
+              name: "e2e (shard 3)",
+              conclusion: "timed_out",
+              detailsUrl: "https://github.com/example/project/actions/runs/9",
+            },
+            { name: "lint", conclusion: "failure", detailsUrl: "http://insecure.example/lint" },
+          ],
+        },
+      }),
+    ),
+  );
+  await expect.element(screen.getByRole("link", { name: "Pull request" })).toBeVisible();
+  expect(statuses().map(([, status]) => status)).toEqual([
+    "completed",
+    "completed",
+    "completed",
+    "completed",
+    "paused",
+  ]);
+  expect(step("prod_live").getAttribute("aria-current")).toBe("step");
+  expect(step("prod_live").textContent).toBe("Prod livePausedTarget");
+  expect(screen.container.querySelector("[data-release-paused]")!.textContent).toBe(
+    "Release paused" + pauseReason,
+  );
+  await expect
+    .element(screen.getByRole("link", { name: "e2e (shard 3)" }))
+    .toHaveAttribute("href", "https://github.com/example/project/actions/runs/9");
+  // Only an https link is offered. The check still lists.
+  await expect.element(screen.getByText("lint", { exact: true })).toBeVisible();
+  expect(screen.getByRole("link", { name: "lint" }).query()).toBeNull();
+  expect(
+    [...screen.container.querySelectorAll("[data-check-conclusion]")].map(
+      (conclusion) => conclusion.textContent,
+    ),
+  ).toEqual(["Timed out", "Failure"]);
+
+  await screen.rerender(
+    view(
+      task("unexplained", {
+        ...shipped,
+        delivery: { phase: "release_paused" },
+        factoryTask: snapshot({ prUrl: releasePr, prNumber: 99 }),
+      }),
+    ),
+  );
+  await expect.element(screen.getByText("Release promotion is currently paused.")).toBeVisible();
+  await expect
+    .element(screen.getByRole("link", { name: "PR #99" }))
+    .toHaveAttribute("href", releasePr);
+  // Without a Dev confirmation the pause sits behind a Dev rollout that is still landing,
+  // and only the paused milestone carries aria-current="step".
+  expect(statuses().slice(3)).toEqual([
+    ["dev_live", "active"],
+    ["prod_live", "paused"],
+  ]);
+  expect(
+    [...screen.container.querySelectorAll('[aria-current="step"]')].map((node) =>
+      node.getAttribute("data-pipeline-step"),
+    ),
+  ).toEqual(["prod_live"]);
+});
+
+it("says a paused release once in the chat status, with its pull request and reason", async () => {
+  const paused = snapshot({
+    state: "waiting_release",
+    deliveryStage: "merged",
+    prUrl: releasePr,
+    prNumber: 123,
+    delivery: { phase: "release_paused", releasePauseReason: pauseReason },
+    turns: [turn(1, "execute", { ending: "ship" })],
+  });
+  await using screen = await render(
+    <FactoryThreadStatus task={paused} commands={commands().commands} />,
+  );
+  await expect
+    .element(screen.getByRole("link", { name: "PR #123" }))
+    .toHaveAttribute("href", releasePr);
+  expect(screen.container.querySelector("[data-run-state]")!.textContent).toBe(
+    "Shipping · Release Paused",
+  );
+  // The older stage pill would name the delivery a second time.
+  expect(screen.container.querySelector("[data-task-delivery]")).toBeNull();
+  expect(screen.container.querySelector('[data-pause-reason=""]')!.textContent).toBe(pauseReason);
 });

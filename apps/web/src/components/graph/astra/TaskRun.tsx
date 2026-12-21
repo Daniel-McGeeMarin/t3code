@@ -1,7 +1,9 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import {
   activeTurn,
+  isReleasePaused,
   orderedTurns,
+  releasePauseReason,
   starterTurnName,
   taskStateName,
   turnEndingName,
@@ -30,13 +32,16 @@ import {
   TriangleAlertIcon,
   type LucideIcon,
 } from "lucide-react";
+import type { ReactElement, ReactNode } from "react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { requestThreadMessageJump, useThreadMessageJump } from "../../../lib/threadMessageJump";
 import { cn } from "../../../lib/utils";
+import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 
 const pill =
   "inline-flex h-4.5 shrink-0 items-center gap-1 rounded-full px-1.5 text-2xs leading-none font-medium whitespace-nowrap";
 const quiet = "bg-foreground/5 text-muted-foreground";
+const amber = "bg-warning/15 font-semibold text-warning-foreground";
 
 const stateTone: Record<FactoryTaskState, string> = {
   unstarted: quiet,
@@ -44,7 +49,7 @@ const stateTone: Record<FactoryTaskState, string> = {
   running: "bg-info/10 text-info-foreground",
   sleeping: "bg-foreground/8 text-foreground/80",
   waiting_release: "bg-info/10 text-info-foreground",
-  waiting_human: "bg-warning/15 font-semibold text-warning-foreground",
+  waiting_human: amber,
   done: "bg-success/10 text-success-foreground",
   parked: quiet,
   trashed: quiet,
@@ -57,6 +62,23 @@ const stateIcon: Partial<Record<FactoryTaskState, LucideIcon>> = {
 };
 
 type RunState = TaskRun & Partial<Pick<FactoryTaskSnapshot, "sleepUntil" | "waitFor">>;
+
+/** The live delivery phase a surface names. A task waiting on other tasks names those instead. */
+export function shownDeliveryPhase(task: TaskRun) {
+  return task.state === "waiting_release" && !task.waitOnTasks?.length
+    ? task.delivery?.phase
+    : undefined;
+}
+
+/** Says on hover why a release stopped. An unpaused release renders as it was. */
+function withPauseReason(reason: string | null, element: ReactElement<{ children?: ReactNode }>) {
+  if (!reason) return element;
+  return (
+    <SharedTooltipTrigger render={element} label={reason}>
+      {element.props.children}
+    </SharedTooltipTrigger>
+  );
+}
 
 export function TurnProgressBar({
   task,
@@ -75,6 +97,11 @@ export function TurnProgressBar({
   const count = Math.max(task.turnsTotal ?? 0, last?.turnSeq ?? 0, running ? 1 : 0);
   const completed = Math.max(0, count - (running || (current && state !== "done") ? 1 : 0));
   const total = count === 1 ? "1 turn" : `${count} turns`;
+  const livePhase = shownDeliveryPhase(task);
+  const paused = isReleasePaused(task);
+  const pauseReason = paused ? releasePauseReason(task) : null;
+  // A compact row has no room for the count beside a live phase, and its dashes already count.
+  const counted = count > 0 && !(compact && livePhase);
   const phase =
     state === "waiting_release"
       ? waitLabel(task)
@@ -87,11 +114,11 @@ export function TurnProgressBar({
     ? `Turn ${last?.turnSeq ?? count} · ${last?.role ?? task.starterTurn ?? "Running"}`
     : state === "done" || !state
       ? total
-      : count
+      : counted
         ? `${total} · ${phase}`
         : phase;
   const color =
-    state === "waiting_human"
+    state === "waiting_human" || paused
       ? "text-warning-foreground"
       : state === "waiting_release"
         ? "text-cluster-sky"
@@ -99,9 +126,12 @@ export function TurnProgressBar({
           ? "text-info-foreground"
           : "text-muted-foreground";
   const showPhase = state && state !== "done" && state !== "trashed";
-  return (
+  return withPauseReason(
+    pauseReason,
     <span
       data-turn-progress={state ?? "unknown"}
+      data-delivery-phase={livePhase}
+      data-pause-reason={pauseReason ?? undefined}
       className={cn(
         "flex min-w-0 flex-col gap-1.5 tabular-nums",
         compact ? "text-2xs" : "text-xs font-medium",
@@ -111,6 +141,7 @@ export function TurnProgressBar({
     >
       <span className="flex min-w-0 items-center gap-1">
         {state === "sleeping" && <MoonIcon aria-hidden className="size-3 shrink-0" />}
+        {paused && <TriangleAlertIcon aria-hidden className="size-3 shrink-0" strokeWidth={2} />}
         <span className="truncate">{label}</span>
       </span>
       <span
@@ -149,38 +180,40 @@ export function TurnProgressBar({
           />
         )}
       </span>
-    </span>
+    </span>,
   );
 }
 
 /**
  * The Factory's own state of a task, with what it waits on: the hour a sleeper wakes, or
- * the release a shipped task watches. Renders nothing for a task the Factory does not run.
+ * how far the release of a shipped task has got. Renders nothing for a task the Factory
+ * does not run.
  */
 export function RunStateBadge({ task, className }: { task: RunState; className?: string }) {
   const { state } = task;
   if (!state) return null;
-  const tasks = state === "waiting_release" && task.waitOnTasks?.length;
-  const Icon = tasks ? CircleDashedIcon : stateIcon[state];
+  const releasing = state === "waiting_release";
+  const tasks = releasing && task.waitOnTasks?.length;
+  const paused = isReleasePaused(task);
+  const pauseReason = paused ? releasePauseReason(task) : null;
+  const Icon = tasks ? CircleDashedIcon : paused ? TriangleAlertIcon : stateIcon[state];
   const wakes = state === "sleeping" && task.sleepUntil ? focusTime(task.sleepUntil, true) : "";
-  const target = state === "waiting_release" ? task.waitFor?.target : undefined;
-  return (
-    <>
-      <span data-run-state={state} className={cn(pill, stateTone[state], className)}>
-        {Icon ? <Icon aria-hidden className="size-3 shrink-0" strokeWidth={2} /> : null}
-        {tasks ? waitLabel(task) : taskStateName[state]}
-        {wakes ? (
-          <time dateTime={task.sleepUntil ?? undefined} className="font-normal tabular-nums">
-            until {wakes}
-          </time>
-        ) : null}
-      </span>
-      {target ? (
-        <span data-wait-target={target} className={cn(pill, "bg-foreground/8 text-foreground/85")}>
-          {waitTargetName[target]}
-        </span>
+  return withPauseReason(
+    pauseReason,
+    <span
+      data-run-state={state}
+      data-delivery-phase={shownDeliveryPhase(task)}
+      data-pause-reason={pauseReason ?? undefined}
+      className={cn(pill, paused ? amber : stateTone[state], className)}
+    >
+      {Icon ? <Icon aria-hidden className="size-3 shrink-0" strokeWidth={2} /> : null}
+      {releasing ? waitLabel(task) : taskStateName[state]}
+      {wakes ? (
+        <time dateTime={task.sleepUntil ?? undefined} className="font-normal tabular-nums">
+          until {wakes}
+        </time>
       ) : null}
-    </>
+    </span>,
   );
 }
 
