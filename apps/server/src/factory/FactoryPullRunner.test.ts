@@ -489,7 +489,7 @@ const restartRunner = Effect.fn("FactoryTest.restart")(function* (client: Factor
 });
 
 it.effect(
-  "samples Git on regular beats, caches it for wakes and replays both times after restart",
+  "samples the active worktree, scopes cached wakes to its path and replays both times after restart",
   () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(time));
@@ -511,6 +511,8 @@ it.effect(
       yield* fs.writeFileString(`${cwd}/file`, "base");
       yield* git(time, "add", "file");
       yield* git(time, "commit", "-m", "base");
+      const linked = `${root}/linked`;
+      yield* git(time, "worktree", "add", "--detach", linked);
       let calls = 0;
       const { runner, sql, launched, requests, control, factory, client } = yield* makeSetup(
         false,
@@ -552,6 +554,12 @@ it.effect(
 
       const commitAt = yield* nowIso;
       yield* git(commitAt, "commit", "-am", "change");
+      yield* setPath(linked);
+      expect(yield* tick).toMatchObject({ last_commit_at: time });
+      yield* setPath(cwd);
+      yield* runner.wake(id);
+      expect(requests.at(-1)?.body).not.toHaveProperty("last_commit_at");
+
       control.failHeartbeat = true;
       const pending = yield* tick;
       expect(pending).toMatchObject({ last_progress_at: yield* nowIso, last_commit_at: commitAt });
