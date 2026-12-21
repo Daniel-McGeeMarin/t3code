@@ -63,6 +63,17 @@ describe("turnFoldReplies", () => {
         ),
       ).toEqual(["answer"]);
     });
+    it("keeps a long answer when one tool call separates them", () => {
+      const longAnswer = { ...answer, text: `## Findings\n\n- ${answer.text}\n- ${answer.text}` };
+      const edit = { kind: "work" } as const;
+      expect(retained(longAnswer, edit)).toEqual(["answer"]);
+      // Structured reports stay visible independently of the one-tool rule for plain replies.
+      expect(retained(longAnswer, edit, edit)).toEqual(["answer"]);
+      const plainAnswer = { ...answer, text: "x".repeat(400) };
+      expect(retained(plainAnswer, edit)).toEqual(["answer"]);
+      expect(retained(plainAnswer, edit, edit)).toEqual([]);
+      expect(retained(answer, edit)).toEqual([]);
+    });
     it("excludes delivery=async messages from terminal selection and keeps them inline", () => {
       const asyncNote: TurnFoldReplyEntry = {
         kind: "assistant",

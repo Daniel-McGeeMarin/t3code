@@ -6,9 +6,9 @@ import type {
   FactoryProviderHealth,
   ProviderOptionSelection,
 } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { normalizeSearchText } from "../../lib/utils";
 
 export type FactoryRoleGroup = FactoryAgentRoleConfig["group"];
@@ -204,7 +204,7 @@ function ladderIssue(chain: ReadonlyArray<FactoryAgentEntry>, resolve: MessageRe
 /** The problems the Factory would reject the config for, found before it is sent. */
 export function validateFactoryConfig(
   config: FactoryAgentRoutingConfig,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): FactoryConfigIssues {
   const policy = config.retry_policy;
   const range = {

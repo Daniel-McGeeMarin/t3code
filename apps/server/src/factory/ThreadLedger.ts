@@ -21,6 +21,12 @@ export class FactoryError extends Schema.TaggedError<FactoryError>()("FactoryErr
 }) {}
 export const invalid = (message: string) => new FactoryError({ message, status: 400 });
 
+export interface HandoffHistory {
+  readonly messageIds: readonly string[];
+  readonly runIds: readonly string[];
+  readonly forkId: string | undefined;
+}
+
 interface MessageRow {
   readonly messageId: string;
   readonly runId: string | null;
@@ -144,6 +150,7 @@ export const make = Effect.gen(function* () {
     id: string,
     preview = false,
     boundary = 0,
+    history?: HandoffHistory,
   ) {
     const rows =
       yield* sql<MessageRow>`SELECT m.message_id AS messageId,m.run_id AS runId,m.role,r.ordinal AS turn,
@@ -151,7 +158,11 @@ export const make = Effect.gen(function* () {
       m.created_at AS createdAt FROM orchestration_v2_projection_messages m
       LEFT JOIN orchestration_v2_projection_runs r ON m.run_id=r.run_id
       WHERE m.thread_id=${id} AND m.streaming=0 AND ((${human}) OR m.role='assistant')
-        AND (${boundary}=0 OR r.ordinal >= ${boundary})
+        AND ${
+          history
+            ? sql`m.message_id IN (SELECT value FROM json_each(${encodeJson(history.messageIds)}))`
+            : sql`(${boundary}=0 OR r.ordinal >= ${boundary})`
+        }
       ORDER BY m.created_at,m.rowid`;
     return pairHumanSpine(rows);
   });
@@ -162,10 +173,40 @@ export const make = Effect.gen(function* () {
     FROM orchestration_v2_projection_messages m LEFT JOIN orchestration_v2_projection_runs r ON m.run_id=r.run_id
     WHERE m.thread_id=${id} AND ${human} AND ${messageId === undefined ? sql`1` : sql`m.message_id=${messageId}`}
     ORDER BY m.created_at,m.rowid LIMIT 1`.pipe(Effect.map((rows) => rows[0]));
-  const entries = Effect.fn("ThreadLedger.entries")(function* (id: string) {
+  const entries = Effect.fn("ThreadLedger.entries")(function* (
+    id: string,
+    history?: HandoffHistory,
+  ) {
+    // A later revision must not supersede a constraint in an earlier fork. Notes without
+    // message evidence (including artifacts) belong only to the runs that produced them.
+    const source = history
+      ? sql`(
+          WITH visible AS (
+            SELECT l.* FROM thread_ledger l
+            WHERE l.thread_id=${id}
+              AND ${
+                history.forkId
+                  ? sql`l.created_at <= (SELECT created_at FROM orchestration_v2_projection_threads WHERE thread_id=${history.forkId})`
+                  : sql`1`
+              }
+              AND (l.evidence_message_id IS NULL OR l.evidence_message_id IN
+                (SELECT value FROM json_each(${encodeJson(history.messageIds)})))
+              AND EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runs r
+                WHERE r.thread_id=l.thread_id AND r.run_id IN (SELECT value FROM json_each(${encodeJson(history.runIds)}))
+                  AND l.created_at BETWEEN r.requested_at AND coalesce(r.completed_at, l.created_at)
+              )
+          )
+          SELECT l.*, coalesce(t.status,l.status) AS visible_status FROM visible l
+          LEFT JOIN ledger_transitions t ON t.thread_id=l.thread_id AND t.entry_id=l.id
+            AND t.cause IN (SELECT id FROM visible)
+        )`
+      : sql`current_thread_ledger`;
     const rows = yield* sql<{
       check_json: string | null;
-    }>`SELECT thread_id AS threadId,id,kind,text,evidence_message_id AS evidenceMessageId,evidence_turn AS evidenceTurn,basis,check_json,status,supersedes,revisit_if AS revisitIf,created_at AS createdAt FROM current_thread_ledger WHERE thread_id=${id} ORDER BY seq`;
+    }>`SELECT thread_id AS threadId,id,kind,text,evidence_message_id AS evidenceMessageId,evidence_turn AS evidenceTurn,basis,check_json,
+        ${history ? sql`visible_status` : sql`status`} AS status,supersedes,revisit_if AS revisitIf,created_at AS createdAt
+        FROM ${source} WHERE thread_id=${id} ORDER BY seq`;
     return rows.map((row) =>
       decodeEntry({ ...row, check: row.check_json ? decodeFields(row.check_json) : null }),
     );
@@ -260,17 +301,21 @@ export const make = Effect.gen(function* () {
       ? "Binding human constraints\n" + rows.map((r) => "- " + r.text).join("\n") + "\n\n"
       : "";
   });
-  const read = Effect.fn("ThreadLedger.read")(function* (id: string, boundary = 0) {
+  const read = Effect.fn("ThreadLedger.read")(function* (
+    id: string,
+    boundary = 0,
+    history?: HandoffHistory,
+  ) {
     const location = yield* workspace(id);
-    const all = (yield* entries(id)).filter(
+    const all = (yield* entries(id, history)).filter(
       (entry) => boundary === 0 || (entry.evidenceTurn ?? 0) >= boundary,
     );
     const active = all.filter((e) => e.status === "active");
     const charters = all.filter((e) => e.kind === "charter");
     const version = Math.max(0, charters.length - 1);
-    const turns = yield* spine(id, true, boundary);
+    const turns = yield* spine(id, true, boundary, history);
     const latestCharter =
-      boundary > 0
+      history || boundary > 0
         ? (charters.at(-1)?.text ?? turns[0]?.text ?? null)
         : version === 0
           ? ((yield* evidence(id))?.text ?? null)
@@ -288,8 +333,7 @@ export const make = Effect.gen(function* () {
     };
     return { capsule, turns, location };
   });
-  const render = Effect.fn("ThreadLedger.render")(function* (id: string, delta: string) {
-    // Only provider handoffs are context-limited. The human-facing ledger remains complete.
+  const contextBoundary = Effect.fn("ThreadLedger.contextBoundary")(function* (id: string) {
     const resets = yield* sql<{ run: string; prompt: string | null }>`
       SELECT r.payload_json AS run,
         (SELECT i.payload_json FROM orchestration_v2_projection_turn_items i
@@ -297,14 +341,22 @@ export const make = Effect.gen(function* () {
           ORDER BY i.ordinal LIMIT 1) AS prompt
       FROM orchestration_v2_projection_runs r
       WHERE r.thread_id=${id} AND json_extract(r.payload_json,'$.freshContext')=1`;
-    const boundary = contextBoundaryOrdinal({
+    return contextBoundaryOrdinal({
       runs: yield* Effect.forEach(resets, (row) => decodeRun(row.run)),
       turnItems: yield* Effect.forEach(
         resets.flatMap((row) => (row.prompt ? [row.prompt] : [])),
         (prompt) => decodePrompt(prompt),
       ),
     });
-    const { capsule, turns, location } = yield* read(id, boundary);
+  });
+  const render = Effect.fn("ThreadLedger.render")(function* (
+    id: string,
+    delta: string,
+    history?: HandoffHistory,
+  ) {
+    // Fork history already accounts for /clear at the fork point, even if the parent cleared again.
+    const boundary = history ? 0 : yield* contextBoundary(id);
+    const { capsule, turns, location } = yield* read(id, boundary, history);
     return (
       renderDecisionCapsule(
         capsule,

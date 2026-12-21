@@ -6,6 +6,7 @@ import {
   MessageId,
   ThreadId,
   ProjectId,
+  RunId,
   ProviderInstanceId,
   AuthOrchestrationOperateScope,
   DecisionHits,
@@ -23,7 +24,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import {
+  projectEvent,
   projectMessage,
+  time,
   serveFactory,
   deadline,
   thread,
@@ -43,14 +46,17 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ServerHttp from "../http.ts";
 import * as ThreadLedger from "./ThreadLedger.ts";
 import * as Ref from "effect/Ref";
+import * as DateTime from "effect/DateTime";
+import * as TestClock from "effect/testing/TestClock";
+import { makeRun, runEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as Stream from "effect/Stream";
 import * as ThreadStages from "./ThreadStages.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import { layerWithRegistry } from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import { layerWithRegistry } from "../../testkit/ProviderReplayHarness.ts";
 import {
   makeCapturingCodexAdapter,
   type CapturedTurn,
-} from "../orchestration-v2/testkit/CapturingCodexAdapter.ts";
+} from "../../testkit/CapturingCodexAdapter.ts";
 import { layerFromAdapters } from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Queries from "./FactoryQueries.ts";
 
@@ -119,6 +125,42 @@ it.effect(
       expect(pinned).toContain("Rejected · Ignore guesses.");
       expect(pinned).not.toContain(old + " Keep the old scope.");
     }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("keeps the original constraint and artifacts when a parent revises a fork's ledger", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(time));
+    const { threadId } = yield* thread("root");
+    const ledger = yield* ThreadLedger.make;
+    const first = makeRun(threadId, RunId.make("first"), yield* DateTime.now);
+    yield* projectEvent(runEvent("run", "run.created", first));
+    yield* projectMessage(threadId, first.userMessageId, "Keep v1.", { runId: first.id });
+    const constraint = yield* ledger.note(threadId, {
+      kind: "constraint",
+      text: "Keep v1.",
+      evidenceMessageId: first.userMessageId,
+    });
+    yield* ledger.publish(threadId, { name: "before", ref: "v1" });
+    yield* thread("fork");
+    yield* TestClock.adjust("1 second");
+    yield* message("revision", "Use v2.");
+    yield* ledger.note(threadId, {
+      kind: "constraint",
+      text: "Use v2.",
+      evidenceMessageId: "revision",
+      supersedes: constraint,
+    });
+    yield* ledger.publish(threadId, { name: "after", ref: "v2" });
+    const pinned = yield* ledger.render(threadId, "fork", {
+      messageIds: [first.userMessageId],
+      runIds: [first.id],
+      forkId: "fork",
+    });
+    expect(pinned).toContain(constraint + " Keep v1.");
+    expect(pinned).toContain("before · v1");
+    expect(pinned).not.toContain("v2");
+    expect((yield* ledger.read(threadId)).capsule.bindingConstraints[0]?.text).toBe("Use v2.");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect(

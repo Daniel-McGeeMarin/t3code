@@ -20,14 +20,17 @@ import * as Ref from "effect/Ref";
 import {
   makeCapturingCodexAdapter,
   type CapturedTurn,
-} from "../orchestration-v2/testkit/CapturingCodexAdapter.ts";
+} from "../../testkit/CapturingCodexAdapter.ts";
 import * as Effect from "effect/Effect";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Layer from "effect/Layer";
-import { layerWithRegistry } from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import { layerWithRegistry } from "../../testkit/ProviderReplayHarness.ts";
 import { layerFromAdapters } from "../orchestration-v2/ProviderAdapterRegistry.ts";
-import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
+import {
+  ThreadLaunchBaseRefRequiredError,
+  ThreadLaunchService,
+} from "../orchestration-v2/ThreadLaunchService.ts";
 
 export const threadManagementLayer = layerWithRegistry(
   { name: "factory-reviews" },
@@ -58,7 +61,13 @@ export const threadLaunchLayer = (
       checkWorktreeBase,
       isNonGitProject: () => Effect.succeed(false),
       childWorktreeRepositories: () => Effect.undefined,
-      resolveClientWorkspaceStrategy: (input) => Effect.succeed(input.workspaceStrategy),
+      resolveClientWorkspaceStrategy: ({ workspaceStrategy }) => {
+        if (workspaceStrategy.type !== "worktree") return Effect.succeed(workspaceStrategy);
+        const { baseRef, ...strategy } = workspaceStrategy;
+        return baseRef === undefined
+          ? Effect.fail(new ThreadLaunchBaseRefRequiredError())
+          : Effect.succeed({ ...strategy, baseRef });
+      },
       retryPreparation: () => Effect.die("No preparation expected"),
       prepareRun: () => Effect.void,
     }),

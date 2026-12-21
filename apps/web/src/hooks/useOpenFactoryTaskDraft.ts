@@ -9,6 +9,7 @@ import { matchTaskProject } from "@t3tools/client-runtime/state/task-graph";
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { AtomRegistry } from "effect/reactivity";
+import { getMessages } from "gt-react";
 
 import { toastManager } from "../components/ui/toast";
 import {
@@ -17,7 +18,6 @@ import {
   useComposerDraftStore,
   type DraftId,
 } from "../composerDraftStore";
-import { m } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readProjects } from "../state/entities";
 import { focusEnvironment } from "../state/focus";
@@ -113,7 +113,8 @@ export async function openFactoryTaskDraft(
       ...(typeof task.revision === "number" ? { revision: task.revision } : {}),
     });
   })()
-    .catch((error: unknown) => {
+    .catch(async (error: unknown) => {
+      const m = await getMessages();
       toastManager.add({
         type: "error",
         title: "Could not open the task",

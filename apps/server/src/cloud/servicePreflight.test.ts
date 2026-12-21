@@ -63,14 +63,16 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       db.exec("CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)");
       const insert = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
       for (const [id, name] of migrationManifest) insert.run(id, name);
-      const preflight = () =>
-        runServicePreflight({ databasePath, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL });
+      const preflight = (target = databasePath) =>
+        runServicePreflight({ databasePath: target, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL });
 
       expect(preflight().status).toBe("ready");
       expect(BUILD_MIGRATION_HEAD).toBeLessThan(10001);
-      insert.run(-136, "UpstreamCollision");
-      expect(databaseMigrationHead(databasePath)).toBe(Math.max(BUILD_MIGRATION_HEAD, 136));
-      db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id = ?").run(-136);
+      const collision = -(BUILD_MIGRATION_HEAD + 1);
+      insert.run(collision, "UpstreamCollision");
+      expect(databaseMigrationHead(databasePath)).toBe(-collision);
+      expect(preflight().status).toBe("blocked");
+      db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id = ?").run(collision);
       expect(databaseMigrationHead(databasePath)).toBe(BUILD_MIGRATION_HEAD);
 
       db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(
@@ -92,34 +94,32 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         "CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)",
       );
       const insertPreview = previewDb.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
-      for (const [id, name] of migrationManifest.filter(([id]) => id < 53)) {
+      for (const [id, name] of migrationManifest.filter(([id]) => id > 0 && id < 53)) {
         insertPreview.run(id, name);
       }
       insertPreview.run(53, "PullRequestFilesViewed");
       insertPreview.run(54, "OrchestrationV2");
       insertPreview.run(55, "RemoveRedundantProjectionIndexes");
       previewDb.close();
-      expect(
-        runServicePreflight({ databasePath: preview, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL })
-          .status,
-      ).toBe("ready");
+      expect(preflight(preview).status).toBe("ready");
 
       // Upstream can advance below the fork's high migration id.
-      const nextUpstream =
-        Math.max(...migrationManifest.map(([id]) => (id < 10001 ? Math.abs(id) : 0))) + 1;
+      const nextUpstream = BUILD_MIGRATION_HEAD + 1;
       insert.run(nextUpstream, "NewUpstream");
       expect(databaseMigrationHead(databasePath)).toBe(nextUpstream);
       expect(databaseForkMigrationHead(databasePath)).toBe(BUILD_FORK_MIGRATION_HEAD);
       expect(preflight().status).toBe("blocked");
       db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id = ?").run(nextUpstream);
 
-      const newerId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
+      const newerId = BUILD_FORK_MIGRATION_HEAD + 1;
       insert.run(newerId, "FromNightly");
       expect(databaseForkMigrationHead(databasePath)).toBe(newerId);
       db.close();
       const result = preflight();
       expect(result.status).toBe("blocked");
       expect(result.status === "blocked" ? result.reason : "").toContain(`${newerId}_FromNightly`);
+      // The first V2 start would import the incompatible state.sqlite above.
+      expect(preflight(path.join(path.dirname(databasePath), "statev2.sqlite"))).toEqual(result);
       expect(databaseMigrationHead(databasePath)).toBe(BUILD_MIGRATION_HEAD);
 
       // A database that exists but cannot be read has an unknown history, so it blocks.
@@ -127,16 +127,16 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       yield* fs.writeFileString(unreadable, "not a database");
       expect(databaseMigrationHead(unreadable)).toBeUndefined();
       expect(databaseForkMigrationHead(unreadable)).toBeUndefined();
-      expect(
-        runServicePreflight({
-          databasePath: unreadable,
-          launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
-        }).status,
-      ).toBe("blocked");
+      expect(preflight(unreadable).status).toBe("blocked");
       // A missing database is a fresh install.
       const missing = path.join(path.dirname(databasePath), "missing.sqlite");
       expect(databaseMigrationHead(missing)).toBe(BUILD_MIGRATION_HEAD);
       expect(databaseForkMigrationHead(missing)).toBe(BUILD_FORK_MIGRATION_HEAD);
+      yield* fs.writeFileString(`${missing}-wal`, "committed pages");
+      expect(preflight(missing)).toMatchObject({
+        status: "blocked",
+        reason: expect.stringContaining("write-ahead log"),
+      });
     }),
   );
 });

@@ -7,9 +7,9 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import type { OpenThread } from "../home/HostPressurePill";
-import { ThreadRowStatus, threadRowStatusLabel } from "./thread-list-v2-items";
-import { selectedThreadRowColors } from "./thread-list-v2-row-appearance";
-import { resolveThreadListV2RowStatus, threadHasUnseenCompletion } from "./threadListV2";
+import { ThreadRowStatus, threadRowStatusLabel } from "./thread-list-items";
+import { selectedThreadRowColors } from "./thread-list-row-appearance";
+import { resolveThreadListRowStatus, threadHasUnseenCompletion } from "./threadList";
 import { useFactoryManager } from "./useFactoryManager";
 
 /**
@@ -95,7 +95,7 @@ export function FactoryManagerSlot(props: {
   const { thread } = manager.slot;
   const target = { environmentId: thread.environmentId, threadId: thread.id };
   const selected = scopedThreadKey(thread.environmentId, thread.id) === props.selectedThreadKey;
-  const status = resolveThreadListV2RowStatus(thread);
+  const status = resolveThreadListRowStatus(thread);
   const statusLabel = threadRowStatusLabel(status, {
     goalActive: thread.goal?.status === "active",
     unread: status === "ready" && threadHasUnseenCompletion(thread),

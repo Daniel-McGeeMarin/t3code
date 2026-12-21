@@ -13,7 +13,7 @@ import {
 } from "@t3tools/contracts";
 import { matchesFactoryTaskQuery } from "@t3tools/shared/factorySearch";
 import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
-import { mFallback, msg, type M } from "gt-i18n";
+import { mSource, msg, type M } from "gt-i18n";
 import { workflowOneLine } from "../workflows.ts";
 
 // A tech tree reads top to bottom: what is proved, what can run now, what waits on it, what is shelved.
@@ -189,7 +189,7 @@ export function taskPhase(node: Task, blocked = node.blockedBy.length > 0): Task
   if (node.triageState === "intake") return "intake";
   return node.hasStarterPrompt || node.starterPrompt || node.contextPacket ? "starter" : "ready";
 }
-export function phaseLabel(phase: TaskPhase, m: M = mFallback) {
+export function phaseLabel(phase: TaskPhase, m: M = mSource) {
   switch (phase) {
     case "completed":
       return m(msg("Completed"));
@@ -235,7 +235,7 @@ export function taskStatusLabel(
     blockers = 0,
     short = false,
   }: { phase?: TaskPhase; blockers?: number; short?: boolean } = {},
-  m: M = mFallback,
+  m: M = mSource,
 ) {
   if (phase === "blocked" && blockers > 0) return m(msg`Blocked by ${{ count: blockers }}`);
   if (short && phase === "completed") return m(msg("Done"));
@@ -273,12 +273,12 @@ export function taskIcon(node: Task, singleton = false) {
   return singleton ? "circle-dot" : "circle";
 }
 
-export function taskCardLabel(node: Task, singleton: boolean, m: M = mFallback) {
+export function taskCardLabel(node: Task, singleton: boolean, m: M = mSource) {
   if (node.kind !== "task") return taskKindLabel(node.kind, m);
   return singleton ? m(msg("Standalone")) : taskKindLabel(node.kind, m);
 }
 
-export function taskKindLabel(kind: Task["kind"], m: M = mFallback) {
+export function taskKindLabel(kind: Task["kind"], m: M = mSource) {
   switch (kind) {
     case "lever":
       return m(msg("Core lever"));
@@ -292,7 +292,7 @@ export function taskKindLabel(kind: Task["kind"], m: M = mFallback) {
       return m(msg("Incident"));
   }
 }
-export function bandLabel(band: TaskBand, m: M = mFallback) {
+export function bandLabel(band: TaskBand, m: M = mSource) {
   switch (band) {
     case "completed":
       return m(msg("Completed & proved"));
@@ -502,7 +502,7 @@ export function directionalTaskChain(graph: GraphIndex, id: string | null): Dire
   return chain;
 }
 
-export function leverageLabel(node: Task, index: GraphIndex, resolve: M = mFallback) {
+export function leverageLabel(node: Task, index: GraphIndex, resolve: M = mSource) {
   const count = node.unlocksIds.filter(
     (id) => index.tasks.get(id)?.priority.toLowerCase() === "p0",
   ).length;
@@ -532,7 +532,7 @@ function matchesFilters(node: Task, filter: GraphFilter, external = false) {
   );
 }
 
-export function taskDomainLabel(domain: TaskDomain, m: M = mFallback) {
+export function taskDomainLabel(domain: TaskDomain, m: M = mSource) {
   return domain === "factory" ? m(msg("Factory")) : m(msg("Personal"));
 }
 
@@ -598,7 +598,7 @@ export function linkedFactoryProgress(node: Task, index: GraphIndex): LinkedFact
 }
 export function linkedFactoryLabel(
   { done, total }: Pick<LinkedFactoryProgress, "done" | "total">,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ) {
   return done === total
     ? resolve(msg("Factory ready"))

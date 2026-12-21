@@ -7,8 +7,8 @@ import {
 import { createWatchTransitionTracker } from "@t3tools/client-runtime/state/war-room";
 import { factoryRosterSettingsAtom } from "../hooks/useFactoryRoster";
 import { focusEnvironment } from "../state/focus";
-import { msg } from "gt-react";
-import { m } from "../i18n/messages";
+import { getMessages, msg, mSource } from "gt-react";
+import type { MessageResolver } from "../i18n/messages";
 import {
   type EnvironmentThreadShell,
   type PendingSubagentRequest,
@@ -205,6 +205,7 @@ export function startThreadNotifications(
     environmentId: EnvironmentId,
     state: NotificationState,
     kind: ThreadNotificationKind,
+    m: MessageResolver,
   ) => {
     const { thread, status } = state;
     if (
@@ -355,6 +356,7 @@ export function startThreadNotifications(
       if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
       const needsAttention =
         status === "input" ||
+        status === "action" ||
         status === "request" ||
         status === "approval" ||
         status === "failed" ||
@@ -394,7 +396,9 @@ export function startThreadNotifications(
       entry.gate.observe(state.thread.id, prior, state, {
         archived: state.thread.archivedAt !== null,
         quiet:
-          state.raw.latestRunStopRequested === true || !inProjectScope(environmentId, state.thread),
+          state.raw.latestRunStopRequested === true ||
+          state.raw.latestRunQuiet === true ||
+          !inProjectScope(environmentId, state.thread),
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
     }
@@ -407,21 +411,34 @@ export function startThreadNotifications(
       unsubscribe: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
-        if (state) present(environmentId, state, kind);
+        if (!state) return;
+        void getMessages().then((m) => {
+          if (watched.get(environmentId) !== entry) return;
+          const current = entry.previous.get(threadId);
+          if (current && visitedAtMs(current.thread) <= visitedAtMs(state.thread)) {
+            present(environmentId, state, kind, m);
+          }
+        });
       }),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;
     const unsubscribeShell = registry.subscribe(
       environmentShell.stateValueAtom(environmentId),
       (shell) => {
-        threads =
+        const nextThreads =
           shell.status === "live" && Option.isSome(shell.snapshot)
             ? shell.snapshot.value.threads
             : null;
-        if (threads !== null) {
+        if (nextThreads !== null) {
+          // Cursor and project events keep the thread snapshot. Requests and delegated
+          // visibility are subscribed separately, so changes there still get observed.
+          if (threads === nextThreads) return;
+          threads = nextThreads;
           observeThreads(environmentId, entry, threads);
           return;
         }
+        // Clear the comparison on disconnect so a reconnect observes even the same rows.
+        threads = null;
         entry.reconnecting = true;
         entry.gate.pause();
       },
@@ -511,13 +528,16 @@ export function startThreadNotifications(
 
   const syncProjectScope = () => {
     const settings = selectProjectGroupingSettings(getClientSettings());
-    const groups = buildSidebarProjectSnapshots({
-      projects: registry.get(environmentProjects.projectsAtom),
-      settings,
-      groupScratchProjects: true,
-      primaryEnvironmentId: registry.get(primaryEnvironmentIdAtom),
-      resolveEnvironmentLabel: () => null,
-    });
+    const groups = buildSidebarProjectSnapshots(
+      {
+        projects: registry.get(environmentProjects.projectsAtom),
+        settings,
+        groupScratchProjects: true,
+        primaryEnvironmentId: registry.get(primaryEnvironmentIdAtom),
+        resolveEnvironmentLabel: () => null,
+      },
+      mSource,
+    );
     const scope = resolveSidebarProjectScope({
       groups,
       keys: useUiStateStore.getState().sidebarProjectScopeKeys,
@@ -541,6 +561,7 @@ export function startThreadNotifications(
   const enteredFocus = createFocusInterruptTracker();
   const watchChanges = createWatchTransitionTracker();
   const watchNotifications = new Map<string, Notification>();
+  let watchStopped = false;
   const soundEnabled = () => hasNotificationSound(getClientSettings().notificationMode);
   const chime = createRingChime();
   const unsubscribeRings = registry.subscribe(environmentThreadShells.ringsAtom, chime.update, {
@@ -558,80 +579,84 @@ export function startThreadNotifications(
         soundEnabled()
       )
         void playNotificationSound("input", soundEnabled);
-      for (const { incident, verdict, thread, tone } of changes) {
-        const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
-        const critical = tone === "red";
-        const customer = incident.customerName ?? incident.title;
-        const title = critical
-          ? m(msg("Customer incident needs you"))
-          : verdict === "mitigated"
-            ? m(msg`${{ customer }} mitigated`)
-            : m(msg`${{ customer }} cleared`);
-        const open = () => {
-          if (critical && thread) {
-            if (revealThreadPopout(thread)) return;
-            void router.navigate({ to: "/$environmentId/$threadId", params: thread });
-          } else {
-            void router.navigate({
-              to: "/customer-watch",
-              search: { incident: incident.generation },
+      if (changes.length === 0) return;
+      void getMessages().then((m) => {
+        if (watchStopped) return;
+        for (const { incident, verdict, thread, tone } of changes) {
+          const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
+          const critical = tone === "red";
+          const customer = incident.customerName ?? incident.title;
+          const title = critical
+            ? m(msg("Customer incident needs you"))
+            : verdict === "mitigated"
+              ? m(msg`${{ customer }} mitigated`)
+              : m(msg`${{ customer }} cleared`);
+          const open = () => {
+            if (critical && thread) {
+              if (revealThreadPopout(thread)) return;
+              void router.navigate({ to: "/$environmentId/$threadId", params: thread });
+            } else {
+              void router.navigate({
+                to: "/customer-watch",
+                search: { incident: incident.generation },
+              });
+            }
+          };
+          const id = incident.generation;
+          watchNotifications.get(id)?.close();
+          watchNotifications.delete(id);
+          // A safe transition is a single quiet status update, even when
+          // routine thread-completion notifications are turned off.
+          if (!critical || inAppNotificationsEnabled) {
+            const toastId: ToastId = toastManager.add({
+              title,
+              type: critical ? "error" : "success",
+              description: critical
+                ? incident.title
+                : (incident.hotpatch?.summary ?? incident.impact ?? incident.title),
+              data: {
+                hideCopyButton: true,
+                leadingIcon: critical ? (
+                  <CircleAlertIcon aria-hidden className="size-4 text-status-critical" />
+                ) : (
+                  <CircleCheckIcon aria-hidden className="size-4 text-success-foreground" />
+                ),
+              },
+              actionProps: {
+                children: critical && thread ? m(msg("Open thread")) : m(msg("View history")),
+                onClick: () => {
+                  toastManager.close(toastId);
+                  open();
+                },
+              },
             });
           }
-        };
-        const id = incident.generation;
-        watchNotifications.get(id)?.close();
-        watchNotifications.delete(id);
-        // A safe transition is a single quiet status update, even when
-        // routine thread-completion notifications are turned off.
-        if (!critical || inAppNotificationsEnabled) {
-          const toastId: ToastId = toastManager.add({
-            title,
-            type: critical ? "error" : "success",
-            description: critical
-              ? incident.title
-              : (incident.hotpatch?.summary ?? incident.impact ?? incident.title),
-            data: {
-              hideCopyButton: true,
-              leadingIcon: critical ? (
-                <CircleAlertIcon aria-hidden className="size-4 text-status-critical" />
-              ) : (
-                <CircleCheckIcon aria-hidden className="size-4 text-success-foreground" />
-              ),
-            },
-            actionProps: {
-              children: critical && thread ? m(msg("Open thread")) : m(msg("View history")),
-              onClick: () => {
-                toastManager.close(toastId);
-                open();
-              },
-            },
-          });
+          if (
+            !critical ||
+            !hasDesktopNotifications(notificationMode) ||
+            (document.visibilityState === "visible" && document.hasFocus()) ||
+            typeof Notification === "undefined" ||
+            Notification.permission !== "granted"
+          )
+            continue;
+          try {
+            // Keep private incident details off lock screens.
+            const notification = new Notification(title, { silent: true });
+            watchNotifications.set(id, notification);
+            notification.addEventListener("close", () => {
+              if (watchNotifications.get(id) === notification) watchNotifications.delete(id);
+            });
+            notification.addEventListener("click", () => {
+              notification.close();
+              window.focus();
+              void window.desktopBridge?.revealWindow().catch(() => undefined);
+              open();
+            });
+          } catch {
+            // Browser permission can be withdrawn between the check and presentation.
+          }
         }
-        if (
-          !critical ||
-          !hasDesktopNotifications(notificationMode) ||
-          (document.visibilityState === "visible" && document.hasFocus()) ||
-          typeof Notification === "undefined" ||
-          Notification.permission !== "granted"
-        )
-          continue;
-        try {
-          // Keep private incident details off lock screens.
-          const notification = new Notification(title, { silent: true });
-          watchNotifications.set(id, notification);
-          notification.addEventListener("close", () => {
-            if (watchNotifications.get(id) === notification) watchNotifications.delete(id);
-          });
-          notification.addEventListener("click", () => {
-            notification.close();
-            window.focus();
-            void window.desktopBridge?.revealWindow().catch(() => undefined);
-            open();
-          });
-        } catch {
-          // Browser permission can be withdrawn between the check and presentation.
-        }
-      }
+      });
     },
     { immediate: true },
   );
@@ -655,6 +680,7 @@ export function startThreadNotifications(
     unsubscribeRings();
     chime.stop();
     unsubscribeFocus();
+    watchStopped = true;
     for (const notification of watchNotifications.values()) notification.close();
     watchNotifications.clear();
     unsubscribeSettings();

@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vite-plus/test";
 import * as DateTime from "effect/DateTime";
 import type { OrchestrationV2ProviderTurn } from "@t3tools/contracts";
-import type { ProviderAdapterV2Event } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterEvent } from "@t3tools/provider-core/server/ProviderAdapter";
 import { assessLiveness, RunLivenessSupervisor } from "./RunLivenessSupervisor.ts";
 import { terminalTurnAfterFailure } from "./RunExecutionService.ts";
 
@@ -52,7 +52,7 @@ describe("RunLivenessSupervisor", () => {
   });
   it("distinguishes changed child progress from repeated markers and internal tool requests", () => {
     const watch = new RunLivenessSupervisor(0);
-    const event = (e: unknown, t: number) => watch.observe(e as ProviderAdapterV2Event, t);
+    const event = (e: unknown, t: number) => watch.observe(e as ProviderAdapterEvent, t);
     event(
       {
         type: "runtime_request.updated",
@@ -76,7 +76,7 @@ describe("RunLivenessSupervisor", () => {
   });
   it("ignores replayed results, duration ticks and unchanged steer receipts", () => {
     const watch = new RunLivenessSupervisor(0);
-    const event = (e: unknown, t: number) => watch.observe(e as ProviderAdapterV2Event, t);
+    const event = (e: unknown, t: number) => watch.observe(e as ProviderAdapterEvent, t);
     const emit = (at: number, status = "pending") => {
       event(
         {
@@ -127,7 +127,7 @@ describe("RunLivenessSupervisor", () => {
   });
   it("keeps streaming commands, quiet remote builds, and human waits alive", () => {
     const watch = new RunLivenessSupervisor(0);
-    const event = (e: unknown, t: number) => watch.observe(e as ProviderAdapterV2Event, t);
+    const event = (e: unknown, t: number) => watch.observe(e as ProviderAdapterEvent, t);
     event(
       {
         type: "turn_item.updated",

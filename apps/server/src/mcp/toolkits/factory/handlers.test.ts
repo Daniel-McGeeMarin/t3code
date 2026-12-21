@@ -188,7 +188,7 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
         revert ? Layer.succeed(FileSystem.FileSystem, revert.fs) : FileSystem.layerNoop({}),
         Path.layer,
         ServerSettingsService.layerTest(),
-        Workflows.layerDisabled,
+        Layer.succeed(Workflows.Workflows, Workflows.disabled),
         threadLaunchLayer(() => Effect.die("Unexpected launch")),
         Layer.succeed(ServerEnvironmentIdentity, {
           getEnvironmentId: Effect.succeed(environmentId),

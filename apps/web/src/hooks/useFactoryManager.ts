@@ -22,10 +22,10 @@ import type { FactoryManagerThreadSetting, ServerSettings } from "@t3tools/contr
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { Atom } from "effect/reactivity";
+import { useMessages } from "gt-react";
 import { useRef, useState } from "react";
 
 import { toastManager } from "../components/ui/toast";
-import { m } from "../i18n/messages";
 import { newThreadId } from "../lib/utils";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -182,6 +182,7 @@ export type FactoryManagerSlotState =
 
 /** The slot as the sidebar shows it, and the way to fill an empty one with a new chat. */
 export function useFactoryManagerSlot() {
+  const m = useMessages();
   const slot = useAtomValue(factoryManagerThreadAtom);
   const loading = useAtomValue(slotLoadingAtom);
   const thread = useThreadShell(slot ? scopeThreadRef(slot.environmentId, slot.threadId) : null);

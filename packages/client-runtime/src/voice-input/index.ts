@@ -1,14 +1,18 @@
 export {
   VoiceInputController,
   combineSpeechStreamText,
+  resolveVoiceInputState,
   MICROPHONE_PERMISSION_ERROR,
   voiceInputBlocksSubmission,
   type VoiceDraftSnapshot,
   type VoiceInputControllerDependencies,
   type VoiceInputErrorCode,
+  type VoiceInputFailure,
   type VoiceInputPhase,
   type VoiceInputState,
+  type VoiceTranscriptRebase,
   type VoiceRecorder,
+  type VoiceRecordingHandler,
   type VoiceRecorderStatus,
 } from "./controller.ts";
 export {
@@ -37,6 +41,15 @@ export {
   updateEnvironmentSpeechAcceleration,
   updateEnvironmentSpeechModelUnloadTimeout,
 } from "./environment.ts";
+export {
+  activeAudioChoice,
+  AudioChoice,
+  AudioDestination,
+  AudioGrant,
+  pendingAudioGrant,
+  VOICE_AUDIO_GRANT_STORAGE_KEY,
+  voiceAudioGrantSavedKey,
+} from "./destination.ts";
 export { openSpeechStream } from "./stream.ts";
 export {
   VoiceTranscriptionError,
@@ -53,6 +66,7 @@ export {
   downloadSpeechSynthesisModel,
   getSpeechSynthesisModels,
   getSpeechSynthesisTimings,
+  isSpeechModelBusyError,
   speakSpeechMath,
   linkSpeechSynthesisModels,
   prepareSpeechSynthesis,

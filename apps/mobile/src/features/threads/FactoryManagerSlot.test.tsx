@@ -42,22 +42,22 @@ vi.mock("react-native", () => ({
   View: Native,
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
-vi.mock("./thread-list-v2-items", () => ({
+vi.mock("./thread-list-items", () => ({
   ThreadRowStatus: (props: { value: { label: { label: string } } }) => (
     <span data-status>{props.value.label.label}</span>
   ),
   threadRowStatusLabel: (status: string, options: { unread: boolean }) =>
     status === "working" ? { label: "Working" } : options.unread ? { label: "Done" } : undefined,
 }));
-vi.mock("./thread-list-v2-row-appearance", () => ({
+vi.mock("./thread-list-row-appearance", () => ({
   selectedThreadRowColors: {
     foregroundClassName: "",
     mutedForegroundClassName: "",
     iconTintClassName: "",
   },
 }));
-vi.mock("./threadListV2", () => ({
-  resolveThreadListV2RowStatus: (thread: { title: string }) =>
+vi.mock("./threadList", () => ({
+  resolveThreadListRowStatus: (thread: { title: string }) =>
     thread.title === "Busy" ? "working" : "ready",
   threadHasUnseenCompletion: (thread: { title: string }) => thread.title === "Unseen",
 }));

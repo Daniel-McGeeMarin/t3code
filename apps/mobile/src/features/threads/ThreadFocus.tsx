@@ -64,14 +64,14 @@ import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { openSettings } from "../settings/settings-navigation";
 import { WarRoomCard, WarRoomGroupLabel, WarRoomHealthPill, WarRoomRow } from "./WarRoom";
 import { TaskPriorityPill } from "./TaskPriorityPill";
-import { ThreadShelfButton } from "./thread-list-v2-items";
+import { ThreadShelfButton } from "./thread-list-items";
 import {
   defaultFactoryHistoryExpansion,
   type FactoryRosterAction,
   type FactoryRowState,
   type FocusListItem,
   type PersonalTaskListItem,
-} from "./threadListV2";
+} from "./threadList";
 
 /** A queued row's pin, and where to clear a Check-In promotion that put it there. */
 interface QueuePin {

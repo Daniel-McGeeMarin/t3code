@@ -35,7 +35,7 @@ import {
   type FactoryHistoryDestination,
   type FactorySearchExcerpt,
 } from "./factoryHistory";
-import { ThreadShelfButton } from "./thread-list-v2-items";
+import { ThreadShelfButton } from "./thread-list-items";
 import type { FactoryReaddResult } from "./useFactoryRoster";
 import { useTaskPages } from "./useTaskPages";
 

@@ -8,7 +8,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
 import { TaskMarkdown } from "./TaskMarkdown";
-import type { ThreadListV2FocusFooter } from "./threadListV2";
+import type { ThreadListFocusFooter } from "./threadList";
 
 const footerAction =
   "min-h-[44px] min-w-[44px] flex-1 items-center justify-center rounded-full px-3 py-1 active:opacity-70";
@@ -22,7 +22,7 @@ export interface ThreadFocusFooterTone {
 }
 
 /** The one-line read of a review: whether it is safe to close, and what came of it. */
-export function useFocusBriefSummary(footer: ThreadListV2FocusFooter | undefined) {
+export function useFocusBriefSummary(footer: ThreadListFocusFooter | undefined) {
   const gt = useGT();
   if (footer?.kind !== "brief") return null;
   const { overview, thread } = footer.row;
@@ -41,7 +41,7 @@ export function useFocusBriefSummary(footer: ThreadListV2FocusFooter | undefined
  * It sits inside the card's own surface, so its buttons take their presses before the card does.
  */
 export function ThreadFocusFooter(props: {
-  readonly footer: ThreadListV2FocusFooter;
+  readonly footer: ThreadListFocusFooter;
   readonly tone: ThreadFocusFooterTone;
   readonly className?: string | undefined;
   /** A receded row, or a server this client may not operate: read the overview, change nothing. */

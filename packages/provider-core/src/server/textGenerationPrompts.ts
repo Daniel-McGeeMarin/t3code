@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
-import { limitTitleMessage } from "./threadTitleContext.ts";
+import { limitTitleMessage, VOICE_MESSAGE } from "./threadTitleContext.ts";
 import type { BranchNamingOptions, ChatAttachment } from "@t3tools/contracts";
 
 import { limitSection } from "./textGenerationUtils.ts";
@@ -413,10 +413,13 @@ function avoidRule(projectTitle: string | undefined, others: string): string {
 const DEFAULT_LANDMARK_TITLE_INSTRUCTIONS =
   "Write a concrete sidebar landmark in 1–3 words, at most 24 characters. Put the entity, customer, system or file first. Examples include Acme cache, yaml configs, packing, actions-cache proxy. Prefer lowercase except proper names and acronyms. Omit filler verbs (Plan, Fix, Audit, Review, Investigate, Improve, Schedule) and abstractions (Guarantees, Visibility, Optimization, Direction). Ignore scheduler and webhook boilerplate. Name the actual work.";
 
-function lengthRule(hasInstructions: boolean): string {
-  return hasInstructions
-    ? "- Follow the user's title instructions at the end of this prompt. Where they conflict with these rules, including on length and format, they win."
-    : "- " + DEFAULT_LANDMARK_TITLE_INSTRUCTIONS;
+function titleStyleRules(hasInstructions: boolean): string {
+  if (hasInstructions) {
+    return "- Follow the user's title instructions at the end of this prompt. Where they conflict with these rules, including on length and format, they win.";
+  }
+  return `- ${DEFAULT_LANDMARK_TITLE_INSTRUCTIONS} Write in the user's language.
+- Before shortening, identify what would make a similar title wrong. Keep that distinction: the affected platform rather than the working one, an exact code name, or both sides of a comparison. Use “vs” for a true comparison.
+- Omit the project even if spaced differently. Cut generic verbs, process words, and redundant modifiers first. Never clip a word or use ellipses.`;
 }
 
 // Keep shared editorial rules in these two prompts in sync.
@@ -436,9 +439,9 @@ Before answering, silently reduce the request to:
 Title the subject and outcome. Discard incidental instructions.
 
 Editorial rules:
-${lengthRule(hasInstructions)}
+${titleStyleRules(hasInstructions)}
 - Capture the umbrella goal when the request lists several symptoms or steps.
-- When asked about thread behavior, never include the referenced titles' topics. "[Fix login] why didn't this thread start?" means "Thread Startup Failure". Use linked topics only for requests about that work.
+- When asked about thread behavior, never include the referenced titles' topics. "[Fix login] why didn't this thread start?" means "Thread startup failure". Use linked topics only for requests about that work.
 - Name the product change, not the mock, plan, report, branch, or PR used to produce it.
 - Models, subagents, tools, output formats, and monitoring instructions do not belong in the title unless they are themselves the topic.
 - For reviews, name what is being reviewed and the relevant concern. Avoid generic titles such as "Review PR 123" when linked or attached context reveals the subject.
@@ -463,14 +466,14 @@ Return JSON with keys title and needsRefinement. Set needsRefinement to false.
 
 Determine the title in this order:
 1. Read all USER messages first, from first to last, and find the durable subject they share. When the user explicitly switches to a new goal, the new goal is the subject. When the requests grew past the opening one into a broader body of work, such as many changes across one product, that broader work is the subject; the opening and latest requests are each only part of it. Weigh how many requests touch a topic, not how much text, assistant output, or linked context one request has.
-2. Use ASSISTANT messages to resolve vague links, unnamed code, and discovered product nouns. Do not promote one assistant finding into the thread subject unless the user adopts it as a new goal.
+2. Use ASSISTANT messages to resolve vague links, unnamed code, and discovered product nouns. A USER ${JSON.stringify(VOICE_MESSAGE)} asked for what the ASSISTANT's reply to it shows; title that request, never the recording. Do not promote one assistant finding into the thread subject unless the user adopts it as a new goal.
 3. Compare that subject with the previous title. Preserve accurate scope words, especially when earlier content is truncated. Replace the previous title when it is generic, artifact-based, a completion update, or contradicted by the thread.
 4. Title the durable subject and desired outcome, not the current workflow state.
 
 Editorial rules:
-${lengthRule(hasInstructions)}
+${titleStyleRules(hasInstructions)}
 - Preserve the umbrella subject when later messages focus on one finding, provider, platform, or implementation detail.
-- When asked about thread behavior, never include the referenced titles' topics. "[Fix login] why didn't this thread start?" means "Thread Startup Failure". Use linked topics only for requests about that work.
+- When asked about thread behavior, never include the referenced titles' topics. "[Fix login] why didn't this thread start?" means "Thread startup failure". Use linked topics only for requests about that work.
 - A thread progressing through research, planning, implementation, review, CI, merge, and monitoring has usually not changed subjects.
 - Ignore deliverables and operations such as mocks, plans, HTML, branches, PRs, tests, CI, commits, merging, and monitoring unless they are the actual topic.
 - Models, subagents, tools, output formats, and monitoring instructions do not belong in the title unless they are themselves the topic.

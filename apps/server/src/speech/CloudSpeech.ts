@@ -20,6 +20,7 @@ import {
   type CloudSpeechProvider,
   type SpeechStreamText,
   EnvironmentSpeechTranscriptionResult,
+  type SpeechAudioEncoding,
   type SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -28,6 +29,7 @@ import {
   cloudSpeechLanguages,
   effectiveSpeechLanguage,
   encodeSpeechPcm16,
+  encodeSpeechWav,
 } from "@t3tools/shared/speech";
 import * as Context from "effect/Context";
 import * as ByteSize from "effect/ByteSize";
@@ -340,25 +342,45 @@ const CLOUD_CHUNK_CONCURRENCY = 2;
 const SPACELESS_SCRIPT_CHAR =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 
-export function splitCloudSpeechAudio(samples: Float32Array): Float32Array[] {
-  if (samples.length <= MAX_CLOUD_CHUNK_SAMPLES) return [samples];
-  const frameCount = Math.ceil(samples.length / ENERGY_FRAME_SAMPLES);
+type WavInput = Parameters<typeof encodeSpeechWav>[0];
+
+export function splitCloudSpeechAudio(samples: Float32Array): Float32Array[];
+export function splitCloudSpeechAudio(samples: WavInput): WavInput[];
+export function splitCloudSpeechAudio(input: WavInput): WavInput[] {
+  if (
+    input instanceof Float32Array
+      ? input.length <= MAX_CLOUD_CHUNK_SAMPLES
+      : input.s16le.byteLength <= MAX_CLOUD_CHUNK_SAMPLES * 2
+  )
+    return [input];
+  // Compute pause locations directly on the wire samples, even for unaligned PCM16 frames.
+  const samples =
+    input instanceof Float32Array
+      ? input
+      : new DataView(input.s16le.buffer, input.s16le.byteOffset, input.s16le.byteLength);
+  const length = samples instanceof Float32Array ? samples.length : samples.byteLength / 2;
+  const slice = (start: number, end: number) =>
+    input instanceof Float32Array
+      ? input.subarray(start, end)
+      : { s16le: input.s16le.subarray(start * 2, end * 2) };
+  const frameCount = Math.ceil(length / ENERGY_FRAME_SAMPLES);
   const prefixRms = new Float64Array(frameCount + 1);
   for (let frame = 0; frame < frameCount; frame++) {
     const begin = frame * ENERGY_FRAME_SAMPLES;
-    const end = Math.min(samples.length, begin + ENERGY_FRAME_SAMPLES);
+    const end = Math.min(length, begin + ENERGY_FRAME_SAMPLES);
     let energy = 0;
     for (let i = begin; i < end; i++) {
-      const sample = samples[i]!;
+      const sample =
+        samples instanceof Float32Array ? samples[i]! : samples.getInt16(i * 2, true) / 32768;
       energy += sample * sample;
     }
     prefixRms[frame + 1] = prefixRms[frame]! + Math.sqrt(energy / Math.max(1, end - begin));
   }
   const halfWindow = Math.floor(PAUSE_WINDOW_FRAMES / 2);
-  const chunks: Float32Array[] = [];
+  const chunks: WavInput[] = [];
   let start = 0;
-  while (samples.length - start > MAX_CLOUD_CHUNK_SAMPLES) {
-    const remaining = samples.length - start;
+  while (length - start > MAX_CLOUD_CHUNK_SAMPLES) {
+    const remaining = length - start;
     const balancedSplit = remaining < MAX_CLOUD_CHUNK_SAMPLES + MIN_CLOUD_TAIL_SAMPLES;
     const minCut =
       start +
@@ -385,10 +407,10 @@ export function splitCloudSpeechAudio(samples: Float32Array): Float32Array[] {
       }
     }
     const cut = Math.min(maxCut, Math.max(minCut, bestCut));
-    chunks.push(samples.subarray(start, cut));
+    chunks.push(slice(start, cut));
     start = cut;
   }
-  if (start < samples.length) chunks.push(samples.subarray(start));
+  if (start < length) chunks.push(slice(start, length));
   return chunks;
 }
 
@@ -411,31 +433,6 @@ export function joinCloudTranscripts(parts: ReadonlyArray<string>): string {
   return result;
 }
 
-function wave(samples: Float32Array) {
-  const buffer = new ArrayBuffer(44 + samples.length * 2);
-  const view = new DataView(buffer);
-  const tag = (at: number, value: string) =>
-    new Uint8Array(buffer, at, 4).set(new TextEncoder().encode(value));
-  tag(0, "RIFF");
-  view.setUint32(4, buffer.byteLength - 8, true);
-  tag(8, "WAVE");
-  tag(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, 16_000, true);
-  view.setUint32(28, 32_000, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  tag(36, "data");
-  view.setUint32(40, buffer.byteLength - 44, true);
-  for (let index = 0; index < samples.length; index++) {
-    const sample = samples[index]!;
-    view.setInt16(44 + index * 2, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
-  }
-  return buffer;
-}
-
 function elevenLabsAudioBody(
   audio: ArrayBuffer,
   language: string,
@@ -448,8 +445,9 @@ function elevenLabsAudioBody(
   for (const term of speechRecognitionWords(
     options.speechHints,
     options.speechCustomWords.map(({ term }) => term),
+    (term) => term.length <= 50 && term.split(/\s+/).length <= 5,
   )) {
-    if (term.length <= 50 && term.split(/\s+/).length <= 5) form.append("keyterms", term);
+    form.append("keyterms", term);
   }
   form.set("tag_audio_events", "false");
   form.set("file", new Blob([audio], { type: "audio/wav" }), "dictation.wav");
@@ -468,8 +466,8 @@ function audioBody(
   for (const term of speechRecognitionWords(
     options.speechHints,
     options.speechCustomWords.map(({ term }) => term),
+    provider === "openai" ? (term) => !/[<>\r\n]/.test(term) : undefined,
   )) {
-    if (provider === "openai" && /[<>\r\n]/.test(term)) continue;
     form.append(provider === "openai" ? "keywords[]" : "keyterm", term);
   }
   if (provider === "xai") {
@@ -533,7 +531,9 @@ export class CloudSpeech extends Context.Service<
       provider: CloudSpeechSynthesisProvider,
       request: SpeechSynthesisRequest,
     ) => Stream.Stream<SpeechSynthesisPart, SpeechSynthesisError | ServerSettingsError>;
-    readonly configured: Effect.Effect<CloudSpeechKeys, ServerSettingsError>;
+    readonly configured: (
+      warm?: CloudSpeechProvider,
+    ) => Effect.Effect<CloudSpeechKeys, ServerSettingsError>;
     /** OpenRouter's public transcription catalog, cached briefly on this server. */
     readonly models: Effect.Effect<ReadonlyArray<CloudSpeechModel>, CloudSpeechError>;
     readonly setKey: (
@@ -545,6 +545,7 @@ export class CloudSpeech extends Context.Service<
       pcm: Uint8Array,
       options: SpeechTranscriptionOptions,
       model?: string | undefined,
+      encoding?: SpeechAudioEncoding,
     ) => Effect.Effect<string, CloudSpeechError | SpeechInvalidAudioError | ServerSettingsError>;
     readonly startStream: (
       provider: CloudSpeechProvider,
@@ -565,6 +566,7 @@ export const layer = Layer.effect(
     const settings = yield* ServerSettings.ServerSettingsService;
     const resolver = yield* SecretResolver.SecretResolver;
     const http = yield* HttpClient.HttpClient;
+    const scope = yield* Effect.scope;
     const credentials = settings.getSettings.pipe(
       Effect.map((value) => value.cloudSpeechCredentials),
     );
@@ -580,15 +582,6 @@ export const layer = Layer.effect(
       if (!isApiKey(key)) return yield* Effect.fail(failure("unreadable-key"));
       return key;
     });
-    const configured = credentials.pipe(
-      Effect.map(({ openai, xai, openrouter, elevenlabs, deepgram }) => ({
-        openai: Boolean(openai),
-        xai: Boolean(xai),
-        openrouter: Boolean(openrouter),
-        elevenlabs: Boolean(elevenlabs),
-        deepgram: Boolean(deepgram),
-      })),
-    );
     const execute = (request: HttpClientRequest.HttpClientRequest) =>
       http
         .execute(request)
@@ -621,6 +614,21 @@ export const layer = Layer.effect(
       ),
       (exit) => (Exit.isSuccess(exit) ? "10 minutes" : 0),
     );
+    const configured = Effect.fn("CloudSpeech.configured")(function* (warm?: CloudSpeechProvider) {
+      const { openai, xai, openrouter, elevenlabs, deepgram } = yield* credentials;
+      const keys: CloudSpeechKeys = {
+        openai: Boolean(openai),
+        xai: Boolean(xai),
+        openrouter: Boolean(openrouter),
+        elevenlabs: Boolean(elevenlabs),
+        deepgram: Boolean(deepgram),
+      };
+      // Warm the public ZDR catalog while the user records so stopping does not wait on a cold fetch.
+      if (warm === "openrouter" && keys.openrouter) {
+        yield* models.pipe(Effect.ignore, Effect.forkIn(scope));
+      }
+      return keys;
+    });
     const loadSynthesisModels = Effect.fn("CloudSpeech.synthesisModels")(
       function* (provider: CloudSpeechSynthesisProvider) {
         if (provider === "xai" || provider === "elevenlabs") {
@@ -829,7 +837,7 @@ export const layer = Layer.effect(
             Stream.mapEffect((line) => decodeElevenLabsTimedChunk(line)),
             Stream.map((chunk) => ({
               audio: chunk.audio_base64
-                ? Uint8Array.from(Buffer.from(chunk.audio_base64, "base64"))
+                ? Buffer.from(chunk.audio_base64, "base64")
                 : new Uint8Array(0),
               alignment: chunk.alignment ?? null,
             })),
@@ -1044,6 +1052,30 @@ export const layer = Layer.effect(
       return new WebSocket(url, { headers }) as unknown as CloudSpeechWebSocketHandle;
     };
 
+    // Read diagnostics outside the audio deadline so a stalled body cannot mask the status.
+    const transcriptionRejected = ({
+      rejected,
+      provider,
+      reason,
+    }: {
+      readonly rejected: HttpClientResponse.HttpClientResponse;
+      readonly provider: CloudSpeechProvider;
+      readonly reason: CloudSpeechError["reason"];
+    }) =>
+      rejected.text.pipe(
+        Effect.timeout("2 seconds"),
+        Effect.orElseSucceed(() => ""),
+        Effect.flatMap((body) =>
+          Effect.fail(
+            new CloudSpeechError({
+              provider,
+              reason,
+              cause: new Error(`HTTP ${rejected.status}: ${body.slice(0, 2000)}`),
+            }),
+          ),
+        ),
+      );
+
     const prepareTranscriptionSession = Effect.fn("CloudSpeech.prepareTranscriptionSession")(
       function* (
         provider: CloudSpeechProvider,
@@ -1061,7 +1093,8 @@ export const layer = Layer.effect(
           source,
           (reason, cause) => new CloudSpeechError({ provider, reason, cause }),
         );
-        const unavailable = () => new CloudSpeechError({ provider, reason: "unavailable" });
+        const unavailable = (cause: unknown) =>
+          new CloudSpeechError({ provider, reason: "unavailable", cause });
         const ensureCredentialUnchanged = Effect.gen(function* () {
           // A catalog fetch, vault lookup, or earlier chunk may have outlived the credential it started with.
           const current = (yield* credentials)[provider];
@@ -1081,12 +1114,12 @@ export const layer = Layer.effect(
           ).trim();
         };
         const transcribeChunk = Effect.fn("CloudSpeech.transcribeChunk")(function* (
-          chunk: Float32Array,
+          chunk: WavInput,
           index: number,
           chunkCount?: number,
         ) {
           yield* ensureCredentialUnchanged;
-          const audio = wave(chunk);
+          const audio = encodeSpeechWav(chunk).buffer;
           const request = (
             provider === "deepgram"
               ? deepgramRequest(audio, language, options)
@@ -1108,7 +1141,9 @@ export const layer = Layer.effect(
               ...(chunkCount !== undefined ? { chunkCount } : {}),
               audioBytes: audio.byteLength,
             });
-            return yield* new CloudSpeechError({
+            return yield* Effect.fail({
+              _tag: "TranscriptionRejected",
+              rejected: response,
               provider,
               reason:
                 response.status === 429
@@ -1118,7 +1153,7 @@ export const layer = Layer.effect(
                     : response.status === 404 && provider === "openrouter"
                       ? "model-unavailable"
                       : "unavailable",
-            });
+            } as const);
           }
           if (provider === "deepgram") {
             const body = yield* HttpClientResponse.schemaBodyJson(DeepgramTranscriptionResponse)(
@@ -1141,17 +1176,26 @@ export const layer = Layer.effect(
         pcm: Uint8Array,
         options: SpeechTranscriptionOptions,
         model?: string,
+        encoding: SpeechAudioEncoding = "float32",
       ) {
         const session = yield* prepareTranscriptionSession(provider, options, model);
-        const samples = yield* Effect.try({
-          try: () => decodeSpeechPcm(pcm),
+        // PCM16 goes straight into the WAV container without a Float32 widening round-trip.
+        const wavInput = yield* Effect.try({
+          try: (): WavInput => {
+            if (encoding === "pcm16") {
+              if (pcm.byteLength === 0 || pcm.byteLength % Int16Array.BYTES_PER_ELEMENT !== 0)
+                throw new Error("Invalid PCM16 audio.");
+              return { s16le: pcm };
+            }
+            return decodeSpeechPcm(pcm);
+          },
           catch: () =>
             new SpeechInvalidAudioError({
               byteLength: pcm.byteLength,
               message: "Invalid PCM audio.",
             }),
         });
-        const chunks = splitCloudSpeechAudio(samples);
+        const chunks = splitCloudSpeechAudio(wavInput);
         const parts = yield* Effect.forEach(
           chunks,
           (chunk, index) => session.transcribeChunk(chunk, index, chunks.length),
@@ -1165,6 +1209,7 @@ export const layer = Layer.effect(
             duration: "2 minutes",
             orElse: () => Effect.fail(new CloudSpeechError({ provider, reason: "unavailable" })),
           }),
+          Effect.catchTags({ TranscriptionRejected: transcriptionRejected }),
         ),
     );
 
@@ -1395,6 +1440,7 @@ export const layer = Layer.effect(
                   orElse: () =>
                     Effect.fail(new CloudSpeechError({ provider, reason: "unavailable" })),
                 }),
+                Effect.catchTags({ TranscriptionRejected: transcriptionRejected }),
                 Effect.match({
                   onFailure: (error) => {
                     if (!chunkFailure.error) chunkFailure.error = error;

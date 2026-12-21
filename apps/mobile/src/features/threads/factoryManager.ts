@@ -8,9 +8,9 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { FactoryManagerThreadSetting } from "@t3tools/contracts/settings";
 import type { MenuAction } from "@react-native-menu/menu";
-import { msg } from "gt-react-native";
+import { mSource, msg } from "gt-react-native";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 
 export interface FactoryManagerContext {
   readonly rosterEnvId: EnvironmentId | null;
@@ -50,7 +50,7 @@ export const FACTORY_MANAGER_MENU_ID = "factory-manager";
 /** The row menu's entry for the slot, or none when the row cannot take it. */
 export function factoryManagerMenuItems(
   action: FactoryManagerRowAction | undefined,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): MenuAction[] {
   if (!action) return [];
   return [

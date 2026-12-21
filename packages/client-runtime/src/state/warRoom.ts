@@ -8,7 +8,7 @@ import {
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
-import { mFallback, msg, part, plural, type M } from "gt-i18n";
+import { mSource, msg, part, plural, type M } from "gt-i18n";
 import { itemIsFresh, type FocusServer } from "./focusServer.ts";
 
 export interface CustomerWatchItem {
@@ -62,7 +62,7 @@ export function groupWatchByPhase(watch: readonly CustomerWatchItem[]) {
   return groups;
 }
 
-export function watchPhaseLabel(phase: IncidentPhase, resolve: M = mFallback) {
+export function watchPhaseLabel(phase: IncidentPhase, resolve: M = mSource) {
   switch (phase) {
     case "active_fire":
       return resolve(msg({ context: "incident phase" })`Active Fire`);
@@ -78,7 +78,7 @@ export function watchPhaseLabel(phase: IncidentPhase, resolve: M = mFallback) {
 /** The one status a card leads with. A pending decision outranks the phase. */
 export function watchStatusLabel(
   item: Pick<CustomerWatchItem, "phase" | "verdict">,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ) {
   if (item.verdict === "needs_human")
     return resolve(msg({ context: "incident status badge" })`Needs decision`);
@@ -96,7 +96,7 @@ export function watchStatusLabel(
   }
 }
 
-export function watchFixStatusLabel(status: string, resolve: M = mFallback) {
+export function watchFixStatusLabel(status: string, resolve: M = mSource) {
   switch (status.toLowerCase()) {
     case "open":
       return resolve(msg({ context: "pull request state" })`Open`);
@@ -125,7 +125,7 @@ const clockDay = new Intl.DateTimeFormat("en-US", {
 });
 
 /** Seconds matter for a finished outage. A running one is read to the minute. */
-function watchDuration(milliseconds: number, precise: boolean, resolve: M = mFallback) {
+function watchDuration(milliseconds: number, precise: boolean, resolve: M = mSource) {
   const total = Math.max(0, Math.floor(milliseconds / 1000));
   const days = String(Math.floor(total / 86_400));
   const hours = String(Math.floor((total % 86_400) / 3600));
@@ -164,7 +164,7 @@ export interface WatchBottomLine {
 export function watchBottomLine(
   item: Pick<CustomerWatchItem, "incident" | "phase">,
   now: string,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): WatchBottomLine {
   const { incident, phase } = item;
   const line = incident.bottomLine;
@@ -255,7 +255,7 @@ export function selectWatchHealth(servers: readonly FocusServer[]): WatchHealth 
 }
 
 /** A running outage clock: 4:07, then 1:04:07, then days and hours. */
-export function watchClock(milliseconds: number, resolve: M = mFallback) {
+export function watchClock(milliseconds: number, resolve: M = mSource) {
   const total = Math.max(0, Math.floor(milliseconds / 1000));
   if (total >= 86_400) return watchDuration(milliseconds, false, resolve);
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -271,7 +271,7 @@ export function watchStartedAt(incident: Pick<FocusIncident, "bottomLine" | "sta
   return incident.bottomLine?.startedAt ?? incident.startedAt;
 }
 
-export function watchHealthLabel(health: WatchHealth, resolve: M = mFallback) {
+export function watchHealthLabel(health: WatchHealth, resolve: M = mSource) {
   const count = health.degraded.length;
   return resolve(
     msg`${plural(

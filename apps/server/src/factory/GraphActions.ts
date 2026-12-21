@@ -557,14 +557,16 @@ export const make = Effect.fn("GraphActions.make")(function* (
       const initialStage = plan ? "plan" : "working";
       const workspaceStrategy =
         regenerate && isFactoryTask && task.mode === "ship"
-          ? yield* launch.resolveClientWorkspaceStrategy({
-              projectId: launchOptions.projectId,
-              workspaceStrategy: {
-                type: "worktree",
-                baseRef: "origin/main",
-                startFromOrigin: true,
-              },
-            })
+          ? yield* launch
+              .resolveClientWorkspaceStrategy({
+                projectId: launchOptions.projectId,
+                workspaceStrategy: {
+                  type: "worktree",
+                  baseRef: "origin/main",
+                  startFromOrigin: true,
+                },
+              })
+              .pipe(Effect.mapError((cause) => invalid(cause.message)))
           : launchOptions.workspaceStrategy;
       if (isFactoryTask) yield* stages.initialize(id, initialStage);
       const launched = yield* launch

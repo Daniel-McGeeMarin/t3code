@@ -934,7 +934,9 @@ it("uses the visible Focus order for keyboard navigation, linked threads and dec
     threads.map((thread, index) => (index === 1 ? { ...thread, olderSettled: true } : thread)),
   );
   const { router } = screen;
-  const toggle = page.getByRole("button", { name: "Lineup", exact: true });
+  const toggle = page
+    .getByRole("group", { name: "Thread view" })
+    .getByRole("button", { name: "Lineup", exact: true });
   await expect.element(toggle).toBeVisible();
   await expect.element(page.getByText("Blocked", { exact: true })).toBeVisible();
   const primary = page.getByRole("button", { name: "Hold rollout" });
@@ -1184,13 +1186,23 @@ it("shows a waiting member's reason in its slot", async () => {
 });
 
 const button = (name: string) => page.getByRole("button", { name, exact: true });
-// A graph card is a container around its button, so its subtask rows are never nested buttons.
-const cardOf = (name: string) => button(name).element().closest<HTMLElement>("[data-task-card]")!;
+const factoryTasks = () => page.getByRole("region", { name: "Factory tasks" });
+const taskButton = (name: string) => factoryTasks().getByRole("button", { name, exact: true });
+const cardOf = (name: string) =>
+  taskButton(name).element().closest<HTMLElement>("[data-task-card]")!;
+const taskGroup = (name: string) =>
+  cardOf(name).closest<HTMLElement>("[data-board-group]")?.dataset.boardGroup;
+const showCompletedTasks = async () => {
+  const done = factoryTasks()
+    .getByRole("group", { name: "Done" })
+    .getByRole("button", { name: /^Done/ });
+  if (done.element().getAttribute("aria-expanded") === "false") await done.click();
+};
 const openGraph = async () => {
   appAtomRegistry.refresh(environmentSession.sessionStateAtom(environmentId));
   appAtomRegistry.refresh(focusEnvironment.graph({ environmentId }));
   await userEvent.keyboard("{Alt>}e{/Alt}");
-  await expect.element(button("Shared build cache")).toBeVisible();
+  await expect.element(taskButton("Shared build cache").first()).toBeVisible();
 };
 
 it("allows only pinned queue rows to swap positions and lets any row fill an open slot", async () => {
@@ -1560,6 +1572,7 @@ it("paginates both task windows, searches by chat and hydrates off-page task lin
   await more.first().click();
   await expect.element(button("Future build")).toBeInTheDocument();
   await more.last().click();
+  await showCompletedTasks();
   await expect.element(button("Archived build")).toBeInTheDocument();
   await page.getByRole("searchbox", { name: "Search tasks…" }).fill("compiler");
   await button("Search outside this window").click();
@@ -1675,7 +1688,7 @@ it("finds a Factory task by what was said in its chat and opens that chat at the
   });
 });
 
-it("opens the task timeline by keyboard, traces both directions, filters and returns to the thread", async () => {
+it("opens the Factory board by keyboard, follows dependencies, filters and returns to the thread", async () => {
   const { focusApi, state } = graphApi();
   state.graph = {
     ...state.graph,
@@ -1688,27 +1701,17 @@ it("opens the task timeline by keyboard, traces both directions, filters and ret
   await using screen = await openFocus(268, { focusApi });
   await openGraph();
   await expect.element(button("Archive migration")).toBeInTheDocument();
-  await expect.element(page.getByRole("region", { name: "Task timeline" })).toBeVisible();
-  await expect.element(button("Changelog review")).toBeVisible();
-  expect(screen.container.querySelectorAll("[data-task-node]")).toHaveLength(14);
-  await userEvent.hover(button("Faster feedback"));
-  await vi.waitFor(() => {
-    expect(cardOf("Shared build cache").hasAttribute("data-upstream")).toBe(true);
-    expect(cardOf("Queue analysis").hasAttribute("data-downstream")).toBe(true);
-    expect(cardOf("Capacity forecast").hasAttribute("data-downstream")).toBe(true);
-    expect(cardOf("Mobile readiness").hasAttribute("data-downstream")).toBe(false);
-  });
-  await userEvent.unhover(button("Faster feedback"));
-  expect(cardOf("Shared build cache").hasAttribute("data-upstream")).toBe(false);
-  // Now reads as two halves, each with its own priority tiers.
-  const tiers = (group: string) =>
-    [
-      ...screen.container.querySelectorAll<HTMLElement>(
-        `[data-task-band="frontier"] [data-board-group="${group}"] [data-priority-tier]`,
-      ),
-    ].map((tier) => tier.dataset.priorityTier);
-  expect(tiers("needs_you")).toEqual(["p0", "p1"]);
-  expect(tiers("factory")).toEqual(["p0", "p2"]);
+  await expect.element(factoryTasks()).toBeVisible();
+  await expect.element(taskButton("Changelog review")).toBeVisible();
+  const dependents = (id: string) =>
+    [...factoryTasks().element().querySelectorAll<HTMLElement>(`[data-blocker="${id}"]`)].map(
+      (card) => card.dataset.taskCard,
+    );
+  expect(dependents("cache")).toEqual(["latency", "mobile"]);
+  expect(dependents("latency")).toEqual(["inspect"]);
+  expect(dependents("inspect")).toEqual(["perf"]);
+  expect(taskGroup("Release controls")).toBe("crafts");
+  expect(taskGroup("Shared build cache")).toBe("active");
   await button("Overdue 1").click();
   expect(screen.container.querySelectorAll("[data-task-node]")).toHaveLength(1);
   await expect.element(button("Recovery drills")).toBeVisible();
@@ -1730,13 +1733,14 @@ it("opens the task timeline by keyboard, traces both directions, filters and ret
   await vi.waitFor(() =>
     expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threadId}`),
   );
+  const threadView = page.getByRole("group", { name: "Thread view" });
   await userEvent.keyboard("{Alt>}w{/Alt}");
   await expect
-    .element(page.getByRole("button", { name: "Chat", exact: true }))
+    .element(threadView.getByRole("button", { name: "Chat", exact: true }))
     .toHaveAttribute("aria-pressed", "true");
   await userEvent.keyboard("{Alt>}q{/Alt}");
   await expect
-    .element(page.getByRole("button", { name: "Lineup", exact: true }))
+    .element(threadView.getByRole("button", { name: "Lineup", exact: true }))
     .toHaveAttribute("aria-pressed", "true");
 });
 
@@ -1807,7 +1811,7 @@ it("opens a linked chat's inspector, reads the original Markdown report and acce
   expect(drawer.element().querySelector("ul li strong")?.textContent).toBe("38 seconds");
   await expect.element(drawer.getByRole("table")).toBeVisible();
   await expect.element(drawer.getByRole("link", { name: "Review the checklist" })).toBeVisible();
-  await expect.element(button("Release controls")).toHaveAttribute("aria-pressed", "true");
+  await expect.element(cardOf("Release controls")).toHaveAttribute("data-selected", "true");
   await drawer.getByRole("button", { name: "Accept prereqs" }).click();
   await expect.element(button("Check rollback capacity").first()).toBeInTheDocument();
   expect(state.actions).toEqual([
@@ -2783,7 +2787,7 @@ it("keeps quiet incidents in history and opens a cleared notification at the mat
     .toBeVisible();
 });
 
-it("scrolls from completed history to Now, shows the lineup control, runs Plan Triage and creates a task with two upstream dependencies", async () => {
+it("opens completed history, shows the lineup control, runs Plan Triage and creates a task with two upstream dependencies", async () => {
   const { focusApi, state } = graphApi();
   state.graph = {
     ...state.graph,
@@ -2795,9 +2799,10 @@ it("scrolls from completed history to Now, shows the lineup control, runs Plan T
       ),
     ],
   };
-  await using screen = await openFocus(268, { focusApi });
+  await using _screen = await openFocus(268, { focusApi });
   await openGraph();
-  await expect.element(button("Completed 27")).toBeInTheDocument();
+  await showCompletedTasks();
+  await expect.element(taskButton("Completed 27")).toBeInTheDocument();
   // The toolbar counts the lineup on one chip, which opens the lineup and its size control.
   const lineupChip = page.getByRole("button", { name: /^Factory lineup, \d of 4 slots filled/ });
   expect(lineupChip.element().textContent).toMatch(/^Lineup\d\/4$/);
@@ -2812,26 +2817,17 @@ it("scrolls from completed history to Now, shows the lineup control, runs Plan T
   ).toBe("4");
   await userEvent.keyboard("{Escape}");
   await vi.waitFor(() => expect(document.querySelector("[data-lineup-tray]")).toBeNull());
-  const viewport = screen.container.querySelector<HTMLElement>("[data-task-viewport]")!;
-  const now = viewport.querySelector<HTMLElement>('[data-task-band="frontier"] h2')!;
-  await vi.waitFor(() => {
-    expect(viewport.scrollTop).toBeGreaterThan(0);
-    const offset = now.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
-    expect(offset).toBeGreaterThanOrEqual(0);
-    expect(offset).toBeLessThan(viewport.clientHeight);
-  });
-  const history = page.elementLocator(
-    viewport.querySelector<HTMLElement>('[data-task-band="completed"]')!,
-  );
-  await history.getByRole("button", { name: "Back to now" }).click();
-  await expect.element(now).toHaveFocus();
+  const history = factoryTasks().getByRole("group", { name: "Done" });
+  await history.getByRole("button", { name: /^Done/ }).click();
+  await expect.element(taskButton("Completed 27")).not.toBeInTheDocument();
+  await expect.element(taskButton("Shared build cache")).toBeVisible();
   await button("Intake (2)").click();
   await button("Run Plan Triage").click();
   await expect.element(page.getByText("Plan Triage started")).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await button("New task").click();
   await page.getByRole("textbox", { name: "Task title" }).fill("Cross-platform smoke tests");
-  for (const title of ["Shared build cache", "Release controls"]) {
+  for (const title of ["Shared build cache", "Release gates"]) {
     await button("Depends on").click();
     await page.getByRole("textbox", { name: "Find a task" }).fill(title);
     await page.getByRole("button", { name: new RegExp("P0.*" + title) }).click();
@@ -2965,7 +2961,8 @@ it("keeps completed reports readable on a read-only connection, including at pho
   await openGraph();
   await page.viewport(387, 812);
   await expect.element(button("New task")).not.toBeInTheDocument();
-  await button("Trace collection").click();
+  await showCompletedTasks();
+  await taskButton("Trace collection").click();
   await expect.element(page.getByText("Submitted report")).toBeVisible();
   await expect.element(button("Start agent")).not.toBeInTheDocument();
   const drawer = screen.container.querySelector<HTMLElement>("[data-task-inspector]")!;
@@ -3113,12 +3110,27 @@ it("queues a Factory task and offers the lineup in place of cram", async () => {
   expect(state.actions).toMatchObject([
     { action: "set_lineup", before: [], after: ["coverage"] },
     { action: "set_lineup", before: ["coverage"], after: [] },
+    {
+      action: "set_lineup",
+      before: [],
+      after: [],
+      queuePinnedBefore: [],
+      queuePinnedAfter: ["coverage"],
+    },
+    {
+      action: "set_lineup",
+      before: [],
+      after: [],
+      queuePinnedBefore: ["coverage"],
+      queuePinnedAfter: [],
+    },
   ]);
   await inspectorAction("Add to lineup").click();
   await inspectorAction("Queue next").click();
   await inspectorAction("Unpin from queue").click();
-  await vi.waitFor(() => expect(state.actions).toHaveLength(5));
-  expect(state.actions.slice(-2)).toEqual([
+  await vi.waitFor(() => expect(state.actions).toHaveLength(7));
+  expect(state.actions.slice(-3)).toEqual([
+    { environmentId, action: "set_lineup", before: [], after: ["coverage"] },
     { environmentId, nodeId: "coverage", action: "promote", expectedRevision: 3 },
     { environmentId, nodeId: "coverage", action: "clear_queue", expectedRevision: 3 },
   ]);
@@ -3201,6 +3213,7 @@ it("opens the lineup from the toolbar, keeps it open while a slot is cleared, fi
   expect(state.actions).toMatchObject([
     { action: "set_lineup", after: [] },
     { action: "set_lineup", after: ["coverage"] },
+    { action: "set_lineup", before: ["coverage"], after: ["coverage"], size: size + 1 },
     { action: "set_lineup", after: [] },
   ]);
 });
@@ -3328,7 +3341,7 @@ it("fits the graph's command and scope bars in two rows with nothing scrolling s
   expect(screen.container.querySelectorAll("[data-task-node]")).toHaveLength(1);
 });
 
-it("nests subtasks in their parent card, offers the parent chat or a linked agent, and colors clusters", async () => {
+it("nests subtasks under their parent, offers the parent chat or a linked agent, and colors clusters", async () => {
   const { focusApi, state } = graphApi();
   state.graph = {
     ...state.graph,
@@ -3367,11 +3380,10 @@ it("nests subtasks in their parent card, offers the parent chat or a linked agen
   const q = (selector: string) => screen.container.querySelector<HTMLElement>(selector);
   const status = (selector: string) =>
     q(selector + " [data-task-status]")?.getAttribute("data-task-status");
-  // A subtask is a row in its parent's card, never a card of its own or a button inside a button.
   for (const id of ["warm", "probe", "loose"]) expect(q(`[data-task-node="${id}"]`)).toBeNull();
   expect(
-    [...screen.container.querySelectorAll('[data-task-subtasks="cache"] [data-subtask]')].map(
-      (row) => row.getAttribute("data-subtask"),
+    [...screen.container.querySelectorAll('[data-blocker="cache"][data-subtask]')].map((row) =>
+      row.getAttribute("data-subtask"),
     ),
   ).toEqual(["probe", "warm"]);
   expect(screen.container.querySelector("button button")).toBeNull();
@@ -3382,8 +3394,8 @@ it("nests subtasks in their parent card, offers the parent chat or a linked agen
   expect(status('[data-task-card="notes"]')).toBe("starter");
   expect(q('[data-task-card="notes"] [data-task-chat]')).toBeNull();
   expect(status('[data-task-card="docs"]')).toBe("ready");
-  expect(q('[data-task-band="frontier"] h2')!.textContent).toContain("Now");
-  expect(q('[data-task-band="blocked"] h2')!.textContent).toContain("Downstream");
+  expect(q('[data-task-card="latency"][data-blocker="cache"]')).not.toBeNull();
+  expect(q('[data-task-card="mobile"][data-blocker="rollout"]')).not.toBeNull();
   expect(status('[data-task-card="latency"]')).toBe("blocked");
   expect(q('[data-task-card="latency"]')!.textContent).toContain("Blocked by 1");
   expect(q('[data-task-card="mobile"]')!.textContent).toContain("Blocked by 2");
@@ -3522,7 +3534,7 @@ it("renders the lineup with Review, Plan, and threadless Start tasks and starts 
   );
 });
 
-it("splits Now by owner, answers an escalation's question and hands the task back to a person", async () => {
+it("groups work by owner, answers an escalation's question and hands the task back to a person", async () => {
   const { focusApi, state } = graphApi();
   state.graph = {
     ...state.graph,
@@ -3555,12 +3567,9 @@ it("splits Now by owner, answers an escalation's question and hands the task bac
   };
   await using screen = await openFocus(268, { focusApi });
   await openGraph();
-  const group = (name: string) =>
-    cardOf(name).closest("[data-board-group]")?.getAttribute("data-board-group");
-  // The Factory stopped and asked, so its own task now leads the half that waits on a person.
-  await vi.waitFor(() => expect(group("Changelog review")).toBe("needs_you"));
-  expect(group("Release controls")).toBe("needs_you");
-  expect(group("Shared build cache")).toBe("factory");
+  await vi.waitFor(() => expect(taskGroup("Changelog review")).toBe("needs_you"));
+  expect(taskGroup("Release controls")).toBe("crafts");
+  expect(taskGroup("Shared build cache")).toBe("active");
   expect(cardOf("Changelog review").getAttribute("data-task-owner")).toBe("escalated");
   expect(cardOf("Changelog review").textContent).toContain(
     "The notes disagree with the changelog. Retry or park?",
@@ -3580,7 +3589,7 @@ it("splits Now by owner, answers an escalation's question and hands the task bac
   await escalated.click();
   await expect.element(button("Shared build cache")).toBeVisible();
 
-  await button("Changelog review").click();
+  await taskButton("Changelog review").click();
   const drawer = page.getByRole("complementary", { name: "Task inspector" });
   await expect.element(drawer.getByText("Repair lane")).toBeVisible();
   await drawer.getByRole("textbox", { name: "Reply to the agent" }).fill("rebase first");
@@ -3594,9 +3603,9 @@ it("splits Now by owner, answers an escalation's question and hands the task bac
       options: ["Retry once"],
     }),
   );
-  // The answer clears the question, and the task goes back to the Factory's half.
+  // The answer clears the question and returns the task to active work.
   await expect.element(drawer.getByRole("button", { name: /^Retry once/ })).not.toBeInTheDocument();
-  await vi.waitFor(() => expect(group("Changelog review")).toBe("factory"));
+  await vi.waitFor(() => expect(taskGroup("Changelog review")).toBe("active"));
 
   await drawer.getByRole("button", { name: /^Human/ }).click();
   await vi.waitFor(() =>
@@ -3608,7 +3617,7 @@ it("splits Now by owner, answers an escalation's question and hands the task bac
       autonomy: "human",
     }),
   );
-  await vi.waitFor(() => expect(group("Changelog review")).toBe("needs_you"));
+  await vi.waitFor(() => expect(taskGroup("Changelog review")).toBe("crafts"));
   expect(cardOf("Changelog review").getAttribute("data-task-owner")).toBe("human");
 });
 
@@ -3616,7 +3625,7 @@ it("edits personal priorities against the current revision and refreshes the gra
   const { focusApi, state } = graphApi();
   await using _screen = await openFocus(268, { focusApi });
   await openGraph();
-  await button("Changelog review").click();
+  await taskButton("Changelog review").click();
   const drawer = page.getByRole("complementary", { name: "Task inspector" });
   await expect
     .element(drawer.getByRole("button", { name: /^Auto/ }))

@@ -36,6 +36,10 @@ const router = vi.hoisted(() => {
     },
   };
 });
+vi.mock("gt-react", async (importOriginal) => {
+  const gt = await importOriginal<typeof import("gt-react")>();
+  return { ...gt, useMessages: () => gt.mSource };
+});
 vi.mock("../state/use-atom-query-runner", () => ({ useAtomQueryRunner: () => vi.fn() }));
 const focus = vi.hoisted(() => ({ servers: [] as object[] }));
 vi.mock("../state/focus", async () => ({

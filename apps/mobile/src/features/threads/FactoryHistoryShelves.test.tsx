@@ -62,7 +62,7 @@ vi.mock("../../components/ui/AppText", () => ({
     return <input aria-label={props.accessibilityLabel} readOnly />;
   },
 }));
-vi.mock("./thread-list-v2-items", () => ({
+vi.mock("./thread-list-items", () => ({
   ThreadShelfButton: (props: {
     label: string;
     count: string | null;

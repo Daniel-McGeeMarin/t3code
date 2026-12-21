@@ -36,7 +36,7 @@ export const isHumanWait = (request: OrchestrationV2RuntimeRequest) =>
   request.kind !== "dynamic_tool_call" &&
   request.kind !== "auth_refresh";
 
-type Runtime = ProviderAdapter.ProviderAdapterV2SessionRuntime;
+type Runtime = ProviderAdapter.ProviderAdapterSessionRuntime;
 type Probe<K extends "probeProcess" | "probeTurn" | "probeChildren"> = Effect.Success<
   ReturnType<NonNullable<Runtime[K]>>
 >;
@@ -105,7 +105,7 @@ export class RunLivenessSupervisor {
     this.generation++;
     this.hinted = false;
   }
-  observe(event: ProviderAdapter.ProviderAdapterV2Event, now: number) {
+  observe(event: ProviderAdapter.ProviderAdapterEvent, now: number) {
     switch (event.type) {
       case "command_output.delta":
         if (event.chunk) this.progress(now, true);
@@ -211,7 +211,7 @@ export class RunLivenessSupervisor {
   }
 
   watch(
-    session: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+    session: ProviderAdapter.ProviderAdapterSessionRuntime,
     threadId: ThreadId,
     runId: RunId,
     readTurn: () => OrchestrationV2ProviderTurn | null | undefined,

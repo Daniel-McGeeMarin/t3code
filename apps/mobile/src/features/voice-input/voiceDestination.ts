@@ -1,6 +1,6 @@
+import { translatableMessage } from "@t3tools/client-runtime/errors";
 import { msg } from "gt-react-native";
 
-import { m } from "../../i18n/messages";
 import {
   AuthOrchestrationOperateScope,
   type CloudSpeechModelId,
@@ -110,6 +110,15 @@ export function registerMobileVoiceStreamBridge(bridge: MobileVoiceStreamBridge 
   mobileVoiceStreamBridge = bridge;
 }
 
+export function decodeRecording(uri: string) {
+  if (!native?.decodeRecording)
+    throw new VoiceTranscriptionError({
+      code: "unavailable",
+      ...translatableMessage(msg("Update T3 Code to transcribe on an environment.")),
+    });
+  return native.decodeRecording(uri);
+}
+
 const voiceConnections = (capability: "voiceTranscription" | "cloudVoiceTranscription") =>
   Atom.family((id: EnvironmentId) =>
     Atom.make((get) => {
@@ -152,7 +161,7 @@ export function runSpeech<A, E>(
             if (signal?.aborted || !canSend())
               throw new VoiceTranscriptionError({
                 code: "cancelled",
-                message: m(msg("Your transcription choice changed.")),
+                ...translatableMessage(msg("Your transcription choice changed.")),
               });
             return expoFetch(url, { ...options, redirect: "error" });
           }),
@@ -163,6 +172,7 @@ export function runSpeech<A, E>(
     { signal },
   );
 }
+
 /** The granted environment's connection while it can load a local speech model. */
 export const voicePrewarmConnectionAtom = Atom.make((get) => {
   const grant = get(voiceGrantAtom);
@@ -172,8 +182,12 @@ export const voicePrewarmConnectionAtom = Atom.make((get) => {
 });
 
 /** Loads the granted environment's model while a composer's mic is on screen. */
-export function prewarmVoiceDestination(prepared: PreparedConnection) {
-  prewarmEnvironmentSpeech(prepared, (effect) => runSpeech(effect));
+export function prewarmVoiceDestination(prepared: PreparedConnection, canStart: () => boolean) {
+  prewarmEnvironmentSpeech(
+    prepared,
+    (effect) => runSpeech(effect),
+    () => canStart() && appAtomRegistry.get(voicePrewarmConnectionAtom) === prepared,
+  );
 }
 
 function environmentTranscriber(
@@ -194,7 +208,7 @@ function environmentTranscriber(
     if (status.state === "missing-model")
       throw new VoiceTranscriptionError({
         code: "unavailable",
-        message: m(
+        ...translatableMessage(
           msg(
             "Install a transcription model for this environment in Settings → Voice, then try again.",
           ),
@@ -250,7 +264,7 @@ function environmentTranscriber(
       if (status.state === "missing-model")
         throw new VoiceTranscriptionError({
           code: "unavailable",
-          message: m(
+          ...translatableMessage(
             msg(
               "Install a transcription model for this environment in Settings → Voice, then try again.",
             ),
@@ -288,14 +302,7 @@ function environmentTranscriber(
         cancel: () => stream.cancel(),
       };
     },
-    decode: (uri) => {
-      if (!native?.decodeRecording)
-        throw new VoiceTranscriptionError({
-          code: "unavailable",
-          message: m(msg("Update T3 Code to transcribe on an environment.")),
-        });
-      return native.decodeRecording(uri);
-    },
+    decode: decodeRecording,
     upload: async (pcm, signal) =>
       (
         await runSpeech(

@@ -20,11 +20,10 @@ import {
 import type { FactoryManagerThreadSetting } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { Atom } from "effect/reactivity";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useContext, useState } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
-import { m } from "../../i18n/messages";
 import { uuidv4 } from "../../lib/uuid";
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
 import { projectEnvironment } from "../../state/projects";
@@ -74,6 +73,7 @@ const factoryTasksAtom = createFactoryTasksAtom(focusEnvironment, defaultGraphEn
  */
 export function useFactoryManager(fallback: EnvironmentId | null) {
   const gt = useGT();
+  const m = useMessages();
   const registry = useContext(RegistryContext);
   const preferred = useAtomValue(defaultGraphEnvironmentAtom) ?? fallback;
   const servers = useAtomValue(focusEnvironment.servers);

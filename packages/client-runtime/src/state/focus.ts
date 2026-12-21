@@ -35,7 +35,7 @@ import {
 } from "@t3tools/shared/factoryRoster";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { createFocusEnvironmentAtoms } from "./factory.ts";
-import { mFallback, msg, type M } from "gt-i18n";
+import { mSource, msg, type M } from "gt-i18n";
 import { scopedProjectKey, scopedThreadKey } from "../environment/scoped.ts";
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
@@ -482,7 +482,7 @@ export function focusWaitingReason(row: FocusRow, lane: FocusLane) {
     : undefined;
 }
 
-export function focusBadgeLabel(badgeKind: FocusBadgeKind, resolve: M = mFallback) {
+export function focusBadgeLabel(badgeKind: FocusBadgeKind, resolve: M = mSource) {
   switch (badgeKind) {
     case "review":
       return resolve(msg("Review"));
@@ -505,7 +505,7 @@ export function focusBadgeLabel(badgeKind: FocusBadgeKind, resolve: M = mFallbac
 
 /** A completed turn can still be waiting for a decision. Show the live
  * obligation before the last-turn badge on both clients. */
-export function focusRowLabel(row: FocusRow, resolve: M = mFallback) {
+export function focusRowLabel(row: FocusRow, resolve: M = mSource) {
   if (
     row.kind === "task" ||
     row.badgeKind === "planned" ||
@@ -543,7 +543,7 @@ export const defaultFocusExpansion: FocusExpansion = {
   waiting: false,
   working: false,
 };
-export function focusShelfStatus(view: FocusView, lane: FocusLane, resolve: M = mFallback) {
+export function focusShelfStatus(view: FocusView, lane: FocusLane, resolve: M = mSource) {
   const shelf = view.shelves[lane];
   switch (shelf.status) {
     case "loading":
@@ -690,7 +690,7 @@ export function decisionNote(item: FocusItem, optionId: string, draftText: strin
   return acceptsNote ? draftText.trim() || undefined : undefined;
 }
 
-export function decisionSummary(item: FocusItem, resolve: M = mFallback, hasDraft = false) {
+export function decisionSummary(item: FocusItem, resolve: M = mSource, hasDraft = false) {
   if (item.kind === "send_to_work") {
     const label = hasDraft ? resolve(msg("Send & start work")) : resolve(msg("Send to work"));
     const options = item.options.map((option) => ({ ...option, label }));
@@ -1790,7 +1790,7 @@ export function focusTime(at: string, dated = false) {
   if (!Number.isFinite(ms)) return "";
   return dated ? datedTime.format(ms) + " PT" : localTime.format(ms);
 }
-export function focusCountdown(deadlineAt: string | null, now: string, resolve: M = mFallback) {
+export function focusCountdown(deadlineAt: string | null, now: string, resolve: M = mSource) {
   if (!deadlineAt) return null;
   const delta = Date.parse(deadlineAt) - Date.parse(now);
   if (!Number.isFinite(delta)) return null;
