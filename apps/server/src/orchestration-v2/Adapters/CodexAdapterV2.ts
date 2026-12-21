@@ -1886,6 +1886,7 @@ function codexThreadRuntimeParams(input: {
   readonly reasoningEffort?: string | undefined;
   readonly backgroundCompaction: boolean;
   readonly environmentId?: string;
+  readonly shellEnvironment?: Readonly<Record<string, string>> | undefined;
 }): {
   readonly cwd?: string;
   readonly model?: string;
@@ -1933,6 +1934,13 @@ function codexThreadRuntimeParams(input: {
       ...(input.reasoningEffort === undefined
         ? {}
         : { model_reasoning_effort: input.reasoningEffort }),
+      // Codex's shell environment policy can drop inherited *TOKEN*/*KEY* vars or custom vars;
+      // explicit `set` entries preserve active session credentials for tool shells.
+      ...Object.fromEntries(
+        Object.entries(input.shellEnvironment ?? {})
+          .filter(([name]) => !name.includes("."))
+          .map(([name, value]) => [`shell_environment_policy.set.${name}`, value] as const),
+      ),
       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
       ...(input.threadId === null
         ? {}
@@ -2465,15 +2473,26 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     }),
                 ),
               );
+        const factorySessionEnvironment = yield* ProviderAdapter.SessionEnvironment;
+        const openEnvironment = yield* sessionEnvironment(
+          resolvedRuntime?.environment ?? adapterOptions.environment,
+        );
+        const sessionShellEnvironment: Readonly<Record<string, string>> | undefined =
+          factorySessionEnvironment === undefined
+            ? undefined
+            : {
+                ...factorySessionEnvironment,
+                ...(typeof openEnvironment.GRAPHIDE_FACTORY_TOKEN === "string"
+                  ? { GRAPHIDE_FACTORY_TOKEN: openEnvironment.GRAPHIDE_FACTORY_TOKEN }
+                  : {}),
+              };
         const client = yield* clientFactory.open({
           instanceId: adapterOptions.instanceId,
           threadId: input.threadId,
           providerSessionId: input.providerSessionId,
           runtimePolicy: input.runtimePolicy,
           settings: resolvedRuntime?.config ?? adapterOptions.settings,
-          environment: yield* sessionEnvironment(
-            resolvedRuntime?.environment ?? adapterOptions.environment,
-          ),
+          environment: openEnvironment,
         });
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
@@ -8883,6 +8902,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   mcpSession,
                   mcpServerNames,
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
+                  shellEnvironment: sessionShellEnvironment,
                 }),
               }).pipe(withAppServerDeadline("thread/resume"));
             }
@@ -9331,6 +9351,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       threadId: providerThread.appThreadId,
                       mcpSession,
                       mcpServerNames,
+                      shellEnvironment: sessionShellEnvironment,
                     }),
                   }),
                 ),
@@ -9549,6 +9570,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       modelSelection: threadInput.modelSelection,
                       runtimePolicy: threadInput.runtimePolicy,
                       reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
+                      shellEnvironment: sessionShellEnvironment,
                     }),
                     threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
                       ? "subagent"
@@ -9601,6 +9623,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
                   mcpServerNames,
+                  shellEnvironment: sessionShellEnvironment,
                   ...(threadInput.modelSelection === undefined
                     ? {}
                     : {
@@ -10847,6 +10870,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     mcpServerNames,
+                    shellEnvironment: sessionShellEnvironment,
                   }),
                 });
               }
