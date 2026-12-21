@@ -10934,4 +10934,245 @@ describe("AcpAdapterV2", () => {
         assert.notInclude(prompts.at(-1) ?? "", "external_mcp_app_item-1");
       }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect(
+    "propagates ProviderAdapter.SessionEnvironment to ACP runtime and client terminals across fresh and resumed sessions",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const hostEnvironment = yield* HostProcess.Environment;
+        const mockAgentPath = yield* bundledMockAgentPath;
+        const observedRuntimeEnvs: Array<Record<string, string> | undefined> = [];
+        const observedTerminalEnvs: Array<Record<string, string | undefined>> = [];
+        const observedStartupUnknownEnvs: Array<Record<string, string | undefined>> = [];
+        const observedUnknownSessionEnvs: Array<Record<string, string | undefined>> = [];
+        const instanceId = ProviderInstanceId.make("acp-factory-session-env");
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          clientTerminals: {
+            environment: {
+              PATH: hostEnvironment.PATH ?? "/bin",
+              FACTORY_STALE: "must-strip",
+              GRAPHIDE_FACTORY_TOKEN: "worker-secret-token",
+              GRAPHIDE_FACTORY_OPERATOR_TOKEN: "operator-secret-must-strip",
+              GRAPHIDE_FACTORY_URL: "https://ambient.factory.test",
+            },
+          },
+          selfInvocation: yield* resolveSelfInvocation(),
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            makeRuntime: (runtimeInput) =>
+              Effect.gen(function* () {
+                observedRuntimeEnvs.push(yield* ProviderAdapter.SessionEnvironment);
+                let activeSessionId: string | undefined;
+                let createTerminal:
+                  | Parameters<
+                      AcpSessionRuntime.AcpSessionRuntime["Service"]["handleCreateTerminal"]
+                    >[0]
+                  | undefined;
+                let waitForExit:
+                  | Parameters<
+                      AcpSessionRuntime.AcpSessionRuntime["Service"]["handleTerminalWaitForExit"]
+                    >[0]
+                  | undefined;
+                let readOutput:
+                  | Parameters<
+                      AcpSessionRuntime.AcpSessionRuntime["Service"]["handleTerminalOutput"]
+                    >[0]
+                  | undefined;
+                const readTerminalEnv = (sessionId: string, requestSuffix: string) =>
+                  Effect.gen(function* () {
+                    assert.isDefined(createTerminal);
+                    assert.isDefined(waitForExit);
+                    assert.isDefined(readOutput);
+                    const created = yield* createTerminal(
+                      {
+                        sessionId,
+                        command: process.execPath,
+                        args: [
+                          "-e",
+                          [
+                            "process.stdout.write(JSON.stringify({",
+                            "  task: process.env.FACTORY_TASK_ID,",
+                            "  lease: process.env.FACTORY_LEASE_ID,",
+                            "  token: process.env.FACTORY_FENCING_TOKEN,",
+                            "  attempt: process.env.FACTORY_ATTEMPT,",
+                            "  url: process.env.GRAPHIDE_FACTORY_URL,",
+                            "  incident: process.env.FACTORY_INCIDENT_KEY,",
+                            "  workerToken: process.env.GRAPHIDE_FACTORY_TOKEN,",
+                            "  operatorToken: process.env.GRAPHIDE_FACTORY_OPERATOR_TOKEN,",
+                            "  stale: process.env.FACTORY_STALE,",
+                            "}))",
+                          ].join(""),
+                        ],
+                      },
+                      { requestId: `term-${requestSuffix}`, method: "terminal/create" },
+                    );
+                    yield* waitForExit(
+                      { sessionId, terminalId: created.terminalId },
+                      {
+                        requestId: `wait-${created.terminalId}`,
+                        method: "terminal/wait_for_exit",
+                      },
+                    );
+                    const output = yield* readOutput(
+                      { sessionId, terminalId: created.terminalId },
+                      { requestId: `out-${created.terminalId}`, method: "terminal/output" },
+                    );
+                    return JSON.parse(output.output) as Record<string, string | undefined>;
+                  });
+                const base = yield* makeMockRuntime({
+                  childProcessSpawner,
+                  mockAgentPath,
+                  wrapRuntime: (runtime) => ({
+                    ...runtime,
+                    start: () =>
+                      Effect.gen(function* () {
+                        observedStartupUnknownEnvs.push(
+                          yield* readTerminalEnv(
+                            `unconfirmed-startup-${observedRuntimeEnvs.length}`,
+                            `startup-${observedRuntimeEnvs.length}`,
+                          ),
+                        );
+                        const started = yield* runtime.start();
+                        activeSessionId = started.sessionId;
+                        return started;
+                      }),
+                    handleCreateTerminal: (next) =>
+                      Effect.sync(() => {
+                        createTerminal = next;
+                      }).pipe(Effect.andThen(runtime.handleCreateTerminal(next))),
+                    handleTerminalWaitForExit: (next) =>
+                      Effect.sync(() => {
+                        waitForExit = next;
+                      }).pipe(Effect.andThen(runtime.handleTerminalWaitForExit(next))),
+                    handleTerminalOutput: (next) =>
+                      Effect.sync(() => {
+                        readOutput = next;
+                      }).pipe(Effect.andThen(runtime.handleTerminalOutput(next))),
+                    prompt: () =>
+                      Effect.gen(function* () {
+                        assert.isDefined(activeSessionId);
+                        observedTerminalEnvs.push(
+                          yield* readTerminalEnv(activeSessionId, activeSessionId),
+                        );
+                        observedUnknownSessionEnvs.push(
+                          yield* readTerminalEnv("unknown-session-id", "unknown-session-id"),
+                        );
+                        return { stopReason: "end_turn" as const };
+                      }),
+                  }),
+                })(runtimeInput);
+                return base;
+              }),
+          },
+        });
+
+        const threadId = ThreadId.make("thread-acp-factory-env");
+        const sessionId = ProviderSessionId.make("session-acp-factory-env");
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection: ModelSelection = { instanceId, model: "default" };
+
+        const runOneTurn = (
+          lease: Record<string, string> | undefined,
+          ordinal: number,
+          previousThread?: OrchestrationV2ProviderThread,
+        ) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const runtime = yield* adapter
+                .openSession({
+                  threadId,
+                  providerSessionId: sessionId,
+                  modelSelection,
+                  runtimePolicy,
+                  ...(previousThread?.nativeThreadRef?.nativeId
+                    ? { initialNativeThreadId: previousThread.nativeThreadRef.nativeId }
+                    : {}),
+                })
+                .pipe(Effect.provideService(ProviderAdapter.SessionEnvironment, lease));
+              const providerThread =
+                previousThread === undefined
+                  ? yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy })
+                  : yield* runtime.resumeThread({
+                      threadId,
+                      providerThread: previousThread,
+                      modelSelection,
+                      runtimePolicy,
+                    });
+              yield* runtime.startTurn(
+                makeTurnInput({
+                  threadId,
+                  providerThread,
+                  instanceId,
+                  runtimePolicy,
+                  now: yield* DateTime.now,
+                  ordinal,
+                  messageText: `turn-${ordinal}`,
+                }),
+              );
+              yield* runtime.events.pipe(
+                Stream.takeUntil((event) => event.type === "turn.terminal"),
+                Stream.runDrain,
+              );
+              return providerThread;
+            }),
+          );
+
+        // 1. Non-Factory session strips all ambient Factory credentials.
+        yield* runOneTurn(undefined, 1);
+
+        // 2. Fresh Factory session injects lease vars and worker token while stripping operator/stale vars.
+        const firstLease = {
+          FACTORY_TASK_ID: "task-acp-1",
+          FACTORY_LEASE_ID: "lease-acp-1",
+          FACTORY_FENCING_TOKEN: "31",
+          FACTORY_ATTEMPT: "1",
+          GRAPHIDE_FACTORY_URL: "https://factory.test",
+          FACTORY_INCIDENT_KEY: "inc-acp-1",
+        };
+        const firstThread = yield* runOneTurn(firstLease, 2);
+
+        // 3. Reopened Factory session refreshes lease vars on resume.
+        const secondLease = {
+          FACTORY_TASK_ID: "task-acp-1",
+          FACTORY_LEASE_ID: "lease-acp-2",
+          FACTORY_FENCING_TOKEN: "32",
+          FACTORY_ATTEMPT: "2",
+          GRAPHIDE_FACTORY_URL: "https://factory.test",
+        };
+        yield* runOneTurn(secondLease, 3, firstThread);
+
+        assert.deepEqual(observedRuntimeEnvs, [undefined, firstLease, secondLease]);
+        assert.deepEqual(observedTerminalEnvs, [
+          {},
+          {
+            task: "task-acp-1",
+            lease: "lease-acp-1",
+            token: "31",
+            attempt: "1",
+            url: "https://factory.test",
+            incident: "inc-acp-1",
+            workerToken: "worker-secret-token",
+          },
+          {
+            task: "task-acp-1",
+            lease: "lease-acp-2",
+            token: "32",
+            attempt: "2",
+            url: "https://factory.test",
+            workerToken: "worker-secret-token",
+          },
+        ]);
+        // Unknown or mismatched terminal session IDs never receive Factory credentials,
+        // including during startup before the session ID is confirmed.
+        assert.deepEqual(observedStartupUnknownEnvs, [{}, {}, {}]);
+        assert.deepEqual(observedUnknownSessionEnvs, [{}, {}, {}]);
+      }).pipe(Effect.provide(layerTest)),
+  );
 });

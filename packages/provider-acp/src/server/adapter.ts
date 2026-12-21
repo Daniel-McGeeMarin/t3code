@@ -2854,14 +2854,24 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const useProviderThreadIdentity = (thread: OrchestrationV2ProviderThread): void => {
           itemIdentityVersion = thread.nativeMetadata?.itemIdentityVersion;
         };
+        const mergeSessionEnvironment = (
+          mcpEnvironment: NodeJS.ProcessEnv | undefined,
+        ): NodeJS.ProcessEnv | undefined =>
+          sessionEnvironment === undefined
+            ? mcpEnvironment
+            : { ...mcpEnvironment, ...sessionEnvironment };
         const terminalEnvironmentBySessionId = new Map<string, NodeJS.ProcessEnv>();
         interface PendingTerminalEnvironment {
           readonly environment: NodeJS.ProcessEnv | undefined;
           readonly claimUnknownSession: boolean;
           readonly sessionId: string | null;
         }
+        const initialMcpEnvironment = (yield* readMcpContext(input.threadId)).processEnvironment;
         let pendingTerminalEnvironment: PendingTerminalEnvironment | null = {
-          environment: (yield* readMcpContext(input.threadId)).processEnvironment,
+          environment:
+            input.initialNativeThreadId === undefined
+              ? initialMcpEnvironment
+              : mergeSessionEnvironment(initialMcpEnvironment),
           claimUnknownSession: input.initialNativeThreadId === undefined,
           sessionId: input.initialNativeThreadId ?? null,
         };
@@ -2870,7 +2880,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           sessionId?: string,
         ): void => {
           pendingTerminalEnvironment = {
-            environment: mcpContext.processEnvironment,
+            environment:
+              sessionId === undefined
+                ? mcpContext.processEnvironment
+                : mergeSessionEnvironment(mcpContext.processEnvironment),
             claimUnknownSession: false,
             sessionId: sessionId ?? null,
           };
@@ -2885,8 +2898,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const rememberTerminalEnvironment = (
           sessionId: string,
           mcpContext: AcpMcpContext,
+          includeSessionEnvironment = true,
         ): void => {
-          const environment = mcpContext.processEnvironment;
+          const environment = includeSessionEnvironment
+            ? mergeSessionEnvironment(mcpContext.processEnvironment)
+            : mcpContext.processEnvironment;
           pendingTerminalEnvironment = null;
           if (environment === undefined) {
             terminalEnvironmentBySessionId.delete(sessionId);
@@ -14029,6 +14045,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   rememberTerminalEnvironment(
                     forked.sessionId,
                     yield* readMcpContext(forkInput.targetThreadId),
+                    false,
                   );
                   yield* Ref.set(activeSessionId, forked.sessionId);
                   yield* setActiveSessionSetup(forked);

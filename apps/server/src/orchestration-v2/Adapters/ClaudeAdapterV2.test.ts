@@ -19043,4 +19043,192 @@ describe("ClaudeAdapterV2 query message stream", () => {
       assert.isTrue(closed);
     }),
   );
+
+  it.effect(
+    "propagates ProviderAdapter.SessionEnvironment into Claude queries across fresh and resumed Factory turns",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const opened: Array<{
+          readonly options: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions;
+          closed: boolean;
+        }> = [];
+        const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+          instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+          settings: DEFAULT_CLAUDE_SETTINGS,
+          environment: {
+            PATH: "/bin",
+            FACTORY_STALE: "must-strip",
+            GRAPHIDE_FACTORY_TOKEN: "worker-secret-token",
+            GRAPHIDE_FACTORY_OPERATOR_TOKEN: "operator-secret-must-strip",
+            GRAPHIDE_FACTORY_URL: "https://ambient.factory.test",
+          },
+          attachmentsDir: yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "t3-claude-factory-env-",
+          }),
+          fileSystem,
+          path: yield* Path.Path,
+          random: yield* SecureRandom.SecureRandom,
+          idAllocator: yield* IdAllocator.IdAllocatorV2,
+          queryRunner: {
+            allocateSessionId: Effect.succeed("native-thread-claude-factory-env"),
+            open: (input) =>
+              Effect.sync(() => {
+                const record = { options: input.options, closed: false };
+                opened.push(record);
+                return {
+                  messages: Stream.never,
+                  offer: () => Effect.void,
+                  setModel: () => Effect.void,
+                  applyFlagSettings: () => Effect.void,
+                  setPermissionMode: () => Effect.void,
+                  renameSession: () => Effect.void,
+                  backgroundTasks: () => Effect.succeed(false),
+                  mcpServerStatus: Effect.succeed([]),
+                  readMcpResource: () => Effect.die("unexpected MCP resource read"),
+                  callMcpTool: () => Effect.die("unexpected MCP tool call"),
+                  mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
+                  mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
+                  reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
+                  listPermissionRules: Effect.die("unexpected permission rules read"),
+                  stopTask: () => Effect.void,
+                  interrupt: Effect.void,
+                  close: Effect.sync(() => {
+                    record.closed = true;
+                  }),
+                };
+              }),
+            forkSession: () => Effect.die("unused"),
+            subagentLaunchToolUseId: () => Effect.succeed(null),
+            subagentModel: () => Effect.succeed(null),
+            assertComplete: Effect.void,
+          },
+        });
+
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/workspace",
+        });
+        const threadId = ThreadId.make("thread-claude-factory-env");
+        const sessionId = ProviderSessionId.make("provider-session-claude-factory-env");
+        const now = yield* DateTime.now;
+
+        // 1. Non-Factory session strips all Factory env vars and worker tokens.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* adapter.openSession({
+              threadId,
+              providerSessionId: sessionId,
+              modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+              runtimePolicy,
+            });
+            const providerThread = yield* runtime.ensureThread({
+              threadId,
+              modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+              runtimePolicy,
+            });
+            yield* runtime.startTurn(
+              makeClaudeTestTurnInput({
+                threadId,
+                providerThread,
+                now,
+                attemptId: RunAttemptId.make("attempt-claude-non-factory"),
+                text: "non-factory turn",
+                attachments: [],
+                runtimePolicy,
+              }),
+            );
+          }),
+        );
+        assert.deepEqual(opened[0]?.options.env, { PATH: "/bin" });
+        assert.isTrue(opened[0]?.closed);
+
+        // 2. Fresh Factory session injects lease env vars and preserves GRAPHIDE_FACTORY_TOKEN.
+        const firstLease = {
+          FACTORY_TASK_ID: "task-claude-1",
+          FACTORY_LEASE_ID: "lease-claude-1",
+          FACTORY_FENCING_TOKEN: "21",
+          FACTORY_ATTEMPT: "1",
+          GRAPHIDE_FACTORY_URL: "https://factory.test",
+          FACTORY_INCIDENT_KEY: "inc-claude-1",
+        };
+        const firstProviderThread = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* adapter
+              .openSession({
+                threadId,
+                providerSessionId: sessionId,
+                modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+                runtimePolicy,
+              })
+              .pipe(Effect.provideService(ProviderAdapter.SessionEnvironment, firstLease));
+            const providerThread = yield* runtime.ensureThread({
+              threadId,
+              modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+              runtimePolicy,
+            });
+            yield* runtime.startTurn(
+              makeClaudeTestTurnInput({
+                threadId,
+                providerThread,
+                now,
+                attemptId: RunAttemptId.make("attempt-claude-factory-1"),
+                text: "fresh factory turn",
+                attachments: [],
+                runtimePolicy,
+              }),
+            );
+            return providerThread;
+          }),
+        );
+        assert.deepEqual(opened[1]?.options.env, {
+          PATH: "/bin",
+          GRAPHIDE_FACTORY_TOKEN: "worker-secret-token",
+          ...firstLease,
+        });
+        assert.isTrue(opened[1]?.closed);
+
+        // 3. Reopened Factory session (reuse_thread / repair turn) resumes with refreshed lease env vars.
+        const secondLease = {
+          FACTORY_TASK_ID: "task-claude-1",
+          FACTORY_LEASE_ID: "lease-claude-2",
+          FACTORY_FENCING_TOKEN: "22",
+          FACTORY_ATTEMPT: "2",
+          GRAPHIDE_FACTORY_URL: "https://factory.test",
+        };
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* adapter
+              .openSession({
+                threadId,
+                providerSessionId: sessionId,
+                modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+                runtimePolicy,
+              })
+              .pipe(Effect.provideService(ProviderAdapter.SessionEnvironment, secondLease));
+            yield* runtime.startTurn(
+              makeClaudeTestTurnInput({
+                threadId,
+                providerThread: firstProviderThread,
+                now,
+                attemptId: RunAttemptId.make("attempt-claude-factory-2"),
+                providerTurnOrdinal: 2,
+                text: "resumed factory turn",
+                attachments: [],
+                runtimePolicy,
+              }),
+            );
+          }),
+        );
+        assert.equal(opened[2]?.options.resume, "native-thread-claude-factory-env");
+        assert.deepEqual(opened[2]?.options.env, {
+          PATH: "/bin",
+          GRAPHIDE_FACTORY_TOKEN: "worker-secret-token",
+          MCP_CONNECTION_NONBLOCKING: "0",
+          ...secondLease,
+        });
+        assert.isTrue(opened[2]?.closed);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
 });

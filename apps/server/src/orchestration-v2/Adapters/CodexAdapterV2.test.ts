@@ -13251,4 +13251,271 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
     );
   });
+
+  it.effect(
+    "propagates ProviderAdapter.SessionEnvironment into Codex process and shell policy across fresh and resumed turns while redacting tokens",
+    () =>
+      Effect.gen(function* () {
+        const openedEnvs: Array<NodeJS.ProcessEnv> = [];
+        const sentRequests: Array<{
+          readonly method: string;
+          readonly params?: Record<string, unknown>;
+        }> = [];
+        const loggedFrames: Array<unknown> = [];
+        const protocolLogger = CodexAdapterV2.makeCodexAppServerProtocolLogger({
+          nativeEventLogger: {
+            filePath: "/tmp/codex-factory-env.ndjson",
+            write: (entry) =>
+              Effect.sync(() => {
+                loggedFrames.push(entry);
+              }),
+            close: () => Effect.void,
+          },
+          providerSessionId: ProviderSessionId.make("session-codex-factory-env"),
+        });
+
+        const makeStubClient = (nativeThreadId: string) =>
+          Effect.gen(function* () {
+            const encoder = new TextEncoder();
+            const input = yield* Queue.unbounded<Uint8Array>();
+            const emit = (frame: unknown) =>
+              Queue.offer(input, encoder.encode(`${JSON.stringify(frame)}\n`));
+            return yield* CodexClient.make(
+              Stdio.make({
+                args: Effect.succeed([]),
+                stdin: Stream.fromQueue(input),
+                stdout: () =>
+                  Sink.forEach((chunk: string | Uint8Array) =>
+                    Effect.gen(function* () {
+                      const frame = JSON.parse(
+                        typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk),
+                      ) as {
+                        readonly id?: number;
+                        readonly method: string;
+                        readonly params?: Record<string, unknown>;
+                      };
+                      sentRequests.push({
+                        method: frame.method,
+                        ...(frame.params === undefined ? {} : { params: frame.params }),
+                      });
+                      if (frame.method === "initialize") {
+                        yield* emit({
+                          id: frame.id,
+                          result: {
+                            userAgent: "codex-test/0.179.0",
+                            codexHome: "/tmp/codex-home",
+                            platformFamily: "unix",
+                            platformOs: "linux",
+                          },
+                        });
+                      } else if (frame.method === "config/read") {
+                        yield* emit({ id: frame.id, result: { config: {} } });
+                      } else if (
+                        frame.method === "thread/start" ||
+                        frame.method === "thread/resume"
+                      ) {
+                        yield* emit({
+                          id: frame.id,
+                          result: {
+                            thread: {
+                              id: nativeThreadId,
+                              sessionId: nativeThreadId,
+                              projectId: null,
+                              forkedFromId: null,
+                              preview: "",
+                              ephemeral: false,
+                              modelProvider: "openai",
+                              createdAt: 1_700_000_000,
+                              updatedAt: 1_700_000_000,
+                              status: { type: "idle" },
+                              path: `/tmp/${nativeThreadId}.jsonl`,
+                              cwd: "/workspace",
+                              cliVersion: "0.179.0",
+                              source: "vscode",
+                              threadSource: null,
+                              agentNickname: null,
+                              agentRole: null,
+                              gitInfo: null,
+                              name: null,
+                              turns: [],
+                            },
+                            model: "gpt-6.3-astra",
+                            modelProvider: "openai",
+                            serviceTier: null,
+                            cwd: "/workspace",
+                            instructionSources: [],
+                            approvalPolicy: "never",
+                            approvalsReviewer: "user",
+                            sandbox: { type: "dangerFullAccess" },
+                            reasoningEffort: "high",
+                          },
+                        });
+                      }
+                    }),
+                  ),
+                stderr: () => Sink.drain,
+              }),
+              protocolLogger === undefined
+                ? {}
+                : { logOutgoing: true, logIncoming: false, logger: protocolLogger },
+            );
+          });
+
+        const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+          instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+          settings: DEFAULT_CODEX_SETTINGS,
+          environment: {
+            PATH: "/bin",
+            FACTORY_STALE: "must-strip",
+            GRAPHIDE_FACTORY_TOKEN: "worker-secret-token",
+            GRAPHIDE_FACTORY_OPERATOR_TOKEN: "operator-secret-must-strip",
+            GRAPHIDE_FACTORY_URL: "https://ambient.factory.test",
+          },
+          clientFactory: {
+            open: (input) =>
+              Effect.sync(() => {
+                openedEnvs.push(input.environment);
+              }).pipe(Effect.andThen(makeStubClient("native-codex-factory-1"))),
+          },
+          digest: yield* Digest.Digest,
+          fileSystem: yield* FileSystem.FileSystem,
+          idAllocator: yield* IdAllocator.IdAllocatorV2,
+          serverConfig: yield* ProviderReplayHarness.makeReplayServerConfig(
+            "codex-factory-env",
+          ).pipe(Effect.orDie),
+        });
+
+        const threadId = ThreadId.make("thread-codex-factory-env");
+        const sessionId = ProviderSessionId.make("session-codex-factory-env");
+
+        // 1. Non-Factory session strips all Factory credentials and sets no Factory shell policy vars.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* adapter.openSession({
+              threadId,
+              providerSessionId: sessionId,
+              modelSelection: CODEX_TEST_MODEL_SELECTION,
+              runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            });
+            yield* runtime.ensureThread({
+              threadId,
+              modelSelection: CODEX_TEST_MODEL_SELECTION,
+              runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            });
+          }),
+        );
+        assert.deepEqual(openedEnvs[0], { PATH: "/bin" });
+        const nonFactoryStart = sentRequests.find((req) => req.method === "thread/start");
+        const nonFactoryConfig = (nonFactoryStart?.params?.config ?? {}) as Record<string, unknown>;
+        assert.isUndefined(nonFactoryConfig["shell_environment_policy.set.FACTORY_TASK_ID"]);
+        assert.isUndefined(nonFactoryConfig["shell_environment_policy.set.GRAPHIDE_FACTORY_TOKEN"]);
+
+        // 2. Fresh Factory session injects all lease env vars into process env and shell policy.
+        const firstLease = {
+          FACTORY_TASK_ID: "task-codex-1",
+          FACTORY_LEASE_ID: "lease-codex-1",
+          FACTORY_FENCING_TOKEN: "11",
+          FACTORY_ATTEMPT: "1",
+          GRAPHIDE_FACTORY_URL: "https://factory.test",
+          FACTORY_INCIDENT_KEY: "inc-codex-1",
+        };
+        const firstProviderThread = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* adapter
+              .openSession({
+                threadId,
+                providerSessionId: sessionId,
+                modelSelection: CODEX_TEST_MODEL_SELECTION,
+                runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+              })
+              .pipe(Effect.provideService(ProviderAdapter.SessionEnvironment, firstLease));
+            return yield* runtime.ensureThread({
+              threadId,
+              modelSelection: CODEX_TEST_MODEL_SELECTION,
+              runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            });
+          }),
+        );
+        assert.deepEqual(openedEnvs[1], {
+          PATH: "/bin",
+          GRAPHIDE_FACTORY_TOKEN: "worker-secret-token",
+          ...firstLease,
+        });
+        const freshStarts = sentRequests.filter((req) => req.method === "thread/start");
+        const freshConfig = (freshStarts[1]?.params?.config ?? {}) as Record<string, unknown>;
+        assert.equal(freshConfig["shell_environment_policy.set.FACTORY_TASK_ID"], "task-codex-1");
+        assert.equal(freshConfig["shell_environment_policy.set.FACTORY_LEASE_ID"], "lease-codex-1");
+        assert.equal(freshConfig["shell_environment_policy.set.FACTORY_FENCING_TOKEN"], "11");
+        assert.equal(freshConfig["shell_environment_policy.set.FACTORY_ATTEMPT"], "1");
+        assert.equal(
+          freshConfig["shell_environment_policy.set.GRAPHIDE_FACTORY_URL"],
+          "https://factory.test",
+        );
+        assert.equal(
+          freshConfig["shell_environment_policy.set.FACTORY_INCIDENT_KEY"],
+          "inc-codex-1",
+        );
+        assert.equal(
+          freshConfig["shell_environment_policy.set.GRAPHIDE_FACTORY_TOKEN"],
+          "worker-secret-token",
+        );
+
+        // 3. Reopened Factory session (reuse_thread / repair turn) refreshes both process env and thread/resume shell policy.
+        const secondLease = {
+          FACTORY_TASK_ID: "task-codex-1",
+          FACTORY_LEASE_ID: "lease-codex-2",
+          FACTORY_FENCING_TOKEN: "12",
+          FACTORY_ATTEMPT: "2",
+          GRAPHIDE_FACTORY_URL: "https://factory.test",
+        };
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* adapter
+              .openSession({
+                threadId,
+                providerSessionId: sessionId,
+                modelSelection: CODEX_TEST_MODEL_SELECTION,
+                runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+              })
+              .pipe(Effect.provideService(ProviderAdapter.SessionEnvironment, secondLease));
+            yield* runtime.resumeThread({
+              threadId,
+              providerThread: firstProviderThread,
+              modelSelection: CODEX_TEST_MODEL_SELECTION,
+              runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            });
+          }),
+        );
+        assert.deepEqual(openedEnvs[2], {
+          PATH: "/bin",
+          GRAPHIDE_FACTORY_TOKEN: "worker-secret-token",
+          ...secondLease,
+        });
+        const resumeReq = sentRequests.find((req) => req.method === "thread/resume");
+        const resumeConfig = (resumeReq?.params?.config ?? {}) as Record<string, unknown>;
+        assert.equal(
+          resumeConfig["shell_environment_policy.set.FACTORY_LEASE_ID"],
+          "lease-codex-2",
+        );
+        assert.equal(resumeConfig["shell_environment_policy.set.FACTORY_FENCING_TOKEN"], "12");
+        assert.equal(resumeConfig["shell_environment_policy.set.FACTORY_ATTEMPT"], "2");
+        assert.isUndefined(resumeConfig["shell_environment_policy.set.FACTORY_INCIDENT_KEY"]);
+        assert.equal(
+          resumeConfig["shell_environment_policy.set.GRAPHIDE_FACTORY_TOKEN"],
+          "worker-secret-token",
+        );
+
+        // Protocol logs never persist raw worker or fencing tokens.
+        const serializedLogs = JSON.stringify(loggedFrames);
+        assert.notInclude(serializedLogs, "worker-secret-token");
+        assert.include(
+          serializedLogs,
+          '"shell_environment_policy.set.GRAPHIDE_FACTORY_TOKEN":"[REDACTED]"',
+        );
+        assert.include(
+          serializedLogs,
+          '"shell_environment_policy.set.FACTORY_FENCING_TOKEN":"[REDACTED]"',
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
 });
