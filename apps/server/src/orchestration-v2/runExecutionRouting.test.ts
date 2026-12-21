@@ -17,9 +17,15 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as Authority from "../factory/FactoryAuthority.ts";
+import { FactoryClient } from "../factory/FactoryClient.ts";
 import * as DateTime from "effect/DateTime";
 
 import {
+  authorizeFactoryWake,
   makeProviderEventRoutingState,
   type ProviderEventRouteIdentity,
   type ProviderEventRoutingState,
@@ -235,6 +241,42 @@ const itemUpdated = (turnItem: OrchestrationV2TurnItem): Event => ({
   driver,
   turnItem,
 });
+
+it.effect(
+  "cancels late Factory wakes, permits schedules after human takeover and fails unvalidated active leases",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const factory = yield* Authority.make(
+        new FactoryClient("http://localhost", "unused"),
+        "test",
+      );
+      const run = { threadId: ThreadId.make("thread"), ordinal: 4 };
+      const wake = { createdBy: "agent", creationSource: "server" };
+      yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
+      VALUES('thread','test','task','lease',1,1,'auto','work','active','{}')`;
+      for (const state of ["active", "launching"]) {
+        yield* sql`UPDATE factory_leases SET state=${state}`;
+        assert.match(
+          (yield* Effect.flip(authorizeFactoryWake(factory, run, wake))).message,
+          /lease lost/,
+        );
+      }
+      for (const state of ["stopped", "shipped"]) {
+        yield* sql`UPDATE factory_leases SET state=${state},human_resumed_ordinal=NULL`;
+        assert.equal(yield* authorizeFactoryWake(factory, run, wake), "cancelled");
+        yield* factory.markHumanResumed(run.threadId, 3);
+        assert.equal(
+          yield* authorizeFactoryWake(factory, run, { ...wake, scheduledTaskId: "schedule" }),
+          "start",
+        );
+        assert.equal(
+          yield* authorizeFactoryWake(factory, { ...run, ordinal: 2 }, wake),
+          "cancelled",
+        );
+      }
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
 
 describe("RunExecutionService provider event routing", () => {
   it("routes shared-runtime events only to their owning root run", () => {

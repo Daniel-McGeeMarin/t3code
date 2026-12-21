@@ -26,7 +26,13 @@ import { humanMessage, invalid } from "./ThreadLedger.ts";
 import { isFactoryManagerThread } from "./FactoryManagerPrompt.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 
+import { healthyChain } from "./FactoryProviderRecovery.ts";
+
 const optional = Schema.optionalKey;
+export const AgentsInput = Schema.Struct({
+  action: Schema.Literals(["read", "resolve"]),
+  role: optional(text),
+});
 const taskId = text.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/));
 const priority = Schema.Literals(["p0", "p1", "p2", "p3"]);
 const starter = Schema.NullOr(Schema.Literals(["execute", "plan", "emergency"]));
@@ -222,6 +228,22 @@ export const make = Effect.gen(function* () {
   const configured = authority
     ? Effect.succeed(authority)
     : Effect.fail(invalid("Factory is unavailable."));
+  const agents = Effect.fn("Factory.agents")(function* ({ role, action }: typeof AgentsInput.Type) {
+    const snapshot = yield* (yield* configured).client.getAgentConfig();
+    const roles = snapshot.config.roles;
+    if (role && !Object.hasOwn(roles, role)) return yield* invalid("Unknown Factory role.");
+    if (action === "read")
+      return role
+        ? { ...snapshot, config: { ...snapshot.config, roles: { [role]: roles[role]! } } }
+        : snapshot;
+    const resolve = (key: string) => {
+      const chain = healthyChain(roles[key]!.chain, snapshot.providers);
+      return { role: key, primary: chain[0] ?? null, fallbacks: chain.slice(1), chain };
+    };
+    return role
+      ? resolve(role)
+      : { roles: Object.fromEntries(Object.keys(roles).map((key) => [key, resolve(key)])) };
+  });
   const writer = Effect.fn("Factory.writer")(function* (caller: ThreadId) {
     const factory = yield* configured;
     const binding = yield* factory.binding(caller);
@@ -357,6 +379,7 @@ export const make = Effect.gen(function* () {
     });
   });
   return {
+    agents,
     lineup,
     endTurn,
     listTasks,

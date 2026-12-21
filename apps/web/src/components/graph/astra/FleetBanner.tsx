@@ -5,7 +5,7 @@ import {
   troubledProviders,
 } from "@t3tools/client-runtime/state/factory-board";
 import { watchClock } from "@t3tools/client-runtime/state/war-room";
-import type { FactoryGraphAction, FactoryProviderHealth } from "@t3tools/contracts";
+import type { FactoryGraphAction, FactoryBoardProviderHealth } from "@t3tools/contracts";
 import { GaugeIcon } from "lucide-react";
 import { useNowSecond } from "../../../hooks/useNowSecond";
 import { cn } from "../../../lib/utils";
@@ -13,13 +13,13 @@ import { Button } from "../../ui/button";
 
 type ProviderCommand = Extract<FactoryGraphAction, { action: "provider_action" }>["providerAction"];
 
-const statusName: Record<FactoryProviderHealth["status"], string> = {
+const statusName: Record<FactoryBoardProviderHealth["status"], string> = {
   healthy: "Healthy",
   throttled: "Throttled",
   exhausted: "Quota exhausted",
   paused: "Paused",
 };
-const statusTone: Record<FactoryProviderHealth["status"], string> = {
+const statusTone: Record<FactoryBoardProviderHealth["status"], string> = {
   healthy: "text-muted-foreground",
   throttled: "text-warning-foreground",
   exhausted: "text-destructive-foreground",
@@ -37,7 +37,7 @@ function Provider({
   readOnly,
   onCommand,
 }: {
-  provider: FactoryProviderHealth;
+  provider: FactoryBoardProviderHealth;
   busy: boolean;
   readOnly: boolean;
   onCommand: (providerId: string, command: ProviderCommand) => void;
@@ -89,7 +89,7 @@ export function FleetBanner({
   onCommand,
   className,
 }: {
-  providers: readonly FactoryProviderHealth[] | undefined;
+  providers: readonly FactoryBoardProviderHealth[] | undefined;
   busy: boolean;
   readOnly?: boolean;
   onCommand: (providerId: string, command: ProviderCommand) => void;

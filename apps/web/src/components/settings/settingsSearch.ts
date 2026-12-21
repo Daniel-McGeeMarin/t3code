@@ -29,6 +29,7 @@ export type SettingsPath =
   | "/settings/snap-shot"
   | "/settings/providers"
   | "/settings/tools"
+  | "/settings/factory"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/devices"
@@ -115,6 +116,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/tools": msg("Tools"),
+  "/settings/factory": msg("Factory"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
@@ -160,6 +162,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     paths: [
       "/settings/providers",
       "/settings/tools",
+      "/settings/factory",
       "/settings/threads",
       "/settings/browser",
       "/settings/devices",
@@ -1269,6 +1272,43 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "factory-agents",
+    title: msg("Factory agents"),
+    to: "/settings/factory",
+    searchTerms: [
+      msg(
+        "default agent model role execute plan review repair rollout emergency manager workflow specialist routing registry effort speed",
+      ),
+    ],
+  },
+  {
+    id: "factory-fallbacks",
+    targetId: "factory-agents",
+    title: msg("Fallback ladders"),
+    to: "/settings/factory",
+    searchTerms: [msg("fallback chain ladder primary backup failover order reorder add remove")],
+  },
+  {
+    id: "factory-retry-policy",
+    title: msg("Retry and failover"),
+    to: "/settings/factory",
+    searchTerms: [
+      msg(
+        "retry policy backoff wait schedule failover priority speed fast tier downgrade usage limit permission validation error circuit breaker threshold cooldown",
+      ),
+    ],
+  },
+  {
+    id: "factory-provider-health",
+    title: msg("Provider health"),
+    to: "/settings/factory",
+    searchTerms: [
+      msg(
+        "circuit breaker healthy throttled exhausted paused pause unpause resume reset failures cooldown quota",
+      ),
+    ],
+  },
+  {
     id: "agent-browser-access",
     title: msg("Agent browser access"),
     to: "/settings/browser",
@@ -1713,6 +1753,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/secrets": null,
   "/settings/scheduled-tasks": null,
   "/settings/tools": null,
+  "/settings/factory": null,
   "/settings/maintenance": null,
   "/settings/labs": null,
   "/settings/about": null,

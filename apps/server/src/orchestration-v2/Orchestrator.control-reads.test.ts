@@ -89,6 +89,57 @@ const makeTestLayer = (
   );
 const layerTest = makeTestLayer();
 
+it.effect("drops a stale provider retry when a human message won the dispatch race", () =>
+  Effect.gen(function* () {
+    const engine = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("recovery");
+    yield* engine.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create"),
+      threadId,
+      projectId: ProjectId.make("project"),
+      title: "Retry",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const message = {
+      type: "message.dispatch" as const,
+      threadId,
+      attachments: [],
+      text: "Start",
+      dispatchMode: { type: "defer_start" as const },
+    };
+    yield* engine.dispatch({
+      ...message,
+      commandId: CommandId.make("human"),
+      messageId: MessageId.make("human"),
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* engine.dispatch({
+      ...message,
+      commandId: CommandId.make("retry"),
+      messageId: MessageId.make("retry"),
+      createdBy: "agent",
+      creationSource: "server",
+      expectedLatestRunId: RunId.make("old"),
+      dispatchMode: { type: "start_immediately" },
+    });
+    const projection = yield* projections.getThreadProjection(threadId);
+    assert.deepEqual(
+      projection.messages.map((m) => m.id),
+      ["human"],
+    );
+    assert.lengthOf(projection.runs, 1);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("isolates Factory processes while ordinary chats continue sharing a provider", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

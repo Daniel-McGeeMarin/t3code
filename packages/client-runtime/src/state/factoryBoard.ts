@@ -6,7 +6,7 @@ import type {
   FactoryGraphAction,
   FactoryGraphNode,
   FactoryLineupHistoryItem,
-  FactoryProviderHealth,
+  FactoryBoardProviderHealth,
   FactoryTaskSnapshot,
   FactoryTaskState,
   FactoryTurn,
@@ -358,7 +358,7 @@ export function alarmLabel(task: Pick<TaskRun, "alarmState" | "alarmFireAt">, no
   }
 }
 
-const providerRank: Record<FactoryProviderHealth["status"], number> = {
+const providerRank: Record<FactoryBoardProviderHealth["status"], number> = {
   exhausted: 0,
   throttled: 1,
   paused: 2,
@@ -367,8 +367,8 @@ const providerRank: Record<FactoryProviderHealth["status"], number> = {
 
 /** Providers the fleet cannot fully use, worst first. Empty while every provider is healthy. */
 export function troubledProviders(
-  providers: readonly FactoryProviderHealth[] | null | undefined,
-): readonly FactoryProviderHealth[] {
+  providers: readonly FactoryBoardProviderHealth[] | null | undefined,
+): readonly FactoryBoardProviderHealth[] {
   return (providers ?? [])
     .filter((provider) => provider.status !== "healthy")
     .sort(
@@ -381,7 +381,7 @@ type ProviderCommand = Extract<FactoryGraphAction, { action: "provider_action" }
 
 /** A paused provider resumes; any other troubled one can be paused. Reset clears either. */
 export function providerCommands(
-  status: FactoryProviderHealth["status"],
+  status: FactoryBoardProviderHealth["status"],
 ): readonly ProviderCommand[] {
   return status === "paused" ? ["resume", "reset"] : ["pause", "reset"];
 }

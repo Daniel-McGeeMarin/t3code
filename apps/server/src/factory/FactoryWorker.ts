@@ -2,6 +2,8 @@ import * as FactoryPullRunner from "./FactoryPullRunner.ts";
 import { FactoryAuthority } from "./FactoryAuthority.ts";
 import { CommandId, type EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
+import * as Stream from "effect/Stream";
 import * as Cache from "effect/Cache";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -182,6 +184,36 @@ const make = Effect.gen(function* () {
       factory,
       engine.dispatch,
       yield* FactoryPullRunner.makeLauncher,
+    );
+    yield* forkParked(
+      engine.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "run.created" ||
+            (event.type === "run.updated" &&
+              ["failed", "completed", "interrupted", "cancelled"].includes(event.payload.status)),
+        ),
+        Stream.mapEffect(
+          (event) =>
+            pull
+              .wake(
+                event.threadId,
+                event.type === "run.updated" && event.payload.status === "failed",
+              )
+              .pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Factory run update failed", { cause }),
+                ),
+              ),
+          { concurrency: Math.min(factory.slots, 16), unordered: true },
+        ),
+        Stream.runDrain,
+        Effect.tapError((error) =>
+          Effect.logWarning("Factory run subscription interrupted", { error }),
+        ),
+        // oxlint-disable-next-line t3code/no-unbounded-retry -- keep the run subscription alive until the server scope closes
+        Effect.retry({ schedule: Schedule.spaced("1 second") }),
+      ),
     );
     yield* forkParked(pull.run);
   }

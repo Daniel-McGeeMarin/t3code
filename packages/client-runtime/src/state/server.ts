@@ -2665,6 +2665,18 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:check-otlp-endpoint",
       tag: WS_METHODS.serverCheckOtlpEndpoint,
     }),
+    factoryGetAgentConfig: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:factory-get-agent-config",
+      tag: WS_METHODS.factoryGetAgentConfig,
+    }),
+    factoryUpdateAgentConfig: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:factory-update-agent-config",
+      tag: WS_METHODS.factoryUpdateAgentConfig,
+    }),
+    factoryProviderAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:factory-provider-action",
+      tag: WS_METHODS.factoryProviderAction,
+    }),
     checkSecretSource: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:check-secret-source",
       tag: WS_METHODS.serverCheckSecretSource,

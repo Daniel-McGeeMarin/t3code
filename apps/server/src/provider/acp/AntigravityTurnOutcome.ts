@@ -84,6 +84,8 @@ const GO_DURATION_UNIT_MS: Record<string, number> = {
 const STREAM_IDLE_TIMEOUT = /\brequest failed: stream idle timeout\b/;
 const NETWORK_ISSUE_BANNER =
   /There was a network issue connecting to the server, please try again\./;
+const EDGE_ERROR =
+  /\brequest failed: (?:Post|Get) "https?:\/\/[^"\n]{1,512}": (?:[^\n]{0,128}?: )?(?:(503|Service Unavailable)|(502|Bad Gateway)|(504|Gateway Timeout)|http: server gave HTTP response to HTTPS client)(?![A-Za-z_])/i;
 const TRANSPORT_ERROR_LINE =
   /\b(?:stream reading error|request failed: (?:Post|Get) "https?:\/\/[^"\n]{1,512}"): [^\n]{0,256}(?:unexpected EOF|(?<![A-Za-z0-9_])EOF|connection reset by peer|broken pipe|network is unreachable|no such host|TLS handshake timeout|i\/o timeout|context deadline exceeded|connection refused|use of closed network connection)(?![A-Za-z_])/;
 const NATIVE_SESSION_ID = /^[\w-]+$/;
@@ -301,13 +303,27 @@ function turnFailure(
   }
   if (apiError === null) {
     const streamIdleTimeout = STREAM_IDLE_TIMEOUT.test(text);
-    if (streamIdleTimeout || NETWORK_ISSUE_BANNER.test(text) || TRANSPORT_ERROR_LINE.test(text)) {
+    const edge = EDGE_ERROR.exec(text);
+    if (
+      edge ||
+      streamIdleTimeout ||
+      NETWORK_ISSUE_BANNER.test(text) ||
+      TRANSPORT_ERROR_LINE.test(text)
+    ) {
       const failure = makeProviderFailure({
         class: "transport_error",
         message: streamIdleTimeout
           ? "Antigravity timed out waiting for a response from the server. Retry this turn."
           : "There was a network issue connecting to Antigravity. Retry this turn.",
-        code: streamIdleTimeout ? "STREAM_IDLE_TIMEOUT" : "NETWORK_ERROR",
+        code: edge?.[1]
+          ? "SERVICE_UNAVAILABLE"
+          : edge?.[2]
+            ? "BAD_GATEWAY"
+            : edge?.[3]
+              ? "GATEWAY_TIMEOUT"
+              : streamIdleTimeout
+                ? "STREAM_IDLE_TIMEOUT"
+                : "NETWORK_ERROR",
         retryable: true,
       });
       return step?.reachedModel === true

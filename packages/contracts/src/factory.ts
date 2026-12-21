@@ -8,6 +8,70 @@ import {
   TrimmedString,
 } from "./baseSchemas.ts";
 
+export const FactoryAgentEntry = Schema.Struct({
+  provider: Schema.NonEmptyString,
+  model: Schema.NonEmptyString,
+  options: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Boolean])),
+  ),
+});
+export type FactoryAgentEntry = typeof FactoryAgentEntry.Type;
+
+export const FactoryAgentRoleConfig = Schema.Struct({
+  label: Schema.String,
+  group: Schema.Literals(["factory", "review", "workflow", "specialist"]),
+  description: Schema.optionalKey(Schema.String),
+  chain: Schema.Array(FactoryAgentEntry),
+});
+export type FactoryAgentRoleConfig = typeof FactoryAgentRoleConfig.Type;
+
+export const FactoryAgentRetryPolicy = Schema.Struct({
+  backoff_seconds: Schema.Array(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
+  skip_backoff_on: Schema.Array(Schema.String),
+  downgrade_priority_on_speed_unavailable: Schema.Boolean,
+  circuit_breaker_threshold: Schema.Int,
+  circuit_breaker_cooldown_seconds: Schema.Number,
+});
+export type FactoryAgentRetryPolicy = typeof FactoryAgentRetryPolicy.Type;
+
+export const FactoryAgentRoutingConfig = Schema.Struct({
+  version: Schema.Int,
+  retry_policy: FactoryAgentRetryPolicy,
+  roles: Schema.Record(Schema.String, FactoryAgentRoleConfig),
+});
+export type FactoryAgentRoutingConfig = typeof FactoryAgentRoutingConfig.Type;
+
+export const FactoryProviderHealth = Schema.Struct({
+  provider_id: Schema.String,
+  status: Schema.Literals(["healthy", "throttled", "exhausted", "paused"]),
+  consecutive_failures: Schema.optionalKey(Schema.Int),
+  resets_at: Schema.NullOr(Schema.String),
+  last_error: Schema.NullOr(Schema.String),
+  alert_sent_at: Schema.NullOr(Schema.String),
+  updated_at: Schema.String,
+});
+export type FactoryProviderHealth = typeof FactoryProviderHealth.Type;
+
+export const FactoryAgentConfigSnapshot = Schema.Struct({
+  config: FactoryAgentRoutingConfig,
+  providers: Schema.Array(FactoryProviderHealth),
+  updated_at: Schema.NullOr(Schema.String),
+});
+export type FactoryAgentConfigSnapshot = typeof FactoryAgentConfigSnapshot.Type;
+
+export const FactoryProviderActionInput = Schema.Struct({
+  providerId: Schema.NonEmptyString,
+  action: Schema.Literals(["pause", "resume", "reset", "report_quota"]),
+  resets_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  error: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+export type FactoryProviderActionInput = typeof FactoryProviderActionInput.Type;
+
+export class FactoryAgentConfigError extends Schema.TaggedError<FactoryAgentConfigError>()(
+  "FactoryAgentConfigError",
+  { message: Schema.String },
+) {}
+
 export const LedgerKind = Schema.Literals([
   "charter",
   "constraint",
@@ -533,13 +597,13 @@ export const FactoryActiveAgent = Schema.Struct({
 });
 export type FactoryActiveAgent = typeof FactoryActiveAgent.Type;
 
-export const FactoryProviderHealth = Schema.Struct({
+export const FactoryBoardProviderHealth = Schema.Struct({
   providerId: Schema.String,
   status: Schema.Literals(["healthy", "throttled", "exhausted", "paused"]),
   resetsAt: Schema.NullOr(IsoDateTimeWithOffset),
   lastError: Schema.NullOr(Schema.String),
 });
-export type FactoryProviderHealth = typeof FactoryProviderHealth.Type;
+export type FactoryBoardProviderHealth = typeof FactoryBoardProviderHealth.Type;
 
 export const FactoryFounderOverride = Schema.Struct({
   requestedByTaskId: Schema.optionalKey(nullable),
@@ -628,7 +692,7 @@ export const FactoryBoard = Schema.Struct({
   sleeping: Schema.Array(FactoryTaskSnapshot),
   waitingRelease: Schema.Array(FactoryTaskSnapshot),
   ready: Schema.Array(FactoryTaskSnapshot),
-  providers: Schema.Array(FactoryProviderHealth),
+  providers: Schema.Array(FactoryBoardProviderHealth),
   founderOverrides: Schema.Array(FactoryFounderOverride),
   turnsWarnings: Schema.Array(FactoryTaskSnapshot),
   updatedAt: Schema.optionalKey(IsoDateTimeWithOffset),
@@ -721,7 +785,7 @@ export type FactoryHealth = typeof FactoryHealth.Type;
 
 export const FactoryOpsStrip = Schema.Struct({
   board: Schema.optionalKey(FactoryBoard),
-  providers: Schema.optionalKey(Schema.Array(FactoryProviderHealth)),
+  providers: Schema.optionalKey(Schema.Array(FactoryBoardProviderHealth)),
   founderOverrides: Schema.optionalKey(Schema.Array(FactoryFounderOverride)),
   factoryHealth: Schema.optionalKey(FactoryHealth),
   // A gate can precede the first worker thread. Keep those tasks addressable too.

@@ -632,6 +632,14 @@ it.effect("launches a repo-less human task in scratch without checking a worktre
           threadLaunchLayer(
             (input) =>
               Effect.sync(() => {
+                expect(input.modelSelection).toEqual({
+                  instanceId: "primary",
+                  model: "chosen",
+                  options: [
+                    { id: "tools", value: true },
+                    { id: "effort", value: "high" },
+                  ],
+                });
                 expect(input.projectId).toBe("scratch");
                 expect(input.workspaceStrategy).toEqual({ type: "root" });
                 firstLine = input.initialMessage!.text.split("\n", 1)[0]!;
@@ -654,6 +662,10 @@ it.effect("launches a repo-less human task in scratch without checking a worktre
       autonomy: "human" as const,
       lease_json: JSON.stringify({
         ...lease,
+        provider_hint: "other:model",
+        provider_chain: [
+          { provider: "primary", model: "chosen", options: { tools: true, effort: "high" } },
+        ],
         task: { ...lease.task, autonomy: "human", repo: null, project: null },
       }),
     };
@@ -968,7 +980,7 @@ it.effect(
       yield* runner.tick();
       expect(requests.findLast((r) => r.path.endsWith("/heartbeat"))?.body).toMatchObject({
         run_status: "provider_error",
-        provider_id: "main",
+        provider_id: "main:slow",
         model_id: "slow",
         error_code: "429",
         error_message: "HTTP 429 quota exceeded",

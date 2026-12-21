@@ -29,6 +29,7 @@ export type Binding = API["Proof"] & {
   lease_json: string;
   seq: number;
   pending_json: string | null;
+  provider_retry_json?: string | null;
   cursor: string;
   progress: string | null;
   diff: string | null;

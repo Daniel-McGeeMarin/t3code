@@ -90,6 +90,20 @@ export function classifyCodexManagedError(value: unknown) {
             "additionalDetails" in error ? error.additionalDetails : null,
           ].filter((message): message is string => typeof message === "string")
         : [];
+  if (
+    messages.some((message) => /\brequested_speed_unavailable\b/i.test(message)) ||
+    (typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === "requested_speed_unavailable")
+  ) {
+    return {
+      code: "REQUESTED_SPEED_UNAVAILABLE",
+      message: "The requested service tier is unavailable.",
+      usageLimit: false,
+      retryable: true,
+    } as const;
+  }
   const code =
     sharingCode(error) ??
     messages.map(sharingCode).find((code) => code !== undefined) ??

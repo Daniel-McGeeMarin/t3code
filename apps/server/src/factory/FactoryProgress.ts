@@ -53,12 +53,25 @@ export const makeLive = Effect.gen(function* () {
       checkpoint: string | null;
       provider_id: string | null;
       model_id: string | null;
+      model_json: string | null;
+      user_message_id: string | null;
+      failure_class: string | null;
+      retryable: number | null;
+      reset_at: string | null;
+      provider_retry_json: string | null;
+      exhausted_run_id: string | null;
       error_code: string | null;
       error_message: string | null;
       last_assistant_snippet: string | null;
     }>`
       SELECT r.run_id,r.status,r.completed_at,
-        coalesce(json_extract(r.payload_json,'$.providerInstanceId'),r.provider) provider_id,
+        coalesce(json_extract(r.payload_json,'$.providerInstanceId'),json_extract(r.payload_json,'$.modelSelection.instanceId'),r.provider) provider_id,
+        json_extract(r.payload_json,'$.modelSelection') model_json,
+        json_extract(r.payload_json,'$.userMessageId') user_message_id,
+        json_extract(e.payload_json,'$.failure.class') failure_class,
+        json_extract(e.payload_json,'$.failure.retryable') retryable,
+        json_extract(e.payload_json,'$.failure.resetAt') reset_at,
+        l.provider_retry_json, l.exhausted_run_id,
         json_extract(r.payload_json,'$.modelSelection.model') model_id,
         coalesce(json_extract(e.payload_json,'$.failure.code'),json_extract(e.payload_json,'$.failure.class'),
           json_extract(r.payload_json,'$.error.code')) error_code,
@@ -85,9 +98,11 @@ export const makeLive = Effect.gen(function* () {
       FROM orchestration_v2_projection_threads t LEFT JOIN orchestration_v2_projection_runs r
         ON r.run_id=(SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id
           AND ordinal>${previousRunOrdinal} ORDER BY status IN ('preparing','starting','running','waiting') DESC,ordinal DESC LIMIT 1)
+      LEFT JOIN factory_leases l ON l.thread_id=t.thread_id AND l.state='active'
       LEFT JOIN orchestration_v2_projection_turn_items e ON e.turn_item_id=(
         SELECT turn_item_id FROM orchestration_v2_projection_turn_items
         WHERE thread_id=t.thread_id AND run_id=r.run_id AND type='error'
+          AND (json_extract(r.payload_json,'$.rootNodeId') IS NULL OR json_extract(payload_json,'$.nodeId') IS json_extract(r.payload_json,'$.rootNodeId'))
         ORDER BY updated_at DESC,rowid DESC LIMIT 1)
       WHERE t.thread_id=${thread}`;
     return row;

@@ -1,4 +1,5 @@
 import { CommandId, ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import type * as Effect from "effect/Effect";
 import type { API } from "./FactoryClient.ts";
 import type { makeLive } from "./FactoryProgress.ts";
@@ -10,7 +11,7 @@ export const revocationStop = (threadId: string, leaseId: string) => ({
   reason: "Factory revoked this lease.",
 });
 
-type Run = Effect.Success<ReturnType<Effect.Success<typeof makeLive>>>;
+export type Run = Effect.Success<ReturnType<Effect.Success<typeof makeLive>>>;
 export const needsStop = (run: Run) =>
   !!run &&
   (!!run.tool ||
@@ -18,25 +19,48 @@ export const needsStop = (run: Run) =>
     ["queued", "preparing", "starting", "running", "waiting"].includes(run.status ?? ""));
 
 const providerFailure =
-  /(?:(?:^|\D)(?:429|5\d\d|5xx)(?!\d)|quota|rate[ _-]?limit|usage[ _-]?limit|resource_exhausted|too many requests|provider_error|overloaded)/iu;
+  /(?:(?:^|\D)(?:429|5\d\d|5xx)(?!\d)|quota|rate[ _-]?limit|usage[ _-]?limit|resource_exhausted|too many requests|provider_error|transport_error|requested_speed_unavailable|event stream closed unexpectedly|overloaded)/iu;
 
 // Only inspect failures from this run. Assistant prose may quote unrelated errors.
-export function facts(run: Run) {
+export function facts(
+  run: Run,
+  retry?: { attempt: number; nextAt: number; report: boolean } | null,
+  exhausted = !!run?.run_id && run.exhausted_run_id === run.run_id,
+) {
   const failed = ["error", "failed", "interrupted", "cancelled"].includes(run?.status ?? "");
   const message = failed ? (run?.error_message ?? null) : null;
   const code = failed
     ? (run?.error_code ?? message?.match(/(?:^|\D)(429|5\d\d|5xx)(?!\d)/iu)?.[1] ?? null)
     : null;
-  const provider = providerFailure.test([code, message].join(" "));
+  const provider = failed && providerFailure.test([run?.failure_class, code, message].join(" "));
+  const id =
+    run?.provider_id && run.model_id
+      ? run.provider_id + ":" + run.model_id
+      : (run?.provider_id ?? null);
+  const report = exhausted || retry?.report;
+
   return {
-    run_status: needsStop(run)
-      ? "running"
-      : provider
+    ...(retry
+      ? {
+          retry_attempt: retry.attempt,
+          retry_next_at: DateTime.formatIso(DateTime.makeUnsafe(retry.nextAt)),
+        }
+      : {}),
+    ...(exhausted ? { all_fallbacks_exhausted: true } : {}),
+    ...(report ? { failed_provider_id: id, failed_model_id: run?.model_id ?? null } : {}),
+    ...(failed && run?.reset_at ? { reset_at: run.reset_at } : {}),
+    run_status: retry
+      ? "retrying"
+      : exhausted
         ? "provider_error"
-        : !run || failed
-          ? "crashed"
-          : "idle",
-    provider_id: run?.provider_id ?? null,
+        : needsStop(run)
+          ? "running"
+          : provider
+            ? "provider_error"
+            : !run || failed
+              ? "crashed"
+              : "idle",
+    provider_id: id,
     model_id: run?.model_id ?? null,
     error_code: code,
     error_message: message,

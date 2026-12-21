@@ -8069,6 +8069,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   ) {
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
+      command.expectedLatestRunId,
       command.manualContinuationOfRunId,
       command.restartContinuationOfRunId,
       command.usageLimitContinuationOfRunId,
@@ -8121,7 +8122,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
     }
-    if (yield* isStaleQuestionWake(projection, command.messageId, command.notification)) {
+    const expected = command.expectedLatestRunId;
+    if (
+      (expected !== undefined &&
+        (projection.runs.reduce<OrchestrationV2Run | undefined>(
+          (last, run) => (!last || run.ordinal > last.ordinal ? run : last),
+          undefined,
+        )?.id !== expected ||
+          projection.thread.archivedAt !== null ||
+          projection.thread.deletedAt !== null ||
+          (yield* stopReachedRun(command, command.threadId, expected)))) ||
+      (yield* isStaleQuestionWake(projection, command.messageId, command.notification))
+    ) {
       yield* emit(
         events,
         command,

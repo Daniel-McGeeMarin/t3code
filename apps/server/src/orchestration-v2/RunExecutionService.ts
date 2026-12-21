@@ -1,6 +1,6 @@
 import { invalid } from "../factory/ThreadLedger.ts";
 import { isHumanChat } from "../factory/FactoryClaims.ts";
-import { FactoryAuthority } from "../factory/FactoryAuthority.ts";
+import { FactoryAuthority, type Authority } from "../factory/FactoryAuthority.ts";
 import * as Clock from "effect/Clock";
 import { RunLivenessSupervisor } from "./RunLivenessSupervisor.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
@@ -94,6 +94,34 @@ export interface InheritedBackgroundTurnItemRoute {
   readonly id: TurnItemId;
   readonly runId: OrchestrationV2Run["id"];
 }
+
+export const authorizeFactoryWake = Effect.fn("RunExecution.authorizeFactoryWake")(function* (
+  factory: Authority,
+  run: Pick<OrchestrationV2Run, "threadId" | "ordinal">,
+  message: Parameters<typeof isHumanChat>[0],
+) {
+  const human = isHumanChat(message);
+  const owned = yield* factory.canContinue(
+    run.threadId,
+    human
+      ? true
+      : message.scheduledTaskId
+        ? { humanFollowup: false, allowHumanResumed: true }
+        : { humanFollowup: false, continuationOrdinal: run.ordinal },
+  );
+  if (!owned) {
+    const current = yield* factory.binding(run.threadId);
+    if (!human && (current?.state === "stopped" || current?.state === "shipped")) {
+      return "cancelled" as const;
+    }
+    return yield* invalid("Factory lease lost before provider start");
+  }
+  if (human)
+    yield* factory
+      .markHumanResumed(run.threadId, run.ordinal)
+      .pipe(Effect.mapError(() => invalid("Failed to record human resume")));
+  return "start" as const;
+});
 
 type ProviderTerminalEvent = Extract<
   ProviderAdapter.ProviderAdapterV2Event,
@@ -2501,22 +2529,47 @@ export const layer: Layer.Layer<
             if (bound === true) return yield* invalid("Could not read the first Factory lease.");
             return yield* factory.requireOwned(bound);
           }
-          const followup = isHumanChat(input.message);
-          const owned = yield* factory.canContinue(
-            input.run.threadId,
-            followup
-              ? true
-              : input.message.scheduledTaskId
-                ? { humanFollowup: false, allowHumanResumed: false }
-                : { humanFollowup: false, continuationOrdinal: input.run.ordinal },
-          );
-          if (!owned) return yield* invalid("Factory lease lost before provider start");
-          if (followup)
-            yield* factory
-              .markHumanResumed(input.run.threadId, input.run.ordinal)
-              .pipe(Effect.mapError(() => invalid("Failed to record human resume")));
+          return yield* authorizeFactoryWake(factory, input.run, input.message);
         });
-        yield* Effect.andThen(shouldStart, Effect.andThen(authorized, startTurn)).pipe(
+        const permission = yield* Effect.exit(Effect.andThen(shouldStart, authorized));
+        if (Exit.isSuccess(permission) && permission.value === "cancelled") {
+          yield* Effect.logInfo("Ignoring late wake for a terminal Factory lease", {
+            runId: input.run.id,
+          });
+          yield* Fiber.interrupt(providerEventFiber);
+          yield* writeFinalRunEvents({
+            run: input.run,
+            rootNode: input.rootNode,
+            checkpointScope: input.checkpointScope,
+            providerThread: yield* Ref.get(latestProviderThread),
+            attempt: input.attempt,
+            writeIfRunCurrent: { activeAttemptId: input.attempt.id, expectedStatus: "running" },
+            openRunOwnedSubagents: yield* Ref.get(openRunOwnedSubagents),
+            terminal: {
+              type: "turn.terminal",
+              driver: input.providerThread.driver,
+              providerThreadId: input.providerThread.id,
+              providerTurnId: failedProviderTurnId,
+              runOrdinal: input.run.ordinal,
+              status: "cancelled",
+              failure: null,
+              threadDisposition: "reusable",
+            },
+            failureItemPersisted: false,
+            refreshAfterTurn,
+          }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new RunExecutionStartError({
+                  commandId: input.commandId,
+                  runId: input.run.id,
+                  cause,
+                }),
+            ),
+          );
+          return;
+        }
+        yield* Effect.andThen(permission, startTurn).pipe(
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
           Effect.tap(() =>

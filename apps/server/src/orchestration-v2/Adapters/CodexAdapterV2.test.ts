@@ -8755,6 +8755,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       expectedClass: "provider_error",
     },
     {
+      name: "speed-unavailable",
+      code: "other",
+      details: "requested_speed_unavailable",
+      notification: true,
+      expectedClass: "provider_error",
+    },
+    {
       name: "chatgpt-workspace-limit",
       code: "other",
       details: "subscription_sharing_workplace_individual_usage_limit_exceeded",
@@ -9187,6 +9194,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       assert.equal(terminal.failure.class, scenario.expectedClass);
       assert.notInclude(terminal.failure.message, "dummy-sensitive");
       assert.equal(terminal.threadDisposition, "reusable");
+      if (scenario.name === "speed-unavailable") {
+        assert.equal(terminal.failure.code, "REQUESTED_SPEED_UNAVAILABLE");
+        assert.isTrue(terminal.failure.retryable);
+      }
       if (scenario.name === "message-reset")
         assert.equal(
           terminal.failure.resetAt,

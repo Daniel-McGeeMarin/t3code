@@ -1,4 +1,6 @@
 import { routineSpan } from "@t3tools/shared/routineSpan";
+import * as Semaphore from "effect/Semaphore";
+import * as Recovery from "./FactoryProviderRecovery.ts";
 import * as Deferred from "effect/Deferred";
 import * as Schema from "effect/Schema";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -21,6 +23,7 @@ import * as Layer from "effect/Layer";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Random from "effect/Random";
 import * as Option from "effect/Option";
+import type { SqlError } from "effect/sql/SqlError";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
@@ -144,13 +147,15 @@ const withoutPriorityForNormalCodex = (
     : modelSelection;
 
 const selection = (
-  claim: Pick<Claim, "provider_hint" | "turn" | "task">,
+  claim: Pick<Claim, "provider_hint" | "provider_chain" | "turn" | "task">,
   context?: {
     readonly settings?: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">;
     readonly projectId?: ProjectId | null;
     readonly inherited?: ModelSelection;
   },
 ): Effect.Effect<ModelSelection | undefined, FactoryError> => {
+  const first = claim.provider_chain?.[0];
+  if (first) return Recovery.selection(first);
   const emergency = isEmergencyClaim(claim);
   if (!claim.provider_hint) {
     const projectId = context?.projectId ?? null;
@@ -281,6 +286,10 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
   const sql = yield* SqlClient.SqlClient;
   const { client, identity } = factory;
   const { observe, live } = yield* Progress.make;
+  const recovery = yield* Recovery.make(factory, dispatch);
+  const scope = yield* Effect.scope;
+  const timers = new Map<string, string>();
+  const locks = new Map<string, Semaphore.Semaphore>();
   const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const settingsService = yield* Effect.serviceOption(ServerSettingsService);
   const pruner = Option.isSome(config)
@@ -331,8 +340,13 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
     yield* sql`INSERT INTO factory_commands(lease_id,command_id) VALUES(${b.lease_id},${cmd.command_id})
       ON CONFLICT(lease_id,command_id) DO UPDATE SET acknowledged=0`;
   });
-  const heartbeat = Effect.fn("Factory.heartbeat")(function* (b: Binding, launchFailed = false) {
+  const heartbeat = Effect.fn("Factory.heartbeat")(function* (
+    b: Binding,
+    launchFailed = false,
+    immediate = false,
+  ) {
     let body: Heartbeat;
+    let retry: Recovery.Retry | undefined;
     if (b.pending_json) {
       body = (yield* decode(b.pending_json).pipe(
         Effect.mapError(
@@ -343,8 +357,23 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
       body.boot_generation = identity.boot_generation;
     } else {
       const claim = yield* readClaim(b);
-      const { row, cycles, diff, cursor, checkpoint } = yield* observe(b, claim.previousRunOrdinal);
-      const facts = Liveness.facts(row);
+      // A provider transition must not wait for Git. Leave the progress cursor for the next full observation.
+      const { row, cycles, diff, cursor, checkpoint } = immediate
+        ? {
+            row: yield* live(b.thread_id, claim.previousRunOrdinal),
+            cycles: [],
+            diff: b.diff,
+            cursor: b.cursor,
+            checkpoint: undefined,
+          }
+        : yield* observe(b, claim.previousRunOrdinal);
+      const plan = yield* recovery.plan(b, claim, row);
+      retry = plan.retry;
+      const facts = Liveness.facts(
+        row,
+        retry ? { ...retry, report: retry.reportSeq === b.seq + 1 } : null,
+        plan.exhaustedRunId !== null,
+      );
       const acks = yield* sql<{
         command_id: string;
       }>`SELECT command_id FROM factory_commands WHERE lease_id=${b.lease_id} AND acknowledged=0`;
@@ -366,10 +395,14 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
           ? { thread_bookmark_msg_id: claim.turn.thread_bookmark_msg_id }
           : {}),
         cycles,
-        checkpoint,
+        ...(checkpoint ? { checkpoint } : {}),
         acknowledged_commands: acks.map((a) => a.command_id),
       };
-      yield* sql`UPDATE factory_leases SET pending_json=${encodeJson(body)},cursor=${cursor},diff=${diff} WHERE lease_id=${b.lease_id}`;
+      const [stored] =
+        yield* sql`UPDATE factory_leases SET pending_json=${encodeJson(body)},cursor=${cursor},diff=${diff},
+        provider_retry_json=${plan.retryJson},exhausted_run_id=${plan.exhaustedRunId}
+        WHERE lease_id=${b.lease_id} AND state=${b.state} AND seq=${b.seq} AND pending_json IS NULL RETURNING lease_id`;
+      if (!stored) return;
     }
     yield* factory.checkOwner;
     const reply = yield* client.heartbeat(b.lease_id, body);
@@ -413,10 +446,14 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
         b.lease_id,
         (yield* Clock.currentTimeMillis) + 45000 + Math.floor((yield* Random.next) * 10001),
       );
+    if (!released && retry && !reply.commands.some((cmd) => cmd.kind === "cancel"))
+      yield* schedule(b, retry);
+    else timers.delete(b.lease_id);
   });
   const failures = new Map<string, { count: number; retryAt: number }>();
   const service = Effect.fn("Factory.serviceLease", { attributes: routineSpan })(function* (
     b: Binding,
+    force = false,
   ) {
     yield* factory.checkOwner;
     if (b.state === "revoked") {
@@ -483,10 +520,24 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
         }),
       );
     }
-    if ((next.get(b.lease_id) ?? 0) <= (yield* Clock.currentTimeMillis)) yield* heartbeat(b);
+    if (force || (next.get(b.lease_id) ?? 0) <= (yield* Clock.currentTimeMillis)) {
+      yield* heartbeat(b, false, force);
+      // Replay a previously committed sequence before reporting any newer failure.
+      if (b.pending_json && b.state === "active") {
+        const active = yield* factory.binding(b.thread_id);
+        if (
+          active?.state === "active" &&
+          active.lease_id === b.lease_id &&
+          (yield* live(active.thread_id, (yield* readClaim(active)).previousRunOrdinal))?.status ===
+            "failed"
+        )
+          yield* heartbeat(active, false, true);
+      }
+    }
   });
-  const isolated = Effect.fn("Factory.serviceOne", { attributes: routineSpan })(function* (
+  const serviceOne = Effect.fn("Factory.serviceOne", { attributes: routineSpan })(function* (
     b: Binding,
+    force = false,
   ) {
     const prior = failures.get(b.lease_id);
     if (
@@ -494,12 +545,13 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
       (prior && b.state !== "revoked" && prior.retryAt > (yield* Clock.currentTimeMillis))
     )
       return;
-    return yield* service(b).pipe(
+    return yield* service(b, force).pipe(
       Effect.tap(() => Effect.sync(() => failures.delete(b.lease_id))),
       Effect.as(true),
       Effect.catchCause((cause) =>
         Effect.gen(function* () {
           if (factory.draining()) return;
+          next.delete(b.lease_id);
           const count = (prior?.count ?? 0) + 1;
           failures.set(b.lease_id, {
             count,
@@ -529,6 +581,63 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
           }
         }).pipe(Effect.as(false)),
       ),
+    );
+  });
+  const isolated = Effect.fn("Factory.serialService")(function* (b: Binding, force = false) {
+    let lock = locks.get(b.lease_id);
+    if (!lock) {
+      lock = Semaphore.makeUnsafe(1);
+      locks.set(b.lease_id, lock);
+    }
+    return yield* lock.withPermits(1)(
+      Effect.gen(function* () {
+        const current = yield* factory.binding(b.thread_id);
+        if (
+          !current ||
+          current.lease_id !== b.lease_id ||
+          current.state === "stopped" ||
+          current.state === "shipped"
+        )
+          return;
+        return yield* serviceOne(current, force);
+      }),
+    );
+  });
+  const wake = Effect.fn("Factory.providerWake")(function* (
+    thread: string,
+    failed = true,
+  ): Effect.fn.Return<void, SqlError> {
+    if (!factory.connected()) return;
+    const current = yield* factory.binding(thread);
+    if (
+      current?.state === "active" &&
+      (failed || current.provider_retry_json) &&
+      current.environment_id === identity.environment_id
+    )
+      yield* isolated(current, true);
+  });
+  const schedule = Effect.fn("Factory.scheduleRecovery")(function* (
+    b: Binding,
+    retry: Recovery.Retry,
+  ) {
+    const remaining = retry.nextAt - (yield* Clock.currentTimeMillis);
+    if (remaining <= 0) {
+      timers.delete(b.lease_id);
+      yield* recovery.resume(b, retry);
+      return;
+    }
+    if (timers.get(b.lease_id) === retry.source) return;
+    timers.set(b.lease_id, retry.source);
+    yield* Effect.sleep(remaining).pipe(
+      Effect.andThen(
+        Effect.suspend(() => {
+          if (timers.get(b.lease_id) !== retry.source) return Effect.void;
+          timers.delete(b.lease_id);
+          return wake(b.thread_id);
+        }),
+      ),
+      Effect.catchCause((cause) => Effect.logWarning("Factory retry wake failed", { cause })),
+      Effect.forkIn(scope),
     );
   });
   factory.registerClaimTask((taskId) =>
@@ -569,6 +678,11 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
       }
       const rows = yield* factory.inventory;
       const ids = new Set(rows.map((row) => row.lease_id));
+      for (const id of locks.keys())
+        if (!ids.has(id)) {
+          locks.delete(id);
+          timers.delete(id);
+        }
       for (const leaseId of next.keys()) if (!ids.has(leaseId)) next.delete(leaseId);
       for (const id of failures.keys()) if (!ids.has(id)) failures.delete(id);
       yield* Effect.forEach(rows, (row) => isolated(row), {
@@ -634,5 +748,5 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
     ),
   );
   const loss = factory.loss;
-  return { tick, run: loss ? Effect.raceFirst(run, Deferred.await(loss)) : run };
+  return { tick, wake, run: loss ? Effect.raceFirst(run, Deferred.await(loss)) : run };
 });

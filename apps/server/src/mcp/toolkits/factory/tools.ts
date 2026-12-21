@@ -13,6 +13,12 @@ const shared = {
 };
 
 export const FactoryToolkit = Toolkit.make(
+  Tool.make("t3_factory_agents", {
+    ...shared,
+    description:
+      "Read live Factory agent chains and provider health, or resolve the available primary and fallbacks for one role or all roles.",
+    parameters: Inputs.AgentsInput,
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("t3_factory_turn_end", {
     ...shared,
     description:

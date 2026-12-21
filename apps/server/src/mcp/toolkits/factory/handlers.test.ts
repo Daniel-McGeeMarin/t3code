@@ -65,6 +65,40 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
     const path = req.url;
     requests.push({ path, auth: req.headers.authorization, body });
     const send = HttpServerResponse.jsonUnsafe;
+    if (path === "/v1/agents/config")
+      return send({
+        updated_at: null,
+        config: {
+          version: 1,
+          roles: {
+            execute: {
+              label: "Execute",
+              group: "factory",
+              chain: [
+                { provider: "primary", model: "a" },
+                { provider: "backup", model: "b", options: { tools: true } },
+              ],
+            },
+          },
+          retry_policy: {
+            backoff_seconds: [30, 300],
+            skip_backoff_on: ["usage_limit"],
+            downgrade_priority_on_speed_unavailable: true,
+            circuit_breaker_threshold: 2,
+            circuit_breaker_cooldown_seconds: 300,
+          },
+        },
+        providers: [
+          {
+            provider_id: "primary:a",
+            status: "paused",
+            resets_at: null,
+            last_error: null,
+            alert_sent_at: null,
+            updated_at: time,
+          },
+        ],
+      });
     if (path.endsWith("/reconcile"))
       return send({ draining: false, ownership_uncertain: false, leases: [] });
     if (path.endsWith("/validate"))
@@ -195,6 +229,25 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
   };
 });
 const harness = makeHarness();
+
+it.effect("reads and resolves live Factory agents from an unleased thread", () =>
+  Effect.gen(function* () {
+    const { invoke, requests } = yield* harness;
+    expect((yield* invoke("agents", { action: "read" })).structuredContent).toMatchObject({
+      config: { roles: { execute: { chain: [{ provider: "primary" }, { provider: "backup" }] } } },
+    });
+    expect(
+      (yield* invoke("agents", { action: "resolve", role: "execute" })).structuredContent,
+    ).toMatchObject({
+      primary: { provider: "backup", model: "b", options: { tools: true } },
+      fallbacks: [],
+    });
+    expect(requests.filter((r) => r.path === "/v1/agents/config").map((r) => r.auth)).toEqual([
+      "Bearer worker",
+      "Bearer worker",
+    ]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
 
 it.effect("keeps live replies in turn and binds only a waiting human reply before turn_end", () =>
   Effect.gen(function* () {

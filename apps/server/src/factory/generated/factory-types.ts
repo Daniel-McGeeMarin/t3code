@@ -4,6 +4,10 @@
  */
 
 export interface paths {
+    "/v1/agents/config": {
+        get: operations["getAgentConfig"];
+        put: operations["updateAgentConfig"];
+    };
     "/v1/tasks": {
         parameters: {
             query?: never;
@@ -1262,7 +1266,13 @@ export interface components {
             fencing_token?: components["schemas"]["Positive"];
             seq?: components["schemas"]["Count"];
             /** @enum {string} */
-            run_status: "running" | "idle" | "provider_error" | "crashed" | "stopped";
+            run_status: "running" | "idle" | "retrying" | "provider_error" | "crashed" | "stopped";
+            reset_at?: string | null;
+            all_fallbacks_exhausted?: boolean;
+            failed_provider_id?: string | null;
+            failed_model_id?: string | null;
+            retry_attempt?: number;
+            retry_next_at?: string | null;
             provider_id?: components["schemas"]["NullableText"];
             model_id?: components["schemas"]["NullableText"];
             error_code?: components["schemas"]["NullableText"];
@@ -1353,16 +1363,22 @@ export interface components {
             alarm_fire_at?: components["schemas"]["NullableTime"];
         };
         Provider: {
+            consecutive_failures?: number;
+            updated_at: string;
             provider_id: components["schemas"]["Text"];
             /** @enum {string} */
             status: "healthy" | "throttled" | "exhausted" | "paused";
-            resets_at?: components["schemas"]["NullableTime"];
-            last_error?: components["schemas"]["NullableText"];
-            alert_sent_at?: components["schemas"]["NullableTime"];
+            resets_at: components["schemas"]["NullableTime"];
+            last_error: components["schemas"]["NullableText"];
+            alert_sent_at: components["schemas"]["NullableTime"];
         };
         ProviderAction: {
             /** @enum {string} */
             action: "pause" | "resume" | "reset" | "report_quota";
+            payload?: {
+                resets_at?: components["schemas"]["NullableTime"];
+                error?: components["schemas"]["NullableText"];
+            };
             resets_at?: components["schemas"]["NullableTime"];
             error?: components["schemas"]["NullableText"];
         };
@@ -1411,7 +1427,37 @@ export interface components {
             recommended?: components["schemas"]["NullableText"];
             wait_for?: components["schemas"]["WaitFor"];
         };
+        AgentEntry: {
+            provider: string;
+            model: string;
+            options?: { [key: string]: string | boolean };
+        };
+        AgentRoleConfig: {
+            label: string;
+            group: "factory" | "review" | "workflow" | "specialist";
+            description?: string;
+            chain: components["schemas"]["AgentEntry"][];
+        };
+        AgentRetryPolicy: {
+            backoff_seconds: number[];
+            skip_backoff_on: string[];
+            downgrade_priority_on_speed_unavailable: boolean;
+            circuit_breaker_threshold: number;
+            circuit_breaker_cooldown_seconds: number;
+        };
+        AgentRoutingConfig: {
+            version: number;
+            retry_policy: components["schemas"]["AgentRetryPolicy"];
+            roles: { [key: string]: components["schemas"]["AgentRoleConfig"] };
+        };
+        AgentConfigSnapshot: {
+            config: components["schemas"]["AgentRoutingConfig"];
+            providers: components["schemas"]["Provider"][];
+            updated_at: string | null;
+        };
         ClaimResponse: {
+            provider_chain?: components["schemas"]["AgentEntry"][];
+            retry_policy?: components["schemas"]["AgentRetryPolicy"];
             lease_id: components["schemas"]["Text"];
             fencing_token: components["schemas"]["Positive"];
             attempt_num: components["schemas"]["Positive"];
@@ -1629,6 +1675,13 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getAgentConfig: {
+        responses: { 200: { content: { "application/json": components["schemas"]["AgentConfigSnapshot"] } } };
+    };
+    updateAgentConfig: {
+        requestBody: { content: { "application/json": components["schemas"]["AgentRoutingConfig"] } };
+        responses: { 200: { content: { "application/json": components["schemas"]["AgentConfigSnapshot"] } } };
+    };
     listTasks: {
         parameters: {
             query?: {

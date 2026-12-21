@@ -121,6 +121,7 @@ describe("runMigrations", () => {
         assert.deepStrictEqual(yield* runMigrations(), [
           [10006, "DropLegacyFactoryTables"],
           [10007, "ThreadRingIndex"],
+          [10008, "FactoryProviderRecovery"],
         ]);
         assert.deepStrictEqual((yield* history).slice(0, before.length), before);
         yield* checkTriggers;

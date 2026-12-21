@@ -162,6 +162,7 @@ import Migration10002 from "./Migrations/10002_FactoryLeases.ts";
 import Migration10004 from "./Migrations/10004_RecoveryIntents.ts";
 import Migration10005 from "./Migrations/10005_FactoryLeaseHumanResume.ts";
 import Migration10006 from "./Migrations/10006_DropLegacyFactoryTables.ts";
+import Migration10008 from "./Migrations/10008_FactoryProviderRecovery.ts";
 import Migration10007 from "./Migrations/10007_ThreadRingIndex.ts";
 
 // Keep upstream filenames and ids through 9999. Existing installations already
@@ -329,6 +330,7 @@ const fork = [
   [10005, "FactoryLeaseHumanResume", Migration10005],
   [10006, "DropLegacyFactoryTables", Migration10006],
   [10007, "ThreadRingIndex", Migration10007],
+  [10008, "FactoryProviderRecovery", Migration10008],
 ] as const;
 // Store incoming upstream 136–144 as -136…-144. Only the ledger key
 // differs. Apply in upstream order, never in numeric ledger-key order.

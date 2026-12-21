@@ -37,6 +37,9 @@ export const layer = McpToolAccess.toLayer(
       }),
     );
     return {
+      t3_factory_agents: McpToolAccess.actsAsCaller((input) =>
+        caller("read").pipe(Effect.andThen(service.agents(input).pipe(Effect.mapError(failure)))),
+      ),
       t3_factory_turn_end: McpToolAccess.actsAsCaller((input) =>
         Effect.gen(function* () {
           const id = yield* caller("write");

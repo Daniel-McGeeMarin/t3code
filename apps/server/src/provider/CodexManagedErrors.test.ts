@@ -1,5 +1,17 @@
 import { assert, it } from "@effect/vitest";
 import { classifyCodexManagedError } from "./CodexManagedErrors.ts";
+it("preserves retryable speed errors in notifications and terminal messages", () => {
+  for (const value of [
+    { error: { code: "requested_speed_unavailable" } },
+    { additionalDetails: "HTTP 400: requested_speed_unavailable" },
+    "requested_speed_unavailable",
+  ]) {
+    assert.deepInclude(classifyCodexManagedError(value)!, {
+      code: "REQUESTED_SPEED_UNAVAILABLE",
+      retryable: true,
+    });
+  }
+});
 it("maps streamed failures to safe actionable messages and reconnect decisions", () => {
   assert.deepEqual(
     classifyCodexManagedError({

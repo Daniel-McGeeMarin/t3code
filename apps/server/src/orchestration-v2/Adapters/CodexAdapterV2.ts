@@ -1537,6 +1537,7 @@ function withCodexManagedFailure(
         ...failure,
         message: managed.message,
         code: managed.code,
+        ...("retryable" in managed ? { retryable: managed.retryable } : {}),
         ...(managed.usageLimit ? { class: "usage_limit" } : {}),
       };
 }

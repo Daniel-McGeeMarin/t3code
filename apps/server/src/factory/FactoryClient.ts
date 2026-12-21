@@ -1,3 +1,4 @@
+import { FactoryAgentConfigSnapshot, type FactoryAgentRoutingConfig } from "@t3tools/contracts";
 import type { FactoryEmergencyPhase, FactoryTurnEnding, FactoryWaitFor } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest } from "effect/http";
@@ -105,6 +106,7 @@ export function taskWait(wait: FactoryWaitFor): API["WaitFor"] {
 }
 
 const id = encodeURIComponent;
+const decodeAgentConfig = Schema.decodeUnknownEffect(FactoryAgentConfigSnapshot);
 const isFactoryError = Schema.is(FactoryError);
 
 export type Intervention = Wire["Intervene"] & { reuse_thread?: boolean };
@@ -232,6 +234,28 @@ export class FactoryClient {
   }
   resolveFounderOverride(idValue: string, body: Wire["OverrideResolution"]) {
     return this.request<OverrideResult>(`founder-overrides/${id(idValue)}/resolve`, body);
+  }
+  private agentConfig(config?: FactoryAgentRoutingConfig) {
+    return this.request<unknown>("agents/config", config, config ? "PUT" : "GET").pipe(
+      Effect.flatMap((value) =>
+        decodeAgentConfig(value).pipe(
+          Effect.mapError(
+            (cause) =>
+              new FactoryError({
+                status: 503,
+                message: "Invalid Factory agent configuration.",
+                cause,
+              }),
+          ),
+        ),
+      ),
+    );
+  }
+  getAgentConfig() {
+    return this.agentConfig();
+  }
+  updateAgentConfig(config: FactoryAgentRoutingConfig) {
+    return this.agentConfig(config);
   }
   listProviders() {
     return this.request<Wire["ProvidersResponse"]>("providers");

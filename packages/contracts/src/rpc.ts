@@ -1,4 +1,11 @@
 import {
+  FactoryAgentConfigSnapshot,
+  FactoryAgentRoutingConfig,
+  FactoryProviderActionInput,
+  FactoryProviderHealth,
+  FactoryAgentConfigError,
+} from "./factory.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -652,6 +659,9 @@ export const WS_METHODS = {
   peerLinksThreadItem: "peerLinks.threadItem",
   peerLinksPairClient: "peerLinks.pairClient",
   peerLinksPairLink: "peerLinks.pairLink",
+  factoryGetAgentConfig: "factory.getAgentConfig",
+  factoryUpdateAgentConfig: "factory.updateAgentConfig",
+  factoryProviderAction: "factory.providerAction",
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
@@ -1148,6 +1158,23 @@ const WsPeerLinksPairLinkRpc = Rpc.make(WS_METHODS.peerLinksPairLink, {
 const WsPeerLinksAnswerRequestRpc = Rpc.make(WS_METHODS.peerLinksAnswerRequest, {
   payload: PeerLinkRequestAnswerInput,
   error: Schema.Union([PeerLinkRequestError, EnvironmentAuthorizationError]),
+});
+
+const factoryError = Schema.Union([FactoryAgentConfigError, EnvironmentAuthorizationError]);
+const WsFactoryGetAgentConfigRpc = Rpc.make(WS_METHODS.factoryGetAgentConfig, {
+  payload: Schema.Struct({}),
+  success: FactoryAgentConfigSnapshot,
+  error: factoryError,
+});
+const WsFactoryUpdateAgentConfigRpc = Rpc.make(WS_METHODS.factoryUpdateAgentConfig, {
+  payload: FactoryAgentRoutingConfig,
+  success: FactoryAgentConfigSnapshot,
+  error: factoryError,
+});
+const WsFactoryProviderActionRpc = Rpc.make(WS_METHODS.factoryProviderAction, {
+  payload: FactoryProviderActionInput,
+  success: FactoryProviderHealth,
+  error: factoryError,
 });
 
 // No in-tree caller; installed Swift TestFlight builds still request it.
@@ -2741,6 +2768,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRunStorageCleanupRpc,
   WsServerGetStorageCleanupReportRpc,
   WsServerGetDatabaseStorageRpc,
+  WsFactoryGetAgentConfigRpc,
+  WsFactoryUpdateAgentConfigRpc,
+  WsFactoryProviderActionRpc,
   WsServerGetSettingsRpc,
   WsServerReclaimDatabaseSpaceRpc,
   WsServerUpdateSettingsRpc,

@@ -363,6 +363,24 @@ describe("watchAntigravityPromptOutcome", () => {
           },
         );
       }
+      for (const [detail, code] of [
+        ["503", "SERVICE_UNAVAILABLE"],
+        ["Service Unavailable", "SERVICE_UNAVAILABLE"],
+        ["502", "BAD_GATEWAY"],
+        ["Bad Gateway", "BAD_GATEWAY"],
+        ["504", "GATEWAY_TIMEOUT"],
+        ["Gateway Timeout", "GATEWAY_TIMEOUT"],
+        ["http: server gave HTTP response to HTTPS client", "NETWORK_ERROR"],
+      ] as const) {
+        const error = errorPayload('request failed: Post "https://example.com/stream": ' + detail);
+        const outcome = yield* turn([
+          [USER_INPUT, input],
+          [PLANNER_RESPONSE, reply],
+          [ERROR_MESSAGE, error],
+        ]);
+        assert.deepInclude(outcome, { resumeWith: "continue" });
+        assert.deepInclude(outcome!.failure, { class: "transport_error", code, retryable: true });
+      }
       // Before the model answered, the turn is not auto-resumed.
       assert.deepEqual(
         yield* turn([

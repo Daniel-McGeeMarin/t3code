@@ -231,6 +231,10 @@ import * as EventSink from "./orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { projectIdentitiesDigest } from "./orchestration-v2/ShellStream.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
+import { HttpServerResponse } from "effect/http";
+import { FactoryAuthority, make as makeFactory } from "./factory/FactoryAuthority.ts";
+import { FactoryClient } from "./factory/FactoryClient.ts";
+import { serveFactory } from "./factory/factory.testkit.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ProjectEnrichment from "./project/ProjectEnrichmentService.ts";
@@ -4809,6 +4813,9 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
 );
 
 const workflowTags = [
+  WS_METHODS.factoryGetAgentConfig,
+  WS_METHODS.factoryUpdateAgentConfig,
+  WS_METHODS.factoryProviderAction,
   WS_METHODS.workflowsGet,
   WS_METHODS.workflowsAnswer,
   WS_METHODS.workflowsResume,
@@ -5015,6 +5022,70 @@ it.effect("preparing an ACP Registry agent follows the policy's allowed provider
     yield* unmanaged[WS_METHODS.serverPrepareAcpRegistryAgent]({ agentId: "example-agent" });
     assert.deepEqual(calls, ["prepare:example-agent", "prepare:example-agent"]);
   }).pipe(Effect.provide(layerWorkflowRpcTest)),
+);
+
+it.effect("Factory routing RPCs use live worker reads and operator-only writes", () =>
+  Effect.gen(function* () {
+    const requests: unknown[] = [];
+    const config = {
+      version: 1,
+      roles: {},
+      retry_policy: {
+        backoff_seconds: [30, 300],
+        skip_backoff_on: ["usage_limit"],
+        downgrade_priority_on_speed_unavailable: true,
+        circuit_breaker_threshold: 3,
+        circuit_breaker_cooldown_seconds: 300,
+      },
+    };
+    const provider = {
+      provider_id: "primary:large",
+      status: "paused" as const,
+      resets_at: null,
+      last_error: null,
+      alert_sent_at: null,
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const url = yield* serveFactory((req, body) => {
+      requests.push([
+        req.method,
+        req.url,
+        req.headers.authorization,
+        body ? JSON.parse(body) : null,
+      ]);
+      return HttpServerResponse.jsonUnsafe(
+        req.method === "POST" ? provider : { config, providers: [provider], updated_at: null },
+      );
+    });
+    const factory = yield* makeFactory(
+      new FactoryClient(url, "reader"),
+      "test",
+      1,
+      "test",
+      new FactoryClient(url, "writer"),
+    );
+    const connect = (scopes: AuthEnvironmentScope[]) =>
+      makeWorkflowClient(scopes, []).pipe(Effect.provideService(FactoryAuthority, factory));
+    const reader = yield* connect([AuthOrchestrationReadScope]);
+    assert.deepEqual((yield* reader[WS_METHODS.factoryGetAgentConfig]({})).config, config);
+    assert.equal(
+      (yield* Effect.flip(reader[WS_METHODS.factoryUpdateAgentConfig](config)))._tag,
+      "EnvironmentAuthorizationError",
+    );
+    const action = { providerId: provider.provider_id, action: "pause" as const };
+    assert.equal(
+      (yield* Effect.flip(reader[WS_METHODS.factoryProviderAction](action)))._tag,
+      "EnvironmentAuthorizationError",
+    );
+    const operator = yield* connect([AuthOrchestrationReadScope, AuthSettingsWriteScope]);
+    yield* operator[WS_METHODS.factoryUpdateAgentConfig](config);
+    assert.deepEqual(yield* operator[WS_METHODS.factoryProviderAction](action), provider);
+    assert.deepEqual(requests, [
+      ["GET", "/v1/agents/config", "Bearer reader", null],
+      ["PUT", "/v1/agents/config", "Bearer writer", config],
+      ["POST", "/v1/providers/primary%3Alarge", "Bearer writer", { action: "pause" }],
+    ]);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
 
 it.effect("a session that can only read sees a workflow run but cannot steer it", () =>

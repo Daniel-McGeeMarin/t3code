@@ -1,4 +1,5 @@
 import {
+  FactoryAgentConfigError,
   AgentToolsListError,
   GitCommandError,
   OrchestrationDispatchCommandError,
@@ -161,6 +162,7 @@ import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
+import { FactoryAuthority } from "./factory/FactoryAuthority.ts";
 import * as ThreadStages from "./factory/ThreadStages.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
@@ -2149,6 +2151,13 @@ export const layerWsRpc = (
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
+      const factory = yield* FactoryAuthority;
+      const factoryError = (cause: { message: string }) =>
+        new FactoryAgentConfigError({ message: cause.message });
+      const unavailable = Effect.fail(
+        new FactoryAgentConfigError({ message: "Factory is unavailable." }),
+      );
+      const operator = factory ? factory.operator.pipe(Effect.mapError(factoryError)) : unavailable;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const hostEnvironment = yield* HostProcess.Environment;
       const secretResolver = yield* SecretResolver.SecretResolver;
@@ -3718,6 +3727,47 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(threadHandoff.cancel(input)),
             Effect.as({}),
+          ),
+        [WS_METHODS.factoryGetAgentConfig]: () =>
+          factory
+            ? factory.client.getAgentConfig().pipe(Effect.mapError(factoryError))
+            : unavailable,
+        [WS_METHODS.factoryUpdateAgentConfig]: (config) =>
+          operator.pipe(
+            Effect.flatMap((client) =>
+              client.updateAgentConfig(config).pipe(Effect.mapError(factoryError)),
+            ),
+          ),
+        [WS_METHODS.factoryProviderAction]: ({ providerId, action, resets_at, error }) =>
+          operator.pipe(
+            Effect.flatMap((client) => {
+              const payload =
+                resets_at !== undefined || error !== undefined
+                  ? {
+                      ...(resets_at !== undefined ? { resets_at } : {}),
+                      ...(error !== undefined ? { error } : {}),
+                    }
+                  : undefined;
+              return client
+                .providerAction(providerId, {
+                  action,
+                  ...(payload ? { payload } : {}),
+                })
+                .pipe(
+                  Effect.map((row) => ({
+                    provider_id: row.provider_id,
+                    status: row.status,
+                    ...(row.consecutive_failures !== undefined
+                      ? { consecutive_failures: row.consecutive_failures }
+                      : {}),
+                    resets_at: row.resets_at ?? null,
+                    last_error: row.last_error ?? null,
+                    alert_sent_at: row.alert_sent_at ?? null,
+                    updated_at: row.updated_at ?? new Date().toISOString(),
+                  })),
+                  Effect.mapError(factoryError),
+                );
+            }),
           ),
         [WS_METHODS.serverGetSettings]: (_input) =>
           Effect.map(serverSettings.getSettings, (settings) =>
