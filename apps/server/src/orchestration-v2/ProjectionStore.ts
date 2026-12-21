@@ -1846,6 +1846,22 @@ const decodePullRequestThread = Schema.decodeUnknownEffect(
   Schema.fromJsonString(PullRequestThread),
 );
 
+// Older forks lack a snapshot. Rollback stamps completed_at, so only earlier rewinds count.
+export const forkSourceRunIdsSql = (
+  sql: SqlClient.SqlClient,
+) => sql`COALESCE(fork.fork_run_ids_json, (
+    SELECT json_group_array(run.run_id)
+    FROM orchestration_v2_projection_runs AS run
+    WHERE run.thread_id = json_extract(fork.payload_json, '$.forkedFrom.threadId')
+      AND run.ordinal <= (
+        SELECT ordinal FROM orchestration_v2_projection_runs
+        WHERE run_id = json_extract(fork.payload_json, '$.forkedFrom.runId')
+      )
+      AND NOT COALESCE(
+        run.status = 'rolled_back' AND julianday(run.completed_at) < julianday(fork.created_at), 0
+      )
+  ))`;
+
 const forkRunIdsJson = Schema.fromJsonString(Schema.Array(RunId));
 const decodeForkRunIds = Schema.decodeUnknownEffect(forkRunIdsJson);
 const encodeForkRunIds = Schema.encodeEffect(forkRunIdsJson);
@@ -9314,18 +9330,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const getForkSourceRunIds = Effect.fn("ProjectionStore.getForkSourceRunIds")(
       function* (threadId: ThreadId) {
         const rows = yield* sql<{ readonly run_ids: string }>`
-          SELECT COALESCE(fork.fork_run_ids_json, (
-            SELECT json_group_array(run.run_id)
-            FROM orchestration_v2_projection_runs AS run
-            WHERE run.thread_id = json_extract(fork.payload_json, '$.forkedFrom.threadId')
-              AND run.ordinal <= (
-                SELECT ordinal FROM orchestration_v2_projection_runs
-                WHERE run_id = json_extract(fork.payload_json, '$.forkedFrom.runId')
-              )
-              AND NOT COALESCE(
-                run.status = 'rolled_back' AND julianday(run.completed_at) < julianday(fork.created_at), 0
-              )
-          )) AS run_ids
+          SELECT ${forkSourceRunIdsSql(sql)} AS run_ids
           FROM orchestration_v2_projection_threads AS fork WHERE fork.thread_id = ${threadId}
         `;
         return yield* decodeForkRunIds(rows[0]?.run_ids ?? "[]");

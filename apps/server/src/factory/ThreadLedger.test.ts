@@ -176,6 +176,114 @@ it.effect("keeps the original constraint and artifacts when a parent revises a f
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+const projectRootRun = Effect.fnUntraced(function* (ordinal: number, text: string) {
+  const root = ThreadId.make("root");
+  const run = makeRun(root, RunId.make("run-" + ordinal), yield* DateTime.now, { ordinal });
+  yield* projectEvent(runEvent(run.id, "run.created", run));
+  yield* projectMessage(root, run.userMessageId, text, { runId: run.id });
+  return run;
+});
+
+const forkRoot = Effect.fnUntraced(function* (runId: RunId, captured: readonly RunId[] | null) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* thread("fork");
+  yield* sql`UPDATE orchestration_v2_projection_threads SET
+    payload_json=${JSON.stringify({
+      lineage: { parentThreadId: "root", relationshipToParent: "fork" },
+      forkedFrom: { type: "run", threadId: "root", runId },
+    })},
+    created_at=${yield* ThreadLedger.nowIso},
+    fork_run_ids_json=${captured === null ? null : JSON.stringify(captured)}
+    WHERE thread_id='fork'`;
+});
+
+it.effect("excludes a post-fork decision citing a visible pre-fork message", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(time));
+    yield* thread("root");
+    const ledger = yield* ThreadLedger.make;
+    const run = yield* projectRootRun(1, "Choose a version.");
+    const evidenceMessageId = run.userMessageId;
+    yield* ledger.note("root", { kind: "decision", text: "Before", evidenceMessageId });
+    yield* forkRoot(run.id, [run.id]);
+    yield* TestClock.adjust("1 second");
+    yield* ledger.note("root", { kind: "decision", text: "After", evidenceMessageId });
+    const { capsule } = yield* ledger.read("root", 0, {
+      forkId: "fork",
+      runIds: [run.id],
+      messageIds: [evidenceMessageId],
+    });
+    expect(capsule.advisoryItems.map((item) => item.text)).toEqual(["Before"]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("keeps a delegated child's binding when the source supersedes it after the fork", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* TestClock.setTime(Date.parse(time));
+    yield* thread("root");
+    const ledger = yield* ThreadLedger.make;
+    const first = yield* projectRootRun(1, "Keep v1.");
+    const original = yield* ledger.note("root", {
+      kind: "constraint",
+      text: "Keep v1.",
+      evidenceMessageId: first.userMessageId,
+    });
+    const second = yield* projectRootRun(2, "Use v2.");
+    yield* forkRoot(second.id, [first.id, second.id]);
+    yield* thread("child");
+    yield* sql`UPDATE orchestration_v2_projection_threads SET
+      payload_json='{"lineage":{"parentThreadId":"fork","relationshipToParent":"spinoff"}}'
+      WHERE thread_id='child'`;
+    yield* TestClock.adjust("1 second");
+    yield* ledger.note("root", {
+      kind: "constraint",
+      text: "Use v2.",
+      evidenceMessageId: second.userMessageId,
+      supersedes: original,
+    });
+    // The child has its own L3, the same ID as the invisible revision on the source.
+    yield* projectMessage(ThreadId.make("child"), "child-input", "Continue.");
+    yield* ledger.note("child", { kind: "decision", text: "Local decision" });
+    yield* ledger.note("child", { kind: "open", text: "Local question" });
+    expect(yield* ledger.activeBindings("root")).toContain("Use v2.");
+    const bindings = yield* ledger.activeBindings("child");
+    expect(bindings).toContain("Keep v1.");
+    expect(bindings).not.toContain("Use v2.");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("excludes runs rolled back before a historical fork without captured run IDs", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* TestClock.setTime(Date.parse(time));
+    yield* thread("root");
+    const ledger = yield* ThreadLedger.make;
+    const first = yield* projectRootRun(1, "Discard this.");
+    yield* ledger.note("root", {
+      kind: "constraint",
+      text: "Discard this.",
+      evidenceMessageId: first.userMessageId,
+    });
+    yield* sql`UPDATE orchestration_v2_projection_runs SET status='rolled_back',
+      completed_at=${time} WHERE run_id=${first.id}`;
+    yield* TestClock.adjust("1 second");
+    const second = yield* projectRootRun(2, "Keep this.");
+    yield* ledger.note("root", {
+      kind: "constraint",
+      text: "Keep this.",
+      evidenceMessageId: second.userMessageId,
+    });
+    yield* forkRoot(second.id, null);
+    yield* TestClock.adjust("1 second");
+    yield* sql`UPDATE orchestration_v2_projection_runs SET status='rolled_back',
+      completed_at=${yield* ThreadLedger.nowIso} WHERE run_id=${second.id}`;
+    const bindings = yield* ledger.activeBindings("fork");
+    expect(bindings).toContain("Keep this.");
+    expect(bindings).not.toContain("Discard this.");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("resolves delegated constraints at a fork's captured run boundary", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

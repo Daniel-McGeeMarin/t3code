@@ -7,6 +7,7 @@ import {
   type LedgerNoteInput,
 } from "@t3tools/contracts";
 import { contextBoundaryOrdinal } from "../orchestration-v2/contextBoundary.ts";
+import { forkSourceRunIdsSql } from "../orchestration-v2/ProjectionStore.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -173,42 +174,42 @@ export const make = Effect.gen(function* () {
     FROM orchestration_v2_projection_messages m LEFT JOIN orchestration_v2_projection_runs r ON m.run_id=r.run_id
     WHERE m.thread_id=${id} AND ${human} AND ${messageId === undefined ? sql`1` : sql`m.message_id=${messageId}`}
     ORDER BY m.created_at,m.rowid LIMIT 1`.pipe(Effect.map((rows) => rows[0]));
+  // Handoffs supply exact message IDs. Ancestor bindings use the captured run set.
+  // Entry IDs repeat across threads, so a transition needs a visible cause in its own thread.
+  const visibleLedger = sql`
+    visible AS (
+      SELECT l.* FROM scope s JOIN thread_ledger l ON l.thread_id=s.thread_id
+      WHERE (s.fork_id IS NULL OR julianday(l.created_at) <= julianday((
+          SELECT created_at FROM orchestration_v2_projection_threads WHERE thread_id=s.fork_id
+        )))
+        AND CASE
+          WHEN s.run_ids IS NULL THEN 1
+          WHEN s.message_ids IS NOT NULL AND l.evidence_message_id IS NOT NULL
+            THEN l.evidence_message_id IN (SELECT value FROM json_each(s.message_ids))
+          ELSE EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id=l.thread_id AND r.ordinal=l.evidence_turn
+              AND r.run_id IN (SELECT value FROM json_each(s.run_ids))
+          )
+        END
+    ), resolved AS (
+      SELECT l.*, coalesce(t.status,l.status) AS visible_status FROM visible l
+      LEFT JOIN ledger_transitions t ON t.thread_id=l.thread_id AND t.entry_id=l.id
+        AND (t.thread_id,t.cause) IN (SELECT thread_id,id FROM visible)
+    )`;
   const entries = Effect.fn("ThreadLedger.entries")(function* (
     id: string,
     history?: HandoffHistory,
   ) {
-    // A later revision must not supersede a constraint in an earlier fork. Notes without
-    // message evidence (including artifacts) belong only to the runs that produced them.
-    const source = history
-      ? sql`(
-          WITH visible AS (
-            SELECT l.* FROM thread_ledger l
-            WHERE l.thread_id=${id}
-              -- Ledger rows are admitted by their immutable producing run ordinal. A rollback
-              -- may rewrite completed_at, so timestamps cannot establish fork membership.
-              AND (
-                (l.evidence_message_id IS NOT NULL OR ${history.forkId === undefined ? sql`1` : sql`l.created_at <= (SELECT created_at FROM orchestration_v2_projection_threads WHERE thread_id=${history.forkId})`})
-                AND (
-                (l.evidence_message_id IS NULL AND l.evidence_turn IS NOT NULL AND EXISTS (
-                  SELECT 1 FROM orchestration_v2_projection_runs r
-                  WHERE r.thread_id=l.thread_id AND r.ordinal=l.evidence_turn
-                    AND r.run_id IN (SELECT value FROM json_each(${encodeJson(history.runIds)}))
-                ))
-                OR (l.evidence_message_id IS NOT NULL AND l.evidence_message_id IN
-                  (SELECT value FROM json_each(${encodeJson(history.messageIds)})))
-                )
-              )
-          )
-          SELECT l.*, coalesce(t.status,l.status) AS visible_status FROM visible l
-          LEFT JOIN ledger_transitions t ON t.thread_id=l.thread_id AND t.entry_id=l.id
-            AND t.cause IN (SELECT id FROM visible)
-        )`
-      : sql`current_thread_ledger`;
     const rows = yield* sql<{
       check_json: string | null;
-    }>`SELECT thread_id AS threadId,id,kind,text,evidence_message_id AS evidenceMessageId,evidence_turn AS evidenceTurn,basis,check_json,
-        ${history ? sql`visible_status` : sql`status`} AS status,supersedes,revisit_if AS revisitIf,created_at AS createdAt
-        FROM ${source} WHERE thread_id=${id} ORDER BY seq`;
+    }>`WITH scope(thread_id,run_ids,message_ids,fork_id) AS (
+          VALUES (${id}, ${history ? encodeJson(history.runIds) : null},
+            ${history ? encodeJson(history.messageIds) : null}, ${history?.forkId ?? null})
+        ), ${visibleLedger}
+        SELECT thread_id AS threadId,id,kind,text,evidence_message_id AS evidenceMessageId,evidence_turn AS evidenceTurn,basis,check_json,
+          visible_status AS status,supersedes,revisit_if AS revisitIf,created_at AS createdAt
+        FROM resolved ORDER BY seq`;
     return rows.map((row) =>
       decodeEntry({ ...row, check: row.check_json ? decodeFields(row.check_json) : null }),
     );
@@ -297,31 +298,21 @@ export const make = Effect.gen(function* () {
       }),
     );
   const activeBindings = Effect.fn("ThreadLedger.activeBindings")(function* (id: string) {
+    const isFork = sql`fork.fork_run_ids_json IS NOT NULL OR json_extract(fork.payload_json,'$.forkedFrom.threadId') IS NOT NULL`;
     const rows = yield* sql<{
       text: string;
-    }>`WITH RECURSIVE parents(id,depth,inherited_runs,boundary_ordinal) AS (
-      VALUES(${id},0,NULL,NULL)
+    }>`WITH RECURSIVE scope(thread_id,run_ids,message_ids,fork_id) AS (
+      VALUES(${id},NULL,NULL,NULL)
       UNION
-      SELECT json_extract(t.payload_json,'$.lineage.parentThreadId'),p.depth+1,t.fork_run_ids_json,
-        CASE WHEN t.fork_run_ids_json IS NULL THEN (
-          SELECT r.ordinal FROM orchestration_v2_projection_runs r
-          WHERE r.thread_id=json_extract(t.payload_json,'$.forkedFrom.threadId')
-            AND r.run_id=json_extract(t.payload_json,'$.forkedFrom.runId')
-        ) END
-      FROM parents p JOIN orchestration_v2_projection_threads t ON t.thread_id=p.id
-      WHERE json_extract(t.payload_json,'$.lineage.parentThreadId') IS NOT NULL
-    )
-      SELECT l.text FROM current_thread_ledger l JOIN parents p ON p.id=l.thread_id
-      WHERE l.status='active' AND l.kind='constraint' AND l.basis='human_ratified'
-        AND (
-          p.depth=0 OR p.inherited_runs IS NULL AND p.boundary_ordinal IS NULL
-          OR p.inherited_runs IS NULL AND l.evidence_turn <= p.boundary_ordinal
-          OR p.inherited_runs IS NOT NULL AND l.evidence_turn IN (
-            SELECT r.ordinal FROM orchestration_v2_projection_runs r
-            WHERE r.thread_id=l.thread_id AND r.run_id IN (SELECT value FROM json_each(p.inherited_runs))
-          )
-        )
-      ORDER BY l.created_at,l.seq`;
+      SELECT json_extract(fork.payload_json,'$.lineage.parentThreadId'),
+        CASE WHEN ${isFork} THEN ${forkSourceRunIdsSql(sql)} END,
+        NULL, CASE WHEN ${isFork} THEN fork.thread_id END
+      FROM scope s JOIN orchestration_v2_projection_threads fork ON fork.thread_id=s.thread_id
+      WHERE json_extract(fork.payload_json,'$.lineage.parentThreadId') IS NOT NULL
+    ), ${visibleLedger}
+      SELECT text FROM resolved
+      WHERE visible_status='active' AND kind='constraint' AND basis='human_ratified'
+      ORDER BY created_at,seq`;
     return rows.length
       ? "Binding human constraints\n" + rows.map((r) => "- " + r.text).join("\n") + "\n\n"
       : "";
