@@ -1,7 +1,9 @@
 import { HttpServerResponse } from "effect/http";
 import { expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as FileSystem from "effect/FileSystem";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as Layer from "effect/Layer";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -14,15 +16,20 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { OwnershipLoss } from "../serverActivation.ts";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
-import { invalid } from "./ThreadLedger.ts";
+import { invalid, nowIso } from "./ThreadLedger.ts";
 import * as TestClock from "effect/testing/TestClock";
 import * as Sqlite from "../persistence/Sqlite.ts";
+import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as EventStore from "../orchestration-v2/EventStore.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { ThreadLaunchBaseRefError } from "../orchestration-v2/ThreadLaunchService.ts";
 import * as Processes from "../processRunner.ts";
 import { ProcessRunner } from "../processRunner.ts";
@@ -33,7 +40,7 @@ import {
   type Command,
   type ReviewPolicyClaimContext,
 } from "./FactoryClient.ts";
-import { aggregate } from "./FactoryProgress.ts";
+import { aggregate, latestIso, parseGitHeadCommit } from "./FactoryProgress.ts";
 import { SessionEnvironment } from "@t3tools/provider-core/server/ProviderAdapter";
 import { sessionEnvironment } from "./FactorySession.ts";
 import * as Pull from "./FactoryPullRunner.ts";
@@ -108,6 +115,7 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
     receipt: {} as Pick<API["Ownership"], "accepted_seq" | "cancel_requested">,
     validate: "owned",
     expires: deadline,
+    heartbeatExpires: deadline,
     failHeartbeat: false,
     uncertain: false,
     noWork: false,
@@ -160,7 +168,7 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
         accepted_seq: body.seq,
         commands: control.commands,
         ...(control.released ? { task: { id: lease.task.id, state: "ready" } } : {}),
-        lease_expires_at: deadline,
+        lease_expires_at: control.heartbeatExpires,
       });
     }
     if (path.endsWith("/validate"))
@@ -220,6 +228,124 @@ const worker = Effect.gen(function* () {
       VALUES(${"turn-" + ordinal},${id},${ordinal},'codex',${status},${time},${completed},'{}')`;
   return { ...fixture, id, turn };
 });
+
+it("compares timestamps by instant and ignores malformed Git observations", () => {
+  const head = "a".repeat(64);
+  const offset = "2025-12-31T16:00:00-08:00";
+  expect(latestIso("", undefined, null, "invalid", "2025-12-31T23:59:59Z", offset)).toBe(time);
+  expect(parseGitHeadCommit(`${head} ${offset}`)).toEqual({ head, lastCommitAt: time });
+  expect(parseGitHeadCommit(`abc ${time}`)).toEqual({});
+  expect(parseGitHeadCommit(`${head} 123`)).toEqual({});
+  expect(parseGitHeadCommit("{}")).toEqual({});
+});
+
+it.effect("counts only work on the current lease, including child activity and live output", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(time));
+    const { runner, requests, sql, turn, id, control, factory } = yield* worker;
+    const hub = yield* CommandOutputHub.CommandOutputHub;
+    const runId = RunId.make("turn-1");
+    yield* turn(1, "running");
+    const beat = Effect.gen(function* () {
+      yield* runner.wake(id);
+      return requests.at(-1)!.body;
+    });
+    const advance = Effect.gen(function* () {
+      yield* TestClock.adjust("1 second");
+      return yield* nowIso;
+    });
+    expect(yield* beat).not.toHaveProperty("last_progress_at");
+    for (const streaming of [true, false]) {
+      const at = yield* advance;
+      yield* projectMessage(id, "reply", streaming ? "start" : "done", {
+        role: "assistant",
+        createdBy: "agent",
+        streaming,
+        runId,
+        updatedAt: DateTime.makeUnsafe(at),
+      });
+      expect(yield* beat).toMatchObject({ last_progress_at: at });
+    }
+
+    const itemAt = yield* advance;
+    yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+      (turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+      VALUES('cmd',${id},${runId},1,'command_execution','running',${itemAt},'{}')`;
+    expect(yield* beat).toMatchObject({ last_progress_at: itemAt });
+    const streamAt = yield* advance;
+    yield* hub.append({ threadId: id, itemId: TurnItemId.make("cmd"), chunk: "building" });
+    expect(yield* beat).toMatchObject({ last_progress_at: streamAt });
+    yield* TestClock.adjust("10 minutes");
+    yield* projectMessage(id, "nudge", "Continue", { runId, updatedAt: yield* DateTime.now });
+    for (const type of ["user_message", "error", "notification", "system_notice"]) {
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+        VALUES(${type},${id},${runId},2,${type},'completed',${yield* nowIso},'{}')`;
+    }
+    yield* runner.tick();
+    expect(requests.at(-1)?.body).toMatchObject({
+      run_status: "running",
+      last_progress_at: streamAt,
+    });
+    expect((yield* factory.binding(id))?.progress).toBe(streamAt);
+
+    const child = ThreadId.make("child");
+    const agentAt = yield* advance;
+    yield* sql`INSERT INTO orchestration_v2_projection_subagents
+      (subagent_id,thread_id,run_id,parent_node_id,provider,child_thread_id,origin,status,updated_at,payload_json)
+      VALUES('agent',${id},${runId},'node','codex',${child},'native','completed',${agentAt},'{}')`;
+    expect(yield* beat).toMatchObject({ last_progress_at: agentAt });
+    const messageAt = yield* advance;
+    yield* projectMessage(child, "child-reply", "progress", {
+      role: "assistant",
+      createdBy: "agent",
+      updatedAt: DateTime.makeUnsafe(messageAt),
+    });
+    expect(yield* beat).toMatchObject({ last_progress_at: messageAt });
+    const childAt = yield* advance;
+    yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+      (turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+      VALUES('tool',${child},1,'dynamic_tool','completed',${childAt},'{}')`;
+    expect(yield* beat).toMatchObject({ last_progress_at: childAt });
+    const captured = yield* advance;
+    yield* sql`INSERT INTO orchestration_v2_projection_checkpoints
+      (checkpoint_id,thread_id,scope_id,run_id,node_id,ordinal_within_scope,status,captured_at,payload_json)
+      VALUES('checkpoint',${id},'scope',${runId},'node',1,'captured',${captured},'{}')`;
+    expect(yield* beat).toMatchObject({ last_progress_at: captured });
+
+    yield* sql`UPDATE orchestration_v2_projection_turn_items SET status='completed' WHERE turn_item_id='cmd'`;
+    yield* sql`UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id=${runId}`;
+    const binding = (yield* factory.binding(id))!;
+    yield* factory.endTurn(binding, { ending: "sleep", duration_seconds: 30 });
+    control.claim.prior_turns = [(yield* Authority.readClaim(binding)).turn];
+    control.claim.reuse_thread = true;
+    control.claim.attempt_num++;
+    control.claimLeaseId = "next";
+    control.noWork = false;
+    yield* runner.tick();
+    expect(requests.at(-1)?.body).not.toHaveProperty("last_progress_at");
+    const requested = yield* advance;
+    yield* turn(2, "running");
+    yield* sql`UPDATE orchestration_v2_projection_runs SET requested_at=${requested} WHERE run_id='turn-2'`;
+    yield* projectMessage(id, "unscoped", "old", { role: "assistant", createdBy: "agent" });
+    yield* sql`UPDATE orchestration_v2_projection_turn_items SET updated_at=${requested} WHERE turn_item_id='cmd'`;
+    yield* TestClock.adjust("1 minute");
+    yield* runner.tick();
+    expect(requests.at(-1)?.body).toMatchObject({ run_status: "running", cycles: [] });
+    expect(requests.at(-1)?.body).not.toHaveProperty("last_progress_at");
+    const newAt = yield* advance;
+    yield* hub.append({ threadId: id, itemId: TurnItemId.make("next-cmd"), chunk: "working" });
+    expect(yield* beat).toMatchObject({ last_progress_at: newAt });
+  }).pipe(
+    Effect.provide(
+      CommandOutputHub.layer.pipe(
+        Layer.provideMerge(EventSink.layer),
+        Layer.provideMerge(Layer.merge(EventStore.layer, ProjectionStore.layer)),
+        Layer.provideMerge(Layer.merge(Sqlite.layerMemory, NodeCrypto.layerDigest)),
+      ),
+    ),
+  ),
+);
 
 it.effect("drains revoked idle leases before recounting slots", () =>
   Effect.gen(function* () {
@@ -361,6 +487,97 @@ const restartRunner = Effect.fn("FactoryTest.restart")(function* (client: Factor
   yield* factory.reconcile();
   return { factory, runner };
 });
+
+it.effect(
+  "samples the active worktree, scopes cached wakes to its path and replays both times after restart",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(time));
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const cwd = `${root}/work`;
+      const processes = yield* ProcessRunner;
+      const git = Effect.fn("FactoryTest.git")(function* (at: string, ...args: string[]) {
+        const result = yield* processes.run({
+          command: "git",
+          cwd,
+          args: ["-c", "user.name=Test", "-c", "user.email=test@example.test", ...args],
+          env: { GIT_COMMITTER_DATE: at },
+        });
+        expect(result.code, result.stderr).toBe(0);
+      });
+      yield* fs.makeDirectory(cwd);
+      yield* git(time, "init", "-b", "main");
+      yield* fs.writeFileString(`${cwd}/file`, "base");
+      yield* git(time, "add", "file");
+      yield* git(time, "commit", "-m", "base");
+      const linked = `${root}/linked`;
+      yield* git(time, "worktree", "add", "--detach", linked);
+      let calls = 0;
+      const { runner, sql, launched, requests, control, factory, client } = yield* makeSetup(
+        false,
+        1,
+        undefined,
+        {
+          run: (input: Processes.ProcessRunInput) => {
+            calls++;
+            return processes.run(input);
+          },
+        },
+      );
+      yield* runner.tick();
+      const id = launched[0]!.thread_id;
+      const setPath = (path: string | null) =>
+        sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_object('worktreePath',${path})
+        WHERE thread_id=${id}`;
+      const tick = Effect.gen(function* () {
+        yield* TestClock.adjust("1 minute");
+        yield* runner.tick();
+        return requests.at(-1)!.body;
+      });
+      yield* setPath(root);
+      expect(yield* tick).not.toHaveProperty("last_commit_at");
+      yield* setPath(cwd);
+      expect(yield* tick).toMatchObject({ last_commit_at: time });
+      const before = calls;
+      yield* runner.wake(id);
+      expect(requests.at(-1)?.body).toMatchObject({ last_commit_at: time });
+      yield* setPath(null);
+      yield* runner.wake(id);
+      expect(requests.at(-1)?.body).not.toHaveProperty("last_commit_at");
+      expect(calls).toBe(before);
+      yield* setPath(cwd);
+      yield* fs.writeFileString(`${cwd}/file`, "changed");
+      const changed = yield* tick;
+      expect(changed).toMatchObject({ last_progress_at: yield* nowIso, last_commit_at: time });
+      expect((yield* tick).last_progress_at).toBe(changed.last_progress_at);
+
+      const commitAt = yield* nowIso;
+      yield* git(commitAt, "commit", "-am", "change");
+      yield* setPath(linked);
+      expect(yield* tick).toMatchObject({ last_commit_at: time });
+      yield* setPath(cwd);
+      yield* runner.wake(id);
+      expect(requests.at(-1)?.body).not.toHaveProperty("last_commit_at");
+
+      control.failHeartbeat = true;
+      const pending = yield* tick;
+      expect(pending).toMatchObject({ last_progress_at: yield* nowIso, last_commit_at: commitAt });
+      expect(JSON.parse((yield* factory.binding(id))!.pending_json!)).toEqual(pending);
+      control.failHeartbeat = false;
+      yield* setPath(null);
+      const restart = yield* restartRunner(client);
+      yield* restart.runner.tick();
+      expect(requests.at(-1)?.body).toEqual({ ...pending, boot_generation: 2 });
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          Sqlite.layerMemory,
+          Processes.layer.pipe(Layer.provideMerge(NodeServices.layer)),
+        ),
+      ),
+    ),
+);
 
 it.effect("resumes after an accepted heartbeat loses its reply across boots", () =>
   Effect.gen(function* () {
@@ -1345,13 +1562,36 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect("reports an ordinary crash without issuing a local command", () =>
+it.effect("frees the slot on a confirmed crash even when the released lease has expired", () =>
   Effect.gen(function* () {
-    const { runner, requests, turn, commands } = yield* worker;
-    yield* turn(1, "failed", time);
-    yield* TestClock.adjust("60 seconds");
+    const { runner, requests, turn, commands, id, sql, control, factory } = yield* worker;
+    yield* turn(1, "running");
+    yield* runner.wake(id);
+    expect(requests.at(-1)?.body.run_status).toBe("running");
+    yield* sql`UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='turn-1'`;
+    yield* runner.wake(id);
+    expect(requests.at(-1)?.body.run_status).toBe("idle");
+    yield* turn(2, "failed", time);
+    yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json='{"modelSelection":{"instanceId":"codex","model":"small"}}'
+      WHERE run_id='turn-2'`;
+    yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+      (turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+      VALUES('retry',${id},'turn-2',1,'error','failed',${time},'{"failure":{"class":"transport_error","retryable":true}}')`;
+    yield* runner.wake(id);
+    expect(requests.at(-1)?.body.run_status).toBe("retrying");
+    yield* turn(3, "failed", time);
+    control.heartbeatExpires = "1969-12-31T23:59:59Z";
+    yield* runner.wake(id);
+    const crashed = requests.at(-1)!.body;
+    expect(crashed).toMatchObject({ run_status: "crashed", error_message: null });
+    expect(factory.uncertain(lease.lease_id)).toBe(true);
+    expect(yield* factory.inventory).toHaveLength(1);
+    control.released = true;
+    yield* TestClock.adjust("5 seconds");
     yield* runner.tick();
-    expect(requests.at(-1)?.body).toMatchObject({ run_status: "crashed", error_message: null });
+    expect(requests.at(-2)?.body).toEqual(crashed);
+    expect(requests.at(-1)?.path).toBe("/v1/leases/claim");
+    expect(yield* factory.inventory).toHaveLength(0);
     expect(commands).toEqual([]);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

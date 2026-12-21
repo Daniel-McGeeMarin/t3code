@@ -414,7 +414,7 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
   const sql = yield* SqlClient.SqlClient;
   const runner = yield* ProcessRunner;
   const { client, identity } = factory;
-  const { observe, live } = yield* Progress.make;
+  const { observe, live, cachedCommit, evict } = yield* Progress.make;
   const recovery = yield* Recovery.make(factory, dispatch);
   const scope = yield* Effect.scope;
   const timers = new Map<string, string>();
@@ -487,15 +487,11 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
     } else {
       const claim = yield* readClaim(b);
       // A provider transition must not wait for Git. Leave the progress cursor for the next full observation.
-      const { row, cycles, diff, cursor, checkpoint } = immediate
-        ? {
-            row: yield* live(b.thread_id, claim.previousRunOrdinal),
-            cycles: [],
-            diff: b.diff,
-            cursor: b.cursor,
-            checkpoint: undefined,
-          }
-        : yield* observe(b, claim.previousRunOrdinal);
+      const full = immediate ? undefined : yield* observe(b, claim.previousRunOrdinal);
+      const row = full ? full.row : yield* live(b.thread_id, claim.previousRunOrdinal);
+      const { cycles = [], diff = b.diff, cursor = b.cursor, checkpoint } = full ?? {};
+      const progress = full ? full.progress : Progress.latestIso(b.progress, row?.last_progress_at);
+      const lastCommitAt = full ? full.lastCommitAt : cachedCommit(b.lease_id, row?.cwd);
       const plan = yield* recovery.plan(b, claim, row);
       retry = plan.retry;
       const facts = Liveness.facts(
@@ -510,6 +506,8 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
         ...factory.fence(b),
         seq: b.seq + 1,
         ...facts,
+        ...(progress ? { last_progress_at: progress } : {}),
+        ...(lastCommitAt ? { last_commit_at: lastCommitAt } : {}),
         ...(launchFailed
           ? ({
               run_status: "crashed",
@@ -529,23 +527,25 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
       };
       const [stored] =
         yield* sql`UPDATE factory_leases SET pending_json=${encodeJson(body)},cursor=${cursor},diff=${diff},
-        provider_retry_json=${plan.retryJson},exhausted_run_id=${plan.exhaustedRunId}
+        progress=${progress},provider_retry_json=${plan.retryJson},exhausted_run_id=${plan.exhaustedRunId}
         WHERE lease_id=${b.lease_id} AND state=${b.state} AND seq=${b.seq} AND pending_json IS NULL RETURNING lease_id`;
       if (!stored) return;
     }
     yield* factory.checkOwner;
     const reply = yield* client.heartbeat(b.lease_id, body);
     yield* factory.checkOwner;
-    if (
-      reply.accepted_seq !== body.seq ||
-      !(Date.parse(reply.lease_expires_at) > (yield* Clock.currentTimeMillis)) ||
-      !Array.isArray(reply.commands)
-    )
-      return yield* invalid("Invalid Factory heartbeat receipt.");
     if (reply.task && reply.task.id !== b.factory_task_id)
       return yield* invalid("Unexpected Factory heartbeat task.");
     const released =
       body.run_status === "stopped" || !!(reply.task && reply.task.state !== "running");
+    const expires = Date.parse(reply.lease_expires_at);
+    if (
+      reply.accepted_seq !== body.seq ||
+      !Number.isFinite(expires) ||
+      (!released && expires <= (yield* Clock.currentTimeMillis)) ||
+      !Array.isArray(reply.commands)
+    )
+      return yield* invalid("Invalid Factory heartbeat receipt.");
     if (!released && !factory.draining()) {
       for (const cmd of reply.commands) {
         if (!cmd?.command_id || !cmd.reason) return yield* invalid("Incomplete Factory command.");
@@ -569,8 +569,10 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
         state=CASE WHEN ${released ? 1 : 0}=1 THEN 'stopped' ELSE state END WHERE lease_id=${b.lease_id}`;
       }),
     );
-    if (released) next.delete(b.lease_id);
-    else
+    if (released) {
+      next.delete(b.lease_id);
+      evict(b.lease_id);
+    } else
       next.set(
         b.lease_id,
         (yield* Clock.currentTimeMillis) + 45000 + Math.floor((yield* Random.next) * 10001),
@@ -828,6 +830,7 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
         if (!ids.has(id)) {
           locks.delete(id);
           timers.delete(id);
+          evict(id);
         }
       for (const leaseId of next.keys()) if (!ids.has(leaseId)) next.delete(leaseId);
       for (const id of failures.keys()) if (!ids.has(id)) failures.delete(id);

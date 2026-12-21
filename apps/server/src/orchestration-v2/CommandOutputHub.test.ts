@@ -6,7 +6,7 @@ import {
   type OrchestrationV2TurnItem,
   ProviderDriverKind,
   ProviderInstanceId,
-  type ThreadId,
+  ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
 import {
@@ -178,6 +178,26 @@ const takeFrame = (frames: Queue.Queue<OrchestrationV2CommandOutputFrame | "ende
 const layer = it.layer(layerTest);
 
 layer("CommandOutputHub", (it) => {
+  it.effect("tracks only nonempty writes and evicts the least recently active thread", () =>
+    Effect.gen(function* () {
+      const hub = yield* CommandOutputHub.CommandOutputHub;
+      const threadId = yield* seedThread;
+      const target = { threadId, itemId: ITEM_ID };
+      const activity = hub.lastActivityAt!(threadId);
+      assert.isNull(yield* activity);
+      yield* hub.append({ ...target, chunk: "started" });
+      const started = DateTime.formatIso(yield* DateTime.now);
+      yield* TestClock.adjust("1 second");
+      yield* hub.append({ ...target, chunk: "" });
+      yield* hub.finish(target);
+      assert.equal(yield* activity, started);
+      for (let i = 0; i < 256; i++) {
+        yield* hub.append({ ...target, threadId: ThreadId.make("other-" + i), chunk: "." });
+      }
+      assert.isNull(yield* activity);
+    }),
+  );
+
   it.effect(
     "a late subscriber gets the running tail, then live appends, then the final output",
     () =>

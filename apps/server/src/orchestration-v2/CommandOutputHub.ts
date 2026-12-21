@@ -4,6 +4,7 @@ import {
   type OrchestrationV2CommandOutputFrame,
   type OrchestrationV2SubscribeCommandOutputInput,
   type OrchestrationV2TurnItem,
+  type ThreadId,
 } from "@t3tools/contracts";
 import {
   appendTerminalOutputScreen,
@@ -18,6 +19,7 @@ import { commandItemOutput } from "@t3tools/shared/commandOutput";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
@@ -38,6 +40,7 @@ const COMMAND_OUTPUT_REPLACE_INTERVAL_MS = 500;
 const COMMAND_OUTPUT_MAX_APPEND_CHARS = 16 * 1024;
 /** Evict the least recently written command beyond this limit. */
 const MAX_LIVE_COMMANDS = 64;
+const MAX_ACTIVE_THREADS = 256;
 /** Retain finished tails for settlements that omit output. */
 const MAX_FINISHED_COMMANDS = 16;
 const MAX_FINAL_SOURCE_CHARS = TERMINAL_OUTPUT_TAIL_CHARS * 4;
@@ -53,6 +56,7 @@ interface Subscriber {
 export type CommandOutputTarget = OrchestrationV2SubscribeCommandOutputInput;
 
 export interface CommandOutputHubShape {
+  readonly lastActivityAt?: (threadId: ThreadId) => Effect.Effect<string | null>;
   readonly append: (
     input: CommandOutputTarget & { readonly chunk: string; readonly replace?: boolean | undefined },
   ) => Effect.Effect<void>;
@@ -120,6 +124,12 @@ export const make = Effect.gen(function* () {
   const tails = new Map<string, TerminalOutputScreenState>();
   const finished = new Map<string, TerminalOutputScreenState>();
   const subscribers = new Map<string, Set<Subscriber>>();
+  const activity = new Map<string, number>();
+  const lastActivityAt = (threadId: ThreadId) =>
+    Effect.sync(() => {
+      const ms = activity.get(threadId);
+      return ms === undefined ? null : DateTime.formatIso(DateTime.makeUnsafe(ms));
+    });
 
   const wakeAll = (key: string, chunk: string, replace = false) =>
     Effect.forEach(
@@ -142,25 +152,30 @@ export const make = Effect.gen(function* () {
       { discard: true },
     );
 
-  const append: CommandOutputHubShape["append"] = ({ chunk, replace, ...target }) =>
-    Effect.suspend(() => {
-      if (chunk.length === 0) return Effect.void;
-      const key = commandKey(target);
-      const tail = appendTerminalOutputScreen(
-        replace === true
-          ? EMPTY_TERMINAL_OUTPUT_SCREEN
-          : (tails.get(key) ?? EMPTY_TERMINAL_OUTPUT_SCREEN),
-        chunk,
-      );
-      setBounded(tails, key, tail, MAX_LIVE_COMMANDS, (oldest) => {
-        // Eviction invalidates viewers' state; resync on their next frame.
-        for (const subscriber of subscribers.get(oldest) ?? []) {
-          subscriber.needsReplace = true;
-          subscriber.pendingAppend = "";
-        }
-      });
-      return wakeAll(key, chunk, replace === true);
+  // A busy command can emit thousands of chunks within one provider span.
+  const append = Effect.fnUntraced(function* ({
+    chunk,
+    replace,
+    ...target
+  }: Parameters<CommandOutputHubShape["append"]>[0]) {
+    if (chunk.length === 0) return;
+    setBounded(activity, target.threadId, yield* Clock.currentTimeMillis, MAX_ACTIVE_THREADS);
+    const key = commandKey(target);
+    const tail = appendTerminalOutputScreen(
+      replace === true
+        ? EMPTY_TERMINAL_OUTPUT_SCREEN
+        : (tails.get(key) ?? EMPTY_TERMINAL_OUTPUT_SCREEN),
+      chunk,
+    );
+    setBounded(tails, key, tail, MAX_LIVE_COMMANDS, (oldest) => {
+      // Eviction invalidates viewers' state; resync on their next frame.
+      for (const subscriber of subscribers.get(oldest) ?? []) {
+        subscriber.needsReplace = true;
+        subscriber.pendingAppend = "";
+      }
     });
+    yield* wakeAll(key, chunk, replace === true);
+  });
 
   const finish: CommandOutputHubShape["finish"] = (target) =>
     Effect.sync(() => {
@@ -326,7 +341,7 @@ export const make = Effect.gen(function* () {
       return tail === undefined ? item : { ...item, output: formatTerminalOutput(tail).text };
     });
 
-  return CommandOutputHub.of({ append, finish, subscribe, withLiveOutput });
+  return CommandOutputHub.of({ append, finish, subscribe, withLiveOutput, lastActivityAt });
 });
 
 export const layer: Layer.Layer<
