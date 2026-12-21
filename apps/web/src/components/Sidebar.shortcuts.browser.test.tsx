@@ -49,6 +49,8 @@ import {
   threadId,
   threads,
 } from "../../test/focusFixture";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { closeThreadFind, useThreadFindStore } from "./chat/threadFindStore";
 import { openCommandPalette } from "../commandPaletteBus";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentSession } from "../state/session";
@@ -1434,15 +1436,20 @@ it("focuses graph search with slash, shows direct matches first and restores the
   await userEvent.keyboard("/");
   await expect.element(input).toHaveFocus();
   const count = () => screen.container.querySelectorAll("[data-task-node]").length;
+  const board = count();
+  expect(board).toBeGreaterThan(1);
   await userEvent.keyboard("release gates");
   await vi.waitFor(() => expect(count()).toBe(1));
   const viewport = screen.container.querySelector<HTMLElement>("[data-task-viewport]")!;
   const result = button("Release controls");
   await expect.element(result).toBeVisible();
   expect(viewport.scrollTop).toBe(0);
+  // In the box a slash is a character, and punctuation never hides a match.
   await userEvent.keyboard("/");
   await expect.element(input).toHaveValue("release gates/");
-  expect(viewport.textContent).toContain("No tasks match this view.");
+  expect(count()).toBe(1);
+  await input.fill("release zzqx");
+  await vi.waitFor(() => expect(viewport.textContent).toContain("No tasks match this view."));
   expect(count()).toBe(0);
   await input.fill("shared build");
   await expect.element(button("Shared build cache")).toBeVisible();
@@ -1453,7 +1460,72 @@ it("focuses graph search with slash, shows direct matches first and restores the
   await expect.element(page.getByRole("complementary", { name: "Task inspector" })).toBeVisible();
   await button("Clear search").click();
   await expect.element(input).toHaveValue("");
-  await vi.waitFor(() => expect(count()).toBe(14));
+  await vi.waitFor(() => expect(count()).toBe(board));
+});
+
+it("finds a Factory task by what was said in its chat and opens that chat at the message from the search box", async () => {
+  using _find = { [Symbol.dispose]: closeThreadFind };
+  const { focusApi, state } = graphApi();
+  const chat = threads[1]!.id;
+  const searches: string[] = [];
+  await using screen = await openFocus(268, {
+    focusApi: async (request) => {
+      const { pathname, searchParams } = new URL(request.url);
+      if (!pathname.endsWith("/graph/search")) return focusApi(request);
+      const query = searchParams.get("q") ?? "";
+      searches.push(query);
+      // No field of the task holds the word. Only the server, which reads the chats, can find it.
+      const hit = query === "failback";
+      return Response.json({
+        environmentId,
+        items: hit ? state.graph.nodes.filter((node) => node.id === "docs") : [],
+        ...(hit
+          ? {
+              matches: {
+                docs: {
+                  source: "user",
+                  label: "You",
+                  snippet: "Write the failback steps down first.",
+                  threadId: chat,
+                  environmentId,
+                  messageId: "message-failback",
+                  messageCreatedAt: "2026-12-14T16:00:00Z",
+                  quality: 1,
+                  hits: 1,
+                },
+              },
+            }
+          : {}),
+        total: hit ? 1 : 0,
+        nextCursor: null,
+        query,
+      });
+    },
+  });
+  await openGraph();
+  const input = page.getByRole("searchbox", { name: "Search tasks…" });
+  await userEvent.keyboard("/");
+  await expect.element(input).toHaveFocus();
+  await userEvent.keyboard("failback");
+  await expect.element(page.getByRole("group", { name: "Matched in chat" })).toBeVisible();
+  const viewport = screen.container.querySelector<HTMLElement>("[data-task-viewport]")!;
+  expect(viewport.querySelector("[data-search-hint]")?.textContent).toBe(
+    "You: Write the failback steps down first.",
+  );
+  expect(searches).toEqual(["failback"]);
+  expect(viewport.querySelector("[data-search-active]")?.getAttribute("data-task-card")).toBe(
+    "docs",
+  );
+  expect(viewport.querySelector("[data-search-hint] mark")?.textContent).toBe("failback");
+  await expect.element(input).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${chat}`),
+  );
+  expect(useThreadFindStore.getState()).toMatchObject({
+    threadKey: scopedThreadKey({ environmentId, threadId: chat }),
+    query: "failback",
+  });
 });
 
 it("opens the task timeline by keyboard, traces both directions, filters and returns to the thread", async () => {

@@ -56,12 +56,21 @@ import {
   deadlineEpoch,
   lineupState,
   ownerFilterOf,
+  searchMatchesFor,
   type Card,
   type Deadline,
   type Entry,
   type Flow,
   type FlowFilter,
+  type SearchHit,
+  type SearchMatches,
 } from "./taskGraphFlow";
+import {
+  FactorySearchExcerptLine,
+  factorySearchExcerptLabel,
+  SearchHighlight,
+} from "./factory-search-match";
+import { factoryHistoryLabels as searchLabels, factorySearchExcerpt } from "./factoryHistory";
 import {
   FactoryHealthSheet,
   FactoryStrip,
@@ -79,6 +88,16 @@ import type { FactoryLineupControls } from "./useFactoryRoster";
 export type Creation =
   | { kind: "create"; domain: TaskDomain }
   | { kind: "attach_child" | "add_followup"; parent: Task; domain: TaskDomain };
+
+/** The server's search of linked chats and ledger decisions, for the query it last answered. */
+export interface GraphSearchState {
+  readonly matches: SearchMatches;
+  readonly loading: boolean;
+  /** The query `matches` answers, which trails the typed one while a request is out. */
+  readonly query: string;
+  /** Loads the next page of server results, when there is one. */
+  readonly more?: (() => void) | null;
+}
 
 export interface GraphActions {
   readonly environmentId: EnvironmentId;
@@ -437,6 +456,7 @@ interface CardHandlers {
   readonly pick: (id: string) => void;
   readonly chat: (task: Task) => void;
   readonly toggleLineup: (task: Task) => void;
+  readonly open: (ref: ScopedThreadRef) => void;
 }
 
 function ChatButton({
@@ -519,8 +539,11 @@ function TaskCard({
   busy,
   handlers,
   clusterColor,
+  hit,
 }: {
   card: Card;
+  /** What a search matched on this card. */
+  hit?: SearchHit | undefined;
   band: TaskBand;
   now: string;
   index: GraphIndex;
@@ -561,6 +584,35 @@ function TaskCard({
         : task.kind === "incident"
           ? "flame"
           : null;
+  const excerpt = hit ? factorySearchExcerpt(hit.hint, hit.serverMatch) : undefined;
+  // A hit inside a chat opens that chat, which can be an earlier turn than the task's current one.
+  const matchedThread =
+    excerpt && excerpt.source !== "field" && hit?.serverMatch?.threadId
+      ? {
+          environmentId: hit.serverMatch.environmentId ?? handlers.environmentId,
+          threadId: hit.serverMatch.threadId,
+        }
+      : null;
+  const matchRow =
+    excerpt && matchedThread ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${searchLabels.openMatchedChat}: ${title}`}
+        accessibilityHint={factorySearchExcerptLabel(excerpt)}
+        className="min-h-[44px] flex-row items-center gap-2 pr-3 pl-3.5 active:bg-secondary"
+        onPress={() => handlers.open(matchedThread)}
+      >
+        <SymbolView name="bubble.left" size={13} tintColorClassName="accent-foreground-muted" />
+        <FactorySearchExcerptLine excerpt={excerpt} className="min-w-0 flex-1" />
+        <SymbolView name="chevron.right" size={11} tintColorClassName="accent-foreground-muted" />
+      </Pressable>
+    ) : null;
+  const matchLine =
+    excerpt && !matchedThread ? <FactorySearchExcerptLine excerpt={excerpt} /> : null;
+  const titleClassName = cn(
+    "text-[15px] leading-5 font-t3-bold text-foreground",
+    band === "blocked" && "text-foreground-muted",
+  );
   const inLineup = slot === "in";
   const opens = Math.max(task.unlocksCount, card.downstream.length);
   const urgent = deadline === "overdue" || deadline === "due_soon";
@@ -617,36 +669,46 @@ function TaskCard({
         />
       ) : null}
       {done ? (
-        <View className="min-h-[44px] flex-row items-center gap-2 pl-3.5 pr-2">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={task.title}
-            className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 active:opacity-60"
-            onPress={() => handlers.pick(task.id)}
-          >
-            <SymbolView
-              name="checkmark"
-              size={13}
-              tintColorClassName="accent-adaptive-emerald-700-300"
-            />
-            <View className="min-w-0 flex-1 gap-1 py-1">
-              <Text numberOfLines={1} className="text-sm text-foreground">
-                {title}
+        <>
+          <View className="min-h-[44px] flex-row items-center gap-2 pl-3.5 pr-2">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={[task.title, excerpt && factorySearchExcerptLabel(excerpt)]
+                .filter(Boolean)
+                .join(" · ")}
+              className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 active:opacity-60"
+              onPress={() => handlers.pick(task.id)}
+            >
+              <SymbolView
+                name="checkmark"
+                size={13}
+                tintColorClassName="accent-adaptive-emerald-700-300"
+              />
+              <View className="min-w-0 flex-1 gap-1 py-1">
+                <Text numberOfLines={1} className="text-sm text-foreground">
+                  <SearchHighlight
+                    text={title}
+                    ranges={hit?.ranges}
+                    className="text-sm text-foreground"
+                  />
+                </Text>
+                {run ? <TurnProgress task={run} /> : null}
+                {matchLine}
+              </View>
+              <Text className="shrink-0 text-xs tabular-nums text-foreground-muted">
+                {focusTime(task.doneAt ?? task.updatedAt, true)}
               </Text>
-              {run ? <TurnProgress task={run} /> : null}
-            </View>
-            <Text className="shrink-0 text-xs tabular-nums text-foreground-muted">
-              {focusTime(task.doneAt ?? task.updatedAt, true)}
-            </Text>
-          </Pressable>
-          <ChatButton
-            entry={card}
-            band={band}
-            readOnly={readOnly}
-            busy={busy}
-            chat={handlers.chat}
-          />
-        </View>
+            </Pressable>
+            <ChatButton
+              entry={card}
+              band={band}
+              readOnly={readOnly}
+              busy={busy}
+              chat={handlers.chat}
+            />
+          </View>
+          {matchRow}
+        </>
       ) : (
         <>
           <Pressable
@@ -660,6 +722,7 @@ function TaskCard({
                 ? runLabel(run)
                 : taskStatusLabel(task, { phase, blockers: card.blockers.length }, m),
               run?.humanQuestion,
+              excerpt && factorySearchExcerptLabel(excerpt),
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -693,24 +756,26 @@ function TaskCard({
             {deadline && task.deadlineAt ? (
               <DeadlinePill at={task.deadlineAt} kind={deadline} now={now} />
             ) : null}
-            <Text
-              numberOfLines={2}
-              className={cn(
-                "text-[15px] leading-5 font-t3-bold text-foreground",
-                band === "blocked" && "text-foreground-muted",
-              )}
-            >
-              {title}
+            <Text numberOfLines={2} className={titleClassName}>
+              <SearchHighlight
+                text={title}
+                ranges={hit?.ranges}
+                className={titleClassName}
+                highlightClassName="text-primary-text"
+              />
             </Text>
             {run ? <TurnProgress task={run} /> : null}
+            {matchLine}
             {escalated ? (
               <TaskAsk task={task} teammateName={owner} />
-            ) : card.preview ? (
+            ) : card.preview && !excerpt ? (
+              // The excerpt already says why this card is here, so it takes the preview's place.
               <Text numberOfLines={2} className="text-xs leading-[17px] text-foreground-muted">
                 {card.preview}
               </Text>
             ) : null}
           </Pressable>
+          {matchRow}
           {card.blockers.length ? (
             <View
               accessibilityLabel={gt`Waiting on`}
@@ -989,7 +1054,19 @@ type Row =
       readonly priority: string;
       readonly count: number;
     }
-  | { readonly kind: "card"; readonly key: string; readonly band: TaskBand; readonly card: Card };
+  | {
+      readonly kind: "matches";
+      readonly key: string;
+      readonly group: "direct" | "content";
+      readonly count: number;
+    }
+  | {
+      readonly kind: "card";
+      readonly key: string;
+      readonly band: TaskBand;
+      readonly card: Card;
+      readonly hit?: SearchHit;
+    };
 
 // The phone reads top down from what can move now. History closes the list instead of opening it.
 const bandOrder: readonly TaskBand[] = ["frontier", "blocked", "parked", "completed"];
@@ -1005,7 +1082,10 @@ export function TaskGraphTimeline({
   refreshing,
   machines,
   onMachine,
+  searchState,
 }: {
+  /** Chat and ledger hits for the search query. Without it the search covers task fields only. */
+  searchState?: GraphSearchState | undefined;
   data: FactoryGraphResponse;
   index: GraphIndex;
   actions: GraphActions;
@@ -1031,7 +1111,14 @@ export function TaskGraphTimeline({
   const nowMs = useNowMinuteMs();
   const now = new Date(nowMs).toISOString();
   // Countdown text ticks each minute. The layout only changes when a deadline crosses a boundary.
-  const flow = buildFlow(data, index, filter, deadlineEpoch(index, nowMs));
+  const flow = buildFlow(
+    data,
+    index,
+    filter,
+    deadlineEpoch(index, nowMs),
+    searchMatchesFor(searchState?.matches, searchState?.query, filter.query),
+    nowMs,
+  );
   const [closed, setClosed] = useState<Readonly<Partial<Record<TaskBand, boolean>>>>({
     parked: true,
     completed: true,
@@ -1110,10 +1197,20 @@ export function TaskGraphTimeline({
     pick: actions.pick,
     chat: (task) => void chat(task),
     toggleLineup,
+    open: (ref) => actions.open(ref),
   };
 
   const rows: Row[] = [];
-  for (const band of bandOrder) {
+  // A search lists its matches by relevance, so a finished or low-priority task can lead.
+  const results = searching ? flow.searchResults : undefined;
+  for (const group of results ? (["direct", "content"] as const) : []) {
+    const hits = results![group];
+    if (!hits.length) continue;
+    rows.push({ kind: "matches", key: "matches-" + group, group, count: hits.length });
+    for (const hit of hits)
+      rows.push({ kind: "card", key: hit.card.task.id, band: hit.band, card: hit.card, hit });
+  }
+  for (const band of results ? [] : bandOrder) {
     const section = flow.sections.find((candidate) => candidate.band === band);
     if (!section) continue;
     rows.push({ kind: "section", key: "section-" + band, band, count: section.count });
@@ -1134,7 +1231,16 @@ export function TaskGraphTimeline({
   }
 
   const busy = actions.disabled && !readOnly;
-  const extra = { now, closed, roster: lineup.roster, readOnly, busy, searching, filter };
+  const extra = {
+    now,
+    closed,
+    roster: lineup.roster,
+    readOnly,
+    busy,
+    searching,
+    filter,
+    searchState,
+  };
   const sectionNames: Record<TaskBand, string> = {
     frontier: gt({ context: "task graph section: work that can run now" })`Now`,
     blocked: gt({ context: "task graph section: work waiting on other tasks" })`Downstream`,
@@ -1327,6 +1433,11 @@ export function TaskGraphTimeline({
             value={query}
             onChangeText={(text) => onFilter({ ...filter, query: text })}
           />
+          {searching && searchState?.loading ? (
+            <View accessibilityLabel={searchLabels.searching} className="shrink-0 px-1">
+              <AppActivityIndicator size="small" />
+            </View>
+          ) : null}
           {readOnly ? (
             <Text className="shrink-0 text-xs text-foreground-muted">{gt`Read only`}</Text>
           ) : null}
@@ -1348,11 +1459,13 @@ export function TaskGraphTimeline({
         ListEmptyComponent={
           <View className="items-center gap-3 p-5">
             <Text className="text-center text-sm text-foreground-muted">
-              {filtered
-                ? gt`No tasks match these filters.`
-                : factory
-                  ? gt`No Factory tasks here yet.`
-                  : gt`No Personal goals or tasks here yet.`}
+              {searching && searchState?.loading
+                ? searchLabels.searching
+                : filtered
+                  ? gt`No tasks match these filters.`
+                  : factory
+                    ? gt`No Factory tasks here yet.`
+                    : gt`No Personal goals or tasks here yet.`}
             </Text>
             {filtered ? (
               <Button
@@ -1382,7 +1495,34 @@ export function TaskGraphTimeline({
             ) : null}
           </View>
         }
+        ListFooterComponent={
+          results && searchState?.more ? (
+            <View className="items-center p-3">
+              <Button size="compact" label={searchLabels.showMore} onPress={searchState.more} />
+            </View>
+          ) : null
+        }
         renderItem={({ item }) => {
+          if (item.kind === "matches")
+            return (
+              <View
+                accessibilityRole="header"
+                className="mt-1 min-h-[44px] flex-row items-center gap-2 px-4"
+              >
+                <SymbolView
+                  name={item.group === "direct" ? "magnifyingglass" : "bubble.left"}
+                  size={15}
+                  tintColorClassName={
+                    item.group === "direct" ? "accent-primary" : "accent-foreground-muted"
+                  }
+                />
+                <Text className="text-sm font-t3-bold text-foreground">
+                  {item.group === "direct" ? searchLabels.bestMatches : searchLabels.matchedInChat}
+                </Text>
+                <Text className="text-xs tabular-nums text-foreground-muted">{item.count}</Text>
+                <View className="h-px min-w-0 flex-1 bg-border" />
+              </View>
+            );
           if (item.kind === "section") {
             const open = !closed[item.band] || hunting;
             return (
@@ -1451,6 +1591,7 @@ export function TaskGraphTimeline({
           return (
             <TaskCard
               card={item.card}
+              hit={item.hit}
               band={item.band}
               now={now}
               index={index}

@@ -8,15 +8,19 @@ import {
   type FactoryGraphAction,
   type FactoryGraphResponse,
   type FactoryHealth,
+  type FactoryTaskSearchMatch,
   type FactoryTaskSnapshot,
   type FactoryTurn,
+  type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../../test/render";
-import type { GraphCommands } from "../GraphControls";
+import { closeThreadFind, useThreadFindStore } from "../../chat/threadFindStore";
+import { GraphSearch, GraphSearchContext, TaskPicker, type GraphCommands } from "../GraphControls";
 import { FilterBar, TrashBin } from "./Controls";
 import type { AstraGraphViewProps } from "./AstraGraphView";
 import { factoryStats } from "./factory";
@@ -30,7 +34,8 @@ import {
 } from "./FactoryControls";
 import { FactoryStrip } from "./FactoryStrip";
 import { FleetBanner } from "./FleetBanner";
-import { buildFlow, type AstraFilter } from "./flow";
+import { openFactorySearchResult, useSearchCursor } from "./FactorySearchMatch";
+import { buildFlow, domainFilter, type AstraFilter } from "./flow";
 import { FounderOverrideCard } from "./FounderOverrides";
 import { RunStateBadge, TurnsBadge, TurnTimeline } from "./TaskRun";
 import { FactoryList } from "./FactoryList";
@@ -808,8 +813,12 @@ it("restores section choices across remounts, reveals search matches and reopens
   await userEvent.click(needs());
   await userEvent.click(done());
   await screen.rerender(<div />);
+  // A search lists by relevance. The groups and their saved choices return when it ends.
   await screen.rerender(list(raised.title));
-  await expect.element(needs()).toHaveAttribute("aria-expanded", "true");
+  await expect
+    .element(screen.getByRole("group", { name: "Tasks" }).getByRole("article"))
+    .toHaveAttribute("data-task-card", "raised");
+  expect(screen.container.querySelector("[data-board-group]")).toBeNull();
   await screen.rerender(list());
   await expect.element(needs()).toHaveAttribute("aria-expanded", "false");
   await expect.element(done()).toHaveAttribute("aria-expanded", "true");
@@ -897,4 +906,389 @@ it("makes the main revert explicit and forwards the custom repair instructions",
     reason: "Regression",
     brief: "Add a regression test.",
   });
+});
+
+const board: AstraFilter = {
+  allOwners: false,
+  coreOnly: false,
+  includeParked: true,
+  domainScope: "factory",
+};
+const seats = {
+  size: 2,
+  filled: 0,
+  emptySlots: 2,
+  keys: new Set<string>(),
+  offKeys: new Set<string>(),
+};
+const marked = (root: Element | null) =>
+  [...(root?.querySelectorAll("mark") ?? [])].map((mark) => mark.textContent).join(" ");
+const cards = (root: ParentNode, selector = "[data-search-result]") =>
+  [...root.querySelectorAll(selector)].map((card) => card.getAttribute("data-task-card"));
+
+const keyThread = ThreadId.make("thread-keys");
+const keyTasks = [
+  task("asked", { title: "Harden the release pipeline" }),
+  task("answered", { title: "Restart stuck workers" }),
+  task("named", { title: "Signing key rotation", autonomy: "human" }),
+  task("decided", { title: "Quarterly security review" }),
+  task("other", { title: "Unrelated cleanup" }),
+];
+const keyMatches: Record<string, FactoryTaskSearchMatch> = {
+  asked: {
+    source: "user",
+    label: "You",
+    snippet: "Please rotate the signing key before Friday.",
+    threadId: keyThread,
+    environmentId,
+    messageId: "message-7",
+    messageCreatedAt: stamp,
+    quality: 1.25,
+    hits: 2,
+  },
+  answered: {
+    source: "assistant",
+    label: "Assistant",
+    snippet: "I rotated the signing key and restarted the workers.",
+    threadId: ThreadId.make("thread-answer"),
+    environmentId,
+    messageCreatedAt: stamp,
+  },
+  decided: {
+    source: "ledger",
+    label: "Decision",
+    snippet: "Rotate the signing key every month.",
+    threadId: ThreadId.make("thread-ledger"),
+    environmentId,
+    messageCreatedAt: stamp,
+  },
+};
+
+it("ranks search results by relevance and shows each task's state, the matched words and why it matched", async () => {
+  const data = graph([
+    task("tidy", {
+      title: "Tidy the build cache",
+      description: "Follow the rollout checklist before merging.",
+      autonomy: "human",
+    }),
+    raised,
+    task("shipped", {
+      title: "Rollout checklist",
+      state: "done",
+      status: "done",
+      doneAt: stamp,
+      doneOutcome: "merged",
+    }),
+  ]);
+  const index = graphIndex(data);
+  const list = (query: string) => {
+    const filter = { ...board, query };
+    return (
+      <FactoryList
+        flow={buildFlow(data, index, filter, Date.parse(stamp), undefined, {}, Date.parse(stamp))}
+        filter={filter}
+        selected={null}
+        commands={commands().commands}
+        now={stamp}
+        pick={vi.fn()}
+        onOpenChat={vi.fn()}
+        roster={seats}
+        reset={vi.fn()}
+        toggleLineup={vi.fn()}
+      />
+    );
+  };
+  await using screen = await render(list("rollout checklist"));
+  const card = (id: string) => screen.container.querySelector(`[data-task-card="${id}"]`)!;
+  // The finished task named exactly that leads, ahead of open work that only mentions it.
+  await expect.element(screen.getByRole("group", { name: "Tasks" })).toBeVisible();
+  expect(screen.container.querySelector("[data-search-section] h2")!.textContent).toBe("Tasks2");
+  expect(cards(screen.container)).toEqual(["shipped", "tidy"]);
+  expect(screen.container.querySelector("[data-board-group]")).toBeNull();
+  expect(screen.getByRole("group", { name: "Matched in chat" }).query()).toBeNull();
+  expect(marked(card("shipped").querySelector("bdi")).replaceAll(" ", "")).toBe("Rolloutchecklist");
+  expect(card("shipped").querySelector("[data-search-state]")!.textContent).toBe("Done");
+  expect(card("shipped").querySelector("[data-done-outcome]")!.textContent).toBe("Merged");
+  expect(card("shipped").querySelector("[data-search-hint]")).toBeNull();
+  // A match outside the title says where it is.
+  const brief = card("tidy").querySelector('[data-search-hint="description"]')!;
+  expect(brief.textContent).toBe("Brief: Follow the rollout checklist before merging.");
+  expect(marked(brief)).toBe("rollout checklist");
+  expect(marked(card("tidy").querySelector("bdi"))).toBe("");
+  expect(card("tidy").querySelector("[data-search-state]")!.textContent).toBe("My Crafts");
+
+  await screen.rerender(list("hand over"));
+  await vi.waitFor(() => expect(cards(screen.container)).toEqual(["raised"]));
+  const question = card("raised").querySelector('[data-search-hint="humanQuestion"]')!;
+  expect(question.textContent).toBe("Question: Tests fail on main. Retry or hand over?");
+  expect(marked(question)).toBe("hand over");
+  expect(card("raised").querySelector("[data-search-state]")!.textContent).toBe("Needs You");
+});
+
+it("lists tasks found by their chat under Matched in chat and opens the chat at the matched message", async () => {
+  using _find = { [Symbol.dispose]: closeThreadFind };
+  const data = graph(keyTasks);
+  const filter = { ...board, query: "signing key" };
+  const pick = vi.fn();
+  const onOpenChat = vi.fn();
+  await using screen = await render(
+    <FactoryList
+      flow={buildFlow(
+        data,
+        graphIndex(data),
+        filter,
+        Date.parse(stamp),
+        undefined,
+        keyMatches,
+        Date.parse(stamp),
+      )}
+      filter={filter}
+      selected={null}
+      commands={commands().commands}
+      now={stamp}
+      pick={pick}
+      onOpenChat={onOpenChat}
+      roster={seats}
+      reset={vi.fn()}
+      toggleLineup={vi.fn()}
+    />,
+  );
+  const direct = screen.getByRole("group", { name: "Tasks" });
+  const chats = screen.getByRole("group", { name: "Matched in chat" });
+  await expect.element(chats).toBeVisible();
+  expect(chats.element().querySelector("h2")!.textContent).toBe("Matched in chat3");
+  expect(cards(direct.element())).toEqual(["named"]);
+  // What the person said outranks a ledger entry, which outranks the agent's own words.
+  expect(cards(chats.element())).toEqual(["asked", "decided", "answered"]);
+  const hint = (id: string) =>
+    screen.container.querySelector(`[data-task-card="${id}"] [data-search-hint]`)!;
+  expect(hint("asked").textContent).toBe("You: Please rotate the signing key before Friday.");
+  expect(hint("asked").getAttribute("data-search-hint")).toBe("user");
+  expect(marked(hint("asked"))).toBe("signing key");
+  expect(hint("answered").textContent).toBe(
+    "Agent: I rotated the signing key and restarted the workers.",
+  );
+  expect(hint("decided").textContent).toBe("Decision: Rotate the signing key every month.");
+
+  // The row opens the chat with find on the matched words. Its Inspect button stays on the task.
+  await userEvent.click(
+    chats.getByRole("button", { name: "Harden the release pipeline", exact: true }),
+  );
+  const ref: ScopedThreadRef = { environmentId, threadId: keyThread };
+  expect(onOpenChat).toHaveBeenCalledExactlyOnceWith(ref);
+  expect(pick).not.toHaveBeenCalled();
+  expect(useThreadFindStore.getState()).toMatchObject({
+    threadKey: scopedThreadKey(ref),
+    query: "signing key",
+    start: { entryId: "message-7" },
+  });
+  await userEvent.click(
+    screen.getByRole("button", { name: "Inspect Harden the release pipeline" }),
+  );
+  expect(pick).toHaveBeenCalledExactlyOnceWith("asked");
+  await userEvent.click(direct.getByRole("button", { name: "Signing key rotation", exact: true }));
+  expect(pick).toHaveBeenLastCalledWith("named");
+  expect(onOpenChat).toHaveBeenCalledOnce();
+});
+
+it("offers the other tab's matches when a search finds nothing in this one", async () => {
+  const data = graph([raised, task("trip", { title: "Renew the passport", domain: "personal" })]);
+  const filter = { ...board, query: "passport" };
+  const change = vi.fn<(next: AstraFilter) => void>();
+  const reset = vi.fn();
+  await using screen = await render(
+    <FactoryList
+      flow={buildFlow(data, graphIndex(data), filter, Date.parse(stamp))}
+      filter={filter}
+      selected={null}
+      commands={commands().commands}
+      now={stamp}
+      pick={vi.fn()}
+      onOpenChat={vi.fn()}
+      roster={seats}
+      reset={reset}
+      change={change}
+      toggleLineup={vi.fn()}
+    />,
+  );
+  await expect.element(screen.getByText("No tasks match this view.")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Show 1 in Personal" }));
+  expect(change).toHaveBeenCalledExactlyOnceWith(domainFilter(filter, "personal"));
+  expect(change.mock.calls[0]![0]).toMatchObject({ domainScope: "personal", query: "passport" });
+  await userEvent.click(screen.getByRole("button", { name: "Reset filters" }));
+  expect(reset).toHaveBeenCalledOnce();
+});
+
+it("walks the ranked results from the search box, opens the one it rests on and clears with Escape", async () => {
+  using _find = { [Symbol.dispose]: closeThreadFind };
+  const data = graph(keyTasks);
+  const index = graphIndex(data);
+  const pick = vi.fn();
+  const onOpenChat = vi.fn();
+  const server = vi.fn<(query: string) => void>();
+  const escaped = vi.fn();
+  // The board's own wiring, without the route it needs: search box, cursor and list.
+  function Board() {
+    const [filter, setFilter] = useState(board);
+    const query = filter.query?.trim() ?? "";
+    const flow = buildFlow(
+      data,
+      index,
+      filter,
+      Date.parse(stamp),
+      undefined,
+      keyMatches,
+      Date.parse(stamp),
+    );
+    const cursor = useSearchCursor(flow.searchResults, query);
+    return (
+      <div onKeyDown={(event) => event.key === "Escape" && escaped()}>
+        <GraphSearchContext.Provider value={server}>
+          <GraphSearch
+            value={filter.query ?? ""}
+            onChange={(next) => setFilter({ ...filter, query: next })}
+            loading
+            onMove={cursor.move}
+            onOpen={() =>
+              cursor.active &&
+              openFactorySearchResult(cursor.active, query, environmentId, { pick, onOpenChat })
+            }
+          />
+        </GraphSearchContext.Provider>
+        <FactoryList
+          flow={flow}
+          filter={filter}
+          selected={null}
+          commands={commands().commands}
+          now={stamp}
+          pick={pick}
+          onOpenChat={onOpenChat}
+          roster={seats}
+          reset={vi.fn()}
+          toggleLineup={vi.fn()}
+          activeResult={cursor.active?.entry.task.id ?? null}
+        />
+      </div>
+    );
+  }
+  await using screen = await render(<Board />);
+  const input = screen.getByRole("searchbox", { name: "Search tasks…" });
+  const active = () => cards(screen.container, "[data-search-active]");
+  await userEvent.keyboard("/");
+  await expect.element(input).toHaveFocus();
+  expect(screen.container.querySelector("[data-graph-search-loading]")).toBeNull();
+  expect(screen.container.querySelectorAll("[data-board-group]").length).toBeGreaterThan(0);
+  await userEvent.keyboard("signing key");
+  // The best match is the one Enter would open, before any arrow key.
+  await vi.waitFor(() => expect(active()).toEqual(["named"]));
+  expect(cards(screen.container)).toEqual(["named", "asked", "decided", "answered"]);
+  expect(screen.container.querySelector("[data-graph-search-loading]")).not.toBeNull();
+  await vi.waitFor(() => expect(server).toHaveBeenLastCalledWith("signing key"));
+  await userEvent.keyboard("{ArrowDown}");
+  await vi.waitFor(() => expect(active()).toEqual(["asked"]));
+  await userEvent.keyboard("{ArrowUp}{ArrowUp}");
+  // The list wraps around both ends, and the caret never leaves the box.
+  await vi.waitFor(() => expect(active()).toEqual(["answered"]));
+  await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+  await vi.waitFor(() => expect(active()).toEqual(["asked"]));
+  await expect.element(input).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  expect(onOpenChat).toHaveBeenCalledExactlyOnceWith({ environmentId, threadId: keyThread });
+  expect(useThreadFindStore.getState().query).toBe("signing key");
+  expect(pick).not.toHaveBeenCalled();
+  // A new query starts over at the top, where Enter inspects the task.
+  await input.fill("signing key rotation");
+  await vi.waitFor(() => expect(active()).toEqual(["named"]));
+  await userEvent.keyboard("{Enter}");
+  expect(pick).toHaveBeenCalledExactlyOnceWith("named");
+  // The first Escape only empties the box. The next one belongs to the board.
+  await userEvent.keyboard("{Escape}");
+  await expect.element(input).toHaveValue("");
+  expect(escaped).not.toHaveBeenCalled();
+  expect(cards(screen.container)).toEqual([]);
+  expect(screen.container.querySelectorAll("[data-board-group]").length).toBeGreaterThan(0);
+  await vi.waitFor(() => expect(server).toHaveBeenLastCalledWith(""));
+  await userEvent.keyboard("{Escape}");
+  expect(escaped).toHaveBeenCalledOnce();
+});
+
+it("finds tasks and clusters by several words or a near miss, and shows where a task matched", async () => {
+  const choose = vi.fn();
+  const items = [
+    task("cache", {
+      title: "Shared build cache",
+      description: "Reuse build outputs across clean workspaces.",
+    }),
+    task("gates", { title: "Release controls", project: "Deployments" }),
+    task("drill", { title: "Recovery drills" }),
+  ];
+  const projects = [
+    "Build cache",
+    "Release gates",
+    "Mobile readiness",
+    "Capacity planning",
+    "Billing exports",
+    "Search quality",
+    "Docs site",
+    "Incident tooling",
+  ];
+  const data = graph(projects.map((project, i) => task("cluster-" + i, { project })));
+  await using screen = await render(
+    <div className="w-[640px]">
+      <TaskPicker label="Depends on" items={items} disabled={false} onChoose={choose} />
+      <FilterBar
+        flow={buildFlow(data, graphIndex(data), board, Date.parse(stamp))}
+        filter={board}
+        change={vi.fn()}
+      />
+    </div>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Depends on" }));
+  const find = page.getByRole("textbox", { name: "Find a task" });
+  const choices = () =>
+    [...document.querySelectorAll("[data-task-choice]")].map((row) =>
+      row.getAttribute("data-task-choice"),
+    );
+  const choice = (id: string) => document.querySelector(`[data-task-choice="${id}"]`)!;
+  await expect.element(find).toBeVisible();
+  expect(choices()).toEqual(["cache", "gates", "drill"]);
+  // Words in any order.
+  await find.fill("cache shared");
+  await vi.waitFor(() => expect(choices()).toEqual(["cache"]));
+  expect(marked(choice("cache")).split(" ").toSorted()).toEqual(["Shared", "cache"]);
+  // A slip of the keyboard.
+  await find.fill("recovry drills");
+  await vi.waitFor(() => expect(choices()).toEqual(["drill"]));
+  // A match outside the title says where it is.
+  await find.fill("deployments");
+  await vi.waitFor(() => expect(choices()).toEqual(["gates"]));
+  expect(choice("gates").querySelector("[data-search-hint]")!.textContent).toBe(
+    "Cluster: Deployments",
+  );
+  await find.fill("clean workspaces");
+  await vi.waitFor(() => expect(choices()).toEqual(["cache"]));
+  expect(choice("cache").querySelector("[data-search-hint]")!.textContent).toBe(
+    "Brief: Reuse build outputs across clean workspaces.",
+  );
+  await userEvent.click(choice("cache"));
+  expect(choose).toHaveBeenCalledExactlyOnceWith(items[0]);
+
+  await userEvent.click(screen.getByRole("button", { name: /more clusters$/ }));
+  const clusters = () =>
+    [...document.querySelectorAll("[data-graph-cluster-choice]")].map((row) =>
+      row.getAttribute("data-graph-cluster-choice"),
+    );
+  const findCluster = page.getByLabelText("Find a cluster");
+  await expect.element(findCluster).toBeVisible();
+  await findCluster.fill("gates release");
+  await vi.waitFor(() => expect(clusters()).toEqual(["Release gates"]));
+  expect(
+    marked(document.querySelector('[data-graph-cluster-choice="Release gates"]'))
+      .split(" ")
+      .toSorted(),
+  ).toEqual(["Release", "gates"]);
+  await findCluster.fill("moble readiness");
+  await vi.waitFor(() => expect(clusters()).toEqual(["Mobile readiness"]));
+  await findCluster.fill("zzzz");
+  await expect.element(page.getByText("No clusters found")).toBeVisible();
 });

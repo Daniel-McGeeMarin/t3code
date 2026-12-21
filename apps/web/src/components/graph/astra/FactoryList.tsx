@@ -23,6 +23,7 @@ import {
   PenLineIcon,
   ReplyIcon,
   RocketIcon,
+  SearchIcon,
   XIcon,
 } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
@@ -37,8 +38,23 @@ import { hasTurnChat, openTurnChat, type GraphCommands } from "../GraphControls"
 import { ClusterDot, FactoryProgress, OwnerPill } from "../GraphPrimitives";
 import { PipelineBlockingPill } from "../PipelineBlockingPill";
 import { TaskPriorityPill } from "../TaskPriorityPill";
+import { HighlightedSearchText } from "../../ThreadSearchMatch";
 import { NeedsYouCard, NewTurnButton } from "./FactoryControls";
-import { isNarrowed, lineupState, type AstraFilter, type Flow, type ListRow } from "./flow";
+import {
+  factoryMatchThread,
+  FactorySearchHintLine,
+  openFactorySearchResult,
+} from "./FactorySearchMatch";
+import {
+  domainFilter,
+  isNarrowed,
+  lineupState,
+  type AstraFilter,
+  type Entry,
+  type Flow,
+  type ListRow,
+  type SearchResultRow,
+} from "./flow";
 import { TurnProgressBar, TurnTimeline, TurnsBadge } from "./TaskRun";
 
 const groups = {
@@ -302,6 +318,186 @@ function TaskRow({
   );
 }
 
+/** The group a result would sit in on the board, said in a word, so a ranked list still shows state. */
+function StatePill({ entry }: { entry: Entry }) {
+  const { group, task } = entry;
+  const { title, icon: Icon, tone } = groups[group];
+  const label =
+    group === "active"
+      ? task.state === "waiting_release"
+        ? "Shipping"
+        : task.state === "sleeping"
+          ? "Sleeping"
+          : "Running"
+      : group === "auto"
+        ? "Auto"
+        : title;
+  return (
+    <span
+      data-search-state={group}
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 rounded bg-foreground/5 px-1.5 py-0.5 text-2xs font-medium whitespace-nowrap",
+        tone,
+      )}
+    >
+      <Icon aria-hidden className="size-3" />
+      {label}
+    </span>
+  );
+}
+
+function SearchRow({
+  row,
+  query,
+  active,
+  selected,
+  commands,
+  pick,
+  onOpenChat,
+}: Pick<RowActions, "commands" | "pick" | "onOpenChat"> & {
+  row: SearchResultRow;
+  query: string;
+  active: boolean;
+  selected: boolean;
+}) {
+  const { entry, ranges, hint } = row;
+  const { task, owner, group } = entry;
+  const title = landmark(task);
+  const done = group === "done";
+  const jump = row.content && !!factoryMatchThread(row.serverMatch, commands.environmentId);
+  const chat = !owner && hasTurnChat(task, commands.environmentId);
+  const inspect = () => pick(task.id);
+  return (
+    <li className="min-w-0">
+      <article
+        data-task-card={task.id}
+        data-search-result={row.content ? "content" : "direct"}
+        data-search-active={active ? "" : undefined}
+        data-selected={selected || undefined}
+        className={cn(
+          "relative border-b border-border/50 hover:bg-foreground/[.025] focus-within:bg-foreground/[.025]",
+          active && "bg-foreground/[.04] ring-1 ring-ring/70 ring-inset",
+          selected && "bg-info/7 hover:bg-info/8",
+        )}
+      >
+        <div className="flex items-center gap-2 px-3 py-2 @lg/list:gap-4 @lg/list:px-4">
+          <button
+            type="button"
+            data-task-node={task.id}
+            aria-label={task.title}
+            aria-description={jump ? "Open matched chat" : "Inspect task"}
+            onClick={() =>
+              openFactorySearchResult(row, query, commands.environmentId, { pick, onOpenChat })
+            }
+            className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <bdi
+                className={cn(
+                  "min-w-0 truncate text-sm leading-5 font-medium",
+                  (done || ranges.length > 0) && "text-foreground/80",
+                )}
+              >
+                <HighlightedSearchText text={title} ranges={ranges} />
+              </bdi>
+              <StatePill entry={entry} />
+              {done && task.doneOutcome && task.doneOutcome !== "completed" && (
+                <Outcome task={task} />
+              )}
+              {owner && <OwnerPill owner={owner} />}
+            </span>
+            {hint && <FactorySearchHintLine hint={hint} />}
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-muted-foreground tabular-nums">
+              {!done && (
+                <TaskPriorityPill
+                  tag={taskPriorityTag(
+                    focusPriority(task.effectivePriority),
+                    task.kind === "errand",
+                  )}
+                />
+              )}
+              {task.project && (
+                <span className="inline-flex max-w-full min-w-0 items-center gap-1.5">
+                  <ClusterDot name={task.project} />
+                  <bdi className="truncate">{task.project}</bdi>
+                </span>
+              )}
+              <time dateTime={task.doneAt ?? task.updatedAt}>
+                {focusTime(task.doneAt ?? task.updatedAt, true)}
+              </time>
+              <TurnsBadge task={task} />
+            </span>
+          </button>
+          <div className="flex shrink-0 items-center justify-end gap-1">
+            {chat && (
+              <Button
+                size="xs"
+                variant="ghost"
+                data-task-chat=""
+                aria-label={`Open chat for ${title}`}
+                onClick={() => void openTurnChat(task, commands, onOpenChat)}
+              >
+                <MessageSquareIcon />
+                <span className="@max-lg/list:sr-only">{task.state ? "Open turn" : "Chat"}</span>
+              </Button>
+            )}
+            <Button
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={`Inspect ${title}`}
+              onClick={inspect}
+            >
+              <PanelRightIcon />
+            </Button>
+          </div>
+        </div>
+      </article>
+    </li>
+  );
+}
+
+/** Search answers one question, so it lists by relevance. The board's groups return when it ends. */
+function SearchResults({
+  results,
+  query,
+  selected,
+  activeResult,
+  ...actions
+}: Pick<RowActions, "commands" | "pick" | "onOpenChat"> & {
+  results: NonNullable<Flow["searchResults"]>;
+  query: string;
+  selected: string | null;
+  activeResult: string | null;
+}) {
+  const sections = [
+    { key: "direct", title: "Tasks", icon: SearchIcon, rows: results.direct },
+    { key: "content", title: "Matched in chat", icon: MessageSquareIcon, rows: results.content },
+  ];
+  return sections.map(({ key, title, icon: Icon, rows }) =>
+    rows.length ? (
+      <section key={key} data-search-section={key} role="group" aria-label={title}>
+        <h2 className="sticky top-0 z-1 flex h-10 items-center gap-2 border-b border-border/70 bg-background px-3 text-xs font-semibold @lg/list:px-4">
+          <Icon className="size-3.5 text-muted-foreground" aria-hidden />
+          {title}
+          <span className="font-normal text-muted-foreground tabular-nums">{rows.length}</span>
+        </h2>
+        <ul>
+          {rows.map((row) => (
+            <SearchRow
+              key={row.entry.task.id}
+              row={row}
+              query={query}
+              active={row.entry.task.id === activeResult}
+              selected={row.entry.task.id === selected}
+              {...actions}
+            />
+          ))}
+        </ul>
+      </section>
+    ) : null,
+  );
+}
+
 const sectionPreferences = Schema.Record(Schema.String, Schema.Boolean);
 
 function TaskGroup({
@@ -375,16 +571,36 @@ export function FactoryList({
   filter,
   selected,
   reset,
+  change,
   now,
+  activeResult = null,
+  searching = false,
   ...actions
 }: RowActions & {
   flow: Flow;
   filter: AstraFilter;
   selected: string | null;
   reset: () => void;
+  /** Lets an empty search offer the other world's matches. */
+  change?: (next: AstraFilter) => void;
   now: string;
+  /** The result the search box's arrow keys rest on. */
+  activeResult?: string | null;
+  /** The server is still looking through chats for the query. */
+  searching?: boolean;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
+  const query = filter.query?.trim() ?? "";
+  const results = query ? flow.searchResults : undefined;
+  const found = results ? results.direct.length + results.content.length : flow.sections.length;
+  const elsewhere = results && change ? results.otherDomainCount : 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep the result the arrow keys moved to in view.
+  useLayoutEffect(() => {
+    if (activeResult)
+      viewport.current
+        ?.querySelector<HTMLElement>("[data-search-active]")
+        ?.scrollIntoView({ block: "nearest" });
+  }, [activeResult]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A new search starts at the first match.
   useLayoutEffect(() => {
     if (isNarrowed(filter)) viewport.current?.scrollTo({ top: 0 });
@@ -406,32 +622,57 @@ export function FactoryList({
       className="@container/list scrollbar-gutter-both min-w-0 flex-1 scroll-pt-12 overflow-y-auto overscroll-contain"
     >
       <div className="mx-auto max-w-[90rem] pb-6">
-        {flow.sections.map((section) => (
-          <TaskGroup
-            key={section.group + (isNarrowed(filter) ? JSON.stringify(filter) : "")}
-            section={section}
+        {results ? (
+          <SearchResults
+            results={results}
+            query={query}
             selected={selected}
-            now={now}
-            searching={isNarrowed(filter)}
-            {...actions}
+            activeResult={activeResult}
+            commands={actions.commands}
+            pick={actions.pick}
+            onOpenChat={actions.onOpenChat}
           />
-        ))}
-        {!flow.sections.length && (
+        ) : (
+          flow.sections.map((section) => (
+            <TaskGroup
+              key={section.group + (isNarrowed(filter) ? JSON.stringify(filter) : "")}
+              section={section}
+              selected={selected}
+              now={now}
+              searching={isNarrowed(filter)}
+              {...actions}
+            />
+          ))
+        )}
+        {!found && (
           <div
             role="status"
             className="flex flex-col items-center gap-3 py-16 text-sm text-muted-foreground"
           >
             <p>
-              {isNarrowed(filter)
-                ? "No tasks match this view."
-                : filter.domainScope === "factory"
-                  ? "No Factory tasks yet."
-                  : "No personal tasks yet."}
+              {results && searching
+                ? "Searching chats…"
+                : isNarrowed(filter)
+                  ? "No tasks match this view."
+                  : filter.domainScope === "factory"
+                    ? "No Factory tasks yet."
+                    : "No personal tasks yet."}
             </p>
             {isNarrowed(filter) && (
-              <Button size="sm" variant="outline" onClick={reset}>
-                Reset filters
-              </Button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {results && change && elsewhere > 0 && (
+                  <Button
+                    size="sm"
+                    data-search-other-domain={results.otherDomain}
+                    onClick={() => change(domainFilter(filter, results.otherDomain))}
+                  >
+                    Show {elsewhere} in {results.otherDomain === "factory" ? "Factory" : "Personal"}
+                  </Button>
+                )}
+                <Button size="sm" variant="outline" onClick={reset}>
+                  Reset filters
+                </Button>
+              </div>
             )}
           </div>
         )}

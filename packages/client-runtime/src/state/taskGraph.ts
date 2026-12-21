@@ -5,9 +5,14 @@ import {
   type FactoryGetTaskResult,
   type FactoryGraphNode,
   type FactoryGraphResponse,
+  type FactorySearchTasksInput,
+  type FactorySearchTasksResult,
+  type FactoryTaskSearchMatch,
   type ProjectId,
   type TaskDomain,
 } from "@t3tools/contracts";
+import { matchesFactoryTaskQuery } from "@t3tools/shared/factorySearch";
+import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
 import { mFallback, msg, type M } from "gt-i18n";
 import { workflowOneLine } from "../workflows.ts";
 
@@ -15,6 +20,79 @@ import { workflowOneLine } from "../workflows.ts";
 const taskBands = ["completed", "frontier", "blocked", "parked"] as const;
 export type TaskBand = (typeof taskBands)[number];
 export type Task = FactoryGraphNode;
+
+interface TaskRows {
+  readonly items: readonly Task[];
+  readonly matches: Readonly<Record<string, FactoryTaskSearchMatch>>;
+  readonly total: number | undefined;
+  readonly settledQuery: string;
+}
+const emptyRows: TaskRows = { items: [], matches: {}, total: undefined, settledQuery: "" };
+
+interface TaskPages {
+  readonly scope: string;
+  readonly query: string;
+  readonly cursor: string | null;
+  readonly page: FactorySearchTasksResult | null;
+  readonly previous: TaskRows;
+  readonly shown: TaskRows;
+}
+
+// A related query can keep the last rows on screen, but it must start its own pagination.
+export function taskPageRequest(
+  input: FactorySearchTasksInput,
+  start: string | null,
+  state?: TaskPages,
+): TaskPages {
+  const { q: query = "", ...filters } = input;
+  const scope = JSON.stringify([filters, start]);
+  if (state?.scope === scope && state.query === query) return state;
+  const before = foldSearchQuery(state?.shown.settledQuery ?? "");
+  const current = foldSearchQuery(query);
+  const keep =
+    state?.scope === scope &&
+    before &&
+    current &&
+    (before.startsWith(current) || current.startsWith(before));
+  return {
+    scope,
+    query,
+    cursor: start,
+    page: null,
+    previous: emptyRows,
+    shown: keep ? state.shown : emptyRows,
+  };
+}
+
+export function receiveTaskPage(
+  state: TaskPages,
+  page: FactorySearchTasksResult | null,
+): TaskPages {
+  if (!page || state.page === page) return state;
+  const rows = new Map(state.previous.items.map((node) => [node.id, node]));
+  const matches = { ...state.previous.matches };
+  for (const node of page.items) {
+    rows.set(node.id, node);
+    delete matches[node.id];
+  }
+  return {
+    ...state,
+    page,
+    shown: {
+      items: [...rows.values()],
+      matches: { ...matches, ...page.matches },
+      total: page.total,
+      settledQuery: state.query,
+    },
+  };
+}
+
+export function nextTaskPage(state: TaskPages): TaskPages | null {
+  const cursor = state.page?.nextCursor;
+  return cursor && cursor !== state.cursor
+    ? { ...state, cursor, previous: state.shown, page: null }
+    : null;
+}
 
 export function mergeTaskPages(
   graph: FactoryGraphResponse,
@@ -462,7 +540,12 @@ function clusterKey(project: string | null | undefined) {
   return project?.trim().toLowerCase() ?? "";
 }
 
-export function visibleTask(node: Task, index: GraphIndex, filter: GraphFilter) {
+export function visibleTask(
+  node: Task,
+  index: GraphIndex,
+  filter: GraphFilter,
+  serverMatchIds?: ReadonlySet<string>,
+) {
   // The two worlds never mix. A personal goal reports its Factory prerequisites as a badge instead.
   if (taskDomain(node) !== filter.domainScope) return false;
   if (
@@ -474,20 +557,7 @@ export function visibleTask(node: Task, index: GraphIndex, filter: GraphFilter) 
   // Incoming personal work waits in Intake. A teammate's blocker can already affect a placed task.
   const external = !!teammate(node, index);
   if (!matchesFilters(node, filter, external)) return false;
-  const query = filter.query?.trim().toLowerCase();
-  if (
-    query &&
-    ![
-      node.landmark,
-      node.title,
-      node.threadTitle,
-      node.description,
-      node.project,
-      node.owner,
-      node.id,
-    ].some((value) => value?.toLowerCase().includes(query))
-  )
-    return false;
+  if (filter.query && !matchesFactoryTaskQuery(node, filter.query, serverMatchIds)) return false;
   if (filter.allOwners || !external) return true;
   const own = (id: string) => {
     const neighbor = index.tasks.get(id);
@@ -569,12 +639,17 @@ export interface FactoryCluster {
  * Pinned Factory clusters always lead, even when empty. The remaining open clusters
  * follow by size under the other filters.
  */
-export function factoryClusters(index: GraphIndex, filter: GraphFilter): readonly FactoryCluster[] {
+export function factoryClusters(
+  index: GraphIndex,
+  filter: GraphFilter,
+  serverMatchIds?: ReadonlySet<string>,
+): readonly FactoryCluster[] {
   const scope: GraphFilter = { ...filter, domainScope: "factory", cluster: null };
   const clusters = new Map<string, { name: string; count: number }>();
   for (const node of index.tasks.values()) {
     const name = node.project?.trim();
-    if (!name || taskBand(node) === "completed" || !visibleTask(node, index, scope)) continue;
+    if (!name || taskBand(node) === "completed" || !visibleTask(node, index, scope, serverMatchIds))
+      continue;
     const cluster = clusters.get(clusterKey(name));
     if (cluster) cluster.count++;
     else clusters.set(clusterKey(name), { name, count: 1 });
@@ -592,13 +667,17 @@ export function factoryClusters(index: GraphIndex, filter: GraphFilter): readonl
 }
 
 /** Open tasks in each world under the other filters, for the Factory and Personal tabs. */
-export function domainCounts(index: GraphIndex, filter: GraphFilter): Record<TaskDomain, number> {
+export function domainCounts(
+  index: GraphIndex,
+  filter: GraphFilter,
+  serverMatchIds?: ReadonlySet<string>,
+): Record<TaskDomain, number> {
   const counts = { factory: 0, personal: 0 };
   for (const node of index.tasks.values()) {
     const domainScope = taskDomain(node);
     if (
       taskBand(node) !== "completed" &&
-      visibleTask(node, index, { ...filter, domainScope, cluster: null })
+      visibleTask(node, index, { ...filter, domainScope, cluster: null }, serverMatchIds)
     )
       counts[domainScope]++;
   }
@@ -606,15 +685,22 @@ export function domainCounts(index: GraphIndex, filter: GraphFilter): Record<Tas
 }
 
 /** The filter that shows a task: the current one in the task's own world, or else a fresh one. */
-export function revealFilter(task: Task, index: GraphIndex, current: GraphFilter): GraphFilter {
-  if (visibleTask(task, index, current)) return current;
+export function revealFilter(
+  task: Task,
+  index: GraphIndex,
+  current: GraphFilter,
+  serverMatchIds?: ReadonlySet<string>,
+): GraphFilter {
+  if (visibleTask(task, index, current, serverMatchIds)) return current;
   const domainScope = taskDomain(task);
   const switched: GraphFilter = { ...current, domainScope, cluster: null };
-  if (visibleTask(task, index, switched)) return switched;
+  if (visibleTask(task, index, switched, serverMatchIds)) return switched;
   const fresh: GraphFilter = { ...initialGraphFilter, domainScope };
   return {
     ...fresh,
-    allOwners: current.allOwners || (!!teammate(task, index) && !visibleTask(task, index, fresh)),
+    allOwners:
+      current.allOwners ||
+      (!!teammate(task, index) && !visibleTask(task, index, fresh, serverMatchIds)),
   };
 }
 

@@ -1,14 +1,17 @@
-import type { FactoryGraphNode, FactorySearchTasksInput } from "@t3tools/contracts";
-import { useMemo, useState } from "react";
+import {
+  nextTaskPage,
+  receiveTaskPage,
+  taskPageRequest,
+} from "@t3tools/client-runtime/state/task-graph";
+import type { FactorySearchTasksInput } from "@t3tools/contracts";
+import { useState } from "react";
 import { focusEnvironment } from "../state/focus";
 import { useEnvironmentQuery } from "../state/query";
 
 export function useTaskPages(input: FactorySearchTasksInput, start: string | null = "") {
-  const key = JSON.stringify([input, start]);
-  const initial = { key, cursor: start, previous: [] as readonly FactoryGraphNode[] };
-  const [state, set] = useState(initial);
-  if (state.key !== key) set(initial);
-  const { cursor, previous } = state.key === key ? state : initial;
+  const [state, set] = useState(() => taskPageRequest(input, start));
+  const request = taskPageRequest(input, start, state);
+  const { cursor } = request;
   const result = useEnvironmentQuery(
     cursor === null
       ? null
@@ -17,21 +20,14 @@ export function useTaskPages(input: FactorySearchTasksInput, start: string | nul
           input: { ...input, ...(cursor ? { cursor } : {}) },
         }),
   );
-  const page = result.data?.items;
-  // oxlint-disable-next-line t3code/no-manual-memo -- Keep graph indexes stable across inspector renders.
-  const items = useMemo(() => {
-    if (!page) return previous;
-    const rows = new Map(previous.map((node) => [node.id, node]));
-    for (const node of page) rows.set(node.id, node);
-    return [...rows.values()];
-  }, [previous, page]);
-  const next = result.data?.nextCursor;
+  const current = receiveTaskPage(request, result.data);
+  if (current !== state) set(current);
+  const next = nextTaskPage(current);
   return {
-    items,
-    total: result.data?.total,
+    ...current.shown,
     error: result.error,
     loading: result.isPending,
-    more: next && next !== cursor ? () => set({ key, cursor: next, previous: items }) : null,
+    more: next ? () => set(next) : null,
     retry: result.refresh,
   };
 }

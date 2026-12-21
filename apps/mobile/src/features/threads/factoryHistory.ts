@@ -1,5 +1,16 @@
 import type { FocusLineupHistoryRow } from "@t3tools/client-runtime/state/focus";
-import type { EnvironmentId, FactoryGraphNode, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  FactoryGraphNode,
+  FactoryTaskSearchMatch,
+  ThreadId,
+} from "@t3tools/contracts";
+import {
+  rankLineupHistory,
+  splitFactoryTaskSearchResults,
+  type FactorySearchHint,
+} from "@t3tools/shared/factorySearch";
+import { foldSearchQuery, type SearchRange } from "@t3tools/shared/paletteSearch";
 
 // Fork-specific Factory labels stay in English, so they skip the message catalog.
 export const factoryHistoryLabels = {
@@ -15,16 +26,97 @@ export const factoryHistoryLabels = {
   openInFactory: "Open in Factory",
   showMore: "Show more",
   retry: "Retry",
+  bestMatches: "Best matches",
+  matchedInChat: "Matched in chat",
+  openMatchedChat: "Open matched chat",
+  searching: "Searching chats and decisions…",
+  you: "You",
+  agent: "Agent",
+  decision: "Decision",
 };
 
 /** A short history reads at a glance; only a longer one earns a search box. */
 export const HISTORY_FILTER_THRESHOLD = 6;
 
-export function filterLineupHistory(rows: readonly FocusLineupHistoryRow[], query: string) {
-  const needle = rows.length > HISTORY_FILTER_THRESHOLD ? query.trim().toLowerCase() : "";
-  return needle
-    ? rows.filter((row) => `${row.landmark ?? ""}\n${row.title}`.toLowerCase().includes(needle))
+/** The name a row shows. Search ranges for a title count into this string. */
+export function factoryHistoryTitle(row: {
+  readonly title: string;
+  readonly landmark?: string | null;
+}) {
+  return row.landmark?.trim() || row.title;
+}
+
+/** Why a search found a row: a field of the task, or a chat message or ledger entry linked to it. */
+export interface FactorySearchExcerpt extends FactorySearchHint {
+  readonly source: FactoryTaskSearchMatch["source"];
+}
+
+export function factorySearchExcerpt(
+  hint: FactorySearchHint | undefined,
+  serverMatch?: FactoryTaskSearchMatch,
+): FactorySearchExcerpt | undefined {
+  if (!hint) return undefined;
+  // Only a hint built from the server's own snippet speaks for a message or a ledger entry.
+  const fromServer =
+    serverMatch &&
+    hint.text === serverMatch.snippet &&
+    hint.field === (serverMatch.field ?? serverMatch.source);
+  if (!fromServer || serverMatch.source === "field") return { ...hint, source: "field" };
+  const label =
+    serverMatch.source === "user"
+      ? factoryHistoryLabels.you
+      : serverMatch.source === "assistant"
+        ? factoryHistoryLabels.agent
+        : serverMatch.label || factoryHistoryLabels.decision;
+  return { ...hint, source: serverMatch.source, label };
+}
+
+/** A row's matched title ranges, and the excerpt that explains a match the title does not show. */
+export interface FactorySearchRowMatch {
+  readonly ranges: ReadonlyArray<SearchRange>;
+  readonly hint: FactorySearchExcerpt | undefined;
+}
+const unmatched: FactorySearchRowMatch = { ranges: [], hint: undefined };
+
+/** The history ranked for a query: several words in any order, typos, and every field of a row. */
+export function searchLineupHistory(
+  rows: readonly FocusLineupHistoryRow[],
+  query: string,
+  now: number,
+): ReadonlyArray<FactorySearchRowMatch & { readonly row: FocusLineupHistoryRow }> {
+  return rankLineupHistory(rows, rows.length > HISTORY_FILTER_THRESHOLD ? query : "", now).map(
+    ({ item, ranges, hint }) => ({ row: item, ranges, hint: factorySearchExcerpt(hint) }),
+  );
+}
+
+export function filterLineupHistory(
+  rows: readonly FocusLineupHistoryRow[],
+  query: string,
+  now: number = Date.now(),
+) {
+  return rows.length > HISTORY_FILTER_THRESHOLD && foldSearchQuery(query)
+    ? searchLineupHistory(rows, query, now).map(({ row }) => row)
     : rows;
+}
+
+/** How a Factory log row matched: the server's chat or ledger hit, or a field found on the row. */
+export function factoryLogSearchHint(
+  node: FactoryGraphNode,
+  query: string,
+  serverMatch: FactoryTaskSearchMatch | undefined,
+  now: number,
+): FactorySearchRowMatch {
+  if (!foldSearchQuery(query)) return unmatched;
+  const { directMatches, contentMatches } = splitFactoryTaskSearchResults(
+    [node],
+    query,
+    serverMatch && { [node.id]: serverMatch },
+    now,
+  );
+  const match = directMatches[0] ?? contentMatches[0];
+  return match
+    ? { ranges: match.ranges, hint: factorySearchExcerpt(match.hint, serverMatch) }
+    : unmatched;
 }
 
 /** Where a row's tap goes: the task's chat when it has one, its Factory page otherwise. */
@@ -49,7 +141,15 @@ export function lineupHistoryDestination(
 export function factoryLogDestination(
   node: Pick<FactoryGraphNode, "id" | "threadId" | "environmentId">,
   factoryEnvironmentId: EnvironmentId,
+  /** A search hit in a linked chat opens that chat, which can be an earlier turn's. */
+  serverMatch?: Pick<FactoryTaskSearchMatch, "threadId" | "environmentId">,
 ): FactoryHistoryDestination {
+  if (serverMatch?.threadId)
+    return {
+      kind: "thread",
+      environmentId: serverMatch.environmentId ?? factoryEnvironmentId,
+      threadId: serverMatch.threadId,
+    };
   return node.threadId
     ? {
         kind: "thread",
@@ -57,18 +157,4 @@ export function factoryLogDestination(
         threadId: node.threadId,
       }
     : { kind: "task", environmentId: factoryEnvironmentId, nodeId: node.id };
-}
-
-/** A search can match the chat's name alone; naming it keeps the hit from looking unrelated. */
-export function factoryLogChatNote(
-  node: Pick<FactoryGraphNode, "title" | "threadTitle">,
-  query: string,
-) {
-  const needle = query.trim().toLowerCase();
-  return needle &&
-    node.threadTitle &&
-    node.threadTitle !== node.title &&
-    node.threadTitle.toLowerCase().includes(needle)
-    ? node.threadTitle
-    : undefined;
 }

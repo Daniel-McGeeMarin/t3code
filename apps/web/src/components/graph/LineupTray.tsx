@@ -1,6 +1,7 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { focusTime, rosterHasOpenSlot } from "@t3tools/client-runtime/state/focus";
 import { landmark, taskBand, teammate, type Task } from "@t3tools/client-runtime/state/task-graph";
+import { rankTaskPickerItems } from "@t3tools/shared/factorySearch";
 import { ListOrderedIcon, ListPlusIcon, PanelRightIcon, PlusIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "../../lib/utils";
@@ -8,7 +9,9 @@ import { RosterStepper } from "../sidebar/RosterStepper";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { HighlightedSearchText } from "../ThreadSearchMatch";
 import { hasTurnChat, openTurnChat } from "./GraphControls";
+import { FactorySearchHintLine } from "./astra/FactorySearchMatch";
 import type { AstraGraphViewProps } from "./astra/AstraGraphView";
 import { WakeButton } from "./astra/FactoryControls";
 import { barChip } from "./astra/FactoryStrip";
@@ -28,16 +31,16 @@ function EmptySlot({
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const needle = query.trim().toLowerCase();
-  const choices = open
-    ? available.filter((task) => (landmark(task) + " " + task.title).toLowerCase().includes(needle))
-    : [];
+  // Recency only breaks ties here, so the clock is read once, as the picker opens.
+  const [now, setNow] = useState(() => Date.now());
+  const choices = open ? rankTaskPickerItems(available, query, now) : [];
   return (
     <Popover
       open={open}
       onOpenChange={(value) => {
         setOpen(value);
         setQuery("");
+        if (value) setNow(Date.now());
       }}
     >
       <PopoverTrigger
@@ -65,7 +68,7 @@ function EmptySlot({
           {choices.length === 0 && (
             <p className="py-2 text-muted-foreground">No eligible tasks found.</p>
           )}
-          {choices.map((task) => (
+          {choices.map(({ item: task, ranges, hint }) => (
             <button
               type="button"
               key={task.id}
@@ -79,7 +82,12 @@ function EmptySlot({
               }}
             >
               <span className="text-muted-foreground">{task.effectivePriority.toUpperCase()}</span>
-              <bdi className="min-w-0 flex-1 wrap-anywhere">{landmark(task)}</bdi>
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <bdi className={cn("wrap-anywhere", ranges.length > 0 && "text-foreground/75")}>
+                  <HighlightedSearchText text={landmark(task)} ranges={ranges} />
+                </bdi>
+                {hint ? <FactorySearchHintLine hint={hint} className="text-2xs" /> : null}
+              </span>
               {taskBand(task) === "parked" && (
                 <span className="text-info-foreground">Unpark &amp; add</span>
               )}

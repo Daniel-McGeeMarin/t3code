@@ -1,9 +1,14 @@
 import { taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import { graphIndex, type Task } from "@t3tools/client-runtime/state/task-graph";
-import { EnvironmentId, type FactoryGraphResponse, type FactoryHealth } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type FactoryGraphResponse,
+  type FactoryHealth,
+  type FactoryTaskSearchMatch,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import { autonomyAction, autonomyOf, factoryStats, matchesBoard, ownership } from "./factory";
-import { buildFlow, type AstraFilter } from "./flow";
+import { buildFlow, searchMatchesFor, type AstraFilter } from "./flow";
 
 const stamp = "2026-12-14T16:00:00Z";
 const environmentId = EnvironmentId.make("machine");
@@ -402,5 +407,115 @@ describe("inspector actions", () => {
       action: "set_autonomy",
       autonomy: "human",
     });
+  });
+});
+
+describe("board search", () => {
+  const now = Date.parse(stamp);
+  const search = (
+    nodes: Task[],
+    query: string,
+    matches: Record<string, FactoryTaskSearchMatch> = {},
+    next: Partial<AstraFilter> = {},
+  ) => {
+    const data = graph(nodes);
+    const built = buildFlow(
+      data,
+      graphIndex(data),
+      { ...filter, ...next, query },
+      now,
+      undefined,
+      matches,
+      now,
+    );
+    return built.searchResults!;
+  };
+  const ids = (rows: readonly { entry: { task: Task } }[]) => rows.map((row) => row.entry.task.id);
+
+  it("leaves the grouped board alone until there is a query", () => {
+    expect(flow([task("a")]).searchResults).toBeUndefined();
+    expect(flow([task("a")], { query: "  " }).searchResults).toBeUndefined();
+  });
+
+  it("ranks a finished task named for the query above open work that only mentions it", () => {
+    const { direct, content } = search(
+      [
+        task("mention", { description: "Follow the rollout checklist before merging." }),
+        task("typed", { title: "Checklist for the rollout" }),
+        task("exact", { title: "Rollout checklist", status: "done", state: "done", doneAt: stamp }),
+        task("unrelated", { title: "Billing export" }),
+      ],
+      "rollout checklist",
+    );
+    expect(ids(direct)).toEqual(["exact", "typed", "mention"]);
+    expect(content).toEqual([]);
+    expect([direct[0]!.ranges.at(0)?.start, direct[0]!.ranges.at(-1)?.end]).toEqual([0, 17]);
+    expect(direct[0]!.hint).toBeUndefined();
+    expect(direct[0]!.entry.group).toBe("done");
+    expect(direct[2]!.ranges).toEqual([]);
+    expect(direct[2]!.hint).toMatchObject({ field: "description", label: "Brief" });
+  });
+
+  it("keeps a task the server found by its chat or ledger, ranked after the direct matches", () => {
+    const matches = {
+      said: { source: "user", snippet: "Rotate the signing key today.", quality: 1 },
+      noted: { source: "ledger", label: "Decision", snippet: "Rotate the signing key monthly." },
+      replied: { source: "assistant", snippet: "The signing key is rotated." },
+      named: { source: "assistant", snippet: "Signing key rotation is done." },
+      gone: { source: "user", snippet: "A signing key for a task that is not loaded." },
+    } as const;
+    const { direct, content } = search(
+      [
+        task("replied", { title: "Restart workers" }),
+        task("noted", { title: "Security review" }),
+        task("named", { title: "Signing key rotation" }),
+        task("said", { title: "Harden releases" }),
+        task("unrelated", { title: "Billing export" }),
+      ],
+      "signing key",
+      matches,
+    );
+    expect(ids(direct)).toEqual(["named"]);
+    expect(direct[0]).toMatchObject({ content: false, serverMatch: matches.named });
+    expect(ids(content)).toEqual(["said", "noted", "replied"]);
+    expect(content.map((row) => [row.hint?.field, row.hint?.label, row.content])).toEqual([
+      ["user", "You", true],
+      ["ledger", "Decision", true],
+      ["assistant", "Assistant", true],
+    ]);
+    const said = content[0]!.hint!.ranges;
+    expect([said.at(0)?.start, said.at(-1)?.end]).toEqual([11, 22]);
+  });
+
+  it("counts the other tab's matches only when this one has none", () => {
+    const nodes = [
+      task("work", { title: "Passport scanner" }),
+      task("trip", { title: "Renew the passport", domain: "personal" }),
+      task("visa", { title: "Visa photos", domain: "personal" }),
+    ];
+    const chat = { visa: { source: "user", snippet: "Bring the passport too." } } as const;
+    expect(search(nodes, "passport")).toMatchObject({
+      otherDomain: "personal",
+      otherDomainCount: 0,
+    });
+    const empty = search(nodes, "passport", chat, { cluster: "Elsewhere" });
+    expect(ids(empty.direct)).toEqual([]);
+    // The cluster belongs to this tab, so it does not narrow the other one.
+    expect(empty).toMatchObject({ otherDomain: "personal", otherDomainCount: 2 });
+    expect(search(nodes, "scanner", {}, { domainScope: "personal" })).toMatchObject({
+      otherDomain: "factory",
+      otherDomainCount: 1,
+    });
+  });
+
+  it("uses the server's hits only while they answer a query the box still holds part of", () => {
+    const matches = { a: { source: "user" as const, snippet: "signing key" } };
+    const state = { matches, loading: false, query: "signing k" };
+    expect(searchMatchesFor("signing key", state)).toBe(matches);
+    expect(searchMatchesFor("Signing", state)).toBe(matches);
+    expect(searchMatchesFor("billing", state)).toBeUndefined();
+    expect(searchMatchesFor("", state)).toBeUndefined();
+    expect(searchMatchesFor("signing", { ...state, query: "" })).toBeUndefined();
+    expect(searchMatchesFor("signing", undefined)).toBeUndefined();
   });
 });

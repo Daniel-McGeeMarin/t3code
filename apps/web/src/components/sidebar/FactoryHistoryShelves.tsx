@@ -8,13 +8,26 @@ import {
   type FactoryLogFilter,
 } from "@t3tools/client-runtime/state/factory-board";
 import { focusTime, type FocusLineupHistoryRow } from "@t3tools/client-runtime/state/focus";
+import { landmark } from "@t3tools/client-runtime/state/task-graph";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import {
+  rankLineupHistory,
+  splitFactoryTaskSearchResults,
+  type FactorySearchHint,
+} from "@t3tools/shared/factorySearch";
+import type { SearchRange } from "@t3tools/shared/paletteSearch";
 import { useRouter } from "@tanstack/react-router";
 import { RotateCcwIcon, WorkflowIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { useGraphCommands } from "../graph/useGraphCommands";
 import { NewTurnButton } from "../graph/astra/FactoryControls";
+import {
+  factoryMatchThread,
+  FactorySearchHintLine,
+  findFactoryMatch,
+} from "../graph/astra/FactorySearchMatch";
+import { HighlightedSearchText } from "../ThreadSearchMatch";
 import { factoryRosterLabels } from "../../hooks/useFactoryRoster";
 import type { FactoryTaskDraftTarget } from "../../hooks/useOpenFactoryTaskDraft";
 import { useTaskPages } from "../../hooks/useTaskPages";
@@ -33,7 +46,7 @@ const rowActionStyle =
 export const LINEUP_HISTORY_SHELF = "shelf:lineup-history";
 export const FACTORY_LOGS_SHELF = "shelf:factory-logs";
 /** A short history reads at a glance; only a longer one earns a filter box. */
-const HISTORY_FILTER_THRESHOLD = 6;
+const HISTORY_FILTER_THRESHOLD = 4;
 
 /** Opens a task in Factory, remembering where to come back to. */
 export function useOpenGraphNode() {
@@ -101,10 +114,11 @@ function HistoryRow({
   rowKey,
   parent,
   title,
+  ranges = [],
   status,
   lane,
   at,
-  note,
+  hint,
   onOpen,
   children,
   ...data
@@ -112,11 +126,13 @@ function HistoryRow({
   rowKey: string;
   parent: string;
   title: string;
+  /** Where a search matched in the title. */
+  ranges?: ReadonlyArray<SearchRange> | undefined;
   status: FactoryHistoryStatus;
   lane?: string | null | undefined;
   at: string;
-  /** A third line, such as the chat a search matched. */
-  note?: string | undefined;
+  /** A third line: why a search matched when the title does not show it. */
+  hint?: FactorySearchHint | undefined;
   onOpen: () => void;
   /** Hover actions at the trailing edge. */
   children?: ReactNode;
@@ -133,8 +149,14 @@ function HistoryRow({
           className="flex min-w-0 flex-1 flex-col gap-0.5 self-stretch rounded-md py-1.5 ps-(--sidebar-row-content-inset) pe-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           onClick={onOpen}
         >
-          <span className="truncate text-sm font-medium text-sidebar-foreground" dir="auto">
-            {title}
+          <span
+            className={cn(
+              "truncate text-sm font-medium",
+              ranges.length > 0 ? "text-sidebar-foreground/75" : "text-sidebar-foreground",
+            )}
+            dir="auto"
+          >
+            <HighlightedSearchText text={title} ranges={ranges} />
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-2xs/4 text-sidebar-muted-foreground">
             <StatusPill status={status} />
@@ -145,11 +167,7 @@ function HistoryRow({
               </time>
             ) : null}
           </span>
-          {note ? (
-            <span className="truncate text-2xs/4 text-sidebar-muted-foreground" dir="auto">
-              {note}
-            </span>
-          ) : null}
+          {hint ? <FactorySearchHintLine hint={hint} className="text-2xs/4" /> : null}
         </button>
         {children}
       </div>
@@ -213,11 +231,10 @@ export function LineupHistoryShelf({
   const openGraph = useOpenGraphNode();
   const [filter, setFilter] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  // Recency only breaks ties between equal matches, so the clock is read once per shelf.
+  const [now] = useState(() => Date.now());
   const filterable = rows.length > HISTORY_FILTER_THRESHOLD;
-  const needle = filterable ? filter.trim().toLowerCase() : "";
-  const shown = needle
-    ? rows.filter((row) => `${row.landmark ?? ""}\n${row.title}`.toLowerCase().includes(needle))
-    : rows;
+  const shown = rankLineupHistory(rows, filterable ? filter : "", now);
   return (
     <>
       <li data-thread-selection-safe className="mx-0.5 mt-1">
@@ -249,11 +266,11 @@ export function LineupHistoryShelf({
         <ShelfNote>{factoryRosterLabels.noTasksMatch}</ShelfNote>
       ) : null}
       {expanded
-        ? shown.map((row) => {
+        ? shown.map(({ item: row, ranges, hint }) => {
             // The Factory that owns this task is the board's server; a started chat may live on another machine.
             const factoryEnvironmentId = row.factoryEnvironmentId;
             const threadEnvironmentId = row.environmentId ?? preferredEnvironmentId;
-            const title = row.landmark || row.title;
+            const title = landmark(row);
             const open = () => {
               if (row.threadId && threadEnvironmentId)
                 return actions.onOpen({
@@ -279,6 +296,8 @@ export function LineupHistoryShelf({
                 parent={LINEUP_HISTORY_SHELF}
                 data-lineup-history={row.nodeId}
                 title={title}
+                ranges={ranges}
+                hint={hint}
                 status={lineupHistoryStatus(row)}
                 at={row.lastActivityAt}
                 onOpen={open}
@@ -350,7 +369,23 @@ export function FactoryLogsShelf({
     { environmentId, status, domain: "factory", q, limit: 20 },
     expanded ? "" : null,
   );
-  const needle = q.toLowerCase();
+  // Recency only breaks ties between equal matches, so the clock is read once per shelf.
+  const [now] = useState(() => Date.now());
+  // Rows on screen answer the settled query, which trails the box while a request is out.
+  const shownQuery = page.settledQuery;
+  const found = new Map<
+    string,
+    { ranges: ReadonlyArray<SearchRange>; hint: FactorySearchHint | undefined }
+  >();
+  if (shownQuery.trim()) {
+    const { directMatches, contentMatches } = splitFactoryTaskSearchResults(
+      page.items,
+      shownQuery,
+      page.matches,
+      now,
+    );
+    for (const row of [...directMatches, ...contentMatches]) found.set(row.item.id, row);
+  }
   return (
     <>
       <li data-thread-selection-safe className="mx-0.5 mt-1">
@@ -400,19 +435,24 @@ export function FactoryLogsShelf({
             </div>
           </li>
           {page.items.map((node) => {
-            const title = node.landmark || node.title;
+            const title = landmark(node);
             const thread = node.threadId
               ? { environmentId: node.environmentId ?? environmentId, threadId: node.threadId }
               : null;
             const inGraph = () => openGraph(environmentId, node.id);
-            // A search can match the chat's name alone; say so, or the hit looks unrelated.
-            const chat =
-              needle &&
-              node.threadTitle &&
-              node.threadTitle !== node.title &&
-              node.threadTitle.toLowerCase().includes(needle)
-                ? node.threadTitle
-                : undefined;
+            // A search can match a chat or a field the row does not show; say so, or the hit looks unrelated.
+            const match = found.get(node.id);
+            const hint = match?.hint;
+            const hit = Object.hasOwn(page.matches, node.id) ? page.matches[node.id] : undefined;
+            // A hit inside a chat opens that chat at the matched message.
+            const matched = factoryMatchThread(hit, environmentId);
+            const open = () => {
+              if (matched && hit) {
+                actions.onOpen(matched);
+                findFactoryMatch(matched, hit, shownQuery);
+              } else if (thread) actions.onOpen(thread);
+              else inGraph();
+            };
             return (
               <HistoryRow
                 key={node.id}
@@ -420,16 +460,17 @@ export function FactoryLogsShelf({
                 parent={FACTORY_LOGS_SHELF}
                 data-factory-log={node.id}
                 title={title}
+                ranges={match?.ranges}
+                hint={hint}
                 status={factoryLogStatus(node)}
                 lane={node.lane}
                 at={node.doneAt ?? node.updatedAt}
-                note={chat}
-                onOpen={thread ? () => actions.onOpen(thread) : inGraph}
+                onOpen={open}
               >
                 {node.state === "done" && actions.canOperate(environmentId) ? (
                   <HistoryNewTurn environmentId={environmentId} taskId={node.id} onOpen={inGraph} />
                 ) : null}
-                {thread ? <OpenInFactory onClick={inGraph} /> : null}
+                {thread || matched ? <OpenInFactory onClick={inGraph} /> : null}
               </HistoryRow>
             );
           })}

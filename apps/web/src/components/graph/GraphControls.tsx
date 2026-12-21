@@ -20,13 +20,17 @@ import { T, useGT, useMessages } from "gt-react";
 import {
   CheckIcon,
   CornerDownRightIcon,
+  LoaderCircleIcon,
   PlayIcon,
   PlusIcon,
   SearchIcon,
   XIcon,
 } from "lucide-react";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { randomUUID } from "../../lib/utils";
+import { rankTaskPickerItems } from "@t3tools/shared/factorySearch";
+import { cn, randomUUID } from "../../lib/utils";
+import { HighlightedSearchText } from "../ThreadSearchMatch";
+import { FactorySearchHintLine } from "./astra/FactorySearchMatch";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -172,19 +176,28 @@ export const GraphSearchContext = createContext<((query: string) => void) | null
 export function GraphSearch({
   value,
   onChange,
+  loading = false,
+  onMove,
+  onOpen,
 }: {
   value: string;
   onChange: (query: string) => void;
+  /** The server is still searching chats and ledgers for this query. */
+  loading?: boolean | undefined;
+  /** Moves the highlighted result while the caret stays in the box. */
+  onMove?: ((step: 1 | -1) => void) | undefined;
+  /** Opens the highlighted result. */
+  onOpen?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const input = useRef<HTMLInputElement>(null);
   const search = useContext(GraphSearchContext);
+  const q = value.trim();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Debounce the network query while the graph filters its loaded nodes immediately.
   useEffect(() => {
-    const q = value.trim();
-    const timer = setTimeout(() => search?.(q.length >= 2 ? q : ""), q.length >= 2 ? 200 : 0);
+    const timer = setTimeout(() => search?.(q.length >= 2 ? q : ""), q.length >= 2 ? 180 : 0);
     return () => clearTimeout(timer);
-  }, [value, search]);
+  }, [q, search]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Listen while the Graph route owns the workspace, including before the first card receives focus.
   useEffect(() => {
     const field = input.current;
@@ -213,7 +226,7 @@ export function GraphSearch({
   }, []);
   const label = gt`Search tasks…`;
   return (
-    <div className="w-44 min-w-28 shrink">
+    <div className="w-56 max-w-80 min-w-36 grow">
       <InputGroup>
         <InputGroupAddon>
           <SearchIcon aria-hidden className="size-3.5" />
@@ -227,8 +240,33 @@ export function GraphSearch({
           aria-keyshortcuts="/"
           value={value}
           onChange={(event) => onChange(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229 || !value) return;
+            if (event.key === "Escape") {
+              // The first Escape empties the box. The next one is the board's.
+              event.preventDefault();
+              event.stopPropagation();
+              onChange("");
+            } else if (!q || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+              return;
+            } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              if (!onMove) return;
+              event.preventDefault();
+              onMove(event.key === "ArrowDown" ? 1 : -1);
+            } else if (event.key === "Enter" && onOpen) {
+              event.preventDefault();
+              onOpen();
+            }
+          }}
         />
         <InputGroupAddon align="inline-end">
+          {loading && q ? (
+            <LoaderCircleIcon
+              aria-hidden
+              data-graph-search-loading=""
+              className="size-3.5 text-muted-foreground motion-safe:animate-spin"
+            />
+          ) : null}
           {value ? (
             <Button
               variant="ghost-muted"
@@ -310,13 +348,16 @@ export function TaskPicker({
   const gt = useGT();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const filtered = items.filter((n) => n.title.toLowerCase().includes(query.trim().toLowerCase()));
+  // Recency only breaks ties here, so the clock is read once, as the picker opens.
+  const [now, setNow] = useState(() => Date.now());
+  const filtered = rankTaskPickerItems(items, query, now);
   return (
     <Popover
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
         setQuery("");
+        if (next) setNow(Date.now());
       }}
     >
       <PopoverTrigger
@@ -338,10 +379,11 @@ export function TaskPicker({
         </div>
         <div className="max-h-[38dvh] overflow-y-auto py-1">
           {filtered.length ? (
-            filtered.map((node) => (
+            filtered.map(({ item: node, ranges, hint }) => (
               <button
                 key={node.id}
                 type="button"
+                data-task-choice={node.id}
                 className="flex w-full items-start gap-2 rounded-md px-2 py-2 text-left text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 onClick={() => {
                   setOpen(false);
@@ -352,8 +394,17 @@ export function TaskPicker({
                 <span className="font-mono text-2xs text-muted-foreground">
                   {node.effectivePriority.toUpperCase()}
                 </span>
-                <span dir="auto" className="line-clamp-2 wrap-anywhere">
-                  {node.title}
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span
+                    dir="auto"
+                    className={cn(
+                      "line-clamp-2 wrap-anywhere",
+                      ranges.length > 0 && "text-foreground/75",
+                    )}
+                  >
+                    <HighlightedSearchText text={landmark(node)} ranges={ranges} />
+                  </span>
+                  {hint ? <FactorySearchHintLine hint={hint} className="text-2xs" /> : null}
                 </span>
               </button>
             ))

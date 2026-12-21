@@ -22,7 +22,7 @@ import {
   showTaskStatus,
   turnDestination,
 } from "./factoryRun";
-import { buildFlow } from "./taskGraphFlow";
+import { buildFlow, searchMatchesFor, type SearchMatches } from "./taskGraphFlow";
 import { autonomyAction, factoryStats, taskOwner } from "./taskOwnership";
 
 const stamp = "2026-12-14T16:00:00Z";
@@ -316,4 +316,124 @@ it("reads the Factory strip from its report, or counts the graph without one", (
   // Work that cannot launch turns the strip red on its own, with no warning item beside it.
   expect(stats.level).toBe("critical");
   expect(stats.lanes.map((l) => l.lane)).toEqual(["repair", "product", "hardening"]);
+});
+
+function search(data: FactoryGraphResponse, query: string, matches?: SearchMatches) {
+  const built = buildFlow(
+    data,
+    graphIndex(data),
+    { ...initialGraphFilter, allOwners: true, query },
+    Date.parse(stamp),
+    matches,
+    Date.parse(stamp),
+  );
+  const ids = (hits: NonNullable<typeof built.searchResults>["direct"]) =>
+    hits.map((hit) => hit.card.task.id);
+  return {
+    ...built,
+    direct: ids(built.searchResults!.direct),
+    content: ids(built.searchResults!.content),
+    hit: (id: string) =>
+      [...built.searchResults!.direct, ...built.searchResults!.content].find(
+        (candidate) => candidate.card.task.id === id,
+      )!,
+  };
+}
+
+it("leaves the timeline bands alone until there is a query", () => {
+  const data = graph([task("open")], [task("shipped", { status: "done", doneAt: stamp })]);
+  const plain = flow(data);
+  expect(plain.searchResults).toBeUndefined();
+  expect(plain.sections.map((section) => section.band)).toEqual(["completed", "frontier"]);
+});
+
+it("ranks search results by relevance, so an exact title leads from Done or a low priority", () => {
+  const data = graph(
+    [
+      task("urgent", {
+        title: "Tune the retry budget",
+        description: "Covers the upload quota path too.",
+        priority: "p0",
+        effectivePriority: "p0",
+      }),
+      task("partial", { title: "Raise the upload quota for nightly runs", priority: "p1" }),
+      task("unrelated", { title: "Rename the worker pool" }),
+    ],
+    [
+      task("exact", {
+        title: "Upload quota",
+        status: "done",
+        doneAt: "2026-11-01T16:00:00Z",
+        priority: "p3",
+        effectivePriority: "p3",
+      }),
+    ],
+  );
+  const found = search(data, "upload quota");
+  expect(found.sections).toEqual([]);
+  expect(found.direct).toEqual(["exact", "partial", "urgent"]);
+  expect(found.content).toEqual([]);
+  expect(found.hit("exact").band).toBe("completed");
+  expect(found.hit("exact").ranges).toEqual([
+    { start: 0, end: 6 },
+    { start: 7, end: 12 },
+  ]);
+  // A match outside the title names the field and quotes it.
+  expect(found.hit("urgent").ranges).toEqual([]);
+  expect(found.hit("urgent").hint).toMatchObject({ label: "Brief" });
+  // Several words in any order, and a typo, still find the task.
+  expect(search(data, "quota nightly").direct).toEqual(["partial"]);
+  expect(search(data, "nightly qouta").direct).toEqual(["partial"]);
+});
+
+it("keeps a task the server found in a linked chat or ledger, under its own heading", () => {
+  const data = graph([
+    task("named", { title: "Quota alarm", project: "Billing" }),
+    task("chat", { title: "Rename the worker pool", project: "Runners" }),
+    task("ledger", { title: "Trim the image", project: "Runners" }),
+    task("summary", { title: "Pin the toolchain" }),
+    task("other", { title: "Unrelated", domain: "personal" }),
+  ]);
+  const threadId = ThreadId.make("thread-earlier-turn");
+  const matches: SearchMatches = {
+    chat: { source: "user", label: "You", snippet: "raise the quota first", threadId, hits: 2 },
+    ledger: { source: "ledger", label: "Decision", snippet: "Keep the quota at ten" },
+    summary: {
+      source: "field",
+      field: "acceptance",
+      label: "Acceptance",
+      snippet: "The quota holds for a week.",
+    },
+    other: { source: "assistant", label: "Assistant", snippet: "the quota was the limit" },
+    gone: { source: "user", snippet: "a quota nobody tracks" },
+  };
+  // Without the server's hits the local fields find one task.
+  expect(search(data, "quota").direct).toEqual(["named"]);
+
+  const found = search(data, "quota", matches);
+  // A field the server matched belongs with the task's own matches, not with the chats.
+  expect(found.direct).toEqual(["named", "summary"]);
+  expect(found.content).toEqual(["chat", "ledger"]);
+  expect(found.hit("chat").serverMatch).toMatchObject({ source: "user", threadId });
+  expect(found.hit("chat").hint).toMatchObject({ text: "raise the quota first" });
+  expect(found.hit("summary").hint).toMatchObject({ label: "Acceptance" });
+  // The tabs and cluster chips count the same tasks the list shows.
+  expect(found.counts).toEqual({ factory: 4, personal: 1 });
+  expect(found.ownerTotal).toBe(4);
+  expect(
+    Object.fromEntries(
+      found.clusters.filter(({ count }) => count > 0).map(({ name, count }) => [name, count]),
+    ),
+  ).toEqual({ Billing: 1, Runners: 2 });
+});
+
+it("drops server hits once the typed query no longer relates to the one they answered", () => {
+  const matches: SearchMatches = { a: { source: "user", snippet: "raise the quota" } };
+  expect(searchMatchesFor(matches, "quota", "quota")).toBe(matches);
+  expect(searchMatchesFor(matches, "quot", " Quota alarm")).toBe(matches);
+  expect(searchMatchesFor(matches, "quota alarm", "quo")).toBe(matches);
+  expect(searchMatchesFor(matches, "quota", "runner")).toBeUndefined();
+  expect(searchMatchesFor(matches, "", "quota")).toBeUndefined();
+  expect(searchMatchesFor(matches, "quota", "")).toBeUndefined();
+  expect(searchMatchesFor(undefined, "quota", "quota")).toBeUndefined();
 });

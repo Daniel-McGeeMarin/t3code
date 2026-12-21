@@ -5,6 +5,8 @@ import {
   type FactoryGraphNode,
   type FactorySearchTasksInput,
   type FactorySearchTasksResult,
+  type FactoryTaskSearchMatch,
+  type LedgerEntry,
   type FactoryGraphReport,
   type FactoryGraphResponse,
   type FactoryOpsStrip,
@@ -19,12 +21,23 @@ import {
   setRosterSize,
   taskRosterKey,
 } from "@t3tools/shared/factoryRoster";
+import { splitFactoryTaskSearchResults } from "@t3tools/shared/factorySearch";
+import {
+  foldSearchQuery,
+  messageMatcher,
+  messageSearchTokens,
+  scoreSearchTerms,
+} from "@t3tools/shared/paletteSearch";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import { searchableThreadCondition } from "../orchestration-v2/messageSearchIndex.ts";
+import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { FactoryAuthority } from "./FactoryAuthority.ts";
 import * as FactoryProjection from "./FactoryProjection.ts";
@@ -63,6 +76,25 @@ const reportReceipt = decode(
   }),
 );
 
+const ledgerLabels: Record<LedgerEntry["kind"], string> = {
+  charter: "Charter",
+  decision: "Decision",
+  constraint: "Constraint",
+  artifact: "Artifact",
+  rejected: "Rejected",
+  want: "Want",
+  open: "Open loop",
+};
+
+function betterHit(next: FactoryTaskSearchMatch, previous: FactoryTaskSearchMatch) {
+  const priority = { user: 2, ledger: 1, assistant: 0, field: 0 };
+  return (
+    ((next.quality ?? 1) - (previous.quality ?? 1) ||
+      priority[next.source] - priority[previous.source] ||
+      (next.messageCreatedAt ?? "").localeCompare(previous.messageCreatedAt ?? "")) > 0
+  );
+}
+
 // Graph actions and agent tools construct separate graphs in the same server.
 const withLineupLock = Semaphore.makeUnsafe(1).withPermits(1);
 
@@ -73,6 +105,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   const sql = yield* SqlClient.SqlClient;
   const factory = yield* FactoryAuthority;
   const threads = yield* ThreadManagementService;
+  const threadSearch = yield* Effect.serviceOption(ThreadSearch.ThreadSearch);
   const stageStore = yield* ThreadStages.make;
   const lock = yield* Semaphore.make(1);
   const settings = yield* ServerSettingsService;
@@ -277,6 +310,109 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     );
     return { environmentId, node: (view.nodes[0] ?? view.completedNodes[0])!, edges: view.edges };
   });
+  const searchContent = Effect.fn("FactoryGraph.searchContent")(function* (
+    source: Source,
+    candidates: readonly FactoryGraphNode[],
+    query: string,
+  ) {
+    const linked = new Map<string, Set<string>>();
+    const raw = new Map(tasks(source).map((task) => [task.id, task]));
+    for (const node of candidates) {
+      const add = (id?: string | null, environment?: string | null) => {
+        if (!id || (environment && environment !== environmentId)) return;
+        const ids = linked.get(id) ?? new Set<string>();
+        ids.add(node.id);
+        linked.set(id, ids);
+      };
+      for (const link of [
+        node,
+        node.execution,
+        node.activeAgent,
+        node.origin,
+        ...(node.turns ?? []),
+      ])
+        add(link?.threadId, link?.environmentId);
+      const todo = raw.get(node.id);
+      if (todo) for (const id of localIds(todo)) add(id);
+    }
+    const hits = new Map<string, FactoryTaskSearchMatch>();
+    if (!linked.size) return {};
+    const remember = (threadId: ThreadId, hit: FactoryTaskSearchMatch) => {
+      for (const id of linked.get(threadId) ?? []) {
+        const previous = hits.get(id);
+        if (!previous || betterHit(hit, previous)) hits.set(id, hit);
+      }
+    };
+    const tokens = messageSearchTokens(query);
+    const hasLongToken = tokens.long.length > 0;
+    const linkedThreadIds = [...linked.keys()].map((id) => ThreadId.make(id));
+    if (Option.isSome(threadSearch) && hasLongToken) {
+      const result = yield* threadSearch.value
+        .search({ query, threadIds: linkedThreadIds, limit: 250 })
+        .pipe(Effect.orElseSucceed(() => ({ matches: [] })));
+      for (const { projectId: _project, ...match } of result.matches)
+        remember(match.threadId, {
+          ...match,
+          environmentId,
+          label: match.source === "user" ? "You" : "Assistant",
+        });
+    }
+    if (query.length >= 2) {
+      const ledgerFilters = ThreadSearch.latinSubstringFilters(
+        (hasLongToken ? tokens.long : tokens.words).filter((token) => token.length >= 2),
+      );
+      const ledgerAccentedSql = ThreadSearch.holdsAccentedLatinSql("l.text");
+      const entries = yield* sql<
+        Pick<LedgerEntry, "kind" | "text" | "createdAt" | "evidenceMessageId"> & {
+          threadId: ThreadId;
+        }
+      >`
+        SELECT l.thread_id AS threadId,l.kind,l.text,l.created_at AS createdAt,l.evidence_message_id AS evidenceMessageId
+        FROM current_thread_ledger AS l
+        INNER JOIN orchestration_v2_projection_threads AS threads
+          ON threads.thread_id = l.thread_id
+        INNER JOIN projection_projects AS projects
+          ON projects.project_id = threads.project_id
+        WHERE l.status = 'active'
+          AND l.thread_id IN (SELECT value FROM json_each(${encodeJson(linkedThreadIds)}))
+          AND ${searchableThreadCondition(sql, "threads")}
+          AND projects.deleted_at IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM json_each(${encodeJson(ledgerFilters)}) AS substring
+            WHERE instr(lower(l.text), json_extract(substring.value, '$.token')) = 0
+              AND NOT (
+                (json_extract(substring.value, '$.accented') OR ${sql.literal(ledgerAccentedSql)})
+                AND l.text GLOB json_extract(substring.value, '$.accentInsensitive')
+              )
+          )
+        ORDER BY l.created_at DESC, l.id DESC
+        LIMIT 500`;
+      const normalized = foldSearchQuery(query);
+      const grade = hasLongToken
+        ? messageMatcher(query)
+        : (text: string) => {
+            const match = scoreSearchTerms(normalized, [text]);
+            return match && { quality: match.quality, offset: match.ranges[0]!.start };
+          };
+      for (const entry of entries) {
+        const match = grade(entry.text);
+        if (!match) continue;
+        remember(entry.threadId, {
+          source: "ledger",
+          label: ledgerLabels[entry.kind],
+          snippet: ThreadSearch.buildSearchSnippet(entry.text, match.offset),
+          threadId: entry.threadId,
+          environmentId,
+          ...(entry.evidenceMessageId ? { messageId: entry.evidenceMessageId } : {}),
+          messageCreatedAt: entry.createdAt,
+          quality: match.quality,
+          hits: 1,
+        });
+      }
+    }
+    return Object.fromEntries(hits);
+  });
+
   const searchTasks = Effect.fn("FactoryGraph.searchTasks")(function* (
     input: FactorySearchTasksInput,
   ) {
@@ -320,31 +456,65 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         query: page.query,
       } satisfies FactorySearchTasksResult;
     }
-    const query = q.trim().toLowerCase();
-    const matches = nodes.filter(
+    const query = q.trim();
+    const candidates = nodes.filter(
       (node) =>
+        node.status !== "trashed" &&
         (domain === "all" || taskDomain(node) === domain) &&
         (!cluster || cluster.toLowerCase() === node.project?.toLowerCase()) &&
         (status === "all" ||
           (status === "done"
             ? node.status === "done"
-            : node.status !== "done" && (status === "open" || node.triageState === "parked"))) &&
-        [node.title, node.threadTitle, node.landmark, node.description, node.project, node.id].some(
-          (v) => v?.toLowerCase().includes(query),
-        ),
+            : node.status !== "done" && (status === "open" || node.triageState === "parked"))),
     );
     const newestFactoryFirst = (a: FactoryGraphNode, b: FactoryGraphNode) =>
       (Date.parse(b.doneAt ?? b.updatedAt) || 0) - (Date.parse(a.doneAt ?? a.updatedAt) || 0) ||
       a.id.localeCompare(b.id);
-    const orderedMatches =
-      source.factory && domain === "factory" ? matches.toSorted(newestFactoryFirst) : matches;
+    let orderedMatches = candidates;
+    const details = new Map<string, () => FactoryTaskSearchMatch | undefined>();
+    if (query) {
+      const content = yield* searchContent(source, candidates, query);
+      const { directMatches, contentMatches } = splitFactoryTaskSearchResults(
+        candidates,
+        query,
+        content,
+        yield* Clock.currentTimeMillis,
+      );
+      orderedMatches = [];
+      for (const row of directMatches) {
+        orderedMatches.push(row.item);
+        if (row.ranges.length) continue;
+        details.set(row.item.id, () => {
+          const hint = row.hint;
+          if (!hint || hint.field === row.serverMatch?.source) return row.serverMatch;
+          return { source: "field", field: hint.field, label: hint.label, snippet: hint.text };
+        });
+      }
+      for (const { item, serverMatch } of contentMatches) {
+        orderedMatches.push(item);
+        details.set(item.id, () => serverMatch);
+      }
+    } else if (source.factory && domain === "factory") {
+      orderedMatches.sort(newestFactoryFirst);
+    }
+    const pageMatches = (
+      items: readonly FactoryGraphNode[],
+    ): Pick<FactorySearchTasksResult, "matches"> => {
+      if (!query) return {};
+      const entries: Array<[string, FactoryTaskSearchMatch]> = [];
+      for (const { id } of items) {
+        const match = details.get(id)?.();
+        if (match) entries.push([id, match]);
+      }
+      return { matches: Object.fromEntries(entries) };
+    };
     const start = Number(offset?.[1] ?? 0);
     if (source.factory && domain !== "factory") {
       // Emit Factory results first, then paginate Check-In with its own opaque cursor.
-      const engineering = matches.filter(
+      const engineering = orderedMatches.filter(
         (n) => source.factory?.nodes.has(n.id) || n.kind === "incident",
       );
-      engineering.sort(newestFactoryFirst);
+      if (!query) engineering.sort(newestFactoryFirst);
       const after = cursor && !offset ? cursor : undefined;
       const items = after ? [] : engineering.slice(start, start + limit);
       const remaining = limit - items.length;
@@ -375,6 +545,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         return {
           environmentId,
           items,
+          ...pageMatches(items),
           total: engineering.length + personal.total,
           query: q,
           nextCursor: remaining
@@ -391,9 +562,10 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     return {
       environmentId,
       items,
+      ...pageMatches(items),
       total:
         status === "done" && !query && domain === "all" && !cluster
-          ? (source.completed_total ?? matches.length)
+          ? (source.completed_total ?? orderedMatches.length)
           : orderedMatches.length,
       nextCursor:
         start + limit < orderedMatches.length

@@ -277,6 +277,12 @@ function PagedGraph({
         onOpenManager={openManager}
         onClose={onClose}
         selected={!initial && !detail.data ? null : selected}
+        searchState={{
+          matches: results.matches,
+          loading: results.loading,
+          query: results.settledQuery,
+          total: results.total,
+        }}
       />
       {needsDetail && !detail.data ? (
         <div role="status" className="flex shrink-0 items-center justify-center gap-2 p-2 text-xs">

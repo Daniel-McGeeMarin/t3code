@@ -44,6 +44,9 @@ import {
   type GraphFilter,
   type Task,
   visibleTask,
+  taskPageRequest,
+  receiveTaskPage,
+  nextTaskPage,
 } from "./taskGraph.ts";
 
 const stamp = "2026-12-14T16:00:00Z";
@@ -178,6 +181,8 @@ describe("Task graph", () => {
       "compiler CLEANUP",
       "demo",
       "nightly",
+      "lane nightly",
+      "compielr",
       "local",
       "T-42",
     ])
@@ -185,6 +190,75 @@ describe("Task graph", () => {
     expect(results("remote")).toEqual(["blocker"]);
     expect(results("unknown")).toEqual([]);
     expect(results("")).toEqual(["blocker", "t-42"]);
+  });
+  it("lets chat hits through the query while respecting the rest of the graph filter", () => {
+    const node = task("linked", { project: "Cluster" });
+    const index = graphIndex({ ...graph(), nodes: [node] });
+    const ids = new Set([node.id]);
+    const filter = { ...initialGraphFilter, query: "decision" };
+    expect(visibleTask(node, index, filter)).toBe(false);
+    expect(visibleTask(node, index, filter, ids)).toBe(true);
+    expect(visibleTask(node, index, { ...filter, domainScope: "personal" }, ids)).toBe(false);
+    expect(visibleTask(node, index, { ...filter, cluster: "Elsewhere" }, ids)).toBe(false);
+    expect(visibleTask(node, index, { ...filter, coreOnly: true }, ids)).toBe(false);
+    expect(visibleTask({ ...node, owner: "other" }, index, filter, ids)).toBe(false);
+    expect(
+      visibleTask(
+        { ...node, triageState: "parked" },
+        index,
+        { ...filter, includeParked: false },
+        ids,
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps related search pages visible while loading without mixing queries or scopes", () => {
+    const input = { environmentId, q: "café" };
+    const first = {
+      environmentId,
+      items: [task("one")],
+      query: input.q,
+      total: 2,
+      nextCursor: "next",
+      matches: { one: { source: "user", snippet: "Café table" } },
+    } as const;
+    const current = receiveTaskPage(taskPageRequest(input, ""), first);
+    expect(receiveTaskPage(current, first)).toBe(current);
+    const more = nextTaskPage(current)!;
+    expect(more.shown).toBe(current.shown);
+    const last = receiveTaskPage(more, {
+      ...first,
+      items: [task("two")],
+      nextCursor: null,
+      matches: { two: { source: "ledger", snippet: "Café menu" } },
+    });
+    expect(Object.keys(last.shown.matches)).toEqual(["one", "two"]);
+    expect(last.shown.items.map((node) => node.id)).toEqual(["one", "two"]);
+    expect(nextTaskPage(last)).toBeNull();
+    for (const q of ["caf", "cafe menu"]) {
+      const pending = taskPageRequest({ ...input, q }, "", last);
+      expect(pending.shown).toBe(last.shown);
+      expect(pending.shown.settledQuery).toBe("café");
+      expect(pending.cursor).toBe("");
+      expect(nextTaskPage(pending)).toBeNull();
+      const ready = receiveTaskPage(pending, {
+        environmentId,
+        query: q,
+        items: [task("other")],
+        total: 1,
+        nextCursor: null,
+      });
+      expect(ready.shown.items.map((node) => node.id)).toEqual(["other"]);
+      expect(ready.shown.matches).toEqual({});
+      expect(ready.shown.settledQuery).toBe(q);
+    }
+    expect(taskPageRequest({ ...input, q: "unrelated" }, "", last).shown.items).toEqual([]);
+    expect(taskPageRequest({ ...input, status: "done" }, "", last).shown.items).toEqual([]);
+    expect(
+      taskPageRequest({ ...input, environmentId: EnvironmentId.make("elsewhere") }, "", last).shown
+        .items,
+    ).toEqual([]);
+    expect(taskPageRequest(input, null, last).shown.items).toEqual([]);
   });
   it("shows only direct teammate dependencies of visible personal tasks until All owners is enabled", () => {
     const other = (id: string) => task(id, { owner: "teammate" });

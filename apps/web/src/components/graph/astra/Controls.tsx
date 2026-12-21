@@ -1,6 +1,7 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { graphSubject, landmark, type Task } from "@t3tools/client-runtime/state/task-graph";
+import { rankFactoryClusters } from "@t3tools/shared/factorySearch";
 import {
   BotIcon,
   ChevronDownIcon,
@@ -41,12 +42,13 @@ import { Toggle, ToggleGroup } from "../../ui/toggle-group";
 import { WorkspacePageHeader } from "../../WorkspacePageHeader";
 import { ClusterDot } from "../GraphPrimitives";
 import { GraphSearch } from "../GraphControls";
+import { HighlightedSearchText } from "../../ThreadSearchMatch";
 import { LineupTray } from "../LineupTray";
 import type { AstraGraphViewProps } from "./AstraGraphView";
 import { laneOrder, type Ownership } from "./factory";
 import { laneName } from "./FactoryControls";
 import { FactoryStrip } from "./FactoryStrip";
-import { isNarrowed, unnarrowed, type AstraFilter, type Flow } from "./flow";
+import { domainFilter, isNarrowed, unnarrowed, type AstraFilter, type Flow } from "./flow";
 
 interface HeaderProps {
   graph: AstraGraphViewProps;
@@ -55,6 +57,9 @@ interface HeaderProps {
   change: (next: AstraFilter) => void;
   create: () => void;
   addToLineup: (task: Task) => void;
+  /** Arrow keys in the search box walk the ranked results, and Enter opens the one they rest on. */
+  onSearchMove?: (step: 1 | -1) => void;
+  onSearchOpen?: () => void;
 }
 
 function Intake({ graph, flow }: Pick<HeaderProps, "graph" | "flow">) {
@@ -434,8 +439,8 @@ function ClusterChoices({
   pick: (name: string | null) => void;
 }) {
   const [query, setQuery] = useState("");
-  const needle = query.trim().toLowerCase();
-  const found = clusters.filter(({ name }) => name.toLowerCase().includes(needle));
+  const needle = query.trim();
+  const found = rankFactoryClusters(clusters, needle);
   const tally = "shrink-0 text-xs text-muted-foreground tabular-nums";
   return (
     <>
@@ -458,7 +463,7 @@ function ClusterChoices({
               </span>
             </MenuRadioItem>
           )}
-          {found.map(({ name, count: tasks }) => (
+          {found.map(({ item: { name, count: tasks }, ranges }) => (
             <MenuRadioItem
               key={name.toLowerCase()}
               value={name}
@@ -467,7 +472,14 @@ function ClusterChoices({
             >
               <span className="flex min-w-0 items-center gap-2">
                 <ClusterDot name={name} className="size-2" />
-                <bdi className="min-w-0 flex-1 wrap-anywhere">{name}</bdi>
+                <bdi
+                  className={cn(
+                    "min-w-0 flex-1 wrap-anywhere",
+                    ranges.length > 0 && "text-foreground/75",
+                  )}
+                >
+                  <HighlightedSearchText text={name} ranges={ranges} />
+                </bdi>
                 <span className={tally}>{tasks}</span>
               </span>
             </MenuRadioItem>
@@ -668,7 +680,16 @@ function Filters({
  * flush on the scope bar, so the two read as one surface. Personal work has no scope bar,
  * so its filters stay here and the bar keeps its own rule.
  */
-export function GraphHeader({ graph, flow, filter, change, create, addToLineup }: HeaderProps) {
+export function GraphHeader({
+  graph,
+  flow,
+  filter,
+  change,
+  create,
+  addToLineup,
+  onSearchMove,
+  onSearchOpen,
+}: HeaderProps) {
   const { onClose, onOpenManager, readOnly, commands } = graph;
   const factory = filter.domainScope === "factory";
   const actions = (
@@ -734,16 +755,7 @@ export function GraphHeader({ graph, flow, filter, change, create, addToLineup }
           aria-label="Factory view"
           value={[filter.domainScope]}
           onValueChange={([domain]) => {
-            if (domain === "factory" || domain === "personal")
-              change({
-                ...filter,
-                domainScope: domain,
-                cluster: null,
-                coreOnly: false,
-                deadline: null,
-                owner: null,
-                lane: null,
-              });
+            if (domain === "factory" || domain === "personal") change(domainFilter(filter, domain));
           }}
         >
           {(["factory", "personal"] as const).map((domain) => (
@@ -765,6 +777,9 @@ export function GraphHeader({ graph, flow, filter, change, create, addToLineup }
         <GraphSearch
           value={filter.query ?? ""}
           onChange={(query) => change({ ...filter, query })}
+          loading={graph.searchState?.loading}
+          onMove={onSearchMove}
+          onOpen={onSearchOpen}
         />
         <div className="contents @max-3xl/bar:hidden">{actions}</div>
         <div className="ml-auto hidden @max-3xl/bar:block">

@@ -98,6 +98,8 @@ const SearchRequest = Schema.Struct({
   /** How many of the newest hits to read. */
   hitLimit: Schema.Number,
   projectIds: Schema.NullOr(TokenList),
+  /** Optional allowlist of threads, applied before candidate/hit limits. */
+  threadIds: Schema.optionalKey(Schema.NullOr(TokenList)),
   /** Threads the caller already lists, left out before the hit limit. */
   excludedThreadIds: TokenList,
 });
@@ -170,16 +172,20 @@ const accentedForms = Map.groupBy(
 const ACCENTED_LATIN = new Set([...accentedForms.values()].flat());
 const isLatinSubstringToken = (token: string) =>
   Array.from(token).every((char) => !NON_ASCII.test(char) || ACCENTED_LATIN.has(char));
+const ACCENTED_LATIN_LEAD_HEX = [
+  ...new Set(Array.from(ACCENTED_LATIN, (char) => Buffer.from(char).toString("hex", 0, 1))),
+];
 // Only an accented token, or text that may hold one of those letters (by UTF-8
 // lead byte), needs the GLOB: lower() already folds ASCII case.
-const MESSAGE_HOLDS_ACCENTED_LATIN = [
-  ...new Set(Array.from(ACCENTED_LATIN, (char) => Buffer.from(char).toString("hex", 0, 1))),
-]
-  .map((lead) => `instr(CAST(message.text AS BLOB), x'${lead}') > 0`)
-  .join(" OR ");
+export function holdsAccentedLatinSql(column: string): string {
+  return ACCENTED_LATIN_LEAD_HEX.map(
+    (lead) => `instr(CAST(${column} AS BLOB), x'${lead}') > 0`,
+  ).join(" OR ");
+}
+const MESSAGE_HOLDS_ACCENTED_LATIN = holdsAccentedLatinSql("message.text");
 
 /** A GLOB pattern for `token` anywhere, in any case and with or without Latin accents. */
-function accentInsensitiveGlob(token: string): string {
+export function accentInsensitiveGlob(token: string): string {
   const pattern = Array.from(token, (char) => {
     const letter = foldSearchQuery(char);
     if (/^[a-z]$/.test(letter)) {
@@ -188,6 +194,14 @@ function accentInsensitiveGlob(token: string): string {
     return /[*?[]/.test(char) ? `[${char}]` : char;
   });
   return `*${pattern.join("")}*`;
+}
+
+export function latinSubstringFilters(tokens: ReadonlyArray<string>) {
+  return tokens.filter(isLatinSubstringToken).map((token) => ({
+    token,
+    accentInsensitive: accentInsensitiveGlob(token),
+    accented: Array.from(token).some((char) => ACCENTED_LATIN.has(char)),
+  }));
 }
 
 /**
@@ -199,7 +213,7 @@ function accentInsensitiveGlob(token: string): string {
 function buildMessageSearch(
   query: string,
   hasIndex: boolean,
-): Omit<typeof SearchRequest.Type, "projectIds" | "excludedThreadIds"> | null {
+): Omit<typeof SearchRequest.Type, "projectIds" | "threadIds" | "excludedThreadIds"> | null {
   const { long, short, words, exact } = messageSearchTokens(query);
   if (long.length === 0) return null;
   // Two-character CJK words are too short for trigrams.
@@ -373,6 +387,7 @@ export const messageHitsQuery = (
     shortSpellings,
     hitLimit,
     projectIds,
+    threadIds = null,
     excludedThreadIds,
   }: typeof SearchRequest.Encoded,
 ) => sql`
@@ -385,6 +400,8 @@ export const messageHitsQuery = (
         AND projects.deleted_at IS NULL
         AND (${projectIds} IS NULL
           OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))
+        AND (${threadIds} IS NULL
+          OR threads.thread_id IN (SELECT value FROM json_each(${threadIds})))
         AND threads.thread_id NOT IN (SELECT value FROM json_each(${excludedThreadIds}))
     )
     ${
@@ -400,10 +417,15 @@ export const messageHitsQuery = (
           FROM orchestration_v2_projection_messages AS messages
           INNER JOIN eligible ON eligible.thread_id = messages.thread_id
           WHERE ${indexedMessageCondition(sql)}
-            -- A scan reads every message it passes, so it stops at the newest ones.
+            ${
+              threadIds === null
+                ? sql`
+            -- A global scan reads every message it passes, so it stops at the newest ones.
             AND messages.rowid > (
               SELECT coalesce(max(rowid), 0) FROM orchestration_v2_projection_messages
-            ) - ${MESSAGE_SCAN_LIMIT}
+            ) - ${MESSAGE_SCAN_LIMIT}`
+                : sql``
+            }
         `
         : sql`
           SELECT
@@ -418,12 +440,17 @@ export const messageHitsQuery = (
             ON messages.rowid = orchestration_v2_message_search.rowid
           INNER JOIN eligible ON eligible.thread_id = messages.thread_id
           WHERE orchestration_v2_message_search MATCH ${match}
+            ${
+              threadIds === null
+                ? sql`
             AND orchestration_v2_message_search.rowid >= coalesce((
               SELECT orchestration_v2_message_search.rowid FROM orchestration_v2_message_search
               WHERE orchestration_v2_message_search MATCH ${match}
               ORDER BY orchestration_v2_message_search.rowid DESC
               LIMIT 1 OFFSET ${MESSAGE_CANDIDATE_LIMIT - 1}
-            ), 0)
+            ), 0)`
+                : sql``
+            }
             AND ${nonPlaceholderMessageCondition(sql)}
         `
     }
@@ -506,7 +533,9 @@ export class ThreadSearch extends Context.Service<
     /** Message text matches, for clients that rank their own thread list. */
     readonly search: (
       input: OrchestrationSearchThreadsInput &
-        Pick<OrchestrationV2SearchThreadsInput, "projectIds">,
+        Pick<OrchestrationV2SearchThreadsInput, "projectIds"> & {
+          readonly threadIds?: ReadonlyArray<ThreadId> | undefined;
+        },
     ) => Effect.Effect<OrchestrationSearchThreadsResult, ThreadSearchError>;
     /**
      * Title, branch, pull request, and project matches ranked as the command
@@ -687,6 +716,7 @@ export const make = Effect.gen(function* () {
   const searchMessages = Effect.fn("ThreadSearch.search")(function* (
     input: OrchestrationSearchThreadsInput & {
       readonly projectIds: ReadonlyArray<ProjectId> | null;
+      readonly threadIds?: ReadonlyArray<ThreadId> | null;
       /** Threads the caller already lists, which must not use up the limit. */
       readonly excludedThreadIds?: ReadonlySet<ThreadId>;
       /** Off for an agent's search, which has no use for the user's picks. */
@@ -720,6 +750,7 @@ export const make = Effect.gen(function* () {
         return yield* searchRows({
           ...messageSearch,
           projectIds: input.projectIds,
+          threadIds: input.threadIds ?? null,
           excludedThreadIds: [...(input.excludedThreadIds ?? [])],
         });
       }),
@@ -799,7 +830,11 @@ export const make = Effect.gen(function* () {
   });
 
   const search: ThreadSearch["Service"]["search"] = (input) =>
-    searchMessages({ ...input, projectIds: input.projectIds ?? null });
+    searchMessages({
+      ...input,
+      projectIds: input.projectIds ?? null,
+      threadIds: input.threadIds ?? null,
+    });
 
   const emptyLatest = { latestUserMessageAt: null, hasAnyUserRoleMessage: 0 } as const;
   const rankTitles = Effect.fn("ThreadSearch.rankTitles")(function* <Row>(input: {

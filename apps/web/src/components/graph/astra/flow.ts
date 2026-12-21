@@ -20,7 +20,17 @@ import {
   type TaskPhase,
   type TaskNesting,
 } from "@t3tools/client-runtime/state/task-graph";
-import { taskDomain, type FactoryGraphResponse } from "@t3tools/contracts";
+import {
+  taskDomain,
+  type FactoryGraphResponse,
+  type FactoryTaskSearchMatch,
+  type TaskDomain,
+} from "@t3tools/contracts";
+import {
+  splitFactoryTaskSearchResults,
+  type FactorySearchHint,
+} from "@t3tools/shared/factorySearch";
+import { foldSearchQuery, type SearchRange } from "@t3tools/shared/paletteSearch";
 import {
   autonomyOf,
   factoryStats,
@@ -60,6 +70,17 @@ export const isNarrowed = (filter: AstraFilter) =>
 export const unnarrowed = (filter: AstraFilter): AstraFilter => ({
   ...initialGraphFilter,
   domainScope: filter.domainScope,
+});
+
+/** The other world under the same query. The axes of the world being left do not carry over. */
+export const domainFilter = (filter: AstraFilter, domainScope: TaskDomain): AstraFilter => ({
+  ...filter,
+  domainScope,
+  cluster: null,
+  coreOnly: false,
+  deadline: null,
+  owner: null,
+  lane: null,
 });
 
 const day = 86_400_000;
@@ -271,12 +292,69 @@ export function listTask(task: Task): Task {
     : task;
 }
 
+/** What the server found in chats and ledgers for a query, beside the tasks it returned. */
+export interface FactorySearchState {
+  readonly matches: Readonly<Record<string, FactoryTaskSearchMatch>>;
+  readonly loading: boolean;
+  /** The query `matches` answers, which trails the search box while a request is out. */
+  readonly query: string;
+  readonly total?: number | undefined;
+}
+
+/**
+ * The server's hits that still apply to what the search box holds. While typing narrows or
+ * widens the query they answered, they stay, and an unrelated query starts without them.
+ */
+export function searchMatchesFor(query: string | undefined, state: FactorySearchState | undefined) {
+  const typed = foldSearchQuery(query ?? "");
+  const answered = foldSearchQuery(state?.query ?? "");
+  return typed && answered && (typed.startsWith(answered) || answered.startsWith(typed))
+    ? state?.matches
+    : undefined;
+}
+
+export interface SearchResultRow {
+  readonly entry: Entry;
+  /** Where the query matched in the task's displayed title. */
+  readonly ranges: ReadonlyArray<SearchRange>;
+  /** Why the task matched when its title does not show it. */
+  readonly hint: FactorySearchHint | undefined;
+  readonly serverMatch: FactoryTaskSearchMatch | undefined;
+  /** Listed for a chat message or ledger entry alone. */
+  readonly content: boolean;
+}
+
+function searchRow(
+  entry: Entry,
+  found: {
+    readonly ranges: ReadonlyArray<SearchRange>;
+    readonly hint: FactorySearchHint | undefined;
+    readonly serverMatch: FactoryTaskSearchMatch | undefined;
+  },
+  content: boolean,
+): SearchResultRow {
+  // Explaining a match costs a pass over the task's fields, so do it once, when the row is drawn.
+  let hint: FactorySearchHint | undefined | null = null;
+  return {
+    entry,
+    ranges: found.ranges,
+    serverMatch: found.serverMatch,
+    content,
+    get hint() {
+      if (hint === null) hint = found.hint;
+      return hint;
+    },
+  };
+}
+
 export function buildFlow(
   data: FactoryGraphResponse,
   source: GraphIndex,
   filter: AstraFilter,
   epoch: number,
   seats: ReadonlySet<string> = new Set(),
+  searchMatches?: Readonly<Record<string, FactoryTaskSearchMatch>>,
+  nowMs: number = Date.now(),
 ) {
   const index = data.nodes.some(
     (task) => task.state === "unstarted" && task.triageState === "intake",
@@ -288,6 +366,9 @@ export function buildFlow(
     : source;
   const factory = filter.domainScope === "factory";
   const board = boardFilter(filter);
+  const query = filter.query?.trim() ?? "";
+  // A task listed for its chat or ledger alone matches no field the client can check.
+  const serverMatchIds = query && searchMatches ? new Set(Object.keys(searchMatches)) : undefined;
   const deadlineCounts = { overdue: 0, due_soon: 0 };
   const deadlines = new Map<string, Deadline>();
   const entries = new Map<string, Entry>();
@@ -303,7 +384,7 @@ export function buildFlow(
     if (kind) deadlines.set(task.id, kind);
     const urgent = kind === "overdue" || kind === "due_soon" ? kind : null;
     const open = factory && taskBand(task) !== "completed";
-    if (!visibleTask(task, index, filter) || task.state === "trashed") continue;
+    if (task.state === "trashed" || !visibleTask(task, index, filter, serverMatchIds)) continue;
     if (matchesBoard(task, board) && (!filter.deadline || urgent === filter.deadline)) {
       const blockers = taskBlockers(task, index, nesting);
       const phase = taskPhase(task, blockers.length > 0);
@@ -333,18 +414,59 @@ export function buildFlow(
   const candidates = data.nodes
     .filter((task) => lineupCandidate(task, data.primaryOwner, !!data.factoryHealth))
     .sort((a, b) => a.effectivePriority.localeCompare(b.effectivePriority));
+  let searchResults:
+    | {
+        readonly direct: readonly SearchResultRow[];
+        readonly content: readonly SearchResultRow[];
+        readonly otherDomain: TaskDomain;
+        readonly otherDomainCount: number;
+      }
+    | undefined;
+  if (query) {
+    const rank = (tasks: readonly Task[]) =>
+      splitFactoryTaskSearchResults(tasks, query, searchMatches, nowMs);
+    const { directMatches, contentMatches } = rank(
+      Array.from(entries.values(), (entry) => entry.task),
+    );
+    const otherDomain: TaskDomain = factory ? "personal" : "factory";
+    let otherDomainCount = 0;
+    // Only an empty result needs to know whether the other world holds the answer.
+    if (!directMatches.length && !contentMatches.length) {
+      const other = domainFilter(filter, otherDomain);
+      const found = rank(
+        [...index.tasks.values()].filter(
+          (task) => task.state !== "trashed" && visibleTask(task, index, other, serverMatchIds),
+        ),
+      );
+      otherDomainCount = found.directMatches.length + found.contentMatches.length;
+    }
+    const inField = (found: { readonly serverMatch: FactoryTaskSearchMatch }) =>
+      found.serverMatch.source === "field";
+    searchResults = {
+      direct: [...directMatches, ...contentMatches.filter(inField)].map((found) =>
+        searchRow(entries.get(found.item.id)!, found, false),
+      ),
+      content: contentMatches
+        .filter((found) => !inField(found))
+        .map((found) => searchRow(entries.get(found.item.id)!, found, true)),
+      otherDomain,
+      otherDomainCount,
+    };
+  }
   return {
+    searchResults,
     sections: groupRows(entries, nesting),
     deadlines,
     deadlineCounts,
     entries,
     nesting,
     candidates,
-    counts: domainCounts(index, filter),
+    counts: domainCounts(index, filter, serverMatchIds),
     owners,
     lanes,
     factory: factoryStats(data, index),
-    clusters: filter.domainScope === "factory" ? factoryClusters(index, filter) : [],
+    clusters:
+      filter.domainScope === "factory" ? factoryClusters(index, filter, serverMatchIds) : [],
     intake: data.nodes.filter((task) => task.triageState === "intake"),
   };
 }

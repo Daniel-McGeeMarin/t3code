@@ -37,6 +37,7 @@ import {
   taskKindLabel,
   taskPhase,
   taskStatusLabel,
+  visibleTask,
   type GraphIndex,
   type Task,
   type TaskNesting,
@@ -50,7 +51,8 @@ import {
   type TaskDomain,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
-import { useRef, useState, type ReactNode } from "react";
+import { rankTaskPickerItems } from "@t3tools/shared/factorySearch";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppBar } from "../../components/ui/AppBar";
@@ -70,6 +72,7 @@ import {
   lineupCandidate,
   lineupState,
   ownerFilterOf,
+  searchMatchesFor,
   type FlowFilter,
 } from "./taskGraphFlow";
 import { currentChat, needsRunDetail, nodeRun, runLabel, showTaskStatus } from "./factoryRun";
@@ -78,6 +81,9 @@ import { OwnerBadge, useOwnerLabel, useProgressDetail } from "./TaskGraphOwnersh
 import { Chip, TaskGraphTimeline, type Creation, type GraphActions } from "./TaskGraphTimeline";
 import { autonomyAction, taskAutonomy, taskOwner } from "./taskOwnership";
 import { useFactoryLineup } from "./useFactoryRoster";
+import { FactorySearchExcerptLine, SearchHighlight } from "./factory-search-match";
+import { factorySearchExcerpt } from "./factoryHistory";
+import { useTaskPages } from "./useTaskPages";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -132,7 +138,19 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
       ? focusEnvironment.getTask({ environmentId, input: { environmentId, nodeId: selected } })
       : null,
   );
-  const data = base ? mergeTaskPages(base, [], detail.data) : null;
+  // Linked chats and ledger decisions are searched on the server, once typing pauses.
+  const typed = filter.query?.trim() ?? "";
+  const wanted = typed.length >= 2 ? typed : "";
+  const [asked, ask] = useState("");
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Debounce the search request while typing.
+  useEffect(() => {
+    const timer = setTimeout(() => ask(wanted), 200);
+    return () => clearTimeout(timer);
+  }, [wanted]);
+  // An emptied field drops the search at once instead of after the pause.
+  const q = wanted && asked;
+  const searchPage = useTaskPages({ environmentId, q, status: "all" }, server && q ? "" : null);
+  const data = base ? mergeTaskPages(base, searchPage.items, detail.data) : null;
   const index = data ? graphIndex(data) : null;
   const task = selected ? index?.tasks.get(selected) : null;
   // Opening a task from Chats, or a linked Factory prerequisite, switches to the task's own tab.
@@ -140,7 +158,12 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const nowMs = useNowMinuteMs();
   if (index && task && revealed !== task.id) {
     setRevealed(task.id);
-    const next = revealFilter(task, index, filter);
+    // A task found by its chat alone matches no field. It is already listed, so the search stays.
+    const found = searchMatchesFor(searchPage.matches, searchPage.settledQuery, filter.query);
+    const next =
+      found && visibleTask(task, index, filter, new Set(Object.keys(found)))
+        ? filter
+        : revealFilter(task, index, filter);
     // A deadline or owner filter would hide a task opened from elsewhere, so it lifts for one that misses it.
     const missesDeadline = !!filter.deadline && deadlineKind(task, nowMs) !== filter.deadline;
     const shownOwner = ownerFilterOf(next);
@@ -312,6 +335,12 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
                 actions={actions}
                 filter={filter}
                 onFilter={setFilter}
+                searchState={{
+                  matches: searchPage.matches,
+                  loading: searchPage.loading || wanted !== q,
+                  query: searchPage.settledQuery,
+                  more: searchPage.more,
+                }}
                 onIntake={() => setIntake(true)}
                 onRefresh={query.refresh}
                 refreshing={query.isPending}
@@ -574,6 +603,17 @@ function TaskChoices({
   const gt = useGT();
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState("");
+  // Best match first: several words, a typo, an id, a brief or a landmark all find a task.
+  const now = useNowMinuteMs();
+  const found = open ? rankTaskPickerItems(options, filter, now) : [];
+  const listed = new Set(found.map(({ item }) => item.id));
+  // A chosen task stays listed when the search no longer finds it.
+  const rows = [
+    ...found,
+    ...options
+      .filter((option) => selected.includes(option.id) && !listed.has(option.id))
+      .map((item) => ({ item, ranges: [], hint: undefined })),
+  ];
   return (
     <View className="gap-1">
       <Pressable
@@ -590,13 +630,9 @@ function TaskChoices({
         />
       </Pressable>
       {open ? <Field label={gt`Find a task`} value={filter} onChange={setFilter} /> : null}
-      {options
-        .filter(
-          (o) =>
-            selected.includes(o.id) ||
-            (open && o.title.toLowerCase().includes(filter.trim().toLowerCase())),
-        )
-        .map((node) => (
+      {rows.map(({ item: node, ranges, hint }) => {
+        const excerpt = factorySearchExcerpt(hint);
+        return (
           <Pressable
             key={node.id}
             accessibilityRole="checkbox"
@@ -609,9 +645,19 @@ function TaskChoices({
               size={17}
               tintColorClassName="accent-primary"
             />
-            <Text className="shrink text-sm text-foreground">{node.title}</Text>
+            <View className="min-w-0 shrink gap-0.5">
+              <Text className="text-sm text-foreground">
+                <SearchHighlight
+                  text={landmark(node)}
+                  ranges={ranges}
+                  className="text-sm text-foreground"
+                />
+              </Text>
+              {excerpt ? <FactorySearchExcerptLine excerpt={excerpt} /> : null}
+            </View>
           </Pressable>
-        ))}
+        );
+      })}
     </View>
   );
 }

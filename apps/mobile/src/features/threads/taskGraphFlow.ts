@@ -27,7 +27,16 @@ import {
   type TaskPhase,
   type TaskNesting,
 } from "@t3tools/client-runtime/state/task-graph";
-import { taskDomain, type FactoryGraphResponse } from "@t3tools/contracts";
+import {
+  taskDomain,
+  type FactoryGraphResponse,
+  type FactoryTaskSearchMatch,
+} from "@t3tools/contracts";
+import {
+  splitFactoryTaskSearchResults,
+  type FactorySearchHint,
+} from "@t3tools/shared/factorySearch";
+import { foldSearchQuery, type SearchRange } from "@t3tools/shared/paletteSearch";
 import { emptyOwnerCounts, taskOwner, type OwnerFilter, type TaskOwner } from "./taskOwnership";
 
 export type Deadline = "overdue" | "due_soon" | "upcoming";
@@ -88,6 +97,36 @@ export interface Branch {
   sources: Task[];
   unknown: number;
   cards: Card[];
+}
+
+/** Chat and ledger hits the server found, by task id. */
+export type SearchMatches = Readonly<Record<string, FactoryTaskSearchMatch>>;
+
+/** One ranked search result: its card, and what the query matched on it. */
+export interface SearchHit {
+  readonly card: Card;
+  readonly band: TaskBand;
+  /** The parts of the card's title the query matched. */
+  readonly ranges: ReadonlyArray<SearchRange>;
+  /** Where the query matched when the title does not show it. */
+  readonly hint: FactorySearchHint | undefined;
+  readonly serverMatch: FactoryTaskSearchMatch | undefined;
+}
+
+/**
+ * Server hits answer the query they were asked. They still apply while the typed query only
+ * extends or shortens that one, and never to an unrelated query typed since.
+ */
+export function searchMatchesFor(
+  matches: SearchMatches | undefined,
+  settledQuery: string | undefined,
+  query: string | undefined,
+) {
+  const settled = foldSearchQuery(settledQuery ?? "");
+  const typed = foldSearchQuery(query ?? "");
+  return settled && typed && (settled.startsWith(typed) || typed.startsWith(settled))
+    ? matches
+    : undefined;
 }
 
 export interface Section {
@@ -175,12 +214,23 @@ function priorityRows(cards: Card[], groupProjects: boolean) {
 const deadlineRank = (kind: Deadline | undefined) =>
   kind === "overdue" ? 0 : kind === "due_soon" ? 1 : 2;
 
+/**
+ * A query swaps the timeline bands for ranked results: `sections` is then empty and
+ * `searchResults` lists every match, best first.
+ */
 export function buildFlow(
   data: FactoryGraphResponse,
   index: GraphIndex,
   filter: FlowFilter,
   epoch: number,
+  searchMatches?: SearchMatches,
+  nowMs: number = Date.now(),
 ) {
+  const searching = !!filter.query?.trim();
+  // A task found by its chat or ledger alone has no matching field, so the server vouches for it.
+  const serverMatchIds =
+    searching && searchMatches ? new Set(Object.keys(searchMatches)) : undefined;
+  const shown = (task: Task) => visibleTask(task, index, filter, serverMatchIds);
   const deadlineCounts = { overdue: 0, due_soon: 0 };
   const ownerCounts = emptyOwnerCounts();
   let ownerTotal = 0;
@@ -192,7 +242,7 @@ export function buildFlow(
     if (taskBand(task) === "completed") continue;
     const kind = deadlineKind(task, epoch);
     if (kind) deadlines.set(task.id, kind);
-    if (!visibleTask(task, index, filter)) continue;
+    if (!shown(task)) continue;
     const owner = ownerOf(task);
     if (kind && kind !== "upcoming" && (!ownerFilter || owner === ownerFilter))
       deadlineCounts[kind]++;
@@ -202,13 +252,14 @@ export function buildFlow(
   }
   // A matching subtask needs its own card even when its parent does not match.
   const hunting = !!filter.deadline || !!ownerFilter;
-  const nesting: TaskNesting = hunting
-    ? { host: new Map(), subtasks: new Map(), graph: index }
-    : nestedSubtasks(index, filter);
+  const nesting: TaskNesting =
+    hunting || searching
+      ? { host: new Map(), subtasks: new Map(), graph: index }
+      : nestedSubtasks(index, filter);
   const matches = (task: Task) =>
     (!filter.deadline || deadlines.get(task.id) === filter.deadline) &&
     (!ownerFilter || (taskBand(task) !== "completed" && ownerOf(task) === ownerFilter));
-  const layers = graphLayers(data, index, filter, nesting).map((layer) => {
+  const layers = (searching ? [] : graphLayers(data, index, filter, nesting)).map((layer) => {
     if (!hunting) return layer;
     const rows = layer.rows.map((row) => row.filter(matches)).filter((row) => row.length > 0);
     return { band: layer.band, rows, count: rows.reduce((count, row) => count + row.length, 0) };
@@ -227,6 +278,22 @@ export function buildFlow(
     };
   };
   const cards = new Map<string, Card>();
+  const cardOf = (task: Task, done: boolean, children: Entry[] = []): Card => {
+    const preview = done ? null : task.description?.trim() ? taskPreview(task) : task.title;
+    return {
+      ...entry(task),
+      deadlineRank: children.reduce(
+        (rank, child) => Math.min(rank, deadlineRank(child.deadline)),
+        deadlineRank(deadlines.get(task.id)),
+      ),
+      children,
+      preview: preview && preview !== task.project && preview !== landmark(task) ? preview : null,
+      eligible: lineupCandidate(task, data.primaryOwner),
+      factory: linkedFactoryProgress(task, index),
+      upstream: [],
+      downstream: [],
+    };
+  };
   const sections: Section[] = layers.map(({ band, count, rows }) => ({
     band,
     count,
@@ -238,23 +305,7 @@ export function buildFlow(
           levels.set(child.id, level);
           return entry(child, level);
         });
-        const preview =
-          band === "completed" ? null : task.description?.trim() ? taskPreview(task) : task.title;
-        const card: Card = {
-          ...entry(task),
-          deadlineRank: children.reduce(
-            (rank, child) => Math.min(rank, deadlineRank(child.deadline)),
-            deadlineRank(deadlines.get(task.id)),
-          ),
-          children,
-          preview:
-            preview && preview !== task.project && preview !== landmark(task) ? preview : null,
-          eligible: lineupCandidate(task, data.primaryOwner),
-          factory: linkedFactoryProgress(task, index),
-          upstream: [],
-          downstream: [],
-        };
-        return card;
+        return cardOf(task, band === "completed", children);
       });
       if (band !== "completed") {
         line.sort(
@@ -277,6 +328,35 @@ export function buildFlow(
   for (const card of cards.values()) {
     for (const id of card.upstream) cards.get(id)?.downstream.push(card.task.id);
   }
+  let searchResults: { direct: SearchHit[]; content: SearchHit[] } | undefined;
+  if (searching) {
+    const found = [...index.tasks.values()].filter((task) => shown(task) && matches(task));
+    const split = splitFactoryTaskSearchResults(found, filter.query!, searchMatches, nowMs);
+    const hit = (match: Omit<SearchHit, "card" | "band"> & { item: Task }): SearchHit => {
+      const card = cardOf(match.item, taskBand(match.item) === "completed");
+      cards.set(match.item.id, card);
+      return {
+        card,
+        band: taskBand(match.item, card.blockers.length > 0),
+        ranges: match.ranges,
+        serverMatch: match.serverMatch,
+        // Only the cards on screen need their excerpt worked out.
+        get hint() {
+          return match.hint;
+        },
+      };
+    };
+    // The server answers with a field's text when this client holds only a summary of the task.
+    const inField = (match: { serverMatch: FactoryTaskSearchMatch }) =>
+      match.serverMatch.source === "field";
+    searchResults = {
+      direct: [...split.directMatches, ...split.contentMatches.filter(inField)].map(hit),
+      content: split.contentMatches.filter((match) => !inField(match)).map(hit),
+    };
+  }
+  const counts = domainCounts(index, filter, serverMatchIds);
+  const clusters =
+    filter.domainScope === "factory" ? factoryClusters(index, filter, serverMatchIds) : [];
   const candidates = data.nodes
     .filter((task) => lineupCandidate(task, data.primaryOwner))
     .sort((a, b) => a.effectivePriority.localeCompare(b.effectivePriority));
@@ -289,8 +369,9 @@ export function buildFlow(
     cards,
     nesting,
     candidates,
-    counts: domainCounts(index, filter),
-    clusters: filter.domainScope === "factory" ? factoryClusters(index, filter) : [],
+    counts,
+    clusters,
+    searchResults,
     intake: data.nodes.filter((task) => task.triageState === "intake"),
   };
 }

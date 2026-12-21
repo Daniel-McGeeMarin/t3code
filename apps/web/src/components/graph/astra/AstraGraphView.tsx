@@ -21,6 +21,7 @@ import { useClusterLink } from "../useClusterLink";
 import { FilterBar, GraphHeader } from "./Controls";
 import { matchesBoard } from "./factory";
 import { FleetBanner } from "./FleetBanner";
+import { openFactorySearchResult, useSearchCursor } from "./FactorySearchMatch";
 import { FounderOverrideList } from "./FounderOverrides";
 import {
   buildFlow,
@@ -29,8 +30,10 @@ import {
   isNarrowed,
   lineupState,
   listTask,
+  searchMatchesFor,
   unnarrowed,
   type AstraFilter,
+  type FactorySearchState,
 } from "./flow";
 import { FactoryList } from "./FactoryList";
 
@@ -45,6 +48,8 @@ export interface AstraGraphViewProps {
   readonly onOpenChat: (ref: ScopedThreadRef, draft?: string) => void;
   readonly onOpenManager: () => void;
   readonly onClose: () => void;
+  /** The server's answer to the search box: chat and ledger hits beside the tasks themselves. */
+  readonly searchState?: FactorySearchState;
 }
 
 export function AstraGraphView(props: AstraGraphViewProps) {
@@ -64,9 +69,18 @@ export function AstraGraphView(props: AstraGraphViewProps) {
   const [revealed, setRevealed] = useState(selected);
   const [creation, create] = useState<Creation | null>(null);
   const [trail, setTrail] = useState<{ id: string; filter: AstraFilter }[]>([]);
+  const epoch = deadlineEpoch(index, Date.parse(now));
+  const query = filter.query?.trim() ?? "";
+  const searchMatches = searchMatchesFor(query, props.searchState);
+  // oxlint-disable-next-line t3code/no-manual-memo -- Keep layout independent of selection and countdown ticks even without React Compiler.
+  const flow = useMemo(
+    () => buildFlow(data, index, filter, epoch, lineup.roster.keys, searchMatches),
+    [data, index, filter, epoch, lineup.roster.keys, searchMatches],
+  );
   if (revealed !== selected) {
     setRevealed(selected);
-    if (task) {
+    // A task the list already shows needs nothing revealed, such as one found by its chat alone.
+    if (task && !flow.entries.has(task.id)) {
       // A picked task always shows. Drop whichever narrowing filter would hide it.
       const shown: AstraFilter = revealFilter(listTask(task), index, filter);
       const late = filter.deadline && deadlineKind(task, Date.parse(now)) !== filter.deadline;
@@ -78,12 +92,6 @@ export function AstraGraphView(props: AstraGraphViewProps) {
     }
   }
 
-  const epoch = deadlineEpoch(index, Date.parse(now));
-  // oxlint-disable-next-line t3code/no-manual-memo -- Keep layout independent of selection and countdown ticks even without React Compiler.
-  const flow = useMemo(
-    () => buildFlow(data, index, filter, epoch, lineup.roster.keys),
-    [data, index, filter, epoch, lineup.roster.keys],
-  );
   const pick = useStableCallback((id?: string) => {
     if (id === selected) return;
     if (!id) setTrail([]);
@@ -104,6 +112,12 @@ export function AstraGraphView(props: AstraGraphViewProps) {
     setFilter(next);
   };
   const reset = () => change(unnarrowed(filter));
+  // The search box drives the ranked list: Enter opens the result the arrow keys rest on.
+  const cursor = useSearchCursor(flow.searchResults, query);
+  const openResult = () => {
+    if (cursor.active)
+      openFactorySearchResult(cursor.active, query, data.environmentId, { pick, onOpenChat });
+  };
   const toggleLineup = useStableCallback((node: Task) => {
     if (readOnly || commands.busy) return;
     const state = lineupState(node, lineup.roster);
@@ -156,6 +170,8 @@ export function AstraGraphView(props: AstraGraphViewProps) {
         change={change}
         create={() => create({ kind: "create", domain: filter.domainScope })}
         addToLineup={toggleLineup}
+        onSearchMove={cursor.move}
+        onSearchOpen={openResult}
       />
       <FilterBar flow={flow} filter={filter} change={change} />
       {filter.domainScope === "factory" && (
@@ -192,8 +208,11 @@ export function AstraGraphView(props: AstraGraphViewProps) {
           roster={lineup.roster}
           toggleLineup={toggleLineup}
           reset={reset}
+          change={change}
           filter={filter}
           now={now}
+          activeResult={cursor.active?.entry.task.id ?? null}
+          searching={!!props.searchState?.loading}
         />
         {task && (
           <TaskInspector

@@ -938,7 +938,21 @@ export const FactorySearchTasksInput = Schema.Struct({
   cursor: Schema.optionalKey(Schema.String),
 });
 export type FactorySearchTasksInput = typeof FactorySearchTasksInput.Type;
+export const FactoryTaskSearchMatch = Schema.Struct({
+  source: Schema.Literals(["user", "assistant", "ledger", "field"]),
+  field: Schema.optionalKey(Schema.String),
+  label: Schema.optionalKey(Schema.String),
+  snippet: Schema.String,
+  threadId: Schema.optionalKey(ThreadId),
+  environmentId: Schema.optionalKey(EnvironmentId),
+  messageId: Schema.optionalKey(Schema.String),
+  messageCreatedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  quality: Schema.optionalKey(Schema.Number),
+  hits: Schema.optionalKey(Schema.Int),
+});
+export type FactoryTaskSearchMatch = typeof FactoryTaskSearchMatch.Type;
 export const FactorySearchTasksResult = Schema.Struct({
+  matches: Schema.optionalKey(Schema.Record(Schema.String, FactoryTaskSearchMatch)),
   environmentId: EnvironmentId,
   items: Schema.Array(FactoryGraphNode),
   total: Schema.Int,

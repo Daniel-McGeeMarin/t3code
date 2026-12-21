@@ -180,6 +180,8 @@ function foldSearchField(source: string): SearchField {
 }
 
 function prepareSearchField(source: string): SearchField {
+  // Long task bodies stay on their owning weighted field, out of the global title cache.
+  if (source.length > 1024) return foldSearchField(source);
   const cached = fieldCache.get(source);
   if (cached) return cached;
   // Oldest first out. A read does not re-insert: that would cost more than the
@@ -446,11 +448,13 @@ function matchJoinedWords(field: SearchField, token: string): TokenMatch | null 
   return null;
 }
 
-interface WeightedSearchField {
+export interface WeightedSearchField {
   readonly value: string;
   /** `value` folded; set on first use, so fields kept across keystrokes fold once. */
   prepared?: SearchField;
   readonly weight: number;
+  /** Ignore short, ambiguous fragments of identifiers such as commit hashes. */
+  readonly minTokenLength?: number;
   /** Only a whole-word match counts, as for a short query against keywords. */
   readonly wholeWords?: boolean;
   /**
@@ -465,14 +469,14 @@ interface WeightedSearchField {
    */
   readonly context?: boolean;
   /**
-   * A token of four or more letters may match inside a word here. Only thread
-   * titles allow it: inside a command name or a branch it reads as junk
+   * A token of four or more letters may match inside a word here. Intended
+   * for titles and free text: inside a command name or a branch it reads as junk
    * ("arch" in "Search").
    */
   readonly midWord?: boolean;
 }
 
-interface SearchFieldsMatch {
+export interface SearchFieldsMatch {
   /** Roughly 0.3 (inside a word) to 1.5 (exact title). */
   readonly quality: number;
   /**
@@ -523,6 +527,13 @@ function queryTokens(normalizedQuery: string) {
     };
   }
   return lastQuery;
+}
+
+/** For explaining a cross-field match without breaking up a quoted phrase. */
+export function searchHintTokens(normalizedQuery: string): ReadonlyArray<string> {
+  if (exactPhrase(normalizedQuery) !== null) return [normalizedQuery];
+  const { tokens, fillerOptional } = queryTokens(normalizedQuery);
+  return fillerOptional ? tokens.filter((word) => !FILLER_WORDS.has(word)) : tokens;
 }
 
 // Where `word` ends when it is at `at` in folded `text`, or -1. A separate accent
@@ -593,7 +604,7 @@ function matchExactPhrase(
   let best = 0;
   let primaryRange: SearchRange | undefined;
   for (const [position, weighted] of fields.entries()) {
-    if (weighted.value.length === 0) continue;
+    if (weighted.value.length === 0 || phrase.length < (weighted.minTokenLength ?? 0)) continue;
     const range = findWholePhrase(preparedField(weighted), words);
     if (range === null) continue;
     best = Math.max(best, weighted.weight);
@@ -620,7 +631,7 @@ function matchExactPhrase(
  * best weighted match, plus a bonus when the first field holds the whole query
  * as a phrase or equals it.
  */
-function matchSearchFields(
+export function matchSearchFields(
   normalizedQuery: string,
   fields: ReadonlyArray<WeightedSearchField>,
   options?: { readonly typos?: boolean },
@@ -642,7 +653,7 @@ function matchSearchFields(
     let bestPrimary: TokenMatch | null = null;
     let atWordStart = false;
     for (const weighted of fields) {
-      if (weighted.value.length === 0) continue;
+      if (weighted.value.length === 0 || token.length < (weighted.minTokenLength ?? 0)) continue;
       const { weight, wholeWords, keyword, context, midWord } = weighted;
       const field = preparedField(weighted);
       if (best >= weight && field !== primary && atWordStart) continue;

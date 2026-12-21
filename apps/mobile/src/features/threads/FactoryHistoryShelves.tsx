@@ -9,22 +9,31 @@ import {
 } from "@t3tools/client-runtime/state/factory-board";
 import { focusTime, type FocusLineupHistoryRow } from "@t3tools/client-runtime/state/focus";
 import type { EnvironmentId } from "@t3tools/contracts";
+import type { SearchRange } from "@t3tools/shared/paletteSearch";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { useNowMinuteMs } from "../../lib/clock";
 import { cn } from "../../lib/cn";
 import type { OpenThread } from "../home/HostPressurePill";
 import {
+  FactorySearchExcerptLine,
+  factorySearchExcerptLabel,
+  SearchHighlight,
+} from "./factory-search-match";
+import {
   factoryHistoryLabels as labels,
-  factoryLogChatNote,
+  factoryHistoryTitle,
   factoryLogDestination,
-  filterLineupHistory,
+  factoryLogSearchHint,
   HISTORY_FILTER_THRESHOLD,
   lineupHistoryDestination,
+  searchLineupHistory,
   type FactoryHistoryDestination,
+  type FactorySearchExcerpt,
 } from "./factoryHistory";
 import { ThreadShelfButton } from "./thread-list-v2-items";
 import type { FactoryReaddResult } from "./useFactoryRoster";
@@ -74,21 +83,24 @@ function StatusPill({ status }: { status: FactoryHistoryStatus }) {
 function HistoryRow({
   pane,
   title,
+  ranges,
   status,
   lane,
   at,
-  note,
+  hint,
   failure,
   onOpen,
   children,
 }: {
   pane: Pane;
   title: string;
+  /** The parts of the title a search matched. */
+  ranges?: ReadonlyArray<SearchRange> | undefined;
   status: FactoryHistoryStatus;
   lane?: string | null | undefined;
   at: string;
-  /** A third line, such as the chat a search matched. */
-  note?: string | undefined;
+  /** A third line: where a search matched when the title does not show it. */
+  hint?: FactorySearchExcerpt | undefined;
   /** Why the row's action was refused. */
   failure?: string | undefined;
   onOpen: () => void;
@@ -101,14 +113,25 @@ function HistoryRow({
       <View className="flex-row items-center">
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={[title, status.label, status.detail, lane, time]
+          accessibilityLabel={[
+            title,
+            status.label,
+            status.detail,
+            lane,
+            time,
+            hint && factorySearchExcerptLabel(hint),
+          ]
             .filter(Boolean)
             .join(", ")}
           className="min-h-[44px] min-w-0 flex-1 justify-center gap-1 py-1.5 active:opacity-60"
           onPress={onOpen}
         >
           <Text numberOfLines={1} className="text-sm font-t3-medium text-foreground">
-            {title}
+            <SearchHighlight
+              text={title}
+              ranges={ranges}
+              className="text-sm font-t3-medium text-foreground"
+            />
           </Text>
           <View className="flex-row items-center gap-1.5">
             <StatusPill status={status} />
@@ -130,11 +153,7 @@ function HistoryRow({
               </Text>
             ) : null}
           </View>
-          {note ? (
-            <Text numberOfLines={1} className="text-xs text-foreground-muted">
-              {note}
-            </Text>
-          ) : null}
+          {hint ? <FactorySearchExcerptLine excerpt={hint} /> : null}
         </Pressable>
         {children}
       </View>
@@ -265,7 +284,7 @@ export function LineupHistoryShelf({
   const pending = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ nodeId: string; message: string } | null>(null);
-  const shown = filterLineupHistory(rows, filter);
+  const shown = searchLineupHistory(rows, filter, useNowMinuteMs());
   const readd = async (row: FocusLineupHistoryRow) => {
     // A second tap lands before the first one's state has drawn.
     if (pending.current) return;
@@ -301,15 +320,17 @@ export function LineupHistoryShelf({
         <ShelfNote pane={pane}>{labels.noTasksMatch}</ShelfNote>
       ) : null}
       {expanded
-        ? shown.map((row) => {
-            const title = row.landmark || row.title;
+        ? shown.map(({ row, ranges, hint }) => {
+            const title = factoryHistoryTitle(row);
             return (
               <HistoryRow
                 key={row.nodeId}
                 pane={pane}
                 title={title}
+                ranges={ranges}
                 status={lineupHistoryStatus(row)}
                 at={row.lastActivityAt}
+                hint={hint}
                 failure={failure?.nodeId === row.nodeId ? failure.message : undefined}
                 onOpen={() => open(lineupHistoryDestination(row, fallbackEnvironmentId))}
               >
@@ -352,6 +373,7 @@ export function FactoryLogsShelf({
     { environmentId, status, domain: "factory", q, limit: 20 },
     expanded ? "" : null,
   );
+  const now = useNowMinuteMs();
   return (
     <View>
       <ThreadShelfButton
@@ -399,18 +421,24 @@ export function FactoryLogsShelf({
             })}
           </View>
           {page.items.map((node) => {
-            const title = node.landmark || node.title;
-            const destination = factoryLogDestination(node, environmentId);
+            const title = factoryHistoryTitle(node);
+            const serverMatch = Object.hasOwn(page.matches, node.id)
+              ? page.matches[node.id]
+              : undefined;
+            // Rows stay up while the next query loads, so each explains the query that found it.
+            const match = factoryLogSearchHint(node, page.settledQuery, serverMatch, now);
+            const destination = factoryLogDestination(node, environmentId, serverMatch);
             const inFactory = () => open({ kind: "task", environmentId, nodeId: node.id });
             return (
               <HistoryRow
                 key={node.id}
                 pane={pane}
                 title={title}
+                ranges={match.ranges}
                 status={factoryLogStatus(node)}
                 lane={node.lane}
                 at={node.doneAt ?? node.updatedAt}
-                note={factoryLogChatNote(node, q)}
+                hint={match.hint}
                 onOpen={() => open(destination)}
               >
                 {destination.kind === "thread" ? (

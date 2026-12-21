@@ -74,6 +74,7 @@ vi.mock("./thread-list-v2-items", () => ({
     </button>
   ),
 }));
+vi.mock("../../lib/clock", () => ({ useNowMinuteMs: () => Date.UTC(2026, 5, 2) }));
 vi.mock("../../state/focus", () => ({ focusEnvironment: { searchTasks } }));
 vi.mock("../../state/query", () => ({
   useEnvironmentQuery: (atom: unknown) => ({
@@ -124,6 +125,9 @@ const button = (label: string) =>
     (candidate) => (candidate.getAttribute("aria-label") ?? candidate.textContent) === label,
   ) ?? null;
 const press = (label: string) => act(async () => button(label)!.click());
+/** The words a search set apart, in reading order. */
+const highlighted = () =>
+  [...container.querySelectorAll("span.font-t3-bold")].map((part) => part.textContent);
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -206,6 +210,48 @@ it("offers a search only once the history is long, and says when nothing matches
   expect(container.querySelectorAll('button[aria-label^="Re-add to lineup"]')).toHaveLength(1);
   await act(async () => inputs.get("Search lineup history")!("nothing"));
   expect(container.textContent).toContain("No Factory tasks match.");
+});
+
+it("ranks a lineup search across words, typos and hidden fields, and shows what matched", async () => {
+  lineup([
+    ...Array.from({ length: 6 }, (_, index) => history(`${index}`)),
+    history("cache", {
+      title: "Warm the build cache",
+      landmark: "Cache warmup",
+      starterPrompt: "Measure the cold start before changing the snapshot loader.",
+    }),
+    history("flaky", { title: "Fix the flaky login test" }),
+  ]);
+  const type = (text: string) => act(async () => inputs.get("Search lineup history")!(text));
+  const titles = () =>
+    [...container.querySelectorAll('button[aria-label^="Re-add to lineup: "]')].map((action) =>
+      action.getAttribute("aria-label")!.slice("Re-add to lineup: ".length),
+    );
+
+  // Words in any order, one of them misspelled.
+  await type("test flakey");
+  expect(titles()).toEqual(["Fix the flaky login test"]);
+  expect(highlighted()).toEqual(["flaky", "test"]);
+
+  // A match outside the title says where it is.
+  await type("snapshot loader");
+  expect(titles()).toEqual(["Cache warmup"]);
+  expect(container.textContent).toContain(
+    "Starter prompt: Measure the cold start before changing the snapshot loader.",
+  );
+  expect(highlighted()).toEqual(["snapshot", "loader"]);
+  // A screen reader hears the same excerpt after the row's status.
+  expect(
+    [...container.querySelectorAll("button")].some((row) =>
+      /^Cache warmup, .*, Starter prompt: Measure the cold start/.test(
+        row.getAttribute("aria-label") ?? "",
+      ),
+    ),
+  ).toBe(true);
+
+  // The best title match leads.
+  await type("task 3");
+  expect(titles()[0]).toBe("Task 3");
 });
 
 it("re-adds one task at a time and shows a refusal on the row that asked", async () => {
@@ -308,18 +354,18 @@ it("searches after a pause in typing and filters by status", async () => {
 
 it("opens a log row's chat first, with Factory one tap away, and pages on request", async () => {
   const threadId = ThreadId.make("thread-9");
-  query.current = (atom) => {
-    const { cursor } = (atom as { request: { input: { cursor?: string } } }).request.input;
-    return cursor
-      ? { data: { items: [node("c", { lane: "repair" })], total: 3, nextCursor: null } }
-      : {
-          data: {
-            items: [node("a", { threadId, environmentId: laptop }), node("b", { state: "done" })],
-            total: 3,
-            nextCursor: "page-2",
-          },
-        };
+  // A settled request answers with the same page object on every render.
+  const first = {
+    items: [node("a", { threadId, environmentId: laptop }), node("b", { state: "done" })],
+    total: 3,
+    nextCursor: "page-2",
   };
+  const second = { items: [node("c", { lane: "repair" })], total: 3, nextCursor: null };
+  query.current = (atom) => ({
+    data: (atom as { request: { input: { cursor?: string } } }).request.input.cursor
+      ? second
+      : first,
+  });
   const { onOpenThread } = logs(true);
   expect(button("Factory logs")?.textContent).toBe("Factory logs (3)");
 
@@ -344,6 +390,82 @@ it("opens a log row's chat first, with Factory one tap away, and pages on reques
   expect(button(`Log c, Running, repair, ${WHEN}`)).not.toBeNull();
   expect(button(`Log a, Running, ${WHEN}`)).not.toBeNull();
   expect(button("Show more")).toBeNull();
+});
+
+it("explains each log search hit and opens the chat it was found in", async () => {
+  const worker = ThreadId.make("thread-worker");
+  const earlier = ThreadId.make("thread-earlier-turn");
+  // The server ranks the whole log: a title match first, chat and ledger hits last.
+  const found = {
+    items: [
+      node("title", { title: "Raise the upload quota", state: "done" }),
+      node("brief", { description: "Ask for a larger quota before the nightly run." }),
+      node("user", { threadId: worker, environmentId: laptop }),
+      node("agent"),
+      node("ledger"),
+    ],
+    total: 5,
+    nextCursor: null,
+    matches: {
+      user: {
+        source: "user",
+        label: "You",
+        snippet: "raise the quota before the rerun",
+        threadId: earlier,
+      },
+      agent: {
+        source: "assistant",
+        label: "Assistant",
+        snippet: "the quota was the limit",
+        threadId: worker,
+        environmentId: laptop,
+      },
+      ledger: { source: "ledger", label: "Decision", snippet: "Keep the quota at ten" },
+    },
+  };
+  query.current = (atom) =>
+    (atom as { request: { input: { q?: string } } }).request.input.q === "quota"
+      ? { data: found }
+      : {};
+  const { onOpenThread } = logs(true);
+  await act(async () => inputs.get("Search factory logs")!("quota"));
+  await act(async () => vi.advanceTimersByTime(200));
+
+  const rows = [...container.querySelectorAll("button")]
+    .map((row) => row.getAttribute("aria-label") ?? "")
+    .filter((label) => label.includes(`, ${WHEN}`));
+  expect(rows).toEqual([
+    `Raise the upload quota, Done, ${WHEN}`,
+    `Log brief, Running, ${WHEN}, Brief: Ask for a larger quota before the nightly run.`,
+    `Log user, Running, ${WHEN}, You: raise the quota before the rerun`,
+    `Log agent, Running, ${WHEN}, Agent: the quota was the limit`,
+    `Log ledger, Running, ${WHEN}, Decision: Keep the quota at ten`,
+  ]);
+  // The title match needs no excerpt. Every other row shows its own, with the word set apart.
+  expect(container.textContent).toContain("Brief: Ask for a larger quota");
+  expect(container.textContent).toContain("You: raise the quota before the rerun");
+  expect(container.textContent).toContain("Agent: the quota was the limit");
+  expect(container.textContent).toContain("Decision: Keep the quota at ten");
+  expect(highlighted()).toEqual(["quota", "quota", "quota", "quota", "quota"]);
+
+  // A chat hit opens the chat it was found in, which here is an earlier turn than the task's own.
+  await press(rows[2]!);
+  expect(onOpenThread).toHaveBeenLastCalledWith({
+    kind: "thread",
+    environmentId: factory,
+    threadId: earlier,
+  });
+  await press(rows[3]!);
+  expect(onOpenThread).toHaveBeenLastCalledWith({
+    kind: "thread",
+    environmentId: laptop,
+    threadId: worker,
+  });
+  expect(navigate).not.toHaveBeenCalled();
+  // The task itself stays one tap away, and a hit that names no chat opens the task.
+  await press("Open in Factory: Log user");
+  await press(rows[4]!);
+  expect(navigate.mock.calls.map(([, target]) => target.nodeId)).toEqual(["user", "ledger"]);
 });
 
 it("offers a retry when the logs fail to load", async () => {

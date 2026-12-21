@@ -14,6 +14,7 @@ import {
   RunId,
   FactoryOpsStrip,
   FactoryGraphResponse,
+  FactorySearchTasksResult,
   FactoryGraphAction,
   incidentPhase,
   ThreadId,
@@ -35,6 +36,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -62,6 +64,7 @@ import {
 } from "./factory.testkit.ts";
 
 const isGraph = Schema.is(FactoryGraphResponse);
+const isSearchResult = Schema.is(FactorySearchTasksResult);
 const isBoard = Schema.is(FactoryOpsStrip);
 const action = ({ threadId, id, revision }: FocusItem, optionId: string, reason?: string) => ({
   environmentId,
@@ -3367,6 +3370,210 @@ it.effect(
         ops.graphAction({ environmentId, action: "resolve_gate", taskId: "a", optionId: "resume" }),
       );
       expect(writes).toEqual(["PATCH /a"]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "ranks Factory fields and searches messages and active decisions across local turns",
+  () =>
+    Effect.gen(function* () {
+      const node = (id: string, title: string, fields: object = {}) => ({
+        id,
+        title,
+        updatedAt: time,
+        threadId: null,
+        environmentId: null,
+        display: { effectivePriority: "p1" },
+        blockedBy: [],
+        unlocksIds: [],
+        task: { id, title, state: "ready", project: "Editor", ...fields },
+      });
+      const turn = {
+        id: "first",
+        task_id: "current",
+        turn_seq: 1,
+        role: "plan",
+        state: "ended",
+        reuse_thread: false,
+        thread_id: "prior",
+        environment_id: environmentId,
+        brief: "Evaluate contrast",
+      };
+      const current = node("current", "Improve navigation", {
+        brief: "Refresh sidebar and toolbar",
+        acceptance: "Keyboard accessible",
+        turns: [
+          turn,
+          { ...turn, id: "other", turn_seq: 2, thread_id: "remote", environment_id: "elsewhere" },
+        ],
+      });
+      const finished = node("past", "Sidebar", {
+        state: "done",
+        merged_sha: "abcdef1234567890",
+        updated_at: "2024-01-01T00:00:00.000Z",
+      });
+      const url = yield* serveFactory((req) => {
+        const send = HttpServerResponse.jsonUnsafe;
+        if (req.url.startsWith("/v1/graph"))
+          return send({
+            nodes: [
+              { ...current, threadId: "root", environmentId },
+              node("hidden", "Sidebar", { state: "trashed" }),
+            ],
+            completedNodes: [finished],
+            edges: [],
+            nextCursor: null,
+          });
+        return send({}, { status: 404 });
+      });
+      const client = new FactoryClient(url, "operator");
+      const factory = yield* Authority.make(client, environmentId, 1, environmentId, client);
+      const { ops, sql, options } = yield* setup.pipe(
+        Effect.provideService(Authority.FactoryAuthority, factory),
+        Effect.provide(ThreadSearch.layer),
+      );
+      const prior = yield* thread("prior");
+      const remote = yield* thread("remote");
+      // The thread search projection reads creation time from the serialized shell.
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json=json_set(payload_json,'$.createdAt',created_at)`;
+      yield* projectMessage(prior.threadId, "intro", "Original request");
+      yield* projectMessage(prior.threadId, "followup", "Investigate the lavender highlight");
+      yield* projectMessage(ThreadId.make("root"), "recent", "Remember the mosaic pattern");
+      yield* projectMessage(remote.threadId, "unrelated", "Invisible elsewhere");
+      yield* sql`INSERT INTO thread_ledger(thread_id,seq,kind,text,basis,status,created_at)
+      VALUES ('prior',20,'decision','Prefer amber outlines for UI','argued','active',${time}),
+             ('prior',21,'constraint','Ignore magenta borders','argued','retired',${time})`;
+      const search = (q: string) => ops.searchTasks({ environmentId, domain: "factory", q });
+      const ranked = yield* search("sidebar");
+      expect(isSearchResult(ranked)).toBe(true);
+      expect(ranked.items.map((row) => row.id)).toEqual(["past", "current"]);
+      expect(ranked).toMatchObject({
+        matches: {
+          current: {
+            source: "field",
+            field: "description",
+            snippet: "Refresh sidebar and toolbar",
+          },
+        },
+      });
+      for (const [q, id] of [
+        ["keyboard navigation", "current"],
+        ["navigtaion", "current"],
+        ["toolbar", "current"],
+        ["keyboard", "current"],
+        ["abcdef1", "past"],
+        ["contrast", "current"],
+      ] as const)
+        expect(
+          (yield* search(q)).items.map((row) => row.id),
+          q,
+        ).toEqual([id]);
+      expect(yield* search("contrast")).toMatchObject({
+        matches: { current: { source: "field", label: "Turn #1" } },
+      });
+      expect(yield* search("lavender")).toMatchObject({
+        total: 1,
+        items: [{ id: "current" }],
+        matches: {
+          current: {
+            source: "user",
+            threadId: "prior",
+            environmentId,
+            messageId: "followup",
+            snippet: "Investigate the lavender highlight",
+          },
+        },
+      });
+      expect(yield* search("mosaic")).toMatchObject({
+        matches: { current: { source: "user", threadId: "root", messageId: "recent" } },
+      });
+      for (const q of ["amber", "UI"])
+        expect(yield* search(q)).toMatchObject({
+          total: 1,
+          matches: {
+            current: {
+              source: "ledger",
+              label: "Decision",
+              threadId: "prior",
+              snippet: expect.stringContaining("amber outlines for UI"),
+            },
+          },
+        });
+      expect((yield* search("magenta")).items).toEqual([]);
+      expect((yield* search("invisible")).items).toEqual([]);
+      // Archiving a linked thread hides its ledger entries from Factory search too.
+      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${time} WHERE thread_id = 'prior'`;
+      expect((yield* search("amber")).items).toEqual([]);
+      expect((yield* search("lavender")).items).toEqual([]);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = NULL WHERE thread_id = 'prior'`;
+      expect((yield* search("amber")).items.map((row) => row.id)).toEqual(["current"]);
+      // Multiline and accented unrelated ledger entries do not exhaust the ledger limit or hide older matches.
+      for (let i = 0; i < 520; i++) {
+        yield* sql`INSERT INTO thread_ledger(thread_id,seq,kind,text,basis,status,created_at)
+        VALUES ('prior',${100 + i},'decision',${`Café note ${i}\nsecond line`},'argued','active','2026-12-15T16:00:00Z')`;
+      }
+      expect((yield* search("amber")).items.map((row) => row.id)).toEqual(["current"]);
+      expect((yield* search("cafe")).items.map((row) => row.id)).toEqual(["current"]);
+      // Unrelated chats with the same keyword cannot crowd out linked Factory threads.
+      for (let i = 0; i < 260; i++) {
+        const noise = yield* thread(`noise-${i}`, false);
+        yield* projectMessage(
+          noise.threadId,
+          `noise-msg-${i}`,
+          "Investigate the lavender highlight",
+        );
+      }
+      expect((yield* search("lavender")).items.map((row) => row.id)).toEqual(["current"]);
+      expect(
+        (yield* ops.searchTasks({
+          environmentId,
+          q: "lavender",
+          status: "done",
+          domain: "factory",
+        })).items,
+      ).toEqual([]);
+      expect(
+        (yield* ops.searchTasks({ environmentId, q: "amber", cluster: "Other", domain: "factory" }))
+          .items,
+      ).toEqual([]);
+      const blank = yield* search("  ");
+      expect(blank.items.map((row) => row.id)).toEqual(["current", "past"]);
+      expect(blank).not.toHaveProperty("matches");
+      expect(isSearchResult(blank)).toBe(true);
+      const first = yield* ops.searchTasks({
+        environmentId,
+        domain: "factory",
+        q: "sidebar",
+        limit: 1,
+      });
+      expect(first).toMatchObject({ total: 2, matches: {}, nextCursor: "local:1" });
+      const second = yield* ops.searchTasks({
+        environmentId,
+        domain: "factory",
+        q: "sidebar",
+        limit: 1,
+        cursor: "local:1",
+      });
+      expect(second).toMatchObject({
+        items: [{ id: "current" }],
+        matches: { current: { source: "field" } },
+      });
+      options.searchPage = {
+        items: [{ id: "personal", title: "Sidebar", status: "open", domain: "personal" }],
+        total: 1,
+        next_cursor: null,
+        query: "sidebar",
+      };
+      const mixed = yield* ops.searchTasks({ environmentId, q: "sidebar", limit: 2 });
+      expect(mixed).toMatchObject({
+        total: 3,
+        nextCursor: "personal:",
+        items: [{ id: "past" }, { id: "current" }],
+      });
+      expect(
+        yield* ops.searchTasks({ environmentId, q: "sidebar", limit: 2, cursor: "personal:" }),
+      ).toMatchObject({ items: [{ id: "personal" }], matches: {}, nextCursor: null });
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
