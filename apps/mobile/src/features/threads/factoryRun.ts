@@ -36,7 +36,10 @@ export function needsRunDetail(task: FactoryRun) {
     !task.state ||
     (!task.turns && task.turnsTotal !== 0) ||
     (task.turnsTotal ?? 0) > (task.turns?.length ?? 0) ||
-    (task.state === "waiting_release" && !task.waitFor && !task.waitOnTasks?.length) ||
+    (task.state === "waiting_release" &&
+      !task.delivery &&
+      !task.waitFor &&
+      !task.waitOnTasks?.length) ||
     (task.state === "sleeping" && !task.sleepUntil) ||
     ((task.state === "ready" || task.state === "unstarted") && !task.brief)
   );
@@ -121,13 +124,17 @@ export function factoryRuns(servers: readonly FocusServer[], page: FactoryGraphR
       if (!task) continue;
       const entry = tasks.get(task.id);
       if (!entry) add(page.environmentId, task);
-      // A summary can omit history that the full page has, even while its status is fresher.
-      else if (
-        entry.environmentId === page.environmentId &&
-        task.turns?.length &&
-        !entry.task.turns?.length
-      )
-        tasks.set(task.id, { ...entry, task: { ...entry.task, turns: task.turns } });
+      else if (entry.environmentId === page.environmentId) {
+        // A summary can omit history and delivery that the full page has, even while its status
+        // is fresher. A summary that says `delivery: null` is an answer, so it stays.
+        const turns = task.turns?.length && !entry.task.turns?.length ? task.turns : null;
+        const delivery = task.delivery && entry.task.delivery === undefined ? task.delivery : null;
+        if (turns || delivery)
+          tasks.set(task.id, {
+            ...entry,
+            task: { ...entry.task, ...(turns && { turns }), ...(delivery && { delivery }) },
+          });
+      }
     }
   }
   // Current chats and primary links win over historical turns sharing a chat.

@@ -2,6 +2,7 @@
 import type {
   EnvironmentId,
   FactoryBoard,
+  FactoryDeliveryPhase,
   FactoryFounderOverride,
   FactoryGraphAction,
   FactoryGraphNode,
@@ -32,7 +33,12 @@ export type TaskRun = Partial<
     | "turnsTotal"
     | "turnsWarning"
     | "hardStopLimit"
+    | "waitFor"
     | "waitOnTasks"
+    | "delivery"
+    | "deliveryStage"
+    | "prUrl"
+    | "prNumber"
     | "alarmState"
     | "alarmFireAt"
   >
@@ -186,9 +192,157 @@ export const waitTargetName: Record<FactoryWaitFor["target"], string> = {
 
 const destinations = { merged: "Merge", dev_live: "Dev", prod_live: "Prod" };
 
-export function waitLabel(task: Partial<Pick<FactoryTaskSnapshot, "waitFor" | "waitOnTasks">>) {
+export const deliveryPhaseLabel: Record<FactoryDeliveryPhase, string> = {
+  review: "Shipping · In Review",
+  ci_checks: "Shipping · CI Checks",
+  queueing: "Shipping · Queueing",
+  merge_queue: "Shipping · Merge Queue",
+  rolling_dev: "Shipping · Dev",
+  rolling_prod: "Shipping · Prod",
+  release_paused: "Shipping · Release Paused",
+};
+
+export function waitLabel(
+  task: Partial<Pick<FactoryTaskSnapshot, "delivery" | "waitFor" | "waitOnTasks">>,
+) {
   if (task.waitOnTasks?.length) return "Waiting on tasks";
+  const phase = task.delivery?.phase;
+  if (phase) return deliveryPhaseLabel[phase];
   return task.waitFor ? `Shipping → ${destinations[task.waitFor.target]}` : "Shipping";
+}
+
+export function isReleasePaused(
+  task: Partial<Pick<FactoryTaskSnapshot, "state" | "delivery" | "waitOnTasks">>,
+) {
+  return (
+    task.state === "waiting_release" &&
+    !task.waitOnTasks?.length &&
+    task.delivery?.phase === "release_paused"
+  );
+}
+
+export function releasePauseReason(
+  task: Partial<Pick<FactoryTaskSnapshot, "delivery">>,
+): string | null {
+  const reason = task.delivery?.releasePauseReason?.trim();
+  return reason ? reason : null;
+}
+
+export function deliveryPrLink(
+  task: Partial<Pick<FactoryTaskSnapshot, "delivery" | "prUrl" | "prNumber">> & {
+    readonly factoryTask?: Partial<Pick<FactoryTaskSnapshot, "delivery" | "prUrl" | "prNumber">>;
+  },
+): { readonly url: string; readonly number: number | null } | null {
+  const rawUrl =
+    task.delivery?.prUrl ??
+    task.prUrl ??
+    task.factoryTask?.delivery?.prUrl ??
+    task.factoryTask?.prUrl;
+  if (!rawUrl || !rawUrl.startsWith("https://")) return null;
+  const number =
+    task.delivery?.prNumber ??
+    task.prNumber ??
+    task.factoryTask?.delivery?.prNumber ??
+    task.factoryTask?.prNumber ??
+    null;
+  return { url: rawUrl, number };
+}
+
+export type DeliveryPipelineStepKey = "review" | "ci_mq" | "merged" | "dev_live" | "prod_live";
+export type DeliveryPipelineStepStatus = "completed" | "active" | "paused" | "pending";
+
+export interface DeliveryPipelineStep {
+  readonly key: DeliveryPipelineStepKey;
+  readonly label: string;
+  readonly status: DeliveryPipelineStepStatus;
+  readonly target: boolean;
+  readonly beyondTarget: boolean;
+  /** Optional sub-stage detail for the active step (e.g. "CI Checks", "Merge Queue"). */
+  readonly detail?: string;
+}
+
+const pipelineOrder: readonly (readonly [DeliveryPipelineStepKey, string])[] = [
+  ["review", "Review"],
+  ["ci_mq", "CI / MQ"],
+  ["merged", "Merged"],
+  ["dev_live", "Dev live"],
+  ["prod_live", "Prod live"],
+];
+
+const targetStepIndex: Record<FactoryWaitFor["target"], number> = {
+  merged: 2,
+  dev_live: 3,
+  prod_live: 4,
+};
+
+const ciMqDetail: Partial<Record<FactoryDeliveryPhase, string>> = {
+  ci_checks: "CI Checks",
+  queueing: "Queueing",
+  merge_queue: "Merge Queue",
+};
+
+/**
+ * Projects Factory's live delivery phase (with backwards-compatible fallback to `deliveryStage`)
+ * into the 5-step shipping pipeline shared by Web and Mobile.
+ */
+export function deliveryPipelineSteps(
+  task: Partial<Pick<FactoryTaskSnapshot, "delivery" | "deliveryStage" | "waitFor">>,
+): readonly DeliveryPipelineStep[] {
+  const targetKey = task.waitFor?.target;
+  const maxTargetIdx = targetKey ? targetStepIndex[targetKey] : null;
+  const phase = task.delivery?.phase;
+  const stage = task.deliveryStage;
+  const devLive = Boolean(task.delivery?.devLiveAt);
+
+  const statusFor = (key: DeliveryPipelineStepKey): DeliveryPipelineStepStatus => {
+    if (phase) {
+      switch (phase) {
+        case "review":
+          return key === "review" ? "active" : "pending";
+        case "ci_checks":
+        case "queueing":
+        case "merge_queue":
+          return key === "review" ? "completed" : key === "ci_mq" ? "active" : "pending";
+        case "rolling_dev":
+          return key === "review" || key === "ci_mq" || key === "merged"
+            ? "completed"
+            : key === "dev_live"
+              ? "active"
+              : "pending";
+        case "rolling_prod":
+          return key === "prod_live" ? "active" : "completed";
+        case "release_paused":
+          if (key === "review" || key === "ci_mq" || key === "merged") return "completed";
+          if (key === "dev_live") return devLive ? "completed" : "active";
+          return "paused";
+      }
+    }
+    // Backwards-compatible fallback when Factory has not sent structured `delivery`.
+    if (stage === "awaiting_review") return key === "review" ? "active" : "pending";
+    if (stage === "enqueue_pending" || stage === "enqueued") {
+      return key === "review" ? "completed" : key === "ci_mq" ? "active" : "pending";
+    }
+    if (stage === "merged") {
+      if (key === "review" || key === "ci_mq" || key === "merged") return "completed";
+      if (key === "dev_live" && (targetKey === "dev_live" || targetKey === "prod_live"))
+        return "active";
+      return "pending";
+    }
+    return "pending";
+  };
+
+  return pipelineOrder.map(([key, label], index) => {
+    const status = statusFor(key);
+    const detail = key === "ci_mq" && phase ? ciMqDetail[phase] : undefined;
+    return {
+      key,
+      label,
+      status,
+      target: targetKey === key,
+      beyondTarget: maxTargetIdx !== null && index > maxTargetIdx,
+      ...(detail ? { detail } : {}),
+    };
+  });
 }
 
 export const starterTurnName: Record<FactoryTurnRole | "blank", string> = {
@@ -341,6 +495,26 @@ export function turnsAlert(task: TaskRun): TurnsAlert | null {
 export function remainingMs(at: string | null | undefined, now: number): number | null {
   const time = at ? Date.parse(at) : Number.NaN;
   return Number.isFinite(time) ? Math.max(0, time - now) : null;
+}
+
+/** Milliseconds elapsed since a timestamp, never below zero. Null without a readable time. */
+function elapsedMs(at: string | null | undefined, now: number): number | null {
+  const time = at ? Date.parse(at) : Number.NaN;
+  return Number.isFinite(time) ? Math.max(0, now - time) : null;
+}
+
+/** Compact elapsed time in the current delivery stage (e.g. `<1m`, `14m`, `2h 12m`, `1d 3h`). */
+export function deliveryStageElapsed(at: string | null | undefined, now: number): string | null {
+  const ms = elapsedMs(at, now);
+  if (ms === null) return null;
+  const totalSeconds = Math.floor(ms / 1000);
+  if (totalSeconds < 60) return "<1m";
+  const days = Math.floor(totalSeconds / 86_400);
+  const hours = Math.floor((totalSeconds % 86_400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  return `${minutes}m`;
 }
 
 /** The alarm in words. Null when the task has none. */

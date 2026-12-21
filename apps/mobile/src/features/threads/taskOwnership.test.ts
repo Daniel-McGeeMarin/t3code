@@ -215,6 +215,33 @@ it("keeps a retained chat out of the task tap and resolves each bookmarked turn 
   expect(taskOwner(task("theirs", { autonomy: "human" }), true)).toBe("teammate");
 });
 
+it("labels a shipping task by its live delivery phase and falls back without one", () => {
+  const shipping = (patch: Partial<Task> = {}) =>
+    nodeRun(
+      task("ship", { state: "waiting_release", waitFor: { target: "prod_live" }, ...patch }),
+    )!;
+  for (const [phase, label] of [
+    ["review", "Shipping · In Review"],
+    ["ci_checks", "Shipping · CI Checks"],
+    ["queueing", "Shipping · Queueing"],
+    ["merge_queue", "Shipping · Merge Queue"],
+    ["rolling_dev", "Shipping · Dev"],
+    ["rolling_prod", "Shipping · Prod"],
+    ["release_paused", "Shipping · Release Paused"],
+  ] as const) {
+    expect(runLabel(shipping({ delivery: { phase } }))).toBe(label);
+  }
+  expect(runLabel(shipping())).toBe("Shipping → Prod");
+  expect(runLabel(shipping({ delivery: null }))).toBe("Shipping → Prod");
+  const blocked = shipping({ delivery: { phase: "review" }, waitOnTasks: ["other"] });
+  expect(runLabel(blocked)).toBe("Waiting on tasks");
+
+  // A live phase is enough to draw the shipping view; only a bare wait needs the full task.
+  const bare = shipping({ waitFor: null, turnsTotal: 0 });
+  expect(needsRunDetail(bare)).toBe(true);
+  expect(needsRunDetail({ ...bare, delivery: { phase: "merge_queue" } })).toBe(false);
+});
+
 it("prefers a live task link over a stale replica and retains a previous chat", () => {
   const staleId = EnvironmentId.make("replica");
   const threadId = ThreadId.make("linked");

@@ -1,6 +1,12 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import type { FactoryTaskSnapshot } from "@t3tools/contracts";
-import { evictionAction, replyAction } from "@t3tools/client-runtime/state/factory-board";
+import {
+  deliveryPrLink,
+  evictionAction,
+  isReleasePaused,
+  releasePauseReason,
+  replyAction,
+} from "@t3tools/client-runtime/state/factory-board";
 import type { Task } from "@t3tools/client-runtime/state/task-graph";
 import {
   ArrowRightIcon,
@@ -14,7 +20,7 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 import { useState } from "react";
-import { RunStateBadge } from "./TaskRun";
+import { RunStateBadge, shownDeliveryPhase } from "./TaskRun";
 import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";
 import { Textarea } from "../../ui/textarea";
@@ -76,9 +82,11 @@ const pill = "rounded-full bg-foreground/5 px-2 py-0.5 text-2xs font-medium whit
 export function FactoryMeta({
   node,
 }: {
-  node: Pick<Task, "lane" | "attemptNum" | "deliveryStage">;
+  node: Pick<Task, "lane" | "attemptNum" | "deliveryStage" | "state" | "delivery" | "waitOnTasks">;
 }) {
-  const { lane, attemptNum, deliveryStage } = node;
+  const { lane, attemptNum } = node;
+  // A live phase is on the task's state badge. The older stage pill would say it twice.
+  const deliveryStage = shownDeliveryPhase(node) ? null : node.deliveryStage;
   return (
     <>
       {lane ? (
@@ -252,15 +260,30 @@ export function FactoryThreadStatus({
   }
   if (task.state !== "waiting_release" && task.state !== "done" && task.state !== "parked")
     return null;
-  const url = "prUrl" in task ? task.prUrl : undefined;
+  const pr = deliveryPrLink(task);
+  const pauseReason = isReleasePaused(task) ? releasePauseReason(task) : null;
   return (
     <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-background py-1 text-xs">
       <RunStateBadge task={task} />
       <FactoryMeta node={task} />
-      {url?.startsWith("https://") && (
-        <a className="underline" href={url} target="_blank" rel="noreferrer">
-          View pull request
+      {pr && (
+        <a
+          className="underline tabular-nums"
+          href={pr.url}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {pr.number === null ? "View pull request" : `PR #${pr.number}`}
         </a>
+      )}
+      {pauseReason && (
+        <span
+          data-pause-reason=""
+          dir="auto"
+          className="line-clamp-2 min-w-0 wrap-anywhere text-warning-foreground"
+        >
+          {pauseReason}
+        </span>
       )}
       {task.state === "waiting_release" ? (
         focusComposer &&

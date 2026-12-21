@@ -3,13 +3,23 @@ import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-const { Slot } = vi.hoisted(() => ({
+const { Slot, openLink } = vi.hoisted(() => ({
   Slot: ({ children, onPress, ...props }: { children?: ReactNode; onPress?: () => void }) => (
     <div {...props} onClick={onPress}>
       {children}
     </div>
   ),
+  openLink: vi.fn(async () => true),
 }));
+
+interface Shipping {
+  readonly delivery?: {
+    readonly phase: string;
+    readonly prUrl?: string;
+    readonly prNumber?: number;
+    readonly releasePauseReason?: string;
+  } | null;
+}
 
 vi.mock("react-native", () => ({
   Pressable: Slot,
@@ -21,8 +31,25 @@ vi.mock("@t3tools/contracts", () => ({ MessageId: { make: (id: string) => id } }
 vi.mock("@t3tools/client-runtime/environment", () => ({ scopedThreadKey: vi.fn() }));
 vi.mock("@t3tools/client-runtime/state/factory-board", () => ({
   activeTurn: () => null,
+  deliveryPipelineSteps: (task: Shipping) =>
+    task.delivery
+      ? [
+          { key: "review", label: "Review", status: "completed" },
+          { key: "ci_mq", label: "CI / MQ", status: "completed" },
+          { key: "merged", label: "Merged", status: "completed" },
+          { key: "dev_live", label: "Dev live", status: "completed" },
+          { key: "prod_live", label: "Prod live", status: "paused" },
+        ]
+      : [],
+  deliveryPrLink: (task: Shipping) =>
+    task.delivery?.prUrl
+      ? { url: task.delivery.prUrl, number: task.delivery.prNumber ?? null }
+      : null,
+  deliveryStageElapsed: () => "14m",
   evictionAction: () => null,
+  isReleasePaused: (task: Shipping) => task.delivery?.phase === "release_paused",
   orderedTurns: () => [],
+  releasePauseReason: (task: Shipping) => task.delivery?.releasePauseReason ?? null,
   remainingMs: () => null,
   replyAction: vi.fn(),
   starterTurnName: {},
@@ -57,6 +84,7 @@ vi.mock("../../components/ui/Button", () => ({
 vi.mock("../../components/ui/Sheet", () => ({
   Sheet: ({ children }: { children?: ReactNode }) => children,
 }));
+vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: openLink }));
 vi.mock("../../state/focus", () => ({ focusEnvironment: vi.fn() }));
 vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => null }));
 vi.mock("./factoryRun", () => ({
@@ -74,7 +102,7 @@ import { FactoryTaskDetails } from "./FactoryTurns";
 
 type Details = ComponentProps<typeof FactoryTaskDetails>;
 
-function renderDetails(submit: Details["submit"]) {
+function renderDetails(submit: Details["submit"], patch: object = {}) {
   const task = {
     id: "done-task",
     state: "done",
@@ -83,6 +111,7 @@ function renderDetails(submit: Details["submit"]) {
     waitFor: null,
     waitOnTasks: null,
     inactiveReason: null,
+    ...patch,
   } as unknown as Details["task"];
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -147,6 +176,41 @@ it("can start a done Factory task in a new chat or cancel", async () => {
       taskId: "done-task",
       reuse_thread: false,
     });
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows the pipeline, pause reason and pull request for a paused release", async () => {
+  const pullRequest = "https://github.com/acme/app/pull/123";
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const { container, root } = renderDetails(vi.fn(async () => true) as Details["submit"], {
+    id: "shipping-task",
+    state: "waiting_release",
+    delivery: {
+      phase: "release_paused",
+      prNumber: 123,
+      prUrl: pullRequest,
+      stageEnteredAt: "2026-12-14T16:00:00Z",
+      releasePauseReason: "Prod canary error rate is above the threshold.",
+      failedChecks: [{ name: "canary / prod", conclusion: "timed_out" }],
+    },
+  });
+  try {
+    const text = container.textContent ?? "";
+    expect(text).toMatch(/Review.*CI \/ MQ.*Merged.*Dev live.*Prod live/);
+    expect(text).toContain("In stage · 14m");
+    expect(text).toContain("Release paused");
+    expect(text).toContain("Prod canary error rate is above the threshold.");
+    expect(text).toContain("canary / prod");
+    expect(text).toContain("timed out");
+
+    const link = [...container.querySelectorAll<HTMLElement>("div")].find(
+      (candidate) => candidate.textContent === "PR #123",
+    )!;
+    await act(async () => link.click());
+    expect(openLink).toHaveBeenCalledWith(pullRequest, "pull-request");
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

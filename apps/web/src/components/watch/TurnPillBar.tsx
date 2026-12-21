@@ -1,16 +1,18 @@
 // oxlint-disable t3code/no-untranslated-copy -- Factory turn labels follow the English task timeline.
 import {
   activeTurn,
+  isReleasePaused,
   orderedTurns,
+  releasePauseReason,
   taskStateName,
   waitLabel,
   type TaskRun,
 } from "@t3tools/client-runtime/state/factory-board";
 import type { EnvironmentId, FactoryWaitFor, ScopedThreadRef } from "@t3tools/contracts";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, TriangleAlertIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "../../lib/utils";
-import { TurnTimeline, useViewedTurn } from "../graph/astra/TaskRun";
+import { shownDeliveryPhase, TurnTimeline, useViewedTurn } from "../graph/astra/TaskRun";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 
 type Run = TaskRun & {
@@ -62,17 +64,32 @@ export function TurnPillBar({
       : task.state
         ? taskStateName[task.state]
         : null;
-  const label = human
-    ? "Active turn · Human"
-    : turn && (viewed || task.state === "running" || !task.state)
-      ? `T${turn.turnSeq} · ${turn.role}`
-      : (status ?? "Ready");
+  const livePhase = shownDeliveryPhase(task);
+  const label =
+    task.state === "waiting_release" && status && (livePhase || !viewed)
+      ? status
+      : human
+        ? "Active turn · Human"
+        : turn && (viewed || task.state === "running" || !task.state)
+          ? `T${turn.turnSeq} · ${turn.role}`
+          : (status ?? "Ready");
+  const paused = isReleasePaused(task);
+  // A turn picked from the timeline takes over the label, so the pause mark follows the label.
+  const pausedLabel = paused && label === status;
+  // A native title: this pill can be a popover's button, which must not also open a tooltip.
+  const marks = {
+    "data-turn-bar": "",
+    "data-delivery-phase": livePhase,
+    title: (paused && releasePauseReason(task)) || undefined,
+  };
   const tone =
     task.state === "waiting_human"
       ? "text-warning-foreground bg-warning/10"
-      : task.state === "running" || task.state === "waiting_release"
-        ? "text-info-foreground bg-info/10"
-        : "text-muted-foreground bg-foreground/5";
+      : paused
+        ? "text-warning-foreground bg-warning/15"
+        : task.state === "running" || task.state === "waiting_release"
+          ? "text-info-foreground bg-info/10"
+          : "text-muted-foreground bg-foreground/5";
   const style = cn(
     "inline-flex h-5 min-w-0 max-w-full items-center gap-1.5 rounded-md px-1.5 text-2xs font-medium whitespace-nowrap tabular-nums",
     tone,
@@ -98,12 +115,13 @@ export function TurnPillBar({
           ))}
         </span>
       ) : null}
+      {pausedLabel ? <TriangleAlertIcon aria-hidden className="size-3 shrink-0" /> : null}
       <span className="truncate">{label}</span>
     </>
   );
   if (!onOpen || !turns.length)
     return (
-      <span data-turn-bar="" className={style}>
+      <span {...marks} className={style}>
         {content}
       </span>
     );
@@ -113,7 +131,7 @@ export function TurnPillBar({
         render={
           <button
             type="button"
-            data-turn-bar=""
+            {...marks}
             data-thread-selection-safe
             aria-label={`${label}. Show all turns`}
             className={cn(

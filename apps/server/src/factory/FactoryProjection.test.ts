@@ -101,6 +101,47 @@ it("projects active agents and full turn details including the exact bookmark", 
   });
 });
 
+it("projects structured delivery phases, pause reasons, and failed checks with null fallback", () => {
+  const paused = node({
+    ...task("ship", "manual"),
+    state: "waiting_release",
+    delivery_stage: "merged",
+    wait_for: { target: "prod_live" },
+    delivery: {
+      phase: "release_paused",
+      pr_number: 42,
+      pr_url: "https://github.com/GraphideHQ/graphide-ci-base/pull/42",
+      stage_entered_at: time,
+      dev_live_at: "2026-01-01T00:05:00.000Z",
+      release_pause_reason: "Canary rollback hold",
+      failed_checks: [
+        { name: "kvm-gate", conclusion: "failure", details_url: "https://example.com/check/1" },
+      ],
+    },
+  });
+  const projected = FactoryProjection.fields(paused, "ship");
+  expect(projected.delivery).toEqual({
+    phase: "release_paused",
+    prNumber: 42,
+    prUrl: "https://github.com/GraphideHQ/graphide-ci-base/pull/42",
+    stageEnteredAt: time,
+    devLiveAt: "2026-01-01T00:05:00.000Z",
+    releasePauseReason: "Canary rollback hold",
+    failedChecks: [
+      { name: "kvm-gate", conclusion: "failure", detailsUrl: "https://example.com/check/1" },
+    ],
+  });
+  expect(projected.factoryTask).toMatchObject({
+    prNumber: 42,
+    prUrl: "https://github.com/GraphideHQ/graphide-ci-base/pull/42",
+    delivery: projected.delivery,
+  });
+
+  const legacy = FactoryProjection.fields(node(task("legacy-ship", "manual")), "ship");
+  expect(legacy.delivery).toBeNull();
+  expect(legacy.factoryTask?.delivery).toBeNull();
+});
+
 it.effect("joins sparse board gates with graph evidence and counts distinct open dependents", () =>
   Effect.gen(function* () {
     const gate = {

@@ -636,7 +636,37 @@ const doneOutcome = Schema.optionalKey(
     "cancelled",
   ]),
 );
+export const FactoryDeliveryPhase = Schema.Literals([
+  "review",
+  "ci_checks",
+  "queueing",
+  "merge_queue",
+  "rolling_dev",
+  "rolling_prod",
+  "release_paused",
+]);
+export type FactoryDeliveryPhase = typeof FactoryDeliveryPhase.Type;
+
+export const FactoryFailedCheck = Schema.Struct({
+  name: Schema.String,
+  conclusion: Schema.String,
+  detailsUrl: Schema.optionalKey(Schema.String),
+});
+export type FactoryFailedCheck = typeof FactoryFailedCheck.Type;
+
+export const FactoryDeliveryProjection = Schema.Struct({
+  phase: FactoryDeliveryPhase,
+  prNumber: Schema.optionalKey(Schema.Int),
+  prUrl: Schema.optionalKey(Schema.String),
+  stageEnteredAt: Schema.optionalKey(Schema.NullOr(IsoDateTimeWithOffset)),
+  devLiveAt: Schema.optionalKey(Schema.NullOr(IsoDateTimeWithOffset)),
+  releasePauseReason: Schema.optionalKey(Schema.String),
+  failedChecks: Schema.optionalKey(Schema.Array(FactoryFailedCheck)),
+});
+export type FactoryDeliveryProjection = typeof FactoryDeliveryProjection.Type;
+
 const turnFields = {
+  delivery: Schema.optionalKey(Schema.NullOr(FactoryDeliveryProjection)),
   deliveryStage: Schema.optionalKey(
     Schema.NullOr(
       Schema.Literals([
@@ -927,6 +957,7 @@ export const FactoryGraphNode = Schema.Struct({
   gate: Schema.optionalKey(Schema.NullOr(FactoryGate)),
   lane: Schema.optionalKey(Schema.NullOr(Schema.Literals(["repair", "product", "hardening"]))),
   attemptNum: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  delivery: turnFields.delivery,
   deliveryStage: turnFields.deliveryStage,
   threadTitle: Schema.optionalKey(nullable),
   detailLoaded: Schema.optionalKey(Schema.Boolean),

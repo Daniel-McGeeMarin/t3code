@@ -2,6 +2,7 @@ import {
   EnvironmentId,
   ThreadId,
   taskDomain,
+  type FactoryDeliveryProjection,
   type FactoryHealth,
   type FactoryTaskSnapshot,
   type FactoryBoard,
@@ -21,11 +22,35 @@ export function mergedSha(task: Task) {
   return task.merged_sha || (task.done?.outcome === "merged" ? task.done.merged_sha : undefined);
 }
 
+function projectDelivery(delivery: Task["delivery"]): FactoryDeliveryProjection | null {
+  if (!delivery) return null;
+  return {
+    phase: delivery.phase,
+    ...(delivery.pr_number != null ? { prNumber: delivery.pr_number } : {}),
+    ...(delivery.pr_url ? { prUrl: delivery.pr_url } : {}),
+    ...(delivery.stage_entered_at !== undefined
+      ? { stageEnteredAt: delivery.stage_entered_at }
+      : {}),
+    ...(delivery.dev_live_at !== undefined ? { devLiveAt: delivery.dev_live_at } : {}),
+    ...(delivery.release_pause_reason ? { releasePauseReason: delivery.release_pause_reason } : {}),
+    ...(delivery.failed_checks?.length
+      ? {
+          failedChecks: delivery.failed_checks.map((check) => ({
+            name: check.name,
+            conclusion: check.conclusion,
+            ...(check.details_url ? { detailsUrl: check.details_url } : {}),
+          })),
+        }
+      : {}),
+  };
+}
+
 function deliveryFields(task: Task) {
   const outcome = doneOutcome(task);
   const sha = mergedSha(task);
   return {
     ...(outcome ? { doneOutcome: outcome } : {}),
+    delivery: projectDelivery(task.delivery),
     deliveryStage:
       task.delivery_stage ??
       (outcome === "superseded"
@@ -107,14 +132,16 @@ function snapshot(
   blockingDownstreamCount = 0,
   fields = turnFields(task),
 ): FactoryTaskSnapshot {
+  const prUrl = task.pr_url ?? task.delivery?.pr_url;
+  const prNumber = task.pr_number ?? task.delivery?.pr_number;
   return {
     id: task.id,
     title: task.title,
     state: task.state,
     blockingDownstreamCount,
     ...(task.autonomy ? { autonomy: task.autonomy } : {}),
-    ...(task.pr_url !== undefined ? { prUrl: task.pr_url } : {}),
-    ...(task.pr_number !== undefined ? { prNumber: task.pr_number } : {}),
+    ...(prUrl !== undefined ? { prUrl } : {}),
+    ...(prNumber !== undefined ? { prNumber } : {}),
     repo: task.repo ?? null,
     brief: task.brief ?? null,
     acceptance: task.acceptance ?? null,

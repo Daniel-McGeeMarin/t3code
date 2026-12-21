@@ -1,14 +1,21 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   activeTurn,
+  deliveryPipelineSteps,
+  deliveryPrLink,
+  deliveryStageElapsed,
   evictionAction,
+  isReleasePaused,
   orderedTurns,
+  releasePauseReason,
   remainingMs,
   replyAction,
   starterTurnName,
   turnEndingName,
   turnsAlert,
   waitTargetName,
+  type DeliveryPipelineStep,
 } from "@t3tools/client-runtime/state/factory-board";
 import { focusTime } from "@t3tools/client-runtime/state/focus";
 import { watchClock } from "@t3tools/client-runtime/state/war-room";
@@ -19,10 +26,12 @@ import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { Sheet } from "../../components/ui/Sheet";
 import { cn } from "../../lib/cn";
+import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentQuery } from "../../state/query";
 import {
@@ -43,12 +52,13 @@ export function TurnProgress({ task, onPress }: { task: FactoryRun; onPress?: ()
   const current = activeTurn(task);
   const ticks = orderedTurns(task).slice(-6);
   const label = runLabel(task);
-  const waiting = task.state === "waiting_human";
+  const paused = isReleasePaused(task);
+  const amber = paused || task.state === "waiting_human";
   const pill = (
     <View
       className={cn(
         "max-w-full flex-row items-center gap-1.5 self-start rounded-full px-2 py-1",
-        waiting ? "bg-adaptive-amber-700-300/15" : "bg-secondary",
+        amber ? "bg-adaptive-amber-700-300/15" : "bg-secondary",
       )}
     >
       {ticks.length ? (
@@ -68,11 +78,18 @@ export function TurnProgress({ task, onPress }: { task: FactoryRun; onPress?: ()
           ))}
         </View>
       ) : null}
+      {paused ? (
+        <SymbolView
+          name="exclamationmark.triangle"
+          size={11}
+          tintColorClassName="accent-adaptive-amber-700-300"
+        />
+      ) : null}
       <Text
         numberOfLines={1}
         className={cn(
           "shrink text-xs font-t3-medium tabular-nums",
-          waiting ? "text-adaptive-amber-700-300" : "text-foreground",
+          amber ? "text-adaptive-amber-700-300" : "text-foreground",
         )}
       >
         {label}
@@ -108,6 +125,211 @@ function SleepCountdown({ until }: { until: string }) {
       </Text>
       <Text className="text-sm text-foreground-muted">{focusTime(until, true)}</Text>
     </View>
+  );
+}
+
+function StageElapsed({ at }: { at: string }) {
+  const entered = Date.parse(at);
+  // The label changes once per whole minute in the stage, so the ticks between are skipped.
+  const now = useVisibleSecondClock(true, (ms) => ms - ((ms - entered) % 60_000));
+  const elapsed = deliveryStageElapsed(at, now);
+  return elapsed ? (
+    <Text className="text-xs tabular-nums text-foreground-muted">{`In stage · ${elapsed}`}</Text>
+  ) : null;
+}
+
+const stepStatusName: Record<DeliveryPipelineStep["status"], string> = {
+  completed: "Done",
+  active: "In progress",
+  paused: "Paused",
+  pending: "Not started",
+};
+
+function StepMark({ status }: { status: DeliveryPipelineStep["status"] }) {
+  if (status === "completed")
+    return (
+      <SymbolView
+        name="checkmark.circle.fill"
+        size={18}
+        tintColorClassName="accent-adaptive-emerald-700-300"
+      />
+    );
+  if (status === "paused")
+    return (
+      <SymbolView
+        name="exclamationmark.triangle"
+        size={17}
+        tintColorClassName="accent-adaptive-amber-700-300"
+      />
+    );
+  if (status === "active")
+    return (
+      <View className="size-[18px] items-center justify-center rounded-full border-2 border-primary">
+        <View className="size-2 rounded-full bg-primary" />
+      </View>
+    );
+  return <View className="size-3.5 rounded-full border-2 border-foreground-muted/40" />;
+}
+
+/** The five shipping steps, top to bottom so the current one has room for its detail. */
+function DeliveryPipeline({ task }: { task: FactoryRun }) {
+  const steps = deliveryPipelineSteps(task);
+  // Without a delivery signal every step is pending, which says nothing the target line doesn't.
+  if (steps.every((step) => step.status === "pending")) return null;
+  const enteredAt = task.delivery?.stageEnteredAt;
+  // A paused release holds its clock on the paused step, not on the dev step still rolling.
+  const current =
+    steps.find((step) => step.status === "paused") ??
+    steps.find((step) => step.status === "active");
+  return (
+    <View className="pt-1">
+      {steps.map((step, index) => {
+        const last = index === steps.length - 1;
+        return (
+          <View
+            key={step.key}
+            className={cn(
+              "flex-row gap-3",
+              step.beyondTarget && step.status === "pending" && "opacity-50",
+            )}
+          >
+            <View className="w-5 items-center">
+              <View className="h-5 items-center justify-center">
+                <StepMark status={step.status} />
+              </View>
+              {last ? null : (
+                <View
+                  className={cn(
+                    "w-0.5 flex-1 rounded-full",
+                    step.status === "completed" ? "bg-adaptive-emerald-700-300" : "bg-border",
+                  )}
+                />
+              )}
+            </View>
+            <View className={cn("min-w-0 flex-1", !last && "pb-3")}>
+              <View className="min-h-5 flex-row flex-wrap items-center justify-between gap-x-2">
+                <Text
+                  accessibilityLabel={`${step.label}, ${stepStatusName[step.status]}`}
+                  className={cn(
+                    "text-sm",
+                    step.status === "active" && "font-t3-bold text-primary-text",
+                    step.status === "paused" && "font-t3-bold text-adaptive-amber-700-300",
+                    step.status === "pending" && "text-foreground-muted",
+                  )}
+                >
+                  {step.label}
+                </Text>
+                {step === current && enteredAt ? <StageElapsed at={enteredAt} /> : null}
+              </View>
+              {step.status === "active" && step.detail ? (
+                <Text className="text-xs text-foreground-muted">{step.detail}</Text>
+              ) : null}
+            </View>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+function ReleasePausedBanner({ task }: { task: FactoryRun }) {
+  return (
+    <View
+      accessibilityRole="alert"
+      className="flex-row items-start gap-2.5 rounded-xl border border-adaptive-amber-700-300/35 bg-adaptive-amber-700-300/10 p-3"
+    >
+      <View className="h-5 justify-center">
+        <SymbolView
+          name="exclamationmark.triangle"
+          size={17}
+          tintColorClassName="accent-adaptive-amber-700-300"
+        />
+      </View>
+      <View className="min-w-0 flex-1 gap-0.5">
+        <Text className="text-sm font-t3-bold text-adaptive-amber-700-300">Release paused</Text>
+        <Text selectable className="text-sm leading-5">
+          {releasePauseReason(task) ?? "Factory has not given a reason yet."}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+const shownFailedChecks = 5;
+
+function FailedChecks({ task }: { task: FactoryRun }) {
+  const failed = task.delivery?.failedChecks;
+  if (!failed?.length) return null;
+  // Matrix shards can report the same check twice; one row says as much as two.
+  const checks = new Map(
+    failed.map((check) => [[check.name, check.conclusion, check.detailsUrl].join("\n"), check]),
+  );
+  const hidden = checks.size - shownFailedChecks;
+  return (
+    <View>
+      <Text className="text-sm font-t3-bold">Failed checks</Text>
+      {[...checks].slice(0, shownFailedChecks).map(([key, check]) => {
+        const url = check.detailsUrl?.startsWith("https://") ? check.detailsUrl : null;
+        const conclusion = check.conclusion.replaceAll("_", " ");
+        return (
+          <Pressable
+            key={key}
+            disabled={!url}
+            accessibilityRole={url ? "link" : "text"}
+            accessibilityLabel={`${check.name}, ${conclusion}`}
+            className={cn(
+              "flex-row items-center gap-2 py-1",
+              url && "min-h-[44px] active:opacity-60",
+            )}
+            onPress={() => {
+              if (url) void tryOpenWebLink(url);
+            }}
+          >
+            <SymbolView
+              name="xmark.circle.fill"
+              size={15}
+              tintColorClassName="accent-danger-foreground"
+            />
+            <Text numberOfLines={1} className="min-w-0 flex-1 text-sm">
+              {check.name}
+            </Text>
+            <Text className="text-xs text-foreground-muted">{conclusion}</Text>
+            {url ? (
+              <SymbolView
+                name="arrow.up.right"
+                size={12}
+                tintColorClassName="accent-foreground-muted"
+              />
+            ) : null}
+          </Pressable>
+        );
+      })}
+      {hidden > 0 ? (
+        <Text className="pt-1 text-xs text-foreground-muted">{`+${hidden} more`}</Text>
+      ) : null}
+    </View>
+  );
+}
+
+function PullRequestLink({ task }: { task: FactoryRun }) {
+  const pr = deliveryPrLink(task);
+  if (!pr) return null;
+  return (
+    <Pressable
+      accessibilityRole="link"
+      className="min-h-[44px] flex-row items-center gap-2 self-start rounded-xl bg-secondary px-3 active:opacity-60"
+      onPress={() => void tryOpenWebLink(pr.url, "pull-request")}
+    >
+      <SymbolView
+        name={PullRequestGlyph.pullRequest}
+        size={15}
+        tintColorClassName="accent-foreground"
+      />
+      <Text className="text-sm font-t3-medium tabular-nums">
+        {pr.number === null ? "View pull request" : `PR #${pr.number}`}
+      </Text>
+      <SymbolView name="arrow.up.right" size={12} tintColorClassName="accent-foreground-muted" />
+    </Pressable>
   );
 }
 
@@ -331,6 +553,7 @@ export function FactoryTaskDetails(props: DetailsProps) {
         </View>
       ) : task.state === "waiting_release" ? (
         <View className="gap-2">
+          {isReleasePaused(task) ? <ReleasePausedBanner task={task} /> : null}
           <Text className="text-base font-t3-bold">
             {wait
               ? gt`Target · ${{ target: waitTargetName[wait.target] }}`
@@ -343,6 +566,9 @@ export function FactoryTaskDetails(props: DetailsProps) {
                 ? gt`Deadline · ${{ hours: wait.deadlineHours }}h`
                 : gt`No deadline set`}
           </Text>
+          <DeliveryPipeline task={task} />
+          <FailedChecks task={task} />
+          <PullRequestLink task={task} />
           {wait?.afterWaitRole || wait?.afterWaitItems?.length ? (
             <Text className="pt-1 text-sm font-t3-bold">
               {wait.afterWaitRole
