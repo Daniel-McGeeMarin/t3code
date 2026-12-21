@@ -2757,7 +2757,7 @@ export function makeClaudeQueryOptions(input: {
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly appendSystemPromptFileText?: string;
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
-  readonly toolSearchOverride?: "true";
+  readonly toolSearchOverride?: "true" | "false";
   /**
    * The adapter found Claude in Chrome and no explicit choice, so the process starts with
    * CLAUDE_CODE_ENABLE_CFC=1. Claude Code still lets user and managed settings turn it off.
@@ -2866,10 +2866,12 @@ export function makeClaudeQueryOptions(input: {
     ...(input.title === undefined ? {} : { title: input.title }),
     tools: claudeAgentSdkQueryToolsForSdk(selectedTools),
     permissionMode:
-      (launchArgPermissionMode as PermissionMode | null | undefined) ??
-      (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
-        ? "bypassPermissions"
-        : (input.permissionMode ?? "default")),
+      input.permissionMode === "dontAsk"
+        ? "dontAsk"
+        : ((launchArgPermissionMode as PermissionMode | null | undefined) ??
+          (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
+            ? "bypassPermissions"
+            : (input.permissionMode ?? "default"))),
     includePartialMessages: true,
     promptSuggestions: input.promptSuggestions === true,
     ...(compiledSelection.effort === undefined
@@ -3045,17 +3047,18 @@ const CLAUDE_T3_MCP_SERVER = "t3-code";
 // request_secret can wait an hour; exceed Claude's default 60 s timeout.
 export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
 
-// allowedTools pre-approves calls; tools controls availability. Pre-approve T3 tools for headless modes,
-// limited to annotated read-only tools in read-only sandboxes.
+// The SDK's tools option selects built-ins. MCP calls need separate pre-approval in dontAsk.
 
 export function claudeMcpQueryOverrides(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly readOnlySandbox: boolean;
+  readonly preapprovedT3Tools?: ReadonlyArray<string> | undefined;
   readonly allowedTools?: ReadonlyArray<string>;
 }): {
   readonly allowedTools?: ReadonlyArray<string>;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   readonly sdkSettings?: ClaudeSdkSettings;
+  readonly toolSearchOverride?: "false";
 } {
   const session = input.mcpSession;
   if (session === undefined) {
@@ -3063,11 +3066,18 @@ export function claudeMcpQueryOverrides(input: {
   }
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
   const mcpAllowedTools = input.readOnlySandbox
-    ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
+    ? [
+        ...CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS,
+        ...(input.preapprovedT3Tools ?? []).map((name) => `mcp__t3-code__${name}`),
+      ]
     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
   // The user's servers are not pre-approved: full access already skips the
   // prompt, so an allow rule would only bypass the modes that ask to approve.
   return {
+    // ToolSearch is absent from the read-only built-ins. Load the verdict schema up front.
+    ...(input.readOnlySandbox && input.preapprovedT3Tools?.length
+      ? { toolSearchOverride: "false" }
+      : {}),
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
     mcpServers: {
       ...claudeUserMcpServers(tools.servers),
@@ -15289,6 +15299,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             );
           const mcpOverrides = claudeMcpQueryOverrides({
             mcpSession,
+            preapprovedT3Tools: turnInput.runtimePolicy.preapprovedT3Tools,
             readOnlySandbox:
               sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly",
             ...(queryPolicy.allowedTools === undefined
@@ -15485,7 +15496,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   fileSystem,
                   path,
                 }),
-                resolveToolSearchOverride(turnInput.runtimePolicy.cwd, launchArgSettings),
+                mcpOverrides.toolSearchOverride === undefined
+                  ? resolveToolSearchOverride(turnInput.runtimePolicy.cwd, launchArgSettings)
+                  : Effect.succeed(mcpOverrides.toolSearchOverride),
                 resolveClaudeInChrome(
                   mcpSession?.capabilities?.has("preview") === true,
                   turnInput.runtimePolicy.cwd,

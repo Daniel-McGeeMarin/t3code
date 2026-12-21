@@ -1,3 +1,4 @@
+import { factoryReviewPolicy } from "../../orchestration-v2/RuntimePolicy.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ChildProcessSpawner } from "effect/process";
@@ -181,6 +182,39 @@ describe("Antigravity Auto", () => {
       ).toBe("deny");
     },
   );
+
+  it("answers review permission requests without prompting or allowing unrelated writes", () => {
+    const policy = { ...factoryReviewPolicy, cwd: "/review" };
+    const disposition = (
+      title: string,
+      rawInput = {},
+      kind: "read" | "edit" | "execute" = "execute",
+    ) =>
+      antigravityPermissionDisposition(policy, {
+        sessionId: "session",
+        toolCall: { toolCallId: "call", title, kind, rawInput },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      });
+    expect(disposition("Read", {}, "read")).toBe("allow");
+    expect(disposition("Edit", {}, "edit")).toBe("deny");
+    expect(disposition("Shell")).toBe("deny");
+    expect(disposition("Run mcp_t3-code_tool_search?")).toBe("allow");
+    expect(disposition("Run mcp_t3-code_t3_factory_turn_end?")).toBe("allow");
+    expect(
+      disposition("MCP Tool tool_call", {
+        ServerName: "t3-code",
+        ToolName: "tool_call",
+        Arguments: { name: "t3_factory_turn_end" },
+      }),
+    ).toBe("allow");
+    expect(disposition("Run mcp_t3-code_tool_call?", { name: "t3_factory_task_update" })).toBe(
+      "deny",
+    );
+    expect(disposition("Run mcp_other_t3_factory_turn_end?")).toBe("deny");
+    expect(disposition("Run mcp_t3-code_t3_factory_turn_end?", { CommandLine: "test" })).toBe(
+      "deny",
+    );
+  });
 
   it.each(["auto", "auto-accept-edits"] as const)(
     "runs only server-qualified T3 MCP calls unasked in %s",

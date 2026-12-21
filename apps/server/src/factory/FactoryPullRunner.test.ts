@@ -1,5 +1,7 @@
 import { HttpServerResponse } from "effect/http";
 import { expect, it } from "@effect/vitest";
+import * as FileSystem from "effect/FileSystem";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as Layer from "effect/Layer";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -22,6 +24,7 @@ import { invalid } from "./ThreadLedger.ts";
 import * as TestClock from "effect/testing/TestClock";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { ThreadLaunchBaseRefError } from "../orchestration-v2/ThreadLaunchService.ts";
+import * as Processes from "../processRunner.ts";
 import { ProcessRunner } from "../processRunner.ts";
 import * as Authority from "./FactoryAuthority.ts";
 import {
@@ -85,6 +88,8 @@ const lease = {
   },
 };
 
+const stubProcess: ProcessRunner["Service"] = { run: () => Effect.succeed(successfulProcess) };
+
 const makeSetup = Effect.fn("FactoryTest.setup")(function* (
   operator = false,
   slots = 1,
@@ -93,6 +98,7 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
     release: Deferred.Deferred<void>;
     current: { value: number; max: number };
   },
+  processRunner = stubProcess,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const requests: { path: string; body: Record<string, unknown>; auth: string | undefined }[] = [];
@@ -198,7 +204,7 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
         yield* thread(b.thread_id).pipe(Effect.provideService(SqlClient.SqlClient, sql));
         return undefined;
       }),
-  ).pipe(Effect.provideService(ProcessRunner, { run: () => Effect.succeed(successfulProcess) }));
+  ).pipe(Effect.provideService(ProcessRunner, processRunner));
   return { factory, runner, client, control, launched, commands, requests, sql };
 });
 const setup = makeSetup();
@@ -524,19 +530,29 @@ it.effect("publishes the new lease and ship permission before each reused turn d
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-const launchReview = Effect.fnUntraced(function* (binding: Authority.Binding) {
+const launchReview = Effect.fnUntraced(function* (
+  binding: Authority.Binding,
+  repo?: { root: string; head: string; runner: ProcessRunner["Service"] },
+) {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
-    VALUES('repo','repo',${import.meta.dirname},'[]',${time},${time})`;
+    VALUES('repo','repo',${repo?.root ?? import.meta.dirname},'[]',${time},${time})`;
   let prompt = "";
   const launcher = yield* Pull.makeLauncher.pipe(
     Effect.provide(
       Layer.mergeAll(
         ServerSettingsService.layerTest({}),
         NodeFileSystem.layer,
+        Layer.succeed(ProcessRunner, repo?.runner ?? stubProcess),
         threadLaunchLayer((input) =>
           Effect.sync(() => {
             expect(input.runtimeMode).toBe("approval-required");
+            if (repo)
+              expect(input.workspaceStrategy).toMatchObject({
+                type: "worktree",
+                baseRef: repo.head,
+                startFromOrigin: false,
+              });
             prompt = input.initialMessage!.text;
             return {
               threadId: input.threadId!,
@@ -554,7 +570,38 @@ const launchReview = Effect.fnUntraced(function* (binding: Authority.Binding) {
 
 it.effect("keeps the builder and reviewer in separate chats across repairs and re-reviews", () =>
   Effect.gen(function* () {
-    const { runner, factory, launched, control, commands, requests } = yield* setup;
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped();
+    const remote = `${root}/remote`;
+    const repo = `${root}/repo`;
+    const worktree = `${root}/review`;
+    const processes = yield* ProcessRunner;
+    const git = Effect.fnUntraced(function* (cwd: string, ...args: string[]) {
+      const result = yield* processes.run({
+        command: "git",
+        cwd,
+        args: ["-c", "user.name=Test", "-c", "user.email=test@example.test", ...args],
+      });
+      expect(result.code, result.stderr).toBe(0);
+      return result.stdout.trim();
+    });
+    yield* git(root, "init", "-b", "main", remote);
+    yield* git(remote, "commit", "--allow-empty", "-m", "base");
+    yield* git(root, "clone", remote, repo);
+    yield* git(remote, "switch", "-c", "change");
+    const commit = Effect.fnUntraced(function* (text: string) {
+      yield* fs.writeFileString(`${remote}/change.txt`, text);
+      yield* git(remote, "add", "change.txt");
+      yield* git(remote, "commit", "-m", "change");
+      return yield* git(remote, "rev-parse", "HEAD");
+    });
+    const first = yield* commit("initial change\n" + "x".repeat(30_000));
+    const { runner, factory, launched, control, commands, requests, sql } = yield* makeSetup(
+      false,
+      1,
+      undefined,
+      processes,
+    );
     yield* runner.tick();
     const builder = (yield* factory.binding(launched[0]!.thread_id))!;
     const execute = (yield* Authority.readClaim(builder)).turn;
@@ -573,7 +620,7 @@ it.effect("keeps the builder and reviewer in separate chats across repairs and r
       max_redesigns: 1,
       pr_number: 7,
       pr_url: "https://example.test/pull/7",
-      reviewed_head_sha: "b".repeat(40),
+      reviewed_head_sha: first,
     };
     const advance = (id: string, role: string, reuse: boolean) => {
       control.claimLeaseId = id;
@@ -597,7 +644,14 @@ it.effect("keeps the builder and reviewer in separate chats across repairs and r
       yield* Effect.flip(factory.endTurn(reviewer, { ending: "ship", pr_number: 7 })),
     ).toMatchObject({ message: "Shipping is disabled for this turn." });
     expect(requests.filter((request) => request.path.endsWith("/end"))).toHaveLength(1);
-    const prompt = yield* launchReview(reviewer);
+    const prompt = yield* launchReview(reviewer, { root: repo, head: first, runner: processes });
+    expect(prompt).toContain("change.txt |");
+    expect(prompt).toContain("+initial change");
+    expect(prompt).toContain("[Truncated.");
+    expect(prompt.length).toBeLessThan(29_000);
+    yield* git(repo, "worktree", "add", "-b", "review", worktree, first);
+    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=${JSON.stringify({ worktreePath: worktree })}
+      WHERE thread_id=${reviewer.thread_id}`;
     for (const part of [
       "read-only code review turn",
       "Do NOT edit files, commit, push, or ship",
@@ -644,8 +698,17 @@ it.effect("keeps the builder and reviewer in separate chats across repairs and r
 
     advance("second-review", "review", true);
     control.claim.prior_turns = [execute, fixed, claim.turn];
-    Object.assign(control.claim, { reuse_thread_role: "review", read_only: true });
+    const second = yield* commit("revised change\n");
+    Object.assign(control.claim, {
+      reuse_thread_role: "review",
+      read_only: true,
+      review_policy: { ...policy, reviewed_head_sha: second },
+    });
     yield* runner.tick();
+    expect(yield* git(worktree, "rev-parse", "HEAD")).toBe(second);
+    expect(yield* git(repo, "rev-parse", "review")).toBe(first);
+    expect(yield* fs.readFileString(`${worktree}/change.txt`)).toBe("revised change\n");
+    expect(commands.at(-1)).toMatchObject({ text: expect.stringContaining("+revised change") });
     expect(launched).toHaveLength(2);
     expect(commands.at(-2)).toMatchObject({
       type: "thread.runtime-mode.set",
@@ -659,7 +722,26 @@ it.effect("keeps the builder and reviewer in separate chats across repairs and r
         "Re-review scope: verify whether the prior finding is fixed and whether the fix introduced any new P0/P1 regression. Do not move goalposts.",
       ),
     });
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
+
+    const active = (yield* factory.binding(reviewer.thread_id))!;
+    yield* factory.endTurn(active, { ending: "approve", reviewed_head_sha: second });
+    yield* fs.writeFileString(`${worktree}/change.txt`, "local edit");
+    const count = commands.length;
+    advance("moved", "review", true);
+    Object.assign(control.claim, { review_policy: { ...policy, reviewed_head_sha: first } });
+    yield* runner.tick();
+    expect(commands).toHaveLength(count);
+    expect(requests.findLast((request) => request.path.endsWith("/heartbeat"))?.body).toMatchObject(
+      {
+        error_code: "launch_failed",
+      },
+    );
+    expect(yield* fs.readFileString(`${worktree}/change.txt`)).toBe("local edit");
+  }).pipe(
+    Effect.provide(
+      Layer.merge(Sqlite.layerMemory, Processes.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+    ),
+  ),
 );
 
 it.effect.each([
@@ -777,6 +859,7 @@ it.effect("preserves the attempt workspace and private references without a scra
         Layer.mergeAll(
           ServerSettingsService.layerTest({}),
           NodeFileSystem.layer,
+          Layer.succeed(ProcessRunner, stubProcess),
           threadLaunchLayer((input) =>
             Effect.sync(() => {
               expect(input.threadId).toBe(b.thread_id);
@@ -829,6 +912,7 @@ it.effect("launches a repo-less human task in scratch without checking a worktre
         Layer.mergeAll(
           ServerSettingsService.layerTest({}),
           NodeFileSystem.layer,
+          Layer.succeed(ProcessRunner, stubProcess),
           threadLaunchLayer(
             (input) =>
               Effect.sync(() => {
@@ -888,9 +972,14 @@ it.effect("preserves verified human work and starts autonomous retries at the re
         Layer.mergeAll(
           ServerSettingsService.layerTest({}),
           NodeFileSystem.layer,
+          Layer.succeed(ProcessRunner, stubProcess),
           threadLaunchLayer(
             (input) =>
               Effect.sync(() => {
+                if (input.runtimeMode === "approval-required")
+                  expect(input.initialMessage?.text).toContain(
+                    "Do not approve from the fallback checkout",
+                  );
                 expect(input.workspaceStrategy).toEqual({
                   type: "worktree",
                   branch: lease.branch_name,
@@ -933,6 +1022,17 @@ it.effect("preserves verified human work and starts autonomous retries at the re
       _tag: "ThreadLaunchBaseRefError",
       baseRef: lease.previous_attempt.last_verified_head,
     });
+    checked.length = 0;
+    const head = "b".repeat(40);
+    yield* launcher({
+      ...binding,
+      lease_json: JSON.stringify({
+        ...lease,
+        turn: { ...lease.turn, role: "review" },
+        review_policy: { reviewed_head_sha: head },
+      }),
+    });
+    expect(checked).toEqual([head, "origin/HEAD"]);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
@@ -1330,6 +1430,7 @@ it.effect(
               Layer.mergeAll(
                 ServerSettingsService.layerTest(settingsOverrides),
                 NodeFileSystem.layer,
+                Layer.succeed(ProcessRunner, stubProcess),
                 threadLaunchLayer((input) =>
                   Effect.sync(() => {
                     captured = input.modelSelection;

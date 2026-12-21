@@ -171,7 +171,17 @@ if (!neighborUrl || !controlUrl) {
           Effect.provide(
             Layer.mergeAll(
               Layer.succeed(ServerSettingsService, yield* ServerSettingsService),
-              Layer.succeed(ProcessRunner, { run: () => Effect.succeed(successfulProcess) }),
+              Layer.succeed(ProcessRunner, {
+                run: ({ args }) =>
+                  Effect.succeed(
+                    args[0] === "rev-parse"
+                      ? {
+                          ...successfulProcess,
+                          stdout: "\n/repo/.git/worktrees/review\n/repo/.git\n",
+                        }
+                      : successfulProcess,
+                  ),
+              }),
               NodeFileSystem.layer,
             ),
           ),

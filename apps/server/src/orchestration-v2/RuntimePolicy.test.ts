@@ -19,6 +19,7 @@ import * as Redacted from "effect/Redacted";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -163,7 +164,8 @@ const layerWithPolicy = (
     readonly trackedFolders?: ReadonlyArray<{ readonly name: string; readonly path: string }>;
   },
 ) =>
-  RuntimePolicy.layerFromProjectStore.pipe(
+  RuntimePolicy.layerForFactoryReviews.pipe(
+    Layer.provide(RuntimePolicy.layerFromProjectStore),
     Layer.provide(ServerSettings.layerTest(options?.settings ?? {}, policy)),
     Layer.provide(options?.agentEnvironment ?? AgentSourceControlEnvironment.layerNone),
     Layer.provide(options?.workspaceFolders ?? layerWorkspaceFoldersTest()),
@@ -176,10 +178,49 @@ const layerWithPolicy = (
         subscribeChanges: Effect.never,
       }),
     ),
-    Layer.provide(seededProjectStoreLayer(options?.trackedFolders)),
+    Layer.provideMerge(seededProjectStoreLayer(options?.trackedFolders)),
   );
 
 const layerTest = layerWithPolicy();
+
+it.effect("runs only live Factory reviews without approval prompts", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const policy = yield* RuntimePolicy.RuntimePolicyV2;
+    const thread = makeThread({
+      now: yield* DateTime.now,
+      worktreePath: "/review",
+      runtimeMode: "approval-required",
+    });
+    const resolve = policy.resolve({ thread, modelSelection });
+    const ordinary = yield* resolve;
+    assert.isUndefined(ordinary.approvalPolicy);
+    assert.isUndefined(ordinary.sandboxPolicy);
+    assert.isUndefined(ordinary.preapprovedT3Tools);
+    yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,
+      fencing_token,attempt_num,autonomy,branch_name,lease_json)
+      VALUES(${thread.id},'local','task','lease',1,1,'auto','review','{"turn":{"role":"review"}}')`;
+    for (const state of ["launching", "active", "cancelling", "stopped"]) {
+      yield* sql`UPDATE factory_leases SET state=${state}`;
+      const resolved = yield* resolve;
+      if (state === "launching" || state === "active") {
+        assert.equal(resolved.runtimeMode, "approval-required");
+        assert.equal(resolved.approvalPolicy, "never");
+        assert.deepEqual(resolved.sandboxPolicy, { type: "readOnly" });
+        assert.include(resolved.preapprovedT3Tools ?? [], "t3_factory_turn_end");
+        assert.equal(resolved.cwd, "/review");
+        assert.isUndefined(
+          (yield* policy.resolve({
+            thread: { ...thread, runtimeMode: "full-access" },
+            modelSelection,
+          })).approvalPolicy,
+        );
+      } else assert.deepEqual(resolved, ordinary);
+    }
+    yield* sql`UPDATE factory_leases SET state='active', lease_json='{"turn":{"role":"execute"}}'`;
+    assert.deepEqual(yield* resolve, ordinary);
+  }).pipe(Effect.provide(layerTest)),
+);
 
 // The real folder resolution over a recorded task folder, for a project that tracks `/tracked/api`.
 const layerTaskFolderDb = seededProjectStoreLayer([{ name: "api", path: "/tracked/api" }]);

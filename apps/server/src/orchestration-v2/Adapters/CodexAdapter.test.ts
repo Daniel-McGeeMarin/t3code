@@ -1,3 +1,4 @@
+import { factoryReviewPolicy } from "../RuntimePolicy.ts";
 import * as Path from "effect/Path";
 import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
 import { ServerConfig } from "../../config.ts";
@@ -2000,6 +2001,47 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         const methods = controller.requests().map((request) => request.method);
         assert.isBelow(methods.indexOf("thread/inject_items"), methods.indexOf("turn/start"));
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("starts a headless review read-only with only scoped MCP approvals", () =>
+    Effect.gen(function* () {
+      const scenario = "review";
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("local"),
+        threadId: ThreadId.make(`thread-${scenario}`),
+        providerSessionId: `provider-session-${scenario}`,
+        providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer test",
+        browserToolsAvailable: false,
+      });
+      const { thread, controller } = yield* openCodexHarness({
+        scenario,
+        runtimePolicy: factoryReviewPolicy,
+      });
+      yield* thread.turn("Review");
+      const params = (method: string) =>
+        controller.requests().find((r) => r.method === method)?.params;
+      assert.deepInclude(params("turn/start"), {
+        approvalPolicy: "never",
+        sandboxPolicy: { type: "readOnly" },
+      });
+      const start = params("thread/start") as {
+        config: Record<string, { tools: Record<string, unknown> }>;
+      };
+      const tools = start.config["mcp_servers.t3-code"]!.tools;
+      assert.deepEqual(tools.t3_factory_turn_end, { approval_mode: "approve" });
+      assert.isUndefined(tools.t3_factory_task_update);
+      yield* thread.turn("Resume ordinary work", {
+        runtimePolicy: {
+          approvalPolicy: undefined,
+          sandboxPolicy: undefined,
+          preapprovedT3Tools: undefined,
+        },
+      });
+      const resume = params("thread/resume") as typeof start;
+      assert.isUndefined(resume.config["mcp_servers.t3-code"]!.tools);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("adds session MCP servers, stdio thread ids, user MCP servers and skill switches", () =>

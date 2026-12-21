@@ -125,6 +125,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
@@ -1861,6 +1862,16 @@ function codexThreadRuntimeParams(input: {
           ...codexUserMcpServers(tools.servers, input.threadId, input.environmentId),
           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
             ...t3Server,
+            ...(input.runtimePolicy?.preapprovedT3Tools === undefined
+              ? {}
+              : {
+                  tools: Object.fromEntries(
+                    input.runtimePolicy.preapprovedT3Tools.map((name) => [
+                      name,
+                      { approval_mode: "approve" },
+                    ]),
+                  ),
+                }),
             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
           },
           // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
@@ -2747,7 +2758,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         // fails every turn once one names a stdio MCP server the config no longer defines.
         const loadedConfig = new Map<
           string,
-          { servers: ReadonlySet<string>; backgroundCompaction: boolean; hasT3Mcp: boolean }
+          {
+            servers: ReadonlySet<string>;
+            backgroundCompaction: boolean;
+            hasT3Mcp: boolean;
+            toolApprovals: string;
+          }
         >();
         // Codex answers thread/archive for an archived thread with "no rollout found".
         const archivedThreads = new Set<string>();
@@ -2756,6 +2772,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           names: CodexMcpServerNames,
           backgroundCompaction: boolean,
           hasT3Mcp: boolean,
+          tools?: ReadonlyArray<string>,
         ) => {
           const previous = loadedConfig.get(id);
           loadedConfig.set(id, {
@@ -2763,6 +2780,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             // An in-place resume cannot change async compaction.
             backgroundCompaction: previous?.backgroundCompaction ?? backgroundCompaction,
             hasT3Mcp: previous?.hasT3Mcp ?? hasT3Mcp,
+            toolApprovals: previous?.toolApprovals ?? tools?.join(",") ?? "",
           });
         };
         /** Codex acceptForSession covers only the exact command or patch, not future commands. */
@@ -8982,11 +9000,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             Effect.tap(() =>
               Effect.sync(() => {
                 archivedThreads.delete(threadId);
+                const server = params.config[`mcp_servers.${CODEX_T3_MCP_SERVER}`];
                 recordLoad(
                   threadId,
                   mcpServerNames,
                   Object.hasOwn(params.config, "features.async_compaction"),
-                  Object.hasOwn(params.config, `mcp_servers.${CODEX_T3_MCP_SERVER}`),
+                  server !== undefined,
+                  Predicate.hasProperty(server, "tools") && Predicate.isObject(server.tools)
+                    ? Object.keys(server.tools)
+                    : undefined,
                 );
               }),
             ),
@@ -9081,10 +9103,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             if (
               pinned !== undefined &&
               mcpServerNames !== undefined &&
-              (pinned.backgroundCompaction !== asyncCompaction ||
+              (pinned.toolApprovals !==
+                (turnInput.runtimePolicy.preapprovedT3Tools?.join(",") ?? "") ||
+                pinned.backgroundCompaction !== asyncCompaction ||
                 [...pinned.servers].some((name) => !mcpServerNames.all.includes(name)))
             ) {
-              // Only a fresh load drops the removed server's override or changes async compaction.
+              // A fresh load drops stale tool approvals and removed servers and applies compaction changes.
               // Like withLoadedThread, resume with the thread's saved model and cwd.
               yield* unsubscribeNativeThread(threadId);
               loadedConfig.delete(threadId);
@@ -9094,6 +9118,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   backgroundCompaction: asyncCompaction,
                   lateBackgroundCompaction: supportsCompactionThreshold,
                   threadId: turnInput.threadId,
+                  runtimePolicy: turnInput.runtimePolicy,
                   mcpSession,
                   mcpServerNames,
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
@@ -9817,6 +9842,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                           mcpServerNames,
                           backgroundCompaction,
                           mcpSession !== undefined,
+                          threadInput.runtimePolicy?.preapprovedT3Tools,
                         );
                       }),
                     ),
@@ -11308,6 +11334,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 mcpServerNames,
                 forkBackgroundCompaction,
                 mcpSession !== undefined,
+                threadInput.runtimePolicy?.preapprovedT3Tools,
               );
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {

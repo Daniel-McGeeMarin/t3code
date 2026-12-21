@@ -47,6 +47,7 @@ import {
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { factoryReviewPolicy } from "../RuntimePolicy.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
@@ -751,6 +752,39 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       timeout: ClaudeAdapter.CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
     },
   } as const;
+
+  it("permits a headless review verdict without granting shell or other writes", () => {
+    const policy = ClaudeAdapter.claudeRuntimeQueryPolicyForRuntimePolicy({
+      ...factoryReviewPolicy,
+      interactionMode: "default",
+      cwd: "/review",
+    });
+    assert.equal(policy.permissionMode, "dontAsk");
+    assert.isFalse(policy.installPermissionCallback);
+    assert.deepEqual(policy.tools, ["Read", "Glob", "Grep"]);
+    const overrides = ClaudeAdapter.claudeMcpQueryOverrides({
+      mcpSession: makeMcpSession(ThreadId.make("review")),
+      readOnlySandbox: true,
+      preapprovedT3Tools: factoryReviewPolicy.preapprovedT3Tools,
+      ...policy,
+    });
+    const options = ClaudeAdapter.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "review",
+      resume: false,
+      cwd: "/review",
+      settings: { ...DEFAULT_CLAUDE_SETTINGS, launchArgs: "--permission-mode default" },
+      ...policy,
+      ...overrides,
+    });
+    assert.equal(options.permissionMode, "dontAsk");
+    assert.deepEqual(options.tools, ["Read", "Glob", "Grep"]);
+    assert.deepInclude(options.settings, { env: { ENABLE_TOOL_SEARCH: "false" } });
+    const allowed = options.allowedTools ?? [];
+    assert.include(allowed, "mcp__t3-code__t3_factory_turn_end");
+    assert.notInclude(allowed, "mcp__t3-code__t3_factory_task_update");
+    assert.notInclude(allowed, ClaudeAdapter.CLAUDE_T3_MCP_TOOL_WILDCARD);
+  });
 
   it("pre-approves only read-only t3-code tools in a read-only sandbox and matches toolkit annotations", () => {
     const mcpSession = makeMcpSession(ThreadId.make("thread-claude-mcp-read-only"));

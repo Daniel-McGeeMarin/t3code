@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -125,6 +126,49 @@ export const layerEnforcingCeiling: Layer.Layer<
       resolve: Effect.fn("RuntimePolicyV2.resolveWithinCeiling")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
         return yield* base.resolve(input);
+      }),
+    });
+  }),
+);
+
+// The MCP handler still checks the caller's lease and restricts the ending to a review verdict.
+export const factoryReviewPolicy = {
+  runtimeMode: "approval-required",
+  approvalPolicy: "never",
+  sandboxPolicy: { type: "readOnly" },
+  preapprovedT3Tools: [
+    "t3_factory_turn_end",
+    "t3_factory_task_inspect",
+    "t3_factory_task_list",
+    "t3_factory_agents",
+    "t3_thread_read",
+  ],
+} as const;
+
+export const layerForFactoryReviews = Layer.effect(
+  RuntimePolicyV2,
+  Effect.gen(function* () {
+    const base = yield* RuntimePolicyV2;
+    const sql = yield* SqlClient.SqlClient;
+    return RuntimePolicyV2.of({
+      resolve: Effect.fn("RuntimePolicyV2.resolveForFactoryReviews")(function* (input) {
+        const policy = yield* base.resolve(input);
+        if (input.thread.runtimeMode !== "approval-required") return policy;
+        const [review] = yield* sql`SELECT 1 FROM factory_leases
+          WHERE thread_id=${input.thread.id} AND state IN ('launching','active')
+          AND json_extract(lease_json,'$.turn.role')='review'`.pipe(
+          Effect.mapError(
+            (cause) =>
+              new RuntimePolicyResolveError({
+                projectId: input.thread.projectId,
+                providerInstanceId: input.modelSelection.instanceId,
+                cause,
+              }),
+          ),
+        );
+        return review
+          ? ProviderAdapter.ProviderAdapterRuntimePolicy.make({ ...policy, ...factoryReviewPolicy })
+          : policy;
       }),
     });
   }),
