@@ -5,6 +5,7 @@ import {
   encodeSparseServerSettings,
   EnvironmentId,
   MessageId,
+  ProjectId,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -69,6 +70,7 @@ import {
   pendingDecisions,
   threadActions,
   type FocusRow,
+  type FocusScopedProject,
   type FocusServer,
   type FocusThreadRow,
 } from "./focus.ts";
@@ -741,16 +743,6 @@ describe("Focus", () => {
       };
       for (const view of [
         selectFocus({ servers, threads: [worker], now }),
-        selectFocus({
-          servers: [
-            live({
-              ...strip,
-              factoryBoard: { ...strip.factoryBoard!, queuePinned: locked ? [] : ["gate"] },
-            }),
-          ],
-          threads: [worker],
-          now,
-        }),
         selectFocus({ servers: [live({ ...strip, needsYou: [] })], threads: [worker], now }),
         selectFocus({ servers: [live({ ...strip, taskLinks: [] })], threads: [worker], now }),
         selectFocus({ servers: [live(gated)], threads: [], now }),
@@ -761,6 +753,29 @@ describe("Focus", () => {
         ]);
         expect(focusLanes.flatMap((key) => view.shelves[key].rows)).toHaveLength(1);
         if (lane === "waiting") expect(view.shelves.waiting.rows[0]).not.toHaveProperty("wall");
+      }
+      if (!locked) {
+        const pinnedView = selectFocus({
+          servers: [
+            live({
+              ...strip,
+              factoryBoard: { ...strip.factoryBoard!, queuePinned: ["gate"] },
+            }),
+          ],
+          threads: [worker],
+          now,
+        });
+        expect(pinnedView.settled).toEqual([]);
+        expect(pinnedView.shelves.blocked.rows).toEqual([]);
+        expect(pinnedView.shelves.waiting.rows).toMatchObject([
+          {
+            badgeKind: lane === "waiting" ? "planned" : "needs_you",
+            queuePinned: true,
+          },
+        ]);
+        expect(focusLanes.flatMap((key) => pinnedView.shelves[key].rows)).toHaveLength(1);
+        if (lane === "waiting")
+          expect(pinnedView.shelves.waiting.rows[0]).not.toHaveProperty("wall");
       }
     }
     expect(focusBadgeLabel("planned")).toBe("Planned");
@@ -2238,6 +2253,329 @@ describe("Focus", () => {
         rosterKey: "node:work-task",
       });
       expect(view.shelves.waiting.rows[2]?.queuePinned).toBeUndefined();
+    });
+
+    it("keeps pinned waiting_human tasks visible in Queue even with a live Factory snapshot while unpinned stalls stay in Blocked", () => {
+      const pinnedThread = { ...shell("pinned-wh", a), isFactory: true };
+      const unpinnedThread = { ...shell("unpinned-wh", a), isFactory: true };
+      const makeWaitingSnapshot = (id: string, threadId: ThreadId | null): FactoryTaskSnapshot => ({
+        id,
+        title: `Task ${id}`,
+        brief: null,
+        acceptance: null,
+        state: "waiting_human",
+        autonomy: "auto",
+        repo: "Daniel-McGeeMarin/t3code",
+        priority: "p1",
+        revision: 1,
+        autoStart: true,
+        starterTurn: null,
+        waitFor: null,
+        waitDeadlineAt: null,
+        sleepUntil: null,
+        sleepReason: null,
+        humanQuestion: "Ready to ship?",
+        humanRecommended: "Ship",
+        turnsTotal: 2,
+        turnsWarning: false,
+        nonMergeStreak: 0,
+        isEmergency: false,
+        incidentKey: null,
+        alarmState: "none",
+        alarmFireAt: null,
+        emergencyDismissedAt: null,
+        ...(threadId
+          ? {
+              turns: [
+                {
+                  id: `${id}-turn-1`,
+                  taskId: id,
+                  role: "execute",
+                  turnSeq: 1,
+                  state: "ended",
+                  ending: "needs_human",
+                  threadId,
+                  environmentId: a,
+                  threadBookmarkMsgId: null,
+                  reuseThread: false,
+                  brief: null,
+                  triggeredBy: null,
+                  startedAt: null,
+                  endedAt: now,
+                },
+              ],
+            }
+          : {}),
+      });
+      const strip: FactoryOpsStrip = {
+        ...board(a, [
+          {
+            ...item("pinned-wh", "needs_human"),
+            id: "factory:td-pinned",
+            source: "checkin",
+          },
+          {
+            ...item("unpinned-wh", "needs_human"),
+            id: "factory:td-unpinned",
+            source: "checkin",
+          },
+        ]),
+        factoryBoard: {
+          needsYou: ["td-pinned", "td-unpinned", "td-threadless-wh", "td-remote-wh"],
+          running: [],
+          lineup: [],
+          queuePinned: ["td-pinned", "td-threadless-wh", "td-remote-wh"],
+          lineupSize: 4,
+        },
+        board: {
+          emergencies: [],
+          needsYou: [
+            makeWaitingSnapshot("td-pinned", pinnedThread.id),
+            makeWaitingSnapshot("td-unpinned", unpinnedThread.id),
+            makeWaitingSnapshot("td-threadless-wh", null),
+            makeWaitingSnapshot("td-remote-wh", null),
+          ],
+          running: [],
+          sleeping: [],
+          waitingRelease: [],
+          ready: [],
+          providers: [],
+          founderOverrides: [],
+          turnsWarnings: [],
+        },
+        // A pinned waiting_human task whose thread isn't loaded still arrives in readyTasks.
+        readyTasks: [ready("td-remote-wh", "p1")],
+        taskLinks: [
+          {
+            ...link("pinned-wh", "p1"),
+            nodeId: "td-pinned",
+            domain: "factory",
+            phase: null,
+          },
+          {
+            ...link("unpinned-wh", "p1"),
+            nodeId: "td-unpinned",
+            domain: "factory",
+            phase: null,
+          },
+        ],
+      };
+      const view = selectFocus({
+        servers: [live(strip)],
+        threads: [pinnedThread, unpinnedThread],
+        now,
+      });
+      expect(view.shelves.blocked.rows.map((row) => row.rosterKey)).toEqual(["node:td-unpinned"]);
+      expect(view.shelves.blocked.rows[0]).toMatchObject({ badgeKind: "needs_you" });
+      expect(view.shelves.waiting.rows.map((row) => row.rosterKey)).toEqual([
+        "node:td-pinned",
+        "node:td-threadless-wh",
+        "node:td-remote-wh",
+      ]);
+      expect(view.shelves.waiting.rows[0]).toMatchObject({
+        kind: "thread",
+        rosterKey: "node:td-pinned",
+        badgeKind: "needs_you",
+        wall: "needs_human",
+        queuePinned: true,
+      });
+      expect(view.shelves.waiting.rows[1]).toMatchObject({
+        kind: "task",
+        nodeId: "td-threadless-wh",
+        badgeKind: "needs_you",
+        queuePinned: true,
+      });
+      expect(view.shelves.waiting.rows[2]).toMatchObject({
+        kind: "task",
+        nodeId: "td-remote-wh",
+        badgeKind: "needs_you",
+        queuePinned: true,
+      });
+    });
+
+    it("keeps pinned threadless unstarted tasks visible in Queue when a matching project scope filter is active", () => {
+      const t3Project: FocusScopedProject = {
+        environmentId: a,
+        id: ProjectId.make("proj-t3code"),
+        title: "t3code",
+        workspaceRoot: "/home/xia/t3code",
+        repositoryIdentity: {
+          canonicalKey: "github.com/pingdotgg/t3code",
+          displayName: "pingdotgg/t3code",
+          owner: "pingdotgg",
+          name: "t3code",
+          rootPath: "/home/xia/t3code",
+          origin: {
+            canonicalKey: "github.com/daniel-mcgeemarin/t3code",
+            displayName: "Daniel-McGeeMarin/t3code",
+          },
+        },
+      };
+      const ciBaseProject: FocusScopedProject = {
+        environmentId: a,
+        id: ProjectId.make("proj-ci-base"),
+        title: "graphide-ci-base",
+        workspaceRoot: "/home/xia/Documents/startup/Graphide/graphide-ci-base",
+        repositoryIdentity: {
+          canonicalKey: "github.com/graphidehq/graphide-ci-base",
+          displayName: "GraphideHQ/graphide-ci-base",
+          owner: "GraphideHQ",
+          name: "graphide-ci-base",
+        },
+      };
+      const localOnlyProject: FocusScopedProject = {
+        environmentId: a,
+        id: ProjectId.make("proj-local-t3"),
+        title: "t3code",
+        workspaceRoot: "/home/xia/local/t3code",
+        repositoryIdentity: null,
+      };
+      const makeUnstarted = (id: string, repo: string | null): FactoryTaskSnapshot => ({
+        id,
+        title: `Task ${id}`,
+        brief: "Do the work",
+        acceptance: null,
+        state: "unstarted",
+        repo,
+        priority: "p2",
+        revision: 1,
+        autoStart: false,
+        starterTurn: null,
+        waitFor: null,
+        waitDeadlineAt: null,
+        sleepUntil: null,
+        sleepReason: null,
+        humanQuestion: null,
+        humanRecommended: null,
+        turnsTotal: 0,
+        turnsWarning: false,
+        nonMergeStreak: 0,
+        isEmergency: false,
+        incidentKey: null,
+        alarmState: "none",
+        alarmFireAt: null,
+        emergencyDismissedAt: null,
+      });
+      const t3Thread = {
+        ...shell("t3-waiting", a),
+        isFactory: true,
+        projectId: t3Project.id,
+      };
+      const strip: FactoryOpsStrip = {
+        ...board(a, [
+          {
+            ...item("t3-waiting", "needs_human"),
+            id: "factory:t3-wh",
+            source: "checkin",
+          },
+        ]),
+        factoryBoard: {
+          needsYou: ["t3-wh"],
+          running: [],
+          lineup: [],
+          queuePinned: [
+            "t3-fork-pin",
+            "t3-ssh-pin",
+            "t3-label-pin",
+            "t3-short-pin",
+            "t3-wh",
+            "ci-base-pin",
+            "wrong-org-pin",
+            "no-repo-pin",
+          ],
+          lineupSize: 4,
+        },
+        board: {
+          emergencies: [],
+          needsYou: [
+            {
+              ...makeUnstarted("t3-wh", "Daniel-McGeeMarin/t3code"),
+              state: "waiting_human",
+              autonomy: "auto",
+            },
+          ],
+          running: [],
+          sleeping: [],
+          waitingRelease: [],
+          ready: [
+            makeUnstarted("t3-fork-pin", "Daniel-McGeeMarin/t3code"),
+            makeUnstarted("t3-ssh-pin", "ssh://git@github.com/Daniel-McGeeMarin/t3code.git"),
+            makeUnstarted("t3-label-pin", "Daniel-McGeeMarin/t3code"),
+            makeUnstarted("t3-short-pin", "t3code"),
+            makeUnstarted("ci-base-pin", "GraphideHQ/graphide-ci-base"),
+            makeUnstarted("wrong-org-pin", "OtherOrg/t3code"),
+            makeUnstarted("no-repo-pin", null),
+          ],
+          providers: [],
+          founderOverrides: [],
+          turnsWarnings: [],
+        },
+        // Overlapping readyTasks row carries a cluster label (`project`) while the Factory snapshot carries `repo`.
+        readyTasks: [
+          {
+            ...ready("t3-label-pin", "p2"),
+            project: "Client UI",
+          },
+        ],
+        taskLinks: [
+          {
+            ...link("t3-waiting", "p1"),
+            nodeId: "t3-wh",
+            domain: "factory",
+            phase: null,
+          },
+        ],
+      };
+
+      const t3Scoped = selectFocus({
+        servers: [live(strip)],
+        threads: [t3Thread],
+        scopedProjectKeys: new Set([`${a}:${t3Project.id}`]),
+        projects: [t3Project, ciBaseProject],
+        now,
+      });
+      expect(t3Scoped.shelves.blocked.rows).toEqual([]);
+      expect(t3Scoped.shelves.waiting.rows.map((row) => row.rosterKey)).toEqual([
+        "node:t3-fork-pin",
+        "node:t3-ssh-pin",
+        "node:t3-label-pin",
+        "node:t3-short-pin",
+        "node:t3-wh",
+      ]);
+      expect(t3Scoped.shelves.waiting.rows.every((row) => row.queuePinned)).toBe(true);
+
+      const ciScoped = selectFocus({
+        servers: [live(strip)],
+        threads: [t3Thread],
+        scopedProjectKeys: new Set([`${a}:${ciBaseProject.id}`]),
+        projects: [t3Project, ciBaseProject],
+        now,
+      });
+      expect(ciScoped.shelves.waiting.rows.map((row) => row.rosterKey)).toEqual([
+        "node:ci-base-pin",
+      ]);
+
+      // Without repositoryIdentity, a short name matches the local project but an owner-qualified repo does not.
+      const localOnlyScoped = selectFocus({
+        servers: [live(strip)],
+        threads: [t3Thread],
+        scopedProjectKeys: new Set([`${a}:${localOnlyProject.id}`]),
+        projects: [localOnlyProject],
+        now,
+      });
+      expect(localOnlyScoped.shelves.waiting.rows.map((row) => row.rosterKey)).toEqual([
+        "node:t3-short-pin",
+      ]);
+
+      // Empty scope hides every thread and threadless task.
+      const emptyScoped = selectFocus({
+        servers: [live(strip)],
+        threads: [t3Thread],
+        scopedProjectKeys: new Set(),
+        projects: [t3Project, ciBaseProject],
+        now,
+      });
+      expect(focusLanes.flatMap((lane) => emptyScoped.shelves[lane].rows)).toEqual([]);
     });
 
     it("keeps pinned open tasks visible when their primary thread is settled or archived and skips parked pins on Fill", () => {
