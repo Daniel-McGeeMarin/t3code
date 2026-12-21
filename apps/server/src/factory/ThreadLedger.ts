@@ -184,17 +184,19 @@ export const make = Effect.gen(function* () {
           WITH visible AS (
             SELECT l.* FROM thread_ledger l
             WHERE l.thread_id=${id}
-              AND ${
-                history.forkId
-                  ? sql`l.created_at <= (SELECT created_at FROM orchestration_v2_projection_threads WHERE thread_id=${history.forkId})`
-                  : sql`1`
-              }
-              AND (l.evidence_message_id IS NULL OR l.evidence_message_id IN
-                (SELECT value FROM json_each(${encodeJson(history.messageIds)})))
-              AND EXISTS (
-                SELECT 1 FROM orchestration_v2_projection_runs r
-                WHERE r.thread_id=l.thread_id AND r.run_id IN (SELECT value FROM json_each(${encodeJson(history.runIds)}))
-                  AND l.created_at BETWEEN r.requested_at AND coalesce(r.completed_at, l.created_at)
+              -- Ledger rows are admitted by their immutable producing run ordinal. A rollback
+              -- may rewrite completed_at, so timestamps cannot establish fork membership.
+              AND (
+                (l.evidence_message_id IS NOT NULL OR ${history.forkId === undefined ? sql`1` : sql`l.created_at <= (SELECT created_at FROM orchestration_v2_projection_threads WHERE thread_id=${history.forkId})`})
+                AND (
+                (l.evidence_message_id IS NULL AND l.evidence_turn IS NOT NULL AND EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_runs r
+                  WHERE r.thread_id=l.thread_id AND r.ordinal=l.evidence_turn
+                    AND r.run_id IN (SELECT value FROM json_each(${encodeJson(history.runIds)}))
+                ))
+                OR (l.evidence_message_id IS NOT NULL AND l.evidence_message_id IN
+                  (SELECT value FROM json_each(${encodeJson(history.messageIds)})))
+                )
               )
           )
           SELECT l.*, coalesce(t.status,l.status) AS visible_status FROM visible l
@@ -227,9 +229,12 @@ export const make = Effect.gen(function* () {
     const [row] = yield* sql<{
       id: string;
     }>`INSERT INTO thread_ledger(thread_id,seq,kind,text,evidence_message_id,evidence_turn,basis,check_json,supersedes,revisit_if,created_at)
-      SELECT ${id},coalesce(max(seq),0)+1,${entry.kind},${entry.text},${entry.source?.messageId ?? null},${entry.source?.turn ?? null},
+      SELECT ${id},coalesce((SELECT max(seq) FROM thread_ledger WHERE thread_id=${id}),0)+1,${entry.kind},${entry.text},${entry.source?.messageId ?? null},
+      coalesce(${entry.source?.turn ?? null}, (SELECT CASE WHEN status='rolled_back' THEN NULL ELSE ordinal END
+        FROM orchestration_v2_projection_runs WHERE thread_id=${id}
+        ORDER BY ordinal DESC LIMIT 1)),
       ${entry.basis},${entry.check ? encodeJson(entry.check) : null},${entry.supersedes ?? null},${entry.revisitIf ?? null},${now}
-      FROM thread_ledger WHERE thread_id=${id} RETURNING id`;
+      RETURNING id`;
     return row!.id;
   });
   const seed = Effect.fn("ThreadLedger.seed")(function* (id: string) {
@@ -292,11 +297,31 @@ export const make = Effect.gen(function* () {
       }),
     );
   const activeBindings = Effect.fn("ThreadLedger.activeBindings")(function* (id: string) {
-    const rows = yield* sql<{ text: string }>`WITH RECURSIVE parents(id) AS (VALUES(${id}) UNION
-      SELECT json_extract(t.payload_json,'$.lineage.parentThreadId') FROM parents p
-      JOIN orchestration_v2_projection_threads t ON t.thread_id=p.id)
+    const rows = yield* sql<{
+      text: string;
+    }>`WITH RECURSIVE parents(id,depth,inherited_runs,boundary_ordinal) AS (
+      VALUES(${id},0,NULL,NULL)
+      UNION
+      SELECT json_extract(t.payload_json,'$.lineage.parentThreadId'),p.depth+1,t.fork_run_ids_json,
+        CASE WHEN t.fork_run_ids_json IS NULL THEN (
+          SELECT r.ordinal FROM orchestration_v2_projection_runs r
+          WHERE r.thread_id=json_extract(t.payload_json,'$.forkedFrom.threadId')
+            AND r.run_id=json_extract(t.payload_json,'$.forkedFrom.runId')
+        ) END
+      FROM parents p JOIN orchestration_v2_projection_threads t ON t.thread_id=p.id
+      WHERE json_extract(t.payload_json,'$.lineage.parentThreadId') IS NOT NULL
+    )
       SELECT l.text FROM current_thread_ledger l JOIN parents p ON p.id=l.thread_id
-      WHERE l.status='active' AND l.kind='constraint' AND l.basis='human_ratified' ORDER BY l.created_at,l.seq`;
+      WHERE l.status='active' AND l.kind='constraint' AND l.basis='human_ratified'
+        AND (
+          p.depth=0 OR p.inherited_runs IS NULL AND p.boundary_ordinal IS NULL
+          OR p.inherited_runs IS NULL AND l.evidence_turn <= p.boundary_ordinal
+          OR p.inherited_runs IS NOT NULL AND l.evidence_turn IN (
+            SELECT r.ordinal FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id=l.thread_id AND r.run_id IN (SELECT value FROM json_each(p.inherited_runs))
+          )
+        )
+      ORDER BY l.created_at,l.seq`;
     return rows.length
       ? "Binding human constraints\n" + rows.map((r) => "- " + r.text).join("\n") + "\n\n"
       : "";

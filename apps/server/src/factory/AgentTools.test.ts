@@ -118,7 +118,7 @@ const makeToolsHarness = Effect.fnUntraced(function* (options?: { operator?: boo
         FileSystem.layerNoop({}),
         Path.layer,
         ServerSettingsService.layerTest(),
-        Workflows.layerDisabled,
+        Layer.succeed(Workflows.Workflows, Workflows.disabled),
         threadLaunchLayer(() => Effect.die("Unexpected launch")),
         Layer.succeed(ServerEnvironmentIdentity, {
           getEnvironmentId: Effect.succeed(environmentId),

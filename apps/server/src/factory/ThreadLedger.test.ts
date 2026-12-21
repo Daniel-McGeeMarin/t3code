@@ -129,6 +129,7 @@ it.effect(
 
 it.effect("keeps the original constraint and artifacts when a parent revises a fork's ledger", () =>
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
     yield* TestClock.setTime(Date.parse(time));
     const { threadId } = yield* thread("root");
     const ledger = yield* ThreadLedger.make;
@@ -151,6 +152,18 @@ it.effect("keeps the original constraint and artifacts when a parent revises a f
       supersedes: constraint,
     });
     yield* ledger.publish(threadId, { name: "after", ref: "v2" });
+    // Rollback rewrites completed_at. An artifact written afterwards must not become
+    // visible to recovery of the pre-rollback run.
+    yield* sql`UPDATE orchestration_v2_projection_runs
+      SET status='rolled_back', completed_at='2026-01-01T00:00:05.000Z'
+      WHERE run_id=${first.id}`;
+    yield* ledger.publish(threadId, { name: "after-rollback", ref: "v3" });
+    const recovery = yield* ledger.render(threadId, "recovery", {
+      messageIds: [first.userMessageId],
+      runIds: [first.id],
+      forkId: undefined,
+    });
+    expect(recovery).not.toContain("after-rollback");
     const pinned = yield* ledger.render(threadId, "fork", {
       messageIds: [first.userMessageId],
       runIds: [first.id],
@@ -160,6 +173,44 @@ it.effect("keeps the original constraint and artifacts when a parent revises a f
     expect(pinned).toContain("before · v1");
     expect(pinned).not.toContain("v2");
     expect((yield* ledger.read(threadId)).capsule.bindingConstraints[0]?.text).toBe("Use v2.");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("resolves delegated constraints at a fork's captured run boundary", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* TestClock.setTime(Date.parse(time));
+    const { threadId: rootId } = yield* thread("root");
+    yield* thread("child");
+    const first = makeRun(rootId, RunId.make("run:fork-boundary-1"), yield* DateTime.now, {
+      ordinal: 1,
+    });
+    yield* projectEvent(runEvent("run:fork-boundary-1", "run.created", first));
+    yield* projectMessage(rootId, first.userMessageId, "Use v1.", { runId: first.id });
+    const ledger = yield* ThreadLedger.make;
+    yield* ledger.note(rootId, {
+      kind: "constraint",
+      text: "Use v1.",
+      evidenceMessageId: first.userMessageId,
+    });
+    yield* sql`UPDATE orchestration_v2_projection_threads SET
+      payload_json='{"lineage":{"parentThreadId":"root","relationshipToParent":"spinoff"}}',
+      fork_run_ids_json=${JSON.stringify([first.id])}
+      WHERE thread_id='child'`;
+    yield* TestClock.adjust("1 second");
+    const second = makeRun(rootId, RunId.make("run:fork-boundary-2"), yield* DateTime.now, {
+      ordinal: 2,
+    });
+    yield* projectEvent(runEvent("run:fork-boundary-2", "run.created", second));
+    yield* projectMessage(rootId, second.userMessageId, "Use v2.", { runId: second.id });
+    yield* ledger.note(rootId, {
+      kind: "constraint",
+      text: "Use v2.",
+      evidenceMessageId: second.userMessageId,
+    });
+    const bindings = yield* ledger.activeBindings("child");
+    expect(bindings).toContain("Use v1.");
+    expect(bindings).not.toContain("Use v2.");
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 

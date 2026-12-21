@@ -698,9 +698,11 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         ? yield* capsule(
             sourceThreadId,
             input.coveredRunOrdinals,
-            sourceThreadId === input.threadId
-              ? undefined
-              : ledgerHistory(sourceThreadId, input.items, input.threadId),
+            ledgerHistory(
+              sourceThreadId,
+              input.items,
+              sourceThreadId === input.threadId ? undefined : input.threadId,
+            ),
           )
         : "";
       const coverage = pinned + handoffCoverage({ ...input, threadId: sourceThreadId });

@@ -21,6 +21,11 @@ import * as Layer from "effect/Layer";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as ThreadLedger from "../factory/ThreadLedger.ts";
+import { projectEvent, projectMessage, thread, time } from "../factory/factory.testkit.ts";
+import { makeRun, runEvent } from "../../testkit/PersistenceFixtures.ts";
 
 const layerTest = ContextHandoffService.layer.pipe(
   Layer.provide(IdAllocator.layer),
@@ -378,6 +383,66 @@ it.effect("caps the side chat context block without summarizing discarded parent
     });
     assert.include(multiFilePatch, "- File change: src/a.ts, src/b.ts, src/new.ts");
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("filters discarded ledger decisions during same-thread recovery handoff", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* thread("same-thread-recovery");
+    const threadId = ThreadId.make("same-thread-recovery");
+    const first = makeRun(threadId, RunId.make("run:recovery-kept"), DateTime.makeUnsafe(time), {
+      ordinal: 1,
+    });
+    const discarded = makeRun(
+      threadId,
+      RunId.make("run:recovery-discarded"),
+      DateTime.makeUnsafe("2026-01-01T00:00:01.000Z"),
+      { ordinal: 2, status: "rolled_back", completedAt: DateTime.makeUnsafe(time) },
+    );
+    yield* projectEvent(runEvent("recovery-kept", "run.created", first));
+    yield* projectEvent(runEvent("recovery-discarded", "run.created", discarded));
+    yield* projectMessage(threadId, first.userMessageId, "Keep this decision.", {
+      runId: first.id,
+    });
+    yield* projectMessage(threadId, discarded.userMessageId, "Discarded decision.", {
+      runId: discarded.id,
+    });
+    const ledger = yield* ThreadLedger.make;
+    yield* ledger.note(threadId, {
+      kind: "decision",
+      text: "Discarded decision.",
+      evidenceMessageId: discarded.userMessageId,
+    });
+    const kept = {
+      ...importedItem({
+        role: "user",
+        id: String(first.userMessageId),
+        text: "Keep this decision.",
+        ordinal: 1,
+      }),
+      threadId,
+      runId: first.id,
+    } as OrchestrationV2TurnItem;
+    const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+    const handoff = yield* service.prepareProviderHandoff({
+      threadId,
+      targetRunId: RunId.make("run:recovery-target"),
+      transferId: null,
+      fromProviderThreadIds: [],
+      toProviderThreadId: ProviderThreadId.make("provider-thread:recovery-target"),
+      fromProviderInstanceId: ProviderInstanceId.make("codex"),
+      toProviderInstanceId: ProviderInstanceId.make("claude"),
+      coveredRunOrdinals: { from: 1, to: 1 },
+      runs: [first, discarded],
+      strategy: "full_thread_summary",
+      items: [kept],
+      createdAt: DateTime.makeUnsafe(time),
+    });
+    assert.notInclude(handoff.summaryText, "Discarded decision.");
+    assert.include(handoff.summaryText, "Keep this decision.");
+    // Keep the in-memory database live through the handoff assertion.
+    assert.equal((yield* sql`SELECT 1`)[0]?.["1"], 1);
+  }).pipe(Effect.provide(Layer.merge(layerTest, Sqlite.layerMemory))),
 );
 
 it.effect("inherited history stops at a missing fork ancestor", () =>
