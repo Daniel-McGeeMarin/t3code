@@ -34,7 +34,7 @@ import { ServerSettingsService } from "../../../serverSettings.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
-import { makeLiveThreadsLayer } from "../../McpToolAccess.testkit.ts";
+import { liveThreadShell, makeLiveThreadsLayer } from "../../McpToolAccess.testkit.ts";
 import * as FactoryHandlers from "./handlers.ts";
 import { FactoryToolkit } from "./tools.ts";
 
@@ -64,7 +64,13 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
     auth: string | undefined;
     body: Record<string, unknown>;
   }[] = [];
-  const control = { owned: true, state: "running", conflict: false, dependencyCycle: false };
+  const control = {
+    restricted: false,
+    owned: true,
+    state: "running",
+    conflict: false,
+    dependencyCycle: false,
+  };
   const url = yield* serveFactory((req, text) => {
     const body = JSON.parse(text || "{}");
     const path = req.url;
@@ -203,8 +209,9 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
   yield* thread(caller);
   const bind = (
     disallowed_tools: string[] = [],
+    role = "execute",
   ) => sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
-    VALUES(${caller},${environmentId},'job','lease',17,2,'auto','work/test','active',${JSON.stringify({ lease_id: "lease", fencing_token: 17, disallowed_tools, turn: { id: "current", task_id: "job" } })})`;
+    VALUES(${caller},${environmentId},'job','lease',17,2,'auto','work/test','active',${JSON.stringify({ lease_id: "lease", fencing_token: 17, disallowed_tools, turn: { id: "current", task_id: "job", role } })})`;
   const layer = Layer.merge(
     McpHttpServer.toolkitRegistration(FactoryToolkit, FactoryHandlers.layer),
     McpHttpServer.layerToolSearch,
@@ -212,7 +219,14 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provideMerge(
       Layer.mergeAll(
-        makeLiveThreadsLayer(),
+        makeLiveThreadsLayer({
+          getThreadShell: (id) =>
+            Effect.succeed(
+              liveThreadShell(id, {
+                runtimeMode: control.restricted ? "approval-required" : "full-access",
+              }),
+            ),
+        }),
         Layer.succeed(
           HostProcess.Environment,
           revert ? { FACTORY_EVICT_MAIN_CMD: revert.command } : {},
@@ -501,6 +515,86 @@ it.effect("routes all task tools with typed inputs and caller-bound proof", () =
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("passes review starters from task creation and edits to Factory", () =>
+  Effect.gen(function* () {
+    const { invoke, requests } = yield* harness;
+    for (const starter of [{ starterTurn: "review" }, { starter_turn: "review" }]) {
+      yield* invoke("task_create", { title: "Audit", brief: "Check diff", ...starter });
+      expect(requests.at(-1)).toMatchObject({
+        method: "POST",
+        path: "/v1/tasks",
+        body: { starter_turn: "review" },
+      });
+    }
+    yield* invoke("task_edit", { taskId: "job", starter_turn: "review" });
+    expect(requests.at(-1)).toMatchObject({
+      method: "PATCH",
+      path: "/v1/tasks/job",
+      body: { starter_turn: "review" },
+    });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+const finding = {
+  file: "src/check.ts",
+  line: 3,
+  repro: "Run checks",
+  fix_plan: "Restore guard",
+  severity: "p1",
+  root_cause: "Missing guard",
+  evidence: "Failed check",
+};
+
+it.effect.each([
+  {
+    ending: "approve",
+    summary: "Verified",
+    follow_up_notes: ["Document edge case"],
+    evidence: ["Checked diff"],
+  },
+  { ending: "repair", finding },
+  { ending: "repair", findings: [finding], reason: "Fails checks" },
+  { ending: "redesign", structural_smell: "dual writers", smell_evidence: "Both routes update" },
+  {
+    ending: "escalate_human",
+    escalation_category: "product_call",
+    question: "Keep both?",
+    options: ["Yes", "No"],
+    recommended: "No",
+  },
+])("forwards $ending only for the reviewer's own lease and replays the receipt", (verdict) =>
+  Effect.gen(function* () {
+    const { invoke, requests, control, bind } = yield* harness;
+    control.restricted = true;
+    yield* bind([], "review");
+    const input = { ...verdict, reviewed_head_sha: "b".repeat(40) };
+    const result = yield* invoke("turn_end", input);
+    expect(result.structuredContent).toMatchObject({ turn_id: "current", ending: input.ending });
+    expect(requests.at(-1)).toEqual({
+      method: "POST",
+      path: "/v1/turns/current/end",
+      auth: "Bearer worker",
+      body: { ...input, lease_id: "lease", fencing_token: 17 },
+    });
+    expect((yield* invoke("turn_end", input)).structuredContent).toEqual(result.structuredContent);
+    expect(
+      requests.filter((request) => request.method === "POST" && request.path.endsWith("/end")),
+    ).toHaveLength(1);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("keeps restricted callers from editing tasks, shipping or approving builder leases", () =>
+  Effect.gen(function* () {
+    const { invoke, requests, control, bind } = yield* harness;
+    control.restricted = true;
+    yield* bind();
+    expect((yield* invoke("turn_end", { ending: "approve" })).isError).toBe(true);
+    expect((yield* invoke("turn_end", { ending: "ship", pr_number: 7 })).isError).toBe(true);
+    expect((yield* invoke("task_edit", { taskId: "job", title: "Changed" })).isError).toBe(true);
+    expect(requests.some((r) => r.path.endsWith("/end") || r.method === "PATCH")).toBe(false);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it("requires a PR reference for ship and a nonempty list of task IDs for wait", () => {
   const accepts = Schema.is(TurnEndInput);
   expect(accepts({ ending: "ship", intent_id: "delivery" })).toBe(false);
@@ -525,6 +619,13 @@ it.effect.each([
   { ending: "ship", repo: "org/repo", pr_number: 9 },
   { ending: "wait", wait_on_tasks: ["first", "second"], emergency_phase: "contained" },
   { ending: "handoff", next_role: "review", brief: "review", reuse_thread: false },
+  {
+    ending: "handoff",
+    next_role: "repair",
+    brief: "fix",
+    reuse_thread: true,
+    reuse_thread_role: "execute",
+  },
   { ending: "sleep", duration_seconds: 90, reason: "waiting" },
   { ending: "needs_human", question: "Proceed?", options: ["yes", "no"], recommended: "yes" },
 ])("ends a leased turn with $ending and replays its receipt", (input) =>

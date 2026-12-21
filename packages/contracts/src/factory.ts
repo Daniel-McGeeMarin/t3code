@@ -547,6 +547,10 @@ export const FactoryTurnEnding = Schema.Literals([
   "handoff",
   "sleep",
   "needs_human",
+  "approve",
+  "repair",
+  "redesign",
+  "escalate_human",
   "superseded",
 ]);
 export type FactoryTurnEnding = typeof FactoryTurnEnding.Type;
@@ -579,6 +583,7 @@ export const FactoryTurn = Schema.Struct({
   environmentId: Schema.NullOr(EnvironmentId),
   threadBookmarkMsgId: Schema.NullOr(Schema.String),
   reuseThread: Schema.Boolean,
+  reuseThreadRole: Schema.optionalKey(Schema.NullOr(Schema.String)),
   state: FactoryTurnState,
   ending: Schema.NullOr(FactoryTurnEnding),
   triggeredBy: Schema.NullOr(Schema.String),
@@ -637,6 +642,7 @@ const turnFields = {
       Schema.Literals([
         "intent",
         "pr_verified",
+        "awaiting_review",
         "enqueue_pending",
         "enqueued",
         "merged",
@@ -649,7 +655,7 @@ const turnFields = {
   mergedSha: Schema.optionalKey(Schema.String),
   deliveryIntentId: Schema.optionalKey(Schema.String),
   autoStart: Schema.Boolean,
-  starterTurn: Schema.NullOr(Schema.Literals(["execute", "plan", "emergency"])),
+  starterTurn: Schema.NullOr(Schema.Literals(["execute", "plan", "emergency", "review"])),
   turns: Schema.optionalKey(Schema.Array(FactoryTurn)),
   activeAgent: Schema.optionalKey(Schema.NullOr(FactoryActiveAgent)),
   inactiveReason: Schema.optionalKey(Schema.String),

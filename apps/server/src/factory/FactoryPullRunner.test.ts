@@ -24,7 +24,12 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import { ThreadLaunchBaseRefError } from "../orchestration-v2/ThreadLaunchService.ts";
 import { ProcessRunner } from "../processRunner.ts";
 import * as Authority from "./FactoryAuthority.ts";
-import { FactoryClient, type API, type Command } from "./FactoryClient.ts";
+import {
+  FactoryClient,
+  type API,
+  type Command,
+  type ReviewPolicyClaimContext,
+} from "./FactoryClient.ts";
 import { aggregate } from "./FactoryProgress.ts";
 import { SessionEnvironment } from "@t3tools/provider-core/server/ProviderAdapter";
 import { sessionEnvironment } from "./FactorySession.ts";
@@ -519,6 +524,199 @@ it.effect("publishes the new lease and ship permission before each reused turn d
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+const launchReview = Effect.fnUntraced(function* (binding: Authority.Binding) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+    VALUES('repo','repo',${import.meta.dirname},'[]',${time},${time})`;
+  let prompt = "";
+  const launcher = yield* Pull.makeLauncher.pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        ServerSettingsService.layerTest({}),
+        NodeFileSystem.layer,
+        threadLaunchLayer((input) =>
+          Effect.sync(() => {
+            expect(input.runtimeMode).toBe("approval-required");
+            prompt = input.initialMessage!.text;
+            return {
+              threadId: input.threadId!,
+              resumed: false,
+              projection: idleThreadProjection(liveThreadShell(input.threadId!)),
+            };
+          }),
+        ),
+      ),
+    ),
+  );
+  yield* launcher(binding);
+  return prompt;
+});
+
+it.effect("keeps the builder and reviewer in separate chats across repairs and re-reviews", () =>
+  Effect.gen(function* () {
+    const { runner, factory, launched, control, commands, requests } = yield* setup;
+    yield* runner.tick();
+    const builder = (yield* factory.binding(launched[0]!.thread_id))!;
+    const execute = (yield* Authority.readClaim(builder)).turn;
+    yield* factory.endTurn(builder, { ending: "ship", pr_number: 7 });
+
+    const policy: ReviewPolicyClaimContext = {
+      mode: "shadow",
+      depth: "deep",
+      registry_role: "review",
+      timeout_seconds: 600,
+      matched_paths: ["src/check.ts"],
+      is_rereview: false,
+      round: 1,
+      max_rounds: 2,
+      redesign_count: 0,
+      max_redesigns: 1,
+      pr_number: 7,
+      pr_url: "https://example.test/pull/7",
+      reviewed_head_sha: "b".repeat(40),
+    };
+    const advance = (id: string, role: string, reuse: boolean) => {
+      control.claimLeaseId = id;
+      control.claim.attempt_num++;
+      control.claim.fencing_token++;
+      control.claim.turn.turn_seq++;
+      control.claim.turn.role = role;
+      control.claim.reuse_thread = reuse;
+      control.claim.turn.reuse_thread = reuse;
+    };
+    advance("first-review", "review", false);
+    control.claim.prior_turns = [execute];
+    Object.assign(control.claim, { review_policy: policy, read_only: true });
+    yield* runner.tick();
+    expect(launched).toHaveLength(2);
+    const reviewer = (yield* factory.binding("factory-turn-turn-first-review"))!;
+    const claim = yield* Authority.readClaim(reviewer);
+    expect(Authority.canShip(claim)).toBe(false);
+    expect(yield* Authority.sessionVariables(reviewer, factory.client.url)).toBeUndefined();
+    expect(
+      yield* Effect.flip(factory.endTurn(reviewer, { ending: "ship", pr_number: 7 })),
+    ).toMatchObject({ message: "Shipping is disabled for this turn." });
+    expect(requests.filter((request) => request.path.endsWith("/end"))).toHaveLength(1);
+    const prompt = yield* launchReview(reviewer);
+    for (const part of [
+      "read-only code review turn",
+      "Do NOT edit files, commit, push, or ship",
+      "PR #7",
+      policy.pr_url!,
+      policy.reviewed_head_sha!,
+      "deep",
+      "src/check.ts",
+      "Round 1/2",
+      "Shadow mode",
+      "approve",
+      "repair",
+      "redesign",
+      "escalate_human",
+      `[${builder.thread_id}](`,
+    ])
+      expect(prompt).toContain(part);
+    expect(prompt).not.toContain("Re-review scope");
+    expect(prompt).not.toContain("Use needs_human");
+    yield* factory.endTurn(reviewer, {
+      ending: "repair",
+      finding: { file: "src/check.ts", line: 3, repro: "Run checks", fix_plan: "Restore guard" },
+    });
+
+    advance("fix", "repair", true);
+    control.claim.prior_turns = [claim.turn, execute];
+    Object.assign(control.claim.turn, { reuse_thread_role: "review" });
+    Object.assign(control.claim, {
+      reuse_thread_role: "execute",
+      review_policy: undefined,
+      read_only: false,
+    });
+    yield* runner.tick();
+    expect(commands.at(-1)).toMatchObject({
+      type: "message.dispatch",
+      threadId: builder.thread_id,
+    });
+    const repair = (yield* factory.binding(builder.thread_id))!;
+    expect(yield* Authority.sessionVariables(repair, factory.client.url)).toMatchObject({
+      FACTORY_LEASE_ID: "fix",
+    });
+    const fixed = (yield* Authority.readClaim(repair)).turn;
+    yield* factory.endTurn(repair, { ending: "ship", pr_number: 7 });
+
+    advance("second-review", "review", true);
+    control.claim.prior_turns = [execute, fixed, claim.turn];
+    Object.assign(control.claim, { reuse_thread_role: "review", read_only: true });
+    yield* runner.tick();
+    expect(launched).toHaveLength(2);
+    expect(commands.at(-2)).toMatchObject({
+      type: "thread.runtime-mode.set",
+      threadId: reviewer.thread_id,
+      runtimeMode: "approval-required",
+    });
+    expect(commands.at(-1)).toMatchObject({
+      type: "message.dispatch",
+      threadId: reviewer.thread_id,
+      text: expect.stringContaining(
+        "Re-review scope: verify whether the prior finding is fixed and whether the fix introduced any new P0/P1 regression. Do not move goalposts.",
+      ),
+    });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect.each([
+  { role: "repair", target: "builder", expected: "fix" },
+  { role: "execute", target: "repair", expected: "fix" },
+  { role: "review", target: null, expected: "review" },
+  { role: "execute", target: "", expected: "plan" },
+  { role: "custom", target: "execute", expected: "fix" },
+  { role: "repair", target: "plan", expected: "plan" },
+])(
+  "resumes $role with nested target $target in the right local chat",
+  ({ role, target, expected }) =>
+    Effect.gen(function* () {
+      const { runner, control, commands } = yield* setup;
+      control.claim.turn.role = role;
+      control.claim.turn.turn_seq = 8;
+      control.claim.reuse_thread = true;
+      Object.assign(control.claim.turn, { reuse_thread_role: target });
+      control.claim.prior_turns = ["execute", "repair", "plan", "review", "repair"].map(
+        (prior, i) => ({
+          ...lease.turn,
+          id: "prior-" + i,
+          turn_seq: role === "review" && prior === "plan" ? 6 : i + 1,
+          thread_id: ["original", "fix", "plan", "review", "remote"][i],
+          environment_id: i === 4 ? "other" : environmentId,
+          role: prior,
+        }),
+      );
+      yield* runner.tick();
+      expect(commands.at(-1)).toMatchObject({ type: "message.dispatch", threadId: expected });
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("starts a scoped review in a fresh chat if only the builder is local", () =>
+  Effect.gen(function* () {
+    const { runner, control, launched, commands } = yield* setup;
+    control.claim.turn.role = "review";
+    control.claim.reuse_thread = true;
+    Object.assign(control.claim.turn, { triggered_by: "head_moved" });
+    control.claim.prior_turns = [
+      {
+        ...lease.turn,
+        id: "builder",
+        turn_seq: 1,
+        thread_id: "builder",
+        environment_id: environmentId,
+      },
+    ];
+    yield* runner.tick();
+    expect(commands).toHaveLength(0);
+    expect(launched[0]?.thread_id).toBe("factory-turn-" + lease.turn.id);
+    const prompt = yield* launchReview(launched[0]!);
+    expect(prompt).toContain("Re-review scope");
+    expect(prompt).toContain("[builder](");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("withholds worker credentials from plan turns", () =>
   Effect.gen(function* () {
     const { runner, launched, factory } = yield* setup;
@@ -526,6 +724,8 @@ it.effect("withholds worker credentials from plan turns", () =>
     const b = launched[0]!;
     const plan = { ...b, lease_json: JSON.stringify({ ...lease, disallowed_tools: ["ship"] }) };
     expect(yield* Authority.sessionVariables(plan, factory.client.url)).toBeUndefined();
+    const noShip = { ...b, lease_json: JSON.stringify({ ...lease, shipping_allowed: false }) };
+    expect(yield* Authority.sessionVariables(noShip, factory.client.url)).toBeUndefined();
     const vars = yield* Authority.sessionVariables(b, factory.client.url);
     const urlKey = Object.keys(vars ?? {}).find((key) => key.endsWith("FACTORY_URL"));
     expect(urlKey).toBeDefined();

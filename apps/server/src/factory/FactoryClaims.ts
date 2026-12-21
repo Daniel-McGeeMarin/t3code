@@ -40,6 +40,13 @@ export const insertClaim = Effect.fn("Factory.insertClaim")(function* (
   )
     return yield* invalid("Invalid Factory lease.");
   const { turns: prior_turns } = yield* factory.locateTurns(lease.task.id, lease.prior_turns);
+  const targetRole = lease.reuse_thread_role ?? lease.turn.reuse_thread_role;
+  const matchesRole = (role: Turn["role"]) => {
+    if (!targetRole) return (role === "review") === (lease.turn.role === "review");
+    if (targetRole === "execute" || targetRole === "repair" || targetRole === "builder")
+      return role === "execute" || role === "repair";
+    return role === targetRole;
+  };
   const prior =
     lease.reuse_thread &&
     prior_turns
@@ -47,7 +54,8 @@ export const insertClaim = Effect.fn("Factory.insertClaim")(function* (
         (t) =>
           t.task_id === lease.task.id &&
           t.environment_id === identity.environment_id &&
-          t.thread_id,
+          t.thread_id &&
+          matchesRole(t.role),
       )
       .sort((a, b) => b.turn_seq - a.turn_seq)[0];
   const thread = reply?.thread ?? ((prior && prior.thread_id) || "factory-turn-" + lease.turn.id);

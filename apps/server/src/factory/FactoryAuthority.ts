@@ -62,8 +62,17 @@ export const readClaim = Effect.fn("Factory.readClaim")(function* (b: Binding) {
   return claim;
 });
 
+export const isReviewEnding = (ending: TurnEnd["ending"]) =>
+  ending === "approve" ||
+  ending === "repair" ||
+  ending === "redesign" ||
+  ending === "escalate_human";
+
 export const canShip = (claim: Claim) =>
-  claim.turn.role !== "plan" && !claim.disallowed_tools.includes("ship");
+  claim.turn.role !== "plan" &&
+  claim.turn.role !== "review" &&
+  claim.shipping_allowed !== false &&
+  !claim.disallowed_tools.includes("ship");
 
 const variables = (b: Binding, url: string, incidentKey?: string | null) => ({
   ...(incidentKey ? { FACTORY_INCIDENT_KEY: incidentKey } : {}),
@@ -360,6 +369,8 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
   let claimTask: ClaimTask | undefined;
   const endTurn = Effect.fn("Factory.endTurn")(function* (b: Binding, input: TurnEnd) {
     const claim = yield* readClaim(b);
+    if (isReviewEnding(input.ending) && claim.turn.role !== "review")
+      return yield* invalid("Only a review turn can submit a review verdict.");
     if (input.ending === "ship" && !canShip(claim))
       return yield* invalid("Shipping is disabled for this turn.");
     const matches = (result: TurnResult) =>

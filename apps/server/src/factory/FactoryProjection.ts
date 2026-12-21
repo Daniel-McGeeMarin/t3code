@@ -55,6 +55,7 @@ function turnFields(task: Task) {
       environmentId: turn.environment_id ? EnvironmentId.make(turn.environment_id) : null,
       threadBookmarkMsgId: turn.thread_bookmark_msg_id ?? null,
       reuseThread: turn.reuse_thread,
+      reuseThreadRole: turn.reuse_thread_role ?? null,
       state: turn.state,
       ending: turn.ending || null,
       triggeredBy: turn.triggered_by || null,
