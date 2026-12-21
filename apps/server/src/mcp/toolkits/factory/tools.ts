@@ -65,6 +65,12 @@ export const FactoryToolkit = Toolkit.make(
     description: "Wake a sleeping Factory task with a message.",
     parameters: Inputs.TaskWakeInput,
   }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("t3_factory_task_reply", {
+    ...shared,
+    description:
+      "Operator only. Reply to a waiting_human Factory task with a message and optional selectedOption to unblock and queue its next turn.",
+    parameters: Inputs.TaskReplyInput,
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("t3_factory_task_intervene", {
     ...shared,
     description:

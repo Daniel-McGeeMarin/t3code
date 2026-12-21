@@ -155,6 +155,7 @@ const decodeAgentConfig = Schema.decodeUnknownEffect(FactoryAgentConfigSnapshot)
 const isFactoryError = Schema.is(FactoryError);
 
 export type Intervention = Wire["Intervene"] & { reuse_thread?: boolean };
+export type TaskReply = Wire["TaskReply"] & { selected_option?: string };
 type DirectReply = {
   claim_immediately: true;
   worker_id: string;
@@ -262,7 +263,7 @@ export class FactoryClient {
   endTurn(turnId: string, body: TurnEnd & LeaseProof) {
     return this.request<TurnResult>(`turns/${id(turnId)}/end`, body);
   }
-  replyTask(task: string, body: Wire["TaskReply"] | (Wire["TaskReply"] & DirectReply)) {
+  replyTask(task: string, body: TaskReply | (TaskReply & DirectReply)) {
     return this.request<Wire["ReplyResponse"] | { task: Task; lease: Claim }>(
       `tasks/${id(task)}/reply`,
       body,
