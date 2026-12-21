@@ -384,7 +384,7 @@ it("keeps Factory controls when the task has left the graph", async () => {
   await using _screen = await render(<Panel fixture={fixture} />);
   await expect.element(page.getByText("Archived graph task")).toBeVisible();
   await expect.element(page.getByText("Factory", { exact: true })).toBeVisible();
-  for (const name of ["Lineup", "Done", "Graph"]) {
+  for (const name of ["Lineup", "Done", "Factory"]) {
     await expect.element(page.getByRole("button", { name, exact: true })).toBeEnabled();
   }
 });

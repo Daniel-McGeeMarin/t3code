@@ -301,6 +301,28 @@ it.effect("reads and resolves live Factory agents from an unleased thread", () =
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("claims the next turn for a chat reply when a shipped task later needs input", () =>
+  Effect.gen(function* () {
+    const { factory, requests, control, sql, bind } = yield* harness;
+    yield* bind();
+    yield* sql`UPDATE factory_leases SET state='shipped', receipt_json='{}'`;
+    control.state = "waiting_human";
+    const turn = yield* prepareHumanChat(
+      factory,
+      sql,
+      caller,
+      { id: "answer", text: "Continue" },
+      5,
+    );
+    expect(turn?.turn_seq).toBe(2);
+    expect(requests.at(-1)).toMatchObject({
+      path: "/v1/tasks/job/reply",
+      body: { message: "Continue", claim_immediately: true, reuse_thread: true, thread_id: caller },
+    });
+    expect(yield* factory.binding(caller)).toMatchObject({ state: "active", lease_id: "next" });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("keeps live replies in turn and binds only a waiting human reply before turn_end", () =>
   Effect.gen(function* () {
     const { invoke, factory, requests, control, sql, bind } = yield* harness;

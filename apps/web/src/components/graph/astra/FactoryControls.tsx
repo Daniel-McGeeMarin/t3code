@@ -1,4 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
+import type { FactoryTaskSnapshot } from "@t3tools/contracts";
 import { evictionAction, replyAction } from "@t3tools/client-runtime/state/factory-board";
 import type { Task } from "@t3tools/client-runtime/state/task-graph";
 import {
@@ -13,6 +14,7 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 import { useState } from "react";
+import { RunStateBadge } from "./TaskRun";
 import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";
 import { Textarea } from "../../ui/textarea";
@@ -71,7 +73,11 @@ export function AutonomyToggle({ node, commands }: { node: Task; commands: Graph
 const pill = "rounded-full bg-foreground/5 px-2 py-0.5 text-2xs font-medium whitespace-nowrap";
 
 /** Where the Factory has a task: its lane, which attempt this is, and how far delivery got. */
-export function FactoryMeta({ node }: { node: Task }) {
+export function FactoryMeta({
+  node,
+}: {
+  node: Pick<Task, "lane" | "attemptNum" | "deliveryStage">;
+}) {
   const { lane, attemptNum, deliveryStage } = node;
   return (
     <>
@@ -115,7 +121,7 @@ export function NeedsYouCard({
   locked = false,
   onOpenChat,
 }: {
-  node: Task;
+  node: Task | FactoryTaskSnapshot;
   commands: GraphCommands;
   /** A teammate's question is theirs to answer, even for someone who may edit the graph. */
   locked?: boolean;
@@ -124,7 +130,7 @@ export function NeedsYouCard({
 }) {
   const [text, setText] = useState("");
   const waiting = node.state === "waiting_human";
-  if (!waiting && !node.escalated) return null;
+  if (!waiting && !("escalated" in node && node.escalated)) return null;
   const readOnly = locked || commands.readOnly;
   const recommended = node.humanRecommended?.trim() || null;
   // The recommended answer leads, so it is the first thing a keyboard reaches.
@@ -143,7 +149,7 @@ export function NeedsYouCard({
     >
       <h3 className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-warning-foreground">
         <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />
-        {autonomyOf(node) === "auto" ? (
+        {("mode" in node ? autonomyOf(node) : node.autonomy) === "auto" ? (
           <>
             Auto
             <ArrowRightIcon aria-label="to" className="size-3 shrink-0" />
@@ -198,9 +204,7 @@ export function NeedsYouCard({
                 disabled={commands.busy}
                 onChange={(event) => setText(event.currentTarget.value)}
                 aria-label="Reply to the agent"
-                placeholder={
-                  options.length ? "Add a note, or write your own answer" : "Write your answer"
-                }
+                placeholder={options.length ? "Note or reply" : "Write your answer"}
               />
               <Button
                 type="submit"
@@ -222,6 +226,58 @@ export function NeedsYouCard({
         </Button>
       ) : null}
     </section>
+  );
+}
+
+export function FactoryThreadStatus({
+  task,
+  commands,
+  focusComposer,
+}: {
+  task: Task | FactoryTaskSnapshot;
+  commands: GraphCommands;
+  focusComposer?: () => void;
+}) {
+  if (task.state === "waiting_human") {
+    return (
+      <div className="max-h-[35dvh] space-y-1 overflow-y-auto rounded-lg bg-background pb-1">
+        <NeedsYouCard key={task.id + task.humanQuestion} node={task} commands={commands} />
+        {!commands.readOnly && (
+          <p className="text-xs text-muted-foreground">
+            Reply here or send a message in chat to resume the next Factory turn.
+          </p>
+        )}
+      </div>
+    );
+  }
+  if (task.state !== "waiting_release" && task.state !== "done" && task.state !== "parked")
+    return null;
+  const url = "prUrl" in task ? task.prUrl : undefined;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-background py-1 text-xs">
+      <RunStateBadge task={task} />
+      <FactoryMeta node={task} />
+      {url?.startsWith("https://") && (
+        <a className="underline" href={url} target="_blank" rel="noreferrer">
+          View pull request
+        </a>
+      )}
+      {task.state === "waiting_release" ? (
+        focusComposer &&
+        !commands.readOnly && (
+          <>
+            <Button type="button" size="xs" variant="outline" onClick={focusComposer}>
+              Start follow-up turn
+            </Button>
+            <span className="text-muted-foreground">
+              Send a chat message while delivery continues.
+            </span>
+          </>
+        )
+      ) : (
+        <ReopenTurn node={task} commands={commands} title="Start follow-up turn" />
+      )}
+    </div>
   );
 }
 
@@ -478,15 +534,21 @@ const reopenReason = "Reopened from the task inspector";
  * Starts another turn on a task that finished or was parked. The Factory records why, so
  * the reason is filled in and stays editable, and an optional brief steers the new turn.
  */
-export function ReopenTurn({ node, commands }: { node: Task; commands: GraphCommands }) {
-  const title = "Reopen turn";
+export function ReopenTurn({
+  node,
+  commands,
+  title = "Reopen turn",
+}: {
+  node: Pick<Task, "id" | "state">;
+  commands: GraphCommands;
+  title?: string;
+}) {
   const initial = reopenReason;
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState(initial);
   const [brief, setBrief] = useState("");
   const [reuseThread, setReuseThread] = useState(true);
-  if (node.state !== "done" && node.state !== "parked" && node.state !== "waiting_release")
-    return null;
+  if (node.state !== "done" && node.state !== "parked") return null;
   const submit = async () => {
     if (!reason.trim()) return;
     const result = await commands.submit({
