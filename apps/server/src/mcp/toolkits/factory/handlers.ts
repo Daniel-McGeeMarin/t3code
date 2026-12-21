@@ -10,9 +10,15 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { FactoryToolkit } from "./tools.ts";
 
 const isFactoryError = Schema.is(FactoryError);
+const failureCode = (cause: unknown) => {
+  if (!isFactoryError(cause) || cause.status >= 500) return "orchestration_error" as const;
+  if (cause.status === 403) return "capability_denied" as const;
+  if (cause.status === 404) return "task_not_found" as const;
+  return "invalid_request" as const;
+};
 const failure = (cause: unknown) =>
   new OrchestratorMcpFailure({
-    code: isFactoryError(cause) && cause.status < 500 ? "invalid_request" : "orchestration_error",
+    code: failureCode(cause),
     message: isFactoryError(cause) ? cause.message : "Unable to access Factory data or settings.",
   });
 const caller = Effect.fn("Factory.caller")(function* (action: string) {
@@ -60,6 +66,18 @@ export const layer = McpToolAccess.toLayer(
       ),
       t3_factory_task_update: editTask,
       t3_factory_task_edit: editTask,
+      t3_factory_reparent_dependencies: McpToolAccess.actsAsCaller((input) =>
+        Effect.gen(function* () {
+          const id = yield* caller("write");
+          return yield* service.reparentDependencies(id, input).pipe(Effect.mapError(failure));
+        }),
+      ),
+      t3_factory_merge_tasks: McpToolAccess.actsAsCaller((input) =>
+        Effect.gen(function* () {
+          const id = yield* caller("write");
+          return yield* service.mergeTasks(id, input).pipe(Effect.mapError(failure));
+        }),
+      ),
       t3_factory_task_wake: McpToolAccess.actsAsCaller((input) =>
         Effect.gen(function* () {
           const id = yield* caller("write");

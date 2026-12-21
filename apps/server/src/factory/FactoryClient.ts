@@ -59,6 +59,25 @@ export type Heartbeat = API["HeartbeatV3"] &
   };
 export type Command = API["Command"];
 export type NewTask = API["NewTask"];
+export type ReparentDependenciesRequest = {
+  to_task_id: string;
+};
+export type ReparentDependenciesResponse = {
+  from_task_id: string;
+  to_task_id: string;
+  updated_dependent_ids: string[];
+};
+export type MergeTasksRequest = {
+  absorbed_task_id: string;
+  reason?: string;
+  inherit_blockers?: boolean;
+};
+export type MergeTasksResult = {
+  dominant: Task;
+  absorbed: Task;
+  updated_dependent_ids: string[];
+  inherited_blockers: string[];
+};
 type Override = Omit<API["FounderOverride"], "actions"> & { actions: readonly JsonObject[] };
 type OverrideResult = Omit<API["FounderOverrideResponse"], "actions"> & { actions?: JsonObject[] };
 type Buckets =
@@ -314,6 +333,15 @@ export class FactoryClient {
   }
   dependencies(task: string, body: Wire["Dependencies"]) {
     return this.request<Wire["Task"]>(`tasks/${id(task)}/dependencies`, body, "PUT");
+  }
+  reparentDependencies(fromTask: string, body: ReparentDependenciesRequest) {
+    return this.request<ReparentDependenciesResponse>(
+      `tasks/${id(fromTask)}/reparent-dependencies`,
+      body,
+    );
+  }
+  mergeTasks(dominantTask: string, body: MergeTasksRequest) {
+    return this.request<MergeTasksResult>(`tasks/${id(dominantTask)}/merge`, body);
   }
   note(task: string, body: Wire["NoteInput"]) {
     return this.request<Wire["Note"]>(`tasks/${id(task)}/notes`, body);

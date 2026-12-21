@@ -58,12 +58,17 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
   fs: FileSystem.FileSystem;
 }) {
   const sql = yield* SqlClient.SqlClient;
-  const requests: { path: string; auth: string | undefined; body: Record<string, unknown> }[] = [];
-  const control = { owned: true, state: "running", conflict: false };
+  const requests: {
+    method: string;
+    path: string;
+    auth: string | undefined;
+    body: Record<string, unknown>;
+  }[] = [];
+  const control = { owned: true, state: "running", conflict: false, dependencyCycle: false };
   const url = yield* serveFactory((req, text) => {
     const body = JSON.parse(text || "{}");
     const path = req.url;
-    requests.push({ path, auth: req.headers.authorization, body });
+    requests.push({ method: req.method, path, auth: req.headers.authorization, body });
     const send = HttpServerResponse.jsonUnsafe;
     if (path === "/v1/agents/config")
       return send({
@@ -150,6 +155,39 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
       });
     if (path.startsWith("/v1/tasks/idle?"))
       return send({ id: "idle", active_agent: null, inactive_reason: "sleeping" });
+    if (path === "/v1/tasks/job/dependencies" && req.method === "PUT") {
+      if (control.dependencyCycle)
+        return send(
+          { code: "constraint", message: "invalid dependency or state" },
+          { status: 422 },
+        );
+      return send({ id: "job", revision: 8, depends_on: body.depends_on });
+    }
+    if (path.endsWith("/reparent-dependencies") && req.method === "POST") {
+      if (control.dependencyCycle)
+        return send(
+          { code: "constraint", message: "invalid dependency or state" },
+          { status: 422 },
+        );
+      return send({
+        from_task_id: path.split("/")[3],
+        to_task_id: body.to_task_id,
+        updated_dependent_ids: ["child"],
+      });
+    }
+    if (path.endsWith("/merge") && req.method === "POST") {
+      if (control.dependencyCycle)
+        return send(
+          { code: "constraint", message: "invalid dependency or state" },
+          { status: 422 },
+        );
+      return send({
+        dominant: { id: path.split("/")[3], revision: 3 },
+        absorbed: { id: body.absorbed_task_id, state: "done", done_outcome: "duplicate_of" },
+        updated_dependent_ids: ["child"],
+        inherited_blockers: body.inherit_blockers ? ["blocker"] : [],
+      });
+    }
     if (path === "/v1/board") return send({ lineup: { task_ids: ["job"] } });
     if (path === "/v1/lineup") return send(body);
     return send({ id: "job", ok: true });
@@ -273,6 +311,7 @@ it.effect("keeps live replies in turn and binds only a waiting human reply befor
     control.conflict = false;
     expect(yield* prepare).toMatchObject({ turn_seq: 2, role: "execute" });
     expect(requests.at(-1)).toEqual({
+      method: "POST",
       path: "/v1/tasks/job/reply",
       auth: "Bearer worker",
       body: {
@@ -572,16 +611,23 @@ it.effect(
         requests.filter((r) => Object.keys(r.body).length && !r.path.endsWith("/reconcile")),
       ).toEqual([
         {
+          method: "PATCH",
           path: "/v1/tasks/done",
           auth: "Bearer operator",
           body: { expected_revision: 9, autonomy: "human" },
         },
         {
+          method: "POST",
           path: "/v1/tasks/done/intervene",
           auth: "Bearer operator",
           body: { action: "reopen_turn", reason: "New turn from Lineup" },
         },
-        { path: "/v1/lineup", auth: "Bearer operator", body: { task_ids: ["job", "done"] } },
+        {
+          method: "PUT",
+          path: "/v1/lineup",
+          auth: "Bearer operator",
+          body: { task_ids: ["job", "done"] },
+        },
       ]);
       yield* ops.graphAction({
         environmentId,
@@ -638,6 +684,7 @@ console.log(JSON.stringify(request.reason==="regression" ? {status:"evicted",pr_
       const result = yield* invoke("task_intervene", input);
       expect(result.isError).not.toBe(true);
       expect(requests.at(-1)).toEqual({
+        method: "POST",
         path: "/v1/tasks/job/intervene",
         auth: "Bearer worker",
         body: { ...body, lease_id: "lease", fencing_token: 17 },
@@ -651,6 +698,7 @@ console.log(JSON.stringify(request.reason==="regression" ? {status:"evicted",pr_
       } as const;
       yield* ops.graphAction(action);
       expect(requests.at(-1)).toEqual({
+        method: "POST",
         path: "/v1/tasks/job/intervene",
         auth: "Bearer operator",
         body,
@@ -661,4 +709,88 @@ console.log(JSON.stringify(request.reason==="regression" ? {status:"evicted",pr_
       }
       expect(requests.filter((r) => r.path.endsWith("/intervene"))).toHaveLength(2);
     }).pipe(Effect.provide(Layer.merge(Sqlite.layerMemory, NodeServices.layer))),
+);
+
+it.effect(
+  "exposes depends_on editing, reparent_dependencies, and merge_tasks through MCP tools",
+  () =>
+    Effect.gen(function* () {
+      const { invoke, requests, control, bind } = yield* harness;
+      const edited = yield* invoke("task_edit", {
+        taskId: "job",
+        depends_on: ["blocker-1"],
+      });
+      expect(edited.isError).not.toBe(true);
+      expect(edited.structuredContent).toMatchObject({
+        id: "job",
+        revision: 8,
+        depends_on: ["blocker-1"],
+      });
+      expect(requests.at(-1)).toEqual({
+        method: "PUT",
+        path: "/v1/tasks/job/dependencies",
+        auth: "Bearer operator",
+        body: { expected_revision: 7, depends_on: ["blocker-1"] },
+      });
+
+      const reparented = yield* invoke("reparent_dependencies", {
+        fromTaskId: "from",
+        toTaskId: "to",
+      });
+      expect(reparented.isError).not.toBe(true);
+      expect(reparented.structuredContent).toEqual({
+        from_task_id: "from",
+        to_task_id: "to",
+        updated_dependent_ids: ["child"],
+      });
+      expect(requests.at(-1)).toEqual({
+        method: "POST",
+        path: "/v1/tasks/from/reparent-dependencies",
+        auth: "Bearer operator",
+        body: { to_task_id: "to" },
+      });
+
+      const merged = yield* invoke("merge_tasks", {
+        dominantTaskId: "main",
+        absorbedTaskId: "dup",
+        reason: "consolidate",
+        inheritBlockers: true,
+      });
+      expect(merged.isError).not.toBe(true);
+      expect(merged.structuredContent).toMatchObject({
+        dominant: { id: "main" },
+        absorbed: { id: "dup", done_outcome: "duplicate_of" },
+        updated_dependent_ids: ["child"],
+        inherited_blockers: ["blocker"],
+      });
+      expect(requests.at(-1)).toEqual({
+        method: "POST",
+        path: "/v1/tasks/main/merge",
+        auth: "Bearer operator",
+        body: {
+          absorbed_task_id: "dup",
+          reason: "consolidate",
+          inherit_blockers: true,
+        },
+      });
+
+      control.dependencyCycle = true;
+      const cycleResult = yield* invoke("reparent_dependencies", {
+        fromTaskId: "from",
+        toTaskId: "to",
+      });
+      expect(cycleResult.isError).toBe(true);
+      expect(JSON.stringify(cycleResult)).toContain("invalid_request");
+      expect(JSON.stringify(cycleResult)).toContain("dependency cycle");
+
+      control.dependencyCycle = false;
+      yield* bind();
+      const denied = yield* invoke("merge_tasks", {
+        dominantTaskId: "main",
+        absorbedTaskId: "dup",
+        reason: "consolidate",
+      });
+      expect(denied.isError).toBe(true);
+      expect(JSON.stringify(denied)).toContain("capability_denied");
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
