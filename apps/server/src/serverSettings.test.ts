@@ -180,9 +180,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.deepEqual((yield* service.getSettings).factoryRoster, {
         ...factoryRoster,
         locked: [],
+        queuePinned: [],
       });
       const error = yield* Effect.flip(service.updateSettings({ factoryRoster }));
-      assert.equal(error.cause, "Manage seats through Factory.");
+      assert.equal(error.cause, "Manage seats and queue pins through Factory.");
+      const pinError = yield* Effect.flip(
+        service.updateSettings({ factoryRoster: { ...factoryRoster, locked: [] } }),
+      );
+      assert.equal(pinError.cause, "Manage seats and queue pins through Factory.");
     }).pipe(Effect.provide(layerServerSettings())),
   );
 

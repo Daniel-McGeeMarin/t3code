@@ -104,13 +104,13 @@ const layerEnvironment = (overrides: {
     }),
   );
 
-it.effect("updates and reads queue preferences without assigning seats", () =>
+it.effect("updates and reads local bench preferences without assigning seats or queue pins", () =>
   Effect.gen(function* () {
     const toolkit = yield* EnvironmentToolkit;
     const factoryRoster = {
       size: 3,
       locked: [],
-      queuePinned: ["node:first"],
+      queuePinned: [],
       benched: ["node:second"],
       emptySlots: 1,
     };

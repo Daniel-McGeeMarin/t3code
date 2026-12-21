@@ -68,10 +68,11 @@ export const factoryRosterSettingsAtom = Atom.make((get): FactoryRosterSettings 
   );
 }).pipe(Atom.withLabel("web-factory-roster-settings"));
 
-// A cold shell omits older settled chats. Fetch just the locked ones without opening history.
+// A cold shell omits older settled chats. Fetch locked and queue-pinned ones without opening history.
 const lockedThreads = Atom.make((get) => {
-  const locked = new Set(get(factoryRosterSettingsAtom).locked);
-  if (!locked.size) return null;
+  const roster = get(factoryRosterSettingsAtom);
+  const pinnedOrLocked = new Set([...roster.locked, ...(roster.queuePinned ?? [])]);
+  if (!pinnedOrLocked.size) return null;
   const mount = (environmentId: EnvironmentId, threadId: ThreadId) => {
     const shell = get(environmentSnapshotAtom(environmentId));
     if (shell && !shell.threads.some((thread) => thread.id === threadId))
@@ -80,7 +81,7 @@ const lockedThreads = Atom.make((get) => {
   for (const { board, environmentId } of get(focusEnvironment.servers)) {
     if (!board || board.environmentId !== environmentId) continue;
     for (const link of board.taskLinks ?? []) {
-      if (link.primary !== false && locked.has(taskRosterKey(link.nodeId)))
+      if (link.primary !== false && pinnedOrLocked.has(taskRosterKey(link.nodeId)))
         mount(link.environmentId ?? environmentId, link.threadId);
     }
   }

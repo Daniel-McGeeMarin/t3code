@@ -3880,6 +3880,8 @@ it.effect(
       const requests: { path: string; auth?: string | undefined; body: unknown }[] = [];
       let offline = false;
       let seats = ["eng"];
+      let queuePinned: string[] = [];
+      let lineupSize = 4;
       const url = yield* serveFactory((req, text) => {
         const path = req.method + " " + req.url;
         requests.push({ path, auth: req.headers.authorization, body: JSON.parse(text || "{}") });
@@ -3905,7 +3907,8 @@ it.effect(
               needsYou: [triage.task],
               running: [running.task],
               sleeping: [],
-              ready: [],
+              ready: queuePinned.includes("intake") ? [intake.task] : [],
+              queuePinnedTasks: queuePinned.includes("intake") ? [intake.task] : [],
               waitingRelease: [shipped.task],
               emergencies: [
                 {
@@ -3917,7 +3920,9 @@ it.effect(
                   alarm_fire_at: time,
                 },
               ],
-              providers: [{ provider_id: "main", status: "paused", last_error: "quota" }],
+              providers: [{ provider_id: "main", status: "paused", lastError: "quota" }].map(
+                ({ lastError: last_error, ...rest }) => ({ ...rest, last_error }),
+              ),
               founderOverrides: [
                 {
                   id: "request",
@@ -3928,7 +3933,9 @@ it.effect(
                 },
               ],
               turnsWarnings: [running.task],
-              lineup: { task_ids: seats },
+              lineup: { task_ids: seats, queue_pinned: queuePinned, lineup_size: lineupSize },
+              queue_pinned: queuePinned,
+              lineup_size: lineupSize,
               lanes,
               escalated: 1,
               unlaunchableCount: 3,
@@ -3946,8 +3953,17 @@ it.effect(
               auto_no_commit_over_2h: ["eng"],
             });
           case "PUT /v1/lineup":
-            seats = JSON.parse(text).task_ids;
-            return send({ task_ids: seats });
+          case "PUT /v1/roster": {
+            const payload = JSON.parse(text) as {
+              task_ids?: string[];
+              queue_pinned?: string[];
+              lineup_size?: number;
+            };
+            if (payload.task_ids !== undefined) seats = payload.task_ids;
+            if (payload.queue_pinned !== undefined) queuePinned = payload.queue_pinned;
+            if (payload.lineup_size !== undefined) lineupSize = payload.lineup_size;
+            return send({ task_ids: seats, queue_pinned: queuePinned, lineup_size: lineupSize });
+          }
           case "POST /v1/tasks":
             return send({ ...running.task, ...JSON.parse(text), id: "new", blocked_by: [] });
           case "POST /v1/tasks/eng/transition":
@@ -4068,6 +4084,8 @@ it.effect(
         needsYou: ["decide"],
         running: ["eng"],
         lineup: ["eng"],
+        queuePinned: [],
+        lineupSize: 4,
       });
       expect(strip.gatedTasks?.map((task) => task.nodeId)).toEqual(["decide"]);
       expect(strip.activeSlots).toMatchObject({
@@ -4211,9 +4229,18 @@ it.effect(
         body: { state: "parked" },
       });
       yield* config.updateSettings({
-        factoryRoster: { size: 3, locked: ["node:old"], benched: [], emptySlots: 0 },
+        factoryRoster: {
+          size: 3,
+          locked: ["node:old"],
+          queuePinned: ["node:stale"],
+          benched: [],
+          emptySlots: 0,
+        },
       });
-      expect((yield* tools.lineup(unleased, { action: "read" })).factoryRoster.locked).toEqual([]);
+      const initialRoster = (yield* tools.lineup(unleased, { action: "read" })).factoryRoster;
+      expect(initialRoster.locked).toEqual([]);
+      expect(initialRoster.queuePinned).toEqual([]);
+      expect(initialRoster.size).toBe(4);
       expect(requests.at(-1)?.path).toBe("GET /v1/board");
       yield* Effect.flip(
         ops.graphAction({ action: "set_lineup", environmentId, before: ["eng"], after: ["ship"] }),
@@ -4228,6 +4255,50 @@ it.effect(
       expect((yield* config.getSettings).factoryRoster.locked).toEqual([]);
       yield* tools.lineup(unleased, { action: "remove", taskId: "eng" });
       expect(requests.at(-1)).toMatchObject({ path: "PUT /v1/lineup", body: { task_ids: [] } });
+      // Queue pins and lineup size persist in Factory Postgres, and pinned unstarted tasks surface on the strip.
+      const pinned = yield* tools.lineup(unleased, { action: "pin_queue", taskId: "intake" });
+      expect(requests.at(-1)).toMatchObject({
+        path: "PUT /v1/roster",
+        auth: "Bearer operator",
+        body: { queue_pinned: ["intake"] },
+      });
+      expect(pinned.factoryRoster.queuePinned).toEqual(["node:intake"]);
+      expect((yield* config.getSettings).factoryRoster.queuePinned).toEqual([]);
+      const stripWithPin = yield* ops.strip();
+      expect(stripWithPin.factoryBoard?.queuePinned).toEqual(["intake"]);
+      expect(stripWithPin.readyTasks?.map((t) => t.nodeId)).toContain("intake");
+      yield* Effect.flip(
+        ops.graphAction({
+          action: "set_lineup",
+          environmentId,
+          before: [],
+          after: [],
+          queuePinnedBefore: ["stale"],
+          queuePinnedAfter: ["ship"],
+        }),
+      );
+      yield* ops.graphAction({
+        action: "set_lineup",
+        environmentId,
+        before: [],
+        after: [],
+        queuePinnedBefore: ["intake"],
+        queuePinnedAfter: ["ship", "intake"],
+      });
+      expect(requests.at(-1)).toMatchObject({
+        path: "PUT /v1/roster",
+        body: { queue_pinned: ["ship", "intake"] },
+      });
+      yield* tools.lineup(unleased, { action: "unpin_queue", taskId: "ship" });
+      expect(requests.at(-1)).toMatchObject({
+        path: "PUT /v1/roster",
+        body: { queue_pinned: ["intake"] },
+      });
+      yield* tools.lineup(unleased, { action: "unpin_queue", taskId: "intake" });
+      expect(requests.at(-1)).toMatchObject({
+        path: "PUT /v1/roster",
+        body: { queue_pinned: [] },
+      });
       yield* Effect.forEach(
         ["eng", "ship"],
         (taskId) => tools.lineup(unleased, { action: "add", taskId }),
@@ -4241,8 +4312,25 @@ it.effect(
       });
       expect(replaced.factoryRoster.locked).toEqual(seats.map((id) => "node:" + id));
       expect(seats.toSorted()).toEqual(["past", "ship"]);
-      yield* tools.lineup(unleased, { action: "resize", size: 1 });
+      const resized = yield* tools.lineup(unleased, { action: "resize", size: 1 });
+      expect(requests.at(-1)).toMatchObject({
+        path: "PUT /v1/roster",
+        body: { task_ids: seats, lineup_size: 1 },
+      });
+      expect(resized.factoryRoster.size).toBe(1);
       expect(seats).toHaveLength(1);
+      yield* ops.graphAction({
+        action: "set_lineup",
+        environmentId,
+        before: seats,
+        after: seats,
+        size: 6,
+      });
+      expect(requests.at(-1)).toMatchObject({
+        path: "PUT /v1/roster",
+        body: { lineup_size: 6 },
+      });
+      expect(lineupSize).toBe(6);
       for (const [action, state] of [
         ["promote", "ready"],
         ["park", "parked"],

@@ -167,23 +167,47 @@ function board(environmentId = a, needsYou: readonly FocusItem[] = []): FactoryO
     },
   };
 }
-it("uses the Factory seat order, including an empty lineup, and sends only task ids", () => {
-  const local = { ...DEFAULT_FACTORY_ROSTER_SETTINGS, locked: ["node:old"] };
-  const fromBoard = (lineup: string[]) =>
-    boardRoster(local, { ...board(), factoryBoard: { running: [], needsYou: [], lineup } });
-  const before = fromBoard(["second", "first"]);
-  const after = fromBoard([]);
+it("uses Factory lineup, queue pins, and lineup size from board.factoryBoard and sends only task ids", () => {
+  const local = {
+    ...DEFAULT_FACTORY_ROSTER_SETTINGS,
+    size: 2,
+    locked: ["node:old"],
+    queuePinned: ["node:stale"],
+  };
+  const fromBoard = (lineup: string[], queuePinned: string[] = [], lineupSize?: number) =>
+    boardRoster(local, {
+      ...board(),
+      factoryBoard: {
+        running: [],
+        needsYou: [],
+        lineup,
+        queuePinned,
+        ...(lineupSize !== undefined ? { lineupSize } : {}),
+      },
+    });
+  const before = fromBoard(["second", "first"], ["pin-a", "pin-b"], 6);
+  expect(before.locked).toEqual(["node:second", "node:first"]);
+  expect(before.queuePinned).toEqual(["node:pin-a", "node:pin-b"]);
+  expect(before.size).toBe(6);
+  const after = fromBoard([], ["pin-b"], 5);
   expect(after.locked).toEqual([]);
+  expect(after.queuePinned).toEqual(["node:pin-b"]);
+  expect(after.size).toBe(5);
   const edit = lineupChange(a, before, after);
   expect(edit).toEqual({
     environmentId: a,
     action: "set_lineup",
+    size: 5,
     before: ["second", "first"],
     after: [],
+    queuePinnedBefore: ["pin-a", "pin-b"],
+    queuePinnedAfter: ["pin-b"],
   });
   expect(matchesGraphAction(edit, { environmentId: a, nodeId: null })).toBe(true);
   expect(boardRoster(local, null).locked).toEqual([]);
+  expect(boardRoster(local, null).queuePinned).toEqual([]);
   expect(boardRoster(local, board()).locked).toEqual([]);
+  expect(boardRoster(local, board()).queuePinned).toEqual([]);
 });
 
 const live = (data = board()): FocusServer => ({
@@ -445,7 +469,13 @@ describe("Focus", () => {
     const local = live();
     const factory = live({
       ...board(b),
-      factoryBoard: { running: [], needsYou: [], lineup: ["first"] },
+      factoryBoard: {
+        running: [],
+        needsYou: [],
+        lineup: ["first"],
+        queuePinned: ["p1"],
+        lineupSize: 4,
+      },
     });
     const policy = { loadBalancingEnabled: true, loadBalancingWeights: { [a]: 100 } };
     const configs = new Map([[a, { environment: { alwaysOn: true } }]]);
@@ -454,7 +484,8 @@ describe("Focus", () => {
     const server = factoryRosterServer(servers, a)!;
     const saved = boardRoster(lineup, server.board);
     expect(saved.locked).toEqual(["node:first"]);
-    // Web and mobile both send seat edits to Factory, and never write seats to settings.
+    expect(saved.queuePinned).toEqual(["node:p1"]);
+    // Web and mobile send seats, queue pins, and lineup size to Factory, never to local settings.
     expect(rosterWrite(server.environmentId, saved, addToRoster(saved, "node:next"))).toEqual({
       kind: "lineup",
       input: {
@@ -464,10 +495,28 @@ describe("Focus", () => {
         after: ["first", "next"],
       },
     });
+    const pinned = pinToQueueTop(saved, "node:next");
+    expect(rosterWrite(server.environmentId, saved, pinned)).toEqual({
+      kind: "lineup",
+      input: {
+        action: "set_lineup",
+        environmentId: b,
+        before: ["first"],
+        after: ["first"],
+        queuePinnedBefore: ["p1"],
+        queuePinnedAfter: ["next", "p1"],
+      },
+    });
     const wider = resizeRoster(saved, 1);
     expect(rosterWrite(server.environmentId, saved, wider)).toEqual({
-      kind: "settings",
-      patch: { factoryRoster: { ...wider, locked: [] } },
+      kind: "lineup",
+      input: {
+        action: "set_lineup",
+        environmentId: b,
+        size: 5,
+        before: ["first"],
+        after: ["first"],
+      },
     });
 
     const cached = { ...factory, status: "stale" as const };
@@ -1861,6 +1910,222 @@ describe("Focus", () => {
         "next",
         "later",
       ]);
+    });
+
+    it("syncs queuePinned & lineup size across machines and surfaces pinned unstarted & waiting_human tasks above Working", () => {
+      const workingThread = { ...shell("work-thread", a), isFactory: true };
+      const waitingHumanThread = { ...shell("wh-thread", a), isFactory: true };
+      const unstartedSnapshot = {
+        id: "unstarted-1",
+        title: "Unstarted pinned task",
+        brief: "Start this first",
+        acceptance: null,
+        state: "unstarted" as const,
+        repo: "org/app",
+        priority: "p3" as const,
+        revision: 1,
+        autoStart: false,
+        starterTurn: null,
+        waitFor: null,
+        waitDeadlineAt: null,
+        sleepUntil: null,
+        sleepReason: null,
+        humanQuestion: null,
+        humanRecommended: null,
+        turnsTotal: 0,
+        turnsWarning: false,
+        nonMergeStreak: 0,
+        isEmergency: false,
+        incidentKey: null,
+        alarmState: "none" as const,
+        alarmFireAt: null,
+        emergencyDismissedAt: null,
+      };
+      const factoryStrip = {
+        ...board(a, [
+          {
+            ...item("wh-thread", "needs_human"),
+            id: "factory:wh-task",
+            source: "checkin" as const,
+          },
+        ]),
+        factoryBoard: {
+          needsYou: ["wh-task"],
+          running: ["work-task"],
+          lineup: [],
+          queuePinned: ["unstarted-1", "wh-task"],
+          lineupSize: 6,
+        },
+        board: {
+          emergencies: [],
+          needsYou: [],
+          running: [],
+          sleeping: [],
+          waitingRelease: [],
+          ready: [unstartedSnapshot],
+          providers: [],
+          founderOverrides: [],
+          turnsWarnings: [],
+        },
+        stages: [
+          { threadId: workingThread.id, stage: "working" as const, runId: null, updatedAt: now },
+        ],
+        taskLinks: [
+          {
+            ...link("work-thread", "p0"),
+            nodeId: "work-task",
+            domain: "factory" as const,
+            phase: "working" as const,
+          },
+          {
+            ...link("wh-thread", "p2"),
+            nodeId: "wh-task",
+            domain: "factory" as const,
+            phase: null,
+          },
+        ],
+        readyTasks: [ready("other-ready", "p0")],
+      };
+      // Machine B has completely stale local settings.json; boardRoster ignores local queuePinned/size.
+      const machineBLocal = {
+        size: 2,
+        locked: ["node:stale-seat"],
+        queuePinned: ["node:stale-pin"],
+        benched: [],
+        emptySlots: 0,
+      };
+      const hydrated = boardRoster(machineBLocal, factoryStrip);
+      expect(hydrated.size).toBe(6);
+      expect(hydrated.locked).toEqual([]);
+      expect(hydrated.queuePinned).toEqual(["node:unstarted-1", "node:wh-task"]);
+
+      const view = selectFocus({
+        servers: [live(factoryStrip)],
+        threads: [workingThread, waitingHumanThread],
+        roster: hydrated,
+        now,
+      });
+      expect(view.roster.size).toBe(6);
+      // Pinned waiting_human task moves to top of Queue rather than Blocked so it stays visible & unpinnable.
+      expect(view.shelves.blocked.rows).toEqual([]);
+      expect(view.shelves.waiting.rows.map((r) => r.rosterKey)).toEqual([
+        "node:unstarted-1",
+        "node:wh-task",
+        "node:work-task",
+        "node:other-ready",
+      ]);
+      expect(view.shelves.waiting.rows[0]).toMatchObject({
+        kind: "task",
+        nodeId: "unstarted-1",
+        badgeKind: "start",
+        queuePinned: true,
+      });
+      expect(view.shelves.waiting.rows[1]).toMatchObject({
+        kind: "thread",
+        rosterKey: "node:wh-task",
+        badgeKind: "needs_you",
+        queuePinned: true,
+      });
+      expect(view.shelves.waiting.rows[2]).toMatchObject({
+        kind: "thread",
+        rosterKey: "node:work-task",
+      });
+      expect(view.shelves.waiting.rows[2]?.queuePinned).toBeUndefined();
+    });
+
+    it("keeps pinned open tasks visible when their primary thread is settled or archived and skips parked pins on Fill", () => {
+      const settledThread = { ...shell("settled-pin", a), isFactory: true, settledAt: now };
+      const archivedThread = { ...shell("archived-pin", a), isFactory: true, archivedAt: now };
+      const parkedSnapshot = {
+        id: "parked-pin",
+        title: "Parked pinned task",
+        brief: null,
+        acceptance: null,
+        state: "parked" as const,
+        repo: "org/app",
+        priority: "p1" as const,
+        revision: 1,
+        autoStart: false,
+        starterTurn: null,
+        waitFor: null,
+        waitDeadlineAt: null,
+        sleepUntil: null,
+        sleepReason: null,
+        humanQuestion: null,
+        humanRecommended: null,
+        turnsTotal: 0,
+        turnsWarning: false,
+        nonMergeStreak: 0,
+        isEmergency: false,
+        incidentKey: null,
+        alarmState: "none" as const,
+        alarmFireAt: null,
+        emergencyDismissedAt: null,
+      };
+      const strip = {
+        ...board(a),
+        factoryBoard: {
+          needsYou: [],
+          running: [],
+          lineup: [],
+          queuePinned: ["parked-pin", "settled-task", "archived-task"],
+          lineupSize: 2,
+        },
+        board: {
+          emergencies: [],
+          needsYou: [],
+          running: [],
+          sleeping: [],
+          waitingRelease: [],
+          ready: [parkedSnapshot],
+          providers: [],
+          founderOverrides: [],
+          turnsWarnings: [],
+        },
+        taskLinks: [
+          {
+            ...link("settled-pin", "p2"),
+            nodeId: "settled-task",
+            domain: "factory" as const,
+            phase: null,
+          },
+          {
+            ...link("archived-pin", "p2"),
+            nodeId: "archived-task",
+            domain: "factory" as const,
+            phase: null,
+          },
+        ],
+        readyTasks: [ready("archived-task", "p2"), ready("open-next", "p2")],
+      };
+      const roster = boardRoster(DEFAULT_FACTORY_ROSTER_SETTINGS, strip);
+      const view = selectFocus({
+        servers: [live(strip)],
+        threads: [settledThread],
+        allThreads: [settledThread, archivedThread],
+        roster,
+        now,
+      });
+      expect(view.shelves.waiting.rows.map((row) => row.rosterKey)).toEqual([
+        "node:parked-pin",
+        "node:settled-task",
+        "node:archived-task",
+        "node:open-next",
+      ]);
+      expect(view.shelves.waiting.rows[0]).toMatchObject({
+        kind: "task",
+        parked: true,
+        queuePinned: true,
+      });
+      expect(view.shelves.waiting.rows[1]).toMatchObject({ kind: "thread", queuePinned: true });
+      expect(view.shelves.waiting.rows[2]).toMatchObject({
+        kind: "task",
+        nodeId: "archived-task",
+        queuePinned: true,
+      });
+      // Fill must skip parked pinned tasks (Factory rejects parked seats) and fill open tasks instead.
+      const filled = fillRoster(roster, view.shelves.waiting.rows);
+      expect(filled.locked).toEqual(["node:settled-task", "node:archived-task"]);
     });
 
     it.each([a, b])("fills a locked seat before its thread arrives on %s", (environmentId) => {

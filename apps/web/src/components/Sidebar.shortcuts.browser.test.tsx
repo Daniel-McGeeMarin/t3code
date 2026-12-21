@@ -1216,7 +1216,11 @@ it("allows only pinned queue rows to swap positions and lets any row fill an ope
   }));
   state.board = {
     ...board,
-    factoryBoard: factoryBoard(),
+    factoryBoard: {
+      ...factoryBoard(),
+      queuePinned: ["first", "second"],
+      lineupSize: 1,
+    },
     needsYou: [],
     activeSlots: { ...board.activeSlots, items: [] },
     readyTasks,
@@ -1224,11 +1228,11 @@ it("allows only pinned queue rows to swap positions and lets any row fill an ope
   await using screen = await openFocus(302, {
     settings: {
       factoryRoster: {
-        size: 1,
+        size: 8,
         emptySlots: 1,
         locked: [],
         benched: [],
-        queuePinned: ["node:first", "node:second"],
+        queuePinned: ["node:stale-local"],
       },
     },
     focusApi,
@@ -1258,14 +1262,19 @@ it("allows only pinned queue rows to swap positions and lets any row fill an ope
   await userEvent.dragAndDrop(task("second"), task("first"));
   await vi.waitFor(() => expect(order()).toEqual(["second", "first", "third", "fourth"]));
   await vi.waitFor(() =>
-    expect(preferences).toMatchObject([
-      { factoryRoster: { locked: [], queuePinned: ["node:second", "node:first"] } },
-    ]),
+    expect(state.actions.at(-1)).toMatchObject({
+      action: "set_lineup",
+      before: [],
+      after: [],
+      queuePinnedBefore: ["first", "second"],
+      queuePinnedAfter: ["second", "first"],
+    }),
   );
+  expect(preferences).toHaveLength(0);
   await userEvent.dragAndDrop(task("fourth"), lineupHeader());
   await expect.element(lineupHeader()).toHaveTextContent("Lineup1/1");
   expect(order()).toEqual(["second", "first", "third"]);
-  expect(preferences).toHaveLength(1);
+  expect(preferences).toHaveLength(0);
   await vi.waitFor(() =>
     expect(state.actions.at(-1)).toMatchObject({
       action: "set_lineup",
@@ -1273,6 +1282,144 @@ it("allows only pinned queue rows to swap positions and lets any row fill an ope
       after: ["fourth"],
     }),
   );
+});
+
+it("hydrates cross-machine queuePinned & lineupSize from factoryBoard and renders pinned unstarted & waiting_human tasks above Working", async () => {
+  const board = data();
+  const { focusApi, state } = graphApi();
+  const workingThread = {
+    ...threadWithHistory("working-q", 1),
+    title: "Working job",
+    isFactory: true,
+  };
+  const waitingHumanThread = {
+    ...threadWithHistory("wh-q", 1),
+    title: "Needs human job",
+    isFactory: true,
+  };
+  state.board = {
+    ...board,
+    incidents: [],
+    needsYou: [
+      {
+        id: "factory:wh-task",
+        environmentId,
+        threadId: waitingHumanThread.id,
+        title: "Needs human job",
+        source: "checkin",
+        revision: "1",
+        kind: "needs_human",
+        recommendation: "Approve the migration?",
+        consequenceOfDelay: "",
+        deadlineAt: null,
+        incidentId: null,
+        options: [{ id: "go", label: "Go", recommended: true, requireReason: false }],
+      },
+    ],
+    activeSlots: { ...board.activeSlots, items: [] },
+    stages: [{ threadId: workingThread.id, stage: "working", runId: null, updatedAt: focusTime }],
+    taskLinks: [
+      {
+        threadId: workingThread.id,
+        nodeId: "working-task",
+        domain: "factory",
+        priority: "p0",
+        mode: "ship",
+        phase: "working",
+      },
+      {
+        threadId: waitingHumanThread.id,
+        nodeId: "wh-task",
+        domain: "factory",
+        priority: "p2",
+        mode: "probe",
+        phase: null,
+      },
+    ],
+    readyTasks: [],
+    factoryBoard: {
+      needsYou: ["wh-task"],
+      running: ["working-task"],
+      lineup: [],
+      queuePinned: ["unstarted-pin", "wh-task"],
+      lineupSize: 6,
+    },
+    board: {
+      emergencies: [],
+      needsYou: [],
+      running: [],
+      sleeping: [],
+      waitingRelease: [],
+      ready: [
+        {
+          id: "unstarted-pin",
+          title: "Unstarted pinned task",
+          brief: "Kick off first",
+          acceptance: null,
+          state: "unstarted",
+          repo: "org/app",
+          priority: "p3",
+          revision: 1,
+          autoStart: false,
+          starterTurn: null,
+          waitFor: null,
+          waitDeadlineAt: null,
+          sleepUntil: null,
+          sleepReason: null,
+          humanQuestion: null,
+          humanRecommended: null,
+          turnsTotal: 0,
+          turnsWarning: false,
+          nonMergeStreak: 0,
+          isEmergency: false,
+          incidentKey: null,
+          alarmState: "none",
+          alarmFireAt: null,
+          emergencyDismissedAt: null,
+        },
+      ],
+      providers: [],
+      founderOverrides: [],
+      turnsWarnings: [],
+    },
+  };
+  await using screen = await openFocus(
+    302,
+    {
+      settings: {
+        factoryRoster: {
+          size: 2,
+          emptySlots: 0,
+          locked: ["node:stale"],
+          benched: [],
+          queuePinned: ["node:working-task"],
+        },
+      },
+      focusApi,
+    },
+    [workingThread, waitingHumanThread],
+  );
+  refresh();
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup0/6");
+  const queue = page.getByRole("button", { name: /^Queue.*\(3\)/ });
+  await queue.click();
+  await expect.element(queue).toHaveAttribute("aria-expanded", "true");
+  const queueRows = () =>
+    Array.from(screen.container.querySelectorAll<HTMLElement>("[data-queue-pinned]"), (el) => ({
+      pinned: el.dataset.queuePinned,
+      task: el.querySelector<HTMLElement>("[data-focus-task]")?.dataset.focusTask ?? null,
+      text: el.textContent?.trim() ?? "",
+    }));
+  await vi.waitFor(() => {
+    const rows = queueRows();
+    expect(rows).toHaveLength(3);
+    expect(rows[0]?.pinned).toBe("true");
+    expect(rows[0]?.task).toBe("unstarted-pin");
+    expect(rows[1]?.pinned).toBe("true");
+    expect(rows[1]?.text).toContain("Needs human job");
+    expect(rows[2]?.pinned).toBe("false");
+    expect(rows[2]?.text).toContain("Working job");
+  });
 });
 
 it("keeps four lineup members visible and exposes the other nine in Queue on demand", async () => {

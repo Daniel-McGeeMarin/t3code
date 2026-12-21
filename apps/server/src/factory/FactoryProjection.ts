@@ -353,6 +353,7 @@ export const read = Effect.fn("FactoryProjection.read")(function* (
   if (board) {
     for (const bucket of [
       board.tasks,
+      board.queuePinnedTasks,
       board.ready,
       board.running,
       board.sleeping,
