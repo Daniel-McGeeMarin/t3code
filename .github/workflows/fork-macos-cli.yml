@@ -1,0 +1,196 @@
+name: Fork macOS arm64 CLI Release
+
+on:
+  push:
+    branches: [fork]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional release tag (default: latest non-Android release)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: fork-macos-cli-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_macos_arm64_cli:
+    name: Build and attach macOS arm64 CLI
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      GH_REPO: ${{ github.repository }}
+      # Public client-side T3 Connect config (same values baked into upstream releases)
+      T3CODE_RELAY_URL: https://relay.t3.codes
+      T3CODE_CLERK_PUBLISHABLE_KEY: pk_live_Y2xlcmsudDMuY29kZXMk
+      T3CODE_CLERK_JWT_TEMPLATE: t3-relay
+      T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: hzxSgY2cH10sDU2r
+      T3CODE_TELEMETRY_CHANNEL: dev
+      T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
+    steps:
+      - name: Resolve manual release
+        if: github.event_name == 'workflow_dispatch'
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TAG" ]]; then
+            TAG="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+              --jq '.[] | select(.draft == false and (.tag_name | endswith("-android") | not)) | .tag_name' | sed -n '1p')"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ || "$TAG" == *-android ]]; then
+            echo "::error::Expected a non-Android release tag with a v prefix"
+            exit 1
+          fi
+          commit="$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)"
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Release $TAG must target a commit SHA"
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ steps.release.outputs.commit || github.sha }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Resolve Linux version for this push
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The workflows start together, but only the Linux run number names the release.
+          runs="repos/$GH_REPO/actions/workflows/fork-linux-release.yml/runs"
+          for attempt in {1..6}; do
+            number="$(gh api "$runs?branch=fork&event=push&head_sha=$GITHUB_SHA" \
+              --jq '.workflow_runs | map(.run_number) | max // empty')" || number=""
+            if [[ "$number" =~ ^[0-9]+$ ]]; then
+              base="$(tr -d '[:space:]' < .fork-base-version)"
+              echo "VERSION=$base-fork.$number" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Could not find the Linux release run for this push"
+          exit 1
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+
+      - name: Align package versions
+        run: node scripts/update-release-package-versions.ts "$VERSION"
+
+      - name: Cache resource monitor
+        id: rust_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor
+          key: fork-rust-darwin-arm64-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
+
+      - name: Setup Rust
+        if: steps.rust_cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin
+
+      - name: Build resource monitor
+        if: steps.rust_cache.outputs.cache-hit != 'true'
+        run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target aarch64-apple-darwin
+
+      - name: Stage resource monitor for CLI archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          target_dir="$RUNNER_TEMP/cli-resource-monitor/darwin-arm64"
+          mkdir -p "$target_dir"
+          cp native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor "$target_dir/t3-resource-monitor"
+
+      - name: Build JS bundle
+        run: vp run build:desktop:bundle
+
+      - name: Build CLI single-executable
+        run: node apps/server/scripts/cli.ts build-exe --verbose
+
+      - name: Build and smoke-test ad-hoc signed macOS arm64 CLI archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/build-cli-archive.ts \
+            --platform mac \
+            --arch arm64 \
+            --version "$VERSION" \
+            --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
+            --output-dir release-cli
+          node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "$VERSION"
+
+      - name: Wait for the matching Linux release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          commit="$(git rev-parse HEAD)"
+          for attempt in {1..41}; do
+            if target="$(gh release view "$tag" --json targetCommitish,isDraft \
+              --jq 'select(.isDraft == false) | .targetCommitish')" && [[ -n "$target" ]]; then
+              if [[ "$target" != "$commit" ]]; then
+                echo "::error::Release $tag targets a different commit"
+                exit 1
+              fi
+              echo "TAG=$tag" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            if [[ "$attempt" -lt 41 ]]; then
+              sleep 15
+            fi
+          done
+          echo "::error::Timed out waiting for $tag"
+          exit 1
+
+      - name: Attach macOS CLI and update checksums
+        working-directory: release-cli
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive="t3-$VERSION-darwin-arm64.tar.gz"
+          gh release download "$TAG" --pattern SHA256SUMS --output - > previous || \
+            gh release download "$TAG" --pattern SHA256SUMS.txt --output - > previous
+          test -s previous
+          awk -v archive="$archive" '$2 != archive' previous > SHA256SUMS
+          shasum -a 256 "$archive" >> SHA256SUMS
+          cp SHA256SUMS SHA256SUMS.txt
+
+          # Replace one manifest at a time so cancellation cannot remove both.
+          for file in "$archive" SHA256SUMS SHA256SUMS.txt; do
+            for attempt in 1 2 3; do
+              if gh release upload "$TAG" "$file" --clobber; then
+                break
+              fi
+              if [[ "$attempt" -eq 3 ]]; then
+                echo "::error::Failed to upload $file after 3 attempts"
+                exit 1
+              fi
+              sleep $((attempt * 5))
+            done
+          done

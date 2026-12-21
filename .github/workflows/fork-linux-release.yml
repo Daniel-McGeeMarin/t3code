@@ -1,4 +1,4 @@
-name: Fork Linux AppImage and CLI Release
+name: Fork Linux AppImage Release
 
 on:
   push:
@@ -12,7 +12,7 @@ on:
         default: ""
 
 permissions:
-  contents: read
+  contents: write
   actions: read
 
 concurrency:
@@ -20,43 +20,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  resolve_version:
-    name: Resolve fork release version
-    runs-on: ubuntu-latest
-    outputs:
-      base: ${{ steps.version.outputs.base }}
-      version: ${{ steps.version.outputs.version }}
-      tag: ${{ steps.version.outputs.tag }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: .fork-base-version
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - id: version
-        shell: bash
-        env:
-          RELEASE_VERSION: ${{ inputs.release_version }}
-        run: |
-          set -euo pipefail
-          base_version="$(tr -d '[:space:]' < .fork-base-version)"
-          version="${RELEASE_VERSION:-${base_version}-fork.${GITHUB_RUN_NUMBER}}"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Expected a release version without a v prefix"
-            exit 1
-          fi
-          echo "base=${base_version}" >> "$GITHUB_OUTPUT"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
-
   build_linux_appimage:
-    name: Build Linux x64 AppImage and CLI
-    needs: [resolve_version]
+    name: Build and publish Linux x64 AppImage and CLI
     runs-on: graphide-large
     timeout-minutes: 45
-    env: &build_env
-      VERSION: ${{ needs.resolve_version.outputs.version }}
+    env:
       # Public client-side T3 Connect config (same values baked into upstream releases)
       T3CODE_RELAY_URL: https://relay.t3.codes
       T3CODE_CLERK_PUBLISHABLE_KEY: pk_live_Y2xlcmsudDMuY29kZXMk
@@ -77,8 +45,22 @@ jobs:
           git sparse-checkout set --no-cone '/*' '!/.repos/'
           git -c checkout.workers=0 checkout --detach FETCH_HEAD
 
-      - &setup_dependencies
-        name: Setup dependencies
+      - name: Resolve fork release version
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          base_version="$(tr -d '[:space:]' < .fork-base-version)"
+          version="${RELEASE_VERSION:-${base_version}-fork.${GITHUB_RUN_NUMBER}}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Expected a release version without a v prefix"
+            exit 1
+          fi
+          echo "BASE_VERSION=$base_version" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
           install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
@@ -100,8 +82,7 @@ jobs:
           (cd apps/server && vp test run src/cloud/pinnedRuntime.test.ts src/cloud/selfUpdate.test.ts src/cli/update.test.ts)
           vp test run scripts/install.test.ts scripts/build-npm-launcher.test.ts
 
-      - &align_versions
-        name: Align package versions
+      - name: Align package versions
         run: node scripts/update-release-package-versions.ts "$VERSION"
 
       - name: Install Linux desktop build libraries
@@ -219,135 +200,17 @@ jobs:
           path: ${{ steps.stage_pnpm.outputs.dir }}
           key: ${{ steps.stage_pnpm.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Prepare release payload
+      - name: Prepare release payload and checksums
         shell: bash
         run: |
           set -euo pipefail
-          appimage="$(ls release/*.AppImage | head -n 1)"
-          if [[ -z "$appimage" || ! -f "$appimage" ]]; then
-            echo "AppImage not found in release/" >&2
-            ls -la release/ || true
-            exit 1
-          fi
-          cli_archive="$(ls release-cli/t3-*-linux-x64.tar.gz | head -n 1)"
-          if [[ -z "$cli_archive" || ! -f "$cli_archive" ]]; then
-            echo "CLI archive not found in release-cli/" >&2
-            ls -la release-cli/ || true
-            exit 1
-          fi
-          mkdir -p release-publish
-          cp "$appimage" release-publish/T3-Code-x86_64.AppImage
-          cp "$cli_archive" "release-publish/$(basename "$cli_archive")"
-          cp "$cli_archive" release-publish/t3-linux-x64.tar.gz
-          if [[ -f release/latest-linux.yml ]]; then
-            cp release/latest-linux.yml release-publish/latest-linux.yml
-          fi
-          ls -lh release-publish/
-
-      - name: Upload Linux AppImage artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-fork-appimage
-          path: release-publish/*
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-
-  build_macos_arm64_cli:
-    name: Build macOS arm64 CLI
-    needs: [resolve_version]
-    runs-on: macos-latest
-    timeout-minutes: 45
-    env: *build_env
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: |
-            /*
-            !/.repos/
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-
-      - *setup_dependencies
-      - *align_versions
-
-      - name: Cache resource monitor
-        id: rust_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor
-          key: fork-rust-darwin-arm64-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
-
-      - name: Setup Rust
-        if: steps.rust_cache.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: stable
-          targets: aarch64-apple-darwin
-
-      - name: Build resource monitor
-        if: steps.rust_cache.outputs.cache-hit != 'true'
-        run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target aarch64-apple-darwin
-
-      - name: Stage resource monitor for CLI archive
-        shell: bash
-        run: |
-          set -euo pipefail
-          target_dir="$RUNNER_TEMP/cli-resource-monitor/darwin-arm64"
-          mkdir -p "$target_dir"
-          cp native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor "$target_dir/t3-resource-monitor"
-
-      - name: Build JS bundle
-        run: vp run build:desktop:bundle
-
-      - name: Build CLI single-executable
-        run: node apps/server/scripts/cli.ts build-exe --verbose
-
-      - name: Build and smoke-test ad-hoc signed macOS arm64 CLI archive
-        shell: bash
-        run: |
-          set -euo pipefail
-          node scripts/build-cli-archive.ts \
-            --platform mac \
-            --arch arm64 \
-            --version "$VERSION" \
-            --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
-            --output-dir release-cli
-          node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "$VERSION"
-
-      - name: Upload macOS arm64 CLI artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: cli-darwin-arm64
-          path: release-cli/t3-*-darwin-arm64.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-
-  publish_release:
-    name: Publish fork release
-    needs: [resolve_version, build_linux_appimage]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - name: Download Linux release files
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: linux-fork-appimage
-          path: release-publish
-
-      - name: Generate release checksums
-        working-directory: release-publish
-        shell: bash
-        env:
-          VERSION: ${{ needs.resolve_version.outputs.version }}
-        run: |
-          set -euo pipefail
-          files=(T3-Code-x86_64.AppImage "t3-$VERSION-linux-x64.tar.gz" t3-linux-x64.tar.gz)
-          sha256sum "${files[@]}" > SHA256SUMS
+          archive="t3-$VERSION-linux-x64.tar.gz"
+          mkdir release-publish
+          cp release/*.AppImage release-publish/T3-Code-x86_64.AppImage
+          cp release/latest-linux.yml "release-cli/$archive" release-publish/
+          cd release-publish
+          cp "$archive" t3-linux-x64.tar.gz
+          sha256sum T3-Code-x86_64.AppImage "$archive" t3-linux-x64.tar.gz > SHA256SUMS
           cp SHA256SUMS SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -356,12 +219,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="${{ needs.resolve_version.outputs.tag }}"
-          notes="Fork build on upstream v${{ needs.resolve_version.outputs.base }} (commit ${GITHUB_SHA:0:8})."
+          tag="v$VERSION"
+          notes="Fork build on upstream v$BASE_VERSION (commit ${GITHUB_SHA:0:8})."
 
           publish_once() {
-            if gh release view "$tag" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-              gh release upload "$tag" release-publish/* --repo "${GITHUB_REPOSITORY}" --clobber
+            local release
+            if release="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json targetCommitish,isDraft)"; then
+              if [[ "$(jq -r .targetCommitish <<< "$release")" != "$GITHUB_SHA" ]]; then
+                echo "::error::Release $tag already targets a different commit"
+                return 1
+              fi
+              gh release upload "$tag" release-publish/* --repo "$GITHUB_REPOSITORY" --clobber || return 1
+              # A failed create can leave a draft with only some assets uploaded.
+              if [[ "$(jq -r .isDraft <<< "$release")" == true ]]; then
+                gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
+              fi
             else
               gh release create "$tag" release-publish/* \
                 --repo "${GITHUB_REPOSITORY}" \
@@ -381,60 +253,4 @@ jobs:
           done
 
           echo "::error::Release publication failed after 3 attempts" >&2
-          exit 1
-
-  publish_macos_cli:
-    name: Attach macOS arm64 CLI to release
-    needs: [resolve_version, publish_release, build_macos_arm64_cli]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - name: Download Linux release files
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: linux-fork-appimage
-          path: release-publish
-
-      - name: Download macOS CLI archive
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: cli-darwin-arm64
-          path: release-publish
-
-      - name: Update release checksums with macOS CLI
-        working-directory: release-publish
-        shell: bash
-        env:
-          VERSION: ${{ needs.resolve_version.outputs.version }}
-        run: |
-          set -euo pipefail
-          files=(T3-Code-x86_64.AppImage "t3-$VERSION-linux-x64.tar.gz" t3-linux-x64.tar.gz "t3-$VERSION-darwin-arm64.tar.gz")
-          sha256sum "${files[@]}" > SHA256SUMS
-          cp SHA256SUMS SHA256SUMS.txt
-
-      - name: Upload macOS CLI and updated checksums
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.resolve_version.outputs.version }}
-        run: |
-          set -euo pipefail
-          tag="${{ needs.resolve_version.outputs.tag }}"
-          for attempt in 1 2 3; do
-            if gh release upload "$tag" \
-              "release-publish/t3-$VERSION-darwin-arm64.tar.gz" \
-              release-publish/SHA256SUMS \
-              release-publish/SHA256SUMS.txt \
-              --repo "${GITHUB_REPOSITORY}" \
-              --clobber; then
-              exit 0
-            fi
-            if [[ "$attempt" -lt 3 ]]; then
-              sleep $((attempt * 5))
-            fi
-          done
-
-          echo "::error::macOS CLI release upload failed after 3 attempts" >&2
           exit 1
