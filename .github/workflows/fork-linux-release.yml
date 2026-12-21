@@ -327,8 +327,7 @@ jobs:
 
   publish_release:
     name: Publish fork release
-    needs: [resolve_version, build_linux_appimage, build_macos_arm64_cli]
-    if: ${{ !cancelled() && needs.resolve_version.result == 'success' && needs.build_linux_appimage.result == 'success' && (needs.build_macos_arm64_cli.result == 'success' || needs.build_macos_arm64_cli.result == 'cancelled') }}
+    needs: [resolve_version, build_linux_appimage]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -340,13 +339,6 @@ jobs:
           name: linux-fork-appimage
           path: release-publish
 
-      - name: Download macOS CLI archive
-        if: ${{ needs.build_macos_arm64_cli.result == 'success' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: cli-darwin-arm64
-          path: release-publish
-
       - name: Generate release checksums
         working-directory: release-publish
         shell: bash
@@ -355,11 +347,6 @@ jobs:
         run: |
           set -euo pipefail
           files=(T3-Code-x86_64.AppImage "t3-$VERSION-linux-x64.tar.gz" t3-linux-x64.tar.gz)
-          if [[ -f "t3-$VERSION-darwin-arm64.tar.gz" ]]; then
-            files+=("t3-$VERSION-darwin-arm64.tar.gz")
-          else
-            echo "::warning::macOS arm64 CLI archive missing (runner cancelled); publishing Linux assets only." >&2
-          fi
           sha256sum "${files[@]}" > SHA256SUMS
           cp SHA256SUMS SHA256SUMS.txt
 
@@ -394,4 +381,60 @@ jobs:
           done
 
           echo "::error::Release publication failed after 3 attempts" >&2
+          exit 1
+
+  publish_macos_cli:
+    name: Attach macOS arm64 CLI to release
+    needs: [resolve_version, publish_release, build_macos_arm64_cli]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download Linux release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-fork-appimage
+          path: release-publish
+
+      - name: Download macOS CLI archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-darwin-arm64
+          path: release-publish
+
+      - name: Update release checksums with macOS CLI
+        working-directory: release-publish
+        shell: bash
+        env:
+          VERSION: ${{ needs.resolve_version.outputs.version }}
+        run: |
+          set -euo pipefail
+          files=(T3-Code-x86_64.AppImage "t3-$VERSION-linux-x64.tar.gz" t3-linux-x64.tar.gz "t3-$VERSION-darwin-arm64.tar.gz")
+          sha256sum "${files[@]}" > SHA256SUMS
+          cp SHA256SUMS SHA256SUMS.txt
+
+      - name: Upload macOS CLI and updated checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.resolve_version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="${{ needs.resolve_version.outputs.tag }}"
+          for attempt in 1 2 3; do
+            if gh release upload "$tag" \
+              "release-publish/t3-$VERSION-darwin-arm64.tar.gz" \
+              release-publish/SHA256SUMS \
+              release-publish/SHA256SUMS.txt \
+              --repo "${GITHUB_REPOSITORY}" \
+              --clobber; then
+              exit 0
+            fi
+            if [[ "$attempt" -lt 3 ]]; then
+              sleep $((attempt * 5))
+            fi
+          done
+
+          echo "::error::macOS CLI release upload failed after 3 attempts" >&2
           exit 1
