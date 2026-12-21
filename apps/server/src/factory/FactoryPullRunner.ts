@@ -3,12 +3,17 @@ import * as Deferred from "effect/Deferred";
 import * as Schema from "effect/Schema";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import {
-  EnvironmentId,
-  ProviderInstanceId,
   CommandId,
+  EnvironmentId,
   MessageId,
+  ModelSelection,
+  ProjectId,
+  ProviderInstanceId,
+  type ProviderOptionSelections,
   RunId,
+  type ServerSettings,
   ThreadId,
+  resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -21,6 +26,7 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import type { OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as ServerConfig from "../config.ts";
 import { digest } from "./BoardProjection.ts";
 import { insertClaim, turnHeader } from "./FactoryClaims.ts";
@@ -91,12 +97,121 @@ const turnMessage = (b: Binding, claim: Claim) => {
   };
 };
 
-const selection = (hint: Claim["provider_hint"]) => {
-  if (!hint) return Effect.undefined;
-  const match = /^([^:/\s]+)[:/]([^\s]+)$/u.exec(hint);
-  return match
-    ? Effect.succeed({ instanceId: ProviderInstanceId.make(match[1]!), model: match[2]! })
-    : Effect.fail(invalid("Invalid Factory provider and model hint."));
+const CODEX_INSTANCE_ID = ProviderInstanceId.make("codex");
+const EMERGENCY_CODEX_MODEL = "gpt-6.3-astra";
+const decodeModelSelectionJson = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
+
+const emergencyOptionsByDriver = {
+  codex: [
+    { id: "reasoningEffort", value: "high" },
+    { id: "serviceTier", value: "priority" },
+  ],
+  claudeAgent: [{ id: "effort", value: "high" }],
+  antigravity: [{ id: "thought_level", value: "high" }],
+} satisfies Record<"codex" | "claudeAgent" | "antigravity", ProviderOptionSelections>;
+
+const isEmergencyClaim = (claim: Pick<Claim, "turn" | "task">): boolean =>
+  claim.turn.role === "emergency" || claim.task.is_emergency === true;
+
+const resolveDriver = (
+  instanceId: ProviderInstanceId,
+  settings?: Pick<ServerSettings, "providerInstances">,
+): string => settings?.providerInstances[instanceId]?.driver ?? String(instanceId);
+
+const isCodexEnabled = (
+  settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides"> | undefined,
+  projectId: ProjectId | null,
+): boolean =>
+  settings !== undefined &&
+  resolveDriver(CODEX_INSTANCE_ID, settings) === "codex" &&
+  resolveProjectProviderInstanceEnabled(settings, projectId, CODEX_INSTANCE_ID);
+
+const withOption = (
+  options: ProviderOptionSelections | undefined,
+  id: string,
+  value: string,
+): ProviderOptionSelections => [
+  ...(options ?? []).filter((option) => option.id !== id),
+  { id, value },
+];
+
+const withoutPriorityForNormalCodex = (
+  modelSelection: ModelSelection,
+  settings?: Pick<ServerSettings, "providerInstances">,
+): ModelSelection =>
+  resolveDriver(modelSelection.instanceId, settings) === "codex"
+    ? { ...modelSelection, options: withOption(modelSelection.options, "serviceTier", "default") }
+    : modelSelection;
+
+const selection = (
+  claim: Pick<Claim, "provider_hint" | "turn" | "task">,
+  context?: {
+    readonly settings?: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">;
+    readonly projectId?: ProjectId | null;
+    readonly inherited?: ModelSelection;
+  },
+): Effect.Effect<ModelSelection | undefined, FactoryError> => {
+  const emergency = isEmergencyClaim(claim);
+  if (!claim.provider_hint) {
+    const projectId = context?.projectId ?? null;
+    if (emergency) {
+      if (isCodexEnabled(context?.settings, projectId)) {
+        return Effect.succeed({
+          instanceId: CODEX_INSTANCE_ID,
+          model: EMERGENCY_CODEX_MODEL,
+          options: emergencyOptionsByDriver.codex,
+        });
+      }
+      if (
+        context?.inherited &&
+        context.settings &&
+        resolveDriver(context.inherited.instanceId, context.settings) === "codex" &&
+        resolveProjectProviderInstanceEnabled(
+          context.settings,
+          projectId,
+          context.inherited.instanceId,
+        )
+      ) {
+        return Effect.succeed({
+          instanceId: context.inherited.instanceId,
+          model: EMERGENCY_CODEX_MODEL,
+          options: emergencyOptionsByDriver.codex,
+        });
+      }
+      return Effect.undefined;
+    }
+    if (
+      context?.inherited &&
+      resolveDriver(context.inherited.instanceId, context.settings) === "codex"
+    ) {
+      return Effect.succeed(withoutPriorityForNormalCodex(context.inherited, context.settings));
+    }
+    return Effect.undefined;
+  }
+  const match = /^([^:/\s]+)[:/]([^\s]+)$/u.exec(claim.provider_hint);
+  if (!match) return Effect.fail(invalid("Invalid Factory provider and model hint."));
+  const instanceId = ProviderInstanceId.make(match[1]!);
+  const driver = resolveDriver(instanceId, context?.settings);
+  if (emergency) {
+    if (driver === "codex") {
+      return Effect.succeed({
+        instanceId,
+        model: EMERGENCY_CODEX_MODEL,
+        options: emergencyOptionsByDriver.codex,
+      });
+    }
+    const options = Object.hasOwn(emergencyOptionsByDriver, driver)
+      ? emergencyOptionsByDriver[driver as keyof typeof emergencyOptionsByDriver]
+      : undefined;
+    return Effect.succeed({
+      instanceId,
+      model: match[2]!,
+      ...(options ? { options } : {}),
+    });
+  }
+  return Effect.succeed(
+    withoutPriorityForNormalCodex({ instanceId, model: match[2]! }, context?.settings),
+  );
 };
 
 export const makeLauncher = Effect.gen(function* () {
@@ -106,7 +221,7 @@ export const makeLauncher = Effect.gen(function* () {
     const lease = yield* readClaim(b);
     const { task, previous_attempt } = lease;
     const workspace = task.repo?.split("/").at(-1) ?? "";
-    const { launchOptions } = yield* defaults({
+    const { launchOptions, settings } = yield* defaults({
       workspace,
       requireWorkspace: Boolean(workspace),
       previousThreadId: undefined,
@@ -140,7 +255,11 @@ export const makeLauncher = Effect.gen(function* () {
           }),
         )
       : launchOptions.workspaceStrategy;
-    const providerSelection = yield* selection(lease.provider_hint);
+    const providerSelection = yield* selection(lease, {
+      settings,
+      projectId: launchOptions.projectId,
+      inherited: launchOptions.modelSelection,
+    });
     yield* launch.launch({
       ...launchOptions,
       commandId,
@@ -163,6 +282,7 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
   const { client, identity } = factory;
   const { observe, live } = yield* Progress.make;
   const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const settingsService = yield* Effect.serviceOption(ServerSettingsService);
   const pruner = Option.isSome(config)
     ? yield* WorktreePruner.make(config.value.worktreesDir).pipe(
         Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer)),
@@ -317,7 +437,33 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
           yield* factory.checkOwner;
           const claim = yield* readClaim(b);
           if (claim.previousRunOrdinal !== undefined) {
-            const modelSelection = yield* selection(claim.provider_hint);
+            const currentSettings = Option.isSome(settingsService)
+              ? yield* settingsService.value.getSettings.pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new FactoryError({
+                        status: 503,
+                        cause,
+                        message: "Could not read launch settings.",
+                      }),
+                  ),
+                )
+              : undefined;
+            const [threadRow] = yield* sql<{
+              project_id: string | null;
+              model_selection_json: string | null;
+            }>`
+              SELECT project_id, json_extract(payload_json, '$.modelSelection') model_selection_json
+              FROM orchestration_v2_projection_threads
+              WHERE thread_id=${b.thread_id} AND deleted_at IS NULL`;
+            const inherited = Option.getOrUndefined(
+              decodeModelSelectionJson(threadRow?.model_selection_json),
+            );
+            const modelSelection = yield* selection(claim, {
+              ...(currentSettings ? { settings: currentSettings } : {}),
+              projectId: threadRow?.project_id ? ProjectId.make(threadRow.project_id) : null,
+              ...(inherited ? { inherited } : {}),
+            });
             const message = turnMessage(b, claim);
             yield* dispatch({
               type: "message.dispatch",
