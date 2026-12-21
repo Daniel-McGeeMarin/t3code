@@ -4,2814 +4,2952 @@
  */
 
 export interface paths {
-    "/v1/agents/config": {
-        get: operations["getAgentConfig"];
-        put: operations["updateAgentConfig"];
+  "/v1/agents/config": {
+    get: operations["getAgentConfig"];
+    put: operations["updateAgentConfig"];
+  };
+  "/v1/tasks": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/tasks": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** @description Search engineering tasks. Trash is hidden unless state=trashed or include_trashed=true. Cursor is opaque and bound to filters. */
-        get: operations["listTasks"];
-        put?: never;
-        /** @description Create work. Replay the existing open task for the same source_kind and source_key. */
-        post: operations["createTask"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    /** @description Search engineering tasks. Trash is hidden unless state=trashed or include_trashed=true. Cursor is opaque and bound to filters. */
+    get: operations["listTasks"];
+    put?: never;
+    /** @description Create work. Replay the existing open task for the same source_kind and source_key. */
+    post: operations["createTask"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tasks/batch": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/tasks/batch": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** @description Personal Check-In reads only these IDs. Missing IDs are explicit. Folded legacy IDs resolve through coalesced_into, and their surviving tasks are included in items, even after the survivor is done. */
-        get: operations["batchTasks"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    /** @description Personal Check-In reads only these IDs. Missing IDs are explicit. Folded legacy IDs resolve through coalesced_into, and their surviving tasks are included in items, even after the survivor is done. */
+    get: operations["batchTasks"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tasks/{id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    "/v1/tasks/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        /** @description Read the current task snapshot. */
-        get: operations["getTask"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** @description Apply supplied fields only. Reject incomplete admitted orders and lane changes during a lease. */
-        patch: operations["editTask"];
-        trace?: never;
+    /** @description Read the current task snapshot. */
+    get: operations["getTask"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /** @description Apply supplied fields only. Reject incomplete admitted orders and lane changes during a lease. */
+    patch: operations["editTask"];
+    trace?: never;
+  };
+  "/v1/tasks/{id}/transition": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    "/v1/tasks/{id}/transition": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Trashing requires a reason, revokes the lease and retires pending delivery. Restore only to parked or unstarted. Restore returns 409 if another task owns the source or cause. Done is terminal. Shipped dispositions require a reason. With a reason, the closed, superseded and waived outcomes immediately revoke a live lease. An adopted merge requires a verified pr_url. */
-        post: operations["transitionTask"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    /** @description Trashing requires a reason, revokes the lease and retires pending delivery. Restore only to parked or unstarted. Restore returns 409 if another task owns the source or cause. Done is terminal. Shipped dispositions require a reason. With a reason, the closed, superseded and waived outcomes immediately revoke a live lease. An adopted merge requires a verified pr_url. */
+    post: operations["transitionTask"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tasks/{id}/dependencies": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    "/v1/tasks/{id}/dependencies": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        /** @description Replace incoming blockers under the DAG lock. Only merged dependencies automatically unblock work. */
-        put: operations["setDependencies"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    /** @description Replace incoming blockers under the DAG lock. Only merged dependencies automatically unblock work. */
+    put: operations["setDependencies"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tasks/{id}/notes": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    "/v1/tasks/{id}/notes": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        /** @description Read notes in insertion order. */
-        get: operations["listNotes"];
-        put?: never;
-        /** @description Append a report, decision or evidence. Derive author from caller. */
-        post: operations["appendNote"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    /** @description Read notes in insertion order. */
+    get: operations["listNotes"];
+    put?: never;
+    /** @description Append a report, decision or evidence. Derive author from caller. */
+    post: operations["appendNote"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/intake/machine": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/intake/machine": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Authenticated producer intake. Deduplicate by active source, coalesce by repo and cause, append evidence. Admit only complete classified orders. */
-        post: operations["machineIntake"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    /** @description Authenticated producer intake. Deduplicate by active source, coalesce by repo and cause, append evidence. Admit only complete classified orders. */
+    post: operations["machineIntake"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/leases/claim": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/leases/claim": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description T3 pulls one runnable task. Lock global pool capacity and create launch_pending atomically. Replay the same claim_id within the boot. When task_id is supplied, claim only that runnable task and return 204 when it is blocked, unavailable, globally full, reserve-limited or its lane is paused. */
-        post: operations["claimLease"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    /** @description T3 pulls one runnable task. Lock global pool capacity and create launch_pending atomically. Replay the same claim_id within the boot. When task_id is supplied, claim only that runnable task and return 204 when it is blocked, unavailable, globally full, reserve-limited or its lane is paused. */
+    post: operations["claimLease"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/leases/{id}/heartbeat": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    "/v1/leases/{id}/heartbeat": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Lease ID in path. First heartbeat acknowledges launch. Aggregate every 45 to 60 seconds. Process each sequence once. */
-        post: operations["heartbeat"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    /** @description Lease ID in path. First heartbeat acknowledges launch. Aggregate every 45 to 60 seconds. Process each sequence once. */
+    post: operations["heartbeat"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/leases/{id}/validate": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    "/v1/leases/{id}/validate": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Require live current ownership before every restart continuation. Fail closed on errors. Does not renew. */
-        post: operations["validateLease"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    /** @description Require live current ownership before every restart continuation. Fail closed on errors. Does not renew. */
+    post: operations["validateLease"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/leases/{leaseId}/revoke": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        leaseId: components["schemas"]["Text"];
+      };
+      cookie?: never;
     };
-    "/v1/leases/{leaseId}/revoke": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                leaseId: components["schemas"]["Text"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * @description Operator only. Match the lease, task revision and fencing token. Request cancellation.
-         *     A running worker retains its slot until a confirmed stop. An operator may explicitly
-         *     fence an uncertain Auto worker using the current revision and reason. Never revoke a replacement lease.
-         */
-        post: operations["revokeLease"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    /**
+     * @description Operator only. Match the lease, task revision and fencing token. Request cancellation.
+     *     A running worker retains its slot until a confirmed stop. An operator may explicitly
+     *     fence an uncertain Auto worker using the current revision and reason. Never revoke a replacement lease.
+     */
+    post: operations["revokeLease"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/environments/{id}/reconcile": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    "/v1/environments/{id}/reconcile": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Compare complete local inventory with durable leases. Fence older boots and preserve uncertain attempts until reconciliation. */
-        post: operations["reconcileEnvironment"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    /** @description Compare complete local inventory with durable leases. Fence older boots and preserve uncertain attempts until reconciliation. */
+    post: operations["reconcileEnvironment"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tasks/{id}/deliveries/intent": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    "/v1/tasks/{id}/deliveries/intent": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Before push, PR creation or enqueue. Persist one immutable tuple per attempt. Replay identical requests. */
-        post: operations["registerIntent"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    /** @description Before push, PR creation or enqueue. Persist one immutable tuple per attempt. Replay identical requests. */
+    post: operations["registerIntent"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tasks/{id}/ship": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    "/v1/tasks/{id}/ship": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Check intent and GitHub PR, durably accept reconciliation and settle worker atomically. Replay the original receipt even after merge. */
-        post: operations["ship"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    /** @description Check intent and GitHub PR, durably accept reconciliation and settle worker atomically. Replay the original receipt even after merge. */
+    post: operations["ship"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tasks/{id}/priority-floor": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    "/v1/tasks/{id}/priority-floor": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Personal Check-In writes its aggregate floor. Null clears it. Most urgent of priority and floor wins. */
-        post: operations["setPriorityFloor"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    /** @description Personal Check-In writes its aggregate floor. Null clears it. Most urgent of priority and floor wins. */
+    post: operations["setPriorityFloor"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/lanes/{lane}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        lane: components["parameters"]["Lane"];
+      };
+      cookie?: never;
     };
-    "/v1/lanes/{lane}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                lane: components["parameters"]["Lane"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** @description Operator only. Zero pauses new claims. Existing leases continue, and positive lane values do not impose a separate worker cap. */
-        patch: operations["configureLane"];
-        trace?: never;
+    get?: never;
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /** @description Operator only. Zero pauses new claims. Existing leases continue, and positive lane values do not impose a separate worker cap. */
+    patch: operations["configureLane"];
+    trace?: never;
+  };
+  "/v1/pool": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/pool": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** @description Operator only. Update the global worker pool and reserved repair capacity with optimistic concurrency. */
-        patch: operations["configurePool"];
-        trace?: never;
+    get?: never;
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /** @description Operator only. Update the global worker pool and reserved repair capacity with optimistic concurrency. */
+    patch: operations["configurePool"];
+    trace?: never;
+  };
+  "/v1/lineup": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/lineup": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /** @description Operator only. Replace ordered human focus seats, starting at seat one. Seats reserve no worker capacity. */
-        put: operations["setLineup"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    /** @description Operator only. Replace ordered human focus seats, starting at seat one. Seats reserve no worker capacity. */
+    put: operations["setLineup"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/lineup/history": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/lineup/history": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** @description Read lineup history ordered by the most recent task or lineup change. Active lineup rows are hidden unless include_active=true. Trashed tasks remain available through their history rows. */
-        get: operations["getLineupHistory"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    /** @description Read lineup history ordered by the most recent task or lineup change. Active lineup rows are hidden unless include_active=true. Trashed tasks remain available through their history rows. */
+    get: operations["getLineupHistory"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/board": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/board": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** @description Server computes blockers and runnable counts. Needs You orders escalations first. factoryRunning includes all running tasks. */
-        get: operations["getBoard"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    /** @description Server computes blockers and runnable counts. Needs You orders escalations first. factoryRunning includes all running tasks. */
+    get: operations["getBoard"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/graph": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/graph": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** @description Hide trashed tasks and their edges unless include_trashed=true or state=trashed. Edges point from prerequisite to dependent. */
-        get: operations["getGraph"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    /** @description Hide trashed tasks and their edges unless include_trashed=true or state=trashed. Edges point from prerequisite to dependent. */
+    get: operations["getGraph"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/health/factory": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/health/factory": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** @description Operational warnings and rates. Missing samples are null. Rates are fractions. */
-        get: operations["getFactoryHealth"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    /** @description Operational warnings and rates. Missing samples are null. Rates are fractions. */
+    get: operations["getFactoryHealth"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/webhooks/outbound/{id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/webhooks/outbound/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /** @description Operator registration or replacement of a signed subscriber. */
-        put: operations["putOutboundWebhook"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    /** @description Operator registration or replacement of a signed subscriber. */
+    put: operations["putOutboundWebhook"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/webhooks/mq": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/webhooks/mq": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Verify MQ v1 signed raw bytes and persist before acknowledging. Keep unmatched events for later correlation. Persist unknown kinds without applying them. Decode known kinds as MQEvent. */
-        post: operations["receiveMQEvent"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    /** @description Verify MQ v1 signed raw bytes and persist before acknowledging. Keep unmatched events for later correlation. Persist unknown kinds without applying them. Decode known kinds as MQEvent. */
+    post: operations["receiveMQEvent"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/turns/{turnId}/end": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/turns/{turnId}/end": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["endTurn"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    post: operations["endTurn"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tasks/{id}/reply": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/tasks/{id}/reply": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["replyTask"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    post: operations["replyTask"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tasks/{id}/wake": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/tasks/{id}/wake": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["wakeTask"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    post: operations["wakeTask"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tasks/{id}/intervene": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/tasks/{id}/intervene": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["interveneTask"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    post: operations["interveneTask"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/events/release": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/events/release": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["releaseEvent"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    post: operations["releaseEvent"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/intake/emergency": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/intake/emergency": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["emergencyIntake"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    post: operations["emergencyIntake"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/intake/retract": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/intake/retract": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["retractEmergency"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    post: operations["retractEmergency"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tasks/{id}/alarm": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/tasks/{id}/alarm": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["alarmTask"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    post: operations["alarmTask"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tasks/{id}/emergency/dismiss": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/tasks/{id}/emergency/dismiss": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["dismissEmergency"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    post: operations["dismissEmergency"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/providers": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/providers": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["listProviders"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get: operations["listProviders"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/providers/{id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/providers/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["providerAction"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    post: operations["providerAction"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/founder-overrides": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/founder-overrides": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["createFounderOverride"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+    get?: never;
+    put?: never;
+    post: operations["createFounderOverride"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/founder-overrides/{id}/resolve": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    "/v1/founder-overrides/{id}/resolve": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["resolveFounderOverride"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
+    get?: never;
+    put?: never;
+    post: operations["resolveFounderOverride"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
 }
 export interface webhooks {
-    taskEvent: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Deliver task.done and task.parked at least once using MQ v1 signing with a per-subscriber secret. Deduplicate by event_id. */
-        post: operations["notifySubscriber"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
+  taskEvent: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
+    get?: never;
+    put?: never;
+    /** @description Deliver task.done and task.parked at least once using MQ v1 signing with a per-subscriber secret. Deduplicate by event_id. */
+    post: operations["notifySubscriber"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
 }
 export interface components {
-    schemas: {
-        Text: string;
-        Positive: number;
-        Count: number;
-        SHA: string;
-        /** Format: date-time */
-        Time: string;
-        /** Format: date-time */
-        NullableTime: string | null;
-        NullableText: string | null;
-        /** @enum {string} */
-        State: "unstarted" | "ready" | "running" | "sleeping" | "waiting_release" | "waiting_human" | "done" | "parked" | "trashed";
-        /** @enum {string} */
-        Outcome: "merged" | "closed" | "superseded" | "waived";
-        /** @enum {string} */
-        Autonomy: "auto" | "human" | "unclassified";
-        /** @enum {string} */
-        Lane: "repair" | "product" | "hardening";
-        /** @enum {string} */
-        Priority: "p0" | "p1" | "p2" | "p3";
-        Floor: components["schemas"]["Priority"] | null;
-        IDs: components["schemas"]["Text"][];
-        Problem: {
-            code: components["schemas"]["Text"];
-            message: components["schemas"]["Text"];
-            current_revision?: components["schemas"]["Positive"];
+  schemas: {
+    Text: string;
+    Positive: number;
+    Count: number;
+    SHA: string;
+    /** Format: date-time */
+    Time: string;
+    /** Format: date-time */
+    NullableTime: string | null;
+    NullableText: string | null;
+    /** @enum {string} */
+    State:
+      | "unstarted"
+      | "ready"
+      | "running"
+      | "sleeping"
+      | "waiting_release"
+      | "waiting_human"
+      | "done"
+      | "parked"
+      | "trashed";
+    /** @enum {string} */
+    Outcome: "merged" | "closed" | "superseded" | "waived";
+    /** @enum {string} */
+    Autonomy: "auto" | "human" | "unclassified";
+    /** @enum {string} */
+    Lane: "repair" | "product" | "hardening";
+    /** @enum {string} */
+    Priority: "p0" | "p1" | "p2" | "p3";
+    Floor: components["schemas"]["Priority"] | null;
+    IDs: components["schemas"]["Text"][];
+    Problem: {
+      code: components["schemas"]["Text"];
+      message: components["schemas"]["Text"];
+      current_revision?: components["schemas"]["Positive"];
+    };
+    /** @enum {string|null} */
+    StarterRole: "execute" | "plan" | "emergency" | "review" | null;
+    WaitFor: {
+      /** @enum {unknown} */
+      target: "merged" | "dev_live" | "prod_live";
+      deadline_hours?: number;
+      after_wait_items?: components["schemas"]["Text"][];
+      after_wait_role?: components["schemas"]["TurnRole"];
+    } | null;
+    NewTask: {
+      /** @description Defaults to true when a starter role is provided. False keeps the task unstarted. */
+      auto_start?: boolean;
+      starter_turn?: components["schemas"]["StarterRole"];
+      wait_for?: components["schemas"]["WaitFor"];
+      source_kind: components["schemas"]["Text"];
+      source_key: components["schemas"]["Text"];
+      title: components["schemas"]["Text"];
+      /** @description The server replaces the supplied creator with the authenticated actor on intake. */
+      created_by: components["schemas"]["Text"];
+      /** @default unclassified */
+      autonomy?: components["schemas"]["Autonomy"];
+      lane?: components["schemas"]["Lane"];
+      /** @default p2 */
+      priority?: components["schemas"]["Priority"];
+      brief?: components["schemas"]["Text"];
+      acceptance?: components["schemas"]["Text"];
+      project?: components["schemas"]["Text"];
+      /** @description Lowercase owner/repo */
+      repo?: components["schemas"]["Text"];
+      landmark?: components["schemas"]["Text"];
+      coalesce_key?: components["schemas"]["Text"];
+      expires_at?: components["schemas"]["Time"];
+      depends_on?: components["schemas"]["IDs"];
+      provenance?: {
+        [key: string]: unknown;
+      };
+    };
+    MachineIntake: components["schemas"]["NewTask"] & {
+      repo: components["schemas"]["Text"];
+      evidence: components["schemas"]["Text"];
+      /** Format: uri */
+      upstream_url?: string;
+    };
+    /** @description Omit unset work order fields. */
+    Task: components["schemas"]["TurnFields"] &
+      components["schemas"]["NewTask"] &
+      (({
+        id: components["schemas"]["Text"];
+        state: components["schemas"]["State"];
+        revision: components["schemas"]["Positive"];
+        priority: components["schemas"]["Priority"];
+        autonomy: components["schemas"]["Autonomy"];
+        priority_floor: components["schemas"]["Floor"];
+        done: components["schemas"]["Done"] | null;
+        blocked_by: components["schemas"]["IDs"];
+        created_at: components["schemas"]["Time"];
+        updated_at: components["schemas"]["Time"];
+        trashed_at: components["schemas"]["Time"] | null;
+      } & (unknown & unknown)) &
+        (
+          | {
+              /** @enum {unknown} */
+              state?: "sleeping" | "waiting_human";
+              done?: null;
+            }
+          | {
+              /** @constant */
+              state: "done";
+              done: components["schemas"]["Done"];
+              delivery_intent_id?: components["schemas"]["Text"];
+            }
+          | {
+              /** @constant */
+              state: "parked";
+              done: null;
+            }
+          | {
+              /** @constant */
+              state: "unstarted";
+              done: null;
+            }
+          | {
+              /** @constant */
+              state: "trashed";
+              done: null;
+              trashed_at: components["schemas"]["Time"];
+            }
+          | (components["schemas"]["AdmittedTask"] & {
+              /** @constant */
+              state: "ready";
+            })
+          | (components["schemas"]["AdmittedTask"] & {
+              /** @constant */
+              state: "running";
+              delivery_intent_id?: components["schemas"]["Text"];
+            })
+          | (components["schemas"]["AdmittedTask"] & {
+              /** @constant */
+              state: "waiting_release";
+              delivery_intent_id: components["schemas"]["Text"];
+            })
+        ));
+    AdmittedTask:
+      | components["schemas"]["WorkOrder"]
+      | {
+          /** @enum {unknown} */
+          starter_turn: "execute" | "plan" | "emergency" | "review";
+          done?: null;
         };
-        /** @enum {string|null} */
-        StarterRole: "execute" | "plan" | "emergency" | "review" | null;
-        WaitFor: {
-            /** @enum {unknown} */
-            target: "merged" | "dev_live" | "prod_live";
-            deadline_hours?: number;
-            after_wait_items?: components["schemas"]["Text"][];
-            after_wait_role?: components["schemas"]["TurnRole"];
-        } | null;
-        NewTask: {
-            /** @description Defaults to true when a starter role is provided. False keeps the task unstarted. */
-            auto_start?: boolean;
-            starter_turn?: components["schemas"]["StarterRole"];
-            wait_for?: components["schemas"]["WaitFor"];
-            source_kind: components["schemas"]["Text"];
-            source_key: components["schemas"]["Text"];
-            title: components["schemas"]["Text"];
-            /** @description The server replaces the supplied creator with the authenticated actor on intake. */
-            created_by: components["schemas"]["Text"];
-            /** @default unclassified */
-            autonomy?: components["schemas"]["Autonomy"];
-            lane?: components["schemas"]["Lane"];
-            /** @default p2 */
-            priority?: components["schemas"]["Priority"];
-            brief?: components["schemas"]["Text"];
-            acceptance?: components["schemas"]["Text"];
-            project?: components["schemas"]["Text"];
-            /** @description Lowercase owner/repo */
-            repo?: components["schemas"]["Text"];
-            landmark?: components["schemas"]["Text"];
-            coalesce_key?: components["schemas"]["Text"];
-            expires_at?: components["schemas"]["Time"];
-            depends_on?: components["schemas"]["IDs"];
-            provenance?: {
-                [key: string]: unknown;
-            };
+    WorkOrder: {
+      lane: components["schemas"]["Lane"];
+      brief: components["schemas"]["Text"];
+      acceptance: components["schemas"]["Text"];
+      /** @enum {unknown} */
+      autonomy: "auto" | "human";
+      done: null;
+    };
+    Done:
+      | {
+          /** @constant */
+          outcome: "merged";
+          merged_sha: components["schemas"]["SHA"];
+        }
+      | {
+          /** @enum {unknown} */
+          outcome:
+            | "closed"
+            | "superseded"
+            | "waived"
+            | "completed"
+            | "no_change"
+            | "false_positive"
+            | "duplicate_of"
+            | "already_fixed"
+            | "error"
+            | "cancelled";
         };
-        MachineIntake: components["schemas"]["NewTask"] & {
-            repo: components["schemas"]["Text"];
-            evidence: components["schemas"]["Text"];
-            /** Format: uri */
-            upstream_url?: string;
-        };
-        /** @description Omit unset work order fields. */
-        Task: components["schemas"]["TurnFields"] & components["schemas"]["NewTask"] & (({
-            id: components["schemas"]["Text"];
-            state: components["schemas"]["State"];
-            revision: components["schemas"]["Positive"];
-            priority: components["schemas"]["Priority"];
-            autonomy: components["schemas"]["Autonomy"];
-            priority_floor: components["schemas"]["Floor"];
-            done: components["schemas"]["Done"] | null;
-            blocked_by: components["schemas"]["IDs"];
-            created_at: components["schemas"]["Time"];
-            updated_at: components["schemas"]["Time"];
-            trashed_at: components["schemas"]["Time"] | null;
-        } & (unknown & unknown)) & ({
-            /** @enum {unknown} */
-            state?: "sleeping" | "waiting_human";
-            done?: null;
-        } | {
-            /** @constant */
-            state: "done";
-            done: components["schemas"]["Done"];
-            delivery_intent_id?: components["schemas"]["Text"];
-        } | {
-            /** @constant */
-            state: "parked";
-            done: null;
-        } | {
-            /** @constant */
-            state: "unstarted";
-            done: null;
-        } | {
-            /** @constant */
-            state: "trashed";
-            done: null;
-            trashed_at: components["schemas"]["Time"];
-        } | (components["schemas"]["AdmittedTask"] & {
-            /** @constant */
-            state: "ready";
-        }) | (components["schemas"]["AdmittedTask"] & {
-            /** @constant */
-            state: "running";
-            delivery_intent_id?: components["schemas"]["Text"];
-        }) | (components["schemas"]["AdmittedTask"] & {
-            /** @constant */
-            state: "waiting_release";
-            delivery_intent_id: components["schemas"]["Text"];
-        })));
-        AdmittedTask: components["schemas"]["WorkOrder"] | {
-            /** @enum {unknown} */
-            starter_turn: "execute" | "plan" | "emergency" | "review";
-            done?: null;
-        };
-        WorkOrder: {
-            lane: components["schemas"]["Lane"];
-            brief: components["schemas"]["Text"];
-            acceptance: components["schemas"]["Text"];
-            /** @enum {unknown} */
-            autonomy: "auto" | "human";
-            done: null;
-        };
-        Done: {
-            /** @constant */
-            outcome: "merged";
-            merged_sha: components["schemas"]["SHA"];
-        } | {
-            /** @enum {unknown} */
-            outcome: "closed" | "superseded" | "waived" | "completed" | "no_change" | "false_positive" | "duplicate_of" | "already_fixed" | "error" | "cancelled";
-        };
-        Tasks: components["schemas"]["Task"][];
-        TaskPage: {
-            items: components["schemas"]["Tasks"];
-            next_cursor: components["schemas"]["NullableText"];
-        };
-        Batch: {
-            items: components["schemas"]["Tasks"];
-            missing_ids: components["schemas"]["IDs"];
-            /** @description Requested legacy ID to the surviving task ID listed in items. */
-            coalesced_into: {
-                [key: string]: components["schemas"]["Text"];
-            };
-        };
-        TaskEdit: {
-            auto_start?: boolean;
-            starter_turn?: components["schemas"]["StarterRole"];
-            wait_for?: components["schemas"]["WaitFor"];
-            expected_revision: components["schemas"]["Positive"];
-            title?: components["schemas"]["Text"];
-            autonomy?: components["schemas"]["Autonomy"];
-            lane?: components["schemas"]["Lane"];
-            priority?: components["schemas"]["Priority"];
-            brief?: components["schemas"]["Text"];
-            acceptance?: components["schemas"]["Text"];
-            project?: components["schemas"]["NullableText"];
-            repo?: components["schemas"]["NullableText"];
-            landmark?: components["schemas"]["NullableText"];
-            lease_id?: components["schemas"]["NullableText"];
-            fencing_token?: number | null;
-        };
-        Transition: {
-            expected_revision: components["schemas"]["Positive"];
-            /** @enum {unknown} */
-            state: "unstarted" | "ready" | "parked" | "done" | "trashed";
-            outcome?: components["schemas"]["Outcome"];
-            /** @constant */
-            resolution?: "merged";
-            reason?: components["schemas"]["Text"];
-            /** Format: uri */
-            pr_url?: string;
-        } & unknown;
-        Dependencies: {
-            expected_revision: components["schemas"]["Positive"];
-            depends_on: components["schemas"]["IDs"];
-        };
-        NoteInput: {
-            /** @enum {unknown} */
-            kind: "intake" | "evidence" | "report" | "decision";
-            body: components["schemas"]["Text"];
-        };
-        Note: components["schemas"]["NoteInput"] & {
-            id: components["schemas"]["Positive"];
-            created_at: components["schemas"]["Time"];
-            created_by: components["schemas"]["Text"];
-        };
-        Notes: {
-            items: components["schemas"]["Note"][];
-            next_cursor: components["schemas"]["NullableText"];
-        };
-        PriorityFloor: {
-            expected_revision: components["schemas"]["Positive"];
-            priority_floor: components["schemas"]["Floor"];
-        };
-        Claim: {
-            thread_bookmark_msg_id?: components["schemas"]["NullableText"];
-            thread_id?: components["schemas"]["Text"];
-            claim_id: components["schemas"]["Text"];
-            environment_id: components["schemas"]["Text"];
-            boot_generation: components["schemas"]["Positive"];
-            lanes: components["schemas"]["Lane"][];
-            /** @description Claim only this runnable task when present. */
-            task_id?: components["schemas"]["Text"];
-        };
-        /** @enum {string} */
-        AttemptEndReason: "shipped" | "failed" | "crashed" | "revoked" | "merged_elsewhere";
-        Proof: {
-            lease_id: components["schemas"]["Text"];
-            attempt_num: components["schemas"]["Positive"];
-            fencing_token: components["schemas"]["Positive"];
-        };
-        /** @description Private continuation data. Preserve references across attempts, never embed raw transcripts. */
-        Checkpoint: {
-            checkpoint_ref?: components["schemas"]["Text"];
-            transcript_ref?: components["schemas"]["Text"];
-            last_verified_head?: components["schemas"]["SHA"];
-            branch_name?: components["schemas"]["Text"];
-            failure_fingerprint?: components["schemas"]["Text"];
-            failure_summary?: components["schemas"]["Text"];
-            /** @description Full or abbreviated base commit from the previous merge conflict. */
-            conflicting_sha?: string;
-        };
-        Lease: components["schemas"]["Proof"] & {
-            task: components["schemas"]["Task"] & {
-                /** @constant */
-                state: "running";
-            };
-            /** @enum {string} */
-            phase: "launch_pending" | "active";
-            lease_expires_at: components["schemas"]["Time"];
-            branch_name: components["schemas"]["Text"] | null;
-            previous_attempt?: components["schemas"]["Checkpoint"];
-            turn?: components["schemas"]["Turn"];
-            prior_turns?: components["schemas"]["Turn"][];
-            reuse_thread?: boolean;
-            provider_hint?: components["schemas"]["NullableText"];
-            disallowed_tools?: components["schemas"]["Text"][];
-            wait_for?: Record<string, never> | null;
-            alarm_state?: string;
-        };
-        RevokeLease: {
-            expected_revision: components["schemas"]["Positive"];
-            fencing_token: components["schemas"]["Positive"];
-            reason: components["schemas"]["Text"];
-        };
-        Revocation: {
-            /** @enum {unknown} */
-            ownership: "revoked" | "ownership_uncertain";
-        };
-        ValidateLease: {
-            environment_id: components["schemas"]["Text"];
-            boot_generation: components["schemas"]["Positive"];
-            thread_id: components["schemas"]["Text"];
-            fencing_token: components["schemas"]["Positive"];
-        };
-        Ownership: {
-            /** @enum {unknown} */
-            ownership: "owned" | "ownership_uncertain" | "revoked";
-            lease_expires_at?: components["schemas"]["Time"];
-            /** @description Last accepted heartbeat for a matching inventory entry. Zero means no heartbeat was accepted. */
-            accepted_seq?: components["schemas"]["Count"];
-            /** @description A matching worker must stop even if its launch is still pending. */
-            cancel_requested?: boolean;
-        };
-        Cycle: {
-            action_fingerprint: components["schemas"]["Text"];
-            error_fingerprint: components["schemas"]["NullableText"];
-            diff_fingerprint: components["schemas"]["Text"];
-            count: components["schemas"]["Positive"];
-        };
-        Heartbeat: components["schemas"]["ValidateLease"] & {
-            seq: components["schemas"]["Positive"];
-            /** @enum {unknown} */
-            activity: "working" | "tool" | "waiting" | "idle" | "stopped";
-            cycles: components["schemas"]["Cycle"][];
-            acknowledged_commands: components["schemas"]["IDs"];
-            last_progress_at?: components["schemas"]["Time"];
-            last_commit_at?: components["schemas"]["Time"];
-            checkpoint?: components["schemas"]["Checkpoint"];
-        };
-        Command: {
-            command_id: components["schemas"]["Text"];
-            /** @enum {unknown} */
-            kind: "steer" | "nudge" | "wake" | "cancel";
-            reason: components["schemas"]["Text"];
-            instruction?: components["schemas"]["Text"];
-        };
-        HeartbeatResult: {
-            accepted_seq: components["schemas"]["Positive"];
-            commands: components["schemas"]["Command"][];
-            lease_expires_at: components["schemas"]["Time"];
-            task?: components["schemas"]["HeartbeatTask"];
-        };
-        HeartbeatTask: {
-            id: components["schemas"]["Text"];
-            state: components["schemas"]["State"];
-            revision: components["schemas"]["Positive"];
-            autonomy: components["schemas"]["Autonomy"];
-        };
-        Inventory: {
-            boot_generation: components["schemas"]["Positive"];
-            draining: boolean;
-            leases: {
-                lease_id: components["schemas"]["Text"];
-                fencing_token: components["schemas"]["Positive"];
-                thread_id: components["schemas"]["Text"];
-            }[];
-        };
-        Reconciliation: {
-            draining: boolean;
-            ownership_uncertain: boolean;
-            leases: (components["schemas"]["Ownership"] & {
-                lease_id: components["schemas"]["Text"];
-            })[];
-        };
-        DeliveryIntent: components["schemas"]["Proof"] & {
-            /** @description Must match path ID */
-            task_id: components["schemas"]["Text"];
-            repo: components["schemas"]["Text"];
-            branch: components["schemas"]["Text"];
-            expected_head_sha: components["schemas"]["SHA"];
-            target_branch: components["schemas"]["Text"];
-        };
+    Tasks: components["schemas"]["Task"][];
+    TaskPage: {
+      items: components["schemas"]["Tasks"];
+      next_cursor: components["schemas"]["NullableText"];
+    };
+    Batch: {
+      items: components["schemas"]["Tasks"];
+      missing_ids: components["schemas"]["IDs"];
+      /** @description Requested legacy ID to the surviving task ID listed in items. */
+      coalesced_into: {
+        [key: string]: components["schemas"]["Text"];
+      };
+    };
+    TaskEdit: {
+      auto_start?: boolean;
+      starter_turn?: components["schemas"]["StarterRole"];
+      wait_for?: components["schemas"]["WaitFor"];
+      expected_revision: components["schemas"]["Positive"];
+      title?: components["schemas"]["Text"];
+      autonomy?: components["schemas"]["Autonomy"];
+      lane?: components["schemas"]["Lane"];
+      priority?: components["schemas"]["Priority"];
+      brief?: components["schemas"]["Text"];
+      acceptance?: components["schemas"]["Text"];
+      project?: components["schemas"]["NullableText"];
+      repo?: components["schemas"]["NullableText"];
+      landmark?: components["schemas"]["NullableText"];
+      lease_id?: components["schemas"]["NullableText"];
+      fencing_token?: number | null;
+    };
+    Transition: {
+      expected_revision: components["schemas"]["Positive"];
+      /** @enum {unknown} */
+      state: "unstarted" | "ready" | "parked" | "done" | "trashed";
+      outcome?: components["schemas"]["Outcome"];
+      /** @constant */
+      resolution?: "merged";
+      reason?: components["schemas"]["Text"];
+      /** Format: uri */
+      pr_url?: string;
+    } & unknown;
+    Dependencies: {
+      expected_revision: components["schemas"]["Positive"];
+      depends_on: components["schemas"]["IDs"];
+    };
+    NoteInput: {
+      /** @enum {unknown} */
+      kind: "intake" | "evidence" | "report" | "decision";
+      body: components["schemas"]["Text"];
+    };
+    Note: components["schemas"]["NoteInput"] & {
+      id: components["schemas"]["Positive"];
+      created_at: components["schemas"]["Time"];
+      created_by: components["schemas"]["Text"];
+    };
+    Notes: {
+      items: components["schemas"]["Note"][];
+      next_cursor: components["schemas"]["NullableText"];
+    };
+    PriorityFloor: {
+      expected_revision: components["schemas"]["Positive"];
+      priority_floor: components["schemas"]["Floor"];
+    };
+    Claim: {
+      thread_bookmark_msg_id?: components["schemas"]["NullableText"];
+      thread_id?: components["schemas"]["Text"];
+      claim_id: components["schemas"]["Text"];
+      environment_id: components["schemas"]["Text"];
+      boot_generation: components["schemas"]["Positive"];
+      lanes: components["schemas"]["Lane"][];
+      /** @description Claim only this runnable task when present. */
+      task_id?: components["schemas"]["Text"];
+    };
+    /** @enum {string} */
+    AttemptEndReason: "shipped" | "failed" | "crashed" | "revoked" | "merged_elsewhere";
+    Proof: {
+      lease_id: components["schemas"]["Text"];
+      attempt_num: components["schemas"]["Positive"];
+      fencing_token: components["schemas"]["Positive"];
+    };
+    /** @description Private continuation data. Preserve references across attempts, never embed raw transcripts. */
+    Checkpoint: {
+      checkpoint_ref?: components["schemas"]["Text"];
+      transcript_ref?: components["schemas"]["Text"];
+      last_verified_head?: components["schemas"]["SHA"];
+      branch_name?: components["schemas"]["Text"];
+      failure_fingerprint?: components["schemas"]["Text"];
+      failure_summary?: components["schemas"]["Text"];
+      /** @description Full or abbreviated base commit from the previous merge conflict. */
+      conflicting_sha?: string;
+    };
+    Lease: components["schemas"]["Proof"] & {
+      task: components["schemas"]["Task"] & {
+        /** @constant */
+        state: "running";
+      };
+      /** @enum {string} */
+      phase: "launch_pending" | "active";
+      lease_expires_at: components["schemas"]["Time"];
+      branch_name: components["schemas"]["Text"] | null;
+      previous_attempt?: components["schemas"]["Checkpoint"];
+      turn?: components["schemas"]["Turn"];
+      prior_turns?: components["schemas"]["Turn"][];
+      reuse_thread?: boolean;
+      provider_hint?: components["schemas"]["NullableText"];
+      disallowed_tools?: components["schemas"]["Text"][];
+      wait_for?: Record<string, never> | null;
+      alarm_state?: string;
+    };
+    RevokeLease: {
+      expected_revision: components["schemas"]["Positive"];
+      fencing_token: components["schemas"]["Positive"];
+      reason: components["schemas"]["Text"];
+    };
+    Revocation: {
+      /** @enum {unknown} */
+      ownership: "revoked" | "ownership_uncertain";
+    };
+    ValidateLease: {
+      environment_id: components["schemas"]["Text"];
+      boot_generation: components["schemas"]["Positive"];
+      thread_id: components["schemas"]["Text"];
+      fencing_token: components["schemas"]["Positive"];
+    };
+    Ownership: {
+      /** @enum {unknown} */
+      ownership: "owned" | "ownership_uncertain" | "revoked";
+      lease_expires_at?: components["schemas"]["Time"];
+      /** @description Last accepted heartbeat for a matching inventory entry. Zero means no heartbeat was accepted. */
+      accepted_seq?: components["schemas"]["Count"];
+      /** @description A matching worker must stop even if its launch is still pending. */
+      cancel_requested?: boolean;
+    };
+    Cycle: {
+      action_fingerprint: components["schemas"]["Text"];
+      error_fingerprint: components["schemas"]["NullableText"];
+      diff_fingerprint: components["schemas"]["Text"];
+      count: components["schemas"]["Positive"];
+    };
+    Heartbeat: components["schemas"]["ValidateLease"] & {
+      seq: components["schemas"]["Positive"];
+      /** @enum {unknown} */
+      activity: "working" | "tool" | "waiting" | "idle" | "stopped";
+      cycles: components["schemas"]["Cycle"][];
+      acknowledged_commands: components["schemas"]["IDs"];
+      last_progress_at?: components["schemas"]["Time"];
+      last_commit_at?: components["schemas"]["Time"];
+      checkpoint?: components["schemas"]["Checkpoint"];
+    };
+    Command: {
+      command_id: components["schemas"]["Text"];
+      /** @enum {unknown} */
+      kind: "steer" | "nudge" | "wake" | "cancel";
+      reason: components["schemas"]["Text"];
+      instruction?: components["schemas"]["Text"];
+    };
+    HeartbeatResult: {
+      accepted_seq: components["schemas"]["Positive"];
+      commands: components["schemas"]["Command"][];
+      lease_expires_at: components["schemas"]["Time"];
+      task?: components["schemas"]["HeartbeatTask"];
+    };
+    HeartbeatTask: {
+      id: components["schemas"]["Text"];
+      state: components["schemas"]["State"];
+      revision: components["schemas"]["Positive"];
+      autonomy: components["schemas"]["Autonomy"];
+    };
+    Inventory: {
+      boot_generation: components["schemas"]["Positive"];
+      draining: boolean;
+      leases: {
+        lease_id: components["schemas"]["Text"];
+        fencing_token: components["schemas"]["Positive"];
+        thread_id: components["schemas"]["Text"];
+      }[];
+    };
+    Reconciliation: {
+      draining: boolean;
+      ownership_uncertain: boolean;
+      leases: (components["schemas"]["Ownership"] & {
+        lease_id: components["schemas"]["Text"];
+      })[];
+    };
+    DeliveryIntent: components["schemas"]["Proof"] & {
+      /** @description Must match path ID */
+      task_id: components["schemas"]["Text"];
+      repo: components["schemas"]["Text"];
+      branch: components["schemas"]["Text"];
+      expected_head_sha: components["schemas"]["SHA"];
+      target_branch: components["schemas"]["Text"];
+    };
+    /** @enum {unknown} */
+    DeliveryStage:
+      | "intent"
+      | "pr_verified"
+      | "awaiting_review"
+      | "enqueue_pending"
+      | "enqueued"
+      | "merged"
+      | "evicted"
+      | "superseded";
+    IntentReceipt: {
+      intent_id: components["schemas"]["Text"];
+      stage: components["schemas"]["DeliveryStage"];
+    };
+    Ship: components["schemas"]["Proof"] & {
+      intent_id: components["schemas"]["Text"];
+      pr_number: components["schemas"]["Positive"];
+      /** Format: uri */
+      pr_url: string;
+    };
+    ShipReceipt: {
+      intent_id: components["schemas"]["Text"];
+      task_id: components["schemas"]["Text"];
+      revision: components["schemas"]["Positive"];
+      /** @constant */
+      state: "waiting_release";
+      /** @enum {unknown} */
+      stage: "enqueue_pending" | "enqueued";
+      accepted_at: components["schemas"]["Time"];
+    };
+    LaneEdit: {
+      expected_revision: components["schemas"]["Positive"];
+      capacity: components["schemas"]["Count"];
+    };
+    PoolEdit: {
+      expected_revision: components["schemas"]["Positive"];
+      global_capacity: components["schemas"]["Count"];
+      repair_reserve: components["schemas"]["Count"];
+    };
+    Pool: {
+      global_capacity: components["schemas"]["Count"];
+      repair_reserve: components["schemas"]["Count"];
+      occupied: components["schemas"]["Count"];
+      repair_occupied: components["schemas"]["Count"];
+      available_for_repair: components["schemas"]["Count"];
+      available_for_any: components["schemas"]["Count"];
+      revision: components["schemas"]["Positive"];
+    };
+    Capacity: {
+      lane: components["schemas"]["Lane"];
+      capacity: components["schemas"]["Count"];
+      revision: components["schemas"]["Positive"];
+      occupied: components["schemas"]["Count"];
+      runnable: components["schemas"]["Count"];
+    };
+    Capacities: components["schemas"]["Capacity"][];
+    Lineup: {
+      task_ids: components["schemas"]["IDs"];
+      history?: components["schemas"]["LineupHistoryEntry"][];
+    };
+    LineupHistoryEntry: {
+      task_id: components["schemas"]["Text"];
+      first_added_at: components["schemas"]["Time"];
+      last_added_at: components["schemas"]["Time"];
+      last_removed_at: components["schemas"]["NullableTime"];
+      /** @enum {string} */
+      last_reason: "added" | "removed" | "done" | "parked" | "trashed";
+    };
+    LineupHistoryNode: components["schemas"]["LineupHistoryEntry"] & {
+      in_lineup: boolean;
+      node: components["schemas"]["GraphNode"];
+    };
+    LineupHistoryPage: {
+      items: components["schemas"]["LineupHistoryNode"][];
+      next_cursor: components["schemas"]["NullableText"];
+      updatedAt: components["schemas"]["Time"];
+    };
+    Display: {
+      blocked: boolean;
+      escalated: boolean;
+      runnable: boolean;
+      unlaunchable: boolean;
+      effectivePriority: components["schemas"]["Priority"];
+    };
+    /** @description T3 projection with camelCase links. The task snapshot uses the canonical wire format. */
+    GraphNode: {
+      id: components["schemas"]["Text"];
+      title: components["schemas"]["Text"];
+      task: components["schemas"]["Task"];
+      display: components["schemas"]["Display"];
+      blockedBy: components["schemas"]["IDs"];
+      unlocksIds: components["schemas"]["IDs"];
+      threadId: components["schemas"]["NullableText"];
+      environmentId: components["schemas"]["NullableText"];
+      updatedAt: components["schemas"]["Time"];
+    };
+    Nodes: components["schemas"]["GraphNode"][];
+    Graph: {
+      nodes: components["schemas"]["Nodes"];
+      completedNodes: components["schemas"]["Nodes"];
+      edges: {
+        from: components["schemas"]["Text"];
+        to: components["schemas"]["Text"];
         /** @enum {unknown} */
-        DeliveryStage: "intent" | "pr_verified" | "awaiting_review" | "enqueue_pending" | "enqueued" | "merged" | "evicted" | "superseded";
-        IntentReceipt: {
-            intent_id: components["schemas"]["Text"];
-            stage: components["schemas"]["DeliveryStage"];
-        };
-        Ship: components["schemas"]["Proof"] & {
-            intent_id: components["schemas"]["Text"];
-            pr_number: components["schemas"]["Positive"];
-            /** Format: uri */
-            pr_url: string;
-        };
-        ShipReceipt: {
-            intent_id: components["schemas"]["Text"];
-            task_id: components["schemas"]["Text"];
-            revision: components["schemas"]["Positive"];
-            /** @constant */
-            state: "waiting_release";
-            /** @enum {unknown} */
-            stage: "enqueue_pending" | "enqueued";
-            accepted_at: components["schemas"]["Time"];
-        };
-        LaneEdit: {
-            expected_revision: components["schemas"]["Positive"];
-            capacity: components["schemas"]["Count"];
-        };
-        PoolEdit: {
-            expected_revision: components["schemas"]["Positive"];
-            global_capacity: components["schemas"]["Count"];
-            repair_reserve: components["schemas"]["Count"];
-        };
-        Pool: {
-            global_capacity: components["schemas"]["Count"];
-            repair_reserve: components["schemas"]["Count"];
-            occupied: components["schemas"]["Count"];
-            repair_occupied: components["schemas"]["Count"];
-            available_for_repair: components["schemas"]["Count"];
-            available_for_any: components["schemas"]["Count"];
-            revision: components["schemas"]["Positive"];
-        };
-        Capacity: {
-            lane: components["schemas"]["Lane"];
-            capacity: components["schemas"]["Count"];
-            revision: components["schemas"]["Positive"];
-            occupied: components["schemas"]["Count"];
-            runnable: components["schemas"]["Count"];
-        };
-        Capacities: components["schemas"]["Capacity"][];
-        Lineup: {
-            task_ids: components["schemas"]["IDs"];
-            history?: components["schemas"]["LineupHistoryEntry"][];
-        };
-        LineupHistoryEntry: {
-            task_id: components["schemas"]["Text"];
-            first_added_at: components["schemas"]["Time"];
-            last_added_at: components["schemas"]["Time"];
-            last_removed_at: components["schemas"]["NullableTime"];
-            /** @enum {string} */
-            last_reason: "added" | "removed" | "done" | "parked" | "trashed";
-        };
-        LineupHistoryNode: components["schemas"]["LineupHistoryEntry"] & {
-            in_lineup: boolean;
-            node: components["schemas"]["GraphNode"];
-        };
-        LineupHistoryPage: {
-            items: components["schemas"]["LineupHistoryNode"][];
-            next_cursor: components["schemas"]["NullableText"];
-            updatedAt: components["schemas"]["Time"];
-        };
-        Display: {
-            blocked: boolean;
-            escalated: boolean;
-            runnable: boolean;
-            unlaunchable: boolean;
-            effectivePriority: components["schemas"]["Priority"];
-        };
-        /** @description T3 projection with camelCase links. The task snapshot uses the canonical wire format. */
-        GraphNode: {
-            id: components["schemas"]["Text"];
-            title: components["schemas"]["Text"];
-            task: components["schemas"]["Task"];
-            display: components["schemas"]["Display"];
-            blockedBy: components["schemas"]["IDs"];
-            unlocksIds: components["schemas"]["IDs"];
-            threadId: components["schemas"]["NullableText"];
-            environmentId: components["schemas"]["NullableText"];
-            updatedAt: components["schemas"]["Time"];
-        };
-        Nodes: components["schemas"]["GraphNode"][];
-        Graph: {
-            nodes: components["schemas"]["Nodes"];
-            completedNodes: components["schemas"]["Nodes"];
-            edges: {
-                from: components["schemas"]["Text"];
-                to: components["schemas"]["Text"];
-                /** @enum {unknown} */
-                kind: "blocks";
-            }[];
-            nextCursor: components["schemas"]["NullableText"];
-            updatedAt: components["schemas"]["Time"];
-        };
-        Board: {
-            founderOverrides: components["schemas"]["FounderOverrideResponse"][];
-            emergencies: components["schemas"]["V3Task"][];
-            needsYou: components["schemas"]["V3Task"][];
-            running: components["schemas"]["V3Task"][];
-            sleeping: components["schemas"]["V3Task"][];
-            waitingRelease: components["schemas"]["V3Task"][];
-            ready: components["schemas"]["V3Task"][];
-            providers: components["schemas"]["ProvidersResponse"];
-            lineup: components["schemas"]["Lineup"];
-            pool: components["schemas"]["Pool"];
-            lanes: components["schemas"]["Capacities"];
-            turnsWarnings?: components["schemas"]["V3Task"][];
-            tasks?: components["schemas"]["V3Task"][];
-            factoryRunning?: components["schemas"]["V3Task"][];
-            autoRunning?: components["schemas"]["Count"];
-            autoQueued?: components["schemas"]["Count"];
-            escalated?: components["schemas"]["Count"];
-            unlaunchableCount?: components["schemas"]["Count"];
-            updatedAt?: components["schemas"]["Time"];
-        };
-        Rate: number | null;
-        Lag: number | null;
-        Health: {
-            unlaunchable_count: components["schemas"]["Count"];
-            doom_loop_warnings: components["schemas"]["IDs"];
-            auto_no_commit_over_2h: components["schemas"]["IDs"];
-            lanes: components["schemas"]["Capacities"];
-            pool: components["schemas"]["Pool"];
-            mq_eviction_rate_24h: components["schemas"]["Rate"];
-            dev_replay_lag_seconds: components["schemas"]["Lag"];
-            prod_lag_seconds: components["schemas"]["Lag"];
-            auto_completion_rate_7d: components["schemas"]["Rate"];
-            escalation_rate_7d: components["schemas"]["Rate"];
-        };
-        Subscription: {
-            /** Format: uri */
-            endpoint: string;
-            secret_ref: string;
-            kinds: ("task.done" | "task.parked" | "provider.exhausted" | "task.evict_main" | "alarm.ring" | "alarm.ring_now" | "alarm.cancel")[];
-            enabled: boolean;
-        };
-        TaskEvent: {
-            event_id: components["schemas"]["Text"];
-            at: components["schemas"]["Time"];
-            /** @enum {unknown} */
-            kind: "task.done" | "task.parked";
-            task_id: components["schemas"]["Text"];
-            revision: components["schemas"]["Positive"];
-        } & ({
-            /** @constant */
-            kind: "task.done";
-            done: components["schemas"]["Done"];
-        } | {
-            /** @constant */
-            kind: "task.parked";
-            /** @constant */
-            state: "parked";
-        });
-        MQEnvelope: components["schemas"]["Envelope"];
-        MQEvent: components["schemas"]["Event"];
-        /** @enum {string} */
-        V3State: "unstarted" | "ready" | "running" | "sleeping" | "waiting_release" | "waiting_human" | "done" | "parked" | "trashed";
-        /** @enum {string} */
-        TurnRole: "execute" | "plan" | "emergency" | "review" | "rollout" | "repair" | "custom";
-        /** @enum {string} */
-        TurnState: "queued" | "active" | "ended";
-        /** @enum {string} */
-        TurnEnding: "done" | "ship" | "handoff" | "sleep" | "needs_human" | "approve" | "repair" | "redesign" | "escalate_human" | "superseded";
-        V3Task: {
-            id: components["schemas"]["Text"];
-            title: components["schemas"]["Text"];
-            state: components["schemas"]["V3State"];
-            revision?: components["schemas"]["Positive"];
-            updated_at?: components["schemas"]["Time"];
-            created_at?: components["schemas"]["Time"];
-            blocked_by?: components["schemas"]["IDs"];
-            delivery_intent_id?: components["schemas"]["Text"];
-            done?: components["schemas"]["Done"] | null;
-        } & (WithRequired<components["schemas"]["NewTask"], "title" | "auto_start" | "starter_turn"> & WithRequired<components["schemas"]["TurnFields"], "turns_total" | "non_merge_streak" | "is_emergency" | "alarm_state">);
-        TurnFields: {
-            turns?: components["schemas"]["Turn"][];
-            active_agent?: components["schemas"]["ActiveAgent"] | null;
-            inactive_reason?: string;
-            human_options?: string[];
-            human_recommended?: components["schemas"]["NullableText"];
-            human_raised_at?: components["schemas"]["NullableTime"];
-            turns_warning?: boolean;
-            sleep_until?: components["schemas"]["NullableTime"];
-            sleep_reason?: components["schemas"]["NullableText"];
-            done_at?: components["schemas"]["NullableTime"];
-            emergency_dismissed_at?: components["schemas"]["NullableTime"];
-            alarm_fire_at?: components["schemas"]["NullableTime"];
-            turns_total?: components["schemas"]["Count"];
-            non_merge_streak?: components["schemas"]["Count"];
-            hard_stop_limit?: components["schemas"]["Positive"];
-            is_emergency?: boolean;
-            /** @enum {string} */
-            alarm_state?: "none" | "armed" | "firing" | "cancelled" | "acked";
-            wait_deadline_at?: components["schemas"]["NullableTime"];
-            human_question?: components["schemas"]["NullableText"];
-            incident_key?: components["schemas"]["NullableText"];
-        };
-        Turn: {
-            thread_bookmark_msg_id?: components["schemas"]["NullableText"];
-            triggered_by?: components["schemas"]["NullableText"];
-            started_at?: components["schemas"]["NullableTime"];
-            ended_at?: components["schemas"]["NullableTime"];
-            model_hint?: components["schemas"]["NullableText"];
-            id: components["schemas"]["Text"];
-            task_id: components["schemas"]["Text"];
-            turn_seq: components["schemas"]["Positive"];
-            role: components["schemas"]["TurnRole"];
-            brief?: string | null;
-            thread_id?: components["schemas"]["NullableText"];
-            environment_id?: components["schemas"]["NullableText"];
-            state: components["schemas"]["TurnState"];
-            ending?: string | null;
-            reuse_thread: boolean;
-            reuse_thread_role?: string | null;
-        };
-        ActiveAgent: {
-            thread_bookmark_msg_id?: components["schemas"]["NullableText"];
-            thread_id: components["schemas"]["NullableText"];
-            environment_id: components["schemas"]["NullableText"];
-            turn_id: components["schemas"]["Text"];
-            turn_seq: components["schemas"]["Positive"];
-            role: components["schemas"]["TurnRole"];
-        };
-        StarterTurn: {
-            id: components["schemas"]["Text"];
-            turn_seq: components["schemas"]["Positive"];
-            role: components["schemas"]["TurnRole"];
-        };
-        ReviewPolicyClaimContext: {
-            mode: "off" | "shadow" | "enforce";
-            depth: "standard" | "deep";
-            timeout_seconds: number;
-            registry_role: string;
-            matched_paths?: string[];
-            is_rereview: boolean;
-            round: number;
-            max_rounds: number;
-            redesign_count: number;
-            max_redesigns: number;
-            pr_number?: number;
-            pr_url?: string;
-            reviewed_head_sha?: string;
-            builder_provider?: string;
-            builder_model?: string;
-        };
-        TurnLease: {
-            turn: components["schemas"]["Turn"];
-            task: components["schemas"]["V3Task"];
-            prior_turns: components["schemas"]["Turn"][];
-            reuse_thread: boolean;
-            reuse_thread_role?: string | null;
-            read_only?: boolean;
-            shipping_allowed?: boolean;
-            review_policy?: components["schemas"]["ReviewPolicyClaimContext"];
-            provider_hint?: components["schemas"]["NullableText"];
-            disallowed_tools: components["schemas"]["Text"][];
-            wait_for?: components["schemas"]["WaitFor"];
-            alarm_state: string;
-        };
-        ClaimV3: {
-            thread_bookmark_msg_id?: components["schemas"]["NullableText"];
-            thread_id?: components["schemas"]["Text"];
-            environment_id?: components["schemas"]["Text"];
-            boot_generation?: components["schemas"]["Positive"];
-            claim_id?: components["schemas"]["Text"];
-            lanes?: components["schemas"]["IDs"];
-        };
-        HeartbeatV3: {
-            thread_bookmark_msg_id?: components["schemas"]["NullableText"];
-            checkpoint?: components["schemas"]["Checkpoint"];
-            environment_id?: components["schemas"]["Text"];
-            boot_generation?: components["schemas"]["Positive"];
-            fencing_token?: components["schemas"]["Positive"];
-            seq?: components["schemas"]["Count"];
-            /** @enum {string} */
-            run_status: "running" | "idle" | "retrying" | "provider_error" | "crashed" | "stopped";
-            reset_at?: string | null;
-            all_fallbacks_exhausted?: boolean;
-            failed_provider_id?: string | null;
-            failed_model_id?: string | null;
-            retry_attempt?: number;
-            retry_next_at?: string | null;
-            provider_id?: components["schemas"]["NullableText"];
-            model_id?: components["schemas"]["NullableText"];
-            error_code?: components["schemas"]["NullableText"];
-            error_message?: components["schemas"]["NullableText"];
-            last_assistant_snippet?: components["schemas"]["NullableText"];
-            thread_id?: components["schemas"]["NullableText"];
-            acknowledged_commands?: components["schemas"]["IDs"];
-            cycles?: components["schemas"]["Cycle"][];
-        };
-        ReviewFinding: {
-            file: string;
-            line: number;
-            repro: string;
-            fix_plan: string;
-            severity?: "p0" | "p1" | "regression";
-            root_cause?: string;
-            evidence?: string;
-        };
-        TurnEnd: {
-            ending: components["schemas"]["TurnEnding"];
-            /** @enum {string} */
-            outcome?: "merged" | "completed" | "no_change" | "false_positive" | "duplicate_of" | "already_fixed" | "error" | "cancelled";
-            reason?: string;
-            evidence?: components["schemas"]["Text"][];
-            duplicate_of?: components["schemas"]["NullableText"];
-            /** Format: uri */
-            pr_url?: string | null;
-            pr_number?: number | null;
-            intent_id?: components["schemas"]["NullableText"];
-            head_sha?: components["schemas"]["NullableText"];
-            next_role?: components["schemas"]["TurnRole"];
-            brief?: string | null;
-            model_hint?: components["schemas"]["NullableText"];
-            reuse_thread?: boolean;
-            reuse_thread_role?: string;
-            reviewed_head_sha?: string;
-            summary?: string;
-            follow_up_notes?: string[];
-            finding?: components["schemas"]["ReviewFinding"];
-            findings?: components["schemas"]["ReviewFinding"][];
-            structural_smell?: string;
-            smell_evidence?: string;
-            escalation_category?: "founder_policy" | "irreversible_migration" | "product_call";
-            sleep_until?: components["schemas"]["NullableTime"];
-            duration_seconds?: components["schemas"]["Count"];
-            question?: string | null;
-            options?: components["schemas"]["Text"][];
-            recommended?: components["schemas"]["NullableText"];
-            wait_for?: components["schemas"]["WaitFor"];
-        };
-        TurnResult: {
-            task: components["schemas"]["V3Task"];
-            turn: components["schemas"]["Turn"];
-            turn_id: components["schemas"]["Text"];
-            ending: components["schemas"]["TurnEnding"];
-        };
-        TaskReply: {
-            message: components["schemas"]["Text"];
-            options?: components["schemas"]["Text"][];
-        };
-        WakeTask: {
-            message?: components["schemas"]["NullableText"];
-        };
-        Intervene: {
-            /** @enum {string} */
-            action: "evict_mq" | "evict_main" | "reopen_turn" | "unpause";
-            reason: components["schemas"]["Text"];
-            brief?: components["schemas"]["NullableText"];
-            lease_id?: components["schemas"]["NullableText"];
-            fencing_token?: number | null;
-        };
-        ReleaseEvent: {
-            event_id: components["schemas"]["Text"];
-            repo: components["schemas"]["Text"];
-            sha: components["schemas"]["SHA"];
-            /** @enum {string} */
-            env: "dev" | "prod" | "dev_live" | "prod_live";
-            /** @enum {string} */
-            status: "live" | "rolled_back";
-            payload?: Record<string, never>;
-        };
-        ReleaseResult: {
-            processed?: boolean;
-            task_id?: components["schemas"]["NullableText"];
-        };
-        EmergencyIntake: {
-            title: components["schemas"]["Text"];
-            brief: components["schemas"]["Text"];
-            incident_key: components["schemas"]["Text"];
-            repo?: components["schemas"]["NullableText"];
-            provenance?: Record<string, never>;
-        };
-        Retract: {
-            incident_key: components["schemas"]["Text"];
-            reason?: components["schemas"]["NullableText"];
-        };
-        AlarmAction: {
-            /** @enum {string} */
-            action: "ring_now" | "cancel" | "snooze";
-            minutes?: components["schemas"]["Count"];
-            reason?: components["schemas"]["NullableText"];
-        };
-        AlarmState: {
-            /** @enum {string} */
-            alarm_state: "none" | "armed" | "firing" | "cancelled" | "acked";
-            alarm_fire_at?: components["schemas"]["NullableTime"];
-        };
-        Provider: {
-            consecutive_failures?: number;
-            updated_at: string;
-            provider_id: components["schemas"]["Text"];
-            /** @enum {string} */
-            status: "healthy" | "throttled" | "exhausted" | "paused";
-            resets_at: components["schemas"]["NullableTime"];
-            last_error: components["schemas"]["NullableText"];
-            alert_sent_at: components["schemas"]["NullableTime"];
-        };
-        ProviderAction: {
-            /** @enum {string} */
-            action: "pause" | "resume" | "reset" | "report_quota";
-            payload?: {
-                resets_at?: components["schemas"]["NullableTime"];
-                error?: components["schemas"]["NullableText"];
-            };
-            resets_at?: components["schemas"]["NullableTime"];
-            error?: components["schemas"]["NullableText"];
-        };
-        FounderOverride: {
-            id?: components["schemas"]["NullableText"];
-            reason: components["schemas"]["Text"];
-            requested_by_task_id?: components["schemas"]["NullableText"];
-            requested_by_thread_id?: components["schemas"]["NullableText"];
-            actions: {
-                [key: string]: unknown;
-            }[];
-            lease_id?: components["schemas"]["NullableText"];
-            fencing_token?: number | null;
-            /** @default false */
-            approved?: boolean;
-        };
-        OverrideResolution: {
-            /** @enum {string} */
-            decision: "approve" | "reject";
-            approved_by?: components["schemas"]["NullableText"];
-        };
-        TaskDetail: WithRequired<components["schemas"]["V3Task"], "revision" | "updated_at" | "blocked_by"> & WithRequired<components["schemas"]["TurnFields"], "turns" | "active_agent" | "inactive_reason" | "turns_warning" | "is_emergency" | "emergency_dismissed_at" | "alarm_state" | "alarm_fire_at" | "human_options"> & WithRequired<components["schemas"]["NewTask"], "wait_for" | "provenance">;
-        TurnEndRequest: {
-            lease_id: components["schemas"]["Text"];
-            fencing_token: components["schemas"]["Positive"];
-            /** @enum {string} */
-            ending: "done" | "ship" | "handoff" | "sleep" | "needs_human" | "approve" | "repair" | "redesign" | "escalate_human";
-            /** @enum {string} */
-            outcome?: "merged" | "completed" | "no_change" | "false_positive" | "duplicate_of" | "already_fixed" | "error" | "cancelled";
-            reason?: string;
-            evidence?: components["schemas"]["Text"][];
-            duplicate_of?: components["schemas"]["NullableText"];
-            /** Format: uri */
-            pr_url?: string | null;
-            pr_number?: number | null;
-            intent_id?: components["schemas"]["NullableText"];
-            head_sha?: components["schemas"]["NullableText"];
-            next_role?: components["schemas"]["TurnRole"];
-            brief?: string | null;
-            model_hint?: components["schemas"]["NullableText"];
-            reuse_thread?: boolean;
-            reuse_thread_role?: string;
-            reviewed_head_sha?: string;
-            summary?: string;
-            follow_up_notes?: string[];
-            finding?: components["schemas"]["ReviewFinding"];
-            findings?: components["schemas"]["ReviewFinding"][];
-            structural_smell?: string;
-            smell_evidence?: string;
-            escalation_category?: "founder_policy" | "irreversible_migration" | "product_call";
-            sleep_until?: components["schemas"]["NullableTime"];
-            duration_seconds?: components["schemas"]["Count"];
-            question?: string | null;
-            options?: components["schemas"]["Text"][];
-            recommended?: components["schemas"]["NullableText"];
-            wait_for?: components["schemas"]["WaitFor"];
-        };
-        AgentEntry: {
-            provider: string;
-            model: string;
-            options?: { [key: string]: string | boolean };
-        };
-        AgentRoleConfig: {
-            label: string;
-            group: "factory" | "review" | "workflow" | "specialist";
-            description?: string;
-            chain: components["schemas"]["AgentEntry"][];
-        };
-        AgentRetryPolicy: {
-            backoff_seconds: number[];
-            skip_backoff_on: string[];
-            downgrade_priority_on_speed_unavailable: boolean;
-            circuit_breaker_threshold: number;
-            circuit_breaker_cooldown_seconds: number;
-        };
-        AgentRoutingConfig: {
-            version: number;
-            retry_policy: components["schemas"]["AgentRetryPolicy"];
-            roles: { [key: string]: components["schemas"]["AgentRoleConfig"] };
-        };
-        AgentConfigSnapshot: {
-            config: components["schemas"]["AgentRoutingConfig"];
-            providers: components["schemas"]["Provider"][];
-            updated_at: string | null;
-        };
-        ClaimResponse: {
-            provider_chain?: components["schemas"]["AgentEntry"][];
-            retry_policy?: components["schemas"]["AgentRetryPolicy"];
-            lease_id: components["schemas"]["Text"];
-            fencing_token: components["schemas"]["Positive"];
-            attempt_num: components["schemas"]["Positive"];
-            phase: string;
-            branch_name: string | null;
-            lease_expires_at: components["schemas"]["Time"];
-            turn: components["schemas"]["Turn"];
-            task: components["schemas"]["V3Task"];
-            prior_turns: components["schemas"]["Turn"][];
-            reuse_thread: boolean;
-            reuse_thread_role?: string | null;
-            read_only?: boolean;
-            shipping_allowed?: boolean;
-            review_policy?: components["schemas"]["ReviewPolicyClaimContext"];
-            previous_attempt?: components["schemas"]["Checkpoint"] | null;
-            guarded_repos?: components["schemas"]["Text"][];
-            provider_hint?: components["schemas"]["NullableText"];
-            disallowed_tools: components["schemas"]["Text"][];
-            starter_turn: components["schemas"]["StarterTurn"] | null;
-            wait_for?: components["schemas"]["WaitFor"];
-            alarm_state?: string;
-            emergency?: boolean;
-        };
-        ReplyResponse: {
-            task_id: components["schemas"]["Text"];
-            turn_id: components["schemas"]["Text"];
-            state: components["schemas"]["V3State"];
-            task: components["schemas"]["V3Task"];
-            starter_turn: components["schemas"]["StarterTurn"] | null;
-            disallowed_tools: components["schemas"]["Text"][];
-        };
-        WakeResponse: {
-            task_id: components["schemas"]["Text"];
-            turn_id: components["schemas"]["Text"];
-            state: components["schemas"]["V3State"];
-            reuse_thread: boolean;
-            task: components["schemas"]["V3Task"];
-            auto_note: components["schemas"]["Text"];
-        };
-        InterveneResponse: {
-            task_id: components["schemas"]["Text"];
-            state: components["schemas"]["V3State"];
-            /** @enum {string} */
-            action: "evict_mq" | "evict_main" | "reopen_turn" | "unpause";
-            task: components["schemas"]["V3Task"];
-        };
-        RetractResponse: {
-            task_id: components["schemas"]["Text"];
-            state: components["schemas"]["V3State"];
-            /** @enum {string} */
-            alarm_state: "cancelled" | "none" | "armed" | "firing" | "acked";
-        };
-        DismissResponse: {
-            task_id: components["schemas"]["Text"];
-            dismissed: boolean;
-            /** @constant */
-            alarm_state: "acked";
-        };
-        AlarmResponse: {
-            task_id: components["schemas"]["Text"];
-            /** @enum {string} */
-            alarm_state: "none" | "armed" | "firing" | "cancelled" | "acked";
-        };
-        ReleaseResponse: {
-            event_id: components["schemas"]["Text"];
-            processed: boolean;
-            task_id: components["schemas"]["NullableText"];
-            /** @enum {string} */
-            status?: "live" | "rolled_back";
-            wait_for?: components["schemas"]["WaitFor"];
-        };
-        ProvidersResponse: components["schemas"]["Provider"][];
-        FounderOverrideResponse: {
-            id: components["schemas"]["NullableText"];
-            /** @enum {string} */
-            status: "pending" | "approved" | "rejected" | "executed";
-            approved: boolean;
-            reason?: components["schemas"]["NullableText"];
-            requested_by_task_id?: components["schemas"]["NullableText"];
-            requested_by_thread_id?: components["schemas"]["NullableText"];
-            actions?: {
-                [key: string]: unknown;
-            }[];
-        };
+        kind: "blocks";
+      }[];
+      nextCursor: components["schemas"]["NullableText"];
+      updatedAt: components["schemas"]["Time"];
+    };
+    Board: {
+      founderOverrides: components["schemas"]["FounderOverrideResponse"][];
+      emergencies: components["schemas"]["V3Task"][];
+      needsYou: components["schemas"]["V3Task"][];
+      running: components["schemas"]["V3Task"][];
+      sleeping: components["schemas"]["V3Task"][];
+      waitingRelease: components["schemas"]["V3Task"][];
+      ready: components["schemas"]["V3Task"][];
+      providers: components["schemas"]["ProvidersResponse"];
+      lineup: components["schemas"]["Lineup"];
+      pool: components["schemas"]["Pool"];
+      lanes: components["schemas"]["Capacities"];
+      turnsWarnings?: components["schemas"]["V3Task"][];
+      tasks?: components["schemas"]["V3Task"][];
+      factoryRunning?: components["schemas"]["V3Task"][];
+      autoRunning?: components["schemas"]["Count"];
+      autoQueued?: components["schemas"]["Count"];
+      escalated?: components["schemas"]["Count"];
+      unlaunchableCount?: components["schemas"]["Count"];
+      updatedAt?: components["schemas"]["Time"];
+    };
+    Rate: number | null;
+    Lag: number | null;
+    Health: {
+      unlaunchable_count: components["schemas"]["Count"];
+      doom_loop_warnings: components["schemas"]["IDs"];
+      auto_no_commit_over_2h: components["schemas"]["IDs"];
+      lanes: components["schemas"]["Capacities"];
+      pool: components["schemas"]["Pool"];
+      mq_eviction_rate_24h: components["schemas"]["Rate"];
+      dev_replay_lag_seconds: components["schemas"]["Lag"];
+      prod_lag_seconds: components["schemas"]["Lag"];
+      auto_completion_rate_7d: components["schemas"]["Rate"];
+      escalation_rate_7d: components["schemas"]["Rate"];
+    };
+    Subscription: {
+      /** Format: uri */
+      endpoint: string;
+      secret_ref: string;
+      kinds: (
+        | "task.done"
+        | "task.parked"
+        | "provider.exhausted"
+        | "task.evict_main"
+        | "alarm.ring"
+        | "alarm.ring_now"
+        | "alarm.cancel"
+      )[];
+      enabled: boolean;
+    };
+    TaskEvent: {
+      event_id: components["schemas"]["Text"];
+      at: components["schemas"]["Time"];
+      /** @enum {unknown} */
+      kind: "task.done" | "task.parked";
+      task_id: components["schemas"]["Text"];
+      revision: components["schemas"]["Positive"];
+    } & (
+      | {
+          /** @constant */
+          kind: "task.done";
+          done: components["schemas"]["Done"];
+        }
+      | {
+          /** @constant */
+          kind: "task.parked";
+          /** @constant */
+          state: "parked";
+        }
+    );
+    MQEnvelope: components["schemas"]["Envelope"];
+    MQEvent: components["schemas"]["Event"];
+    /** @enum {string} */
+    V3State:
+      | "unstarted"
+      | "ready"
+      | "running"
+      | "sleeping"
+      | "waiting_release"
+      | "waiting_human"
+      | "done"
+      | "parked"
+      | "trashed";
+    /** @enum {string} */
+    TurnRole: "execute" | "plan" | "emergency" | "review" | "rollout" | "repair" | "custom";
+    /** @enum {string} */
+    TurnState: "queued" | "active" | "ended";
+    /** @enum {string} */
+    TurnEnding:
+      | "done"
+      | "ship"
+      | "handoff"
+      | "sleep"
+      | "needs_human"
+      | "approve"
+      | "repair"
+      | "redesign"
+      | "escalate_human"
+      | "superseded";
+    V3Task: {
+      id: components["schemas"]["Text"];
+      title: components["schemas"]["Text"];
+      state: components["schemas"]["V3State"];
+      revision?: components["schemas"]["Positive"];
+      updated_at?: components["schemas"]["Time"];
+      created_at?: components["schemas"]["Time"];
+      blocked_by?: components["schemas"]["IDs"];
+      delivery_intent_id?: components["schemas"]["Text"];
+      done?: components["schemas"]["Done"] | null;
+    } & (WithRequired<components["schemas"]["NewTask"], "title" | "auto_start" | "starter_turn"> &
+      WithRequired<
+        components["schemas"]["TurnFields"],
+        "turns_total" | "non_merge_streak" | "is_emergency" | "alarm_state"
+      >);
+    TurnFields: {
+      turns?: components["schemas"]["Turn"][];
+      active_agent?: components["schemas"]["ActiveAgent"] | null;
+      inactive_reason?: string;
+      human_options?: string[];
+      human_recommended?: components["schemas"]["NullableText"];
+      human_raised_at?: components["schemas"]["NullableTime"];
+      turns_warning?: boolean;
+      sleep_until?: components["schemas"]["NullableTime"];
+      sleep_reason?: components["schemas"]["NullableText"];
+      done_at?: components["schemas"]["NullableTime"];
+      emergency_dismissed_at?: components["schemas"]["NullableTime"];
+      alarm_fire_at?: components["schemas"]["NullableTime"];
+      turns_total?: components["schemas"]["Count"];
+      non_merge_streak?: components["schemas"]["Count"];
+      hard_stop_limit?: components["schemas"]["Positive"];
+      is_emergency?: boolean;
+      /** @enum {string} */
+      alarm_state?: "none" | "armed" | "firing" | "cancelled" | "acked";
+      wait_deadline_at?: components["schemas"]["NullableTime"];
+      human_question?: components["schemas"]["NullableText"];
+      incident_key?: components["schemas"]["NullableText"];
+    };
+    Turn: {
+      thread_bookmark_msg_id?: components["schemas"]["NullableText"];
+      triggered_by?: components["schemas"]["NullableText"];
+      started_at?: components["schemas"]["NullableTime"];
+      ended_at?: components["schemas"]["NullableTime"];
+      model_hint?: components["schemas"]["NullableText"];
+      id: components["schemas"]["Text"];
+      task_id: components["schemas"]["Text"];
+      turn_seq: components["schemas"]["Positive"];
+      role: components["schemas"]["TurnRole"];
+      brief?: string | null;
+      thread_id?: components["schemas"]["NullableText"];
+      environment_id?: components["schemas"]["NullableText"];
+      state: components["schemas"]["TurnState"];
+      ending?: string | null;
+      reuse_thread: boolean;
+      reuse_thread_role?: string | null;
+    };
+    ActiveAgent: {
+      thread_bookmark_msg_id?: components["schemas"]["NullableText"];
+      thread_id: components["schemas"]["NullableText"];
+      environment_id: components["schemas"]["NullableText"];
+      turn_id: components["schemas"]["Text"];
+      turn_seq: components["schemas"]["Positive"];
+      role: components["schemas"]["TurnRole"];
+    };
+    StarterTurn: {
+      id: components["schemas"]["Text"];
+      turn_seq: components["schemas"]["Positive"];
+      role: components["schemas"]["TurnRole"];
+    };
+    ReviewPolicyClaimContext: {
+      mode: "off" | "shadow" | "enforce";
+      depth: "standard" | "deep";
+      timeout_seconds: number;
+      registry_role: string;
+      matched_paths?: string[];
+      is_rereview: boolean;
+      round: number;
+      max_rounds: number;
+      redesign_count: number;
+      max_redesigns: number;
+      pr_number?: number;
+      pr_url?: string;
+      reviewed_head_sha?: string;
+      builder_provider?: string;
+      builder_model?: string;
+    };
+    TurnLease: {
+      turn: components["schemas"]["Turn"];
+      task: components["schemas"]["V3Task"];
+      prior_turns: components["schemas"]["Turn"][];
+      reuse_thread: boolean;
+      reuse_thread_role?: string | null;
+      read_only?: boolean;
+      shipping_allowed?: boolean;
+      review_policy?: components["schemas"]["ReviewPolicyClaimContext"];
+      provider_hint?: components["schemas"]["NullableText"];
+      disallowed_tools: components["schemas"]["Text"][];
+      wait_for?: components["schemas"]["WaitFor"];
+      alarm_state: string;
+    };
+    ClaimV3: {
+      thread_bookmark_msg_id?: components["schemas"]["NullableText"];
+      thread_id?: components["schemas"]["Text"];
+      environment_id?: components["schemas"]["Text"];
+      boot_generation?: components["schemas"]["Positive"];
+      claim_id?: components["schemas"]["Text"];
+      lanes?: components["schemas"]["IDs"];
+    };
+    HeartbeatV3: {
+      thread_bookmark_msg_id?: components["schemas"]["NullableText"];
+      checkpoint?: components["schemas"]["Checkpoint"];
+      environment_id?: components["schemas"]["Text"];
+      boot_generation?: components["schemas"]["Positive"];
+      fencing_token?: components["schemas"]["Positive"];
+      seq?: components["schemas"]["Count"];
+      /** @enum {string} */
+      run_status: "running" | "idle" | "retrying" | "provider_error" | "crashed" | "stopped";
+      last_progress_at?: components["schemas"]["NullableTime"];
+      last_commit_at?: components["schemas"]["NullableTime"];
+      reset_at?: string | null;
+      all_fallbacks_exhausted?: boolean;
+      failed_provider_id?: string | null;
+      failed_model_id?: string | null;
+      retry_attempt?: number;
+      retry_next_at?: string | null;
+      provider_id?: components["schemas"]["NullableText"];
+      model_id?: components["schemas"]["NullableText"];
+      error_code?: components["schemas"]["NullableText"];
+      error_message?: components["schemas"]["NullableText"];
+      last_assistant_snippet?: components["schemas"]["NullableText"];
+      thread_id?: components["schemas"]["NullableText"];
+      acknowledged_commands?: components["schemas"]["IDs"];
+      cycles?: components["schemas"]["Cycle"][];
+    };
+    ReviewFinding: {
+      file: string;
+      line: number;
+      repro: string;
+      fix_plan: string;
+      severity?: "p0" | "p1" | "regression";
+      root_cause?: string;
+      evidence?: string;
+    };
+    TurnEnd: {
+      ending: components["schemas"]["TurnEnding"];
+      /** @enum {string} */
+      outcome?:
+        | "merged"
+        | "completed"
+        | "no_change"
+        | "false_positive"
+        | "duplicate_of"
+        | "already_fixed"
+        | "error"
+        | "cancelled";
+      reason?: string;
+      evidence?: components["schemas"]["Text"][];
+      duplicate_of?: components["schemas"]["NullableText"];
+      /** Format: uri */
+      pr_url?: string | null;
+      pr_number?: number | null;
+      intent_id?: components["schemas"]["NullableText"];
+      head_sha?: components["schemas"]["NullableText"];
+      next_role?: components["schemas"]["TurnRole"];
+      brief?: string | null;
+      model_hint?: components["schemas"]["NullableText"];
+      reuse_thread?: boolean;
+      reuse_thread_role?: string;
+      reviewed_head_sha?: string;
+      summary?: string;
+      follow_up_notes?: string[];
+      finding?: components["schemas"]["ReviewFinding"];
+      findings?: components["schemas"]["ReviewFinding"][];
+      structural_smell?: string;
+      smell_evidence?: string;
+      escalation_category?: "founder_policy" | "irreversible_migration" | "product_call";
+      sleep_until?: components["schemas"]["NullableTime"];
+      duration_seconds?: components["schemas"]["Count"];
+      question?: string | null;
+      options?: components["schemas"]["Text"][];
+      recommended?: components["schemas"]["NullableText"];
+      wait_for?: components["schemas"]["WaitFor"];
+    };
+    TurnResult: {
+      task: components["schemas"]["V3Task"];
+      turn: components["schemas"]["Turn"];
+      turn_id: components["schemas"]["Text"];
+      ending: components["schemas"]["TurnEnding"];
+    };
+    TaskReply: {
+      message: components["schemas"]["Text"];
+      options?: components["schemas"]["Text"][];
+    };
+    WakeTask: {
+      message?: components["schemas"]["NullableText"];
+    };
+    Intervene: {
+      /** @enum {string} */
+      action: "evict_mq" | "evict_main" | "reopen_turn" | "unpause";
+      reason: components["schemas"]["Text"];
+      brief?: components["schemas"]["NullableText"];
+      lease_id?: components["schemas"]["NullableText"];
+      fencing_token?: number | null;
+    };
+    ReleaseEvent: {
+      event_id: components["schemas"]["Text"];
+      repo: components["schemas"]["Text"];
+      sha: components["schemas"]["SHA"];
+      /** @enum {string} */
+      env: "dev" | "prod" | "dev_live" | "prod_live";
+      /** @enum {string} */
+      status: "live" | "rolled_back";
+      payload?: Record<string, never>;
+    };
+    ReleaseResult: {
+      processed?: boolean;
+      task_id?: components["schemas"]["NullableText"];
+    };
+    EmergencyIntake: {
+      title: components["schemas"]["Text"];
+      brief: components["schemas"]["Text"];
+      incident_key: components["schemas"]["Text"];
+      repo?: components["schemas"]["NullableText"];
+      provenance?: Record<string, never>;
+    };
+    Retract: {
+      incident_key: components["schemas"]["Text"];
+      reason?: components["schemas"]["NullableText"];
+    };
+    AlarmAction: {
+      /** @enum {string} */
+      action: "ring_now" | "cancel" | "snooze";
+      minutes?: components["schemas"]["Count"];
+      reason?: components["schemas"]["NullableText"];
+    };
+    AlarmState: {
+      /** @enum {string} */
+      alarm_state: "none" | "armed" | "firing" | "cancelled" | "acked";
+      alarm_fire_at?: components["schemas"]["NullableTime"];
+    };
+    Provider: {
+      consecutive_failures?: number;
+      updated_at: string;
+      provider_id: components["schemas"]["Text"];
+      /** @enum {string} */
+      status: "healthy" | "throttled" | "exhausted" | "paused";
+      resets_at: components["schemas"]["NullableTime"];
+      last_error: components["schemas"]["NullableText"];
+      alert_sent_at: components["schemas"]["NullableTime"];
+    };
+    ProviderAction: {
+      /** @enum {string} */
+      action: "pause" | "resume" | "reset" | "report_quota";
+      payload?: {
+        resets_at?: components["schemas"]["NullableTime"];
+        error?: components["schemas"]["NullableText"];
+      };
+      resets_at?: components["schemas"]["NullableTime"];
+      error?: components["schemas"]["NullableText"];
+    };
+    FounderOverride: {
+      id?: components["schemas"]["NullableText"];
+      reason: components["schemas"]["Text"];
+      requested_by_task_id?: components["schemas"]["NullableText"];
+      requested_by_thread_id?: components["schemas"]["NullableText"];
+      actions: {
+        [key: string]: unknown;
+      }[];
+      lease_id?: components["schemas"]["NullableText"];
+      fencing_token?: number | null;
+      /** @default false */
+      approved?: boolean;
+    };
+    OverrideResolution: {
+      /** @enum {string} */
+      decision: "approve" | "reject";
+      approved_by?: components["schemas"]["NullableText"];
+    };
+    TaskDetail: WithRequired<
+      components["schemas"]["V3Task"],
+      "revision" | "updated_at" | "blocked_by"
+    > &
+      WithRequired<
+        components["schemas"]["TurnFields"],
+        | "turns"
+        | "active_agent"
+        | "inactive_reason"
+        | "turns_warning"
+        | "is_emergency"
+        | "emergency_dismissed_at"
+        | "alarm_state"
+        | "alarm_fire_at"
+        | "human_options"
+      > &
+      WithRequired<components["schemas"]["NewTask"], "wait_for" | "provenance">;
+    TurnEndRequest: {
+      lease_id: components["schemas"]["Text"];
+      fencing_token: components["schemas"]["Positive"];
+      /** @enum {string} */
+      ending:
+        | "done"
+        | "ship"
+        | "handoff"
+        | "sleep"
+        | "needs_human"
+        | "approve"
+        | "repair"
+        | "redesign"
+        | "escalate_human";
+      /** @enum {string} */
+      outcome?:
+        | "merged"
+        | "completed"
+        | "no_change"
+        | "false_positive"
+        | "duplicate_of"
+        | "already_fixed"
+        | "error"
+        | "cancelled";
+      reason?: string;
+      evidence?: components["schemas"]["Text"][];
+      duplicate_of?: components["schemas"]["NullableText"];
+      /** Format: uri */
+      pr_url?: string | null;
+      pr_number?: number | null;
+      intent_id?: components["schemas"]["NullableText"];
+      head_sha?: components["schemas"]["NullableText"];
+      next_role?: components["schemas"]["TurnRole"];
+      brief?: string | null;
+      model_hint?: components["schemas"]["NullableText"];
+      reuse_thread?: boolean;
+      reuse_thread_role?: string;
+      reviewed_head_sha?: string;
+      summary?: string;
+      follow_up_notes?: string[];
+      finding?: components["schemas"]["ReviewFinding"];
+      findings?: components["schemas"]["ReviewFinding"][];
+      structural_smell?: string;
+      smell_evidence?: string;
+      escalation_category?: "founder_policy" | "irreversible_migration" | "product_call";
+      sleep_until?: components["schemas"]["NullableTime"];
+      duration_seconds?: components["schemas"]["Count"];
+      question?: string | null;
+      options?: components["schemas"]["Text"][];
+      recommended?: components["schemas"]["NullableText"];
+      wait_for?: components["schemas"]["WaitFor"];
+    };
+    AgentEntry: {
+      provider: string;
+      model: string;
+      options?: { [key: string]: string | boolean };
+    };
+    AgentRoleConfig: {
+      label: string;
+      group: "factory" | "review" | "workflow" | "specialist";
+      description?: string;
+      chain: components["schemas"]["AgentEntry"][];
+    };
+    AgentRetryPolicy: {
+      backoff_seconds: number[];
+      skip_backoff_on: string[];
+      downgrade_priority_on_speed_unavailable: boolean;
+      circuit_breaker_threshold: number;
+      circuit_breaker_cooldown_seconds: number;
+    };
+    AgentRoutingConfig: {
+      version: number;
+      retry_policy: components["schemas"]["AgentRetryPolicy"];
+      roles: { [key: string]: components["schemas"]["AgentRoleConfig"] };
+    };
+    AgentConfigSnapshot: {
+      config: components["schemas"]["AgentRoutingConfig"];
+      providers: components["schemas"]["Provider"][];
+      updated_at: string | null;
+    };
+    ClaimResponse: {
+      provider_chain?: components["schemas"]["AgentEntry"][];
+      retry_policy?: components["schemas"]["AgentRetryPolicy"];
+      lease_id: components["schemas"]["Text"];
+      fencing_token: components["schemas"]["Positive"];
+      attempt_num: components["schemas"]["Positive"];
+      phase: string;
+      branch_name: string | null;
+      lease_expires_at: components["schemas"]["Time"];
+      turn: components["schemas"]["Turn"];
+      task: components["schemas"]["V3Task"];
+      prior_turns: components["schemas"]["Turn"][];
+      reuse_thread: boolean;
+      reuse_thread_role?: string | null;
+      read_only?: boolean;
+      shipping_allowed?: boolean;
+      review_policy?: components["schemas"]["ReviewPolicyClaimContext"];
+      previous_attempt?: components["schemas"]["Checkpoint"] | null;
+      guarded_repos?: components["schemas"]["Text"][];
+      provider_hint?: components["schemas"]["NullableText"];
+      disallowed_tools: components["schemas"]["Text"][];
+      starter_turn: components["schemas"]["StarterTurn"] | null;
+      wait_for?: components["schemas"]["WaitFor"];
+      alarm_state?: string;
+      emergency?: boolean;
+    };
+    ReplyResponse: {
+      task_id: components["schemas"]["Text"];
+      turn_id: components["schemas"]["Text"];
+      state: components["schemas"]["V3State"];
+      task: components["schemas"]["V3Task"];
+      starter_turn: components["schemas"]["StarterTurn"] | null;
+      disallowed_tools: components["schemas"]["Text"][];
+    };
+    WakeResponse: {
+      task_id: components["schemas"]["Text"];
+      turn_id: components["schemas"]["Text"];
+      state: components["schemas"]["V3State"];
+      reuse_thread: boolean;
+      task: components["schemas"]["V3Task"];
+      auto_note: components["schemas"]["Text"];
+    };
+    InterveneResponse: {
+      task_id: components["schemas"]["Text"];
+      state: components["schemas"]["V3State"];
+      /** @enum {string} */
+      action: "evict_mq" | "evict_main" | "reopen_turn" | "unpause";
+      task: components["schemas"]["V3Task"];
+    };
+    RetractResponse: {
+      task_id: components["schemas"]["Text"];
+      state: components["schemas"]["V3State"];
+      /** @enum {string} */
+      alarm_state: "cancelled" | "none" | "armed" | "firing" | "acked";
+    };
+    DismissResponse: {
+      task_id: components["schemas"]["Text"];
+      dismissed: boolean;
+      /** @constant */
+      alarm_state: "acked";
+    };
+    AlarmResponse: {
+      task_id: components["schemas"]["Text"];
+      /** @enum {string} */
+      alarm_state: "none" | "armed" | "firing" | "cancelled" | "acked";
+    };
+    ReleaseResponse: {
+      event_id: components["schemas"]["Text"];
+      processed: boolean;
+      task_id: components["schemas"]["NullableText"];
+      /** @enum {string} */
+      status?: "live" | "rolled_back";
+      wait_for?: components["schemas"]["WaitFor"];
+    };
+    ProvidersResponse: components["schemas"]["Provider"][];
+    FounderOverrideResponse: {
+      id: components["schemas"]["NullableText"];
+      /** @enum {string} */
+      status: "pending" | "approved" | "rejected" | "executed";
+      approved: boolean;
+      reason?: components["schemas"]["NullableText"];
+      requested_by_task_id?: components["schemas"]["NullableText"];
+      requested_by_thread_id?: components["schemas"]["NullableText"];
+      actions?: {
+        [key: string]: unknown;
+      }[];
+    };
+    /** @enum {unknown} */
+    KnownKind: "pr.enqueued" | "pr.merged" | "pr.evicted" | "queue.head_blocked";
+    "$defs-Positive": number;
+    Entry: {
+      /** @description Stable queue entry identifier, including for a blocked head. */
+      entry_id: components["schemas"]["Text"];
+      /** @description Increases on re-enqueue or head replacement. Stable during internal CI retries. */
+      queue_entry_generation: components["schemas"]["$defs-Positive"];
+    };
+    /** @description Lowercase owner/repo followed by a colon and the exact target branch, preserving case. */
+    RepoKey: string;
+    CheckDetail: {
+      id?: components["schemas"]["$defs-Positive"];
+      app_id?: components["schemas"]["$defs-Positive"];
+      status?: string;
+      conclusion?: string;
+      head_branch?: string;
+      /** @enum {unknown} */
+      source?: "check_run" | "commit_status";
+      /**
+       * Format: uri
+       * @description Upstream check or status URL when available.
+       */
+      details_url?: string;
+      producers?: {
         /** @enum {unknown} */
-        KnownKind: "pr.enqueued" | "pr.merged" | "pr.evicted" | "queue.head_blocked";
-        "$defs-Positive": number;
-        Entry: {
-            /** @description Stable queue entry identifier, including for a blocked head. */
-            entry_id: components["schemas"]["Text"];
-            /** @description Increases on re-enqueue or head replacement. Stable during internal CI retries. */
-            queue_entry_generation: components["schemas"]["$defs-Positive"];
-        };
-        /** @description Lowercase owner/repo followed by a colon and the exact target branch, preserving case. */
-        RepoKey: string;
-        CheckDetail: {
-            id?: components["schemas"]["$defs-Positive"];
-            app_id?: components["schemas"]["$defs-Positive"];
-            status?: string;
-            conclusion?: string;
-            head_branch?: string;
-            /** @enum {unknown} */
-            source?: "check_run" | "commit_status";
-            /**
-             * Format: uri
-             * @description Upstream check or status URL when available.
-             */
-            details_url?: string;
-            producers?: {
-                /** @enum {unknown} */
-                source: "check_run" | "commit_status";
-                app_id?: components["schemas"]["$defs-Positive"];
-            }[];
-            failed_actions?: {
-                name: components["schemas"]["Text"];
-                suite_id: components["schemas"]["$defs-Positive"];
-                id: components["schemas"]["$defs-Positive"];
-            }[];
-        };
-        Event: ({
-            event_id: components["schemas"]["Text"];
-            seq: components["schemas"]["$defs-Positive"];
-            /** Format: date-time */
-            at: string;
-            repo_key: components["schemas"]["RepoKey"];
-            kind: components["schemas"]["KnownKind"];
-            message: string;
-            pr_number: components["schemas"]["$defs-Positive"];
-            head_sha: components["schemas"]["SHA"];
-            target_branch: components["schemas"]["Text"];
-            /** Format: uri */
-            details_url?: string;
-            /** @description Keyed by check context. */
-            failed_checks?: {
-                [key: string]: components["schemas"]["CheckDetail"];
-            };
-        } & {
-            [key: string]: unknown;
-        }) & ((components["schemas"]["Entry"] & ({
-            /** @constant */
-            kind: "pr.enqueued";
-        } | {
-            /** @constant */
-            kind: "pr.merged";
-            merged_sha: components["schemas"]["SHA"];
-        } | {
-            /** @constant */
-            kind: "queue.head_blocked";
-            reason: components["schemas"]["Text"];
-        } | {
-            /** @constant */
-            kind: "pr.evicted";
-            /** @constant */
-            actionable: true;
-            /** @enum {unknown} */
-            eviction_reason: "ci_failed" | "conflict";
-        } | {
-            /** @constant */
-            kind: "pr.evicted";
-            /** @constant */
-            actionable: false;
-            /** @enum {unknown} */
-            eviction_reason: "author_pushed_new_head" | "retargeted" | "cancelled";
-        })) | ({
+        source: "check_run" | "commit_status";
+        app_id?: components["schemas"]["$defs-Positive"];
+      }[];
+      failed_actions?: {
+        name: components["schemas"]["Text"];
+        suite_id: components["schemas"]["$defs-Positive"];
+        id: components["schemas"]["$defs-Positive"];
+      }[];
+    };
+    Event: ({
+      event_id: components["schemas"]["Text"];
+      seq: components["schemas"]["$defs-Positive"];
+      /** Format: date-time */
+      at: string;
+      repo_key: components["schemas"]["RepoKey"];
+      kind: components["schemas"]["KnownKind"];
+      message: string;
+      pr_number: components["schemas"]["$defs-Positive"];
+      head_sha: components["schemas"]["SHA"];
+      target_branch: components["schemas"]["Text"];
+      /** Format: uri */
+      details_url?: string;
+      /** @description Keyed by check context. */
+      failed_checks?: {
+        [key: string]: components["schemas"]["CheckDetail"];
+      };
+    } & {
+      [key: string]: unknown;
+    }) &
+      (
+        | (components["schemas"]["Entry"] &
+            (
+              | {
+                  /** @constant */
+                  kind: "pr.enqueued";
+                }
+              | {
+                  /** @constant */
+                  kind: "pr.merged";
+                  merged_sha: components["schemas"]["SHA"];
+                }
+              | {
+                  /** @constant */
+                  kind: "queue.head_blocked";
+                  reason: components["schemas"]["Text"];
+                }
+              | {
+                  /** @constant */
+                  kind: "pr.evicted";
+                  /** @constant */
+                  actionable: true;
+                  /** @enum {unknown} */
+                  eviction_reason: "ci_failed" | "conflict";
+                }
+              | {
+                  /** @constant */
+                  kind: "pr.evicted";
+                  /** @constant */
+                  actionable: false;
+                  /** @enum {unknown} */
+                  eviction_reason: "author_pushed_new_head" | "retargeted" | "cancelled";
+                }
+            ))
+        | ({
             /** @constant */
             kind: "pr.evicted";
             /** @constant */
             actionable: true;
             /** @constant */
             eviction_reason: "enqueue_rejected";
-        } & (components["schemas"]["Entry"] | {
-            entry_id?: null;
-            queue_entry_generation?: null;
-        })));
-        /** @description Durable ingestion and replay envelope. Unknown kinds are stored without applying state changes. */
-        Envelope: {
-            event_id: components["schemas"]["Text"];
-            seq: components["schemas"]["$defs-Positive"];
-            /** Format: date-time */
-            at: string;
-            repo_key: components["schemas"]["RepoKey"];
-            kind: components["schemas"]["Text"];
-        } & {
-            [key: string]: unknown;
-        };
+          } & (
+            | components["schemas"]["Entry"]
+            | {
+                entry_id?: null;
+                queue_entry_generation?: null;
+              }
+          ))
+      );
+    /** @description Durable ingestion and replay envelope. Unknown kinds are stored without applying state changes. */
+    Envelope: {
+      event_id: components["schemas"]["Text"];
+      seq: components["schemas"]["$defs-Positive"];
+      /** Format: date-time */
+      at: string;
+      repo_key: components["schemas"]["RepoKey"];
+      kind: components["schemas"]["Text"];
+    } & {
+      [key: string]: unknown;
     };
-    responses: {
-        /** @description Request failed */
-        Error: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["Problem"];
-            };
-        };
+  };
+  responses: {
+    /** @description Request failed */
+    Error: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["Problem"];
+      };
     };
-    parameters: {
-        Id: components["schemas"]["Text"];
-        Lane: components["schemas"]["Lane"];
-        LaneFilter: components["schemas"]["Lane"];
-        Search: string;
-        State: components["schemas"]["State"];
-        /** @description Include recycle-bin tasks in list and graph projections. */
-        IncludeTrashed: boolean;
-        /** @description Include tasks that are currently in the lineup. */
-        IncludeActive: boolean;
-        Limit: number;
-        HistoryLimit: number;
-        Cursor: components["schemas"]["Text"];
-        Ids: components["schemas"]["Text"][];
-        EventID: components["schemas"]["Text"];
-        Timestamp: string;
-        Signature: string;
-    };
-    requestBodies: never;
-    headers: never;
-    pathItems: never;
+  };
+  parameters: {
+    Id: components["schemas"]["Text"];
+    Lane: components["schemas"]["Lane"];
+    LaneFilter: components["schemas"]["Lane"];
+    Search: string;
+    State: components["schemas"]["State"];
+    /** @description Include recycle-bin tasks in list and graph projections. */
+    IncludeTrashed: boolean;
+    /** @description Include tasks that are currently in the lineup. */
+    IncludeActive: boolean;
+    Limit: number;
+    HistoryLimit: number;
+    Cursor: components["schemas"]["Text"];
+    Ids: components["schemas"]["Text"][];
+    EventID: components["schemas"]["Text"];
+    Timestamp: string;
+    Signature: string;
+  };
+  requestBodies: never;
+  headers: never;
+  pathItems: never;
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    getAgentConfig: {
-        responses: { 200: { content: { "application/json": components["schemas"]["AgentConfigSnapshot"] } } };
+  getAgentConfig: {
+    responses: {
+      200: { content: { "application/json": components["schemas"]["AgentConfigSnapshot"] } };
     };
-    updateAgentConfig: {
-        requestBody: { content: { "application/json": components["schemas"]["AgentRoutingConfig"] } };
-        responses: { 200: { content: { "application/json": components["schemas"]["AgentConfigSnapshot"] } } };
+  };
+  updateAgentConfig: {
+    requestBody: { content: { "application/json": components["schemas"]["AgentRoutingConfig"] } };
+    responses: {
+      200: { content: { "application/json": components["schemas"]["AgentConfigSnapshot"] } };
     };
-    listTasks: {
-        parameters: {
-            query?: {
-                q?: components["parameters"]["Search"];
-                state?: components["parameters"]["State"];
-                /** @description Include recycle-bin tasks in list and graph projections. */
-                include_trashed?: components["parameters"]["IncludeTrashed"];
-                lane?: components["parameters"]["LaneFilter"];
-                emergency?: boolean;
-                repo?: components["schemas"]["Text"];
-                limit?: components["parameters"]["Limit"];
-                cursor?: components["parameters"]["Cursor"];
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TaskPage"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+  };
+  listTasks: {
+    parameters: {
+      query?: {
+        q?: components["parameters"]["Search"];
+        state?: components["parameters"]["State"];
+        /** @description Include recycle-bin tasks in list and graph projections. */
+        include_trashed?: components["parameters"]["IncludeTrashed"];
+        lane?: components["parameters"]["LaneFilter"];
+        emergency?: boolean;
+        repo?: components["schemas"]["Text"];
+        limit?: components["parameters"]["Limit"];
+        cursor?: components["parameters"]["Cursor"];
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    createTask: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
+    requestBody?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["NewTask"];
-            };
+        content: {
+          "application/json": components["schemas"]["TaskPage"];
         };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Task"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+      };
+      default: components["responses"]["Error"];
     };
-    batchTasks: {
-        parameters: {
-            query: {
-                ids: components["parameters"]["Ids"];
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Batch"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+  };
+  createTask: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    getTask: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TaskDetail"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["NewTask"];
+      };
     };
-    editTask: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TaskEdit"];
-            };
+        content: {
+          "application/json": components["schemas"]["Task"];
         };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["V3Task"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+      };
+      default: components["responses"]["Error"];
     };
-    transitionTask: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Transition"];
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Task"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+  };
+  batchTasks: {
+    parameters: {
+      query: {
+        ids: components["parameters"]["Ids"];
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    setDependencies: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
+    requestBody?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Dependencies"];
-            };
+        content: {
+          "application/json": components["schemas"]["Batch"];
         };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Task"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+      };
+      default: components["responses"]["Error"];
     };
-    listNotes: {
-        parameters: {
-            query?: {
-                limit?: components["parameters"]["Limit"];
-                cursor?: components["parameters"]["Cursor"];
-            };
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Notes"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+  };
+  getTask: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    appendNote: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
+    requestBody?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["NoteInput"];
-            };
+        content: {
+          "application/json": components["schemas"]["TaskDetail"];
         };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Note"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+      };
+      default: components["responses"]["Error"];
     };
-    machineIntake: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["MachineIntake"];
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Task"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+  };
+  editTask: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    claimLease: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Claim"];
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ClaimResponse"];
-                };
-            };
-            /** @description No eligible work or environment draining */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            default: components["responses"]["Error"];
-        };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["TaskEdit"];
+      };
     };
-    heartbeat: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["HeartbeatV3"];
-            };
+        content: {
+          "application/json": components["schemas"]["V3Task"];
         };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HeartbeatResult"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+      };
+      default: components["responses"]["Error"];
     };
-    validateLease: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ValidateLease"];
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Ownership"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+  };
+  transitionTask: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    revokeLease: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                leaseId: components["schemas"]["Text"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RevokeLease"];
-            };
-        };
-        responses: {
-            /** @description Revocation status */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Revocation"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["Transition"];
+      };
     };
-    reconcileEnvironment: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Inventory"];
-            };
+        content: {
+          "application/json": components["schemas"]["Task"];
         };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Reconciliation"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+      };
+      default: components["responses"]["Error"];
     };
-    registerIntent: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DeliveryIntent"];
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IntentReceipt"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+  };
+  setDependencies: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    ship: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Ship"];
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ShipReceipt"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["Dependencies"];
+      };
     };
-    setPriorityFloor: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PriorityFloor"];
-            };
+        content: {
+          "application/json": components["schemas"]["Task"];
         };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Task"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+      };
+      default: components["responses"]["Error"];
     };
-    configureLane: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                lane: components["parameters"]["Lane"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["LaneEdit"];
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Capacity"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+  };
+  listNotes: {
+    parameters: {
+      query?: {
+        limit?: components["parameters"]["Limit"];
+        cursor?: components["parameters"]["Cursor"];
+      };
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    configurePool: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
+    requestBody?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PoolEdit"];
-            };
+        content: {
+          "application/json": components["schemas"]["Notes"];
         };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Pool"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+      };
+      default: components["responses"]["Error"];
     };
-    setLineup: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Lineup"];
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Lineup"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+  };
+  appendNote: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    getLineupHistory: {
-        parameters: {
-            query?: {
-                q?: components["parameters"]["Search"];
-                limit?: components["parameters"]["HistoryLimit"];
-                cursor?: components["parameters"]["Cursor"];
-                /** @description Include tasks that are currently in the lineup. */
-                include_active?: components["parameters"]["IncludeActive"];
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LineupHistoryPage"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["NoteInput"];
+      };
     };
-    getBoard: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
         };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Board"];
-                };
-            };
-            default: components["responses"]["Error"];
+        content: {
+          "application/json": components["schemas"]["Note"];
         };
+      };
+      default: components["responses"]["Error"];
     };
-    getGraph: {
-        parameters: {
-            query?: {
-                state?: components["parameters"]["State"];
-                lane?: components["parameters"]["LaneFilter"];
-                /** @description Include recycle-bin tasks in list and graph projections. */
-                include_trashed?: components["parameters"]["IncludeTrashed"];
-                emergency?: boolean;
-                repo?: components["schemas"]["Text"];
-                limit?: components["parameters"]["Limit"];
-                cursor?: components["parameters"]["Cursor"];
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Graph"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+  };
+  machineIntake: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    getFactoryHealth: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Health"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["MachineIntake"];
+      };
     };
-    putOutboundWebhook: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["parameters"]["Id"];
-            };
-            cookie?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Subscription"];
-            };
+        content: {
+          "application/json": components["schemas"]["Task"];
         };
-        responses: {
-            /** @description Subscriber saved */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            default: components["responses"]["Error"];
-        };
+      };
+      default: components["responses"]["Error"];
     };
-    endTurn: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                turnId: components["schemas"]["Text"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TurnEndRequest"];
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TurnResult"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+  };
+  claimLease: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
     };
-    replyTask: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["schemas"]["Text"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TaskReply"];
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ReplyResponse"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["Claim"];
+      };
     };
-    wakeTask: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["schemas"]["Text"];
-            };
-            cookie?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["WakeTask"];
-            };
+        content: {
+          "application/json": components["schemas"]["ClaimResponse"];
         };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WakeResponse"];
-                };
-            };
-            default: components["responses"]["Error"];
+      };
+      /** @description No eligible work or environment draining */
+      204: {
+        headers: {
+          [name: string]: unknown;
         };
+        content?: never;
+      };
+      default: components["responses"]["Error"];
     };
-    interveneTask: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["schemas"]["Text"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Intervene"];
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InterveneResponse"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+  };
+  heartbeat: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    releaseEvent: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ReleaseEvent"];
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ReleaseResponse"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["HeartbeatV3"];
+      };
     };
-    emergencyIntake: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["EmergencyIntake"];
-            };
+        content: {
+          "application/json": components["schemas"]["HeartbeatResult"];
         };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["V3Task"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+      };
+      default: components["responses"]["Error"];
     };
-    retractEmergency: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Retract"];
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RetractResponse"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+  };
+  validateLease: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    alarmTask: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["schemas"]["Text"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AlarmAction"];
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AlarmResponse"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ValidateLease"];
+      };
     };
-    dismissEmergency: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["schemas"]["Text"];
-            };
-            cookie?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
         };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DismissResponse"];
-                };
-            };
-            default: components["responses"]["Error"];
+        content: {
+          "application/json": components["schemas"]["Ownership"];
         };
+      };
+      default: components["responses"]["Error"];
     };
-    listProviders: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProvidersResponse"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+  };
+  revokeLease: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        leaseId: components["schemas"]["Text"];
+      };
+      cookie?: never;
     };
-    providerAction: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["schemas"]["Text"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ProviderAction"];
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Provider"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RevokeLease"];
+      };
     };
-    createFounderOverride: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
+    responses: {
+      /** @description Revocation status */
+      200: {
+        headers: {
+          [name: string]: unknown;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["FounderOverride"];
-            };
+        content: {
+          "application/json": components["schemas"]["Revocation"];
         };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FounderOverrideResponse"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+      };
+      default: components["responses"]["Error"];
     };
-    resolveFounderOverride: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["schemas"]["Text"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["OverrideResolution"];
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FounderOverrideResponse"];
-                };
-            };
-            default: components["responses"]["Error"];
-        };
+  };
+  reconcileEnvironment: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
     };
-    receiveMQEvent: {
-        parameters: {
-            query?: never;
-            header: {
-                "X-Graphide-Event-Id": components["parameters"]["EventID"];
-                "X-Graphide-Timestamp": components["parameters"]["Timestamp"];
-                "X-Graphide-Signature": components["parameters"]["Signature"];
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Envelope"];
-            };
-        };
-        responses: {
-            /** @description Durably recorded or previously accepted */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            default: components["responses"]["Error"];
-        };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["Inventory"];
+      };
     };
-    notifySubscriber: {
-        parameters: {
-            query?: never;
-            header: {
-                "X-Graphide-Event-Id": components["parameters"]["EventID"];
-                "X-Graphide-Timestamp": components["parameters"]["Timestamp"];
-                "X-Graphide-Signature": components["parameters"]["Signature"];
-            };
-            path?: never;
-            cookie?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TaskEvent"];
-            };
+        content: {
+          "application/json": components["schemas"]["Reconciliation"];
         };
-        responses: {
-            /** @description Subscriber accepted event */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Retry temporary errors */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
+      };
+      default: components["responses"]["Error"];
     };
+  };
+  registerIntent: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DeliveryIntent"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["IntentReceipt"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  ship: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["Ship"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ShipReceipt"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  setPriorityFloor: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PriorityFloor"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Task"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  configureLane: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        lane: components["parameters"]["Lane"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LaneEdit"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Capacity"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  configurePool: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PoolEdit"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Pool"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  setLineup: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["Lineup"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Lineup"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  getLineupHistory: {
+    parameters: {
+      query?: {
+        q?: components["parameters"]["Search"];
+        limit?: components["parameters"]["HistoryLimit"];
+        cursor?: components["parameters"]["Cursor"];
+        /** @description Include tasks that are currently in the lineup. */
+        include_active?: components["parameters"]["IncludeActive"];
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LineupHistoryPage"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  getBoard: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Board"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  getGraph: {
+    parameters: {
+      query?: {
+        state?: components["parameters"]["State"];
+        lane?: components["parameters"]["LaneFilter"];
+        /** @description Include recycle-bin tasks in list and graph projections. */
+        include_trashed?: components["parameters"]["IncludeTrashed"];
+        emergency?: boolean;
+        repo?: components["schemas"]["Text"];
+        limit?: components["parameters"]["Limit"];
+        cursor?: components["parameters"]["Cursor"];
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Graph"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  getFactoryHealth: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Health"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  putOutboundWebhook: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["parameters"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["Subscription"];
+      };
+    };
+    responses: {
+      /** @description Subscriber saved */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  endTurn: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        turnId: components["schemas"]["Text"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["TurnEndRequest"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TurnResult"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  replyTask: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["schemas"]["Text"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["TaskReply"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ReplyResponse"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  wakeTask: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["schemas"]["Text"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["WakeTask"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WakeResponse"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  interveneTask: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["schemas"]["Text"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["Intervene"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InterveneResponse"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  releaseEvent: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ReleaseEvent"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ReleaseResponse"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  emergencyIntake: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EmergencyIntake"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["V3Task"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  retractEmergency: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["Retract"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RetractResponse"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  alarmTask: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["schemas"]["Text"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AlarmAction"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AlarmResponse"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  dismissEmergency: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["schemas"]["Text"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DismissResponse"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  listProviders: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ProvidersResponse"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  providerAction: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["schemas"]["Text"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ProviderAction"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Provider"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  createFounderOverride: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["FounderOverride"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["FounderOverrideResponse"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  resolveFounderOverride: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: components["schemas"]["Text"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["OverrideResolution"];
+      };
+    };
+    responses: {
+      /** @description Success */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["FounderOverrideResponse"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  receiveMQEvent: {
+    parameters: {
+      query?: never;
+      header: {
+        "X-Graphide-Event-Id": components["parameters"]["EventID"];
+        "X-Graphide-Timestamp": components["parameters"]["Timestamp"];
+        "X-Graphide-Signature": components["parameters"]["Signature"];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["Envelope"];
+      };
+    };
+    responses: {
+      /** @description Durably recorded or previously accepted */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  notifySubscriber: {
+    parameters: {
+      query?: never;
+      header: {
+        "X-Graphide-Event-Id": components["parameters"]["EventID"];
+        "X-Graphide-Timestamp": components["parameters"]["Timestamp"];
+        "X-Graphide-Signature": components["parameters"]["Signature"];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["TaskEvent"];
+      };
+    };
+    responses: {
+      /** @description Subscriber accepted event */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Retry temporary errors */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
 }
 type WithRequired<T, K extends keyof T> = T & {
-    [P in K]-?: T[P];
+  [P in K]-?: T[P];
 };

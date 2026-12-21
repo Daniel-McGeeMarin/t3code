@@ -1,10 +1,38 @@
+import { ThreadId } from "@t3tools/contracts";
 import { routineSpan } from "@t3tools/shared/routineSpan";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
 import { ProcessRunner } from "../processRunner.ts";
 import { digest } from "./BoardProjection.ts";
 import type { Binding } from "./FactoryAuthority.ts";
 import type { API } from "./FactoryClient.ts";
+import { nowIso } from "./ThreadLedger.ts";
+
+export function latestIso(...values: ReadonlyArray<string | null | undefined>): string | null {
+  let latest = -Infinity;
+  for (const value of values) {
+    if (!value) continue;
+    const ms = Date.parse(value);
+    if (ms > latest) latest = ms;
+  }
+  return Number.isFinite(latest) ? DateTime.formatIso(DateTime.makeUnsafe(latest)) : null;
+}
+
+export function parseGitHeadCommit(output: string | null): {
+  head?: string;
+  lastCommitAt?: string;
+} {
+  const match =
+    /^([a-f0-9]{40}|[a-f0-9]{64}) (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))$/i.exec(
+      output?.trim() ?? "",
+    );
+  if (!match) return {};
+  const lastCommitAt = latestIso(match[2]);
+  return lastCommitAt ? { head: match[1]!, lastCommitAt } : {};
+}
 
 export interface Action {
   cursor: string;
@@ -37,14 +65,24 @@ export function aggregate(actions: readonly Action[], diff_fingerprint: string) 
   return cycles;
 }
 
+const leaseScope = (sql: SqlClient.SqlClient, thread: string, previousRunOrdinal: number) =>
+  sql`thread_id=${thread} AND ((run_id IS NULL AND ${previousRunOrdinal}=0) OR run_id IN (
+    SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=${thread} AND ordinal>${previousRunOrdinal}
+  ))`;
+
 export const makeLive = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const hub = Option.getOrUndefined(yield* Effect.serviceOption(CommandOutputHub.CommandOutputHub));
   return Effect.fn("Factory.live", { attributes: routineSpan })(function* (
     thread: string,
     previousRunOrdinal = 0,
   ) {
+    const scope = leaseScope(sql, thread, previousRunOrdinal);
+    const activityScope = sql`((${scope}) OR thread_id IN (SELECT child_thread_id FROM agents))`;
     const [row] = yield* sql<{
       run_id: string | null;
+      requested_at: string | null;
+      last_progress_at: string | null;
       status: string | null;
       completed_at: string | null;
       tool: number;
@@ -64,7 +102,21 @@ export const makeLive = Effect.gen(function* () {
       error_message: string | null;
       last_assistant_snippet: string | null;
     }>`
-      SELECT r.run_id,r.status,r.completed_at,
+      WITH agents AS (
+        SELECT child_thread_id,updated_at FROM orchestration_v2_projection_subagents WHERE ${scope}
+      ), checkpoints AS (
+        SELECT checkpoint_id,captured_at FROM orchestration_v2_projection_checkpoints WHERE ${scope}
+      ), activity(at) AS (
+        SELECT updated_at FROM orchestration_v2_projection_messages
+          WHERE ${activityScope} AND role='assistant'
+        UNION ALL SELECT updated_at FROM orchestration_v2_projection_turn_items
+          WHERE ${activityScope} AND type NOT IN ('user_message','error','run_interrupt_request',
+            'run_interrupt_result','system_notice','thread_created','notification')
+        UNION ALL SELECT updated_at FROM agents
+        UNION ALL SELECT captured_at FROM checkpoints
+      )
+      SELECT r.run_id,r.requested_at,r.status,r.completed_at,
+        (SELECT max(at) FROM activity) last_progress_at,
         coalesce(json_extract(r.payload_json,'$.providerInstanceId'),json_extract(r.payload_json,'$.modelSelection.instanceId'),r.provider) provider_id,
         json_extract(r.payload_json,'$.modelSelection') model_json,
         json_extract(r.payload_json,'$.userMessageId') user_message_id,
@@ -94,7 +146,7 @@ export const makeLive = Effect.gen(function* () {
            json_each(p.payload_json,'$.pendingBackgroundTasks') job WHERE p.thread_id=t.thread_id AND
            (json_extract(job.value,'$.kind') IN ('subagent','background_task') OR json_extract(job.value,'$.awaited')=1)) OR
          EXISTS(SELECT 1 FROM orchestration_v2_projection_runtime_requests WHERE thread_id=t.thread_id AND status='pending')) background_waiting,
-        (SELECT checkpoint_id FROM orchestration_v2_projection_checkpoints WHERE thread_id=t.thread_id ORDER BY captured_at DESC LIMIT 1) checkpoint
+        (SELECT checkpoint_id FROM checkpoints ORDER BY captured_at DESC LIMIT 1) checkpoint
       FROM orchestration_v2_projection_threads t LEFT JOIN orchestration_v2_projection_runs r
         ON r.run_id=(SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id
           AND ordinal>${previousRunOrdinal} ORDER BY status IN ('preparing','starting','running','waiting') DESC,ordinal DESC LIMIT 1)
@@ -105,7 +157,18 @@ export const makeLive = Effect.gen(function* () {
           AND (json_extract(r.payload_json,'$.rootNodeId') IS NULL OR json_extract(payload_json,'$.nodeId') IS json_extract(r.payload_json,'$.rootNodeId'))
         ORDER BY updated_at DESC,rowid DESC LIMIT 1)
       WHERE t.thread_id=${thread}`;
-    return row;
+    if (!row) return;
+    const streamAt =
+      row.run_id && hub?.lastActivityAt ? yield* hub.lastActivityAt(ThreadId.make(thread)) : null;
+    return {
+      ...row,
+      last_progress_at: latestIso(
+        row.last_progress_at,
+        streamAt && (!row.requested_at || Date.parse(streamAt) >= Date.parse(row.requested_at))
+          ? streamAt
+          : null,
+      ),
+    };
   });
 });
 
@@ -129,7 +192,15 @@ export const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => null),
       );
   const live = yield* makeLive;
-  const observe = Effect.fn("Factory.observe")(function* (b: Binding, previousRunOrdinal?: number) {
+  const commitCache = new Map<string, { cwd: string; lastCommitAt: string | null }>();
+  const cachedCommit = (leaseId: string, cwd: string | null | undefined) => {
+    const cached = commitCache.get(leaseId);
+    return cached && cached.cwd === cwd ? cached.lastCommitAt : null;
+  };
+  const evict = (leaseId: string): void => {
+    commitCache.delete(leaseId);
+  };
+  const observe = Effect.fn("Factory.observe")(function* (b: Binding, previousRunOrdinal = 0) {
     const row = yield* live(b.thread_id, previousRunOrdinal);
     const actions =
       yield* sql<Action>`SELECT updated_at || ':' || turn_item_id cursor,updated_at at,
@@ -137,20 +208,28 @@ export const make = Effect.gen(function* () {
         substr(coalesce(json_extract(payload_json,'$.input'),''),1,2048) action,
       CASE WHEN status='failed' OR json_extract(payload_json,'$.outputIndicatesFailure')=1 OR json_extract(payload_json,'$.exitCode')<>0
         THEN substr(coalesce(json_extract(payload_json,'$.output'),status),-2048) END error
-      FROM orchestration_v2_projection_turn_items WHERE thread_id=${b.thread_id}
+      FROM orchestration_v2_projection_turn_items WHERE ${leaseScope(sql, b.thread_id, previousRunOrdinal)}
         AND type IN ('command_execution','dynamic_tool','file_change') AND status IN ('completed','failed')
         AND updated_at || ':' || turn_item_id > ${b.cursor} ORDER BY cursor LIMIT 256`;
     const [commit, changes] = row?.cwd
       ? yield* Effect.all(
           [
-            git(row.cwd, ["log", "-1", "--format=%H", "HEAD"]),
+            git(row.cwd, ["log", "-1", "--format=%H %cI", "HEAD"]),
             git(row.cwd, ["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--"]),
           ],
           { concurrency: 2 },
         )
       : [null, null];
-    const [head] = commit?.split(" ") ?? [];
+    const { head, lastCommitAt = null } = parseGitHeadCommit(commit);
+    if (row?.cwd) commitCache.set(b.lease_id, { cwd: row.cwd, lastCommitAt });
+    else evict(b.lease_id);
     const diff = head && changes !== null ? digest(head, changes) : (b.diff ?? "unknown");
+    const progress = latestIso(
+      b.progress,
+      row?.last_progress_at,
+      b.diff && b.diff !== diff ? yield* nowIso : null,
+      actions.findLast((a) => a.error === null)?.at,
+    );
     const cycles = aggregate(actions, diff);
     const last = cycles.at(-1);
     const checkpoint: API["Checkpoint"] = {
@@ -171,7 +250,9 @@ export const make = Effect.gen(function* () {
       checkpoint,
       diff,
       cursor: actions.at(-1)?.cursor ?? b.cursor,
+      progress,
+      lastCommitAt,
     };
   });
-  return { live, observe };
+  return { live, observe, cachedCommit, evict };
 });
