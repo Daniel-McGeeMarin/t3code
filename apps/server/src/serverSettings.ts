@@ -648,7 +648,10 @@ function decodeSettingsFile(
       : undefined;
   const settings: ServerSettings =
     Exit.isSuccess(decoded) && failure === undefined
-      ? { ...decoded.value, factoryRoster: { ...decoded.value.factoryRoster, locked: [] } }
+      ? {
+          ...decoded.value,
+          factoryRoster: { ...decoded.value.factoryRoster, locked: [], queuePinned: [] },
+        }
       : // The file may hold choices we can no longer read, so opt-in behaviour stays off.
         {
           ...managed.defaults,
@@ -1557,12 +1560,12 @@ const make = Effect.fn("ServerSettings.make")(function* () {
     patch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
   ): Effect.Effect<ServerSettings, ServerSettingsError> => {
-    if (patch.factoryRoster?.locked.length)
+    if (patch.factoryRoster?.locked.length || patch.factoryRoster?.queuePinned?.length)
       return Effect.fail(
         new ServerSettingsError({
           settingsPath,
           operation: "write-file",
-          cause: "Manage seats through Factory.",
+          cause: "Manage seats and queue pins through Factory.",
         }),
       );
     return writeSemaphore.withPermits(1)(

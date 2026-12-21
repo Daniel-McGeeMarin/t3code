@@ -368,6 +368,10 @@ export function withFactory(
             needsYou: remote.needsYou.map((n) => n.id),
             running: (remote.running ?? []).map((n) => n.id),
             lineup: remote.lineup.task_ids,
+            queuePinned: remote.lineup.queue_pinned ?? remote.queue_pinned ?? [],
+            ...(remote.lineup.lineup_size !== undefined || remote.lineup_size !== undefined
+              ? { lineupSize: remote.lineup.lineup_size ?? remote.lineup_size }
+              : {}),
           },
         }
       : {}),

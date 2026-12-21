@@ -209,6 +209,7 @@ export interface FocusTaskRow {
   readonly lane?: FactoryLineupHistoryItem["lane"];
   readonly starterPrompt?: string | null;
   readonly runnable?: boolean;
+  readonly parked?: boolean;
   readonly environmentId: EnvironmentId;
   readonly nodeId: string;
   readonly rosterKey: string;
@@ -275,12 +276,19 @@ export function focusRowKey(row: FocusRow) {
 
 export { readdToRoster, taskRosterKey };
 
+const rosterTaskId = (key: string) => (key.startsWith("node:") ? key.slice("node:".length) : key);
+const sameKeys = (a: readonly string[] = [], b: readonly string[] = []) =>
+  a.length === b.length && a.every((key, i) => key === b[i]);
+
 export function boardRoster(
   local: FactoryRosterSettings,
   board: FactoryOpsStrip | null | undefined,
-) {
-  const locked = (board?.factoryBoard?.lineup ?? []).map(taskRosterKey);
-  return { ...local, locked, size: Math.max(local.size, locked.length) };
+): FactoryRosterSettings {
+  const remote = board?.factoryBoard;
+  const locked = (remote?.lineup ?? []).map(taskRosterKey);
+  const queuePinned = (remote?.queuePinned ?? []).map(taskRosterKey);
+  const size = Math.max(remote?.lineupSize ?? local.size, locked.length);
+  return { ...local, locked, queuePinned, size };
 }
 
 export function lineupChange(
@@ -288,31 +296,42 @@ export function lineupChange(
   before: FactoryRosterSettings,
   after: FactoryRosterSettings,
 ) {
+  const pinsChanged = !sameKeys(before.queuePinned, after.queuePinned);
   return {
     environmentId,
     action: "set_lineup" as const,
     ...(before.size !== after.size ? { size: after.size } : {}),
-    before: before.locked.map((key) => key.slice("node:".length)),
-    after: after.locked.map((key) => (key.startsWith("node:") ? key.slice("node:".length) : key)),
+    before: before.locked.map(rosterTaskId),
+    after: after.locked.map(rosterTaskId),
+    ...(pinsChanged
+      ? {
+          queuePinnedBefore: (before.queuePinned ?? []).map(rosterTaskId),
+          queuePinnedAfter: (after.queuePinned ?? []).map(rosterTaskId),
+        }
+      : {}),
   };
 }
 
 /**
- * Where a lineup edit goes. Factory alone stores seats, so a seat change is a
- * `set_lineup` action. Only the display preferences (size, pins, bench) stay in
- * that server's settings, and never with seats.
+ * Where a lineup edit goes. Factory owns seats, queue pins, and lineup size, so
+ * changes to any of them go through `set_lineup`. Only local-only preferences
+ * (bench, emptySlots) stay in server settings, never with seats or queue pins.
  */
 export function rosterWrite(
   environmentId: EnvironmentId,
   current: FactoryRosterSettings,
   next: FactoryRosterSettings,
 ) {
-  const seatsChanged =
-    current.locked.length !== next.locked.length ||
-    current.locked.some((key, i) => key !== next.locked[i]);
-  return seatsChanged
+  const factoryChanged =
+    !sameKeys(current.locked, next.locked) ||
+    !sameKeys(current.queuePinned, next.queuePinned) ||
+    current.size !== next.size;
+  return factoryChanged
     ? ({ kind: "lineup", input: lineupChange(environmentId, current, next) } as const)
-    : ({ kind: "settings", patch: { factoryRoster: { ...next, locked: [] } } } as const);
+    : ({
+        kind: "settings",
+        patch: { factoryRoster: { ...next, locked: [], queuePinned: [] } },
+      } as const);
 }
 
 export function resolveFactoryRoster(
@@ -424,10 +443,11 @@ export function fillRoster(
   const benched = new Set(roster.benched);
   let next = roster;
   for (const fromBench of [false, true]) {
-    for (const { rosterKey } of queue) {
+    for (const row of queue) {
       if (next.locked.length >= next.size) break;
-      if (rosterKey.startsWith("node:") && benched.has(rosterKey) === fromBench)
-        next = addToRoster(next, rosterKey);
+      if (row.kind === "task" && row.parked) continue;
+      if (row.rosterKey.startsWith("node:") && benched.has(row.rosterKey) === fromBench)
+        next = addToRoster(next, row.rosterKey);
     }
   }
   return { ...next, emptySlots: 0 };
@@ -1224,11 +1244,16 @@ export function selectFocus(input: {
       slots.set(key, slot);
     }
   }
-  const rosterSettings = resolveFactoryRoster(
-    input.roster ?? DEFAULT_FACTORY_ROSTER_SETTINGS,
-    servers,
-  );
+  const defaultRoster =
+    input.roster ??
+    boardRoster(
+      DEFAULT_FACTORY_ROSTER_SETTINGS,
+      factoryRosterServer(servers, input.preferredEnvironmentId ?? input.environmentId ?? null)
+        ?.board,
+    );
+  const rosterSettings = resolveFactoryRoster(defaultRoster, servers);
   const lockedKeys = new Set(rosterSettings.locked);
+  const pinnedKeys = new Set(rosterSettings.queuePinned ?? []);
   for (const key of lockedKeys) {
     if (!key.startsWith("thread:")) continue;
     const scoped = key.slice("thread:".length);
@@ -1237,12 +1262,14 @@ export function selectFocus(input: {
   }
   const now = Date.parse(input.now);
   const candidates: RosterCandidate[] = [];
+  const emittedThreadNodeIds = new Set<string>();
   const settled: EnvironmentThreadShell[] = [];
   for (const [key, thread] of listed) {
     if (!permitted(thread) || incidents.has(key)) continue;
     const task = tasks.get(key);
     const rosterKey = linkedRosterKey(thread, task);
     const explicitlyLocked = lockedKeys.has(rosterKey);
+    const explicitlyPinned = pinnedKeys.has(rosterKey);
     const status = resolveThreadListStatus(thread);
     const autonomous = hasBackgroundWork(thread);
     const active = status === "working" || status === "preparing" || autonomous;
@@ -1253,11 +1280,21 @@ export function selectFocus(input: {
     const finished = !active && !human;
     const taskCompleted = finished && task?.phase === "completed" && task.domain !== "personal";
     const threadSettled = thread.settledOverride === "settled" || !!thread.settledAt;
-    if (!explicitlyLocked && (taskCompleted || (finished && threadSettled))) {
+    if (
+      !explicitlyLocked &&
+      !(explicitlyPinned && !taskCompleted) &&
+      (taskCompleted || (finished && threadSettled))
+    ) {
       if (threadInScope(thread)) settled.push(thread);
       continue;
     }
-    if (!explicit && !explicitlyLocked && effectiveSnoozed(thread, { now: input.now })) continue;
+    if (
+      !explicit &&
+      !explicitlyLocked &&
+      !explicitlyPinned &&
+      effectiveSnoozed(thread, { now: input.now })
+    )
+      continue;
     const state = byEnvironment.get(thread.environmentId);
     const slot = slots.get(key);
     const wait = waits.get(key);
@@ -1271,6 +1308,7 @@ export function selectFocus(input: {
     if (
       workflow &&
       !explicitlyLocked &&
+      !explicitlyPinned &&
       !stage &&
       !task &&
       !slot &&
@@ -1369,6 +1407,7 @@ export function selectFocus(input: {
       ...(stage === "waiting" && record?.waitingOn ? { waitingOn: record.waitingOn } : {}),
       ...(overview ? { overview } : {}),
     };
+    if (task && task.primary !== false) emittedThreadNodeIds.add(task.nodeId);
     candidates.push({
       row,
       state: phase,
@@ -1381,6 +1420,10 @@ export function selectFocus(input: {
   }
   {
     const seenTasks = new Set<string>();
+    const hasThreadCandidate = (nodeId: string, rosterKey: string) =>
+      pinnedKeys.has(rosterKey) && !lockedKeys.has(rosterKey)
+        ? emittedThreadNodeIds.has(nodeId)
+        : representedThreadNodeIds.has(nodeId);
     for (const s of orderServersForSharedTasks(servers, input.preferredEnvironmentId)) {
       const { board, environmentId } = s;
       if (!board || board.environmentId !== environmentId) continue;
@@ -1388,8 +1431,13 @@ export function selectFocus(input: {
       for (const task of [...gates, ...(board.readyTasks ?? [])]) {
         if (task.domain === "personal") continue;
         const rosterKey = taskRosterKey(task.nodeId);
-        if (seenTasks.has(task.nodeId) || representedThreadNodeIds.has(task.nodeId)) continue;
-        if (linkedNodeIds.has(task.nodeId) && !lockedKeys.has(rosterKey)) continue;
+        if (seenTasks.has(task.nodeId) || hasThreadCandidate(task.nodeId, rosterKey)) continue;
+        if (
+          linkedNodeIds.has(task.nodeId) &&
+          !lockedKeys.has(rosterKey) &&
+          !pinnedKeys.has(rosterKey)
+        )
+          continue;
         seenTasks.add(task.nodeId);
         const gated = gates.has(task);
         const priority = focusPriority(task.priority);
@@ -1402,6 +1450,7 @@ export function selectFocus(input: {
           ...(task.lane !== undefined ? { lane: task.lane } : {}),
           ...(task.starterPrompt !== undefined ? { starterPrompt: task.starterPrompt } : {}),
           ...(task.runnable !== undefined ? { runnable: task.runnable } : {}),
+          ...(task.parked ? { parked: true } : {}),
           environmentId,
           nodeId: task.nodeId,
           rosterKey,
@@ -1429,6 +1478,48 @@ export function selectFocus(input: {
           unlocksCount: task.unlocksCount,
           coreLever: task.coreLever ?? false,
           tie: -(Date.parse(task.updatedAt) || 0),
+        });
+      }
+      // Pinned non-terminal Factory tasks (including unstarted/parked) from GET /v1/board
+      // enter Queue even when omitted from readyTasks.
+      for (const task of board.board?.ready ?? []) {
+        if (task.state === "done" || task.state === "trashed") continue;
+        const rosterKey = taskRosterKey(task.id);
+        if (!pinnedKeys.has(rosterKey) && !lockedKeys.has(rosterKey)) continue;
+        if (seenTasks.has(task.id) || hasThreadCandidate(task.id, rosterKey)) continue;
+        seenTasks.add(task.id);
+        const priority = focusPriority(task.priority);
+        const row: FocusTaskRow = {
+          kind: "task",
+          badgeKind: task.autoStart ? "queued" : "start",
+          taskKind: "task",
+          domain: "factory",
+          starterPrompt: task.brief ?? null,
+          runnable: task.state === "ready",
+          ...(task.state === "parked" ? { parked: true } : {}),
+          environmentId,
+          nodeId: task.id,
+          rosterKey,
+          inRoster: false,
+          title: task.title,
+          ...(priority ? { priority } : {}),
+          unlocksCount: 0,
+          mode: task.autoStart ? "ship" : "probe",
+          starterReady: Boolean(task.brief?.trim()),
+          project: task.repo ?? null,
+          deadlineAt: null,
+          updatedAt: board.updatedAt,
+          revision: task.revision ?? null,
+          receded: s.status !== "live",
+        };
+        candidates.push({
+          row,
+          state: "now",
+          queueTopAt: "",
+          priority: priority ? priorities.indexOf(priority) : priorities.length,
+          unlocksCount: 0,
+          coreLever: false,
+          tie: -(Date.parse(board.updatedAt) || 0),
         });
       }
     }
@@ -1517,13 +1608,19 @@ export function selectFocus(input: {
     const task = row.kind === "thread" && tasks.get(keyOf(row.thread));
     return task ? taskRosterKey(task.nodeId) : row.rosterKey;
   };
-  const represented = new Set(dealt.members.map(({ row }) => attentionKey(row)));
+  const pins = new Map(rosterSettings.queuePinned?.map((key, index) => [key, index]));
+  const represented = new Set([
+    ...dealt.members.map(({ row }) => attentionKey(row)),
+    ...dealt.off
+      .filter(({ row, state }) => state === "blocked" && inScope(row) && pins.has(row.rosterKey))
+      .map(({ row }) => attentionKey(row)),
+  ]);
   const blocked: FocusRow[] = [];
   const queued: RosterCandidate[] = [];
   for (const candidate of dealt.off) {
     const { row, state } = candidate;
     if (!inScope(row)) continue;
-    if (state !== "blocked") {
+    if (state !== "blocked" || pins.has(row.rosterKey)) {
       queued.push(candidate);
       continue;
     }
@@ -1536,7 +1633,6 @@ export function selectFocus(input: {
   blocked.sort((a, b) => rank(a) - rank(b));
   const extraBlocked = blocked.splice(2);
   // Queue order never displaces a current member. Check-In promotions lead the automatic order.
-  const pins = new Map(rosterSettings.queuePinned?.map((key, index) => [key, index]));
   const pinRank = (row: FocusRow) => pins.get(row.rosterKey) ?? pins.size;
   const queue = queued
     .sort((a, b) => pinRank(a.row) - pinRank(b.row) || compareImportance(a, b))

@@ -123,7 +123,12 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
           Effect.map(([personal, engineering]) => FactoryProjection.join(personal, engineering)),
         )
       : yield* load(io);
-    return { ...source, lockedIds: new Set(source.factory?.board?.lineup.task_ids) };
+    const remoteLineup = source.factory?.board?.lineup;
+    return {
+      ...source,
+      lockedIds: new Set(remoteLineup?.task_ids),
+      pinnedIds: new Set(remoteLineup?.queue_pinned ?? source.factory?.board?.queue_pinned),
+    };
   });
   const [snapshot, clear] = yield* Effect.cachedInvalidateWithTTL(loadSnapshot, "15 seconds");
   const lineup = Effect.fn("FactoryGraph.lineup")(
@@ -131,28 +136,73 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       change: ((current: FactoryRosterSettings) => FactoryRosterSettings | string) | undefined,
     ) {
       if (!factory) return yield* invalid("Factory is unavailable.");
-      const { task_ids } = (yield* factory.client.board()).lineup;
+      const remoteBoard = yield* factory.client.board();
+      const { task_ids } = remoteBoard.lineup;
+      const queuePinnedIds = remoteBoard.lineup.queue_pinned ?? remoteBoard.queue_pinned ?? [];
+      const remoteSize = remoteBoard.lineup.lineup_size ?? remoteBoard.lineup_size;
       const preferences = (yield* settings.getSettings).factoryRoster;
-      const current = {
+      const current: FactoryRosterSettings = {
         ...preferences,
-        size: Math.max(preferences.size, task_ids.length),
+        size: Math.max(remoteSize ?? preferences.size, task_ids.length),
         locked: task_ids.map(taskRosterKey),
+        queuePinned: queuePinnedIds.map(taskRosterKey),
       };
       if (!change) return current;
       const next = change(current);
       if (typeof next === "string") return yield* invalid(next);
-      if (!Equal.equals(next.locked, current.locked)) {
-        if (next.locked.some((key) => !/^node:[a-zA-Z0-9_-]{1,128}$/.test(key)))
+      const nextPins = next.queuePinned ?? [];
+      const currentPins = current.queuePinned ?? [];
+      const lockedChanged = !Equal.equals(next.locked, current.locked);
+      const pinsChanged = !Equal.equals(nextPins, currentPins);
+      const sizeChanged = next.size !== current.size;
+      let confirmed = next;
+      if (lockedChanged || pinsChanged || sizeChanged) {
+        if (lockedChanged && next.locked.some((key) => !/^node:[a-zA-Z0-9_-]{1,128}$/.test(key)))
           return yield* invalid("Only Factory tasks can hold a seat.");
-        const ids = next.locked.map((key) => key.slice("node:".length));
-        const saved = yield* (yield* factory.operator).setLineup(ids);
-        if (!Equal.equals(saved.task_ids, ids))
+        if (pinsChanged && nextPins.some((key) => !/^node:[a-zA-Z0-9_-]{1,128}$/.test(key)))
+          return yield* invalid("Only Factory tasks can be pinned to Queue.");
+        const taskIds = lockedChanged
+          ? next.locked.map((key) => key.slice("node:".length))
+          : undefined;
+        const queuePinned = pinsChanged
+          ? nextPins.map((key) => key.slice("node:".length))
+          : undefined;
+        const lineupSize = sizeChanged ? next.size : undefined;
+        const operator = yield* factory.operator;
+        const saved =
+          taskIds !== undefined && queuePinned === undefined && lineupSize === undefined
+            ? yield* operator.setLineup(taskIds)
+            : yield* operator.updateRoster({
+                ...(taskIds !== undefined ? { task_ids: taskIds } : {}),
+                ...(queuePinned !== undefined ? { queue_pinned: queuePinned } : {}),
+                ...(lineupSize !== undefined ? { lineup_size: lineupSize } : {}),
+              });
+        if (taskIds !== undefined && !Equal.equals(saved.task_ids, taskIds))
           return yield* invalid("Factory did not confirm the lineup.");
+        if (queuePinned !== undefined && !Equal.equals(saved.queue_pinned, queuePinned))
+          return yield* invalid("Factory did not confirm queue pins.");
+        if (lineupSize !== undefined && saved.lineup_size !== lineupSize)
+          return yield* invalid("Factory did not confirm lineup size.");
+        const savedLocked = saved.task_ids.map(taskRosterKey);
+        const savedPins = (saved.queue_pinned ?? queuePinned ?? queuePinnedIds).map(taskRosterKey);
+        const savedSize = Math.max(saved.lineup_size ?? next.size, savedLocked.length);
+        confirmed = {
+          ...next,
+          locked: savedLocked,
+          queuePinned: savedPins,
+          size: savedSize,
+        };
       }
-      const factoryRoster = { ...next, locked: [] };
+      const factoryRoster = {
+        ...preferences,
+        benched: confirmed.benched,
+        emptySlots: confirmed.emptySlots,
+        locked: [],
+        queuePinned: [],
+      };
       if (!Equal.equals(factoryRoster, preferences))
         yield* settings.updateSettings({ factoryRoster });
-      return next;
+      return confirmed;
     },
     (effect, change) => withLineupLock(change ? effect.pipe(Effect.ensuring(clear)) : effect),
   );
@@ -737,6 +787,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
           ...(data.value.factory?.nodes.get(t.id)?.display.runnable === undefined
             ? {}
             : { runnable: data.value.factory.nodes.get(t.id)!.display.runnable }),
+          ...(t.triage_state === "parked" || t.status === "parked" ? { parked: true } : {}),
           priority: t.effective_priority ?? t.priority ?? "p2",
           unlocksCount: t.unlocks_count ?? t.unlocks_ids?.length ?? 0,
           ...(t.kind === "lever" ? { coreLever: true } : {}),
@@ -753,8 +804,13 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         };
         const gated = domain === "factory" && allLinks.length === 0 && gatedIds.has(t.id);
         if (gated) gatedTasks.push(taskRow);
-        // A lineup seat can precede its thread or point to a disconnected machine.
-        if (domain === "factory" && data.value.lockedIds.has(t.id) && t.status !== "done") {
+        // A lineup seat or queue pin can precede its thread, be unstarted/parked, or point to a disconnected machine.
+        if (
+          domain === "factory" &&
+          (data.value.lockedIds.has(t.id) || data.value.pinnedIds.has(t.id)) &&
+          t.status !== "done" &&
+          t.status !== "trashed"
+        ) {
           readyTasks.push(taskRow);
           continue;
         }
@@ -810,8 +866,13 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
         b.updatedAt.localeCompare(a.updatedAt),
     );
     const lockedIds = data._tag === "Some" ? data.value.lockedIds : undefined;
+    const pinnedIds = data._tag === "Some" ? data.value.pinnedIds : undefined;
     const surfacedTasks = readyTasks.filter(
-      (t, i) => Boolean(t.crammedAt || t.queueTopAt) || i < 128 || lockedIds?.has(t.nodeId),
+      (t, i) =>
+        Boolean(t.crammedAt || t.queueTopAt) ||
+        i < 128 ||
+        lockedIds?.has(t.nodeId) ||
+        pinnedIds?.has(t.nodeId),
     );
     const surfacedPersonalTasks = personalTasks.filter(
       (t, i) => Boolean(t.crammedAt || t.queueTopAt) || i < 48,
@@ -961,18 +1022,41 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     }
     if (input.action === "set_lineup") {
       yield* lineup((current) => {
+        const lockedChanged =
+          input.before.length !== input.after.length ||
+          input.before.some((id, i) => id !== input.after[i]);
+        const shrinkingSeats = input.size !== undefined && input.size < current.locked.length;
+        const checkSeats =
+          lockedChanged ||
+          shrinkingSeats ||
+          (input.queuePinnedAfter === undefined && input.size === undefined);
         if (
-          current.locked.length !== input.before.length ||
-          current.locked.some((key, i) => key !== "node:" + input.before[i])
+          checkSeats &&
+          (current.locked.length !== input.before.length ||
+            current.locked.some((key, i) => key !== "node:" + input.before[i]))
         )
           return "The lineup changed. Refresh before editing.";
-        const locked = input.after.map(taskRosterKey);
+        if (input.queuePinnedBefore !== undefined) {
+          const currentPins = current.queuePinned ?? [];
+          if (
+            currentPins.length !== input.queuePinnedBefore.length ||
+            currentPins.some((key, i) => key !== "node:" + input.queuePinnedBefore![i])
+          )
+            return "The queue pins changed. Refresh before editing.";
+        }
+        const locked = lockedChanged ? input.after.map(taskRosterKey) : current.locked;
         const size = Math.max(input.size ?? current.size, locked.length);
         let next = setRosterSize(current, size);
-        for (const key of current.locked)
-          if (!locked.includes(key)) next = removeFromRoster(next, key);
-        for (const key of locked) next = addToRoster(next, key);
-        return { ...next, locked };
+        if (lockedChanged) {
+          for (const key of current.locked)
+            if (!locked.includes(key)) next = removeFromRoster(next, key);
+          for (const key of locked) next = addToRoster(next, key);
+        }
+        const queuePinned =
+          input.queuePinnedAfter !== undefined
+            ? input.queuePinnedAfter.map(taskRosterKey)
+            : (next.queuePinned ?? []);
+        return { ...next, locked, queuePinned };
       }).pipe(
         Effect.mapError(
           (cause) =>

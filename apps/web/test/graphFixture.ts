@@ -333,9 +333,24 @@ export function graphApi() {
             ),
           };
         if (action.action === "set_lineup") {
+          const prev = state.board.factoryBoard;
           state.board = {
             ...state.board,
-            factoryBoard: { needsYou: [], running: [], lineup: action.after },
+            factoryBoard: {
+              needsYou: prev?.needsYou ?? [],
+              running: prev?.running ?? [],
+              lineup: action.after,
+              ...(action.queuePinnedAfter !== undefined
+                ? { queuePinned: action.queuePinnedAfter }
+                : prev?.queuePinned !== undefined
+                  ? { queuePinned: prev.queuePinned }
+                  : {}),
+              ...(action.size !== undefined
+                ? { lineupSize: action.size }
+                : prev?.lineupSize !== undefined
+                  ? { lineupSize: prev.lineupSize }
+                  : {}),
+            },
           };
           return Response.json({ environmentId, nodeId: null });
         }

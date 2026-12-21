@@ -66,8 +66,25 @@ type Buckets =
   | "waitingRelease"
   | "ready"
   | "turnsWarnings";
-export type Board = Omit<API["Board"], Buckets | "founderOverrides" | "tasks"> &
+export type Roster = {
+  task_ids: string[];
+  queue_pinned?: string[];
+  lineup_size?: number;
+};
+export type RosterUpdate = {
+  task_ids?: string[];
+  queue_pinned?: string[];
+  lineup_size?: number;
+};
+export type Board = Omit<API["Board"], Buckets | "founderOverrides" | "tasks" | "lineup"> &
   Record<Buckets, Task[]> & {
+    lineup: API["Lineup"] & {
+      queue_pinned?: string[];
+      lineup_size?: number;
+    };
+    queue_pinned?: string[];
+    queuePinnedTasks?: Task[];
+    lineup_size?: number;
     tasks?: Task[];
     founderOverrides?: OverrideResult[];
     founder_overrides?: OverrideResult[];
@@ -251,7 +268,10 @@ export class FactoryClient {
     return this.request<Wire["Health"]>("health/factory");
   }
   setLineup(task_ids: string[]) {
-    return this.request<Wire["Lineup"]>("lineup", { task_ids }, "PUT");
+    return this.request<Roster>("lineup", { task_ids }, "PUT");
+  }
+  updateRoster(body: RosterUpdate) {
+    return this.request<Roster>("roster", body, "PUT");
   }
   lineupHistory(
     params: { q?: string; limit?: number; cursor?: string; include_active?: boolean } = {},

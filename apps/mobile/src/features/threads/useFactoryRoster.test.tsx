@@ -63,17 +63,20 @@ function Probe() {
   return null;
 }
 
-/** Mounts the hook over a lineup of these tasks, on a board that owns the seats. */
-async function mount(lineup: readonly string[], size = 4) {
+/** Mounts the hook over a lineup of these tasks, on a board that owns the seats, pins, and size. */
+async function mount(lineup: readonly string[], size = 4, queuePinned: readonly string[] = []) {
   registry.set(atom("servers"), [
     {
       environmentId: rosterEnv,
       status: "live",
-      board: { environmentId: rosterEnv, factoryBoard: { lineup } },
+      board: {
+        environmentId: rosterEnv,
+        factoryBoard: { lineup, queuePinned, lineupSize: size },
+      },
     },
   ] as unknown as readonly FocusServer[]);
   registry.set(atom(`settings:${rosterEnv}`), {
-    factoryRoster: { size, locked: [], benched: [], emptySlots: 0 },
+    factoryRoster: { size: 4, locked: [], queuePinned: ["node:stale"], benched: [], emptySlots: 0 },
   });
   const root = createRoot(document.createElement("div"));
   unmount = () => act(() => root.unmount());
@@ -202,6 +205,40 @@ it("stops at a refused revival, with the server's reason and the lineup untouche
   expect(latest.settings.locked).toEqual(["node:kept"]);
 });
 
+it("syncs queue pins and lineup size through Factory instead of local settings", async () => {
+  await mount(["kept"], 5, ["pin-a"]);
+  expect(latest.settings.size).toBe(5);
+  expect(latest.settings.queuePinned).toEqual(["node:pin-a"]);
+  await act(async () => {
+    latest.pinToQueue("node:pin-b");
+  });
+  expect(sent().at(-1)).toEqual({
+    environmentId: rosterEnv,
+    input: {
+      environmentId: rosterEnv,
+      action: "set_lineup",
+      before: ["kept"],
+      after: ["kept"],
+      queuePinnedBefore: ["pin-a"],
+      queuePinnedAfter: ["pin-b", "pin-a"],
+    },
+  });
+  await act(async () => {
+    latest.resize(1);
+  });
+  expect(sent().at(-1)).toEqual({
+    environmentId: rosterEnv,
+    input: {
+      environmentId: rosterEnv,
+      action: "set_lineup",
+      size: 6,
+      before: ["kept"],
+      after: ["kept"],
+    },
+  });
+  expect(commands.updateSettings.run).not.toHaveBeenCalled();
+});
+
 it("takes the seat back when the lineup save fails, and says what to do next", async () => {
   await mount(["kept"]);
   commands.graphAction.run.mockResolvedValueOnce(refused("The lineup changed elsewhere."));
@@ -215,4 +252,38 @@ it("takes the seat back when the lineup save fails, and says what to do next", a
     message: "Refresh Factory and try again.",
   });
   expect(latest.settings.locked).toEqual(["node:kept"]);
+});
+
+it("syncs queue pins and lineup size through Factory instead of local settings", async () => {
+  await mount(["kept"], 5, ["pin-a"]);
+  expect(latest.settings.size).toBe(5);
+  expect(latest.settings.queuePinned).toEqual(["node:pin-a"]);
+  await act(async () => {
+    latest.pinToQueue("node:pin-b");
+  });
+  expect(sent().at(-1)).toEqual({
+    environmentId: rosterEnv,
+    input: {
+      environmentId: rosterEnv,
+      action: "set_lineup",
+      before: ["kept"],
+      after: ["kept"],
+      queuePinnedBefore: ["pin-a"],
+      queuePinnedAfter: ["pin-b", "pin-a"],
+    },
+  });
+  await act(async () => {
+    latest.resize(1);
+  });
+  expect(sent().at(-1)).toEqual({
+    environmentId: rosterEnv,
+    input: {
+      environmentId: rosterEnv,
+      action: "set_lineup",
+      size: 6,
+      before: ["kept"],
+      after: ["kept"],
+    },
+  });
+  expect(commands.updateSettings.run).not.toHaveBeenCalled();
 });
