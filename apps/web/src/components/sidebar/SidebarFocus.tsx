@@ -57,6 +57,7 @@ import {
   type FocusLane,
   type FocusLineupHistoryRow,
   type FocusRow,
+  type FocusScopedProject,
   type FocusTaskRow,
   type FocusThreadRow,
 } from "@t3tools/client-runtime/state/focus";
@@ -127,6 +128,7 @@ export function useSidebarFocus(input: {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly allThreads: readonly EnvironmentThreadShell[];
   readonly scopedProjectKeys: ReadonlySet<string> | null;
+  readonly projects?: readonly FocusScopedProject[] | null;
   readonly highPriorityThreadKeys: ReadonlySet<string>;
   readonly now: string;
   readonly searching: boolean;

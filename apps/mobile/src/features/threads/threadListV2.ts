@@ -31,6 +31,7 @@ import {
   type FocusExpansion,
   type FocusLane,
   type LineupAttentionState,
+  type FocusScopedProject,
   type FocusServer,
   type FocusTaskRow,
   type FocusThreadRow,
@@ -922,6 +923,7 @@ export function buildThreadListV2Items(input: {
     readonly environmentId: EnvironmentId;
     readonly projectId: ProjectId;
   }> | null;
+  readonly scopedProjects?: readonly FocusScopedProject[] | null;
   readonly delegatedUnderParent?: ReadonlySet<string>;
   readonly searchQuery: string;
   readonly matchedThreadKeys?: ReadonlySet<string>;
@@ -1065,6 +1067,7 @@ export function buildThreadListV2Items(input: {
       allThreads: input.focus.allThreads ?? input.threads,
       highPriorityThreadKeys: input.highPriorityThreadKeys,
       scopedProjectKeys,
+      projects: input.scopedProjects,
       environmentId: input.environmentId,
       ...(input.focus.roster ? { roster: input.focus.roster } : {}),
       now,

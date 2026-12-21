@@ -1573,6 +1573,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     highPriorityThreadKeys,
     allThreads: listedThreads,
     scopedProjectKeys,
+    projects,
     now: snoozeNow,
     searching: isSearchingThreads,
   });
