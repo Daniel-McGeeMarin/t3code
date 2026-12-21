@@ -2,8 +2,9 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as AgentTools from "../../../factory/AgentTools.ts";
+import { isReviewEnding } from "../../../factory/FactoryAuthority.ts";
 import { FactoryError } from "../../../factory/ThreadLedger.ts";
-import { assertFullAccessNamingLink } from "../../linkOrigin.ts";
+import { assertFullAccessNamingLink, fencingLinkOrigin } from "../../linkOrigin.ts";
 import { readCaller } from "../../threadAccess.ts";
 import { requireThreadScope } from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -23,7 +24,13 @@ const failure = (cause: unknown) =>
   });
 const caller = Effect.fn("Factory.caller")(function* (action: string) {
   const context = yield* readCaller();
-  if (action !== "list" && action !== "read")
+  // A review runs below full access. FactoryAuthority verifies the caller's own review lease.
+  const review =
+    action === "review" &&
+    context.limits.runtimeMode === "approval-required" &&
+    context.limits.interactionMode === "default" &&
+    !fencingLinkOrigin(context);
+  if (action !== "list" && action !== "read" && !review)
     yield* assertFullAccessNamingLink(
       context,
       "Factory changes require a full-access thread in default mode.",
@@ -48,7 +55,7 @@ export const layer = McpToolAccess.toLayer(
       ),
       t3_factory_turn_end: McpToolAccess.actsAsCaller((input) =>
         Effect.gen(function* () {
-          const id = yield* caller("write");
+          const id = yield* caller(isReviewEnding(input.ending) ? "review" : "write");
           return yield* service.endTurn(id, input).pipe(Effect.mapError(failure));
         }),
       ),

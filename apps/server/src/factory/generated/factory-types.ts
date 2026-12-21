@@ -704,7 +704,7 @@ export interface components {
             current_revision?: components["schemas"]["Positive"];
         };
         /** @enum {string|null} */
-        StarterRole: "execute" | "plan" | "emergency" | null;
+        StarterRole: "execute" | "plan" | "emergency" | "review" | null;
         WaitFor: {
             /** @enum {unknown} */
             target: "merged" | "dev_live" | "prod_live";
@@ -795,7 +795,7 @@ export interface components {
         })));
         AdmittedTask: components["schemas"]["WorkOrder"] | {
             /** @enum {unknown} */
-            starter_turn: "execute" | "plan" | "emergency";
+            starter_turn: "execute" | "plan" | "emergency" | "review";
             done?: null;
         };
         WorkOrder: {
@@ -1007,7 +1007,7 @@ export interface components {
             target_branch: components["schemas"]["Text"];
         };
         /** @enum {unknown} */
-        DeliveryStage: "intent" | "pr_verified" | "enqueue_pending" | "enqueued" | "merged" | "evicted" | "superseded";
+        DeliveryStage: "intent" | "pr_verified" | "awaiting_review" | "enqueue_pending" | "enqueued" | "merged" | "evicted" | "superseded";
         IntentReceipt: {
             intent_id: components["schemas"]["Text"];
             stage: components["schemas"]["DeliveryStage"];
@@ -1175,7 +1175,7 @@ export interface components {
         /** @enum {string} */
         TurnState: "queued" | "active" | "ended";
         /** @enum {string} */
-        TurnEnding: "done" | "ship" | "handoff" | "sleep" | "needs_human" | "superseded";
+        TurnEnding: "done" | "ship" | "handoff" | "sleep" | "needs_human" | "approve" | "repair" | "redesign" | "escalate_human" | "superseded";
         V3Task: {
             id: components["schemas"]["Text"];
             title: components["schemas"]["Text"];
@@ -1226,6 +1226,7 @@ export interface components {
             state: components["schemas"]["TurnState"];
             ending?: string | null;
             reuse_thread: boolean;
+            reuse_thread_role?: string | null;
         };
         ActiveAgent: {
             thread_bookmark_msg_id?: components["schemas"]["NullableText"];
@@ -1240,11 +1241,32 @@ export interface components {
             turn_seq: components["schemas"]["Positive"];
             role: components["schemas"]["TurnRole"];
         };
+        ReviewPolicyClaimContext: {
+            mode: "off" | "shadow" | "enforce";
+            depth: "standard" | "deep";
+            timeout_seconds: number;
+            registry_role: string;
+            matched_paths?: string[];
+            is_rereview: boolean;
+            round: number;
+            max_rounds: number;
+            redesign_count: number;
+            max_redesigns: number;
+            pr_number?: number;
+            pr_url?: string;
+            reviewed_head_sha?: string;
+            builder_provider?: string;
+            builder_model?: string;
+        };
         TurnLease: {
             turn: components["schemas"]["Turn"];
             task: components["schemas"]["V3Task"];
             prior_turns: components["schemas"]["Turn"][];
             reuse_thread: boolean;
+            reuse_thread_role?: string | null;
+            read_only?: boolean;
+            shipping_allowed?: boolean;
+            review_policy?: components["schemas"]["ReviewPolicyClaimContext"];
             provider_hint?: components["schemas"]["NullableText"];
             disallowed_tools: components["schemas"]["Text"][];
             wait_for?: components["schemas"]["WaitFor"];
@@ -1282,6 +1304,15 @@ export interface components {
             acknowledged_commands?: components["schemas"]["IDs"];
             cycles?: components["schemas"]["Cycle"][];
         };
+        ReviewFinding: {
+            file: string;
+            line: number;
+            repro: string;
+            fix_plan: string;
+            severity?: "p0" | "p1" | "regression";
+            root_cause?: string;
+            evidence?: string;
+        };
         TurnEnd: {
             ending: components["schemas"]["TurnEnding"];
             /** @enum {string} */
@@ -1298,6 +1329,15 @@ export interface components {
             brief?: string | null;
             model_hint?: components["schemas"]["NullableText"];
             reuse_thread?: boolean;
+            reuse_thread_role?: string;
+            reviewed_head_sha?: string;
+            summary?: string;
+            follow_up_notes?: string[];
+            finding?: components["schemas"]["ReviewFinding"];
+            findings?: components["schemas"]["ReviewFinding"][];
+            structural_smell?: string;
+            smell_evidence?: string;
+            escalation_category?: "founder_policy" | "irreversible_migration" | "product_call";
             sleep_until?: components["schemas"]["NullableTime"];
             duration_seconds?: components["schemas"]["Count"];
             question?: string | null;
@@ -1405,7 +1445,7 @@ export interface components {
             lease_id: components["schemas"]["Text"];
             fencing_token: components["schemas"]["Positive"];
             /** @enum {string} */
-            ending: "done" | "ship" | "handoff" | "sleep" | "needs_human";
+            ending: "done" | "ship" | "handoff" | "sleep" | "needs_human" | "approve" | "repair" | "redesign" | "escalate_human";
             /** @enum {string} */
             outcome?: "merged" | "completed" | "no_change" | "false_positive" | "duplicate_of" | "already_fixed" | "error" | "cancelled";
             reason?: string;
@@ -1420,6 +1460,15 @@ export interface components {
             brief?: string | null;
             model_hint?: components["schemas"]["NullableText"];
             reuse_thread?: boolean;
+            reuse_thread_role?: string;
+            reviewed_head_sha?: string;
+            summary?: string;
+            follow_up_notes?: string[];
+            finding?: components["schemas"]["ReviewFinding"];
+            findings?: components["schemas"]["ReviewFinding"][];
+            structural_smell?: string;
+            smell_evidence?: string;
+            escalation_category?: "founder_policy" | "irreversible_migration" | "product_call";
             sleep_until?: components["schemas"]["NullableTime"];
             duration_seconds?: components["schemas"]["Count"];
             question?: string | null;
@@ -1468,6 +1517,10 @@ export interface components {
             task: components["schemas"]["V3Task"];
             prior_turns: components["schemas"]["Turn"][];
             reuse_thread: boolean;
+            reuse_thread_role?: string | null;
+            read_only?: boolean;
+            shipping_allowed?: boolean;
+            review_policy?: components["schemas"]["ReviewPolicyClaimContext"];
             previous_attempt?: components["schemas"]["Checkpoint"] | null;
             guarded_repos?: components["schemas"]["Text"][];
             provider_hint?: components["schemas"]["NullableText"];

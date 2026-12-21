@@ -43,6 +43,40 @@ import { encodeJson, FactoryError, invalid } from "./ThreadLedger.ts";
 
 const decode = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
+const reviewInstructions = (b: Binding, claim: Claim) => {
+  const { turn, review_policy: policy } = claim;
+  const rereview =
+    policy?.is_rereview ||
+    turn.triggered_by === "re_review" ||
+    turn.triggered_by === "head_moved" ||
+    claim.prior_turns.some(
+      (prior) =>
+        prior.role === "review" &&
+        prior.thread_id === b.thread_id &&
+        prior.environment_id === b.environment_id,
+    );
+  return [
+    "This is a read-only code review turn. Do NOT edit files, commit, push, or ship.",
+    policy?.pr_number && `PR #${policy.pr_number}`,
+    policy?.pr_url,
+    policy?.reviewed_head_sha &&
+      `Reviewed head SHA: ${policy.reviewed_head_sha}. Verify the diff at this exact commit. The checkout may differ.`,
+    policy && `Depth: ${policy.depth}. Round ${policy.round}/${policy.max_rounds}.`,
+    policy?.matched_paths?.length && `Matched paths: ${policy.matched_paths.join(", ")}`,
+    policy?.mode === "shadow" &&
+      "Shadow mode: report your verdict for comparison. It does not gate delivery.",
+    rereview &&
+      "Re-review scope: verify whether the prior finding is fixed and whether the fix introduced any new P0/P1 regression. Do not move goalposts.",
+    "End with t3_factory_turn_end using one of these endings:",
+    "- approve: optional reviewed_head_sha, summary and follow_up_notes. Notes stay on the task summary and never spawn extra tasks.",
+    "- repair: Rule of Proof required. Supply finding or a nonempty findings list, each with file, line > 0, repro and fix_plan.",
+    "- redesign: name the structural_smell and provide smell_evidence.",
+    "- escalate_human: only for escalation_category founder_policy, irreversible_migration or product_call. Include the question.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+};
+
 const turnMessage = (b: Binding, claim: Claim) => {
   const { task, turn, prior_turns } = claim;
   const shipping = canShip(claim);
@@ -73,13 +107,15 @@ const turnMessage = (b: Binding, claim: Claim) => {
     attachments: [],
     text: [
       turnHeader(turn),
-      turn.role === "emergency"
-        ? [
-            `incident_key: ${task.incident_key || "unavailable"}`,
-            `Alarm: ${claim.alarm_state || task.alarm_state}${task.alarm_fire_at ? " until " + task.alarm_fire_at : ""}. Use t3_factory_alarm (ring_now, cancel or snooze) with a reason.`,
-            `Finish with t3_factory_turn_end (done${shipping ? " | ship" : ""} | wait). For wait, list tasks in wait_on_tasks. All must be done to resume. Mark emergency_phase contained or non_fire when applicable.`,
-          ].join("\n")
-        : "Preserve and verify prior work. End this turn with t3_factory_turn_end. Use needs_human for a human decision.",
+      turn.role === "review"
+        ? reviewInstructions(b, claim)
+        : turn.role === "emergency"
+          ? [
+              `incident_key: ${task.incident_key || "unavailable"}`,
+              `Alarm: ${claim.alarm_state || task.alarm_state}${task.alarm_fire_at ? " until " + task.alarm_fire_at : ""}. Use t3_factory_alarm (ring_now, cancel or snooze) with a reason.`,
+              `Finish with t3_factory_turn_end (done${shipping ? " | ship" : ""} | wait). For wait, list tasks in wait_on_tasks. All must be done to resume. Mark emergency_phase contained or non_fire when applicable.`,
+            ].join("\n")
+          : "Preserve and verify prior work. End this turn with t3_factory_turn_end. Use needs_human for a human decision.",
       !shipping &&
         "Shipping is disabled for this turn. Do not use shipment tools or the ship ending.",
       "## Task",
@@ -267,6 +303,7 @@ export const makeLauncher = Effect.gen(function* () {
     });
     yield* launch.launch({
       ...launchOptions,
+      ...(lease.turn.role === "review" ? { runtimeMode: "approval-required" as const } : {}),
       commandId,
       workspaceStrategy,
       isFactory: true,
@@ -488,9 +525,10 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
               : undefined;
             const [threadRow] = yield* sql<{
               project_id: string | null;
+              runtime_mode: string;
               model_selection_json: string | null;
             }>`
-              SELECT project_id, json_extract(payload_json, '$.modelSelection') model_selection_json
+              SELECT project_id, runtime_mode, json_extract(payload_json, '$.modelSelection') model_selection_json
               FROM orchestration_v2_projection_threads
               WHERE thread_id=${b.thread_id} AND deleted_at IS NULL`;
             const inherited = Option.getOrUndefined(
@@ -502,6 +540,14 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
               ...(inherited ? { inherited } : {}),
             });
             const message = turnMessage(b, claim);
+            if (claim.turn.role === "review" && threadRow?.runtime_mode !== "approval-required") {
+              yield* dispatch({
+                type: "thread.runtime-mode.set",
+                threadId: ThreadId.make(b.thread_id),
+                commandId: CommandId.make(message.messageId + ":review-mode"),
+                runtimeMode: "approval-required",
+              });
+            }
             yield* dispatch({
               type: "message.dispatch",
               threadId: ThreadId.make(b.thread_id),

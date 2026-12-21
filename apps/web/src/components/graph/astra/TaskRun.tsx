@@ -211,6 +211,10 @@ const endingTone: Record<FactoryTurnEnding, string> = {
   handoff: quiet,
   sleep: quiet,
   needs_human: "bg-warning/15 text-warning-foreground",
+  approve: "bg-success/10 text-success-foreground",
+  repair: "bg-warning/15 text-warning-foreground",
+  redesign: "bg-warning/15 text-warning-foreground",
+  escalate_human: "bg-warning/15 text-warning-foreground",
   superseded: quiet,
 };
 

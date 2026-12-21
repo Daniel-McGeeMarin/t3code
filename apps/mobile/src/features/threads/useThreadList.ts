@@ -187,6 +187,7 @@ export function useThreadList(input: {
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly environmentId: EnvironmentId | null;
   readonly projectRefs: LayoutInput["projectRefs"];
+  readonly scopedProjects?: LayoutInput["scopedProjects"];
   readonly searchQuery: string;
   /** Threads that match the search by content, keyed like `threadSearchMatchKey`. */
   readonly searchMatches: ReadonlyMap<string, unknown>;
@@ -366,6 +367,7 @@ export function useThreadList(input: {
         threads: threads.filter((thread) => thread.archivedAt === null),
         environmentId: input.environmentId,
         projectRefs: input.projectRefs,
+        scopedProjects: input.scopedProjects,
         searchQuery: input.searchQuery,
         matchedThreadKeys: new Set(input.searchMatches.keys()),
         ...(input.projectTitleByKey === undefined
@@ -397,6 +399,7 @@ export function useThreadList(input: {
       threads,
       input.environmentId,
       input.projectRefs,
+      input.scopedProjects,
       input.searchQuery,
       input.searchMatches,
       input.projectTitleByKey,

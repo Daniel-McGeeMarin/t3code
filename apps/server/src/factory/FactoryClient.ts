@@ -17,8 +17,9 @@ export type Turn = Omit<API["Turn"], "ending"> & {
   ending?: FactoryTurnEnding | null;
 };
 type LeaseProof = Pick<API["TurnEndRequest"], "lease_id" | "fencing_token">;
-export type TurnEnd = Omit<API["TurnEndRequest"], "ending" | keyof LeaseProof> &
-  Phase &
+export type TurnEnd = Omit<API["TurnEndRequest"], "ending" | "findings" | keyof LeaseProof> & {
+  findings?: readonly API["ReviewFinding"][];
+} & Phase &
   (
     | { ending: API["TurnEndRequest"]["ending"]; repo?: string }
     | { ending: "wait"; wait_on_tasks: readonly string[] }
@@ -44,12 +45,12 @@ export type TurnResult = Omit<API["TurnResult"], "task" | "turn" | "ending"> & {
   turn: Turn;
   ending: FactoryTurnEnding;
 };
+export type ReviewPolicyClaimContext = API["ReviewPolicyClaimContext"];
 export type Claim = Omit<API["ClaimResponse"], "task" | "turn" | "prior_turns" | "wait_for"> & {
   wait_for?: Task["wait_for"];
   task: Task;
   turn: Turn;
   prior_turns: Turn[];
-  shipping_allowed?: boolean;
   boot_generation?: number;
 };
 export type Heartbeat = API["HeartbeatV3"] &
@@ -277,6 +278,15 @@ export class FactoryClient {
   }
   updateAgentConfig(config: FactoryAgentRoutingConfig) {
     return this.agentConfig(config);
+  }
+  getReviewConfig() {
+    return this.request<JsonObject>("reviews/config");
+  }
+  updateReviewConfig(config: JsonObject) {
+    return this.request<JsonObject>("reviews/config", config, "PUT");
+  }
+  listReviewShadow() {
+    return this.request<Schema.Json>("reviews/shadow");
   }
   listProviders() {
     return this.request<Wire["ProvidersResponse"]>("providers");

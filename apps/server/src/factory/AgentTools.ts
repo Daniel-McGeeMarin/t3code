@@ -35,7 +35,7 @@ export const AgentsInput = Schema.Struct({
 });
 const taskId = text.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/));
 const priority = Schema.Literals(["p0", "p1", "p2", "p3"]);
-const starter = Schema.NullOr(Schema.Literals(["execute", "plan", "emergency"]));
+const starter = Schema.NullOr(Schema.Literals(["execute", "plan", "emergency", "review"]));
 const json = Schema.Record(Schema.String, Schema.Json);
 const strings = Schema.mutable(Schema.Array(text));
 const waitFor = Schema.Struct({
@@ -46,6 +46,16 @@ const waitFor = Schema.Struct({
 });
 const phase = { emergency_phase: optional(Schema.Literals(["contained", "non_fire"])) };
 const report = { ...phase, reason: optional(text), evidence: optional(strings) };
+const reviewFinding = Schema.Struct({
+  file: text,
+  line: Schema.Int.check(Schema.isGreaterThan(0)),
+  repro: text,
+  fix_plan: text,
+  severity: optional(Schema.Literals(["p0", "p1", "regression"])),
+  root_cause: optional(text),
+  evidence: optional(text),
+});
+const review = { reviewed_head_sha: optional(text), reason: optional(text) };
 export const TurnEndInput = Schema.Union([
   Schema.Struct({
     ending: Schema.Literal("done"),
@@ -91,6 +101,46 @@ export const TurnEndInput = Schema.Union([
     brief: text,
     model_hint: optional(text),
     reuse_thread: optional(Schema.Boolean),
+    reuse_thread_role: optional(text),
+  }),
+  Schema.Struct({
+    ending: Schema.Literal("approve"),
+    ...review,
+    summary: optional(text),
+    follow_up_notes: optional(strings),
+    evidence: optional(strings),
+  }),
+  Schema.Struct({
+    ending: Schema.Literal("repair"),
+    ...review,
+    summary: optional(text),
+    finding: optional(reviewFinding),
+    findings: optional(Schema.NonEmptyArray(reviewFinding)),
+  }).check(
+    Schema.makeFilter(
+      (input) => !!(input.finding || input.findings) || "Repair requires a finding or findings.",
+    ),
+  ),
+  Schema.Struct({
+    ending: Schema.Literal("redesign"),
+    ...review,
+    structural_smell: text,
+    smell_evidence: text,
+    summary: optional(text),
+    evidence: optional(strings),
+  }),
+  Schema.Struct({
+    ending: Schema.Literal("escalate_human"),
+    ...review,
+    escalation_category: Schema.Literals([
+      "founder_policy",
+      "irreversible_migration",
+      "product_call",
+    ]),
+    question: text,
+    options: optional(strings),
+    recommended: optional(text),
+    evidence: optional(strings),
   }),
   Schema.Struct({
     ending: Schema.Literal("sleep"),
@@ -184,11 +234,20 @@ export const TaskCreateInput = Schema.Struct({
   repo: optional(text),
   priority: optional(priority),
   starterTurn: optional(starter),
+  starter_turn: optional(starter),
   autoStart: optional(Schema.Boolean),
   waitFor: optional(FactoryWaitFor),
   dependsOn: optional(Schema.Array(taskId)),
   provenance: optional(json),
-});
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      input.starterTurn === undefined ||
+      input.starter_turn === undefined ||
+      input.starterTurn === input.starter_turn ||
+      "Conflicting starter turns.",
+  ),
+);
 export const AlarmInput = Schema.Struct({
   taskId: optional(taskId),
   action: Schema.Literals(["ring_now", "cancel", "snooze"]),

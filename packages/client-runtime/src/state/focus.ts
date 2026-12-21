@@ -19,6 +19,7 @@ import type {
   FocusSlot,
   FocusStage,
   FocusTask,
+  ProjectId,
   ScopedThreadRef,
   TaskDomain,
   ThreadId,
@@ -1128,11 +1129,117 @@ export function selectPersonalTasks(input: {
   return rows;
 }
 
+export interface FocusScopedProject {
+  readonly environmentId: EnvironmentId;
+  readonly id: ProjectId;
+  readonly title: string;
+  readonly workspaceRoot: string;
+  readonly isScratch?: true | undefined;
+  readonly trackedFolders?: readonly { readonly path: string; readonly name: string }[] | undefined;
+  readonly repositoryIdentity?:
+    | {
+        readonly canonicalKey: string;
+        readonly displayName?: string | undefined;
+        readonly rootPath?: string | undefined;
+        readonly owner?: string | undefined;
+        readonly name?: string | undefined;
+        readonly origin?:
+          | {
+              readonly canonicalKey: string;
+              readonly displayName?: string | undefined;
+            }
+          | undefined;
+      }
+    | null
+    | undefined;
+}
+
+function normalizeScopePath(value: string) {
+  return value.trim().replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+}
+
+function normalizeScopeRepo(value: string) {
+  let token = value.trim().replaceAll("\\", "/").replace(/\/+$/, "");
+  if (token.startsWith("git@")) {
+    const colon = token.indexOf(":");
+    if (colon > 4) token = `${token.slice(4, colon)}/${token.slice(colon + 1)}`;
+  } else {
+    token = token.replace(/^[a-z]+:\/\//i, "").replace(/^[^/@]+@/, "");
+  }
+  return token
+    .replace(/\.git$/i, "")
+    .replace(/^\/+|\/+$/g, "")
+    .toLowerCase();
+}
+
+function projectRepoIdentifiers(identity: NonNullable<FocusScopedProject["repositoryIdentity"]>) {
+  const exact = new Set<string>();
+  const shortNames = new Set<string>();
+  const addRef = (ref: {
+    readonly canonicalKey?: string | undefined;
+    readonly displayName?: string | undefined;
+    readonly owner?: string | undefined;
+    readonly name?: string | undefined;
+  }) => {
+    for (const raw of [ref.canonicalKey, ref.displayName]) {
+      if (!raw) continue;
+      const norm = normalizeScopeRepo(raw);
+      if (!norm) continue;
+      exact.add(norm);
+      const parts = norm.split("/").filter(Boolean);
+      if (parts.length >= 3 && parts[0]?.includes(".")) {
+        exact.add(parts.slice(1).join("/"));
+      }
+      const last = parts.at(-1);
+      if (last) shortNames.add(last);
+    }
+    if (ref.owner && ref.name) exact.add(`${ref.owner.trim()}/${ref.name.trim()}`.toLowerCase());
+    if (ref.name) shortNames.add(ref.name.trim().toLowerCase());
+  };
+  addRef(identity);
+  if (identity.origin) addRef(identity.origin);
+  return { exact, shortNames };
+}
+
+function taskMatchesScopedProject(rawProject: string, project: FocusScopedProject): boolean {
+  const raw = rawProject.trim();
+  if (!raw) return false;
+  const lower = raw.toLowerCase();
+  if (project.id.toLowerCase() === lower || project.title.trim().toLowerCase() === lower) {
+    return true;
+  }
+  const normalizedPath = normalizeScopePath(raw);
+  const pathCandidates = [
+    project.workspaceRoot,
+    project.repositoryIdentity?.rootPath,
+    ...(project.trackedFolders?.map((folder) => folder.path) ?? []),
+  ];
+  const isRelativeName = !raw.startsWith("/") && !/^[a-zA-Z]:[\\/]/.test(raw);
+  for (const candidate of pathCandidates) {
+    if (!candidate) continue;
+    const norm = normalizeScopePath(candidate);
+    if (norm === normalizedPath) return true;
+    if (isRelativeName && norm.endsWith("/" + normalizedPath)) return true;
+  }
+  if (project.trackedFolders?.some((folder) => folder.name.trim().toLowerCase() === lower)) {
+    return true;
+  }
+  const repoToken = normalizeScopeRepo(raw);
+  if (!repoToken) return false;
+  const hasSlash = repoToken.includes("/");
+  if (project.repositoryIdentity) {
+    const { exact, shortNames } = projectRepoIdentifiers(project.repositoryIdentity);
+    return exact.has(repoToken) || (!hasSlash && shortNames.has(repoToken));
+  }
+  return false;
+}
+
 export function selectFocus(input: {
   readonly servers: readonly FocusServer[];
   readonly threads: readonly EnvironmentThreadShell[];
   readonly allThreads?: readonly EnvironmentThreadShell[];
   readonly scopedProjectKeys?: ReadonlySet<string> | null;
+  readonly projects?: readonly FocusScopedProject[] | null;
   readonly highPriorityThreadKeys?: ReadonlySet<string> | undefined;
   readonly environmentId?: EnvironmentId | null;
   readonly preferredEnvironmentId?: EnvironmentId | null;
@@ -1197,10 +1304,36 @@ export function selectFocus(input: {
     (!input.environmentId || t.environmentId === input.environmentId) &&
     (t.isFactory === true || factoryThreadKeys.has(keyOf(t)));
   // Project filters only affect the shelves, preserving slot order across projects.
+  const scopedProjects =
+    input.scopedProjectKeys && input.projects
+      ? input.projects.filter((project) =>
+          input.scopedProjectKeys!.has(
+            scopedProjectKey({ environmentId: project.environmentId, projectId: project.id }),
+          ),
+        )
+      : [];
   const threadInScope = (thread: EnvironmentThreadShell) =>
     !input.scopedProjectKeys || input.scopedProjectKeys.has(scopedProjectKey(thread));
+  const taskInScope = (row: FocusTaskRow) => {
+    if (!input.scopedProjectKeys) return true;
+    if (input.scopedProjectKeys.size === 0) return false;
+    const refs = [row.project, factoryTaskById.get(row.nodeId)?.repo]
+      .map((value) => value?.trim())
+      .filter((value): value is string => Boolean(value));
+    if (refs.length === 0) return scopedProjects.some((project) => project.isScratch === true);
+    for (const raw of refs) {
+      if (
+        input.scopedProjectKeys.has(raw) ||
+        input.scopedProjectKeys.has(`${row.environmentId}:${raw}`) ||
+        scopedProjects.some((project) => taskMatchesScopedProject(raw, project))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
   const inScope = (row: FocusRow) =>
-    row.kind === "thread" ? threadInScope(row.thread) : !input.scopedProjectKeys;
+    row.kind === "thread" ? threadInScope(row.thread) : taskInScope(row);
   const admit = (key: string, lane: FocusLane) => {
     const t = known.get(key);
     if (!t || t.deletedAt || t.archivedAt) {
@@ -1515,10 +1648,9 @@ export function selectFocus(input: {
         )
           continue;
         seenTasks.add(task.nodeId);
-        const gated = gates.has(task);
-        const blocked =
-          gated &&
-          unexpectedGate(factoryTaskById.get(task.nodeId), task, lockedKeys.has(rosterKey));
+        const snapshot = factoryTaskById.get(task.nodeId);
+        const gated = gates.has(task) || snapshot?.state === "waiting_human";
+        const blocked = gated && unexpectedGate(snapshot, task, lockedKeys.has(rosterKey));
         const planned = gated && !blocked && !lockedKeys.has(rosterKey);
         const priority = focusPriority(task.priority);
         const row: FocusTaskRow = {
@@ -1566,20 +1698,40 @@ export function selectFocus(input: {
           tie: -(Date.parse(task.updatedAt) || 0),
         });
       }
-      // Pinned non-terminal Factory tasks (including unstarted/parked) from GET /v1/board
-      // enter Queue even when omitted from readyTasks.
-      for (const task of board.board?.ready ?? []) {
-        if (task.state === "done" || task.state === "trashed") continue;
+      // Pinned non-terminal Factory tasks (including unstarted/parked/waiting_human) from GET /v1/board
+      // enter Queue even when omitted from readyTasks/gatedTasks.
+      const boardPinnedCandidates = [
+        ...(board.board?.needsYou ?? []),
+        ...(board.board?.running ?? []),
+        ...(board.board?.sleeping ?? []),
+        ...(board.board?.waitingRelease ?? []),
+        ...(board.board?.ready ?? []),
+      ];
+      for (const task of boardPinnedCandidates) {
+        if (task.state === "done" || task.state === "trashed" || task.isEmergency) continue;
         const rosterKey = taskRosterKey(task.id);
         if (!pinnedKeys.has(rosterKey) && !lockedKeys.has(rosterKey)) continue;
         if (seenTasks.has(task.id) || hasThreadCandidate(task.id, rosterKey)) continue;
         seenTasks.add(task.id);
+        const waitingHuman = task.state === "waiting_human";
+        const blocked = waitingHuman && unexpectedGate(task, undefined, lockedKeys.has(rosterKey));
+        const planned = waitingHuman && !blocked && !lockedKeys.has(rosterKey);
         const priority = focusPriority(task.priority);
         const row: FocusTaskRow = {
           kind: "task",
-          badgeKind: task.autoStart ? "queued" : "start",
+          badgeKind: planned
+            ? "planned"
+            : waitingHuman
+              ? "needs_you"
+              : task.autoStart ||
+                  task.state === "running" ||
+                  task.state === "sleeping" ||
+                  task.state === "waiting_release"
+                ? "queued"
+                : "start",
           taskKind: "task",
           domain: "factory",
+          ...(task.autonomy ? { autonomy: task.autonomy } : {}),
           starterPrompt: task.brief ?? null,
           runnable: task.state === "ready",
           ...(task.state === "parked" ? { parked: true } : {}),
@@ -1600,7 +1752,7 @@ export function selectFocus(input: {
         };
         candidates.push({
           row,
-          state: "now",
+          state: blocked ? "blocked" : "now",
           queueTopAt: "",
           priority: priority ? priorities.indexOf(priority) : priorities.length,
           unlocksCount: 0,
@@ -1695,13 +1847,10 @@ export function selectFocus(input: {
     return task ? taskRosterKey(task.nodeId) : row.rosterKey;
   };
   const pins = new Map(rosterSettings.queuePinned?.map((key, index) => [key, index]));
-  // Preserve the old Queue placement for pins from servers without Factory snapshots.
-  const legacyPin = (row: FocusRow) =>
-    pins.has(row.rosterKey) && !factoryTaskById.has(rosterTaskId(row.rosterKey));
   const represented = new Set([
     ...dealt.members.map(({ row }) => attentionKey(row)),
     ...dealt.off
-      .filter(({ row, state }) => state === "blocked" && inScope(row) && legacyPin(row))
+      .filter(({ row, state }) => state === "blocked" && inScope(row) && pins.has(row.rosterKey))
       .map(({ row }) => attentionKey(row)),
   ]);
   const blocked: FocusRow[] = [];
@@ -1709,7 +1858,7 @@ export function selectFocus(input: {
   for (const candidate of dealt.off) {
     const { row, state } = candidate;
     if (!inScope(row)) continue;
-    if (state !== "blocked" || legacyPin(row)) {
+    if (state !== "blocked" || pins.has(row.rosterKey)) {
       queued.push(candidate);
       continue;
     }
