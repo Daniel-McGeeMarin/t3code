@@ -11,8 +11,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 type AnyAtom = Atom.Writable<any>;
-const { store, commands } = await vi.hoisted(async () => {
+const { store, commands, lineupController } = await vi.hoisted(async () => {
   const { Atom } = await import("effect/reactivity");
+  const { createFactoryLineupController } = await import("@t3tools/client-runtime/state/factory");
   const atoms = new Map<string, unknown>();
   return {
     /** One writable atom per key, shared by the mocked stores and the test. */
@@ -23,12 +24,18 @@ const { store, commands } = await vi.hoisted(async () => {
       },
     },
     commands: { graphAction: { run: vi.fn() }, updateSettings: { run: vi.fn() } },
+    lineupController: createFactoryLineupController(),
   };
 });
 
 vi.mock("../../state/focus", () => ({
   defaultGraphEnvironmentAtom: store.atom("preferred"),
-  focusEnvironment: { servers: store.atom("servers", []), graphAction: commands.graphAction },
+  focusEnvironment: {
+    servers: store.atom("servers", []),
+    graphAction: commands.graphAction,
+    lineup: lineupController,
+    refreshBoardAndGraph: vi.fn(),
+  },
 }));
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
@@ -65,6 +72,7 @@ function Probe() {
 
 /** Mounts the hook over a lineup of these tasks, on a board that owns the seats, pins, and size. */
 async function mount(lineup: readonly string[], size = 4, queuePinned: readonly string[] = []) {
+  lineupController.reset(registry, rosterEnv);
   registry.set(atom("servers"), [
     {
       environmentId: rosterEnv,
@@ -254,36 +262,93 @@ it("takes the seat back when the lineup save fails, and says what to do next", a
   expect(latest.settings.locked).toEqual(["node:kept"]);
 });
 
-it("syncs queue pins and lineup size through Factory instead of local settings", async () => {
-  await mount(["kept"], 5, ["pin-a"]);
-  expect(latest.settings.size).toBe(5);
-  expect(latest.settings.queuePinned).toEqual(["node:pin-a"]);
-  await act(async () => {
-    latest.pinToQueue("node:pin-b");
+it("keeps optimistic lineup state steady across a stale board poll and coalesces rapid edits", async () => {
+  await mount(["kept", "second"], 4);
+  const gates: Array<
+    ReturnType<typeof Promise.withResolvers<AsyncResult.AsyncResult<unknown, unknown>>>
+  > = [];
+  commands.graphAction.run.mockImplementation(() => {
+    const gate = Promise.withResolvers<AsyncResult.AsyncResult<unknown, unknown>>();
+    gates.push(gate);
+    return gate.promise;
   });
-  expect(sent().at(-1)).toEqual({
-    environmentId: rosterEnv,
-    input: {
-      environmentId: rosterEnv,
-      action: "set_lineup",
-      before: ["kept"],
-      after: ["kept"],
-      queuePinnedBefore: ["pin-a"],
-      queuePinnedAfter: ["pin-b", "pin-a"],
-    },
-  });
+
+  // Start a stale poll snapshot BEFORE the user edits.
+  const stalePoll = lineupController.beginBoardPoll(registry, rosterEnv);
+
   await act(async () => {
     latest.resize(1);
+    latest.resize(1);
+    latest.remove("node:kept");
   });
-  expect(sent().at(-1)).toEqual({
+  expect(latest.settings.size).toBe(6);
+  expect(latest.settings.locked).toEqual(["node:second"]);
+  // Only the first write is in flight; subsequent edits coalesce behind it.
+  expect(sent()).toEqual([
+    {
+      environmentId: rosterEnv,
+      input: {
+        environmentId: rosterEnv,
+        action: "set_lineup",
+        size: 5,
+        before: ["kept", "second"],
+        after: ["kept", "second"],
+      },
+    },
+  ]);
+
+  // Simulate an in-flight stale board poll resolving with pre-mutation state (size 4, both tasks).
+  await act(async () => {
+    const staleBoard = {
+      environmentId: rosterEnv,
+      factoryBoard: { lineup: ["kept", "second"], queuePinned: [], lineupSize: 4 },
+    };
+    const fenced = lineupController.finishBoardPoll(
+      registry,
+      rosterEnv,
+      stalePoll,
+      staleBoard as unknown as Parameters<typeof lineupController.finishBoardPoll>[3],
+    ).board;
+    registry.set(atom("servers"), [
+      { environmentId: rosterEnv, status: "live", board: fenced },
+    ] as unknown as readonly FocusServer[]);
+  });
+  expect(latest.settings.size).toBe(6);
+  expect(latest.settings.locked).toEqual(["node:second"]);
+
+  // Resolve write #1 -> write #2 fires with exact coalesced diff and zero bounce.
+  await act(async () => {
+    gates[0]!.resolve(
+      AsyncResult.success({
+        environmentId: rosterEnv,
+        nodeId: null,
+        lineup: { lineup: ["kept", "second"], queuePinned: [], lineupSize: 5 },
+      }),
+    );
+  });
+  expect(latest.settings.size).toBe(6);
+  expect(latest.settings.locked).toEqual(["node:second"]);
+  expect(sent()).toHaveLength(2);
+  expect(sent()[1]).toEqual({
     environmentId: rosterEnv,
     input: {
       environmentId: rosterEnv,
       action: "set_lineup",
       size: 6,
-      before: ["kept"],
-      after: ["kept"],
+      before: ["kept", "second"],
+      after: ["second"],
     },
   });
-  expect(commands.updateSettings.run).not.toHaveBeenCalled();
+
+  await act(async () => {
+    gates[1]!.resolve(
+      AsyncResult.success({
+        environmentId: rosterEnv,
+        nodeId: null,
+        lineup: { lineup: ["second"], queuePinned: [], lineupSize: 6 },
+      }),
+    );
+  });
+  expect(latest.settings.size).toBe(6);
+  expect(latest.settings.locked).toEqual(["node:second"]);
 });

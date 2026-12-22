@@ -13,21 +13,26 @@ import {
   removeFromRoster,
   resizeRoster,
   resolveFactoryRoster,
-  rosterWrite,
   selectFocus,
   type FocusLineupHistoryRow,
   type FocusRow,
 } from "@t3tools/client-runtime/state/focus";
-import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
+import {
+  applyLineupOverlayToRoster,
+  isFocusRequestError,
+} from "@t3tools/client-runtime/state/factory";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
+  type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { MAX_FACTORY_ROSTER_SIZE, type FactoryRosterSettings } from "@t3tools/contracts/settings";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
-import { useAtomMount, useAtomValue } from "@effect/atom-react";
-import { useMemo, useState } from "react";
+import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
+import { useContext, useMemo, useState } from "react";
 
 import { environmentServerConfigsAtom, primaryServerSettingsAtom } from "../state/server";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
@@ -59,13 +64,20 @@ export const factoryTasksAtom = createFactoryTasksAtom(
   defaultGraphEnvironmentAtom,
 );
 
-export const factoryRosterSettingsAtom = Atom.make((get): FactoryRosterSettings => {
+const factoryRosterServerRosterAtom = Atom.make((get): FactoryRosterSettings => {
   const { environmentId, board } = get(factoryRosterServerAtom);
   const config = environmentId ? get(environmentServerConfigsAtom).get(environmentId) : undefined;
   return boardRoster(
     config?.settings.factoryRoster ?? get(primaryServerSettingsAtom).factoryRoster,
     board,
   );
+}).pipe(Atom.withLabel("web-factory-roster-server-settings"));
+
+export const factoryRosterSettingsAtom = Atom.make((get): FactoryRosterSettings => {
+  const { environmentId } = get(factoryRosterServerAtom);
+  const saved = get(factoryRosterServerRosterAtom);
+  const overlay = environmentId ? get(focusEnvironment.lineup.overlayAtom(environmentId)) : null;
+  return applyLineupOverlayToRoster(saved, overlay);
 }).pipe(Atom.withLabel("web-factory-roster-settings"));
 
 // A cold shell omits older settled chats. Fetch locked and queue-pinned ones without opening history.
@@ -100,6 +112,7 @@ export const factoryRosterLabels = {
   searchLineupHistory: "Search lineup history",
   readd: "Re-add to lineup",
   readdFailed: "Couldn\u2019t re-add the task",
+  updateFailed: "Couldn\u2019t update the lineup",
   lineupFull: `The lineup is full at ${MAX_FACTORY_ROSTER_SIZE} tasks. Remove one, then re-add this task.`,
   factoryLogs: "Factory logs",
   searchFactoryLogs: "Search factory logs",
@@ -118,35 +131,76 @@ export const queuePinLabel = (pinned: boolean) =>
 /** The synced Factory lineup. An edit shows at once and falls back if the server rejects it. */
 export function useFactoryRosterSettings() {
   useAtomMount(lockedThreads);
+  const registry = useContext(RegistryContext);
   const graphAction = useAtomCommand(focusEnvironment.graphAction);
   const quietGraphAction = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
   const { environmentId: rosterEnvId } = useAtomValue(factoryRosterServerAtom);
   const saved = useAtomValue(factoryRosterSettingsAtom);
   const servers = useAtomValue(focusEnvironment.servers);
   const update = useUpdateEnvironmentSettings(rosterEnvId);
-  const [draft, setDraft] = useState<{
-    readonly base: FactoryRosterSettings;
-    readonly next: FactoryRosterSettings;
-  } | null>(null);
-  const settings = resolveFactoryRoster(draft?.base === saved ? draft.next : saved, servers);
-  const write = (next: FactoryRosterSettings, onSaved?: () => void) => {
-    if (!rosterEnvId) return;
-    setDraft({ base: saved, next });
-    const target = rosterWrite(rosterEnvId, settings, next);
-    if (target.kind === "settings") {
-      update(target.patch, { onFailed: () => setDraft(null), ...(onSaved ? { onSaved } : {}) });
-      return;
-    }
-    void graphAction({ environmentId: rosterEnvId, input: target.input }).then((result) => {
-      if (result._tag !== "Success") setDraft(null);
-      else onSaved?.();
+  const settings = resolveFactoryRoster(saved, servers);
+  const readConfirmedSettings = () => {
+    const { environmentId } = registry.get(factoryRosterServerAtom);
+    const serversLive = registry.get(focusEnvironment.servers);
+    const rawResult = environmentId ? registry.get(focusEnvironment.board(environmentId)) : null;
+    const rawBoard = rawResult ? Option.getOrNull(AsyncResult.value(rawResult)) : null;
+    const config = environmentId
+      ? registry.get(environmentServerConfigsAtom).get(environmentId)
+      : undefined;
+    const local =
+      config?.settings.factoryRoster ?? registry.get(primaryServerSettingsAtom).factoryRoster;
+    return resolveFactoryRoster(boardRoster(local, rawBoard), serversLive);
+  };
+  const readLiveSettings = () =>
+    resolveFactoryRoster(
+      registry.get(factoryRosterSettingsAtom),
+      registry.get(focusEnvironment.servers),
+    );
+  const writeSettings = (patch: { readonly factoryRoster: FactoryRosterSettings }) =>
+    new Promise<AtomCommandResult<unknown, unknown>>((resolve) => {
+      update(patch, {
+        onSaved: () => resolve(AsyncResult.success(undefined)),
+        onFailed: () => resolve(AsyncResult.failure(Cause.fail(new Error("Setting not saved")))),
+      });
     });
+  const edit = (
+    transform: (current: FactoryRosterSettings) => FactoryRosterSettings,
+    options?: { readonly quiet?: boolean; readonly onSaved?: () => void },
+  ) => {
+    if (!rosterEnvId) return Promise.resolve(AsyncResult.success(undefined));
+    const runGraphAction = options?.quiet ? quietGraphAction : graphAction;
+    return focusEnvironment.lineup
+      .edit(registry, {
+        environmentId: rosterEnvId,
+        readBase: readConfirmedSettings,
+        transform,
+        writeLineup: (input) => runGraphAction({ environmentId: rosterEnvId, input }),
+        writeSettings,
+        onBoardRefresh: () => focusEnvironment.refreshBoardAndGraph(registry, rosterEnvId),
+      })
+      .then((result) => {
+        if (result._tag === "Success") {
+          options?.onSaved?.();
+        } else if (!options?.quiet && !isAtomCommandInterrupted(result)) {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: factoryRosterLabels.updateFailed,
+            description: isFocusRequestError(failure)
+              ? failure.message
+              : "Refresh Factory and try again.",
+          });
+        }
+        return result;
+      });
   };
   const readdFailed = (description: string) =>
     toastManager.add({ type: "error", title: factoryRosterLabels.readdFailed, description });
   return {
     settings,
-    add: (key: string) => write(addToRoster(settings, key)),
+    add: (key: string) => {
+      void edit((current) => addToRoster(current, key));
+    },
     /**
      * Puts a task that left the lineup back in it, growing the lineup by one seat when it is
      * full. A parked or trashed task is brought back to the board first.
@@ -160,9 +214,12 @@ export function useFactoryRosterSettings() {
       },
     ): Promise<boolean> => {
       const key = taskRosterKey(nodeId);
-      const next = readdToRoster(settings, key);
-      if (settings.locked.includes(key)) return true;
-      if (next === settings) {
+      const initial = readLiveSettings();
+      const inFlight = rosterEnvId
+        ? focusEnvironment.lineup.isInFlight(registry, rosterEnvId)
+        : false;
+      if (!inFlight && initial.locked.includes(key)) return true;
+      if (!initial.locked.includes(key) && readdToRoster(initial, key) === initial) {
         readdFailed(factoryRosterLabels.lineupFull);
         return false;
       }
@@ -192,26 +249,22 @@ export function useFactoryRosterSettings() {
         }
         return false;
       }
-      setDraft({ base: saved, next });
-      const target = rosterWrite(rosterEnvId, settings, next);
-      if (target.kind === "settings") {
-        return await new Promise<boolean>((resolve) => {
-          update(target.patch, {
-            onSaved: () => resolve(true),
-            onFailed: () => {
-              setDraft(null);
-              readdFailed("Refresh Factory and try again.");
-              resolve(false);
-            },
-          });
-        });
+      const liveAfterRevive = readLiveSettings();
+      if (
+        !focusEnvironment.lineup.isInFlight(registry, rosterEnvId) &&
+        liveAfterRevive.locked.includes(key)
+      ) {
+        return true;
       }
-      const savedLineup = await quietGraphAction({
-        environmentId: rosterEnvId,
-        input: target.input,
-      });
+      if (
+        !liveAfterRevive.locked.includes(key) &&
+        readdToRoster(liveAfterRevive, key) === liveAfterRevive
+      ) {
+        readdFailed(factoryRosterLabels.lineupFull);
+        return false;
+      }
+      const savedLineup = await edit((current) => readdToRoster(current, key), { quiet: true });
       if (savedLineup._tag === "Success") return true;
-      setDraft(null);
       if (!isAtomCommandInterrupted(savedLineup)) {
         const failure = squashAtomCommandFailure(savedLineup);
         readdFailed(
@@ -220,8 +273,12 @@ export function useFactoryRosterSettings() {
       }
       return false;
     },
-    remove: (key: string, onSaved?: () => void) => write(removeFromRoster(settings, key), onSaved),
-    pinToQueue: (key: string) => write(pinToQueueTop(settings, key)),
+    remove: (key: string, onSaved?: () => void) => {
+      void edit((current) => removeFromRoster(current, key), onSaved ? { onSaved } : undefined);
+    },
+    pinToQueue: (key: string) => {
+      void edit((current) => pinToQueueTop(current, key));
+    },
     unpinFromQueue: async (
       key: string,
       promotion?: { environmentId: EnvironmentId; expectedRevision?: number },
@@ -233,11 +290,19 @@ export function useFactoryRosterSettings() {
         });
         if (result._tag !== "Success") return;
       }
-      if (settings.queuePinned?.includes(key)) write(unpinFromQueue(settings, key));
+      void edit((current) =>
+        current.queuePinned?.includes(key) ? unpinFromQueue(current, key) : current,
+      );
     },
-    reorderQueuePinned: (keys: readonly string[]) => write(reorderQueuePinned(settings, keys)),
-    resize: (delta: 1 | -1) => write(resizeRoster(settings, delta)),
-    fill: (queue: readonly FocusRow[]) => write(fillRoster(settings, queue)),
+    reorderQueuePinned: (keys: readonly string[]) => {
+      void edit((current) => reorderQueuePinned(current, keys));
+    },
+    resize: (delta: 1 | -1) => {
+      void edit((current) => resizeRoster(current, delta));
+    },
+    fill: (queue: readonly FocusRow[]) => {
+      void edit((current) => fillRoster(current, queue));
+    },
   };
 }
 

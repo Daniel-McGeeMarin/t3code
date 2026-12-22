@@ -1,4 +1,7 @@
-import { HttpServerResponse } from "effect/http";
+import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as Context from "effect/Context";
+import * as NetAddress from "effect/net/NetAddress";
 import * as Authority from "./FactoryAuthority.ts";
 import { FactoryClient } from "./FactoryClient.ts";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -4327,12 +4330,21 @@ it.effect(
       });
       expect(resized.factoryRoster.size).toBe(1);
       expect(seats).toHaveLength(1);
-      yield* ops.graphAction({
+      const resizedAction = yield* ops.graphAction({
         action: "set_lineup",
         environmentId,
         before: seats,
         after: seats,
         size: 6,
+      });
+      expect(resizedAction).toEqual({
+        environmentId,
+        nodeId: null,
+        lineup: {
+          lineup: seats,
+          queuePinned: [],
+          lineupSize: 6,
+        },
       });
       expect(requests.at(-1)).toMatchObject({
         path: "PUT /v1/roster",
@@ -4468,4 +4480,130 @@ it.effect("gives only the slotted unleased chat permanent founder override", () 
     expect(leased.message).toBe("Leased turns cannot approve overrides.");
     expect(calls.filter(({ path }) => path.endsWith("/founder-overrides"))).toHaveLength(2);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "invalidates an in-flight pre-mutation snapshot so post-mutation strip reads fresh lineup",
+  () =>
+    Effect.gen(function* () {
+      let lineup = ["eng"];
+      let lineupSize = 4;
+      let boardReads = 0;
+      const firstBoardStarted = yield* Deferred.make<void>();
+      const releaseFirstBoard = yield* Deferred.make<void>();
+      const send = HttpServerResponse.jsonUnsafe;
+      const baseTask = (id: string) => ({
+        id,
+        title: id,
+        state: "ready",
+        autonomy: "human",
+        lane: "product",
+        priority: "p1",
+        revision: 1,
+        auto_start: false,
+        turns_total: 0,
+        turns_warning: false,
+        non_merge_streak: 0,
+        is_emergency: false,
+        alarm_state: "none",
+        blocked_by: [],
+        updated_at: "2026-12-22T00:00:00.000Z",
+      });
+      const server = Context.get(
+        yield* Layer.build(NodeHttpServer.layerTest),
+        HttpServer.HttpServer,
+      );
+      yield* server.serve(
+        Effect.gen(function* () {
+          const req = yield* HttpServerRequest.HttpServerRequest;
+          const text = yield* req.text;
+          const body = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+          if (req.method === "GET" && req.url === "/v1/board") {
+            boardReads += 1;
+            const snapshotLineup = [...lineup];
+            const snapshotSize = lineupSize;
+            const response = send({
+              emergencies: [],
+              needsYou: [],
+              running: [],
+              sleeping: [],
+              waitingRelease: [],
+              ready: [baseTask("eng")],
+              turnsWarnings: [],
+              providers: [],
+              founderOverrides: [],
+              lanes: [],
+              lineup: {
+                task_ids: snapshotLineup,
+                queue_pinned: [],
+                lineup_size: snapshotSize,
+                history: [],
+              },
+            });
+            if (boardReads === 1) {
+              yield* Deferred.succeed(firstBoardStarted, undefined);
+              yield* Deferred.await(releaseFirstBoard);
+            }
+            return response;
+          }
+          if (req.method === "GET" && req.url.startsWith("/v1/graph")) {
+            return send({ nodes: [], completedNodes: [], edges: [] });
+          }
+          if (req.method === "GET" && req.url === "/v1/health/factory") {
+            return send({
+              unlaunchable_count: 0,
+              doom_loop_warnings: [],
+              auto_no_commit_over_2h: [],
+              lanes: [],
+            });
+          }
+          if (req.method === "PUT" && req.url === "/v1/roster") {
+            if (Array.isArray(body.task_ids)) lineup = body.task_ids as string[];
+            if (typeof body.lineup_size === "number") lineupSize = body.lineup_size;
+            return send({ task_ids: lineup, queue_pinned: [], lineup_size: lineupSize });
+          }
+          if (req.url.includes("/environments/") && req.url.endsWith("/reconcile"))
+            return send({ draining: false, ownership_uncertain: false, leases: [] });
+          return send({}, { status: 404 });
+        }),
+      );
+      if (!NetAddress.isInetAddress(server.address)) return yield* Effect.die("No HTTP listener");
+      const url = "http://127.0.0.1:" + server.address.port;
+      const factory = yield* Authority.make(
+        new FactoryClient(url, "worker"),
+        environmentId,
+        1,
+        environmentId,
+        new FactoryClient(url, "operator"),
+      );
+      yield* factory.reconcile();
+      const { ops } = yield* setup.pipe(Effect.provideService(Authority.FactoryAuthority, factory));
+
+      // Start an ops.strip() poll BEFORE set_lineup; hold its /v1/board read open.
+      const staleStripFiber = yield* Effect.forkChild(ops.strip());
+      yield* Deferred.await(firstBoardStarted);
+
+      // Run set_lineup (4 -> 5) while the stale strip is still in flight.
+      const receipt = yield* ops.graphAction({
+        action: "set_lineup",
+        environmentId,
+        before: ["eng"],
+        after: ["eng"],
+        size: 5,
+      });
+      expect(receipt).toEqual({
+        environmentId,
+        nodeId: null,
+        lineup: { lineup: ["eng"], queuePinned: [], lineupSize: 5 },
+      });
+
+      // Release the pre-mutation /v1/board read so the old strip completes AFTER set_lineup.
+      yield* Deferred.succeed(releaseFirstBoard, undefined);
+      const staleStrip = yield* Fiber.join(staleStripFiber);
+      expect(staleStrip.factoryBoard?.lineupSize).toBe(4);
+
+      // The next strip MUST NOT receive the stale cached snapshot — it must read the new lineup size 5!
+      const freshStrip = yield* ops.strip();
+      expect(freshStrip.factoryBoard?.lineupSize).toBe(5);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

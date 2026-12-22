@@ -3218,6 +3218,79 @@ it("opens the lineup from the toolbar, keeps it open while a slot is cleared, fi
   ]);
 });
 
+it("keeps both lineup resizes visible through a stale poll and the first write receipt", async () => {
+  const { focusApi: serve, state } = graphApi();
+  state.board = {
+    ...state.board,
+    needsYou: [],
+    factoryBoard: { ...factoryBoard("rollout"), queuePinned: [], lineupSize: 4 },
+  };
+  const stale = "2026-12-14T10:23:16.000Z";
+  const fresh = "2026-12-14T10:23:17.000Z";
+  const pollStarted = Promise.withResolvers<void>();
+  const releasePoll = Promise.withResolvers<void>();
+  const writes: Array<ReturnType<typeof Promise.withResolvers<void>>> = [];
+  let holdPoll = false;
+  const focusApi = async (request: Request) => {
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/ops-strip") && holdPoll) {
+      holdPoll = false;
+      const snapshot = { ...state.board, updatedAt: stale };
+      pollStarted.resolve();
+      await releasePoll.promise;
+      return Response.json(snapshot);
+    }
+    if (path.endsWith("/graph/action") && (await request.clone().json()).action === "set_lineup") {
+      const write = Promise.withResolvers<void>();
+      writes.push(write);
+      await write.promise;
+      await serve(request);
+      if (writes.length === 2) state.board = { ...state.board, updatedAt: fresh };
+      return Response.json({ environmentId, nodeId: null, lineup: state.board.factoryBoard });
+    }
+    return serve(request);
+  };
+
+  await using _screen = await openFocus(268, { focusApi });
+  refresh();
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup1/4");
+  holdPoll = true;
+  refresh();
+  await pollStarted.promise;
+
+  const board = () =>
+    appAtomRegistry.get(focusEnvironment.servers).find((s) => s.environmentId === environmentId)
+      ?.board;
+  const sizes: number[] = [];
+  const unsubscribe = appAtomRegistry.subscribe(focusEnvironment.servers, () => {
+    const size = board()?.factoryBoard?.lineupSize;
+    if (size !== undefined && size !== sizes.at(-1)) sizes.push(size);
+  });
+  using _unsub = { [Symbol.dispose]: unsubscribe };
+
+  const addSlot = page.getByRole("button", { name: "Add a lineup slot" });
+  await addSlot.click();
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup1/5");
+  await addSlot.click();
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup1/6");
+  releasePoll.resolve();
+  await vi.waitFor(() => expect(board()?.updatedAt).toBe(stale));
+  expect(lineupHeader().element().textContent).toBe("Lineup1/6");
+  expect(writes).toHaveLength(1);
+
+  writes[0]!.resolve();
+  await vi.waitFor(() => expect(writes).toHaveLength(2));
+  expect(lineupHeader().element().textContent).toBe("Lineup1/6");
+  writes[1]!.resolve();
+  await vi.waitFor(() => expect(board()?.updatedAt).toBe(fresh));
+  expect(lineupHeader().element().textContent).toBe("Lineup1/6");
+  expect(sizes).toEqual([5, 6]);
+  expect(state.actions).toMatchObject([
+    { action: "set_lineup", size: 5, before: ["rollout"], after: ["rollout"] },
+    { action: "set_lineup", size: 6, before: ["rollout"], after: ["rollout"] },
+  ]);
+});
+
 it("fits the graph's command and scope bars in two rows with nothing scrolling sideways", async () => {
   const { focusApi, state } = graphApi();
   const clusters = [
