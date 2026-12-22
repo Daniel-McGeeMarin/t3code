@@ -124,8 +124,14 @@ export function FactoryComposerStatus({
     graphEnvId,
     !useEnvironmentScope(graphEnvId, AuthOrchestrationOperateScope),
   );
-  if (!task || link?.domain === "personal") return null;
-  return <FactoryThreadStatus task={task} commands={commands} focusComposer={focusComposer} />;
+  return (
+    <FactoryThreadStatus
+      scopeKey={scopedThreadKey(threadRef)}
+      task={link?.domain === "personal" ? null : (task ?? null)}
+      commands={commands}
+      focusComposer={focusComposer}
+    />
+  );
 }
 
 export function FactoryChatTurns({ threadRef }: { threadRef: ScopedThreadRef }) {
@@ -230,7 +236,11 @@ export function ThreadDetailsFactoryCard({
         {task ? <TurnsBadge task={task} /> : null}
       </div>
       {task && link?.domain !== "personal" ? (
-        <FactoryThreadStatus task={task} commands={commands} />
+        <FactoryThreadStatus
+          scopeKey={scopedThreadKey(threadRef)}
+          task={task}
+          commands={commands}
+        />
       ) : null}
       {task?.turns?.length ? (
         // Each turn can run in a chat of its own. This is the way between them.

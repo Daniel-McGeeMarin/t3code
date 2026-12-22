@@ -12,6 +12,8 @@ import {
   ArrowRightIcon,
   BotIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   HandIcon,
   MessageSquareIcon,
   RotateCcwIcon,
@@ -19,7 +21,7 @@ import {
   SunriseIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { RunStateBadge, shownDeliveryPhase } from "./TaskRun";
 import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";
@@ -128,6 +130,9 @@ export function NeedsYouCard({
   commands,
   locked = false,
   onOpenChat,
+  collapsible = false,
+  collapsed: controlledCollapsed,
+  onCollapsedChange,
 }: {
   node: Task | FactoryTaskSnapshot;
   commands: GraphCommands;
@@ -135,8 +140,14 @@ export function NeedsYouCard({
   locked?: boolean;
   /** Present when the task has a chat to answer in. */
   onOpenChat?: (() => void) | undefined;
+  collapsible?: boolean;
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
 }) {
   const [text, setText] = useState("");
+  const [localCollapsed, setLocalCollapsed] = useState(false);
+  const collapsed = collapsible && (controlledCollapsed ?? localCollapsed);
+  const contentId = useId();
   const waiting = node.state === "waiting_human";
   if (!waiting && !("escalated" in node && node.escalated)) return null;
   const readOnly = locked || commands.readOnly;
@@ -149,90 +160,128 @@ export function NeedsYouCard({
     const action = replyAction(commands.environmentId, node.id, { option, text });
     if (action && (await commands.submit(action))) setText("");
   };
+  const question =
+    node.humanQuestion?.trim() || "The agent stopped and is waiting on your answer in its chat.";
+  const title = (
+    <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+      <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />
+      {("mode" in node ? autonomyOf(node) : node.autonomy) === "auto" && (
+        <>
+          Auto
+          <ArrowRightIcon aria-label="to" className="size-3 shrink-0" />
+        </>
+      )}
+      Needs you
+    </span>
+  );
   return (
     <section
       data-task-reply={waiting ? "factory" : "chat"}
       aria-label="Needs you"
-      className="min-w-0 space-y-3 rounded-lg border border-warning/35 bg-warning/8 p-3"
+      className="min-w-0 rounded-lg border border-warning/35 bg-warning/8"
     >
-      <h3 className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-warning-foreground">
-        <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />
-        {("mode" in node ? autonomyOf(node) : node.autonomy) === "auto" ? (
-          <>
-            Auto
-            <ArrowRightIcon aria-label="to" className="size-3 shrink-0" />
-            Needs you
-          </>
+      <h3 className="text-xs font-semibold text-warning-foreground">
+        {collapsible ? (
+          <button
+            type="button"
+            className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 py-2 text-left hover:bg-warning/10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+            aria-expanded={!collapsed}
+            aria-controls={contentId}
+            onClick={() => {
+              if (controlledCollapsed === undefined) setLocalCollapsed(!collapsed);
+              onCollapsedChange?.(!collapsed);
+            }}
+          >
+            {title}
+            {collapsed && (
+              <>
+                <span aria-hidden>·</span>
+                <bdi className="min-w-0 flex-1 truncate font-normal text-foreground">
+                  {question}
+                </bdi>
+              </>
+            )}
+            <span className="ms-auto flex shrink-0 items-center gap-1 font-medium">
+              {collapsed ? "Expand" : "Collapse"}
+              {collapsed ? (
+                <ChevronDownIcon className="size-3.5" />
+              ) : (
+                <ChevronUpIcon className="size-3.5" />
+              )}
+            </span>
+          </button>
         ) : (
-          "Needs you"
+          <span className="block p-3">{title}</span>
         )}
       </h3>
-      <p dir="auto" className="text-sm leading-snug font-medium wrap-anywhere">
-        {node.humanQuestion?.trim() ||
-          "The agent stopped and is waiting on your answer in its chat."}
-      </p>
-      {waiting ? (
-        <>
-          {options.length ? (
-            <div className="flex flex-wrap gap-1.5">
-              {options.map((option) => (
-                <Button
-                  key={option}
-                  size="sm-multiline"
-                  variant={option === recommended ? "default" : "outline"}
-                  data-reply-option={option}
-                  data-recommended={option === recommended ? "" : undefined}
-                  disabled={commands.busy || readOnly}
-                  onClick={() => void reply(option)}
-                >
-                  <bdi className="wrap-anywhere">{option}</bdi>
-                  {option === recommended ? (
-                    <span className="text-2xs font-normal opacity-80">Recommended</span>
-                  ) : null}
-                </Button>
-              ))}
-            </div>
-          ) : null}
-          {recommended && !options.includes(recommended) ? (
-            <p dir="auto" className="text-xs wrap-anywhere text-muted-foreground">
-              The agent recommends: <bdi className="text-foreground">{recommended}</bdi>
-            </p>
-          ) : null}
-          {readOnly ? null : (
-            <form
-              className="flex items-center gap-1.5"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void reply();
-              }}
-            >
-              <Input
-                size="sm"
-                value={text}
-                disabled={commands.busy}
-                onChange={(event) => setText(event.currentTarget.value)}
-                aria-label="Reply to the agent"
-                placeholder={options.length ? "Note or reply" : "Write your answer"}
-              />
-              <Button
-                type="submit"
-                size="sm"
-                variant="outline"
-                disabled={commands.busy || !text.trim()}
+      <div id={contentId} hidden={collapsed} className="space-y-3 px-3 pb-3">
+        <p dir="auto" className="text-sm leading-snug font-medium wrap-anywhere">
+          {question}
+        </p>
+        {waiting ? (
+          <>
+            {options.length ? (
+              <div className="flex flex-wrap gap-1.5">
+                {options.map((option) => (
+                  <Button
+                    key={option}
+                    size="sm-multiline"
+                    className="max-w-full justify-start text-left"
+                    variant={option === recommended ? "default" : "outline"}
+                    data-reply-option={option}
+                    data-recommended={option === recommended ? "" : undefined}
+                    disabled={commands.busy || readOnly}
+                    onClick={() => void reply(option)}
+                  >
+                    <bdi className="min-w-0 wrap-anywhere">{option}</bdi>
+                    {option === recommended ? (
+                      <span className="shrink-0 text-2xs font-normal opacity-80">Recommended</span>
+                    ) : null}
+                  </Button>
+                ))}
+              </div>
+            ) : null}
+            {recommended && !options.includes(recommended) ? (
+              <p dir="auto" className="text-xs wrap-anywhere text-muted-foreground">
+                The agent recommends: <bdi className="text-foreground">{recommended}</bdi>
+              </p>
+            ) : null}
+            {readOnly ? null : (
+              <form
+                className="flex items-center gap-1.5"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void reply();
+                }}
               >
-                <SendIcon />
-                Reply
-              </Button>
-            </form>
-          )}
-        </>
-      ) : null}
-      {onOpenChat && (!waiting || readOnly) ? (
-        <Button size="sm" variant="outline" disabled={commands.busy} onClick={onOpenChat}>
-          <MessageSquareIcon />
-          Answer in chat
-        </Button>
-      ) : null}
+                <Input
+                  size="sm"
+                  value={text}
+                  disabled={commands.busy}
+                  onChange={(event) => setText(event.currentTarget.value)}
+                  aria-label="Reply to the agent"
+                  placeholder={options.length ? "Note or reply" : "Write your answer"}
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="outline"
+                  disabled={commands.busy || !text.trim()}
+                >
+                  <SendIcon />
+                  Reply
+                </Button>
+              </form>
+            )}
+          </>
+        ) : null}
+        {onOpenChat && (!waiting || readOnly) ? (
+          <Button size="sm" variant="outline" disabled={commands.busy} onClick={onOpenChat}>
+            <MessageSquareIcon />
+            Answer in chat
+          </Button>
+        ) : null}
+      </div>
     </section>
   );
 }
@@ -241,16 +290,36 @@ export function FactoryThreadStatus({
   task,
   commands,
   focusComposer,
+  scopeKey,
 }: {
-  task: Task | FactoryTaskSnapshot;
+  task: Task | FactoryTaskSnapshot | null;
   commands: GraphCommands;
   focusComposer?: () => void;
+  scopeKey?: string;
 }) {
+  const [collapsedQuestions, setCollapsedQuestions] = useState(() => new Set<string>());
+  if (!task) return null;
   if (task.state === "waiting_human") {
+    const questionKey = `${scopeKey ?? ""}\0${task.id}\0${task.humanQuestion?.trim() ?? ""}`;
+    const collapsed = collapsedQuestions.has(questionKey);
     return (
       <div className="max-h-[35dvh] space-y-1 overflow-y-auto rounded-lg bg-background pb-1">
-        <NeedsYouCard key={task.id + task.humanQuestion} node={task} commands={commands} />
-        {!commands.readOnly && (
+        <NeedsYouCard
+          key={questionKey}
+          node={task}
+          commands={commands}
+          collapsible
+          collapsed={collapsed}
+          onCollapsedChange={(next) => {
+            setCollapsedQuestions((previous) => {
+              const updated = new Set(previous);
+              if (next) updated.add(questionKey);
+              else updated.delete(questionKey);
+              return updated;
+            });
+          }}
+        />
+        {!collapsed && !commands.readOnly && (
           <p className="text-xs text-muted-foreground">
             Reply here or send a message in chat to resume the next Factory turn.
           </p>

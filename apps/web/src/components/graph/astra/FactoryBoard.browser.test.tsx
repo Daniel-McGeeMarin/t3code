@@ -265,6 +265,73 @@ it.each(["ship", "needs_human"] as const)(
   },
 );
 
+it("keeps a draft while folded and remembers the collapsed question per chat", async () => {
+  const { commands: graphCommands } = commands();
+  const status = (scopeKey: string, current: Task | null = raised) => (
+    <div className="w-72">
+      <FactoryThreadStatus scopeKey={scopeKey} task={current} commands={graphCommands} />
+    </div>
+  );
+  await using screen = await render(status("first"));
+  const collapse = screen.getByRole("button", { name: /Collapse/ });
+  const expand = screen.getByRole("button", { name: /Needs you.*Expand/ });
+  const reply = screen.getByRole("textbox", { name: "Reply to the agent" });
+  const helper = screen.getByText(/Reply here or send a message/);
+  await expect.element(collapse).toHaveAttribute("aria-expanded", "true");
+  await expect.element(helper).toBeVisible();
+  await userEvent.fill(reply, "Please check the logs");
+  await userEvent.click(collapse);
+
+  await expect.element(expand).toHaveAttribute("aria-expanded", "false");
+  const preview = expand.getByText(raised.humanQuestion!);
+  await expect.element(preview).toBeVisible();
+  expect(preview.element().scrollWidth).toBeGreaterThan(preview.element().clientWidth);
+  await expect.element(screen.getByRole("button", { name: "Park" })).not.toBeInTheDocument();
+  await expect.element(reply).not.toBeInTheDocument();
+  await expect.element(helper).not.toBeInTheDocument();
+  await userEvent.click(preview);
+  await expect.element(reply).toHaveValue("Please check the logs");
+
+  await userEvent.click(collapse);
+  await screen.rerender(status("unlinked", null));
+  await screen.rerender(status("second"));
+  await expect.element(reply).toHaveValue("");
+  await screen.rerender(status("first"));
+  await expect.element(expand).toBeVisible();
+  await screen.rerender(status("first", { ...raised, humanQuestion: "Try again?" }));
+  await expect.element(collapse).toBeVisible();
+  await expect.element(screen.getByText("Try again?")).toBeVisible();
+  await screen.rerender(status("first", { ...raised, state: "running" }));
+  await expect.element(screen.getByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
+});
+
+it("wraps a long recommended option in a narrow chat and submits the full answer", async () => {
+  const { submit, commands: graphCommands } = commands();
+  const option = "Retry the failed checks on the latest revision and report any remaining failures";
+  const current = { ...raised, humanOptions: [option, "Park"], humanRecommended: option };
+  await using screen = await render(
+    <div className="w-72">
+      <FactoryThreadStatus task={current} commands={graphCommands} />
+    </div>,
+  );
+  const card = screen.getByRole("region", { name: "Needs you" }).element();
+  const wrapped = screen.getByRole("button", { name: /Retry the failed checks.*Recommended/ });
+  const button = wrapped.element();
+  const buttonRect = button.getBoundingClientRect();
+  const singleLine = screen.getByRole("button", { name: "Park" }).element();
+  expect(buttonRect.height).toBeGreaterThan(singleLine.getBoundingClientRect().height);
+  expect(buttonRect.right).toBeLessThanOrEqual(card.getBoundingClientRect().right + 1);
+  expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth + 1);
+  await userEvent.click(wrapped);
+  expect(submit).toHaveBeenCalledExactlyOnceWith({
+    environmentId,
+    action: "reply_task",
+    taskId: raised.id,
+    message: option,
+    options: [option],
+  });
+});
+
 it("keeps release follow-ups in chat without reopening the delivery", async () => {
   const { submit, commands: graphCommands } = commands();
   const focus = vi.fn();
