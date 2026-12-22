@@ -11,13 +11,21 @@ import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.test
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import {
+  expandAssistantCitationsForProvider,
+  serializeAssistantCitation,
+} from "@t3tools/shared/assistantCitations";
+import {
+  EnvironmentId,
+  MessageId,
   type ModelSelection,
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { OwnershipLoss } from "../serverActivation.ts";
@@ -1942,5 +1950,343 @@ it.effect(
           options: [{ id: "serviceTier", value: "default" }],
         },
       });
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "filters superseded turns and caps launch prompts below the 120k input limit while preserving mandatory instructions and recent context",
+  () =>
+    Effect.gen(function* () {
+      const { factory, runner, control, commands, launched, sql } = yield* setup;
+      yield* runner.tick();
+      const baseBinding = launched[0]!;
+      yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+        VALUES('repo','repo',${import.meta.dirname},'[]',${time},${time})`;
+
+      const launchPrompt = (
+        claimOverride: Record<string, unknown>,
+        processOverride: ProcessRunner["Service"] = stubProcess,
+      ) =>
+        Effect.gen(function* () {
+          let captured = "";
+          const launcher = yield* Pull.makeLauncher.pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                ServerSettingsService.layerTest({}),
+                NodeFileSystem.layer,
+                Layer.succeed(ProcessRunner, processOverride),
+                threadLaunchLayer((input) =>
+                  Effect.sync(() => {
+                    captured = input.initialMessage!.text;
+                    return {
+                      threadId: input.threadId!,
+                      resumed: false,
+                      projection: idleThreadProjection(liveThreadShell(input.threadId!)),
+                    };
+                  }),
+                ),
+              ),
+            ),
+          );
+          yield* launcher({
+            ...baseBinding,
+            lease_json: JSON.stringify(claimOverride),
+          });
+          return captured;
+        });
+
+      const supersededTurns = Array.from({ length: 320 }, (_, index) => ({
+        id: `turn-sup-${index + 1}`,
+        task_id: lease.task.id,
+        turn_seq: index + 1,
+        role: "review",
+        state: "ended",
+        ending: "superseded",
+        brief: `Superseded review brief ${index + 1} ${"s".repeat(1_000)}`,
+        thread_id: `factory-turn-sup-${index + 1}`,
+        environment_id: environmentId,
+        reuse_thread: false,
+      }));
+      const activeTurns = Array.from({ length: 20 }, (_, index) => {
+        const seq = 321 + index;
+        return {
+          id: `turn-act-${seq}`,
+          task_id: lease.task.id,
+          turn_seq: seq,
+          role: index % 2 === 0 ? "execute" : "review",
+          state: "ended",
+          ending: index % 2 === 0 ? "ship" : "repair",
+          brief: `Active turn ${seq} marker ${"a".repeat(4_000)}`,
+          thread_id: `factory-turn-act-${seq}`,
+          environment_id: environmentId,
+          reuse_thread: false,
+        };
+      });
+      const currentTurnBrief = "Apply the final fix and verify all server tests pass.";
+      // Interleave and reverse active turns to verify sorting keeps the latest non-superseded turns.
+      const mixedPriorTurns = [...activeTurns.toReversed(), ...supersededTurns];
+
+      const mixedPrompt = yield* launchPrompt({
+        ...lease,
+        task: {
+          ...lease.task,
+          brief: `Task overview start. ${"T".repeat(90_000)}`,
+        },
+        turn: {
+          ...lease.turn,
+          turn_seq: 341,
+          brief: currentTurnBrief,
+        },
+        prior_turns: mixedPriorTurns,
+      });
+
+      expect(mixedPrompt.length).toBeLessThanOrEqual(80_000);
+      expect(expandAssistantCitationsForProvider(mixedPrompt).length).toBeLessThanOrEqual(80_000);
+      expect(expandAssistantCitationsForProvider(mixedPrompt).length).toBeLessThan(
+        PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+      );
+      expect(mixedPrompt).toContain(currentTurnBrief);
+      expect(mixedPrompt).toContain(
+        "- Omitted 320 superseded turns and 8 older turns (showing latest 12). Use t3_thread_read or t3_factory_task_inspect for older turns.",
+      );
+      expect(mixedPrompt).not.toContain("superseded)");
+      expect(mixedPrompt).not.toContain("Active turn 321 marker");
+      expect(mixedPrompt).not.toContain("Active turn 328 marker");
+      for (let seq = 329; seq <= 340; seq += 1) {
+        expect(mixedPrompt).toContain(`- Turn ${seq} (`);
+        expect(mixedPrompt).toContain(`Active turn ${seq} marker`);
+        expect(mixedPrompt).toContain(`[factory-turn-act-${seq}](`);
+      }
+      expect(mixedPrompt.indexOf("- Turn 329 (")).toBeLessThan(mixedPrompt.indexOf("- Turn 340 ("));
+
+      // Reused-thread dispatch with only superseded turns collapses history to a single summary line.
+      const activeBinding = (yield* factory.binding(baseBinding.thread_id))!;
+      yield* factory.endTurn(activeBinding, { ending: "sleep", duration_seconds: 30 });
+      control.claimLeaseId = "reused-superseded";
+      control.claim.fencing_token += 1;
+      control.claim.attempt_num += 1;
+      control.claim.reuse_thread = true;
+      control.claim.turn = {
+        ...lease.turn,
+        id: "turn-reused",
+        turn_seq: 350,
+        brief: "Resume after superseded loop",
+      };
+      control.claim.prior_turns = [
+        ...supersededTurns.slice(0, 300),
+        {
+          ...(yield* Authority.readClaim(activeBinding)).turn,
+          turn_seq: 349,
+          state: "ended",
+          ending: "superseded",
+          thread_id: baseBinding.thread_id,
+          environment_id: environmentId,
+        },
+      ];
+      yield* runner.tick();
+      const reusedCommand = commands.at(-1) as { type?: string; text?: string };
+      expect(reusedCommand.type).toBe("message.dispatch");
+      expect(reusedCommand.text).toBeDefined();
+      expect(reusedCommand.text!.length).toBeLessThanOrEqual(80_000);
+      expect(expandAssistantCitationsForProvider(reusedCommand.text!).length).toBeLessThanOrEqual(
+        80_000,
+      );
+      expect(reusedCommand.text).toContain("Resume after superseded loop");
+      expect(reusedCommand.text).toContain(
+        "- Omitted 301 superseded turns. Use t3_thread_read or t3_factory_task_inspect for older turns.",
+      );
+      expect(reusedCommand.text).not.toContain("Superseded review brief");
+
+      // Review turn with 1,500 matched paths, 90k task brief, and unavailable head preserves mandatory instructions and fallback warning.
+      const failingGit: ProcessRunner["Service"] = {
+        run: () =>
+          Effect.succeed({
+            ...successfulProcess,
+            code: ChildProcessSpawner.ExitCode(1),
+            stdout: "",
+            stderr: "missing commit",
+          }),
+      };
+      const matchedPaths = Array.from(
+        { length: 1_500 },
+        (_, index) => `apps/server/src/factory/deeply/nested/module-${index}/file-${index}.ts`,
+      );
+      const reviewPolicy: ReviewPolicyClaimContext = {
+        mode: "enforce",
+        depth: "deep",
+        timeout_seconds: 600,
+        registry_role: "review",
+        matched_paths: matchedPaths,
+        is_rereview: false,
+        round: 1,
+        max_rounds: 3,
+        redesign_count: 0,
+        max_redesigns: 1,
+        pr_number: 642,
+        pr_url: "https://github.com/GraphideHQ/graphide-ci-base/pull/642",
+        reviewed_head_sha: "a".repeat(40),
+      };
+      const reviewPrompt = yield* launchPrompt(
+        {
+          ...lease,
+          task: {
+            ...lease.task,
+            brief: `Oversized review task brief. ${"R".repeat(90_000)}`,
+          },
+          turn: {
+            ...lease.turn,
+            id: "turn-review-huge",
+            turn_seq: 351,
+            role: "review",
+            brief: "Review PR #642 changes carefully.",
+          },
+          review_policy: reviewPolicy,
+          prior_turns: mixedPriorTurns,
+        },
+        failingGit,
+      );
+      expect(reviewPrompt.length).toBeLessThanOrEqual(80_000);
+      expect(expandAssistantCitationsForProvider(reviewPrompt).length).toBeLessThanOrEqual(80_000);
+      expect(reviewPrompt).toContain("Matched paths: ");
+      expect(reviewPrompt).toContain("more)");
+      expect(reviewPrompt).toContain("End with t3_factory_turn_end using one of these endings:");
+      expect(reviewPrompt).toContain("Review PR #642 changes carefully.");
+      expect(reviewPrompt).toContain(
+        "The reviewed commit is unavailable. Do not approve from the fallback checkout.",
+      );
+
+      // Review turn with 75k current brief, 8k diff stat, and failed patch retrieval preserves the unavailable-diff warning.
+      const missingPatchGit: ProcessRunner["Service"] = {
+        run: (input) => {
+          if (input.args.includes("--patch")) {
+            return Effect.succeed({
+              ...successfulProcess,
+              code: ChildProcessSpawner.ExitCode(1),
+              stdout: "",
+              stderr: "patch failed",
+            });
+          }
+          if (input.args.includes("--stat")) {
+            return Effect.succeed({
+              ...successfulProcess,
+              stdout: `diff stat\n${"S".repeat(8_000)}`,
+            });
+          }
+          return Effect.succeed({ ...successfulProcess, stdout: "" });
+        },
+      };
+      const missingPatchPrompt = yield* launchPrompt(
+        {
+          ...lease,
+          task: { ...lease.task, brief: "Compact task overview." },
+          turn: {
+            ...lease.turn,
+            id: "turn-review-no-patch",
+            turn_seq: 352,
+            role: "review",
+            brief: `Large review brief ${"M".repeat(75_000)}`,
+          },
+          review_policy: {
+            ...reviewPolicy,
+            matched_paths: ["apps/server/src/factory/FactoryPullRunner.ts"],
+          },
+          prior_turns: [],
+        },
+        missingPatchGit,
+      );
+      expect(missingPatchPrompt.length).toBeLessThanOrEqual(80_000);
+      expect(expandAssistantCitationsForProvider(missingPatchPrompt).length).toBeLessThanOrEqual(
+        80_000,
+      );
+      expect(missingPatchPrompt).toContain(
+        "Diff unavailable. Do not approve without verifying the changes.",
+      );
+
+      // Deeply nested citations (4+ levels) and citation-heavy briefs stay strictly within the 80k expanded cap.
+      const makeCitation = (text: string, index: number) =>
+        serializeAssistantCitation({
+          version: 1,
+          environmentId: EnvironmentId.make(environmentId),
+          threadId: ThreadId.make(`thread-${index}`),
+          messageId: MessageId.make(`msg-${index}`),
+          text,
+          start: 0,
+          end: Math.min(text.length, 500),
+          prefix: "before",
+          suffix: "after",
+          comment: `Review note ${index}`,
+        });
+      let nestedCitation = makeCitation(`Innermost quote ${"n".repeat(40)}`, 999);
+      for (let depth = 0; depth < 4; depth += 1) {
+        nestedCitation = makeCitation(nestedCitation, 1000 + depth);
+      }
+      const citations = Array.from({ length: 120 }, (_, index) =>
+        makeCitation(`Quoted excerpt ${index} ${"q".repeat(500)}`, index),
+      ).join("\n");
+      const citationPrompt = yield* launchPrompt({
+        ...lease,
+        task: { ...lease.task, brief: `${citations}\n${"B".repeat(50_000)}` },
+        turn: {
+          ...lease.turn,
+          turn_seq: 352,
+          brief: `${nestedCitation}\n${citations}\n${"C".repeat(130_000)}`,
+        },
+        prior_turns: activeTurns.slice(-3),
+      });
+      expect(citationPrompt.length).toBeLessThanOrEqual(80_000);
+      expect(expandAssistantCitationsForProvider(citationPrompt).length).toBeLessThanOrEqual(
+        80_000,
+      );
+      expect(expandAssistantCitationsForProvider(citationPrompt).length).toBeLessThan(
+        PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+      );
+      expect(citationPrompt).toContain("- Turn 340 (");
+
+      // Specifically verify 4-level nested citation right near the 80k boundary cannot expand past 80k.
+      const boundaryPrompt = yield* launchPrompt({
+        ...lease,
+        task: { ...lease.task, brief: `${nestedCitation}\n${"P".repeat(79_200)}` },
+        turn: { ...lease.turn, turn_seq: 353, brief: "Check nested citation cap." },
+        prior_turns: [],
+      });
+      expect(boundaryPrompt.length).toBeLessThanOrEqual(80_000);
+      expect(expandAssistantCitationsForProvider(boundaryPrompt).length).toBeLessThanOrEqual(
+        80_000,
+      );
+      expect(boundaryPrompt).toContain("Check nested citation cap.");
+
+      // Prior turn with an un-environmented raw thread_id embedding a literal-angle-bracket citation (<20k raw, >48k expanded) stays <= 80k.
+      const literalAngleCitation = `[Assistant quote](t3-citation://v1/lab/thread-angle/msg-angle?text=${"<".repeat(8_000)}&start=0&end=8000&prefix=&suffix=)`;
+      expect(literalAngleCitation.length).toBeLessThan(10_000);
+      expect(expandAssistantCitationsForProvider(literalAngleCitation).length).toBeGreaterThan(
+        48_000,
+      );
+      const rawThreadCitationPrompt = yield* launchPrompt({
+        ...lease,
+        task: { ...lease.task, brief: `Large brief ${"X".repeat(90_000)}` },
+        turn: { ...lease.turn, turn_seq: 354, brief: "Keep raw thread citation bounded." },
+        prior_turns: [
+          {
+            id: "turn-raw-cite",
+            task_id: lease.task.id,
+            turn_seq: 353,
+            role: "execute",
+            state: "ended",
+            ending: "ship",
+            brief: "Prior turn with citation in raw thread_id",
+            thread_id: literalAngleCitation,
+            environment_id: null,
+            reuse_thread: false,
+          },
+        ],
+      });
+      expect(rawThreadCitationPrompt.length).toBeLessThanOrEqual(80_000);
+      expect(
+        expandAssistantCitationsForProvider(rawThreadCitationPrompt).length,
+      ).toBeLessThanOrEqual(80_000);
+      expect(expandAssistantCitationsForProvider(rawThreadCitationPrompt).length).toBeLessThan(
+        PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+      );
+      expect(rawThreadCitationPrompt).toContain("Keep raw thread citation bounded.");
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
