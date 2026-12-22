@@ -2059,6 +2059,25 @@ it.effect(
       }
       expect(mixedPrompt.indexOf("- Turn 329 (")).toBeLessThan(mixedPrompt.indexOf("- Turn 340 ("));
 
+      // The current brief fits, but keeping all 12 recent turns would exceed the total budget.
+      const longBrief = `${"C".repeat(72_000)}\n${currentTurnBrief}`;
+      const tightPrompt = yield* launchPrompt({
+        ...lease,
+        turn: { ...lease.turn, turn_seq: 341, brief: longBrief },
+        prior_turns: mixedPriorTurns,
+      });
+      expect(tightPrompt.length).toBeLessThanOrEqual(80_000);
+      expect(expandAssistantCitationsForProvider(tightPrompt).length).toBeLessThanOrEqual(80_000);
+      expect(tightPrompt).toContain(longBrief);
+      const kept = Array.from(tightPrompt.matchAll(/^- Turn (\d+) \(/gm), (m) => Number(m[1]));
+      expect(kept.length).toBeGreaterThan(0);
+      expect(kept.length).toBeLessThan(12);
+      expect(kept).toEqual(activeTurns.slice(-kept.length).map((turn) => turn.turn_seq));
+      const omitted = activeTurns.length - kept.length;
+      expect(tightPrompt).toContain(`320 superseded turns and ${omitted} older turns`);
+      expect(tightPrompt).toContain("t3_thread_read or t3_factory_task_inspect for older turns");
+      expect(tightPrompt).toContain("[factory-turn-act-340](");
+
       // Reused-thread dispatch with only superseded turns collapses history to a single summary line.
       const activeBinding = (yield* factory.binding(baseBinding.thread_id))!;
       yield* factory.endTurn(activeBinding, { ending: "sleep", duration_seconds: 30 });
