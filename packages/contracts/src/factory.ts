@@ -1277,6 +1277,13 @@ export const FactoryGraphAction = Schema.Union([
   }),
 ]);
 export type FactoryGraphAction = typeof FactoryGraphAction.Type;
+export const FactoryLineupReceipt = Schema.Struct({
+  lineup: Schema.Array(Schema.String),
+  queuePinned: Schema.Array(Schema.String),
+  lineupSize: FactoryRosterSettings.fields.size,
+});
+export type FactoryLineupReceipt = typeof FactoryLineupReceipt.Type;
+
 export const FactoryGraphActionResult = Schema.Struct({
   queued: Schema.optionalKey(Schema.Boolean),
   environmentId: EnvironmentId,
@@ -1284,6 +1291,7 @@ export const FactoryGraphActionResult = Schema.Struct({
   threadId: Schema.optionalKey(ThreadId),
   draft: Schema.optionalKey(Schema.String),
   runId: Schema.optionalKey(Schema.String),
+  lineup: Schema.optionalKey(FactoryLineupReceipt),
 });
 export type FactoryGraphActionResult = typeof FactoryGraphActionResult.Type;
 

@@ -24,12 +24,22 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { HttpBody, HttpClient, type HttpClientError, HttpClientRequest } from "effect/http";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
+import type { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import { RemoteEnvironmentAuthFetchError } from "../rpc/http.ts";
 import { executeConnectedEnvironmentHttpRequest } from "./environmentHttpAuth.ts";
+import {
+  applyLineupOverlayToBoard,
+  applyLineupOverlayToRoster,
+  createFactoryLineupController,
+  type FactoryFencedBoard,
+  type FactoryLineupOverlay,
+} from "./factoryLineup.ts";
 import type { FocusServer } from "./focus.ts";
 import { createEnvironmentCommand, createEnvironmentQueryAtomFamily } from "./runtime.ts";
+
+export { applyLineupOverlayToRoster, createFactoryLineupController, type FactoryLineupOverlay };
 
 export class FocusRequestError extends Schema.TaggedError<FocusRequestError>()(
   "FocusRequestError",
@@ -182,23 +192,73 @@ export function createFocusEnvironmentAtoms<R, E>(
   snapshot: (id: EnvironmentId) => Atom.Atom<OrchestrationV2ShellSnapshot | null>,
   mountFamily: (environmentId: EnvironmentId, threadId: ThreadId, scope: string) => Atom.Atom<null>,
 ) {
+  const lineup = createFactoryLineupController();
   const chatStart = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => latestFactoryChatStart(get(snapshot(id))?.threads ?? [])),
   );
+  const fetchBoard = Effect.fn("focus:threads")(function* (
+    environmentId: EnvironmentId,
+    previous: Option.Option<FactoryFencedBoard>,
+  ) {
+    const registry = yield* AtomRegistry.AtomRegistry;
+    const pollToken = lineup.beginBoardPoll(registry, environmentId);
+    const strip = yield* requestFocus("ops-strip", FactoryOpsStrip);
+    return lineup.finishBoardPoll(
+      registry,
+      environmentId,
+      pollToken,
+      strip,
+      Option.getOrNull(previous),
+    );
+  });
   const query = createEnvironmentQueryAtomFamily(runtime, {
     label: "focus:threads",
     refreshTrigger: ({ environmentId }) => chatStart(environmentId),
     refreshIntervalMs: 10_000,
     staleTimeMs: 5_000,
-    execute: (_: null) => requestFocus("ops-strip", FactoryOpsStrip),
+    execute: (
+      environmentId: EnvironmentId,
+      _emit: (value: FactoryFencedBoard) => Effect.Effect<void>,
+      previous: Option.Option<FactoryFencedBoard>,
+    ) => fetchBoard(environmentId, previous),
+    onAnswer: ({ environmentId }, value: FactoryFencedBoard, registry) =>
+      Effect.sync(() => lineup.markBoardAccepted(registry, environmentId, value.acceptedEpoch)),
   });
-  const board = (environmentId: EnvironmentId) => query({ environmentId, input: null });
+  const rawBoard = (environmentId: EnvironmentId) => query({ environmentId, input: environmentId });
+  const board = Atom.family((environmentId: EnvironmentId) => {
+    const source = rawBoard(environmentId);
+    return Atom.readable(
+      (get) => AsyncResult.map(get(source), (entry) => entry.board),
+      (refresh) => refresh(source),
+    );
+  });
+  const effectiveOverlay = Atom.family((id: EnvironmentId) =>
+    Atom.make((get) => {
+      const overlay = get(lineup.overlayAtom(id));
+      if (!overlay) return null;
+      const acceptedEpoch =
+        Option.getOrNull(AsyncResult.value(get(rawBoard(id))))?.acceptedEpoch ?? -1;
+      return acceptedEpoch >= overlay.epoch ? null : overlay;
+    }),
+  );
+  const overlaidBoard = Atom.family((id: EnvironmentId) =>
+    Atom.make((get) => {
+      const result = get(board(id));
+      const overlay = get(effectiveOverlay(id));
+      if (!overlay) return result;
+      const current = Option.getOrNull(AsyncResult.value(result));
+      if (!current) return result;
+      const next = applyLineupOverlayToBoard(current, overlay);
+      if (next === current) return result;
+      return AsyncResult.map(result, () => next);
+    }),
+  );
   const servers = Atom.make((get): readonly FocusServer[] => {
     const active = new Set(get(connected));
     const results: FocusServer[] = [];
     for (const [id, config] of get(configs)) {
       if (!config.environment.capabilities.focus) continue;
-      const server = readFocusServer(id, get(board(id)), active.has(id));
+      const server = readFocusServer(id, get(overlaidBoard(id)), active.has(id));
       if (server) results.push(server);
     }
     const previous = Option.getOrNull(get.self<readonly FocusServer[]>());
@@ -293,8 +353,21 @@ export function createFocusEnvironmentAtoms<R, E>(
         ),
       ),
   });
+  const refreshBoardAndGraph = (
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+  ) => {
+    registry.update(graphVersion(environmentId), (n) => n + 1);
+    registry.refresh(rawBoard(environmentId));
+  };
+  const publicLineup = {
+    ...lineup,
+    overlayAtom: effectiveOverlay,
+  };
   return {
     board,
+    lineup: publicLineup,
+    refreshBoardAndGraph,
     graph: ({
       environmentId,
       input,
@@ -374,19 +447,47 @@ export function createFocusEnvironmentAtoms<R, E>(
               message: "This request belongs to another server.",
             }),
           );
-        return requestFocus("graph/action", FactoryGraphActionResult, input).pipe(
-          Effect.filterOrFail(
-            (result) => matchesGraphAction(input, result),
-            () =>
-              new FocusRequestError({
-                status: 409,
-                message: "Check-In returned a different node.",
-              }),
-          ),
+        const executeAction = () =>
+          requestFocus("graph/action", FactoryGraphActionResult, input).pipe(
+            Effect.filterOrFail(
+              (result) => matchesGraphAction(input, result),
+              () =>
+                new FocusRequestError({
+                  status: 409,
+                  message: "Check-In returned a different node.",
+                }),
+            ),
+          );
+        if (input.action === "reopen_in_lineup") {
+          return Effect.context<
+            EnvironmentRegistry | HttpClient.HttpClient | R | EnvironmentSupervisor
+          >().pipe(
+            Effect.flatMap((context) =>
+              Effect.promise(() =>
+                lineup.runExclusive(registry, {
+                  environmentId,
+                  run: () =>
+                    Effect.runPromiseExit(Effect.provide(executeAction(), context)).then(
+                      AsyncResult.fromExit,
+                    ),
+                  onBoardRefresh: () => refreshBoardAndGraph(registry, environmentId),
+                }),
+              ),
+            ),
+            Effect.flatMap((result) =>
+              result._tag === "Success"
+                ? Effect.succeed(result.value)
+                : Effect.failCause(result.cause),
+            ),
+          );
+        }
+        return executeAction().pipe(
           Effect.ensuring(
             Effect.sync(() => {
-              registry.update(graphVersion(environmentId), (n) => n + 1);
-              registry.refresh(board(environmentId));
+              if (input.action === "set_lineup" && lineup.isInFlight(registry, environmentId)) {
+                return;
+              }
+              refreshBoardAndGraph(registry, environmentId);
             }),
           ),
         );
@@ -422,7 +523,7 @@ export function createFocusEnvironmentAtoms<R, E>(
                 message: "The server returned a different thread.",
               }),
           ),
-          Effect.ensuring(Effect.sync(() => registry.refresh(board(environmentId)))),
+          Effect.ensuring(Effect.sync(() => registry.refresh(rawBoard(environmentId)))),
         );
       },
     }),

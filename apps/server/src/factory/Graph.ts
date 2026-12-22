@@ -29,6 +29,7 @@ import {
   scoreSearchTerms,
 } from "@t3tools/shared/paletteSearch";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
@@ -130,7 +131,57 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       pinnedIds: new Set(remoteLineup?.queue_pinned ?? source.factory?.board?.queue_pinned),
     };
   });
-  const [snapshot, clear] = yield* Effect.cachedInvalidateWithTTL(loadSnapshot, "15 seconds");
+  type SnapshotValue = Effect.Success<typeof loadSnapshot>;
+  type SnapshotError = Effect.Error<typeof loadSnapshot>;
+  // Generation-fenced TTL cache: an invalidation detaches any in-flight load so
+  // pre-mutation reads cannot satisfy post-mutation polls or repopulate the cache.
+  let snapshotGeneration = 0;
+  let cachedSnapshot: {
+    readonly generation: number;
+    readonly expiresAt: number;
+    readonly value: SnapshotValue;
+  } | null = null;
+  let inflightSnapshot: {
+    readonly generation: number;
+    readonly deferred: Deferred.Deferred<SnapshotValue, SnapshotError>;
+  } | null = null;
+  const clear = Effect.sync(() => {
+    snapshotGeneration += 1;
+    cachedSnapshot = null;
+    inflightSnapshot = null;
+  });
+  const snapshot: Effect.Effect<SnapshotValue, SnapshotError> = Effect.suspend(() =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      if (
+        cachedSnapshot &&
+        cachedSnapshot.generation === snapshotGeneration &&
+        now < cachedSnapshot.expiresAt
+      ) {
+        return cachedSnapshot.value;
+      }
+      const existing = inflightSnapshot;
+      if (existing && existing.generation === snapshotGeneration) {
+        return yield* Deferred.await(existing.deferred);
+      }
+      const generation = snapshotGeneration;
+      const deferred = yield* Deferred.make<SnapshotValue, SnapshotError>();
+      const flight = { generation, deferred };
+      inflightSnapshot = flight;
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const exit = yield* Effect.exit(restore(loadSnapshot));
+          const completedAt = yield* Clock.currentTimeMillis;
+          if (inflightSnapshot === flight) inflightSnapshot = null;
+          if (exit._tag === "Success" && generation === snapshotGeneration) {
+            cachedSnapshot = { generation, expiresAt: completedAt + 15_000, value: exit.value };
+          }
+          yield* Deferred.done(deferred, exit);
+          return yield* exit;
+        }),
+      );
+    }),
+  );
   const lineup = Effect.fn("FactoryGraph.lineup")(
     function* (
       change: ((current: FactoryRosterSettings) => FactoryRosterSettings | string) | undefined,
@@ -970,6 +1021,13 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
           .pipe(Effect.catch(() => Effect.logWarning("Factory thread promotion pending")));
     }
   });
+  const lineupReceipt = (saved: FactoryRosterSettings) => ({
+    lineup: saved.locked.map((key) => (key.startsWith("node:") ? key.slice("node:".length) : key)),
+    queuePinned: (saved.queuePinned ?? []).map((key) =>
+      key.startsWith("node:") ? key.slice("node:".length) : key,
+    ),
+    lineupSize: saved.size,
+  });
   const action = Effect.fn("FactoryGraph.action")(function* (input: GraphActions.GraphAction) {
     if (input.action === "intervene_task" || input.action === "reopen_in_lineup") {
       if (!factory) return yield* invalid("Factory is unavailable.");
@@ -996,7 +1054,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
           reason: "New turn from Lineup",
           ...(input.reuse_thread === undefined ? {} : { reuse_thread: input.reuse_thread }),
         });
-        yield* lineup((roster) => {
+        const saved = yield* lineup((roster) => {
           const next = readdToRoster(roster, key);
           return next.locked.includes(key) ? next : "Lineup is full.";
         }).pipe(
@@ -1010,6 +1068,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
               }),
           ),
         );
+        return { environmentId, nodeId: taskId, lineup: lineupReceipt(saved) };
       } else {
         yield* interveneTask(client, taskId, {
           action: input.interveneAction,
@@ -1021,7 +1080,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       return { environmentId, nodeId: taskId };
     }
     if (input.action === "set_lineup") {
-      yield* lineup((current) => {
+      const saved = yield* lineup((current) => {
         const lockedChanged =
           input.before.length !== input.after.length ||
           input.before.some((id, i) => id !== input.after[i]);
@@ -1067,7 +1126,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
             }),
         ),
       );
-      return { environmentId, nodeId: null };
+      return { environmentId, nodeId: null, lineup: lineupReceipt(saved) };
     }
     return yield* apply(input).pipe(Effect.ensuring(clear), Effect.ensuring(io.clearBoard));
   }, lock.withPermits(1));
