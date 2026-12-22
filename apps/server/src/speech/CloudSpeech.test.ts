@@ -12,6 +12,7 @@ import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as TestClock from "effect/testing/TestClock";
 import { expect, vi } from "vite-plus/test";
+import { loadUndici } from "../outboundHttp.ts";
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
@@ -764,12 +765,219 @@ it.effect("streams live interim and final Deepgram Nova-3 results over WebSocket
   }).pipe(Effect.scoped),
 );
 
+it.effect("classifies an HTTP rejection hidden by the WebSocket handshake", () =>
+  Effect.gen(function* () {
+    const undici = loadUndici();
+    const agent = new undici.MockAgent();
+    agent.disableNetConnect();
+    agent
+      .get("https://api.deepgram.com")
+      .intercept({ path: /^\/v1\/listen/ })
+      .reply(402, "");
+    using _dispatcher = vi.spyOn(undici, "getGlobalDispatcher").mockReturnValue(agent);
+    yield* Effect.addFinalizer(() => Effect.promise(() => agent.close()));
+    const service = yield* CloudSpeech.CloudSpeech.pipe(
+      Effect.provide(
+        CloudSpeech.layer.pipe(
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(SecretResolverLayer.layer),
+          Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+          Layer.provide(NodeCrypto.layerSecureRandom),
+          Layer.provide(NodeServices.layer),
+        ),
+      ),
+    );
+    yield* service.setKey("deepgram", Redacted.make("test-key"));
+    const error = yield* Effect.flip(
+      service.startStream("deepgram", DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS),
+    );
+    expect(error).toMatchObject({ reason: "rejected-key" });
+    agent.assertNoPendingInterceptors();
+  }).pipe(Effect.scoped),
+);
+
+function liveSocket() {
+  const listeners = new Map<string, (event: unknown) => void>();
+  const emit = (type: string, event: unknown) => listeners.get(type)?.(event);
+  const frames: Uint8Array[] = [];
+  let closeCode = 1000;
+  const socket: CloudSpeech.CloudSpeechWebSocketHandle = {
+    readyState: 1,
+    send(data) {
+      if (typeof data === "string") emit("close", { code: closeCode });
+      else frames.push(data);
+    },
+    close() {
+      emit("close", { code: 1000 });
+    },
+    addEventListener(type, listener) {
+      listeners.set(type, listener as (event: unknown) => void);
+    },
+  };
+  return {
+    socket,
+    frames,
+    emit,
+    failClose: () => {
+      closeCode = 1006;
+    },
+    result(transcript: string, final: boolean, timing?: { start: number; duration: number }) {
+      emit("message", {
+        data: JSON.stringify({
+          type: "Results",
+          is_final: final,
+          ...timing,
+          channel: { alternatives: [{ transcript }] },
+        }),
+      });
+    },
+  };
+}
+
+const liveSpeech = Effect.gen(function* () {
+  const sockets: ReturnType<typeof liveSocket>[] = [];
+  const service = yield* CloudSpeech.CloudSpeech.pipe(
+    Effect.provide(
+      CloudSpeech.layer.pipe(
+        Layer.provide(FetchHttpClient.layer),
+        Layer.provide(SecretResolverLayer.layer),
+        Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+        Layer.provide(NodeCrypto.layerSecureRandom),
+        Layer.provide(NodeServices.layer),
+        Layer.provide(
+          Layer.succeed(CloudSpeech.CloudSpeechWebSocket, () => {
+            const next = liveSocket();
+            sockets.push(next);
+            if (sockets.length === 1) queueMicrotask(() => next.emit("open", {}));
+            return next.socket;
+          }),
+        ),
+      ),
+    ),
+  );
+  yield* service.setKey("deepgram", Redacted.make("test-key"));
+  const stream = yield* service.startStream("deepgram", DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, {
+    audioEncoding: "pcm16",
+    partialText: true,
+  });
+  return { stream, sockets, first: sockets[0]! };
+});
+
+it.effect(
+  "replays only unfinalized samples in order and rebases subsequent socket timestamps",
+  () =>
+    Effect.gen(function* () {
+      const { stream, sockets, first } = yield* liveSpeech;
+      yield* stream.feed(Uint8Array.of(1, 0, 2, 0, 3, 0));
+      first.result("one", true, { start: 0, duration: 2 / 16000 });
+      first.result("tw", false);
+      first.emit("error", new Error("offline"));
+      first.emit("close", { code: 1006 });
+      expect(yield* stream.feed(Uint8Array.of(4, 0))).toEqual({
+        revision: 2,
+        text: { committed: "one", tentative: "tw" },
+      });
+      yield* TestClock.adjust(250);
+      expect(sockets).toHaveLength(2);
+      const second = sockets[1]!;
+      yield* stream.feed(Uint8Array.of(5, 0));
+      second.emit("open", {});
+      yield* stream.feed(Uint8Array.of(6, 0));
+      expect(second.frames.flatMap((frame) => [...frame])).toEqual([3, 0, 4, 0, 5, 0, 6, 0]);
+      first.result("late", true);
+      second.result("two", true, { start: 1 / 16000, duration: 2 / 16000 });
+      second.emit("close", { code: 1006 });
+      yield* TestClock.adjust(250);
+      const third = sockets[2]!;
+      third.emit("open", {});
+      expect(third.frames).toEqual([Uint8Array.of(6, 0)]);
+      third.result("three", true);
+      expect(yield* stream.finish).toBe("one two three");
+    }).pipe(Effect.scoped),
+);
+
+it.effect.each(["reconnecting", "closing"] as const)(
+  "finishes via REST with only the unfinalized tail when %s",
+  (phase) =>
+    Effect.gen(function* () {
+      const { stream, first, sockets } = yield* liveSpeech;
+      let attempts = 0;
+      const upstream = vi.fn<typeof fetch>(async (_input, init) => {
+        const body = new Uint8Array(await new Response(init?.body).arrayBuffer());
+        expect([...body.subarray(44)]).toEqual([3, 0, 4, 0]);
+        if (++attempts === 1) return new Response(null, { status: 503 });
+        return Response.json({
+          results: { channels: [{ alternatives: [{ transcript: "complete" }] }] },
+        });
+      });
+      yield* stream.feed(Uint8Array.of(1, 0, 2, 0, 3, 0));
+      first.result("already", true, { start: 0, duration: 2 / 16000 });
+      first.result("stale", false);
+      if (phase === "reconnecting") first.emit("close", { code: 1006 });
+      else first.failClose();
+      yield* stream.feed(Uint8Array.of(4, 0));
+      const final = yield* stream.finish.pipe(
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust(500);
+      expect(yield* Fiber.join(final)).toBe("already complete");
+      expect(upstream).toHaveBeenCalledTimes(2);
+      yield* TestClock.adjust(1000);
+      expect(sockets).toHaveLength(1);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("stops reconnecting immediately when all audio has been committed", () =>
+  Effect.gen(function* () {
+    const { stream, first, sockets } = yield* liveSpeech;
+    yield* stream.feed(Uint8Array.of(1, 0));
+    first.result("done", true);
+    first.emit("close", { code: 1006 });
+    yield* TestClock.adjust(250);
+    expect(sockets).toHaveLength(2);
+    expect(yield* stream.finish).toBe("done");
+    sockets[1]!.emit("open", {});
+    yield* TestClock.adjust("2 minutes");
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1]!.frames).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each(["error", "close"] as const)(
+  "rejects bad live credentials on %s without retry",
+  (event) =>
+    Effect.gen(function* () {
+      const { stream, first, sockets } = yield* liveSpeech;
+      first.emit(event, event === "close" ? { code: 4003 } : new Error("HTTP 401"));
+      expect(yield* Effect.flip(stream.feed(Uint8Array.of(1, 0)))).toMatchObject({
+        reason: "rejected-key",
+      });
+      expect(yield* Effect.flip(stream.finish)).toMatchObject({ reason: "rejected-key" });
+      yield* TestClock.adjust("2 minutes");
+      expect(sockets).toHaveLength(1);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("bounds a continuous outage including stalled replacement handshakes", () =>
+  Effect.gen(function* () {
+    const { stream, first } = yield* liveSpeech;
+    first.emit("close", { code: 1006 });
+    yield* TestClock.adjust("91 seconds");
+    expect(yield* Effect.flip(stream.feed(Uint8Array.of(1, 0)))).toMatchObject({
+      reason: "unavailable",
+    });
+  }).pipe(Effect.scoped),
+);
+
 it.effect("streams REST cloud providers incrementally on pauses so finish is fast", () =>
   Effect.gen(function* () {
     let callCount = 0;
     const upstream = vi.fn<typeof fetch>(async () => {
       callCount += 1;
-      return Response.json({ text: callCount === 1 ? "first clause." : "tail words." });
+      if (callCount === 1) return new Response(null, { status: 503 });
+      if (callCount === 2) return new Response(null, { status: 429 });
+      return Response.json({ text: callCount === 3 ? "first clause." : "tail words." });
     });
     const service = yield* CloudSpeech.CloudSpeech.pipe(
       Effect.provide(
@@ -799,16 +1007,16 @@ it.effect("streams REST cloud providers incrementally on pauses so finish is fas
       yield* stream.feed(new Uint8Array(speechSecond.buffer));
     }
     yield* stream.feed(new Uint8Array(silenceHalfSecond.buffer));
-    yield* TestClock.adjust(0);
+    yield* TestClock.adjust(1500);
 
     // First clause should already be transcribed and surfaced before finish().
     const tailSpeech = new Float32Array(8_000).fill(0.2);
     const liveUpdate = yield* stream.feed(new Uint8Array(tailSpeech.buffer));
-    expect(upstream).toHaveBeenCalledTimes(1);
+    expect(upstream).toHaveBeenCalledTimes(3);
     expect(liveUpdate.text).toEqual({ committed: "first clause.", tentative: "" });
 
     const final = yield* stream.finish;
-    expect(upstream).toHaveBeenCalledTimes(2);
+    expect(upstream).toHaveBeenCalledTimes(4);
     expect(final).toBe("first clause. tail words.");
   }).pipe(Effect.scoped),
 );

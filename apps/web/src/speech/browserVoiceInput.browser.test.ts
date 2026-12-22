@@ -235,18 +235,20 @@ it("streams the opening audio in order when the destination becomes ready during
   microphone.feed(continuing);
   await platform.recorder.stop();
   expect(feed.mock.calls).toEqual([[opening], [continuing]]);
-  expect(platform.recorder.uri).toBeNull();
+  expect(platform.recorder.uri).not.toBeNull();
+  platform.deleteRecording(platform.recorder.uri!);
   await expect(transcription.streaming?.finish({ signal: abort.signal })).resolves.toBe("hello");
 });
 
 it.each([
   { native: true, enabled: true, buffered: true, live: true },
+  { native: true, enabled: true, buffered: true, live: false, offline: true },
   { native: true, enabled: false, buffered: true, live: false },
   { native: false, enabled: false, buffered: true, live: true },
   { native: false, enabled: false, buffered: false, live: false },
 ])(
   "selects the destination model's processing path and streams only once audio flows: %j",
-  async ({ native, enabled, buffered, live }) => {
+  async ({ native, enabled, buffered, live, offline = false }) => {
     using microphone = capture();
     const prompt = Promise.withResolvers<MediaStream>();
     microphone.getUserMedia.mockReturnValueOnce(prompt.promise);
@@ -270,8 +272,10 @@ it.each([
           supportsStreaming: native,
           supportsBufferedStreaming: buffered,
         });
-      if (request.url.includes("/api/auth/websocket-ticket/"))
+      if (request.url.includes("/api/auth/websocket-ticket/")) {
+        if (offline) throw new TypeError("Network offline");
         return Response.json({ ticket: "stream-ticket", expiresAt: "2030-01-01T00:00:00.000Z" });
+      }
       throw new Error(`Unexpected request: ${request.url}`);
     });
     const abort = new AbortController();
@@ -304,10 +308,115 @@ it.each([
     prompt.resolve(microphone.media);
     await preparing;
     platform.recorder.record();
-    await vi.waitFor(() => expect(transcription.locale).toBe(native && enabled ? "fr" : "en"));
+    await vi.waitFor(() =>
+      expect(transcription.locale).toBe(native && enabled && !offline ? "fr" : "en"),
+    );
     expect(Boolean(transcription.streaming)).toBe(live);
     expect(sockets).toEqual(
       live ? ["wss://transcription.example.test/ws/voice?wsTicket=stream-ticket"] : [],
     );
+  },
+);
+
+it.each(["recording", "finishing"] as const)(
+  "recovers the complete local recording after a transport drop while %s",
+  async (phase) => {
+    using microphone = capture();
+    const opened = Promise.withResolvers<EventTarget>();
+    const sent = Promise.withResolvers<void>();
+    using _socket = stubGlobal(
+      "WebSocket",
+      class extends EventTarget {
+        constructor() {
+          super();
+          opened.resolve(this);
+        }
+        send(data: string | Uint8Array) {
+          if (typeof data !== "string") sent.resolve();
+          else if (data.includes('"finish"')) this.dispatchEvent(new Event("error"));
+        }
+        close() {}
+      },
+    );
+    const uploads: number[][] = [];
+    const fetch = globalThis.fetch;
+    using _network = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url.endsWith("/api/voice/status")) return Response.json(status);
+      if (request.url.includes("/api/auth/websocket-ticket/"))
+        return Response.json({ ticket: "ticket", expiresAt: "2030-01-01T00:00:00.000Z" });
+      if (request.url.endsWith("/api/voice/transcribe")) {
+        const { pcm } = decodeSpeechPcmRequest(new Uint8Array(await request.arrayBuffer()));
+        uploads.push([...new Float32Array(pcm.slice().buffer)]);
+        if (phase === "recording" && uploads.length === 1)
+          return new Response(null, { status: 503 });
+        return Response.json({ text: "one two three" });
+      }
+      return fetch(input, init);
+    });
+    const onError = vi.fn();
+    let draft = "before";
+    const platform = createBrowserVoiceInputPlatform({
+      prepared,
+      hasAudioConsent: () => true,
+      getStreamingEnabled: () => true,
+      getTranscriptionOptions: () => DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+      getMicrophoneId: () => "",
+      onLevel() {},
+      onText: (preview) => controller.updateLiveTranscript(preview),
+      onError,
+    });
+    const controller = new VoiceInputController({
+      recorder: platform.recorder,
+      retryFailedRecording: true,
+      getTranscriber: () => platform.transcriber,
+      requestPermission: async () => ({ granted: true, canAskAgain: true }),
+      configureRecording: async () => {},
+      releaseRecording: async () => platform.cancelRecording(),
+      deleteRecording: platform.deleteRecording,
+      readDraft: () => ({
+        ownerKey: "draft",
+        text: draft,
+        selection: { start: draft.length, end: draft.length },
+      }),
+      commitDraft: (text) => {
+        draft = text;
+      },
+      onStateChange() {},
+    });
+    using _controller = { [Symbol.dispose]: () => controller.dispose() };
+    await controller.start();
+    microphone.feed(new Float32Array([0.25]));
+    const socket = await opened.promise;
+    socket.dispatchEvent(new Event("open"));
+    socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "ready" }) }));
+    await sent.promise;
+    socket.dispatchEvent(
+      new MessageEvent("message", {
+        data: JSON.stringify({
+          type: "update",
+          revision: 1,
+          text: { committed: "one", tentative: "too" },
+        }),
+      }),
+    );
+    expect(draft).toBe("before one too");
+    if (phase === "recording") socket.dispatchEvent(new Event("close"));
+    microphone.feed(new Float32Array([0.5, 0.75]));
+    expect(controller.currentState.phase).toBe("recording");
+    expect(microphone.stopTrack).not.toHaveBeenCalled();
+    expect(draft).toBe("before one too");
+    await controller.stop();
+    if (phase === "recording") {
+      expect(controller.currentState.errorAction).toBe("retry");
+      await controller.start();
+    }
+    expect(uploads).toHaveLength(phase === "recording" ? 2 : 1);
+    for (const upload of uploads) expect(upload).toEqual([0.25, 0.5, 0.75]);
+    expect(microphone.stopTrack).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+    expect(controller.currentState.phase).toBe("idle");
+    expect(draft).toBe("before one two three");
+    expect(platform.recorder.uri).toBeNull();
   },
 );

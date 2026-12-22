@@ -426,6 +426,7 @@ export class VoiceInputController {
     uri: string;
     ownerKey: string;
     transcription: PreparedVoiceTranscription;
+    liveDraft: { original: VoiceDraftSnapshot; text: string } | null;
   } | null = null;
 
   constructor(dependencies: VoiceInputControllerDependencies) {
@@ -479,7 +480,10 @@ export class VoiceInputController {
       }
       if (this.retryRecording) {
         this.recordingUri = this.retryRecording.uri;
-        this.capturedDraft = initiatingDraft;
+        const live = this.retryRecording.liveDraft;
+        this.capturedDraft =
+          live && live.text === initiatingDraft.text ? live.original : initiatingDraft;
+        this.lastLiveDraftText = live && live.text === initiatingDraft.text ? live.text : null;
         this.transcription = this.retryRecording.transcription;
         this.retryRecording = null;
         await this.finishRecording(true, this.recordingUri);
@@ -768,15 +772,25 @@ export class VoiceInputController {
         if (live && "error" in live) throw live.error;
         if (live?.text !== null && live?.text !== undefined) {
           transcript = live.text;
-        } else if (transcription.streaming) {
-          transcript = await runTranscriptionOperation(() =>
-            transcription.streaming!.finish({ signal }),
-          );
         } else {
-          usedBatchTranscribe = true;
-          transcript = await runTranscriptionOperation(() =>
-            transcription.transcribe(recordingUri!, { signal }),
-          );
+          const batch = () => {
+            usedBatchTranscribe = true;
+            return runTranscriptionOperation(() =>
+              transcription.transcribe(recordingUri!, { signal }),
+            );
+          };
+          const stream = transcription.streaming;
+          if (stream) {
+            try {
+              transcript = await runTranscriptionOperation(() => stream.finish({ signal }));
+            } catch (error) {
+              // A transport drop during finish detaches the stream. Fatal errors leave it attached.
+              if (signal.aborted || transcription.streaming || !recordingUri) throw error;
+              transcript = await batch();
+            }
+          } else {
+            transcript = await batch();
+          }
         }
       } catch (error) {
         if (this.isCurrent(operationToken)) {
@@ -790,9 +804,14 @@ export class VoiceInputController {
               uri: recordingUri,
               ownerKey: capturedDraft.ownerKey,
               transcription,
+              liveDraft:
+                this.lastLiveDraftText !== null && !this.liveDraftDetached
+                  ? { original: capturedDraft, text: this.lastLiveDraftText }
+                  : null,
             };
+          } else {
+            this.restoreLiveDraft(true);
           }
-          this.restoreLiveDraft(true);
           this.setFailure(transcriptionFailure(error), "retry");
         }
         return;

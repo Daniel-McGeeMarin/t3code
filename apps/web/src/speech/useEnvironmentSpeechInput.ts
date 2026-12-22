@@ -43,7 +43,11 @@ import {
 import { useIsClientHostEnvironment } from "../state/clientHostEnvironment";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { environmentPresentations } from "../state/presentation";
-import { useEnvironmentScope, usePreparedConnection } from "../state/session";
+import {
+  useEnvironmentScope,
+  useEnvironmentScopeDenied,
+  usePreparedConnection,
+} from "../state/session";
 import { useAppleSpeechLocales } from "./appleSpeech";
 import { preferredSpeechLanguages } from "./preferredSpeechLanguages";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
@@ -155,7 +159,7 @@ type HookInput = {
 
 /**
  * Dictation audio leaves this device only for the environment the person chose, and the
- * recording is abandoned the moment that choice changes or its connection drops. Apple Speech
+ * recording is abandoned the moment that choice changes. Apple Speech
  * ("device") and `localDefaultEnvironmentId`, the environment on this same machine, keep audio
  * on the device; the latter becomes a grant only on a mic press.
  */
@@ -190,6 +194,7 @@ export function useVoiceTranscriptionDestination() {
   );
   const connection = Option.getOrNull(usePreparedConnection(environmentId));
   const canDictate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const denied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
   const cloud = grant?.destination.kind === "cloud" ? grant.destination : undefined;
   const provider = cloud?.provider;
   const model = cloud?.provider === "openrouter" ? cloud.model : undefined;
@@ -211,7 +216,7 @@ export function useVoiceTranscriptionDestination() {
     ...(device ? { device: true, onDevice: appleSpeechAvailable } : {}),
     ...(provider ? { cloudProvider: provider } : {}),
     ...(model ? { cloudModel: model } : {}),
-    grantId: grant?.id ?? null,
+    grantId: denied ? null : (grant?.id ?? null),
     label: device
       ? APPLE_SPEECH_LABEL
       : provider && environmentLabel !== null
@@ -634,7 +639,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
         await navigate({ to: "/settings/voice", hash: "voice-transcription-destination" });
       return;
     }
-    if (!destinationSession) return;
+    if (!destinationSession || (!onDevice && !prepared)) return;
     if (rawAudioChoice === null && input.acceptsAudio) {
       setRawAudioChoice(false);
       toastManager.add({
@@ -739,7 +744,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const { inline: inlineSetup, ...setupState } = setup;
   return {
     available:
-      (rawAudio || destinationReady) &&
+      (rawAudio || destinationReady || voiceInputBlocksSubmission(state)) &&
       !busyElsewhere &&
       typeof navigator !== "undefined" &&
       Boolean(navigator.mediaDevices?.getUserMedia) &&

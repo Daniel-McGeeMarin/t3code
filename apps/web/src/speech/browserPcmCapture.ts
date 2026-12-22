@@ -33,11 +33,16 @@ export function createBrowserPcmCapture(
     canStream: () => boolean,
     /** Settles once audio flows, or once it never will; `canStream` tells which. */
     recording: Promise<void>,
+    onTransportError: () => void,
   ) => Promise<PreparedBrowserTranscription>,
 ) {
   let stream: MediaStream | undefined;
   let recordingUri: string | null = null;
   let chunks: Float32Array<ArrayBuffer>[] = [];
+  // Seal live audio in Blob parts so long recordings need only a small Float32 working set.
+  let parts: Blob[] = [];
+  let capturedBytes = 0;
+  let awaitingStream = false;
   let audioContext: AudioContext | undefined;
   let worklet: AudioWorkletNode | undefined;
   let signal: AbortSignal | undefined;
@@ -59,6 +64,9 @@ export function createBrowserPcmCapture(
     stopped?.resolve();
     stopped = undefined;
     chunks = [];
+    parts = [];
+    capturedBytes = 0;
+    awaitingStream = false;
     stopAcceptingAudio?.();
     stopAcceptingAudio = undefined;
     feed = undefined;
@@ -120,8 +128,21 @@ export function createBrowserPcmCapture(
             input.onLevel(data);
             return;
           }
-          if (feed) feed(data);
-          else chunks.push(data);
+          capturedBytes += data.byteLength;
+          // Leave space for metadata below the batch endpoint's 1 GiB request limit.
+          if (capturedBytes > 1023 * 1024 * 1024) {
+            input.onError({
+              ...translatableMessage(msg("Microphone processing failed.")),
+              code: "microphone-failed",
+            });
+            return;
+          }
+          chunks.push(data);
+          feed?.(data);
+          if (!awaitingStream && chunks.length >= 160) {
+            parts.push(new Blob(chunks));
+            chunks = [];
+          }
         };
         node.onprocessorerror = () => {
           const error = translatableError(msg("Microphone processing failed."));
@@ -173,8 +194,9 @@ export function createBrowserPcmCapture(
       worklet.port.postMessage("stop");
       try {
         await pending;
-        if (!feed && chunks.length) {
-          const blob = new Blob(chunks, { type: "application/octet-stream" });
+        // The last acknowledgement may be lost even after the microphone has stopped.
+        if (parts.length || chunks.length) {
+          const blob = new Blob([...parts, ...chunks], { type: "application/octet-stream" });
           recordingUri = URL.createObjectURL(blob);
         }
       } finally {
@@ -195,6 +217,7 @@ export function createBrowserPcmCapture(
       prepare: async (options: VoiceTranscriptionOptions): Promise<PreparedVoiceTranscription> => {
         signal = options.signal;
         let acceptingAudio = true;
+        awaitingStream = true;
         stopAcceptingAudio = () => {
           acceptingAudio = false;
         };
@@ -204,15 +227,21 @@ export function createBrowserPcmCapture(
         options.signal.addEventListener("abort", () => recording.resolve(), { once: true });
         let streaming: VoiceStreamingSession | undefined;
         let destination: PreparedBrowserTranscription | undefined;
-        const pending = prepare(options, canStream, recording.promise)
+        let disconnected = false;
+        const onTransportError = () => {
+          disconnected = true;
+          streaming = undefined;
+          if (canStream()) feed = undefined;
+        };
+        const pending = prepare(options, canStream, recording.promise, onTransportError)
           .then((prepared) => {
             options.signal.throwIfAborted();
             destination = prepared;
-            if (canStream() && prepared.streaming) {
+            if (canStream()) awaitingStream = false;
+            if (canStream() && !disconnected && prepared.streaming) {
               streaming = prepared.streaming;
               feed = prepared.streaming.feed;
-              for (const chunk of chunks) feed(chunk);
-              chunks = [];
+              for (const chunk of chunks) feed?.(chunk);
             }
             return prepared;
           })

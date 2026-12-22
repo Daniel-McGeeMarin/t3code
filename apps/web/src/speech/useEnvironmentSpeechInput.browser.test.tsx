@@ -50,6 +50,7 @@ const mocks = vi.hoisted(() => ({
   platforms: [] as string[],
   microphoneRequests: [] as string[],
   transcribeCalls: [] as string[],
+  transcribeConnection: undefined as unknown,
   cleanupCalls: [] as string[],
   cleanupDraft: vi.fn(),
   cleanupOptions: [] as SpeechPostProcessingOptions[],
@@ -68,6 +69,8 @@ vi.mock("../components/sidebar/mainAppLocation", () => ({
   useCloseAppModal: () => () => Promise.resolve(),
 }));
 vi.mock("../state/session", () => ({
+  useEnvironmentScopeDenied: (id: string | null) =>
+    id !== null && mocks.connected.has(id) && !mocks.canDictate.has(id),
   useEnvironmentScope: (id: string) => mocks.canDictate.has(id),
   usePreparedConnection: (environmentId: string | null) => {
     if (!environmentId || !mocks.connected.has(environmentId)) return Option.none();
@@ -227,6 +230,7 @@ function mockPlatform(
         return {
           locale: "en",
           transcribe: async () => {
+            if ("prepared" in input) mocks.transcribeConnection = input.prepared;
             mocks.transcribeCalls.push(
               input.cloudProvider
                 ? `${[input.cloudProvider, (input as { cloudModel?: string }).cloudModel].filter(Boolean).join(":")} via ${environmentId}`
@@ -383,7 +387,11 @@ it.each([true])(
     expect(mocks.recordingOptions[0]?.speechSilenceFiltering).toBe(speechSilenceFiltering);
     // Cleanup is a separate opt-in and stays off by default.
     expect(mocks.cleanupCalls).toEqual([]);
-    expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything());
+    expect(mocks.committed).toHaveBeenCalledExactlyOnceWith(
+      "dictated",
+      expect.anything(),
+      expect.any(Function),
+    );
   },
 );
 
@@ -402,22 +410,55 @@ it.each([
   },
 );
 
-it.each([["revoked", null]])(
-  "abandons an in-progress recording when consent is %s",
-  async (_, next) => {
-    setup({ destination: "env-a" });
-    await using screen = await render(<Probe />);
-    await act(() => mocks.voice.start());
-    expect(mocks.voice.state.phase).toBe("recording");
-    setDestination(next);
-    await screen.rerender(<Probe />);
-    if (next === null) expect(mocks.voice.available).toBe(false);
-    expect(mocks.voice.state.phase).toBe("idle");
-    await act(() => mocks.voice.stop());
-    expect(mocks.transcribeCalls).toEqual([]);
-    expect(mocks.committed).not.toHaveBeenCalled();
-  },
-);
+it("retains dictation and its stop control across a destination reconnect", async () => {
+  setup({ destination: "env-a" });
+  await using screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  const started = mocks.voice.recordingStartedAt;
+  const original = mocks.prepared.get("env-a");
+  mocks.connected.delete(THREAD_ENV);
+  await screen.rerender(<Probe />);
+  expect(mocks.voice.state.phase).toBe("recording");
+  mocks.connected.delete("env-a");
+  mocks.canDictate.delete("env-a");
+  await screen.rerender(<Probe />);
+  expect(mocks.voice.state.phase).toBe("recording");
+  expect(mocks.voice.available).toBe(true);
+  mocks.prepared.delete("env-a");
+  mocks.connected.add("env-a");
+  mocks.canDictate.add("env-a");
+  await screen.rerender(<Probe />);
+  expect(mocks.voice.recordingStartedAt).toBe(started);
+  expect(mocks.platforms).toEqual(["env-a"]);
+  await act(() => mocks.voice.stop());
+  expect(mocks.transcribeCalls).toEqual(["env-a"]);
+  expect(mocks.transcribeConnection).not.toBe(original);
+  expect(mocks.transcribeConnection).toBe(mocks.prepared.get("env-a"));
+  expect(mocks.committed).toHaveBeenCalledExactlyOnceWith(
+    "dictated",
+    expect.anything(),
+    expect.any(Function),
+  );
+});
+
+it.each([
+  ["revoked", null],
+  ["changed", "env-b"],
+  ["denied", "denied"],
+] as const)("abandons an in-progress recording when consent is %s", async (_, next) => {
+  setup({ destination: "env-a" });
+  await using screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  expect(mocks.voice.state.phase).toBe("recording");
+  if (next === "denied") mocks.canDictate.delete("env-a");
+  else setDestination(next);
+  await screen.rerender(<Probe />);
+  if (next === null) expect(mocks.voice.available).toBe(false);
+  expect(mocks.voice.state.phase).toBe("idle");
+  await act(() => mocks.voice.stop());
+  expect(mocks.transcribeCalls).toEqual([]);
+  expect(mocks.committed).not.toHaveBeenCalled();
+});
 
 it.each([true])(
   "transcribes on this Mac with Apple Speech, never an environment, when available is %s",
@@ -438,7 +479,11 @@ it.each([true])(
       new Set(["apple-speech"]),
     );
     expect(mocks.statusRequests).toEqual([]);
-    expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything());
+    expect(mocks.committed).toHaveBeenCalledExactlyOnceWith(
+      "dictated",
+      expect.anything(),
+      expect.any(Function),
+    );
   },
 );
 
@@ -693,6 +738,7 @@ it("cleans text on a cloud-only draft environment only while cleanup is separate
   expect(mocks.committed).toHaveBeenCalledExactlyOnceWith(
     mocks.draft + " Cleaned dictated",
     expect.anything(),
+    expect.any(Function),
   );
 
   await act(() => mocks.voice.start());
@@ -760,7 +806,11 @@ it("retries the saved dictation after switching to an audio model", async () => 
     await screen.rerender(<Probe acceptsAudio />);
     await act(() => mocks.voice.start());
     expect(mocks.microphoneRequests).toHaveLength(1);
-    expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("recovered", expect.anything());
+    expect(mocks.committed).toHaveBeenCalledExactlyOnceWith(
+      "recovered",
+      expect.anything(),
+      expect.any(Function),
+    );
     expect(mocks.voice.rawAudio).toBe(true);
   } finally {
     localStorage.removeItem(key);

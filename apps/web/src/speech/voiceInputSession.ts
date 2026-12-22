@@ -24,7 +24,7 @@ import type {
 import { DEFAULT_CLIENT_SETTINGS, EnvironmentInternalError } from "@t3tools/contracts";
 import { resolveSpeechVocabulary } from "@t3tools/shared/speech";
 import * as Schema from "effect/Schema";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
 
 import { toastManager } from "../components/ui/toast";
 import { chooseRecordingMicrophone } from "./browserMicrophones";
@@ -102,8 +102,6 @@ export type VoiceInputSessionActivity = {
 };
 
 type SessionKey = {
-  /** Apple Speech and attachment-only sessions don't need an environment. */
-  readonly prepared: PreparedConnection | null;
   readonly grantId: string | null;
   readonly cloudProvider: CloudSpeechProvider | undefined;
   readonly cloudModel: CloudSpeechModelId | undefined;
@@ -155,7 +153,14 @@ export class VoiceInputSession {
   private disposed = false;
   private onSpeechStatus: ((status: EnvironmentSpeechStatus) => void) | undefined;
 
-  constructor(key: SessionKey) {
+  private prepared: PreparedConnection | null;
+
+  updateConnection(prepared: PreparedConnection | null) {
+    this.prepared = prepared;
+  }
+
+  constructor(key: SessionKey, prepared: PreparedConnection | null) {
+    this.prepared = prepared;
     this.key = key;
     const hasAudioConsent = key.grantId ? bindAudioGrant(key.grantId) : () => false;
     let recordingPreferences:
@@ -216,10 +221,16 @@ export class VoiceInputSession {
         if (!this.disposed) void this.controller.interruptRecording(failure);
       },
     };
-    const platform = key.prepared
+    const connection = () => {
+      if (!this.prepared) throw translatableError(msg("Could not prepare voice transcription."));
+      return this.prepared;
+    };
+    const platform = prepared
       ? createBrowserVoiceInputPlatform({
           ...platformInput,
-          prepared: key.prepared,
+          get prepared() {
+            return connection();
+          },
           cloudProvider: key.cloudProvider,
           cloudModel: key.cloudModel,
           onText: (preview) => {
@@ -487,7 +498,6 @@ export function hasActiveVoiceInputMatching(predicate: (ownerKey: string) => boo
 
 function sameKey(session: VoiceInputSession, key: SessionKey): boolean {
   return (
-    session.key.prepared === key.prepared &&
     session.key.grantId === key.grantId &&
     session.key.cloudProvider === key.cloudProvider &&
     session.key.cloudModel === key.cloudModel
@@ -500,8 +510,11 @@ function findSession(key: SessionKey): VoiceInputSession | null {
 }
 
 /** Every holder of a destination shares one session; the last release disposes it. */
-function retainVoiceInputSession(key: SessionKey): () => void {
-  const session = findSession(key) ?? new VoiceInputSession(key);
+function retainVoiceInputSession(
+  key: SessionKey,
+  prepared: PreparedConnection | null = null,
+): () => void {
+  const session = findSession(key) ?? new VoiceInputSession(key, prepared);
   sessions.set(session, (sessions.get(session) ?? 0) + 1);
   for (const listener of registryListeners) listener();
   let released = false;
@@ -546,16 +559,26 @@ export function useRetainedVoiceInputSession(input: {
   useEffect(() => (recording ? retainVoiceInputSession(recording.key) : undefined), [recording]);
   const { cloudProvider, cloudModel } = input;
   const prepared = input.onDevice ? null : input.prepared;
-  const grantId = input.onDevice || prepared ? input.grantId : null;
+  const existing = useSyncExternalStore(subscribeRegistry, () =>
+    findSession({ grantId: input.grantId, cloudProvider, cloudModel }),
+  );
+  // A grant identifies a destination across reconnects. Only create its platform once
+  // we know whether to use the environment or on-device speech.
+  const grantId = input.onDevice || prepared || existing ? input.grantId : null;
   const ready = grantId !== null || rawAudio === true;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retains the shared recording session for this destination while mounted
+  const initialConnection = useEffectEvent(() => prepared);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retain the microphone for the lifetime of the grant
   useEffect(() => {
     if (!ready || typeof navigator === "undefined") return;
-    return retainVoiceInputSession({ prepared, grantId, cloudProvider, cloudModel });
-  }, [ready, prepared, grantId, cloudProvider, cloudModel]);
+    return retainVoiceInputSession({ grantId, cloudProvider, cloudModel }, initialConnection());
+  }, [ready, grantId, cloudProvider, cloudModel]);
   const destinationSession = useSyncExternalStore(subscribeRegistry, () =>
-    ready ? findSession({ prepared, grantId, cloudProvider, cloudModel }) : null,
+    ready ? findSession({ grantId, cloudProvider, cloudModel }) : null,
   );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- batch retries must use the current connection and credentials
+  useEffect(() => {
+    destinationSession?.updateConnection(prepared);
+  }, [destinationSession, prepared]);
   return { session: recording ?? destinationSession, destinationSession };
 }
 

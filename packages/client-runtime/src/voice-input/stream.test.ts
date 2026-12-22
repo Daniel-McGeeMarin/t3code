@@ -22,6 +22,7 @@ function connect(
   bufferedAudio?: Float32Array,
   canSend = () => true,
   wire: { readonly audioEncoding?: "pcm16"; readonly partialText?: boolean } = {},
+  onTransportError?: () => void,
 ) {
   const socket = new TestSocket();
   const abort = new AbortController();
@@ -35,6 +36,7 @@ function connect(
     canSend,
     onText,
     onError,
+    ...(onTransportError ? { onTransportError } : {}),
     createSocket: () => socket as unknown as WebSocket,
   });
   socket.dispatchEvent(new Event("open"));
@@ -109,6 +111,29 @@ it("fails on disconnect and times out stalled inference", async () => {
     third.socket.receive({ type: "update", revision: 1, text: null });
     await vi.advanceTimersByTimeAsync(120_000);
     await expect(final).rejects.toThrow("stopped responding");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("falls back once on a stall, but leaves consent and server errors fatal", async () => {
+  vi.useFakeTimers();
+  try {
+    const fallback = vi.fn();
+    const stalled = connect(undefined, () => true, {}, fallback);
+    stalled.stream.feed(new Float32Array([0.1]));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(stalled.onError).not.toHaveBeenCalled();
+    expect(stalled.socket.closed).toBe(true);
+    const fatal = connect(undefined, () => true, {}, fallback);
+    fatal.socket.receive({ type: "error", message: "Invalid credentials" });
+    expect(fatal.onError).toHaveBeenCalledOnce();
+    let consent = true;
+    const revoked = connect(undefined, () => consent, {}, fallback);
+    consent = false;
+    revoked.stream.feed(new Float32Array([0.1]));
+    expect(revoked.onError).toHaveBeenCalledOnce();
+    expect(fallback).toHaveBeenCalledOnce();
   } finally {
     vi.useRealTimers();
   }

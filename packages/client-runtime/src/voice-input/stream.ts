@@ -31,6 +31,8 @@ export function openSpeechStream(input: {
   readonly canSend: () => boolean;
   readonly onText: (text: SpeechStreamText) => void;
   readonly onError: (error: Error) => void;
+  /** Capture can continue locally only when the caller retains a complete recording. */
+  readonly onTransportError?: () => void;
   readonly createSocket?: (url: string) => WebSocket;
 }) {
   input.signal.throwIfAborted();
@@ -85,43 +87,54 @@ export function openSpeechStream(input: {
     pendingBytes -= written;
     return out;
   };
-  const fail = (error: Error, notify = true) => {
+  const fail = (error: Error, notify: ((error: Error) => void) | null = input.onError) => {
     if (closed) return;
     closed = true;
     cleanup();
     rejectFinal(error);
     socket.close();
-    if (notify) input.onError(error);
+    notify?.(error);
+  };
+  const disconnected = (error: Error) =>
+    fail(error, input.canSend() ? (input.onTransportError ?? input.onError) : input.onError);
+  const send = (frame: string | Uint8Array<ArrayBuffer>) => {
+    try {
+      socket.send(frame);
+    } catch {
+      disconnected(translatableError(msg("Could not send microphone audio.")));
+    }
   };
   const armTimeout = () => {
+    if (closed) return;
     clearTimeout(timer);
     timer = setTimeout(
-      () => fail(translatableError(msg("Live transcription stopped responding."))),
+      () => disconnected(translatableError(msg("Live transcription stopped responding."))),
       120_000,
     );
   };
-  const abort = () => fail(translatableError(msg("Voice transcription was cancelled.")), false);
+  const abort = () => fail(translatableError(msg("Voice transcription was cancelled.")), null);
   const pump = () => {
     if (!isReady || closed || finishSent) return;
     if (!input.canSend()) return fail(translatableError(msg("Voice consent was revoked.")));
     while (inFlight.length < 2 && pendingBytes > 0) {
       const chunk = takeChunk()!;
       inFlight.push(chunk.byteLength);
-      socket.send(chunk);
+      send(chunk);
+      if (closed) return;
       armTimeout();
     }
     // The environment handles frames in order, so finish follows the last audio at once
     // instead of a round trip later.
     if (finishing && pendingBytes === 0) {
       finishSent = true;
-      socket.send(JSON.stringify({ type: "finish" }));
+      send(JSON.stringify({ type: "finish" }));
       armTimeout();
     }
   };
   socket.addEventListener("open", () => {
     if (!input.canSend()) return fail(translatableError(msg("Voice consent was revoked.")));
     if (!closed)
-      socket.send(
+      send(
         JSON.stringify({
           type: "start",
           options: input.options,
@@ -171,10 +184,10 @@ export function openSpeechStream(input: {
     }
   });
   socket.addEventListener("close", () =>
-    fail(translatableError(msg("The voice connection closed. Please record again."))),
+    disconnected(translatableError(msg("The voice connection closed. Please record again."))),
   );
   socket.addEventListener("error", () =>
-    fail(translatableError(msg("Could not connect to live transcription."))),
+    disconnected(translatableError(msg("Could not connect to live transcription."))),
   );
   input.signal.addEventListener("abort", abort, { once: true });
   armTimeout();
@@ -183,11 +196,7 @@ export function openSpeechStream(input: {
     if (closed || finishing || bytes.byteLength === 0) return;
     pending.push(bytes);
     pendingBytes += bytes.byteLength;
-    try {
-      pump();
-    } catch {
-      fail(translatableError(msg("Could not send microphone audio.")));
-    }
+    pump();
   };
   return {
     feed: (pcm: Float32Array) => {
@@ -204,11 +213,7 @@ export function openSpeechStream(input: {
     },
     finish: () => {
       finishing = true;
-      try {
-        pump();
-      } catch {
-        fail(translatableError(msg("Could not finish live transcription.")));
-      }
+      pump();
       return final;
     },
     cancel: abort,
