@@ -266,7 +266,7 @@ it.each(["ship", "needs_human"] as const)(
 );
 
 it("keeps a draft while folded and remembers the collapsed question per chat", async () => {
-  const { commands: graphCommands } = commands();
+  const { submit, commands: graphCommands } = commands();
   const status = (scopeKey: string, current: Task | null = raised) => (
     <div className="w-72">
       <FactoryThreadStatus scopeKey={scopeKey} task={current} commands={graphCommands} />
@@ -291,7 +291,16 @@ it("keeps a draft while folded and remembers the collapsed question per chat", a
   await expect.element(helper).not.toBeInTheDocument();
   await userEvent.click(preview);
   await expect.element(reply).toHaveValue("Please check the logs");
+  await userEvent.click(screen.getByRole("button", { name: "Reply" }));
+  expect(submit).toHaveBeenCalledExactlyOnceWith({
+    environmentId,
+    action: "reply_task",
+    taskId: raised.id,
+    message: "Please check the logs",
+  });
+  await expect.element(reply).toHaveValue("");
 
+  await userEvent.fill(reply, "Only for this chat");
   await userEvent.click(collapse);
   await screen.rerender(status("unlinked", null));
   await screen.rerender(status("second"));
@@ -307,7 +316,7 @@ it("keeps a draft while folded and remembers the collapsed question per chat", a
 
 it("wraps a long recommended option in a narrow chat and submits the full answer", async () => {
   const { submit, commands: graphCommands } = commands();
-  const option = "Retry the failed checks on the latest revision and report any remaining failures";
+  const option = "Retry the failed checks on revision 0123456789abcdef0123456789abcdef01234567";
   const current = { ...raised, humanOptions: [option, "Park"], humanRecommended: option };
   await using screen = await render(
     <div className="w-72">
@@ -317,6 +326,8 @@ it("wraps a long recommended option in a narrow chat and submits the full answer
   const card = screen.getByRole("region", { name: "Needs you" }).element();
   const wrapped = screen.getByRole("button", { name: /Retry the failed checks.*Recommended/ });
   const button = wrapped.element();
+  const label = wrapped.getByText(option).element();
+  expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth + 1);
   const buttonRect = button.getBoundingClientRect();
   const singleLine = screen.getByRole("button", { name: "Park" }).element();
   expect(buttonRect.height).toBeGreaterThan(singleLine.getBoundingClientRect().height);
