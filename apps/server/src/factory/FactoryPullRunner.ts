@@ -452,6 +452,30 @@ const transformTurnMessageSections = (
   return nextPriorTurns;
 };
 
+const turnInstructions = (b: Binding, claim: Claim, shipping: boolean) => {
+  const { task, turn } = claim;
+  if (turn.role === "review") return [reviewInstructions(b, claim)];
+  if (turn.role === "emergency")
+    return [
+      `incident_key: ${truncateText(task.incident_key || "unavailable", 200)}`,
+      `Alarm: ${truncateText(String(claim.alarm_state || task.alarm_state || ""), 100)}${task.alarm_fire_at ? " until " + truncateText(task.alarm_fire_at, 100) : ""}. Use t3_factory_alarm (ring_now, cancel or snooze) with a reason.`,
+      `Finish with t3_factory_turn_end (done${shipping ? " | ship" : ""} | wait). For wait, list tasks in wait_on_tasks. All must be done to resume. Mark emergency_phase contained or non_fire when applicable.`,
+    ];
+  if (turn.role === "rollout")
+    return [
+      "Post-release rollout and verification turn. Confirm the merged change is live, follow the rollout checklist, and enable the feature flag if needed.",
+      shipping &&
+        'If a follow-up contract PR is needed, ship it with t3_factory_turn_end(ending="ship") and a fresh wait_for with after_wait_role "rollout" and the remaining after_wait_items.',
+      `Verify the feature end to end on live traffic or real workloads. Only then call t3_factory_turn_end(ending="done") with evidence of the live result. Use needs_human for a human decision, always with a typed pause_kind: ${pauseKinds}.`,
+    ];
+  return [
+    "Preserve and verify prior work. A feature is done only when enabled and verified on real traffic or workloads.",
+    shipping &&
+      'When shipping a feature-flagged, default-OFF, expand-only (Part 1/2) or unverified runtime PR, put the checklist in wait_for.after_wait_items and set wait_for.after_wait_role to "rollout" so Factory queues a post-release rollout turn. Alternatively, pass a live follow_up_task_id for the task that owns verification.',
+    `End this turn with t3_factory_turn_end. Use needs_human for a human decision, always with a typed pause_kind: ${pauseKinds}.`,
+  ];
+};
+
 const turnMessage = (
   b: Binding,
   claim: Claim,
@@ -462,15 +486,7 @@ const turnMessage = (
   const wait = claim.wait_for ?? task.wait_for;
   const headerLines = [
     turnHeader(turn),
-    turn.role === "review"
-      ? reviewInstructions(b, claim)
-      : turn.role === "emergency"
-        ? [
-            `incident_key: ${truncateText(task.incident_key || "unavailable", 200)}`,
-            `Alarm: ${truncateText(String(claim.alarm_state || task.alarm_state || ""), 100)}${task.alarm_fire_at ? " until " + truncateText(task.alarm_fire_at, 100) : ""}. Use t3_factory_alarm (ring_now, cancel or snooze) with a reason.`,
-            `Finish with t3_factory_turn_end (done${shipping ? " | ship" : ""} | wait). For wait, list tasks in wait_on_tasks. All must be done to resume. Mark emergency_phase contained or non_fire when applicable.`,
-          ].join("\n")
-        : `Preserve and verify prior work. End this turn with t3_factory_turn_end. Use needs_human for a human decision, always with a typed pause_kind: ${pauseKinds}.`,
+    ...turnInstructions(b, claim, shipping),
     turn.role !== "review" &&
       turn.role !== "emergency" &&
       hasAutonomousRunway(claim) &&
