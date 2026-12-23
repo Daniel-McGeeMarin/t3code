@@ -633,6 +633,7 @@ it("requires a PR reference for ship and a nonempty list of task IDs for wait", 
   const accepts = Schema.is(TurnEndInput);
   expect(accepts({ ending: "ship", intent_id: "delivery" })).toBe(false);
   expect(accepts({ ending: "ship", pr_number: 0 })).toBe(false);
+  expect(accepts({ ending: "ship", pr_number: 7, follow_up_task_id: "bad id" })).toBe(false);
   expect(accepts({ ending: "wait" })).toBe(false);
   expect(accepts({ ending: "wait", wait_on_tasks: [] })).toBe(false);
   expect(accepts({ ending: "wait", wait_on_tasks: [{ taskId: "first", step: "merge" }] })).toBe(
@@ -647,10 +648,14 @@ it.effect.each([
     pr_url: "https://example.test/pull/7",
     pr_number: 7,
     intent_id: "delivery",
-    wait_for: { target: "prod_live" },
+    wait_for: {
+      target: "prod_live",
+      after_wait_items: ["Verify on live traffic"],
+      after_wait_role: "rollout",
+    },
   },
   { ending: "ship", pr_url: "https://example.test/pull/8" },
-  { ending: "ship", repo: "org/repo", pr_number: 9 },
+  { ending: "ship", repo: "org/repo", pr_number: 9, follow_up_task_id: "task-123" },
   { ending: "wait", wait_on_tasks: ["first", "second"], emergency_phase: "contained" },
   { ending: "handoff", next_role: "review", brief: "review", reuse_thread: false },
   {

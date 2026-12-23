@@ -84,6 +84,7 @@ export const TurnEndInput = Schema.Union([
     intent_id: optional(text),
     head_sha: optional(text),
     wait_for: optional(waitFor),
+    follow_up_task_id: optional(taskId),
   }).check(
     Schema.makeFilter(
       (input) => !!(input.pr_url || input.pr_number) || "Ship requires pr_url or pr_number.",

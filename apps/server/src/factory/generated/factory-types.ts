@@ -1407,6 +1407,7 @@ export interface components {
       reason?: string;
       evidence?: components["schemas"]["Text"][];
       duplicate_of?: components["schemas"]["NullableText"];
+      follow_up_task_id?: string;
       /** Format: uri */
       pr_url?: string | null;
       pr_number?: number | null;
@@ -1571,6 +1572,7 @@ export interface components {
       reason?: string;
       evidence?: components["schemas"]["Text"][];
       duplicate_of?: components["schemas"]["NullableText"];
+      follow_up_task_id?: string;
       /** Format: uri */
       pr_url?: string | null;
       pr_number?: number | null;
