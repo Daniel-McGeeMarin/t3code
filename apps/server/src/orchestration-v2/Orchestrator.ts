@@ -17227,7 +17227,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       input.parentRun === undefined ||
       input.parentProjection.thread.archivedAt !== null ||
       input.parentProjection.thread.deletedAt !== null ||
-      (cohort !== undefined && cohort.disposition !== "open")
+      (cohort !== undefined && cohort.disposition !== "open") ||
+      (factory &&
+        (yield* mapDelegatedCompletionError(factory.blocksWake(input.parentRun.threadId))))
     ) {
       return {
         task: {
@@ -17972,6 +17974,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly now: DateTime.Utc;
       readonly leadingEvents?: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">>;
       readonly retryDelayMs?: number;
+      readonly cancelledRunOrdinal?: number;
     }) {
       const { projection, parentRun, cohort, now } = input;
       const threadId = projection.thread.id;
@@ -17986,12 +17989,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               nextTaskStates.get(task.id)?.state === "pending"),
         )
         .map((task) => task.id);
-      const canReserveFollowUp =
+      const hasPendingDelivery =
         cohort.delivery == null &&
         cohort.disposition === "open" &&
         projection.thread.archivedAt === null &&
         projection.thread.deletedAt === null &&
         pendingTaskIds.length > 0;
+      // A late cancellation must settle the claims, including pending siblings,
+      // before another generation can be reserved. A human may already have resumed.
+      const stopped =
+        hasPendingDelivery &&
+        factory &&
+        (yield* factory.blocksWake(threadId, input.cancelledRunOrdinal));
+      if (stopped) {
+        for (const taskId of pendingTaskIds) {
+          nextTaskStates.set(taskId, { state: "disposed", observedByRunId: null });
+        }
+      }
+      const canReserveFollowUp = hasPendingDelivery && !stopped;
       const nextDelivery = canReserveFollowUp
         ? {
             generation: cohort.nextGeneration,
@@ -18019,6 +18034,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...parentRun,
         delegatedCompletion: {
           ...cohort,
+          disposition: stopped ? "stopped" : cohort.disposition,
           nextGeneration: nextDelivery === null ? cohort.nextGeneration : cohort.nextGeneration + 1,
           delivery: nextDelivery ?? cohort.delivery,
         },
@@ -18154,6 +18170,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       cohort: { ...cohort, delivery: null },
       nextTaskStates,
       now,
+      ...(deliveryRun.status === "cancelled" ? { cancelledRunOrdinal: deliveryRun.ordinal } : {}),
       ...(reopenedForRetry && retryPlan !== undefined ? { retryDelayMs: retryPlan.delayMs } : {}),
     });
   });
@@ -18721,6 +18738,49 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "message.dispatch": {
         const thread = yield* refuseNativeSubagentMessage(command);
         yield* refuseMovedThread(command, thread.handoff);
+        // Check under the thread lock, before a wake can unsettle the thread or create a run.
+        // A reservation can outlive its lease across a restart or a declined steer.
+        const completion = command.delegatedCompletion;
+        if (
+          factory &&
+          (completion || command.notification || command.steerFollowUpOfRunId) &&
+          !isHumanChat(command) &&
+          (yield* factory.blocksWake(thread.id).pipe(mapDispatchError(command)))
+        ) {
+          const now = yield* DateTime.now;
+          if (completion) {
+            const { parentRunId, generation } = completion;
+            const projection = yield* loadProjectionForCommand(command, ["runs", "subagents"], {
+              runIds: [parentRunId],
+              subagentRunIds: [parentRunId],
+              omitSettledSubagents: true,
+            });
+            const delivery = projection.runs[0]?.delegatedCompletion?.delivery;
+            if (delivery?.generation === generation && delivery.messageId === command.messageId) {
+              yield* disposeDelegatedCompletionCohort({
+                command,
+                events,
+                projection,
+                parentRunId,
+                disposition: "stopped",
+                cancelQueuedDelivery: false,
+                now,
+              });
+              updateDelegatedCompletionOnlyRunId = parentRunId;
+              break;
+            }
+          }
+          yield* emit(
+            events,
+            command,
+          )({
+            type: "thread.metadata-updated",
+            threadId: thread.id,
+            occurredAt: now,
+            payload: thread,
+          });
+          break;
+        }
         const guestSend =
           command.guestMessageId === undefined
             ? undefined

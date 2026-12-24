@@ -297,15 +297,20 @@ export const layer = Layer.effectDiscard(
               request.clearIfCurrent !== undefined ? request.clearIfCurrent() : Effect.void,
             ),
           );
-        if (request.dispatchIfCurrent === undefined) {
-          yield* dispatch.pipe(
-            Effect.catchTags({
-              ThreadManagementProviderInstanceDisabledError: logInstanceDisabled,
-            }),
-          );
-          return;
-        }
-        yield* request.dispatchIfCurrent(dispatch).pipe(
+        const guarded = request.dispatchIfCurrent?.(dispatch) ?? Effect.asSome(dispatch);
+        yield* guarded.pipe(
+          // A suppressed wake commits a receipt without a message. Release the buffer
+          // outside dispatchIfCurrent, which can hold the same adapter lock as clear.
+          Effect.tap((result) =>
+            Option.isSome(result) &&
+            !result.value.replayed &&
+            !result.value.storedEvents.some(
+              ({ event }) => event.type === "message.updated" && event.payload.id === messageId,
+            ) &&
+            request.clearIfCurrent
+              ? request.clearIfCurrent()
+              : Effect.void,
+          ),
           Effect.catchTags({
             ThreadManagementProviderInstanceDisabledError: logInstanceDisabled,
           }),

@@ -44,6 +44,9 @@ export const threadBinding = (sql: SqlClient.SqlClient, thread: string) =>
 
 const terminal = (b: Binding) => b.state === "stopped" || b.state === "shipped";
 
+const humanResumed = (b: Binding, ordinal?: number) =>
+  b.human_resumed_ordinal !== null && (ordinal === undefined || ordinal >= b.human_resumed_ordinal);
+
 export const leaseProof = ({ lease_id, fencing_token }: Binding) => ({ lease_id, fencing_token });
 
 const decode = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -324,6 +327,12 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
       SET human_resumed_ordinal = COALESCE(human_resumed_ordinal, ${ordinal})
       WHERE thread_id = ${thread} AND state IN ('stopped', 'shipped')`;
   });
+  // Admission and recovery only need the local terminal fence. Provider start still
+  // validates active leases with the owner, outside the orchestration lock.
+  const blocksWake = Effect.fn("Factory.blocksWake")(function* (thread: string, ordinal?: number) {
+    const b = yield* binding(thread);
+    return b !== undefined && terminal(b) && !humanResumed(b, ordinal);
+  });
   const canContinue = Effect.fn("Factory.canContinue")(
     function* (
       thread: string,
@@ -346,13 +355,7 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
       const continuationOrdinal =
         typeof options === "object" ? options.continuationOrdinal : undefined;
       if (terminal(b)) {
-        if (humanFollowup) return true;
-        if (allowHumanResumed && b.human_resumed_ordinal !== null) {
-          return (
-            continuationOrdinal === undefined || continuationOrdinal >= b.human_resumed_ordinal
-          );
-        }
-        return false;
+        return humanFollowup || (allowHumanResumed && humanResumed(b, continuationOrdinal));
       }
       return yield* validate(b);
     },
@@ -405,6 +408,7 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     reconcile,
     validate,
     requireOwned,
+    blocksWake,
     canContinue,
     markHumanResumed,
     launching,

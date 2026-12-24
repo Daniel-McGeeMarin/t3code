@@ -19,6 +19,11 @@ import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as Authority from "../factory/FactoryAuthority.ts";
+import { FactoryClient } from "../factory/FactoryClient.ts";
+import { authorizeFactoryWake } from "./RunExecutionService.ts";
 
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -322,6 +327,124 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
     }),
   );
 });
+
+const withFactory = layerTest.pipe(
+  Layer.provideMerge(
+    Layer.effect(
+      Authority.FactoryAuthority,
+      Authority.make(new FactoryClient("https://example.invalid", "test"), "test"),
+    ).pipe(Layer.provide(layerDatabase)),
+  ),
+);
+
+it.effect.each(["before completion", "before dispatch", "before start", "ordinary cancellation"])(
+  "settles delegated wakes across recovery — %s",
+  (phase) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const offers = yield* Offers;
+      const sql = yield* SqlClient.SqlClient;
+      const factory = yield* Authority.FactoryAuthority;
+      assert.isDefined(factory);
+      const { threadId, runId, rootNodeId } = yield* seedLiveThread("completion");
+      const read = orchestrator.getThreadProjection(threadId);
+      const stop = sql`INSERT INTO factory_leases
+        (thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
+        VALUES(${threadId},'test','task','lease',1,1,'auto','work','stopped','{}')`;
+      yield* orchestrator.dispatch({
+        type: "delegated_task.remote.request",
+        commandId: CommandId.make("delegate"),
+        parentThreadId: threadId,
+        parentRunId: runId,
+        parentNodeId: rootNodeId,
+        task: "Check the result.",
+        driver: ProviderDriverKind.make("remote"),
+        modelSelection,
+        remoteChild,
+        completionWake: "always",
+      });
+      const finish = Effect.fnUntraced(function* (status: "completed" | "cancelled") {
+        const run = (yield* read).runs.at(-1)!;
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("finish-" + run.id),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status, completedAt: now },
+            },
+          ],
+        });
+      });
+      yield* finish("completed");
+      if (phase === "before completion") yield* stop;
+      const taskId = (yield* read).subagents[0]!.id;
+      yield* orchestrator.dispatch({
+        type: "delegated_task.remote.complete",
+        commandId: CommandId.make("complete"),
+        parentThreadId: threadId,
+        taskId,
+        status: "completed",
+        result: "Ready",
+        stoppedThere: "ran-out",
+      });
+      const wake = (yield* Ref.get(offers))[0]?.delegatedCompletion;
+      if (phase === "before completion") {
+        assert.isUndefined(wake);
+      } else {
+        assert.isDefined(wake);
+        if (phase === "before dispatch") yield* stop;
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("wake"),
+          threadId,
+          messageId: wake.messageId,
+          text: "Task finished",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+          delegatedCompletion: {
+            parentRunId: runId,
+            generation: wake.generation,
+            taskIds: [taskId],
+          },
+        });
+      }
+      if (phase === "before start" || phase === "ordinary cancellation") {
+        if (phase === "before start") {
+          yield* stop;
+          const { runs, messages } = yield* read;
+          assert.equal(yield* authorizeFactoryWake(factory, runs[1]!, messages[0]!), "cancelled");
+        }
+        yield* finish("cancelled");
+        // The old wake cannot acquire the authority of a newer human turn during recovery.
+        if (phase === "before start") yield* factory.markHumanResumed(threadId, 3);
+      }
+      yield* Ref.set(offers, []);
+      yield* orchestrator.recoverDelegatedTasks;
+      yield* orchestrator.recoverDelegatedTasks;
+      const after = yield* read;
+      const delivery = after.runs[0]?.delegatedCompletion?.delivery;
+      assert.equal(after.subagents[0]?.result, "Ready");
+      if (phase === "ordinary cancellation") {
+        assert.equal(delivery?.generation, 2);
+        assert.deepEqual(delivery?.taskIds, [taskId]);
+        assert.notEqual(delivery?.messageId, wake?.messageId);
+        assert.isNotEmpty(yield* Ref.get(offers));
+        return;
+      }
+      assert.isEmpty(yield* Ref.get(offers));
+      assert.equal(after.subagents[0]?.completionDelivery?.state, "disposed");
+      assert.isNull(delivery ?? null);
+      assert.lengthOf(after.runs, phase === "before start" ? 2 : 1);
+      assert.lengthOf(after.messages, phase === "before start" ? 1 : 0);
+    }).pipe(Effect.provide(withFactory)),
+);
 
 it.effect("keeps a remotely delegated worker open until its restart continuation settles", () =>
   Effect.gen(function* () {

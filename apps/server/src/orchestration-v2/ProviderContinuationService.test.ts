@@ -18,6 +18,8 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
@@ -27,6 +29,10 @@ import * as TestClock from "effect/testing/TestClock";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import * as Authority from "../factory/FactoryAuthority.ts";
+import { FactoryClient } from "../factory/FactoryClient.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import { authorizeFactoryWake } from "./RunExecutionService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -107,6 +113,65 @@ const makeGuard = Effect.fnUntraced(function* () {
 });
 
 describe("ProviderContinuationService", () => {
+  it.effect("releases a suppressed buffer and permits new notifications after a human reply", () =>
+    Effect.gen(function* () {
+      yield* createThread(threadId);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO factory_leases
+        (thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
+        VALUES(${threadId},'test','task','lease',1,1,'auto','work','shipped','{}')`;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+      const cleared = yield* Deferred.make<void>();
+      const guard = yield* makeGuard();
+      const request = { threadId, providerThreadId, driver, detail: null };
+      yield* requests.offer({
+        ...request,
+        dispatchIfCurrent: yield* guard.capture,
+        clearIfCurrent: () => Deferred.succeed(cleared, undefined),
+      });
+      yield* Deferred.await(cleared);
+      const before = yield* orchestrator.getThreadProjection(threadId);
+      assert.isEmpty(before.runs);
+      assert.isEmpty(before.messages);
+
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("reply"),
+        threadId,
+        messageId: MessageId.make("reply"),
+        text: "Continue",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "mobile",
+      });
+      const { runs, messages } = yield* orchestrator.getThreadProjection(threadId);
+      const factory = yield* Authority.FactoryAuthority;
+      assert.isDefined(factory);
+      assert.equal(yield* authorizeFactoryWake(factory, runs[0]!, messages[0]!), "start");
+      const committed = yield* awaitEvent(
+        (event) => event.type === "message.updated" && event.payload.creationSource === "provider",
+      );
+      yield* requests.offer(request);
+      yield* Fiber.join(committed);
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.lengthOf(after.messages, 2);
+    }).pipe(
+      Effect.provide(
+        harnessLayer("continuation-terminal-lease").pipe(
+          Layer.provideMerge(
+            Layer.effect(
+              Authority.FactoryAuthority,
+              Authority.make(new FactoryClient("https://example.invalid", "test"), "test"),
+            ).pipe(Layer.provideMerge(Sqlite.layerMemory)),
+          ),
+        ),
+      ),
+      Effect.scoped,
+    ),
+  );
+
   it.effect("delivers a message_text wake as a real prompt, not a buffered wake", () =>
     Effect.gen(function* () {
       yield* createThread(threadId);
