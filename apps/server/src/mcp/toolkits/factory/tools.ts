@@ -22,7 +22,7 @@ export const FactoryToolkit = Toolkit.make(
   Tool.make("t3_factory_turn_end", {
     ...shared,
     description:
-      "End a leased turn with done, ship, wait, handoff, sleep or needs_human. Reviews use approve, repair, redesign or escalate_human. Ship with pr_url or pr_number (include repo if missing from the task). intent_id is optional. Wait resumes only when every task in wait_on_tasks is done. Set emergency_phase to contained or non_fire when appropriate. Factory supplies the lease proof.",
+      'End a leased turn with done, ship, wait, handoff, sleep or needs_human. Reviews use approve, repair, redesign or escalate_human. Ship with pr_url or pr_number (include repo if missing from the task). intent_id is optional. For a default-OFF, feature-flagged, expand-only (Part 1/2) or unverified runtime PR, put the verification checklist in wait_for.after_wait_items with wait_for.after_wait_role set to "rollout" so Factory queues a post-release verification turn, or pass a live follow_up_task_id. Wait resumes only when every task in wait_on_tasks is done. Set emergency_phase to contained or non_fire when appropriate. Factory supplies the lease proof.',
     parameters: Inputs.TurnEndInput,
   }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("t3_factory_task_list", {

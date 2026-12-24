@@ -712,7 +712,19 @@ it.effect("publishes the new lease and ship permission before each reused turn d
           if (cmd.type !== "message.dispatch" || cmd.threadId !== threadId)
             return yield* Effect.die("Expected a turn on the same thread");
           const current = (yield* factory.binding(threadId).pipe(Effect.orDie))!;
-          if (control.claim.turn.role === "emergency") {
+          if (control.claim.turn.role === "execute") {
+            expect(cmd.text).toContain("enabled and verified on real traffic or workloads");
+            expect(cmd.text).toContain("wait_for.after_wait_items");
+            expect(cmd.text).toContain('wait_for.after_wait_role to "rollout"');
+            expect(cmd.text).toContain("follow_up_task_id");
+          } else if (control.claim.turn.role === "rollout") {
+            expect(cmd.text).toContain("Post-release rollout and verification turn");
+            expect(cmd.text).toContain("enable the feature flag");
+            expect(cmd.text).toContain("follow-up contract PR");
+            expect(cmd.text).toContain('ending="ship") and a fresh wait_for');
+            expect(cmd.text).toContain("end to end on live traffic or real workloads");
+            expect(cmd.text).toContain('ending="done") with evidence');
+          } else if (control.claim.turn.role === "emergency") {
             expect(cmd.text).toContain("incident_key: incident");
             expect(cmd.text).toContain("t3_factory_alarm");
             expect(cmd.text).toContain("t3_factory_turn_end");
