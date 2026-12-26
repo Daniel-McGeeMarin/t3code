@@ -9,14 +9,9 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
-import {
-  CommandId,
-  DEFAULT_SERVER_SETTINGS,
-  ThreadId,
-  type EnvironmentId,
-  type ScopedThreadRef,
-  type ServerSettings,
-} from "@t3tools/contracts";
+import { CommandId, ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
+import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { FactoryManagerThreadSetting } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { Atom } from "effect/reactivity";
@@ -31,7 +26,7 @@ import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells, threadEnvironment, threadFamilies } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { OpenThread } from "../home/HostPressurePill";
-import { scheduledTaskDefaultModel } from "../settings/scheduledTaskDraft";
+import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import { resolveFactoryManagerThread } from "./factoryManager";
 
 /** The new chat's name. A thread title is the user's data, so it is not translated. */

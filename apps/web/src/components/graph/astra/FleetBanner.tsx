@@ -5,7 +5,7 @@ import {
   troubledProviders,
 } from "@t3tools/client-runtime/state/factory-board";
 import { watchClock } from "@t3tools/client-runtime/state/war-room";
-import type { FactoryGraphAction, FactoryBoardProviderHealth } from "@t3tools/contracts";
+import type { FactoryGraphAction, FactoryBoardProviderHealth } from "@t3tools/contracts/factory";
 import { GaugeIcon } from "lucide-react";
 import { useNowSecond } from "../../../hooks/useNowSecond";
 import { cn } from "../../../lib/utils";

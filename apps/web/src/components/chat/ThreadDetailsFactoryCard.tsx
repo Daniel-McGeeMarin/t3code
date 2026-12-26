@@ -15,7 +15,8 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useGraphCommands } from "../graph/useGraphCommands";
 import { FactoryThreadStatus, NewTurnButton } from "../graph/astra/FactoryControls";
 import { useEnvironmentScope } from "../../state/session";
-import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import {

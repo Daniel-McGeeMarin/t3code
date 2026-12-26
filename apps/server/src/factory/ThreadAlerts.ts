@@ -1,5 +1,5 @@
 import { threadBinding } from "./FactoryAuthority.ts";
-import type { RunId, ThreadId } from "@t3tools/contracts";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { FactoryError, nowIso } from "./ThreadLedger.ts";

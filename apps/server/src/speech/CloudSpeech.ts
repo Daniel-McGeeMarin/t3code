@@ -5,24 +5,23 @@ import {
   type SpeechSynthesisRequest,
   type SpeechSynthesisCatalog,
   type SpeechSynthesisWord,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/readAloud";
+import type { SecretReference } from "@t3tools/contracts/secretReference";
+import type { ServerSettingsError } from "@t3tools/contracts/settings";
+import { SettingsSecretValue, isSecretReference } from "@t3tools/contracts/settingsSecretValue";
 import {
   CloudSpeechApiKey,
   CloudSpeechError,
   CloudSpeechModel,
   CloudSpeechModelId,
   SPEECH_STREAM_MAX_CHUNK_BYTES,
-  SettingsSecretValue,
-  isSecretReference,
-  type SecretReference,
-  type ServerSettingsError,
-  type CloudSpeechKeys,
-  type CloudSpeechProvider,
   type SpeechStreamText,
   EnvironmentSpeechTranscriptionResult,
+  type CloudSpeechKeys,
+  type CloudSpeechProvider,
   type SpeechAudioEncoding,
   type SpeechTranscriptionOptions,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/speech";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { splitReadAloudSpans } from "@t3tools/shared/read-aloud";
 import {
@@ -46,8 +45,11 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as HttpBody from "effect/http/HttpBody";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import { isEncodableFormat, MAX_SYNTHESIS_BYTES, streamingMp3Encoder } from "./synthesisAudio.ts";
 import { loadUndici } from "../outboundHttp.ts";
@@ -159,6 +161,8 @@ const endpoints = {
   deepgram: { url: "https://api.deepgram.com/v1/listen", model: "nova-3" },
 };
 const ELEVENLABS_API = "https://api.elevenlabs.io";
+// Library voices list every verified language, up to about 28 KB each, so 100 can pass 1 MiB.
+const MAX_ELEVENLABS_CATALOG_BYTES = 4 * 1024 * 1024;
 const ELEVENLABS_DEFAULT_MODEL = "eleven_multilingual_v2";
 // George, a premade voice every account has, as in ElevenLabs' own examples.
 const ELEVENLABS_DEFAULT_VOICE = "JBFqnCBsd6RMkjVDRZzb";
@@ -726,11 +730,7 @@ export function joinCloudTranscripts(parts: ReadonlyArray<string>): string {
   return result;
 }
 
-function elevenLabsAudioBody(
-  audio: ArrayBuffer,
-  language: string,
-  options: SpeechTranscriptionOptions,
-) {
+function elevenLabsAudioBody(audio: File, language: string, options: SpeechTranscriptionOptions) {
   const form = new FormData();
   form.set("model_id", endpoints.elevenlabs.model);
   if (language !== "auto") form.set("language_code", language);
@@ -743,13 +743,13 @@ function elevenLabsAudioBody(
     form.append("keyterms", term);
   }
   form.set("tag_audio_events", "false");
-  form.set("file", new Blob([audio], { type: "audio/wav" }), "dictation.wav");
+  form.set("file", audio);
   return HttpClientRequest.bodyFormData(form);
 }
 
 function audioBody(
   provider: "openai" | "xai",
-  audio: ArrayBuffer,
+  audio: File,
   language: string,
   options: SpeechTranscriptionOptions,
 ) {
@@ -772,21 +772,25 @@ function audioBody(
     if (!options.speechSilenceFiltering) form.set("vad_threshold", "0");
   }
   // xAI ignores options that follow the file part.
-  form.set("file", new Blob([audio], { type: "audio/wav" }), "dictation.wav");
+  form.set("file", audio);
   return HttpClientRequest.bodyFormData(form);
 }
 
-function openRouterBody(model: string, audio: ArrayBuffer, language: string) {
+function openRouterBody(model: string, audio: Uint8Array, language: string, format: "wav" | "m4a") {
   return HttpClientRequest.bodyJsonUnsafe({
     model,
-    input_audio: { data: Buffer.from(audio).toString("base64"), format: "wav" },
+    input_audio: {
+      data: Buffer.from(audio.buffer, audio.byteOffset, audio.byteLength).toString("base64"),
+      format,
+    },
     ...(language !== "auto" ? { language } : {}),
     provider: { zdr: true },
   });
 }
 
 function deepgramRequest(
-  audio: ArrayBuffer,
+  audio: Uint8Array,
+  contentType: string,
   language: string,
   options: SpeechTranscriptionOptions,
 ) {
@@ -809,7 +813,7 @@ function deepgramRequest(
     url.searchParams.append("keyterm", term);
   }
   return HttpClientRequest.post(url.toString()).pipe(
-    HttpClientRequest.setBody(HttpBody.uint8Array(new Uint8Array(audio), "audio/wav")),
+    HttpClientRequest.setBody(HttpBody.uint8Array(audio, contentType)),
   );
 }
 
@@ -838,7 +842,7 @@ export class CloudSpeech extends Context.Service<
       pcm: Uint8Array,
       options: SpeechTranscriptionOptions,
       model?: string | undefined,
-      encoding?: SpeechAudioEncoding,
+      encoding?: SpeechAudioEncoding | "m4a",
     ) => Effect.Effect<string, CloudSpeechError | SpeechInvalidAudioError | ServerSettingsError>;
     readonly startStream: (
       provider: CloudSpeechProvider,
@@ -947,7 +951,7 @@ export const layer = Layer.effect(
                 reason: synthesisErrorReason(response.status),
               });
             return new TextDecoder().decode(
-              yield* readSynthesisBody(response, provider, 1024 * 1024),
+              yield* readSynthesisBody(response, provider, MAX_ELEVENLABS_CATALOG_BYTES),
             );
           });
           if (provider === "elevenlabs") {
@@ -1423,21 +1427,33 @@ export const layer = Layer.effect(
           ).trim();
         };
         const transcribeChunk = Effect.fn("CloudSpeech.transcribeChunk")(function* (
-          chunk: WavInput,
+          chunk: WavInput | { readonly m4a: Uint8Array },
           index: number,
           chunkCount?: number,
         ) {
           yield* ensureCredentialUnchanged;
-          const audio = encodeSpeechWav(chunk).buffer;
+          const audio = "m4a" in chunk ? chunk.m4a : encodeSpeechWav(chunk);
+          const format = "m4a" in chunk ? "m4a" : "wav";
+          const contentType = format === "m4a" ? "audio/mp4" : "audio/wav";
+          const file = () =>
+            new File(
+              [
+                audio.buffer instanceof ArrayBuffer
+                  ? new Uint8Array(audio.buffer, audio.byteOffset, audio.byteLength)
+                  : Uint8Array.from(audio),
+              ],
+              `dictation.${format}`,
+              { type: contentType },
+            );
           const request = (
             provider === "deepgram"
-              ? deepgramRequest(audio, language, options)
+              ? deepgramRequest(audio, contentType, language, options)
               : HttpClientRequest.post(endpoints[provider].url).pipe(
                   provider === "openrouter"
-                    ? openRouterBody(model!, audio, language)
+                    ? openRouterBody(model!, audio, language, format)
                     : provider === "elevenlabs"
-                      ? elevenLabsAudioBody(audio, language, options)
-                      : audioBody(provider, audio, language, options),
+                      ? elevenLabsAudioBody(file(), language, options)
+                      : audioBody(provider, file(), language, options),
                 )
           ).pipe(authorize(provider, key));
           const response = yield* execute(request).pipe(Effect.mapError(unavailable));
@@ -1485,9 +1501,12 @@ export const layer = Layer.effect(
         pcm: Uint8Array,
         options: SpeechTranscriptionOptions,
         model?: string,
-        encoding: SpeechAudioEncoding = "float32",
+        encoding: SpeechAudioEncoding | "m4a" = "float32",
       ) {
         const session = yield* prepareTranscriptionSession(provider, options, model);
+        if (encoding === "m4a") {
+          return session.finalize([yield* session.transcribeChunk({ m4a: pcm }, 0, 1)]);
+        }
         // PCM16 goes straight into the WAV container without a Float32 widening round-trip.
         const wavInput = yield* Effect.try({
           try: (): WavInput => {

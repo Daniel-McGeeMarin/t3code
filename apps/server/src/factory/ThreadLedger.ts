@@ -1,11 +1,13 @@
 import {
   LedgerEntry,
-  OrchestrationV2RunJson,
-  OrchestrationV2TurnItemJson,
   type ArtifactPublishInput,
   type FactoryCapsule,
   type LedgerNoteInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import {
+  OrchestrationV2RunJson,
+  OrchestrationV2TurnItemJson,
+} from "@t3tools/contracts/orchestrationV2";
 import { contextBoundaryOrdinal } from "../orchestration-v2/contextBoundary.ts";
 import { forkSourceRunIdsSql } from "../orchestration-v2/ProjectionStore.ts";
 import * as DateTime from "effect/DateTime";

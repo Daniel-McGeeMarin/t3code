@@ -1,4 +1,4 @@
-import { CommandId, ThreadId } from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import type * as Effect from "effect/Effect";
 import type { API } from "./FactoryClient.ts";

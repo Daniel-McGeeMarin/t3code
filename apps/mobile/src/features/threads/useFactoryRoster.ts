@@ -25,7 +25,7 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_FACTORY_ROSTER_SETTINGS,
   MAX_FACTORY_ROSTER_SIZE,

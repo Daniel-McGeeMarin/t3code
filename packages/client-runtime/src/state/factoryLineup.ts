@@ -1,11 +1,11 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   FactoryGraphAction,
   FactoryGraphActionResult,
   FactoryLineupReceipt,
   FactoryOpsStrip,
-  FactoryRosterSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import type { FactoryRosterSettings } from "@t3tools/contracts/settings";
 import { taskRosterKey } from "@t3tools/shared/factoryRoster";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";

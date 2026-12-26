@@ -1,4 +1,4 @@
-import type { FactoryTaskSearchMatch } from "@t3tools/contracts";
+import type { FactoryTaskSearchMatch } from "@t3tools/contracts/factory";
 import {
   findSearchTokenRanges,
   foldSearchQuery,

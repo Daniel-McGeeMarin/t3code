@@ -1,7 +1,7 @@
 import { encodeJson } from "./ThreadLedger.ts";
 import { FactoryAuthority } from "./FactoryAuthority.ts";
 import * as NodeOS from "node:os";
-import type { PipelineHealth, PipelineHealthItem } from "@t3tools/contracts";
+import type { PipelineHealth, PipelineHealthItem } from "@t3tools/contracts/factory";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";

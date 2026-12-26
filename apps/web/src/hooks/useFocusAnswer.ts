@@ -1,6 +1,6 @@
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { FocusItem } from "@t3tools/contracts";
+import type { FocusItem } from "@t3tools/contracts/factory";
 import { useGT } from "gt-react";
 import { useRef, useState } from "react";
 import { focusEnvironment } from "../state/focus";

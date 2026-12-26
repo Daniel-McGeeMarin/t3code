@@ -1,6 +1,7 @@
 import { selectChatThreads, type FocusServer } from "@t3tools/client-runtime/state/focus";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ThreadId, type FactoryGraphNode } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type FactoryGraphNode } from "@t3tools/contracts/factory";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadShellFixture } from "../../test-fixtures";

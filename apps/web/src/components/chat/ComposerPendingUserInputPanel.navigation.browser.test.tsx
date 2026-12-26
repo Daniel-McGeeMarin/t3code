@@ -1,13 +1,16 @@
 import {
   EnvironmentId,
   NodeId,
-  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
-import { makeThreadRequestsResolvedAnnouncer } from "@t3tools/client-runtime/state/thread-requests";
+} from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import {
+  derivePendingThreadRequests,
+  makeThreadRequestsResolvedAnnouncer,
+} from "@t3tools/client-runtime/state/thread-requests";
 import { useLayoutEffect, useRef, type ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
@@ -96,6 +99,7 @@ function useProbeRequests({ environmentId, projection, loading = false, draftTar
     environmentId,
     activeThreadId: projection.thread.id,
     serverProjection: loading ? null : projection,
+    pendingRequests: loading ? null : derivePendingThreadRequests(projection),
     supportsQuestionAttachments: false,
     composerDraftTarget: draftTarget ?? { environmentId, threadId: projection.thread.id },
     setComposerDraftPrompt: (target, prompt) =>
@@ -212,6 +216,16 @@ function PanelProbe(props: ProbeProps) {
   return (
     <>
       <button type="button">Elsewhere</button>
+      <input
+        aria-label="Answer"
+        value={state.activePendingProgress?.customAnswer ?? ""}
+        onChange={(event) =>
+          state.onChangeActivePendingUserInputCustomAnswer(
+            `question-${state.activePendingQuestionIndex}`,
+            event.target.value,
+          )
+        }
+      />
       <ComposerPendingUserInputPanel
         pendingUserInputs={state.pendingUserInputs}
         cwd={undefined}
@@ -234,11 +248,9 @@ it("keeps keyboard focus on the options when an answer moves to the next questio
       projection={questionProjection(threadRef.threadId)}
     />,
   );
-  using _timers = fakeTimers();
   const option = screen.getByRole("button", { name: /Incremental/ });
   option.element().focus();
   await userEvent.keyboard("{Enter}");
-  await act(() => vi.advanceTimersByTime(200));
   await expect.element(screen.getByText("Choose for question 2")).toBeVisible();
   await expect.element(option).toHaveFocus();
   await expect
@@ -248,9 +260,21 @@ it("keeps keyboard focus on the options when an answer moves to the next questio
   const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
   elsewhere.element().focus();
   await userEvent.keyboard("1");
-  await act(() => vi.advanceTimersByTime(200));
   await expect.element(screen.getByText("Choose for question 3")).toBeVisible();
   await expect.element(elsewhere).toHaveFocus();
+});
+
+it("applies text typed immediately after picking an option to the next question", async () => {
+  await using screen = await render(
+    <PanelProbe
+      environmentId={EnvironmentId.make("typed-after-pick-environment")}
+      projection={questionProjection(threadRef.threadId)}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: /Incremental/ }));
+  await userEvent.type(screen.getByRole("textbox", { name: "Answer" }), "s");
+  await expect.element(screen.getByText("Choose for question 2")).toBeVisible();
+  await expect.element(screen.getByRole("textbox", { name: "Answer" })).toHaveValue("s");
 });
 
 it("isolates drafts by environment, thread and request and discards only resolved requests", async () => {

@@ -13,11 +13,11 @@ import {
 } from "@t3tools/client-runtime/state/task-graph";
 import {
   taskDomain,
-  type EnvironmentId,
   type FactoryGraphAction,
   type FactoryGraphResponse,
   type FactoryHealth,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 /** `teammate` is a person other than the viewer. It has no chip: their name is already on the card. */
 export type TaskOwner = "you" | "auto" | "escalated" | "teammate";

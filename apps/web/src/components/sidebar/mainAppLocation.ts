@@ -25,7 +25,7 @@ export function isPersistentWorkspacePage(pathname: string) {
 export function isSidebarUtilityPage(pathname: string) {
   return (
     pathname.startsWith("/projects/") ||
-    /^\/(pull-requests|issues|customer-watch|workflows|graph)\/?$/.test(pathname)
+    /^\/(pull-requests|issues|customer-watch|workflows|graph|wrapped)\/?$/.test(pathname)
   );
 }
 

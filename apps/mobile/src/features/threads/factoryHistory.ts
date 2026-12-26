@@ -1,10 +1,6 @@
 import type { FocusLineupHistoryRow } from "@t3tools/client-runtime/state/focus";
-import type {
-  EnvironmentId,
-  FactoryGraphNode,
-  FactoryTaskSearchMatch,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { FactoryGraphNode, FactoryTaskSearchMatch } from "@t3tools/contracts/factory";
 import {
   rankLineupHistory,
   splitFactoryTaskSearchResults,

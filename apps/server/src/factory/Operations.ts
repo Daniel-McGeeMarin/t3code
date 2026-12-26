@@ -2,14 +2,14 @@ import {
   canDismissIncident,
   incidentVerdict,
   isIncidentClosed,
-  ThreadId,
   type FocusIncident,
   type FactoryGraphActionResult,
   type FactoryGraphAction,
   type FactoryOpsAction,
   type FocusItem,
   type FocusSource,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -427,7 +427,7 @@ export const make = Effect.gen(function* () {
     interveneTask: dependencyGraph.interveneTask,
     linkedTaskId: dependencyGraph.linkedTaskId,
     searchTasks: dependencyGraph.searchTasks,
-    getTask: (input: import("@t3tools/contracts").FactoryGetTaskInput) =>
+    getTask: (input: import("@t3tools/contracts/factory").FactoryGetTaskInput) =>
       input.environmentId === environmentId
         ? dependencyGraph.getTask(input.nodeId)
         : Effect.fail(

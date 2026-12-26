@@ -1,19 +1,20 @@
-import { useAtomValue } from "@effect/atom-react";
-import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
-import { type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
+import { useEffect, useEffectEvent } from "react";
 
 import { ComposerHandleContext } from "../../composerHandleContext";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { showPanelOnPage } from "../../rightPanelStore";
 import { useQuietThreadShell } from "../../state/entities";
-import { useEnvironmentShellHasSnapshot } from "../../state/shell";
+import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentShellStatus } from "../../state/shell";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { threadFamilies } from "../../state/threads";
 import { linkedThreadRouteParams, linkedThreadSurface } from "../../linkedThreadSurface";
 import { useThreadPopout } from "../../threadPopoutStore";
-import { buildThreadRouteParams } from "../../threadRoutes";
+import { buildThreadRouteParams, isThreadRouteSnapshotAuthoritative } from "../../threadRoutes";
 import ChatView from "../ChatView";
 import { PoppedOutThreadState } from "../ThreadPopoutHost";
 import { useOpenThreadFamily } from "../ThreadRouteView";
@@ -61,21 +62,19 @@ export default function WorkflowThreadPane({
   return <ConnectedWorkflowThreadPane threadRef={threadRef} />;
 }
 
-const NO_FAMILY_ATOM = Atom.make(AsyncResult.initial<never, never>(true));
-
 function ConnectedWorkflowThreadPane({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const gt = useGT();
   const openThreadPage = useOpenThreadPage();
   const shell = useQuietThreadShell(threadRef);
-  const snapshotLoaded = useEnvironmentShellHasSnapshot(threadRef.environmentId);
-  // Idle workflow steps are omitted from trimmed snapshots and loaded on demand when opened.
-  useOpenThreadFamily(threadRef, shell === null);
-  const familyResult = useAtomValue(
-    shell === null
-      ? threadFamilies.familyAtom(threadRef.environmentId, threadRef.threadId)
-      : NO_FAMILY_ATOM,
+  const shellLive = isThreadRouteSnapshotAuthoritative(
+    useEnvironmentShellStatus(threadRef.environmentId),
   );
-  const familyRead = shell === null ? threadFamilyRead(familyResult) : "settled";
+  // The shell can leave a step out, so only the thread's family says whether it is gone.
+  const missing = shellLive && shell === null;
+  useOpenThreadFamily(threadRef, missing);
+  const family = useEnvironmentQuery(
+    missing ? threadFamilies.familyAtom(threadRef.environmentId, threadRef.threadId) : null,
+  );
   const poppedOut = useThreadPopout(threadRef) !== undefined;
   const openFull = () => openThreadPage(threadRef);
   // The diff panel and the terminal drawer belong to the full thread view, so both lead there.
@@ -84,13 +83,20 @@ function ConnectedWorkflowThreadPane({ threadRef }: { readonly threadRef: Scoped
     openToolDiff: openFull,
     runShellCommand: openFull,
   };
+  // So does the side panel: a subagent or folder opened in it would stay out of sight here.
+  const showPanel = useEffectEvent(openFull);
+  const { environmentId, threadId } = threadRef;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this thread's page with the panel store while the run shows the thread
+  useEffect(() => {
+    // A popped-out thread shows its own panel.
+    if (poppedOut) return;
+    return showPanelOnPage({ environmentId, threadId }, () => showPanel());
+  }, [environmentId, poppedOut, threadId]);
   if (poppedOut) return <PoppedOutThreadState threadRef={threadRef} />;
   return shell === null ? (
-    familyRead === "failed" ? (
+    family.error !== null ? (
       <div className="flex items-center gap-2 p-3 text-xs text-muted-foreground" role="status">
-        <span>
-          <T>Could not load this thread</T>
-        </span>
+        <span>{family.error}</span>
         <button
           type="button"
           className="cursor-pointer underline hover:text-foreground"
@@ -103,7 +109,7 @@ function ConnectedWorkflowThreadPane({ threadRef }: { readonly threadRef: Scoped
       </div>
     ) : (
       <p className="p-3 text-xs text-muted-foreground" role="status">
-        {snapshotLoaded && familyRead !== "pending"
+        {family.isSuccess && !family.isPending
           ? gt`This thread is no longer there.`
           : gt`Loading the thread…`}
       </p>

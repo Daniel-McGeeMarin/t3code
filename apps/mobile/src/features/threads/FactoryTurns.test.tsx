@@ -27,7 +27,7 @@ vi.mock("react-native", () => ({
   View: Slot,
 }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({}) }));
-vi.mock("@t3tools/contracts", () => ({ MessageId: { make: (id: string) => id } }));
+vi.mock("@t3tools/contracts/baseSchemas", () => ({ MessageId: { make: (id: string) => id } }));
 vi.mock("@t3tools/client-runtime/environment", () => ({ scopedThreadKey: vi.fn() }));
 vi.mock("@t3tools/client-runtime/state/factory-board", () => ({
   activeTurn: () => null,
@@ -93,7 +93,9 @@ vi.mock("./factoryRun", () => ({
   runLabel: () => "Done",
   turnDestination: () => null,
 }));
-vi.mock("./threadMessageJump", () => ({ requestThreadMessageJump: vi.fn() }));
+vi.mock("@t3tools/client-runtime/thread-message-jump", () => ({
+  requestThreadMessageJump: vi.fn(),
+}));
 vi.mock("./useFactoryAction", () => ({ useFactoryAction: () => ({ submit: vi.fn() }) }));
 vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThread: () => vi.fn() }));
 vi.mock("./use-visible-second-clock", () => ({ useVisibleSecondClock: () => 0 }));

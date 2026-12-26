@@ -2,7 +2,8 @@
 import { RegistryContext } from "@effect/atom-react";
 import type { FocusServer } from "@t3tools/client-runtime/state/focus";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { DEFAULT_SERVER_SETTINGS, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
@@ -73,7 +74,7 @@ vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (target: { run: (value: unknown) => unknown }) => (value: unknown) =>
     target.run(value),
 }));
-vi.mock("../settings/scheduledTaskDraft", () => ({
+vi.mock("@t3tools/client-runtime/scheduled-task-model", () => ({
   scheduledTaskDefaultModel: () => ({ instanceId: "codex", model: "model-1" }),
 }));
 

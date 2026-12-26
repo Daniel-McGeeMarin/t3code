@@ -10,7 +10,8 @@ import {
   type GraphIndex,
   type Task,
 } from "@t3tools/client-runtime/state/task-graph";
-import type { FactoryGraphResponse, ScopedThreadRef } from "@t3tools/contracts";
+import type { FactoryGraphResponse } from "@t3tools/contracts/factory";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { useFactoryLineup } from "../../../hooks/useFactoryRoster";
 import { useEffect, useMemo, useState } from "react";
 import { useStableCallback } from "../../../hooks/useStableCallback";

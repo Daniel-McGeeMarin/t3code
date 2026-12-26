@@ -5,11 +5,11 @@ import {
   SPEECH_STREAM_MAX_CHUNK_BYTES,
   type CloudSpeechModelId,
   type CloudSpeechProvider,
-  type SpeechAudioEncoding,
   SpeechStreamEvent,
+  type SpeechAudioEncoding,
   type SpeechStreamText,
   type SpeechTranscriptionOptions,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/speech";
 import * as Schema from "effect/Schema";
 import { encodeSpeechPcm16 } from "@t3tools/shared/speech";
 

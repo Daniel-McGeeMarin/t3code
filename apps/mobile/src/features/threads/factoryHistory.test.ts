@@ -1,10 +1,6 @@
 import type { FocusLineupHistoryRow } from "@t3tools/client-runtime/state/focus";
-import {
-  EnvironmentId,
-  ThreadId,
-  type FactoryGraphNode,
-  type FactoryTaskSearchMatch,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type FactoryGraphNode, type FactoryTaskSearchMatch } from "@t3tools/contracts/factory";
 import { splitSearchText } from "@t3tools/shared/paletteSearch";
 import { describe, expect, it } from "vite-plus/test";
 

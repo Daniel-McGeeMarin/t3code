@@ -13,16 +13,18 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
-  ModelSelection,
-  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ProjectId,
-  ProviderInstanceId,
-  type ProviderOptionSelections,
   RunId,
-  type ServerSettings,
   ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { type ProviderOptionSelections } from "@t3tools/contracts/model";
+import {
+  type ServerSettings,
   resolveProjectProviderInstanceEnabled,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

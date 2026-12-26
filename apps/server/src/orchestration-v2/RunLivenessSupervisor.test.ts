@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vite-plus/test";
 import * as DateTime from "effect/DateTime";
-import type { OrchestrationV2ProviderTurn } from "@t3tools/contracts";
+import type { OrchestrationV2ProviderTurn } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderAdapterEvent } from "@t3tools/provider-core/server/ProviderAdapter";
 import { assessLiveness, RunLivenessSupervisor } from "./RunLivenessSupervisor.ts";
 import { terminalTurnAfterFailure } from "./RunExecutionService.ts";

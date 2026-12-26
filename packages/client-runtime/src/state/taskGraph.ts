@@ -1,6 +1,5 @@
 import {
   taskDomain,
-  type EnvironmentId,
   type FactoryGraphEdge,
   type FactoryGetTaskResult,
   type FactoryGraphNode,
@@ -8,9 +7,9 @@ import {
   type FactorySearchTasksInput,
   type FactorySearchTasksResult,
   type FactoryTaskSearchMatch,
-  type ProjectId,
   type TaskDomain,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import { type EnvironmentId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import { matchesFactoryTaskQuery } from "@t3tools/shared/factorySearch";
 import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
 import { mSource, msg, type M } from "gt-i18n";

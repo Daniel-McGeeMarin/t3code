@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";

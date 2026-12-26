@@ -4,8 +4,8 @@ import type {
   FactoryAgentRoleConfig,
   FactoryAgentRoutingConfig,
   FactoryProviderHealth,
-  ProviderOptionSelection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import type { ProviderOptionSelection } from "@t3tools/contracts/model";
 import { mSource, msg } from "gt-react";
 
 import type { MessageResolver } from "../../i18n/messages";

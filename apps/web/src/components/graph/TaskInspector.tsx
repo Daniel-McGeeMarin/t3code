@@ -22,9 +22,9 @@ import {
   type FactoryFounderOverride,
   type FactoryGraphEdge,
   type FactoryGraphReport,
-  type ProjectId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import { type ProjectId } from "@t3tools/contracts/baseSchemas";
+import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT, useMessages } from "gt-react";
 import {
   ArrowDownToLineIcon,

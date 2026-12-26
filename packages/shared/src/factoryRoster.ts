@@ -1,4 +1,4 @@
-import type { FactoryOpsStrip } from "@t3tools/contracts";
+import type { FactoryOpsStrip } from "@t3tools/contracts/factory";
 import { MAX_FACTORY_ROSTER_SIZE, type FactoryRosterSettings } from "@t3tools/contracts/settings";
 
 export function taskRosterKey(nodeId: string) {

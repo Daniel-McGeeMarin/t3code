@@ -7,7 +7,7 @@ import {
   type FocusRoster,
 } from "@t3tools/client-runtime/state/focus";
 import { landmark, phaseLabel, type Task } from "@t3tools/client-runtime/state/task-graph";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   BotIcon,
   CheckCheckIcon,

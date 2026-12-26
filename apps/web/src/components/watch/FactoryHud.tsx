@@ -12,12 +12,9 @@ import {
   taskTurnLabel,
 } from "@t3tools/client-runtime/state/factory-board";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type FactoryFounderOverride,
-  type FactoryTaskSnapshot,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type FactoryFounderOverride, type FactoryTaskSnapshot } from "@t3tools/contracts/factory";
 import { useGT } from "gt-react";
 import {
   BellOffIcon,

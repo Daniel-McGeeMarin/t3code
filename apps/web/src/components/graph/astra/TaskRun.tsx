@@ -14,14 +14,14 @@ import {
   type TaskRun,
 } from "@t3tools/client-runtime/state/factory-board";
 import { focusTime } from "@t3tools/client-runtime/state/focus";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   FactoryTaskSnapshot,
   FactoryTaskState,
   FactoryTurn,
   FactoryTurnEnding,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   CheckIcon,
   CircleDashedIcon,

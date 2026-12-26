@@ -1,12 +1,11 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   FactoryTaskState,
-  ThreadId,
   type FactoryBoard,
   type FactoryOpsStrip,
   type FactoryTaskSnapshot,
   type FactoryTurn,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
 import { describe, expect, it } from "vite-plus/test";
 import {
   activeEmergencies,

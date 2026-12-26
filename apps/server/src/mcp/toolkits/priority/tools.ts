@@ -1,8 +1,8 @@
 import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { Tool, Toolkit } from "effect/ai";

@@ -1,13 +1,12 @@
 import {
   incidentPhase,
   incidentVerdict,
-  type EnvironmentId,
   type FocusIncident,
   type FocusItem,
   type IncidentPhase,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import { type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
 import { itemIsFresh, type FocusServer } from "./focusServer.ts";
 

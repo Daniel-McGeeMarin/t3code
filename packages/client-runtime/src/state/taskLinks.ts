@@ -1,9 +1,5 @@
-import {
-  taskDomain,
-  type EnvironmentId,
-  type FactoryGraphResponse,
-  type TaskDomain,
-} from "@t3tools/contracts";
+import { taskDomain, type FactoryGraphResponse, type TaskDomain } from "@t3tools/contracts/factory";
+import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { taskMentionIds } from "@t3tools/shared/taskLinks";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";

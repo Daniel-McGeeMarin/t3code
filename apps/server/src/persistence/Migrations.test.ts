@@ -14,7 +14,8 @@ import * as Ref from "effect/Ref";
 import * as Logger from "effect/Logger";
 import * as Console from "effect/Console";
 import * as NodeUtil from "node:util";
-import { type DatabaseMigrationProgress as Progress, ThreadId, EventId } from "@t3tools/contracts";
+import type { DatabaseMigrationProgress as Progress } from "@t3tools/contracts/server";
+import { ThreadId, EventId } from "@t3tools/contracts/baseSchemas";
 import {
   databaseMigrationProgress,
   DATABASE_MIGRATION_PROGRESS_MESSAGE,
@@ -105,6 +106,9 @@ const seedPreviousFork = Effect.gen(function* () {
     created_at, updated_at, last_run_status, run_count
   ) VALUES ('task', 'Task', 'Run', 1, '{}', 'project', '{}', '{}', 'default', 'default',
     'user', 'web', '2026-12-16', '2026-12-16', 'idle', 0)`;
+  yield* sql`INSERT INTO orchestration_v2_projection_threads (
+    thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json
+  ) VALUES ('thread','project','Widget','codex','default','default','2026-12-16','2026-12-16','{}')`;
   yield* sql`INSERT INTO orchestration_v2_projection_turn_items (
     turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json
   ) VALUES ('widget', 'thread', 1024, 'dynamic_tool', 'completed', '2026-12-16', '{"toolName":"t3_widget_set"}')`;
@@ -144,7 +148,7 @@ describe("runMigrations", () => {
         yield* seedPreviousFork.pipe(Effect.provide(file));
         yield* checkDatabaseFile(filename);
         assert.deepStrictEqual(databaseMigrationHeads(filename), {
-          databaseMigration: 164,
+          databaseMigration: 185,
           databaseForkMigration: 10008,
         });
         const fresh = yield* runMigrations().pipe(
@@ -167,7 +171,7 @@ describe("runMigrations", () => {
               ([id]) => (id > 0 && id <= 144) || (id >= 10001 && id <= 10008),
             ),
           );
-          const expected = Array.from({ length: 29 }, (_, index) =>
+          const expected = Array.from({ length: BUILD_MIGRATION_HEAD - 135 }, (_, index) =>
             index < 9 ? -(136 + index) : 136 + index,
           );
           const { pending, preview } = yield* checkMigrations();
@@ -181,6 +185,7 @@ describe("runMigrations", () => {
             expected,
           );
           assert.isTrue(databaseMigrationProgress(steps[expected.indexOf(-139)]!)?.long);
+          assert.isTrue(databaseMigrationProgress(steps[expected.indexOf(185)]!)?.long);
           assert.deepStrictEqual(yield* history, migrationManifest);
           assert.deepStrictEqual(yield* schema, fresh);
           assert.deepStrictEqual(
@@ -233,7 +238,6 @@ describe("runMigrations", () => {
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations({ toMigrationInclusive: 144 });
         const before = yield* history;
         const threadId = ThreadId.make("linked-chat");
         const thread = makeThread(threadId, DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"));
@@ -293,7 +297,13 @@ describe("runMigrations", () => {
               Layer.merge(
                 EventStore.layer,
                 ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
-              ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" }))),
+              ).pipe(
+                Layer.provideMerge(
+                  Layer.effectDiscard(runMigrations({ toMigrationInclusive: 144 })).pipe(
+                    Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -465,6 +475,26 @@ describe("runMigrations", () => {
       const details = rows.map((row) => row.detail).join("\n");
       assert.include(details, "orchestration_v2_projection_provider_threads_native_id_idx");
       assert.include(details, "<expr>=?");
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("builds the latest authored message index past a malformed user message", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 183 });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES ('broken', 'thread-a', 'user', 0, '2026-01-01', '2026-01-01', 'not json')
+      `;
+
+      yield* runMigrations({ toMigrationInclusive: 184 });
+
+      const indexes = yield* sql`PRAGMA index_list(orchestration_v2_projection_messages)`;
+      assert.include(
+        indexes.map((index) => index.name),
+        "orchestration_v2_projection_messages_latest_authored_idx",
+      );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

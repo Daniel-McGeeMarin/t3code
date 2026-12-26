@@ -6,7 +6,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { ProjectId } from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { useNavigate } from "@tanstack/react-router";
 
 import {
@@ -125,7 +125,8 @@ export function useFactoryTaskDraftSend() {
     // Factory never used) moves into the chat's composer; only the way back to it does.
     useComposerDraftStore.setState((state) => {
       if (!(draftId in state.draftsByThreadKey)) return state;
-      const { [draftId]: _spent, ...draftsByThreadKey } = state.draftsByThreadKey;
+      const draftsByThreadKey = { ...state.draftsByThreadKey };
+      delete draftsByThreadKey[draftId];
       return { draftsByThreadKey };
     });
     store.markDraftThreadPromoting(draftId, threadRef);

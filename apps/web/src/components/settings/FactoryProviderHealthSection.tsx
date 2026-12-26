@@ -1,4 +1,4 @@
-import type { FactoryProviderHealth } from "@t3tools/contracts";
+import type { FactoryProviderHealth } from "@t3tools/contracts/factory";
 import { plural, part, T, useGT } from "gt-react";
 import { useState } from "react";
 

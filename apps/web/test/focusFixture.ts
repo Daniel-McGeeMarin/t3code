@@ -1,5 +1,5 @@
 import * as DateTime from "effect/DateTime";
-import type { FactoryOpsStrip, FocusItem } from "@t3tools/contracts";
+import type { FactoryOpsStrip, FocusItem } from "@t3tools/contracts/factory";
 import { ENVIRONMENT_ID as environmentId, threadWithHistory } from "./fakeEnvironment";
 
 export const focusTime = "2026-12-14T10:23:15.000Z";

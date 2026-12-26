@@ -1,6 +1,7 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- The native shelves are exercised with the existing DOM test harness.
 import { focusTime, type FocusLineupHistoryRow } from "@t3tools/client-runtime/state/focus";
-import { EnvironmentId, ThreadId, type FactoryGraphNode } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type FactoryGraphNode } from "@t3tools/contracts/factory";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";

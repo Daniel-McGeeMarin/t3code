@@ -7,7 +7,7 @@ import {
   watchStartedAt,
   type CustomerWatchItem,
 } from "@t3tools/client-runtime/state/war-room";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT, useMessages } from "gt-react";
 import { ShieldAlertIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";

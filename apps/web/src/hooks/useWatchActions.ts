@@ -6,11 +6,9 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  canDismissIncident,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { canDismissIncident } from "@t3tools/contracts/factory";
+import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT } from "gt-react";
 import { useRef, useState } from "react";
 import { toastManager } from "../components/ui/toast";

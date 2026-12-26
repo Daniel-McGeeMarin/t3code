@@ -1,32 +1,22 @@
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
-import { createMemoryHistory } from "@tanstack/react-router";
+import { AuthStandardClientScopes, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import {
-  AuthStandardClientScopes,
-  AuthOrchestrationReadScope,
-  EnvironmentId,
-  ProjectId,
-  WS_METHODS,
   type FactoryBoard,
   type FactoryLineupHistoryItem,
   type FactoryTurn,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
 import { DEFAULT_KEYBINDINGS, compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
-import {
-  DEFAULT_CLIENT_SETTINGS,
-  ServerSettingsError,
-  type ServerSettings,
-} from "@t3tools/contracts/settings";
+import { ServerSettingsError, type ServerSettings } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { AppRoot } from "~/AppRoot";
 // The thread route loads ChatView lazily; its first transform would eat the test's timeout.
 import "~/components/ChatView";
 import { setSidebarFocus } from "~/hooks/useFocusPreference";
-import { __setClientSettingsForTests } from "~/hooks/useSettings";
-import { getRouter } from "~/router";
 import {
   answerRpc,
   dispatchedCommands,
@@ -61,6 +51,7 @@ import { graphApi, graphTask } from "../../test/graphFixture";
 import { openFocus } from "../../test/openFocus";
 import { WarRoomAllClear, WarRoomCoveragePill } from "./watch/WarRoom";
 import "~/index.css";
+import { openApp } from "../../test/openApp";
 
 // The socket is the only fake layer.
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
@@ -85,28 +76,19 @@ it("keeps custom thread shortcuts working after the composer takes focus", async
   ]);
   using _environment = installFakeEnvironment(threads, { keybindings });
   using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
   await page.viewport(1400, 900);
   const path = (id: string) => `/${ENVIRONMENT_ID}/${id}`;
-  const router = getRouter(createMemoryHistory({ initialEntries: [path(first.id)] }));
-  await router.load();
-  await using _app = await render(<AppRoot router={router} />, {
-    // AppRoot brings its own router.
-    router: false,
-  });
+  await using app = await openApp(path(first.id));
   const composer = page.getByTestId("composer-editor");
   await userEvent.click(composer);
   await userEvent.keyboard("{Control>}e{/Control}");
-  await vi.waitFor(() => expect(router.history.location.pathname).toBe(path(second.id)));
+  await vi.waitFor(() => expect(app.router.history.location.pathname).toBe(path(second.id)));
   await userEvent.click(composer);
   await userEvent.keyboard("{Control>}e{/Control}");
-  await vi.waitFor(() => expect(router.history.location.pathname).toBe(path(third.id)));
+  await vi.waitFor(() => expect(app.router.history.location.pathname).toBe(path(third.id)));
   await userEvent.click(composer);
   await userEvent.keyboard("{Control>}q{/Control}");
-  await vi.waitFor(() => expect(router.history.location.pathname).toBe(path(second.id)));
+  await vi.waitFor(() => expect(app.router.history.location.pathname).toBe(path(second.id)));
 
   const input = document.createElement("input");
   document.body.append(input);
@@ -115,7 +97,7 @@ it("keeps custom thread shortcuts working after the composer takes focus", async
     input.setAttribute(attribute, attribute === "data-terminal-owner" ? "drawer" : "");
     input.focus();
     await userEvent.keyboard("{Control>}e{/Control}");
-    expect(router.history.location.pathname).toBe(path(second.id));
+    expect(app.router.history.location.pathname).toBe(path(second.id));
     input.removeAttribute(attribute);
   }
 
@@ -123,7 +105,7 @@ it("keeps custom thread shortcuts working after the composer takes focus", async
   input.addEventListener("keydown", (event) => event.stopPropagation());
   input.focus();
   await userEvent.keyboard("{Meta>}1{/Meta}");
-  expect(router.history.location.pathname).toBe(path(second.id));
+  expect(app.router.history.location.pathname).toBe(path(second.id));
 });
 
 const environmentId = ENVIRONMENT_ID;

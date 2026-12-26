@@ -1,4 +1,5 @@
-import { type EnvironmentId, type FactoryOpsAction } from "@t3tools/contracts";
+import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type FactoryOpsAction } from "@t3tools/contracts/factory";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";

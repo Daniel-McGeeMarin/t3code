@@ -23,14 +23,14 @@ import {
   type CustomerWatchItem,
   type WatchHealth,
 } from "@t3tools/client-runtime/state/war-room";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationOperateScope,
   canDismissIncident,
   type FactoryTaskSnapshot,
   type FocusItem,
   type IncidentPhase,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react-native";
 import { useState, type ReactNode } from "react";

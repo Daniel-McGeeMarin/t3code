@@ -4,7 +4,7 @@ import type {
   FactoryOpsStrip,
   FocusIncident,
   FactoryGraphAction,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
 import { ENVIRONMENT_ID as environmentId } from "./fakeEnvironment";
 import { data, choice, focusTime, threads } from "./focusFixture";
 

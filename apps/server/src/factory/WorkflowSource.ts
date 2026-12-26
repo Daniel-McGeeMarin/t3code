@@ -1,4 +1,4 @@
-import type { WorkflowQuestion } from "@t3tools/contracts";
+import type { WorkflowQuestion } from "@t3tools/contracts/workflow";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";

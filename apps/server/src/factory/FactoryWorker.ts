@@ -1,6 +1,6 @@
 import * as FactoryPullRunner from "./FactoryPullRunner.ts";
 import { FactoryAuthority } from "./FactoryAuthority.ts";
-import { CommandId, type EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { CommandId, type EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";

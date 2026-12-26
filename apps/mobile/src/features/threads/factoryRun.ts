@@ -9,13 +9,13 @@ import {
 import { orderServersForSharedTasks, type FocusServer } from "@t3tools/client-runtime/state/focus";
 import {
   taskDomain,
-  type EnvironmentId,
   type FactoryGraphNode,
   type FactoryGraphResponse,
   type FactoryTaskSnapshot,
   type FactoryTurn,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 
 export type FactoryRun = Pick<FactoryTaskSnapshot, "id" | "title"> &
   Partial<Omit<FactoryTaskSnapshot, "revision" | "priority">>;

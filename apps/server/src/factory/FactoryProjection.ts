@@ -1,13 +1,12 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
-  ThreadId,
   taskDomain,
   type FactoryDeliveryProjection,
   type FactoryHealth,
   type FactoryTaskSnapshot,
   type FactoryBoard,
   type FactoryGraphNode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { API, FactoryClient, Task, GraphNode as Node, Board, Graph } from "./FactoryClient.ts";

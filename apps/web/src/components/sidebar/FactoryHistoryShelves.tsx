@@ -9,7 +9,8 @@ import {
 } from "@t3tools/client-runtime/state/factory-board";
 import { focusTime, type FocusLineupHistoryRow } from "@t3tools/client-runtime/state/focus";
 import { landmark } from "@t3tools/client-runtime/state/task-graph";
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   rankLineupHistory,
   splitFactoryTaskSearchResults,

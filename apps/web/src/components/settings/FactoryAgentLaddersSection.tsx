@@ -1,11 +1,8 @@
-import type {
-  EnvironmentId,
-  FactoryAgentEntry,
-  FactoryAgentRoutingConfig,
-  ProviderInstanceId,
-  ServerProvider,
-  UnifiedSettings,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { FactoryAgentEntry, FactoryAgentRoutingConfig } from "@t3tools/contracts/factory";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { ArrowDownIcon, ArrowUpIcon, PlusIcon, SearchIcon, Trash2Icon } from "lucide-react";
 import { T, useGT } from "gt-react";
 import { useState } from "react";

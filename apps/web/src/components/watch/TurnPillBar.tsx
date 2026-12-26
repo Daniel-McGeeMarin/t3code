@@ -8,7 +8,9 @@ import {
   waitLabel,
   type TaskRun,
 } from "@t3tools/client-runtime/state/factory-board";
-import type { EnvironmentId, FactoryWaitFor, ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { FactoryWaitFor } from "@t3tools/contracts/factory";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { ChevronDownIcon, TriangleAlertIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "../../lib/utils";

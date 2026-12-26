@@ -1,4 +1,5 @@
-import { EnvironmentId, ThreadId, type FactoryOpsAction, type FocusItem } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type FactoryOpsAction, type FocusItem } from "@t3tools/contracts/factory";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { act, useLayoutEffect } from "react";

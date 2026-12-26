@@ -3,7 +3,7 @@ import {
   receiveTaskPage,
   taskPageRequest,
 } from "@t3tools/client-runtime/state/task-graph";
-import type { FactorySearchTasksInput } from "@t3tools/contracts";
+import type { FactorySearchTasksInput } from "@t3tools/contracts/factory";
 import { useState } from "react";
 import { focusEnvironment } from "../state/focus";
 import { useEnvironmentQuery } from "../state/query";

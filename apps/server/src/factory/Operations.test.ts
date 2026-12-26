@@ -12,18 +12,19 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
-  ProviderInstanceId,
-  ProviderDriverKind,
   RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import {
   FactoryOpsStrip,
   FactoryGraphResponse,
   FactorySearchTasksResult,
   FactoryGraphAction,
   incidentPhase,
-  ThreadId,
   type FocusItem,
-  type WorkflowQuestion,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import { type WorkflowQuestion } from "@t3tools/contracts/workflow";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

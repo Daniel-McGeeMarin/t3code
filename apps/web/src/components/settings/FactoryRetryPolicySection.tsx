@@ -1,4 +1,4 @@
-import type { FactoryAgentRetryPolicy } from "@t3tools/contracts";
+import type { FactoryAgentRetryPolicy } from "@t3tools/contracts/factory";
 import { PlusIcon, XIcon } from "lucide-react";
 import { T, useGT } from "gt-react";
 

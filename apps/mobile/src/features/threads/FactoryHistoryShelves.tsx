@@ -8,7 +8,7 @@ import {
   type FactoryLogFilter,
 } from "@t3tools/client-runtime/state/factory-board";
 import { focusTime, type FocusLineupHistoryRow } from "@t3tools/client-runtime/state/focus";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { SearchRange } from "@t3tools/shared/paletteSearch";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Pressable, View } from "react-native";

@@ -8,12 +8,10 @@ import {
   mergeTaskPages,
   type GraphIndex,
 } from "@t3tools/client-runtime/state/task-graph";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type FactoryGraphResponse,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type FactoryGraphResponse } from "@t3tools/contracts/factory";
+import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT } from "gt-react";
 import { LoaderCircleIcon, XIcon } from "lucide-react";
 import { useMemo, useState } from "react";

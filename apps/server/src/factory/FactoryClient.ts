@@ -1,5 +1,12 @@
-import { FactoryAgentConfigSnapshot, type FactoryAgentRoutingConfig } from "@t3tools/contracts";
-import type { FactoryEmergencyPhase, FactoryTurnEnding, FactoryWaitFor } from "@t3tools/contracts";
+import {
+  FactoryAgentConfigSnapshot,
+  type FactoryAgentRoutingConfig,
+} from "@t3tools/contracts/factory";
+import type {
+  FactoryEmergencyPhase,
+  FactoryTurnEnding,
+  FactoryWaitFor,
+} from "@t3tools/contracts/factory";
 import * as Effect from "effect/Effect";
 import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest } from "effect/http";
 import * as Latch from "effect/Latch";

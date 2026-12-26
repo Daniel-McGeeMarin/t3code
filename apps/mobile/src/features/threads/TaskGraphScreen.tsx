@@ -42,14 +42,9 @@ import {
   type Task,
   type TaskNesting,
 } from "@t3tools/client-runtime/state/task-graph";
-import {
-  AuthOrchestrationOperateScope,
-  taskDomain,
-  type EnvironmentId,
-  type FactoryGraphAction,
-  type ProjectId,
-  type TaskDomain,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { taskDomain, type FactoryGraphAction, type TaskDomain } from "@t3tools/contracts/factory";
+import { type EnvironmentId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import { useGT, useMessages } from "gt-react-native";
 import { rankTaskPickerItems } from "@t3tools/shared/factorySearch";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -1146,7 +1141,7 @@ function NativeInspector({
           actions.open({
             environmentId:
               (node.origin?.environmentId as EnvironmentId | undefined) ?? environmentId,
-            threadId: node.origin?.threadId as import("@t3tools/contracts").ThreadId,
+            threadId: node.origin?.threadId as import("@t3tools/contracts/baseSchemas").ThreadId,
           })
         }
       />

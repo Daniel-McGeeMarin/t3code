@@ -1,11 +1,8 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import {
-  MessageId,
-  type EnvironmentId,
-  type FactoryTaskSearchMatch,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { MessageId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type FactoryTaskSearchMatch } from "@t3tools/contracts/factory";
+import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { FactorySearchHint } from "@t3tools/shared/factorySearch";
 import { useState } from "react";
 import { cn } from "../../../lib/utils";

@@ -1,6 +1,6 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   FactoryBoard,
   FactoryDeliveryPhase,
   FactoryFounderOverride,
@@ -14,8 +14,8 @@ import type {
   FactoryTurnEnding,
   FactoryTurnRole,
   FactoryWaitFor,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { threadKey } from "./entities.ts";
 import type { FocusServer } from "./focusServer.ts";
 import { watchClock } from "./warRoom.ts";

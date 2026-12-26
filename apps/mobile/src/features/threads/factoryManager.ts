@@ -5,7 +5,7 @@ import {
   type FactoryTaskEntry,
   type FocusServer,
 } from "@t3tools/client-runtime/state/focus";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { FactoryManagerThreadSetting } from "@t3tools/contracts/settings";
 import type { MenuAction } from "@react-native-menu/menu";
 import { mSource, msg } from "gt-react-native";

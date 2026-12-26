@@ -8,11 +8,8 @@ import type {
   ProviderMaintenanceCapabilities,
   ProviderMaintenanceCommandAction,
 } from "@t3tools/provider-core/server/maintenance";
-import {
-  ProviderDriverKind,
-  type ServerProvider,
-  type ServerProviderVersionAdvisory,
-} from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider, ServerProviderVersionAdvisory } from "@t3tools/contracts/server";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import { compareSemverVersions, satisfiesSemverRange } from "@t3tools/shared/semver";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -1133,18 +1130,14 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
     ].join("\0");
     if (!(yield* isNpmGlobalPrefixWritable(npmPrefix, context.platform))) {
       const manualArgs =
-        context.platform === "win32"
-          ? ["npm", ...updateArgs]
-          : ["sudo", "npm", ...updateArgs];
+        context.platform === "win32" ? ["npm", ...updateArgs] : ["sudo", "npm", ...updateArgs];
       return {
         ...makeManualOnlyProviderMaintenanceCapabilities({
           provider: definition.provider,
           packageName,
           installPath: context.realCommandPath,
           lookupLatestVersion,
-          manualCommand: manualArgs
-            .map((arg) => quoteShellWord(arg, context.platform))
-            .join(" "),
+          manualCommand: manualArgs.map((arg) => quoteShellWord(arg, context.platform)).join(" "),
         }),
         latestVersionCacheKey,
       };
@@ -1246,6 +1239,7 @@ export const resolveHomebrewProviderMaintenance = Effect.fn("resolveHomebrewProv
       // does first. Every keg of this brew shares the one update lock, hence the one key.
       refreshLatestVersionSource: {
         key: ["homebrew-update", brewPath].join("\0"),
+        lockKey: HOMEBREW_UPDATE_LOCK_KEY,
         run: Effect.gen(function* () {
           // Brew reports the opt-out itself, since brew.env can set it too.
           const config = yield* runProbe(brewPath, ["config"], context.env);

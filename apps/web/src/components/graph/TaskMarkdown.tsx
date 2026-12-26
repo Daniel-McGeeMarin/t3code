@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { lazy, Suspense } from "react";
 
 const ChatMarkdown = lazy(() => import("../ChatMarkdown"));

@@ -1,10 +1,9 @@
 import {
   DEFAULT_FACTORY_ROSTER_SETTINGS,
-  EnvironmentId,
-  type FactoryGraphActionResult,
-  type FactoryOpsStrip,
   type FactoryRosterSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type FactoryGraphActionResult, type FactoryOpsStrip } from "@t3tools/contracts/factory";
 import {
   addToRoster,
   pinToQueueTop,

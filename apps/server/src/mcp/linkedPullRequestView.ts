@@ -1,4 +1,4 @@
-import type { ThreadLinkedPullRequest } from "@t3tools/contracts";
+import type { ThreadLinkedPullRequest } from "@t3tools/contracts/threadPullRequest";
 
 /** Read-side compatibility for threads written before the explicit link was promoted. */
 export function linkedPullRequestForView(input: {

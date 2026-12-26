@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { taskRing, type TaskRun } from "@t3tools/client-runtime/state/factory-board";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useEffect } from "react";
 import { View } from "react-native";
 import Animated, {

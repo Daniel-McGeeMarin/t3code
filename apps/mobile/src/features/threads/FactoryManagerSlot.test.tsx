@@ -1,7 +1,7 @@
 // oxlint-disable t3code/no-mock-soup-in-tests -- The native slot is exercised with the existing DOM test harness.
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { makeThreadShellFixture } from "../../test-fixtures";

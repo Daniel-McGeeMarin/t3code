@@ -1,11 +1,11 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   FactoryAgentConfigSnapshot,
   FactoryAgentRoutingConfig,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { useBlocker, useNavigate } from "@tanstack/react-router";
 import { plural, part, T, useGT, useMessages } from "gt-react";
 import { type ReactNode, useContext, useState } from "react";

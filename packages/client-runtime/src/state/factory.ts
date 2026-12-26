@@ -1,7 +1,5 @@
 import {
   DecisionHits,
-  EnvironmentAuthInvalidError,
-  type EnvironmentId,
   FactoryCapsule,
   FactoryGraphResponse,
   FactoryGraphReport,
@@ -14,10 +12,11 @@ import {
   type FactoryOpsAction,
   FactoryOpsActionResult,
   FactoryOpsStrip,
-  type ServerConfig,
-  type OrchestrationV2ShellSnapshot,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import { EnvironmentAuthInvalidError } from "@t3tools/contracts/environmentHttp";
+import { type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type ServerConfig } from "@t3tools/contracts/server";
+import { type OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

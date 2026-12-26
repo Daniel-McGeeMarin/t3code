@@ -1,6 +1,6 @@
 // oxlint-disable t3code/no-untranslated-copy -- Astra graph uses English copy.
 import { overrideMutations } from "@t3tools/client-runtime/state/factory-board";
-import type { FactoryFounderOverride, FactoryGraphAction } from "@t3tools/contracts";
+import type { FactoryFounderOverride, FactoryGraphAction } from "@t3tools/contracts/factory";
 import { CheckIcon, ShieldAlertIcon, XIcon } from "lucide-react";
 import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";

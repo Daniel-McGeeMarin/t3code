@@ -1,5 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
-import type { FactoryTaskSnapshot } from "@t3tools/contracts";
+import type { FactoryTaskSnapshot } from "@t3tools/contracts/factory";
 import {
   deliveryPrLink,
   evictionAction,

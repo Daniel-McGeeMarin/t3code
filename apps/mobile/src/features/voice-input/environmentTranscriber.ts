@@ -7,7 +7,7 @@ import {
   type VoiceStreamingSession,
   type VoiceTranscriber,
 } from "@t3tools/client-runtime/voice-input";
-import type { SpeechPcm } from "@t3tools/shared/speech";
+import type { SpeechUpload } from "@t3tools/shared/speech";
 
 export type LiveEnvironmentStream = {
   readonly locale: string;
@@ -21,8 +21,9 @@ export function createEnvironmentTranscriber(input: {
   readonly prepare: (signal: AbortSignal) => Promise<string>;
   readonly openStream?: (signal: AbortSignal) => Promise<LiveEnvironmentStream | null>;
   readonly bindPcmConsumer?: (consumer: ((pcm16: Uint8Array) => void) | null) => void;
+  readonly readM4a?: ((path: string) => Promise<Uint8Array>) | undefined;
   readonly decode: (uri: string) => Promise<Uint8Array>;
-  readonly upload: (pcm: SpeechPcm, signal: AbortSignal) => Promise<string>;
+  readonly upload: (pcm: SpeechUpload, signal: AbortSignal) => Promise<string>;
 }): VoiceTranscriber {
   function check(signal: AbortSignal) {
     throwIfVoiceTranscriptionAborted(signal);
@@ -88,15 +89,19 @@ export function createEnvironmentTranscriber(input: {
           await ready;
           check(transcribeSignal);
           detach();
-          const decoded = await input.decode(uri);
+          const m4a = uri.endsWith(".m4a") ? input.readM4a : undefined;
+          const decoded = await (m4a ?? input.decode)(uri);
           check(transcribeSignal);
-          if (!decoded.length || decoded.length % 2) {
+          if (!decoded.length || (!m4a && decoded.length % 2)) {
             throw new VoiceTranscriptionError({
               code: "transcription-failed",
               ...translatableMessage(msg("This recording couldn’t be read. Try recording again.")),
             });
           }
-          const text = await input.upload({ s16le: decoded }, transcribeSignal);
+          const text = await input.upload(
+            m4a ? { m4a: decoded } : { s16le: decoded },
+            transcribeSignal,
+          );
           check(transcribeSignal);
           return text;
         },

@@ -2,7 +2,7 @@
 import { RegistryContext } from "@effect/atom-react";
 import { FocusRequestError } from "@t3tools/client-runtime/state/factory";
 import type { FocusServer } from "@t3tools/client-runtime/state/focus";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { MAX_FACTORY_ROSTER_SIZE } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";

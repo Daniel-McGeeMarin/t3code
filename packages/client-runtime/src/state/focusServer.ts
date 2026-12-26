@@ -1,4 +1,5 @@
-import type { EnvironmentId, FactoryOpsStrip, FocusItem, FocusSlot } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { FactoryOpsStrip, FocusItem, FocusSlot } from "@t3tools/contracts/factory";
 
 export interface FocusServer {
   readonly environmentId: EnvironmentId;

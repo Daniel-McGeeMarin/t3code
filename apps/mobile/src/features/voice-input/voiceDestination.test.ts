@@ -1,5 +1,5 @@
-import { EnvironmentId } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
@@ -47,7 +47,7 @@ vi.mock("../../connection/runtime", async () => ({
 }));
 vi.mock("../../state/presentation", async () => {
   const { Atom } = await import("effect/reactivity");
-  const { EnvironmentId } = await import("@t3tools/contracts");
+  const { EnvironmentId } = await import("@t3tools/contracts/baseSchemas");
   return {
     connectedEnvironmentIdsAtom: Atom.make<ReadonlyArray<EnvironmentId>>([
       EnvironmentId.make("my-server"),

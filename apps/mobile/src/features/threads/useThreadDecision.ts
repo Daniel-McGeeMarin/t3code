@@ -8,7 +8,7 @@ import {
   DECISION_NOTE_MAX_LENGTH,
   type FactoryOpsAction,
   type FocusItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
 import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
 

@@ -6,7 +6,7 @@ import {
 } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { matchTaskProject } from "@t3tools/client-runtime/state/task-graph";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import { AtomRegistry } from "effect/reactivity";
 import { getMessages } from "gt-react";

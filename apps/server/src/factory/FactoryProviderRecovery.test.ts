@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
-import { type OrchestrationV2Command, ThreadId } from "@t3tools/contracts";
+import { type OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";

@@ -1,18 +1,22 @@
 import {
   CommandId,
   EnvironmentId,
-  DEFAULT_MODEL,
   MessageId,
-  ModelSelection,
   ProjectId,
-  ProviderInstanceId,
   ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_MODEL } from "@t3tools/contracts/model";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
   taskDomain,
-  resolveProjectProviderInstanceEnabled,
-  type ServerSettings,
   type FactoryGraphAction,
   type FactoryGraphActionResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import {
+  resolveProjectProviderInstanceEnabled,
+  type ServerSettings,
+} from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Effect from "effect/Effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -675,7 +679,8 @@ export const make = Effect.fn("GraphActions.make")(function* (
           AND json_extract(payload_json,'$.settledOverride') IS NOT 'settled'
           AND json_extract(payload_json,'$.settledAt') IS NULL`;
         if (open)
-          yield* threads.settleThread({
+          yield* threads.closeThread({
+            action: "settle",
             commandId: CommandId.make(ref + ":settle"),
             threadId: ThreadId.make(previous.thread_id),
             byOwnAgent: false,

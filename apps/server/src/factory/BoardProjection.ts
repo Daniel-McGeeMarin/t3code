@@ -1,13 +1,14 @@
-import { incidentVerdict, isIncidentClosed, ThreadId } from "@t3tools/contracts";
+import { incidentVerdict, isIncidentClosed } from "@t3tools/contracts/factory";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   FactoryOpsStrip,
   FocusFreshness,
   FocusIncident,
   FocusItem,
   FocusSlot,
   FocusSource,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
 import { sha256Hex } from "@t3tools/shared/sha256";
 import * as Schema from "effect/Schema";
 import type { FactoryNode, Snapshot } from "./FactoryProjection.ts";

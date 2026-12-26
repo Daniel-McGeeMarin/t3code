@@ -1,15 +1,13 @@
 import {
   DEFAULT_FACTORY_ROSTER_SETTINGS,
   type FactoryManagerThreadSetting,
-  FocusSource,
-  hasChangeSummary,
-  isIncidentClosed,
   MAX_FACTORY_ROSTER_SIZE,
   MIN_FACTORY_ROSTER_SIZE,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
+import { FocusSource, hasChangeSummary, isIncidentClosed } from "@t3tools/contracts/factory";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { FactoryRosterSettings } from "@t3tools/contracts/settings";
 import type {
-  EnvironmentId,
-  FactoryRosterSettings,
   FactoryGraphNode,
   FactoryTaskSnapshot,
   FactoryLineupHistoryItem,
@@ -19,11 +17,9 @@ import type {
   FocusSlot,
   FocusStage,
   FocusTask,
-  ProjectId,
-  ScopedThreadRef,
   TaskDomain,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isUnexpectedlyBlockedTask } from "@t3tools/shared/factoryBlocked";
 import {
   addToRoster,

@@ -5,7 +5,7 @@ import { unified } from "unified";
 
 import { parseTaskLinkHref, TASK_LINK_PROTOCOL } from "./appLinks.ts";
 import { markdownLinkLabel } from "./markdownLinks.ts";
-import { scanRawHtmlAnchors } from "./markdownHast.ts";
+import { scanRawHtmlAnchors } from "./markdownRawHtmlAnchors.ts";
 
 export { parseTaskLinkHref };
 

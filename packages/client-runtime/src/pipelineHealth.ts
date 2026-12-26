@@ -1,4 +1,5 @@
-import type { EnvironmentId, PipelineHealth } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PipelineHealth } from "@t3tools/contracts/factory";
 import * as Schema from "effect/Schema";
 import type { FocusServer } from "./state/focus.ts";
 

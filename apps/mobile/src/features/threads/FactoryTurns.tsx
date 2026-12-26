@@ -19,7 +19,8 @@ import {
 } from "@t3tools/client-runtime/state/factory-board";
 import { focusTime } from "@t3tools/client-runtime/state/focus";
 import { watchClock } from "@t3tools/client-runtime/state/war-room";
-import { MessageId, type ScopedThreadRef } from "@t3tools/contracts";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
+import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigation } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
@@ -42,7 +43,7 @@ import {
   type FactoryRun,
   type LocatedRun,
 } from "./factoryRun";
-import { requestThreadMessageJump } from "./threadMessageJump";
+import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { useFactoryAction } from "./useFactoryAction";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useVisibleSecondClock } from "./use-visible-second-clock";

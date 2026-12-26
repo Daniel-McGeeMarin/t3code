@@ -2,17 +2,16 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useThreadMessageJump } from "../../../lib/threadMessageJump";
 import { TurnPillBar } from "../../watch/TurnPillBar";
 import { graphIndex, type Task } from "@t3tools/client-runtime/state/task-graph";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
-  ThreadId,
   type FactoryGraphAction,
   type FactoryGraphResponse,
   type FactoryHealth,
   type FactoryTaskSearchMatch,
   type FactoryTaskSnapshot,
   type FactoryTurn,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";

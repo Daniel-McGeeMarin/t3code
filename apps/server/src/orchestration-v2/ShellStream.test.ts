@@ -1,16 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
-import type {
-  ApplicationStoredEvent,
-  OrchestrationV2ShellSnapshot,
-  OrchestrationV2ShellStreamItem,
-  OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import type { ApplicationStoredEvent } from "@t3tools/contracts/applicationEvent";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2ThreadShell,
   OrchestrationV2ShellStreamItem as ShellStreamItemSchema,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -517,31 +514,45 @@ describe("omitOlderSettledShells", () => {
         });
         const old = row("old", 30);
         const moved = row("thread:import:moved", 35);
-        const all = [...newest, old, moved, remoteParent, remoteChildParent, idleChild];
-        const { snapshot } = yield* loadSubscriberShellSnapshot({
-          sql,
-          listShellIndex: Effect.succeed(
-            all.map((thread) => ({
-              ...thread,
-              pinnedAt: null,
-              snoozedUntil: null,
-              mayBeLive: false,
-              hasRemoteTasks: thread.id.startsWith("remote-"),
-            })),
-          ),
-          readThreads: (threadIds) =>
-            Effect.succeed(
-              Effect.succeed({
-                schemaVersion: 1,
-                snapshotSequence: 0,
-                threads: all.filter((thread) => threadIds?.includes(thread.id) ?? true),
-                archivedThreads: [],
-              }),
+        // Hidden from thread lists: neither counted nor among the 25 newest.
+        const step = (id: string, settledDaysAgo: number) =>
+          row(id, settledDaysAgo, {
+            lineage: {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: ThreadId.make(id),
+              workflowStep: true,
+            },
+          });
+        // "late-step" is newer than the 25th listed thread, but not among the 25 newest settled.
+        const steps = [step("new-step", 0), step("late-step", 2.35), step("old-step", 30)];
+        const all = [...newest, ...steps, old, moved, remoteParent, remoteChildParent, idleChild];
+        const load = (omitIdleSubagents: boolean) =>
+          loadSubscriberShellSnapshot({
+            sql,
+            listShellIndex: Effect.succeed(
+              all.map((thread) => ({
+                ...thread,
+                pinnedAt: null,
+                snoozedUntil: null,
+                mayBeLive: false,
+                hasRemoteTasks: thread.id.startsWith("remote-"),
+              })),
             ),
-          listProjects: Effect.succeed([]),
-          latestSequence: Effect.succeed(0),
-          options: { omitIdleSubagents: true, omitOlderSettled: true },
-        });
+            readThreads: (threadIds) =>
+              Effect.succeed(
+                Effect.succeed({
+                  schemaVersion: 1,
+                  snapshotSequence: 0,
+                  threads: all.filter((thread) => threadIds?.includes(thread.id) ?? true),
+                  archivedThreads: [],
+                }),
+              ),
+            listProjects: Effect.succeed([]),
+            latestSequence: Effect.succeed(0),
+            options: { omitIdleSubagents, omitOlderSettled: true },
+          });
+        const { snapshot } = yield* load(true);
         expect(snapshot.threads.map((thread) => thread.id)).toEqual([
           ...newest.map((thread) => thread.id),
           "thread:import:moved",
@@ -549,6 +560,15 @@ describe("omitOlderSettledShells", () => {
           "remote-child-parent",
         ]);
         expect(snapshot.olderSettled?.counts).toEqual([{ projectId: "project-a", count: 3 }]);
+        const unfiltered = yield* load(false);
+        expect(unfiltered.snapshot.threads.map((thread) => thread.id)).toEqual([
+          ...newest.map((thread) => thread.id),
+          "new-step",
+          "thread:import:moved",
+          "remote-parent",
+          "remote-child-parent",
+          "idle-child",
+        ]);
         // Trimming full shells, as the HTTP snapshot does, keeps the same rows.
         expect(omit(all).threads.map((thread) => thread.id)).toContain("thread:import:moved");
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
@@ -749,7 +769,7 @@ describe("dedupeShellEnrichment", () => {
   const marked = { ...initial, resolvedRepositoryIdentityRoots: [project.workspaceRoot] };
 
   it.effect(
-    "keeps initial/resume resolution and real changes but drops sequence-only repeats",
+    "keeps initial/resume resolution and real changes but drops repeats, even split across frames",
     () =>
       Effect.gen(function* () {
         const repeated = {
@@ -760,6 +780,11 @@ describe("dedupeShellEnrichment", () => {
           ...repeated,
           resolvedRepositoryIdentityRoots: [project.workspaceRoot, "/workspace/b"],
         };
+        const splitRepeat = {
+          ...progressed,
+          resolvedRepositoryIdentityRoots: ["/workspace/b"],
+          snapshot: { ...progressed.snapshot, projects: [] },
+        };
         const changed = {
           ...progressed,
           snapshot: { ...progressed.snapshot, projects: [{ ...project, title: "Renamed" }] },
@@ -769,6 +794,8 @@ describe("dedupeShellEnrichment", () => {
           marked,
           repeated,
           progressed,
+          splitRepeat,
+          repeated,
           changed,
           changed,
         ).pipe(dedupeShellEnrichment, Stream.runCollect);

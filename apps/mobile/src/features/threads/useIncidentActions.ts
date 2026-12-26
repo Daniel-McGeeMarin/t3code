@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { CustomerWatchItem } from "@t3tools/client-runtime/state/war-room";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useRef, useState } from "react";
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
 import { useAtomCommand } from "../../state/use-atom-command";

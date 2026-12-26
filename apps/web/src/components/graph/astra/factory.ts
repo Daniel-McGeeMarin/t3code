@@ -9,11 +9,11 @@ import {
 } from "@t3tools/client-runtime/state/task-graph";
 import {
   taskDomain,
-  type EnvironmentId,
   type FactoryGraphAction,
   type FactoryGraphResponse,
   type FactoryHealth,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 /** Who moves a task next. An escalation outranks the autonomy the task was given. */
 export type Ownership = "auto" | "human" | "escalated";

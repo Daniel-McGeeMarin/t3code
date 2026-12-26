@@ -1,12 +1,7 @@
 import { FactoryAuthority, leaseProof } from "./FactoryAuthority.ts";
-import {
-  FactoryRosterSettings,
-  FactoryTaskState,
-  FactoryTurnRole,
-  FactoryWaitFor,
-  ThreadId,
-  TrimmedNonEmptyString as text,
-} from "@t3tools/contracts";
+import { FactoryRosterSettings } from "@t3tools/contracts/settings";
+import { FactoryTaskState, FactoryTurnRole, FactoryWaitFor } from "@t3tools/contracts/factory";
+import { ThreadId, TrimmedNonEmptyString as text } from "@t3tools/contracts/baseSchemas";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
   addToRoster,

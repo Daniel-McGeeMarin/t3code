@@ -1,4 +1,4 @@
-import { taskDomain } from "@t3tools/contracts";
+import { taskDomain } from "@t3tools/contracts/factory";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { Candidate, Feed } from "./BoardProjection.ts";

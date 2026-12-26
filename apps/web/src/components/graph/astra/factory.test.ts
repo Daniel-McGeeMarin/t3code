@@ -1,11 +1,11 @@
 import { taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import { graphIndex, type Task } from "@t3tools/client-runtime/state/task-graph";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   type FactoryGraphResponse,
   type FactoryHealth,
   type FactoryTaskSearchMatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
 import { describe, expect, it } from "vite-plus/test";
 import { autonomyAction, autonomyOf, factoryStats, matchesBoard, ownership } from "./factory";
 import { buildFlow, searchMatchesFor, type AstraFilter } from "./flow";

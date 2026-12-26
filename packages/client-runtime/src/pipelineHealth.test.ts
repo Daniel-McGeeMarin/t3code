@@ -1,4 +1,5 @@
-import { EnvironmentId, type FactoryOpsStrip, type PipelineHealth } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type FactoryOpsStrip, type PipelineHealth } from "@t3tools/contracts/factory";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

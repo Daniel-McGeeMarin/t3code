@@ -1,21 +1,16 @@
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { it, expect } from "@effect/vitest";
+import { AuthOrchestrationReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { CommandId, MessageId, ThreadId, ProjectId, RunId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  AuthOrchestrationReadScope,
-  CommandId,
-  MessageId,
-  ThreadId,
-  ProjectId,
-  RunId,
-  ProviderInstanceId,
-  AuthOrchestrationOperateScope,
   DecisionHits,
   FactoryGraphResponse,
   FactoryGetTaskResult,
   FactorySearchTasksResult,
   FactoryOpsStrip,
   FactoryRecall,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
 import { SessionEnvironment } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Authority from "./FactoryAuthority.ts";
 import { FactoryClient } from "./FactoryClient.ts";
@@ -367,6 +362,7 @@ const layer = Layer.mergeAll(
   Layer.succeed(AgentAwarenessRelay, {
     publishThread: () => Effect.void,
     drain: Effect.void,
+    forgetLink: Effect.void,
     requestCatchUp: () => Effect.void,
     start: () => Effect.void,
     syncFocus: () => Effect.void,

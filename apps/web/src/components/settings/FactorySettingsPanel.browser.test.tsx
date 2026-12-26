@@ -1,11 +1,10 @@
+import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  DEFAULT_UNIFIED_SETTINGS,
-  ProviderDriverKind,
-  ProviderInstanceId,
   type FactoryAgentConfigSnapshot,
   type FactoryAgentRoutingConfig,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import { type ServerProvider } from "@t3tools/contracts/server";
 import { useState } from "react";
 import { expect, it } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";

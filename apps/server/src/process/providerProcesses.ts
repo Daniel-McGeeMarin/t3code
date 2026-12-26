@@ -18,12 +18,17 @@ const ProcessIdentity = Schema.Struct({
   pid: Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: Number.MAX_SAFE_INTEGER })),
   startTime: Schema.String,
 });
+// Servers in containers may run as PID 1; child entries stay >= 2 so signals never target PID 1.
+const OwnerIdentity = Schema.Struct({
+  pid: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+  startTime: Schema.String,
+});
 const OwnershipRecord = Schema.Struct({
   version: Schema.Literal(1),
   instanceId: Schema.String,
   hostname: Schema.String,
   stateDir: Schema.String,
-  owner: ProcessIdentity,
+  owner: OwnerIdentity,
   processes: Schema.Array(Schema.Struct({ ...ProcessIdentity.fields, pgid: Schema.Int })),
 });
 const decodeRecord = Schema.decodeUnknownSync(Schema.fromJsonString(OwnershipRecord));
@@ -42,6 +47,30 @@ export const ProviderProcesses = Context.Reference<{
   readonly hasOtherLiveOwner: boolean;
 }>("t3/process/ProviderProcesses", { defaultValue: () => ({ hasOtherLiveOwner: false }) });
 
+function readLinuxChildPids(pid: number): ReadonlyArray<number> {
+  const childPids = new Set<number>();
+  let taskIds: ReadonlyArray<string> = [];
+  try {
+    taskIds = NodeFS.readdirSync(`/proc/${pid}/task`).filter((entry) =>
+      /^[1-9][0-9]*$/.test(entry),
+    );
+  } catch {
+    return [];
+  }
+  for (const taskId of taskIds) {
+    try {
+      for (const childPid of NodeFS.readFileSync(`/proc/${pid}/task/${taskId}/children`, "utf8")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(Number)) {
+        childPids.add(childPid);
+      }
+    } catch {}
+  }
+  return [...childPids];
+}
+
 const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   // Both the boot ID and the process tree controller require Linux procfs.
@@ -58,7 +87,7 @@ const make = Effect.gen(function* () {
     if (observed === undefined || PosixProcessTree.posixProcessIsZombie(observed)) return undefined;
     return { ...observed, startTime: `${boot}:${observed.startTime}` };
   };
-  const matches = (expected: typeof ProcessIdentity.Type) =>
+  const matches = (expected: typeof OwnerIdentity.Type) =>
     identity(expected.pid)?.startTime === expected.startTime;
   const kill = (pid: number) => {
     try {
@@ -71,7 +100,7 @@ const make = Effect.gen(function* () {
     if (root.pid === process.pid || !matches(root)) return [];
     const tree = new Map([[root.pid, root]]);
     for (const parent of tree.values()) {
-      const children = controller.childPidsOf(parent.pid).map(identity);
+      const children = readLinuxChildPids(parent.pid).map(identity);
       // Recheck after reading the children so a reused parent cannot authorize a new tree.
       if (!matches(parent)) continue;
       for (const child of children) {

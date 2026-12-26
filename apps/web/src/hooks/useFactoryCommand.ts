@@ -3,7 +3,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { FactoryGraphAction } from "@t3tools/contracts";
+import type { FactoryGraphAction } from "@t3tools/contracts/factory";
 import { useGT } from "gt-react";
 import { useRef, useState } from "react";
 import { toastManager } from "../components/ui/toast";

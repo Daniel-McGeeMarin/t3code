@@ -1,6 +1,5 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
-  ThreadId,
   taskDomain,
   type FactoryGraphNode,
   type FactorySearchTasksInput,
@@ -10,10 +9,10 @@ import {
   type FactoryGraphReport,
   type FactoryGraphResponse,
   type FactoryOpsStrip,
-  type FactoryRosterSettings,
   type FocusOverview,
   type FocusTask,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import { type FactoryRosterSettings } from "@t3tools/contracts/settings";
 import {
   addToRoster,
   readdToRoster,

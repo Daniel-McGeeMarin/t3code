@@ -7,7 +7,8 @@ import {
 } from "@t3tools/client-runtime/state/focus";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { DECISION_NOTE_MAX_LENGTH, type FocusItem, type ScopedThreadRef } from "@t3tools/contracts";
+import { DECISION_NOTE_MAX_LENGTH, type FocusItem } from "@t3tools/contracts/factory";
+import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT, useMessages } from "gt-react";
 import {
   ChevronLeftIcon,

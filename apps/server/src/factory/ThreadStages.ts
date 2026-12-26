@@ -1,12 +1,11 @@
+import { IsoDateTimeWithOffset, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  IsoDateTimeWithOffset,
-  ThreadId,
   hasChangeSummary,
   type FocusStage,
   type ThreadStage,
   type ThreadStageInput,
   type WaitingOnKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";

@@ -25,7 +25,7 @@ import {
   type FactoryGraphResponse,
   type FactoryTaskSearchMatch,
   type TaskDomain,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
 import {
   splitFactoryTaskSearchResults,
   type FactorySearchHint,

@@ -1,13 +1,12 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   FactoryGraphEdge,
   FactoryClusterCounts,
   FactoryGraphResponse,
-  ThreadId,
   taskDomain,
   type FactoryGraphNode,
   type ThreadStage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { Task } from "./FactoryClient.ts";

@@ -9,11 +9,8 @@ import {
   fleetOverrides,
   overrideMutations,
 } from "@t3tools/client-runtime/state/factory-board";
-import type {
-  EnvironmentId,
-  FactoryFounderOverride,
-  FactoryTaskSnapshot,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { FactoryFounderOverride, FactoryTaskSnapshot } from "@t3tools/contracts/factory";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";

@@ -27,13 +27,13 @@ import {
 } from "@t3tools/client-runtime/state/task-graph";
 import {
   taskDomain,
-  type EnvironmentId,
   type FactoryGraphAction,
   type FactoryGraphActionResult,
   type FactoryGraphResponse,
-  type ScopedThreadRef,
   type TaskDomain,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/factory";
+import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, View, type TextInputInstance } from "react-native";

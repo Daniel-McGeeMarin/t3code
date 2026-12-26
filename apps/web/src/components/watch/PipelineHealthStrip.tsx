@@ -10,7 +10,7 @@ import { TriangleAlertIcon, XIcon } from "lucide-react";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { focusEnvironment } from "../../state/focus";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -34,7 +34,7 @@ function HealthNotice({ notice, onHide }: { notice: PipelineNotice; onHide: () =
   const now = Date.parse(`${useNowMinute()}:00Z`);
   const { kind, health, detail } = notice;
   const reported =
-    kind === "stale" && health?.updatedAt ? formatRelativeTimeLabel(health.updatedAt, now, m) : "";
+    kind === "stale" && health?.updatedAt ? formatRelativeTimeLabel(health.updatedAt, m, now) : "";
   const first = health?.items[0];
   const text =
     kind === "stale"
