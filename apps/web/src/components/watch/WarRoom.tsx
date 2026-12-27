@@ -4,16 +4,25 @@ import { useRouter } from "@tanstack/react-router";
 import { secondTick } from "@t3tools/client-runtime/clock";
 import {
   alarmLabel,
+  findIncidentByRef,
+  fleetAllIncidents,
   fleetEmergencies,
+  fleetIncidents,
+  hasFactoryIncidentFeed,
+  incidentAlarmTarget,
+  incidentFixStageLabel,
+  incidentIsCalm,
+  incidentRoom,
+  incidentStatusLabel,
   orderedTurns,
   turnThread,
+  type FleetIncident,
 } from "@t3tools/client-runtime/state/factory-board";
 import {
   focusCountdown,
   focusPriority,
   focusTime,
   taskPriorityTag,
-  type FocusServer,
 } from "@t3tools/client-runtime/state/focus";
 import {
   watchBottomLine,
@@ -29,6 +38,8 @@ import {
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
+  type FactoryIncident,
+  type FactoryIncidentFix,
   type FactoryTaskSnapshot,
   type FocusItem,
   type IncidentPhase,
@@ -53,6 +64,7 @@ import {
   SirenIcon,
   TriangleAlertIcon,
   WorkflowIcon,
+  WrenchIcon,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -79,6 +91,7 @@ import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
+import { IncidentFacts, useIncidentLinks } from "./IncidentParts";
 import { factoryTaskSearch } from "./TurnPillBar";
 
 /** What the rail lists: everything still open, or one phase. */
@@ -1166,16 +1179,6 @@ export interface EmergencyEntry {
 }
 export type EmergencySection = "pinned" | "monitoring" | "resolved";
 
-/** The Factory owns the room once any reachable server carries its board. */
-export function hasFactoryRoom(servers: readonly FocusServer[]) {
-  return servers.some(
-    ({ status, board }) =>
-      (status === "live" || status === "stale") &&
-      !!board?.board &&
-      board.factoryHealth?.connected !== false,
-  );
-}
-
 const alarmRank = { firing: 0, armed: 1, none: 2, acked: 2, cancelled: 2 };
 const stateRank: Partial<Record<FactoryTaskSnapshot["state"], number>> = {
   waiting_human: 0,
@@ -1244,12 +1247,14 @@ const alarmLook: Record<FactoryTaskSnapshot["alarmState"], readonly [LucideIcon,
   acked: [CheckIcon, "bg-foreground/8 text-muted-foreground"],
 };
 
-function AlarmCountdown({ task }: { task: EmergencyTask }) {
+type Alarm = Pick<EmergencyTask, "alarmState" | "alarmFireAt">;
+
+function AlarmCountdown({ task }: { task: Alarm }) {
   return <>{alarmLabel(task, useNowSecond())}</>;
 }
 
 /** The alarm in words. Only an armed alarm ticks, so only that one follows the clock. */
-function AlarmChip({ task }: { task: EmergencyTask }) {
+function AlarmChip({ task }: { task: Alarm }) {
   const state = task.alarmState ?? "none";
   const look = alarmLook[state];
   if (!look) return null;
@@ -1308,6 +1313,86 @@ function OutcomePill({ task }: { task: EmergencyTask }) {
   );
 }
 
+function rowLook(section: EmergencySection, calm: boolean, ringing: boolean, focused: boolean) {
+  const pinned = section === "pinned";
+  return cn(
+    "relative overflow-hidden rounded-lg border bg-card",
+    pinned && "ps-1 before:absolute before:inset-y-0 before:start-0 before:w-1",
+    !pinned
+      ? "border-border/70"
+      : ringing
+        ? "border-destructive bg-destructive/8 before:bg-destructive"
+        : calm
+          ? "border-warning/35 before:bg-warning"
+          : "border-destructive/45 before:bg-destructive",
+    focused && "ring-1 ring-ring",
+  );
+}
+
+/** Chat, Factory and the HUD pin, the same on every row. */
+function RowActions({
+  title,
+  section,
+  canDismiss,
+  onOpenChat,
+  onOpenFactory,
+  onSetDismissed,
+}: {
+  title: string;
+  section: EmergencySection;
+  canDismiss: boolean;
+  /** Undefined before there is a chat to open. */
+  onOpenChat: (() => void) | undefined;
+  onOpenFactory: () => void;
+  onSetDismissed: (dismissed: boolean) => void;
+}) {
+  const pinned = section === "pinned";
+  const history = section === "resolved";
+  return (
+    <div
+      data-emergency-actions=""
+      className="flex shrink-0 flex-wrap items-center gap-1.5 @5xl/list:w-96 @5xl/list:flex-nowrap @5xl/list:justify-end"
+    >
+      <Button
+        size="xs"
+        variant={history ? "ghost" : "outline"}
+        data-emergency-chat=""
+        aria-label={`Open chat for ${title}`}
+        disabled={!onOpenChat}
+        onClick={onOpenChat}
+      >
+        <MessageSquareIcon />
+        <span className="@max-lg/list:hidden">Open chat</span>
+        <span className="@lg/list:hidden">Chat</span>
+      </Button>
+      <Button
+        size="xs"
+        variant="ghost"
+        data-emergency-factory=""
+        aria-label={`Open ${title} in Factory`}
+        onClick={onOpenFactory}
+      >
+        <WorkflowIcon />
+        <span className="@max-lg/list:hidden">Open in Factory</span>
+        <span className="@lg/list:hidden">Factory</span>
+      </Button>
+      <Button
+        size="xs"
+        variant={pinned ? "ghost-muted" : history ? "ghost" : "outline"}
+        data-emergency-pin={pinned ? "dismiss" : "pin"}
+        aria-label={
+          pinned ? `Dismiss ${title} from the Emergency HUD` : `Pin ${title} to the Emergency HUD`
+        }
+        disabled={!canDismiss}
+        onClick={() => onSetDismissed(pinned)}
+      >
+        {pinned ? <PinOffIcon /> : <PinIcon />}
+        {pinned ? "Dismiss from HUD" : "Pin to HUD"}
+      </Button>
+    </div>
+  );
+}
+
 /**
  * One emergency, whichever section holds it: what it is, how loud it is, where its run
  * stands, and the three things a person does about it without opening a menu.
@@ -1335,7 +1420,6 @@ export function EmergencyRow({
 }) {
   const { task, environmentId } = entry;
   const [turnsOpen, setTurnsOpen] = useState(false);
-  const pinned = section === "pinned";
   const history = section === "resolved";
   // The HUD keeps a finished emergency until a person dismisses it, so a pinned row can be done.
   const done = task.state === "done";
@@ -1361,18 +1445,7 @@ export function EmergencyRow({
         data-emergency-section={section}
         data-alarm={task.alarmState ?? "none"}
         data-selected={focused || undefined}
-        className={cn(
-          "relative overflow-hidden rounded-lg border bg-card",
-          pinned && "ps-1 before:absolute before:inset-y-0 before:start-0 before:w-1",
-          !pinned
-            ? "border-border/70"
-            : ringing
-              ? "border-destructive bg-destructive/8 before:bg-destructive"
-              : calmPhase(task)
-                ? "border-warning/35 before:bg-warning"
-                : "border-destructive/45 before:bg-destructive",
-          focused && "ring-1 ring-ring",
-        )}
+        className={rowLook(section, calmPhase(task), ringing, focused)}
       >
         <div className="flex flex-col gap-3 px-4 py-3.5 @5xl/list:flex-row @5xl/list:items-center @5xl/list:gap-5">
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -1416,49 +1489,14 @@ export function EmergencyRow({
           ) : (
             progress
           )}
-          <div
-            data-emergency-actions=""
-            className="flex shrink-0 flex-wrap items-center gap-1.5 @5xl/list:w-96 @5xl/list:flex-nowrap @5xl/list:justify-end"
-          >
-            <Button
-              size="xs"
-              variant={history ? "ghost" : "outline"}
-              data-emergency-chat=""
-              aria-label={`Open chat for ${task.title}`}
-              disabled={!chat}
-              onClick={() => chat && onOpenChat(chat)}
-            >
-              <MessageSquareIcon />
-              <span className="@max-lg/list:hidden">Open chat</span>
-              <span className="@lg/list:hidden">Chat</span>
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              data-emergency-factory=""
-              aria-label={`Open ${task.title} in Factory`}
-              onClick={onOpenFactory}
-            >
-              <WorkflowIcon />
-              <span className="@max-lg/list:hidden">Open in Factory</span>
-              <span className="@lg/list:hidden">Factory</span>
-            </Button>
-            <Button
-              size="xs"
-              variant={pinned ? "ghost-muted" : history ? "ghost" : "outline"}
-              data-emergency-pin={pinned ? "dismiss" : "pin"}
-              aria-label={
-                pinned
-                  ? `Dismiss ${task.title} from the Emergency HUD`
-                  : `Pin ${task.title} to the Emergency HUD`
-              }
-              disabled={busy || !canOperate}
-              onClick={() => onSetDismissed(pinned)}
-            >
-              {pinned ? <PinOffIcon /> : <PinIcon />}
-              {pinned ? "Dismiss from HUD" : "Pin to HUD"}
-            </Button>
-          </div>
+          <RowActions
+            title={task.title}
+            section={section}
+            canDismiss={canOperate && !busy}
+            onOpenChat={chat ? () => onOpenChat(chat) : undefined}
+            onOpenFactory={onOpenFactory}
+            onSetDismissed={onSetDismissed}
+          />
         </div>
         {turnsOpen && allTurns ? (
           <TurnTimeline
@@ -1493,6 +1531,119 @@ function LiveEmergencyRow(props: {
       }
       onSetDismissed={(dismissed) => void dismissEmergency(task.id, dismissed)}
     />
+  );
+}
+
+const incidentStatusTone: Record<FactoryIncident["status"], string> = {
+  stalled: "bg-destructive/12 text-destructive-foreground",
+  degraded: "bg-destructive/12 text-destructive-foreground",
+  contained: "bg-warning/15 text-warning-foreground",
+  recovered: "bg-success/10 text-success-foreground",
+};
+
+/** The repair Factory is pushing now: which one, how far along, and the way to its chat. */
+function ActiveFix({ fix, onOpen }: { fix: FactoryIncidentFix; onOpen: () => void }) {
+  const stage = incidentFixStageLabel(fix.stage);
+  const number = fix.delivery?.prNumber;
+  return (
+    <button
+      type="button"
+      data-incident-fix={fix.stage}
+      aria-label={`Fix: ${fix.title}. ${stage}. Open it`}
+      className={cn(
+        "-m-1.5 flex min-w-0 cursor-pointer flex-col items-start gap-1 rounded-md p-1.5 text-start hover:bg-foreground/[.04] @5xl/list:w-56 @5xl/list:shrink-0",
+        focusRing,
+      )}
+      onClick={onOpen}
+    >
+      <span className="flex max-w-full items-center gap-1.5 text-2xs text-muted-foreground tabular-nums">
+        <WrenchIcon aria-hidden className="size-3 shrink-0" />
+        <span>Fix</span>
+        {number ? <span>#{number}</span> : null}
+        <span
+          className={cn(chip, fix.stage === "blocked" ? incidentStatusTone.stalled : quietChip)}
+        >
+          {stage}
+        </span>
+      </span>
+      <bdi className="max-w-full truncate text-xs text-foreground/85">{fix.title}</bdi>
+    </button>
+  );
+}
+
+/** One outage, with every fire Factory folded into it. An absorbed fire has no row of its own. */
+function IncidentRow({
+  entry,
+  section,
+  focused,
+}: {
+  entry: FleetIncident;
+  section: EmergencySection;
+  /** The row a link into the room asked for. */
+  focused: boolean;
+}) {
+  const { environmentId, incident } = entry;
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const { busy, dismissEmergency } = useGraphCommands(environmentId, !canOperate);
+  const { chat, fix, openChat, openFactory, openFix } = useIncidentLinks(entry);
+  const { status, title, recoveredAt } = incident;
+  const history = section === "resolved";
+  return (
+    <li>
+      <article
+        aria-label={title}
+        data-incident-row={incident.id}
+        data-emergency-section={section}
+        data-alarm={incident.alarmState}
+        data-selected={focused || undefined}
+        className={rowLook(
+          section,
+          incidentIsCalm(incident),
+          incident.alarmState === "firing",
+          focused,
+        )}
+      >
+        <div className="flex flex-col gap-3 px-4 py-3.5 @5xl/list:flex-row @5xl/list:items-center @5xl/list:gap-5">
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <h3 className="min-w-0 text-sm/5 font-medium">
+              <bdi className={cn("line-clamp-2 wrap-anywhere", history && "text-foreground/80")}>
+                {title}
+              </bdi>
+            </h3>
+            <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-2xs text-muted-foreground">
+              <span
+                data-incident-status={status}
+                className={cn(chip, "font-semibold", incidentStatusTone[status])}
+              >
+                {incidentIsCalm(incident) ? null : (
+                  <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />
+                )}
+                {incidentStatusLabel(status)}
+              </span>
+              <AlarmChip task={incidentAlarmTarget(incident)} />
+              <IncidentFacts incident={incident} />
+              {history && recoveredAt ? (
+                <>
+                  <span aria-hidden>·</span>
+                  <time dateTime={recoveredAt} className="tabular-nums">
+                    {focusTime(recoveredAt, true)}
+                  </time>
+                </>
+              ) : null}
+            </p>
+          </div>
+          {fix ? <ActiveFix fix={fix} onOpen={openFix} /> : null}
+          <RowActions
+            title={title}
+            section={section}
+            canDismiss={canOperate && !busy}
+            onOpenChat={chat ? () => openChat(chat) : undefined}
+            onOpenFactory={openFactory}
+            onSetDismissed={(dismissed) => void dismissEmergency(incident.id, dismissed)}
+          />
+        </div>
+      </article>
+    </li>
   );
 }
 
@@ -1619,23 +1770,26 @@ function EmergencyAllClear({ monitoring, compact }: { monitoring: number; compac
 }
 
 /** The three sections, drawn from rows the caller wires to its own actions. */
-export function EmergencyRoomView({
+function EmergencyRoomView<Entry>({
   pinned,
   monitoring,
   resolved,
   live,
   focus,
+  isFocused,
   renderRow,
-}: ReturnType<typeof emergencyRoom> & {
+}: Record<EmergencySection, readonly Entry[]> & {
   /** False while the board shown is the last one a server sent before it dropped. */
   live: boolean;
   /** The incident a link into the room asked for. */
   focus?: string | undefined;
-  renderRow: (entry: EmergencyEntry, section: EmergencySection, focused: boolean) => ReactNode;
+  isFocused: (entry: Entry, focus: string) => boolean;
+  renderRow: (entry: Entry, section: EmergencySection, focused: boolean) => ReactNode;
 }) {
-  const focused = (entry: EmergencyEntry) => !!focus && entry.task.incidentKey === focus;
-  const [historyOverride, setHistoryOverride] = useState<boolean | null>(null);
-  const historyOpen = historyOverride ?? resolved.some(focused);
+  const focused = (entry: Entry) => !!focus && isFocused(entry, focus);
+  // A new link starts over, so one to a resolved incident always shows its row.
+  const [history, setHistory] = useState<{ focus: string | undefined; open: boolean }>();
+  const historyOpen = history && history.focus === focus ? history.open : resolved.some(focused);
   const viewport = useRef<HTMLDivElement>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reveal the emergency a link into the room asked for.
   useLayoutEffect(() => {
@@ -1644,7 +1798,7 @@ export function EmergencyRoomView({
         ?.querySelector<HTMLElement>("[data-selected]")
         ?.scrollIntoView({ block: "nearest" });
   }, [focus]);
-  const rows = (section: EmergencySection, entries: readonly EmergencyEntry[]) => (
+  const rows = (section: EmergencySection, entries: readonly Entry[]) => (
     <ul className="space-y-2 py-3">
       {entries.map((entry) => renderRow(entry, section, focused(entry)))}
     </ul>
@@ -1685,7 +1839,7 @@ export function EmergencyRoomView({
             section="resolved"
             count={resolved.length}
             open={historyOpen}
-            onToggle={() => setHistoryOverride(!historyOpen)}
+            onToggle={() => setHistory({ focus, open: !historyOpen })}
           >
             {rows("resolved", resolved)}
           </EmergencyGroup>
@@ -1695,11 +1849,25 @@ export function EmergencyRoomView({
   );
 }
 
-/**
- * The room while the Factory is connected: every emergency it knows, in the three places
- * a person looks for one. The incident rail and workbench stay for a server without it.
- */
-export function EmergencyRoom({ focus }: { focus?: string | undefined }) {
+function IncidentRoom({ refs }: { refs: readonly (string | undefined)[] }) {
+  const servers = useAtomValue(focusEnvironment.servers);
+  const all = fleetAllIncidents(servers);
+  const owner = refs.map((ref) => findIncidentByRef(all, ref)).find((entry) => !!entry);
+  return (
+    <EmergencyRoomView
+      {...incidentRoom(fleetIncidents(servers), all)}
+      live={servers.some(({ status, board }) => status === "live" && !!board?.incidentFeed)}
+      focus={owner?.incident.id}
+      isFocused={({ incident }, focus) => incident.id === focus}
+      renderRow={(entry, section, focused) => (
+        <IncidentRow key={entry.incident.id} entry={entry} section={section} focused={focused} />
+      )}
+    />
+  );
+}
+
+/** The room for a Factory that predates its own incident feed: one row per emergency task. */
+function TaskEmergencyRoom({ focus }: { focus: string | undefined }) {
   const servers = useAtomValue(focusEnvironment.servers);
   const tasks = useAtomValue(factoryTasksAtom);
   return (
@@ -1707,9 +1875,31 @@ export function EmergencyRoom({ focus }: { focus?: string | undefined }) {
       {...emergencyRoom(fleetEmergencies(servers), tasks.byId.values())}
       live={servers.some(({ status, board }) => status === "live" && !!board?.board)}
       focus={focus}
+      isFocused={({ task }, key) => task.incidentKey === key}
       renderRow={(entry, section, focused) => (
         <LiveEmergencyRow key={entry.task.id} entry={entry} section={section} focused={focused} />
       )}
     />
+  );
+}
+
+/**
+ * The room while the Factory is connected: every outage it knows, in the three places a
+ * person looks for one. The incident rail and workbench stay for a server without it.
+ */
+export function EmergencyRoom({
+  focus,
+  focusTaskId,
+}: {
+  /** The incident a link into the room asked for, by key or by task. */
+  focus?: string | undefined;
+  /** The Factory task behind that incident, which finds the outage that absorbed it. */
+  focusTaskId?: string | undefined;
+}) {
+  const servers = useAtomValue(focusEnvironment.servers);
+  return hasFactoryIncidentFeed(servers) ? (
+    <IncidentRoom refs={[focus, focusTaskId]} />
+  ) : (
+    <TaskEmergencyRoom focus={focus} />
   );
 }

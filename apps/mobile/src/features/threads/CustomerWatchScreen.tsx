@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
+import { hasFactoryRoom } from "@t3tools/client-runtime/state/factory-board";
 import {
   groupWatchByPhase,
   selectCustomerWatchHistory,
@@ -17,13 +18,7 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useNowMinuteMs } from "../../lib/clock";
 import { focusEnvironment } from "../../state/focus";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
-import {
-  EmergencyRoom,
-  hasFactoryRoom,
-  WarRoomCard,
-  WarRoomGroupLabel,
-  WarRoomHealthPill,
-} from "./WarRoom";
+import { EmergencyRoom, WarRoomCard, WarRoomGroupLabel, WarRoomHealthPill } from "./WarRoom";
 
 export function CustomerWatchScreen() {
   const gt = useGT();

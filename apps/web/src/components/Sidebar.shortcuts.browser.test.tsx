@@ -1,10 +1,11 @@
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import { AuthStandardClientScopes, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import {
   type FactoryBoard,
+  type FactoryIncident,
   type FactoryLineupHistoryItem,
   type FactoryTurn,
 } from "@t3tools/contracts/factory";
@@ -2312,6 +2313,125 @@ it("counts each ringing chat once across Factory emergencies and standalone ring
   publishThreadRing(chat.id, null);
   publishThreadRing(other.id, null);
   await expect.element(button("1 Emergency Contained")).toBeVisible();
+});
+
+it("keeps an outage on one card, and a link to an absorbed fire opens its owner", async () => {
+  const { focusApi, state } = graphApi();
+  const absorbed = threads[3]!;
+  const fire = {
+    taskId: "absorbed",
+    title: "eu-west queue is stuck",
+    state: "running",
+    active: true,
+    threadId: absorbed.id,
+    model: null,
+    startedAt: focusTime,
+    endedAt: null,
+  } as const;
+  const outage: FactoryIncident = {
+    id: "outage",
+    title: "Runners stopped taking jobs",
+    incidentKey: "runners",
+    generation: 1,
+    platform: true,
+    status: "stalled",
+    stage: "deploying",
+    openedAt: focusTime,
+    startedAt: focusTime,
+    containedAt: null,
+    recoveredAt: null,
+    downtimeSeconds: 0,
+    alarmState: "none",
+    ringAt: null,
+    emergencyDismissedAt: null,
+    regions: [],
+    alertCount: 24,
+    affectedCustomers: Array.from({ length: 8 }, (_, index) => ({
+      customer: `customer-${index}`,
+      status: "stalled" as const,
+      alertCount: 3,
+      firstSeenAt: focusTime,
+      lastSeenAt: focusTime,
+      detectors: [],
+    })),
+    coordination: {
+      commander: { ...fire, taskId: "outage", threadId: ThreadId.make("commander") },
+      supporting: [fire],
+      fixes: [
+        {
+          ...fire,
+          taskId: "fix",
+          title: "Restart the stuck queue consumers",
+          threadId: ThreadId.make("fix"),
+          stage: "deploying",
+          sev1FastPath: true,
+          review: "post_hoc",
+          delivery: { phase: "rolling_prod", prNumber: 481 },
+          audit: null,
+        },
+      ],
+      activeFixTaskId: "fix",
+      edges: [],
+    },
+  };
+  const publish = (incidents: readonly FactoryIncident[]) => {
+    state.board = {
+      ...data(),
+      // The older task list still names the absorbed fire. The feed alone decides what shows.
+      board: emergencyBoard,
+      incidentFeed: {
+        serverTime: focusTime,
+        production: {
+          status: "stalled",
+          observedAt: focusTime,
+          runningVms: null,
+          queuedJobs: null,
+          oldestQueueWaitSeconds: null,
+          stalledRegions: [],
+          slowQueries: [],
+          replicas: [],
+          stale: false,
+          converged: null,
+        },
+        incidents,
+      },
+    };
+    refresh();
+  };
+  await using screen = await openFocus(268, { focusApi });
+  publish([outage]);
+  publishThreadRing(absorbed.id, { triggeredAt: focusTime, reason: "Confirm the restart" });
+  const hud = page.getByRole("region", { name: "Factory alerts" });
+  await expect.element(hud.getByRole("button", { name: /1 Emergency.*Ringing/ })).toBeVisible();
+  const card = hud.getByRole("listitem");
+  await expect.element(card.getByText("Confirm the restart")).toBeVisible();
+  for (const text of ["Stalled", "8 customers", "24 alerts", "Fix · Deploying", "#481"])
+    await expect.element(card.getByText(text)).toBeVisible();
+  expect(hud.element().querySelectorAll("li")).toHaveLength(1);
+  await card.getByRole("button", { name: "Mitigated / Dismiss" }).click();
+  await vi.waitFor(() =>
+    expect(state.actions).toEqual([
+      { environmentId, action: "dismiss_emergency", taskId: "outage", dismissed: true },
+    ]),
+  );
+  publishThreadRing(absorbed.id, null);
+  publish([
+    {
+      ...outage,
+      status: "recovered",
+      recoveredAt: focusTime,
+      downtimeSeconds: 754,
+      emergencyDismissedAt: focusTime,
+    },
+    { ...outage, id: "other", title: "Slow cold starts", incidentKey: "cold", status: "degraded" },
+  ]);
+  await screen.router.navigate({ to: "/customer-watch", search: { incident: "absorbed" } });
+  const room = page.getByRole("region", { name: "Emergency command center" });
+  const owner = room.getByRole("article", { name: outage.title });
+  await expect.element(owner).toBeVisible();
+  await expect.element(owner).toHaveAttribute("data-selected");
+  await expect.element(owner.getByText("Down 12:34")).toBeVisible();
+  expect(room.element().querySelectorAll("article")).toHaveLength(2);
 });
 
 it("opens and silences a ringing chat from Emergencies without a Factory", async () => {

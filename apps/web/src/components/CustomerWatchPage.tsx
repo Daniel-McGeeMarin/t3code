@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
+import { hasFactoryRoom } from "@t3tools/client-runtime/state/factory-board";
 import {
   findWatchItem,
   groupWatchByPhase,
@@ -21,7 +22,6 @@ import { Kbd } from "./ui/kbd";
 import { SidebarInset } from "./ui/sidebar";
 import {
   EmergencyRoom,
-  hasFactoryRoom,
   WarRoomAllClear,
   WarRoomCoveragePill,
   WarRoomFilters,
@@ -112,8 +112,11 @@ export function CustomerWatchPage() {
           </Button>
         </WorkspacePageHeader>
         {factory ? (
-          // A link to an incident lands on the emergency the Factory opened for it.
-          <EmergencyRoom focus={linked?.incident.id ?? incident} />
+          // A link to an incident lands on the outage the Factory tracks it under.
+          <EmergencyRoom
+            focus={linked?.incident.id ?? incident}
+            focusTaskId={linked?.incident.nodeId}
+          />
         ) : (
           <>
             <div className="shrink-0 overflow-x-auto border-b border-border px-3 py-1.5 @5xl/war:hidden">

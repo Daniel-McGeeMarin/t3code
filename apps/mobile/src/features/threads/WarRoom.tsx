@@ -3,16 +3,23 @@ import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import {
   alarmLabel,
+  fleetAllIncidents,
   fleetEmergencies,
+  fleetIncidents,
+  hasFactoryIncidentFeed,
+  incidentAlarmTarget,
+  incidentIsCalm,
+  incidentRoom,
+  incidentStatusLabel,
   orderedTurns,
   turnThread,
+  type FleetIncident,
 } from "@t3tools/client-runtime/state/factory-board";
 import {
   focusCountdown,
   focusPriority,
   focusTime,
   taskPriorityTag,
-  type FocusServer,
 } from "@t3tools/client-runtime/state/focus";
 import {
   watchBottomLine,
@@ -24,14 +31,17 @@ import {
   type WatchHealth,
 } from "@t3tools/client-runtime/state/war-room";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   canDismissIncident,
+  type FactoryIncident,
   type FactoryTaskSnapshot,
   type FocusItem,
   type IncidentPhase,
 } from "@t3tools/contracts/factory";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react-native";
 import { useState, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
@@ -45,6 +55,7 @@ import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { factoryRuns, type FactoryRun, type LocatedRun } from "./factoryRun";
 import { FactoryTaskSheet, TurnProgress } from "./FactoryTurns";
+import { IncidentFacts, IncidentFix, useIncidentLinks } from "./IncidentParts";
 import { TaskMarkdown } from "./TaskMarkdown";
 import { TaskPriorityPill } from "./TaskPriorityPill";
 import { useFactoryAction } from "./useFactoryAction";
@@ -668,16 +679,6 @@ export function WarRoomRow({ item, now }: { item: CustomerWatchItem; now: string
 
 export type EmergencySection = "pinned" | "monitoring" | "resolved";
 
-/** The Factory owns the room once any reachable server carries its board. */
-export function hasFactoryRoom(servers: readonly FocusServer[]) {
-  return servers.some(
-    ({ status, board }) =>
-      (status === "live" || status === "stale") &&
-      !!board?.board &&
-      board.factoryHealth?.connected !== false,
-  );
-}
-
 const alarmRank = { firing: 0, armed: 1, none: 2, acked: 2, cancelled: 2 };
 const stateRank: Partial<Record<FactoryTaskSnapshot["state"], number>> = {
   waiting_human: 0,
@@ -758,7 +759,7 @@ const alarmTone: Record<FactoryTaskSnapshot["alarmState"], string> = {
 };
 
 /** The alarm in words. Only an armed alarm ticks, and only while its screen shows. */
-function EmergencyAlarm({ task }: { task: FactoryRun }) {
+function EmergencyAlarm({ task }: { task: Pick<FactoryRun, "alarmState" | "alarmFireAt"> }) {
   const state = task.alarmState ?? "none";
   const now = useVisibleSecondClock(state === "armed");
   const label = alarmLabel(task, now);
@@ -845,6 +846,74 @@ function EmergencyAction({
   );
 }
 
+function cardLook(section: EmergencySection, calm: boolean, ringing: boolean) {
+  return cn(
+    "gap-3 rounded-2xl border bg-card p-3.5",
+    section !== "pinned"
+      ? "border-border"
+      : ringing
+        ? "border-danger-foreground bg-danger-foreground/10"
+        : calm
+          ? "border-adaptive-amber-700-300/45"
+          : "border-danger-foreground/55",
+  );
+}
+
+/** Chat, Factory and the HUD pin, the same on every card. */
+function CardActions({
+  environmentId,
+  taskId,
+  title,
+  section,
+  onOpenChat,
+  onOpenFactory,
+}: {
+  environmentId: EnvironmentId;
+  taskId: string;
+  title: string;
+  section: EmergencySection;
+  /** Undefined before there is a chat to open. */
+  onOpenChat: (() => void) | undefined;
+  onOpenFactory: () => void;
+}) {
+  const { busy, readOnly, submit } = useFactoryAction(environmentId);
+  const pinned = section === "pinned";
+  return (
+    <View className="flex-row flex-wrap gap-2">
+      <EmergencyAction
+        icon="bubble.left"
+        label="Chat"
+        accessibilityLabel={`Open chat for ${title}`}
+        disabled={!onOpenChat}
+        onPress={() => onOpenChat?.()}
+      />
+      <EmergencyAction
+        icon="point.3.connected.trianglepath.dotted"
+        label="Factory"
+        accessibilityLabel={`Open ${title} in Factory`}
+        onPress={onOpenFactory}
+      />
+      <EmergencyAction
+        icon={pinned ? "pin.slash" : "pin"}
+        label={pinned ? "Dismiss from HUD" : "Pin to HUD"}
+        accessibilityLabel={
+          pinned ? `Dismiss ${title} from the Emergency HUD` : `Pin ${title} to the Emergency HUD`
+        }
+        quiet={pinned}
+        disabled={busy || readOnly}
+        onPress={() =>
+          void submit({
+            environmentId,
+            action: "dismiss_emergency",
+            taskId,
+            dismissed: pinned,
+          })
+        }
+      />
+    </View>
+  );
+}
+
 /**
  * One emergency, whichever section holds it: what it is, how loud it is, where its run
  * stands, and the three things a person does about it, each one tap away.
@@ -853,9 +922,7 @@ function EmergencyCard({ entry, section }: { entry: LocatedRun; section: Emergen
   const { task, environmentId } = entry;
   const navigation = useNavigation();
   const openChat = useOpenLinkedThread();
-  const { busy, readOnly, submit } = useFactoryAction(environmentId);
   const [sheet, setSheet] = useState(false);
-  const pinned = section === "pinned";
   const history = section === "resolved";
   // The HUD keeps a finished emergency until a person dismisses it, so a pinned card can be done.
   const done = task.state === "done";
@@ -866,18 +933,7 @@ function EmergencyCard({ entry, section }: { entry: LocatedRun; section: Emergen
   const settledAt = history ? emergencySettledAt(task) : null;
   const question = task.state === "waiting_human" ? task.humanQuestion?.trim() : "";
   return (
-    <View
-      className={cn(
-        "gap-3 rounded-2xl border bg-card p-3.5",
-        !pinned
-          ? "border-border"
-          : ringing
-            ? "border-danger-foreground bg-danger-foreground/10"
-            : calmPhase(task)
-              ? "border-adaptive-amber-700-300/45"
-              : "border-danger-foreground/55",
-      )}
-    >
+    <View className={cardLook(section, calmPhase(task), ringing)}>
       <View className="gap-2">
         <Text
           numberOfLines={3}
@@ -918,42 +974,16 @@ function EmergencyCard({ entry, section }: { entry: LocatedRun; section: Emergen
           </Text>
         ) : null}
       </View>
-      <View className="flex-row flex-wrap gap-2">
-        <EmergencyAction
-          icon="bubble.left"
-          label="Chat"
-          accessibilityLabel={`Open chat for ${task.title}`}
-          disabled={!chat}
-          onPress={() => chat && openChat(chat)}
-        />
-        <EmergencyAction
-          icon="point.3.connected.trianglepath.dotted"
-          label="Factory"
-          accessibilityLabel={`Open ${task.title} in Factory`}
-          onPress={() =>
-            navigation.navigate("TaskGraph", { environmentId, nodeId: task.id, explicit: true })
-          }
-        />
-        <EmergencyAction
-          icon={pinned ? "pin.slash" : "pin"}
-          label={pinned ? "Dismiss from HUD" : "Pin to HUD"}
-          accessibilityLabel={
-            pinned
-              ? `Dismiss ${task.title} from the Emergency HUD`
-              : `Pin ${task.title} to the Emergency HUD`
-          }
-          quiet={pinned}
-          disabled={busy || readOnly}
-          onPress={() =>
-            void submit({
-              environmentId,
-              action: "dismiss_emergency",
-              taskId: task.id,
-              dismissed: pinned,
-            })
-          }
-        />
-      </View>
+      <CardActions
+        environmentId={environmentId}
+        taskId={task.id}
+        title={task.title}
+        section={section}
+        onOpenChat={chat ? () => openChat(chat) : undefined}
+        onOpenFactory={() =>
+          navigation.navigate("TaskGraph", { environmentId, nodeId: task.id, explicit: true })
+        }
+      />
       {sheet ? (
         <FactoryTaskSheet
           task={task}
@@ -961,6 +991,57 @@ function EmergencyCard({ entry, section }: { entry: LocatedRun; section: Emergen
           onClose={() => setSheet(false)}
         />
       ) : null}
+    </View>
+  );
+}
+
+const incidentStatusTone: Record<FactoryIncident["status"], string> = {
+  stalled: "bg-danger-foreground/15 text-danger-foreground",
+  degraded: "bg-danger-foreground/15 text-danger-foreground",
+  contained: amberPill,
+  recovered: emeraldPill,
+};
+
+/** One outage, with every fire Factory folded into it. An absorbed fire has no card of its own. */
+function IncidentCard({ entry, section }: { entry: FleetIncident; section: EmergencySection }) {
+  const { environmentId, incident } = entry;
+  const { chat, fix, openChat, openFactory, openFix } = useIncidentLinks(entry);
+  const { status, title, recoveredAt } = incident;
+  const history = section === "resolved";
+  return (
+    <View className={cardLook(section, incidentIsCalm(incident), incident.alarmState === "firing")}>
+      <View className="gap-2">
+        <Text
+          numberOfLines={3}
+          className={cn(
+            "text-[15px] leading-5 font-t3-bold",
+            history ? "text-foreground-muted" : "text-foreground",
+          )}
+        >
+          {title}
+        </Text>
+        <View className="flex-row flex-wrap items-center gap-1.5">
+          <Text className={cn(pill, incidentStatusTone[status])}>
+            {incidentStatusLabel(status)}
+          </Text>
+          <EmergencyAlarm task={incidentAlarmTarget(incident)} />
+          {history && recoveredAt ? (
+            <Text className="text-[11px] tabular-nums text-foreground-muted">
+              {focusTime(recoveredAt, true)}
+            </Text>
+          ) : null}
+        </View>
+        <IncidentFacts incident={incident} />
+      </View>
+      {fix ? <IncidentFix fix={fix} onPress={openFix} /> : null}
+      <CardActions
+        environmentId={environmentId}
+        taskId={incident.id}
+        title={title}
+        section={section}
+        onOpenChat={chat ? openChat : undefined}
+        onOpenFactory={openFactory}
+      />
     </View>
   );
 }
@@ -1037,15 +1118,17 @@ function EmergencyAllClear({ monitoring }: { monitoring: number }) {
   );
 }
 
-/**
- * The room while the Factory is connected: every emergency it knows, in the three places
- * a person looks for one. The incident cards stay for a server without it.
- */
-export function EmergencyRoom() {
-  const { pinned, monitoring, resolved } = useAtomValue(emergencyRoomAtom);
+function EmergencySections<Entry>({
+  pinned,
+  monitoring,
+  resolved,
+  renderCard,
+}: Record<EmergencySection, readonly Entry[]> & {
+  renderCard: (entry: Entry, section: EmergencySection) => ReactNode;
+}) {
   const [historyOpen, setHistoryOpen] = useState(false);
-  const cards = (section: EmergencySection, entries: readonly LocatedRun[]) =>
-    entries.map((entry) => <EmergencyCard key={entry.task.id} entry={entry} section={section} />);
+  const cards = (section: EmergencySection, entries: readonly Entry[]) =>
+    entries.map((entry) => renderCard(entry, section));
   return (
     <>
       <View className="gap-2.5">
@@ -1083,5 +1166,41 @@ export function EmergencyRoom() {
         </View>
       ) : null}
     </>
+  );
+}
+
+function IncidentRoom() {
+  const servers = useAtomValue(focusEnvironment.servers);
+  return (
+    <EmergencySections
+      {...incidentRoom(fleetIncidents(servers), fleetAllIncidents(servers))}
+      renderCard={(entry, section) => (
+        <IncidentCard key={entry.incident.id} entry={entry} section={section} />
+      )}
+    />
+  );
+}
+
+/** The room for a Factory that predates its own incident feed: one card per emergency task. */
+function TaskEmergencyRoom() {
+  return (
+    <EmergencySections
+      {...useAtomValue(emergencyRoomAtom)}
+      renderCard={(entry, section) => (
+        <EmergencyCard key={entry.task.id} entry={entry} section={section} />
+      )}
+    />
+  );
+}
+
+/**
+ * The room while the Factory is connected: every outage it knows, in the three places a
+ * person looks for one. The incident cards stay for a server without it.
+ */
+export function EmergencyRoom() {
+  return hasFactoryIncidentFeed(useAtomValue(focusEnvironment.servers)) ? (
+    <IncidentRoom />
+  ) : (
+    <TaskEmergencyRoom />
   );
 }

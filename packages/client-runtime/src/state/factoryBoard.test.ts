@@ -2,6 +2,9 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   FactoryTaskState,
   type FactoryBoard,
+  type FactoryIncident,
+  type FactoryIncidentChat,
+  type FactoryIncidentFix,
   type FactoryOpsStrip,
   type FactoryTaskSnapshot,
   type FactoryTurn,
@@ -9,9 +12,11 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import {
   activeEmergencies,
+  activeIncidents,
   activeTurn,
   alarmLabel,
   compactAlarmLabel,
+  compactIncidentAlarmLabel,
   deliveryPhaseLabel,
   deliveryPipelineSteps,
   deliveryPrLink,
@@ -19,8 +24,24 @@ import {
   emergencySummary,
   evictionAction,
   factoryLogStatus,
+  findIncidentByRef,
+  fleetAllIncidents,
   fleetEmergencies,
+  fleetIncidents,
   fleetOverrides,
+  hasFactoryIncidentFeed,
+  hasFactoryRoom,
+  incidentActiveFix,
+  incidentAlarmLabel,
+  incidentAlertsLabel,
+  incidentCommanderThread,
+  incidentCustomersLabel,
+  incidentDowntimeMs,
+  incidentFixStageLabel,
+  incidentFixThread,
+  incidentRoom,
+  incidentSummary,
+  incidentThreadKeys,
   isReleasePaused,
   lineupHistoryStatus,
   overrideMutations,
@@ -36,6 +57,7 @@ import {
   turnsAlert,
   waitLabel,
 } from "./factoryBoard.ts";
+import { parseThreadKey } from "./entities.ts";
 import type { FocusServer } from "./focusServer.ts";
 
 const a = EnvironmentId.make("a");
@@ -186,6 +208,273 @@ describe("emergencies", () => {
     expect(alarmLabel({ alarmState: "cancelled", alarmFireAt: null }, now)).toBe("Alarm cancelled");
     expect(alarmLabel({ alarmState: "acked", alarmFireAt: null }, now)).toBe("Alarm acknowledged");
     expect(alarmLabel({ alarmState: "none", alarmFireAt: null }, now)).toBeNull();
+  });
+});
+
+function chat(taskId: string, patch: Partial<FactoryIncidentChat> = {}): FactoryIncidentChat {
+  return {
+    taskId,
+    title: taskId,
+    state: "running",
+    active: true,
+    model: null,
+    startedAt: stamp,
+    endedAt: null,
+    ...patch,
+  };
+}
+
+function fix(taskId: string, patch: Partial<FactoryIncidentFix> = {}): FactoryIncidentFix {
+  return {
+    ...chat(taskId),
+    stage: "patching",
+    sev1FastPath: true,
+    review: "none",
+    delivery: null,
+    audit: null,
+    ...patch,
+  };
+}
+
+function incident(
+  id: string,
+  {
+    coordination,
+    ...patch
+  }: Partial<Omit<FactoryIncident, "coordination">> & {
+    coordination?: Partial<FactoryIncident["coordination"]>;
+  } = {},
+): FactoryIncident {
+  return {
+    id,
+    title: id,
+    incidentKey: `key:${id}`,
+    generation: 1,
+    platform: true,
+    status: "stalled",
+    stage: "diagnosing",
+    openedAt: stamp,
+    startedAt: stamp,
+    containedAt: null,
+    recoveredAt: null,
+    downtimeSeconds: 0,
+    alarmState: "none",
+    ringAt: null,
+    emergencyDismissedAt: null,
+    regions: [],
+    alertCount: 0,
+    affectedCustomers: [],
+    ...patch,
+    coordination: {
+      commander: chat(id),
+      supporting: [],
+      fixes: [],
+      activeFixTaskId: null,
+      edges: [],
+      ...coordination,
+    },
+  };
+}
+
+function feedServer(
+  environmentId: EnvironmentId,
+  status: FocusServer["status"],
+  incidents: readonly FactoryIncident[],
+): FocusServer {
+  const base = server(environmentId, status, board());
+  return {
+    ...base,
+    board: {
+      ...base.board!,
+      incidentFeed: {
+        serverTime: stamp,
+        production: {
+          status: "stalled",
+          observedAt: stamp,
+          runningVms: null,
+          queuedJobs: null,
+          oldestQueueWaitSeconds: null,
+          stalledRegions: [],
+          slowQueries: [],
+          replicas: [],
+          stale: false,
+          converged: null,
+        },
+        incidents,
+      },
+    },
+  };
+}
+
+const incidentIds = (entries: ReturnType<typeof fleetAllIncidents>) =>
+  entries.map((entry) => entry.incident.id);
+
+describe("incidents", () => {
+  const thread = (id: string) => ({ threadId: ThreadId.make(id) });
+  // One region stalls: 24 fires across 8 customers, all folded by Factory into one outage.
+  const fires = Array.from({ length: 23 }, (_, index) => chat(`fire-${index + 1}`));
+  const outage = incident("outage", {
+    startedAt: "2026-12-14T15:29:15Z",
+    downtimeSeconds: 60,
+    alarmState: "armed",
+    ringAt: "2026-12-14T16:04:32Z",
+    alertCount: 24,
+    affectedCustomers: Array.from({ length: 8 }, (_, index) => ({
+      customer: `customer-${index}`,
+      status: "stalled",
+      alertCount: 3,
+      firstSeenAt: stamp,
+      lastSeenAt: stamp,
+      detectors: [],
+    })),
+    coordination: {
+      commander: chat("outage", thread("commander")),
+      supporting: [{ ...fires[0]!, ...thread("absorbed"), environmentId: b }, ...fires.slice(1)],
+      fixes: [
+        fix("fix-old", { stage: "closed", ...thread("commander") }),
+        fix("fix-now", {
+          stage: "deploying",
+          ...thread("fix"),
+          audit: chat("audit", thread("audit")),
+        }),
+      ],
+      activeFixTaskId: "fix-now",
+    },
+  });
+
+  it("shows 24 fires as the one outage Factory folded them into", () => {
+    const servers = [feedServer(a, "live", [outage])];
+    const entries = fleetIncidents(servers);
+    expect(entries).toEqual([{ environmentId: a, incident: outage, serverTime: stamp }]);
+    expect(incidentCustomersLabel(outage)).toBe("8 customers");
+    expect(incidentAlertsLabel(outage)).toBe("24 alerts");
+    expect(incidentAlarmLabel(outage, now)).toBe("Alarm in 4:32");
+    expect(compactIncidentAlarmLabel(outage, now)).toBe("4:32");
+    expect(incidentFixStageLabel(incidentActiveFix(outage)!.stage)).toBe("Deploying");
+    expect(incidentActiveFix(incident("quiet"))).toBeNull();
+    expect(incidentCustomersLabel(incident("quiet"))).toBeNull();
+    // A link to any fire, fix, or the outage's own id and key lands on the outage.
+    for (const ref of ["outage", "key:outage", "fire-1", "fire-23", "fix-now", "fix-old"])
+      expect(findIncidentByRef(entries, ref)?.incident.id).toBe("outage");
+    expect(findIncidentByRef(entries, "elsewhere")).toBeUndefined();
+    expect(findIncidentByRef(entries, undefined)).toBeUndefined();
+  });
+
+  it("knows every chat working the outage, each on the machine that runs it", () => {
+    expect(incidentThreadKeys(outage, a).map(parseThreadKey)).toEqual([
+      { environmentId: a, threadId: "commander" },
+      { environmentId: b, threadId: "absorbed" },
+      { environmentId: a, threadId: "fix" },
+      { environmentId: a, threadId: "audit" },
+    ]);
+    expect(incidentCommanderThread(outage, a)).toEqual({
+      environmentId: a,
+      threadId: "commander",
+    });
+    expect(incidentFixThread(incidentActiveFix(outage)!, a)?.threadId).toBe("fix");
+    expect(incidentCommanderThread(incident("new"), a)).toBeNull();
+  });
+
+  it("runs the downtime clock until Factory calls the outage recovered", () => {
+    expect(incidentDowntimeMs(outage, now)).toBe(1_845_000);
+    expect(incidentDowntimeMs(outage, Date.parse("2026-12-14T15:00:00Z"))).toBe(0);
+    expect(incidentDowntimeMs({ ...outage, recoveredAt: stamp }, now)).toBe(60_000);
+    expect(incidentDowntimeMs({ ...outage, startedAt: "unknown" }, now)).toBe(60_000);
+  });
+
+  it("lists an outage once across servers, and a live server's word wins", () => {
+    const dismissed = incident("dismissed", { emergencyDismissedAt: stamp });
+    const servers = [
+      // This copy predates the dismissal, and the moment a fire was absorbed.
+      feedServer(a, "stale", [incident("dismissed"), incident("fire-1"), outage]),
+      feedServer(b, "live", [outage, dismissed]),
+      feedServer(EnvironmentId.make("c"), "offline", [incident("lost")]),
+    ];
+    expect(incidentIds(fleetAllIncidents(servers))).toEqual(["outage", "dismissed"]);
+    expect(
+      fleetIncidents(servers).map((entry) => [entry.environmentId, entry.incident.id]),
+    ).toEqual([[b, "outage"]]);
+    expect(activeIncidents(servers[1]!.board!.incidentFeed)).toEqual([outage]);
+    expect(activeIncidents(null)).toEqual([]);
+  });
+
+  it("takes over from emergency tasks only while a reachable server carries the feed", () => {
+    expect(hasFactoryIncidentFeed([server(a, "live", board())])).toBe(false);
+    expect(hasFactoryIncidentFeed([feedServer(a, "offline", [])])).toBe(false);
+    // An empty feed is an answer: nothing is burning.
+    expect(hasFactoryIncidentFeed([feedServer(a, "stale", [])])).toBe(true);
+    const { board: _, ...feedOnly } = feedServer(a, "live", []).board!;
+    expect(hasFactoryRoom([{ environmentId: a, status: "live", board: feedOnly }])).toBe(true);
+    expect(hasFactoryRoom([server(a, "offline", board())])).toBe(false);
+  });
+
+  it("summarizes a collapsed group by its loudest alarm, and is calm only when all are", () => {
+    const entry = (value: FactoryIncident) => ({
+      environmentId: a,
+      incident: value,
+      serverTime: stamp,
+    });
+    const contained = entry(incident("contained", { status: "contained" }));
+    const recovered = entry(incident("recovered", { status: "recovered" }));
+    const later = entry(outage);
+    const sooner = entry(
+      incident("sooner", { alarmState: "armed", ringAt: "2026-12-14T16:01:23Z" }),
+    );
+    const firing = entry(incident("firing", { status: "contained", alarmState: "firing" }));
+    expect(incidentSummary([contained])).toEqual({
+      calm: true,
+      alarm: undefined,
+      statusLabel: "Contained",
+    });
+    expect(incidentSummary([contained, recovered])).toMatchObject({
+      calm: true,
+      statusLabel: null,
+    });
+    expect(incidentSummary([contained, later, sooner])).toMatchObject({
+      calm: false,
+      alarm: sooner.incident,
+    });
+    expect(incidentSummary([sooner, firing])).toMatchObject({
+      calm: false,
+      alarm: firing.incident,
+    });
+    expect(incidentSummary([firing]).calm).toBe(false);
+    expect(incidentSummary([])).toMatchObject({ calm: false, alarm: undefined });
+  });
+
+  it("puts each outage in one section of the War Room, the loudest first", () => {
+    const off = { emergencyDismissedAt: stamp };
+    const recovered = { status: "recovered" } as const;
+    const all = fleetAllIncidents([
+      feedServer(a, "live", [
+        incident("recovered", { ...recovered, recoveredAt: stamp }),
+        incident("contained", { status: "contained" }),
+        incident("degraded", { status: "degraded" }),
+        incident("stalled-older", { startedAt: "2026-12-14T15:00:00Z" }),
+        incident("stalled-newer"),
+        incident("armed-later", { alarmState: "armed", ringAt: "2026-12-14T16:09:00Z" }),
+        incident("armed-sooner", { alarmState: "armed", ringAt: "2026-12-14T16:02:00Z" }),
+        incident("firing", { status: "contained", alarmState: "firing", ringAt: stamp }),
+        incident("off-contained", { ...off, status: "contained" }),
+        incident("off-degraded", { ...off, status: "degraded" }),
+        incident("off-older", { ...off, ...recovered, recoveredAt: "2026-12-13T10:00:00Z" }),
+        incident("off-newer", { ...off, ...recovered, recoveredAt: "2026-12-14T10:00:00Z" }),
+      ]),
+    ]);
+    const hud = all.filter((entry) => !entry.incident.emergencyDismissedAt);
+    const room = incidentRoom(hud, all);
+    expect(incidentIds(room.pinned)).toEqual([
+      "firing",
+      "armed-sooner",
+      "armed-later",
+      "stalled-newer",
+      "stalled-older",
+      "degraded",
+      "contained",
+      "recovered",
+    ]);
+    expect(incidentIds(room.monitoring)).toEqual(["off-degraded", "off-contained"]);
+    expect(incidentIds(room.resolved)).toEqual(["off-newer", "off-older"]);
   });
 });
 

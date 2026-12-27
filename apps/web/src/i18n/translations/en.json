@@ -12649,6 +12649,7 @@
   "37a65f6cd59fd28f": "No provider has run a Factory turn yet.",
   "35d8d1f90a11b576": "Permission errors",
   "3c163f420139cc08": "Validation errors",
+  "5cbc89884fc4559e": "Content refusals",
   "c877a3a77203bc95": "Retry and failover",
   "86baf5a486524789": "What the Factory does when a turn fails on its model.",
   "cf47f783f7230336": "Retry waits",

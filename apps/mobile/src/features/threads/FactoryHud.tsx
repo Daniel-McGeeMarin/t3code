@@ -6,13 +6,20 @@ import {
   emergencyPhaseLabel,
   emergencySummary,
   fleetEmergencies,
+  fleetIncidents,
   fleetOverrides,
+  hasFactoryIncidentFeed,
+  incidentAlarmTarget,
+  incidentIsCalm,
+  incidentStatusLabel,
+  incidentSummary,
   overrideMutations,
+  type FleetIncident,
 } from "@t3tools/client-runtime/state/factory-board";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { FactoryFounderOverride, FactoryTaskSnapshot } from "@t3tools/contracts/factory";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -23,12 +30,15 @@ import { Sheet } from "../../components/ui/Sheet";
 import { cn } from "../../lib/cn";
 import { focusEnvironment } from "../../state/focus";
 import { currentChat } from "./factoryRun";
+import { IncidentFacts, IncidentFix, useIncidentLinks } from "./IncidentParts";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { TurnProgress } from "./FactoryTurns";
 import { useFactoryAction } from "./useFactoryAction";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 
-function Alarm({ task }: { task: FactoryTaskSnapshot }) {
+type AlarmTarget = Parameters<typeof alarmLabel>[0];
+
+function Alarm({ task }: { task: AlarmTarget }) {
   const now = useVisibleSecondClock(task.alarmState === "armed");
   const label = alarmLabel(task, now);
   return label ? (
@@ -36,6 +46,37 @@ function Alarm({ task }: { task: FactoryTaskSnapshot }) {
       {label}
     </Text>
   ) : null;
+}
+
+function DismissAlert({
+  environmentId,
+  taskId,
+  title,
+}: {
+  environmentId: EnvironmentId;
+  taskId: string;
+  title: string;
+}) {
+  const gt = useGT();
+  const { busy, readOnly, submit } = useFactoryAction(environmentId);
+  if (readOnly) return null;
+  return (
+    <Button
+      label={gt`Dismiss`}
+      tone="secondary"
+      size="compact"
+      loading={busy}
+      accessibilityLabel={gt`Dismiss alert for ${{ title }}`}
+      onPress={() =>
+        Dialog.confirm({
+          title: gt`Dismiss this emergency alert?`,
+          message: gt`This clears the alert only. The task keeps its current state.`,
+          confirmText: gt`Dismiss`,
+          onConfirm: () => void submit({ environmentId, action: "dismiss_emergency", taskId }),
+        })
+      }
+    />
+  );
 }
 
 function Emergency({
@@ -52,7 +93,6 @@ function Emergency({
   const chat = currentChat(task, environmentId);
   const openChat = useOpenLinkedThread();
   const phase = emergencyPhaseLabel(task);
-  const { busy, readOnly, submit } = useFactoryAction(environmentId);
   return (
     <View className="gap-1 border-b border-border px-2 py-2">
       <Pressable
@@ -79,35 +119,78 @@ function Emergency({
           <Alarm task={task} />
         </View>
       </Pressable>
-      {!readOnly ? (
-        <Button
-          label={gt`Dismiss`}
-          tone="secondary"
-          size="compact"
-          loading={busy}
-          accessibilityLabel={gt`Dismiss alert for ${{ title: task.title }}`}
-          onPress={() =>
-            Dialog.confirm({
-              title: gt`Dismiss this emergency alert?`,
-              message: gt`This clears the alert only. The task keeps its current state.`,
-              confirmText: gt`Dismiss`,
-              onConfirm: () =>
-                void submit({ environmentId, action: "dismiss_emergency", taskId: task.id }),
-            })
-          }
-        />
-      ) : null}
+      <DismissAlert environmentId={environmentId} taskId={task.id} title={task.title} />
     </View>
   );
 }
 
-function Emergencies({ entries }: { entries: ReturnType<typeof fleetEmergencies> }) {
+/** One outage, with every fire Factory folded into it. */
+function Incident({ entry, close }: { entry: FleetIncident; close: () => void }) {
+  const gt = useGT();
+  const { environmentId, incident } = entry;
+  const { chat, fix, openChat, openFix } = useIncidentLinks(entry);
+  return (
+    <View className="gap-1 border-b border-border px-2 py-2">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityHint={chat ? gt`Open chat` : gt`Open in Factory`}
+        className="min-h-[44px] gap-2 active:opacity-60"
+        onPress={() => {
+          close();
+          openChat();
+        }}
+      >
+        <View className="flex-row items-center gap-2">
+          <Text numberOfLines={2} className="min-w-0 flex-1 text-sm font-t3-bold">
+            {incident.title}
+          </Text>
+          <SymbolView name="chevron.right" size={15} tintColorClassName="accent-foreground-muted" />
+        </View>
+        <View className="flex-row flex-wrap items-center gap-2">
+          <Text
+            className={cn(
+              "text-xs font-t3-medium",
+              incidentIsCalm(incident) ? "text-adaptive-amber-700-300" : "text-danger-foreground",
+            )}
+          >
+            {incidentStatusLabel(incident.status)}
+          </Text>
+          <IncidentFacts incident={incident} />
+          <Alarm task={incidentAlarmTarget(incident)} />
+        </View>
+      </Pressable>
+      {fix ? (
+        <IncidentFix
+          fix={fix}
+          onPress={() => {
+            close();
+            openFix();
+          }}
+        />
+      ) : null}
+      <DismissAlert environmentId={environmentId} taskId={incident.id} title={incident.title} />
+    </View>
+  );
+}
+
+function AlertGroup({
+  count,
+  calm,
+  alarm,
+  label,
+  children,
+}: {
+  count: number;
+  calm: boolean;
+  alarm: AlarmTarget | undefined;
+  /** What every alert has in common, shown while no alarm is pending. */
+  label: string | null;
+  children: (close: () => void) => ReactNode;
+}) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
-  const { calm, alarm, phase } = emergencySummary(entries);
   const now = useVisibleSecondClock(alarm?.alarmState === "armed");
   const tone = calm ? "text-adaptive-amber-700-300" : "text-danger-foreground";
-  const count = entries.length;
   return (
     <View>
       <Pressable
@@ -128,9 +211,9 @@ function Emergencies({ entries }: { entries: ReturnType<typeof fleetEmergencies>
         <Text numberOfLines={1} className={cn("min-w-0 flex-1 text-sm font-t3-bold", tone)}>
           {count === 1 ? gt`1 Emergency` : gt`${{ count }} Emergencies`}
         </Text>
-        {alarm || phase ? (
+        {alarm || label ? (
           <Text numberOfLines={1} className={cn("text-xs font-t3-medium tabular-nums", tone)}>
-            {alarm ? compactAlarmLabel(alarm, now) : phase}
+            {alarm ? compactAlarmLabel(alarm, now) : label}
           </Text>
         ) : null}
         <SymbolView
@@ -141,12 +224,37 @@ function Emergencies({ entries }: { entries: ReturnType<typeof fleetEmergencies>
       </Pressable>
       {expanded ? (
         <ScrollView className="max-h-64" nestedScrollEnabled>
-          {entries.map((entry) => (
-            <Emergency key={entry.task.id} {...entry} close={() => setExpanded(false)} />
-          ))}
+          {children(() => setExpanded(false))}
         </ScrollView>
       ) : null}
     </View>
+  );
+}
+
+function Emergencies({ entries }: { entries: ReturnType<typeof fleetEmergencies> }) {
+  const { calm, alarm, phase } = emergencySummary(entries);
+  return (
+    <AlertGroup count={entries.length} calm={calm} alarm={alarm} label={phase}>
+      {(close) =>
+        entries.map((entry) => <Emergency key={entry.task.id} {...entry} close={close} />)
+      }
+    </AlertGroup>
+  );
+}
+
+function Incidents({ entries }: { entries: readonly FleetIncident[] }) {
+  const { calm, alarm, statusLabel } = incidentSummary(entries);
+  return (
+    <AlertGroup
+      count={entries.length}
+      calm={calm}
+      alarm={alarm && incidentAlarmTarget(alarm)}
+      label={statusLabel}
+    >
+      {(close) =>
+        entries.map((entry) => <Incident key={entry.incident.id} entry={entry} close={close} />)
+      }
+    </AlertGroup>
   );
 }
 
@@ -211,14 +319,17 @@ function Override({
 export function FactoryHud() {
   const gt = useGT();
   const servers = useAtomValue(focusEnvironment.servers);
-  const emergencies = fleetEmergencies(servers);
+  // Factory's own incidents replace the emergency tasks. Mixing the two would list a fire twice.
+  const incidents = hasFactoryIncidentFeed(servers) ? fleetIncidents(servers) : [];
+  const emergencies = hasFactoryIncidentFeed(servers) ? [] : fleetEmergencies(servers);
   const overrides = fleetOverrides(servers);
   const [showOverrides, setShowOverrides] = useState(false);
   if (showOverrides && !overrides.length) setShowOverrides(false);
-  if (!emergencies.length && !overrides.length) return null;
+  if (!incidents.length && !emergencies.length && !overrides.length) return null;
   const approval = gt`Founder override`;
   return (
     <View className="gap-1 px-3 pb-1">
+      {incidents.length ? <Incidents entries={incidents} /> : null}
       {emergencies.length ? <Emergencies entries={emergencies} /> : null}
       {overrides.length ? (
         <Pressable

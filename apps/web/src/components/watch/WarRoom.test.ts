@@ -1,4 +1,10 @@
+import {
+  findIncidentByRef,
+  incidentRoom,
+  type FleetIncident,
+} from "@t3tools/client-runtime/state/factory-board";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type FactoryIncident, type FactoryIncidentChat } from "@t3tools/contracts/factory";
 import { expect, it } from "vite-plus/test";
 
 import { emergencyRoom, type EmergencyEntry, type EmergencyTask } from "./WarRoom";
@@ -35,4 +41,69 @@ it("keeps every Factory emergency in the room: on the HUD, monitored off it, or 
   expect(ids(room.pinned)).toEqual(["ringing", "armed", "finished-on-hud", "contained"]);
   expect(ids(room.monitoring)).toEqual(["asking", "sleeping"]);
   expect(ids(room.resolved)).toEqual(["newer", "older"]);
+});
+
+it("gives an outage one row, and sends a link to a fire it absorbed to that row", () => {
+  const at = "2026-12-14T15:00:00Z";
+  const chat = (taskId: string): FactoryIncidentChat => ({
+    taskId,
+    title: taskId,
+    state: "running",
+    active: true,
+    model: null,
+    startedAt: at,
+    endedAt: null,
+  });
+  const outage = (
+    id: string,
+    patch: Partial<FactoryIncident> = {},
+    absorbed: readonly string[] = [],
+  ): FleetIncident => ({
+    environmentId,
+    serverTime: at,
+    incident: {
+      id,
+      title: id,
+      incidentKey: `key:${id}`,
+      generation: 1,
+      platform: true,
+      status: "stalled",
+      stage: "diagnosing",
+      openedAt: at,
+      startedAt: at,
+      containedAt: null,
+      recoveredAt: null,
+      downtimeSeconds: 0,
+      alarmState: "none",
+      ringAt: null,
+      emergencyDismissedAt: null,
+      regions: [],
+      alertCount: absorbed.length,
+      affectedCustomers: [],
+      coordination: {
+        commander: chat(id),
+        supporting: absorbed.map(chat),
+        fixes: [],
+        activeFixTaskId: null,
+        edges: absorbed.map((from) => ({ from, to: id, kind: "absorbed_into" })),
+      },
+      ...patch,
+    },
+  });
+  const fires = Array.from({ length: 24 }, (_, index) => `fire-${index}`);
+  const stalled = outage("stalled", {}, fires);
+  const ringing = outage("ringing", { status: "contained", alarmState: "firing", ringAt: at });
+  const watched = outage("watched", { status: "degraded", emergencyDismissedAt: at });
+  const over = outage("over", { status: "recovered", recoveredAt: at, emergencyDismissedAt: at }, [
+    "old-fire",
+  ]);
+  const all = [over, watched, stalled, ringing];
+  const room = incidentRoom([stalled, ringing], all);
+  const rows = (entries: readonly FleetIncident[]) => entries.map(({ incident }) => incident.id);
+  expect(rows(room.pinned)).toEqual(["ringing", "stalled"]);
+  expect(rows(room.monitoring)).toEqual(["watched"]);
+  expect(rows(room.resolved)).toEqual(["over"]);
+  for (const fire of fires) expect(findIncidentByRef(all, fire)).toBe(stalled);
+  expect(findIncidentByRef(all, "old-fire")).toBe(over);
+  expect(findIncidentByRef(all, "key:watched")).toBe(watched);
 });

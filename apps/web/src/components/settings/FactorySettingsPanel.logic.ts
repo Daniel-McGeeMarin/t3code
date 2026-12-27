@@ -35,6 +35,7 @@ export const FACTORY_SKIP_BACKOFF_CLASSES = [
   "usage_limit",
   "permission_error",
   "validation_error",
+  "content_refusal",
 ] as const;
 
 const DURATION_UNIT = "hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s";

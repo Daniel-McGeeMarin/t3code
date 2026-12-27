@@ -91,7 +91,9 @@ export function FactoryRetryPolicySection({
         ? gt`Permission errors`
         : failureClass === "validation_error"
           ? gt`Validation errors`
-          : failureClass;
+          : failureClass === "content_refusal"
+            ? gt`Content refusals`
+            : failureClass;
   const failureClasses = [
     ...FACTORY_SKIP_BACKOFF_CLASSES,
     ...policy.skip_backoff_on.filter(

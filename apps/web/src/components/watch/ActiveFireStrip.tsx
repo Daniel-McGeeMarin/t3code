@@ -35,7 +35,8 @@ export function ActiveFireStrip() {
   if (
     servers.some(
       ({ status, board }) =>
-        status === "live" && (board?.factoryHealth?.connected ?? !!board?.board),
+        status === "live" &&
+        (!!board?.incidentFeed || (board?.factoryHealth?.connected ?? !!board?.board)),
     )
   )
     return null;

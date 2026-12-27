@@ -6,6 +6,10 @@ import type {
   FactoryFounderOverride,
   FactoryGraphAction,
   FactoryGraphNode,
+  FactoryIncident,
+  FactoryIncidentChat,
+  FactoryIncidentFeed,
+  FactoryIncidentFix,
   FactoryLineupHistoryItem,
   FactoryBoardProviderHealth,
   FactoryTaskSnapshot,
@@ -398,18 +402,28 @@ export function emergencyPhaseLabel(task: FactoryTaskSnapshot) {
   }
 }
 
-export function emergencySummary(emergencies: ReturnType<typeof fleetEmergencies>) {
-  let next: FactoryTaskSnapshot | undefined;
+type AlarmRun = Pick<TaskRun, "alarmState" | "alarmFireAt">;
+
+/** The alarm a collapsed group shows: any that rings, or the armed one that rings first. */
+function loudestAlarm<T>(entries: readonly T[], alarmOf: (entry: T) => AlarmRun): T | undefined {
+  let next: T | undefined;
   let deadline = Infinity;
-  for (const { task } of emergencies) {
-    if (task.alarmState === "firing") return { calm: false, alarm: task, phase: null };
-    if (task.alarmState !== "armed") continue;
-    const at = task.alarmFireAt ? Date.parse(task.alarmFireAt) : NaN;
+  for (const entry of entries) {
+    const { alarmState, alarmFireAt } = alarmOf(entry);
+    if (alarmState === "firing") return entry;
+    if (alarmState !== "armed") continue;
+    const at = alarmFireAt ? Date.parse(alarmFireAt) : NaN;
     if (!next || at < deadline) {
-      next = task;
+      next = entry;
       deadline = Number.isFinite(at) ? at : Infinity;
     }
   }
+  return next;
+}
+
+export function emergencySummary(emergencies: ReturnType<typeof fleetEmergencies>) {
+  const next = loudestAlarm(emergencies, ({ task }) => task)?.task;
+  if (next?.alarmState === "firing") return { calm: false, alarm: next, phase: null };
   const first = emergencies[0]?.task;
   const calm = !!first && emergencies.every(({ task }) => emergencyPhaseLabel(task) !== null);
   const samePhase =
@@ -417,11 +431,226 @@ export function emergencySummary(emergencies: ReturnType<typeof fleetEmergencies
   return { calm, alarm: next, phase: samePhase ? emergencyPhaseLabel(first) : null };
 }
 
-export function compactAlarmLabel(task: FactoryTaskSnapshot, now: number) {
+export function compactAlarmLabel(task: AlarmRun, now: number) {
   if (task.alarmState === "firing") return "Ringing";
   const remaining = remainingMs(task.alarmFireAt, now);
   if (remaining === null) return "Armed";
   return remaining === 0 ? "Due" : watchClock(remaining);
+}
+
+/** One outage as Factory reports it. Factory groups the fires; a client only lists them. */
+export interface FleetIncident {
+  readonly environmentId: EnvironmentId;
+  readonly incident: FactoryIncident;
+  readonly serverTime: string;
+}
+
+/** Whether Factory reports outages itself. Its feed then replaces the emergency tasks everywhere. */
+export function hasFactoryIncidentFeed(servers: readonly FocusServer[]): boolean {
+  return boardServers(servers).some(({ board }) => !!board?.incidentFeed);
+}
+
+/** The Factory owns the War Room once any reachable server carries its incidents or its board. */
+export function hasFactoryRoom(servers: readonly FocusServer[]): boolean {
+  return boardServers(servers).some(
+    ({ board }) =>
+      !!board?.incidentFeed || (!!board?.board && board.factoryHealth?.connected !== false),
+  );
+}
+
+const onIncidentHud = (incident: FactoryIncident) => !incident.emergencyDismissedAt;
+
+/** Outages still on the HUD. A person clears one; recovery alone never does. */
+export function activeIncidents(feed: FactoryIncidentFeed | null | undefined): FactoryIncident[] {
+  return (feed?.incidents ?? []).filter(onIncidentHud);
+}
+
+const incidentTaskIds = ({ coordination }: FactoryIncident) =>
+  [...coordination.supporting, ...coordination.fixes].map(({ taskId }) => taskId);
+
+/**
+ * Every outage in the connected servers' feeds, dismissed and recovered ones included.
+ * Several servers can watch one Factory, so an outage is listed once, from a live server
+ * when one reports it. A lagging server can still list a fire on its own after another
+ * reported it absorbed; that fire stays with its owner.
+ */
+export function fleetAllIncidents(servers: readonly FocusServer[]): FleetIncident[] {
+  const seen = new Set<string>();
+  return boardServers(servers).flatMap(({ environmentId, board }) => {
+    const feed = board?.incidentFeed;
+    if (!feed) return [];
+    const fresh = feed.incidents.filter(({ id }) => !seen.has(id));
+    for (const incident of fresh)
+      for (const id of [incident.id, ...incidentTaskIds(incident)]) seen.add(id);
+    return fresh.map((incident) => ({ environmentId, incident, serverTime: feed.serverTime }));
+  });
+}
+
+/** The outages on the HUD. The first server's word on a dismissal holds for every other copy. */
+export function fleetIncidents(servers: readonly FocusServer[]): FleetIncident[] {
+  return fleetAllIncidents(servers).filter(({ incident }) => onIncidentHud(incident));
+}
+
+/** The repair Factory is pushing for an outage now. */
+export function incidentActiveFix({ coordination }: FactoryIncident): FactoryIncidentFix | null {
+  if (!coordination.activeFixTaskId) return null;
+  return coordination.fixes.find((fix) => fix.taskId === coordination.activeFixTaskId) ?? null;
+}
+
+/** How long the outage has lasted: Factory's total once recovered, a running clock until then. */
+export function incidentDowntimeMs(incident: FactoryIncident, nowMs: number): number {
+  const reported = Math.max(0, Math.round(incident.downtimeSeconds * 1000));
+  if (incident.recoveredAt !== null) return reported;
+  return elapsedMs(incident.startedAt, nowMs) ?? reported;
+}
+
+const incidentStatusName: Record<FactoryIncident["status"], string> = {
+  stalled: "Stalled",
+  degraded: "Degraded",
+  contained: "Contained",
+  recovered: "Recovered",
+};
+export function incidentStatusLabel(status: FactoryIncident["status"]): string {
+  return incidentStatusName[status];
+}
+
+const incidentFixStageName: Record<FactoryIncidentFix["stage"], string> = {
+  queued: "Queued",
+  patching: "Patching",
+  reviewing: "Reviewing",
+  deploying: "Deploying",
+  converging: "Converging",
+  live: "Live",
+  merged: "Merged",
+  blocked: "Blocked",
+  closed: "Closed",
+};
+export function incidentFixStageLabel(stage: FactoryIncidentFix["stage"]): string {
+  return incidentFixStageName[stage];
+}
+
+/** Such as `8 customers`. Null when no customer is affected. */
+export function incidentCustomersLabel(incident: FactoryIncident): string | null {
+  const count = incident.affectedCustomers.length;
+  return count ? `${count} ${count === 1 ? "customer" : "customers"}` : null;
+}
+
+/** Such as `24 alerts`. Null before the first alert. */
+export function incidentAlertsLabel({ alertCount }: FactoryIncident): string | null {
+  return alertCount > 0 ? `${alertCount} ${alertCount === 1 ? "alert" : "alerts"}` : null;
+}
+
+/** Whether production no longer suffers from the outage, though it may not be over. */
+export function incidentIsCalm({ status }: FactoryIncident): boolean {
+  return status === "contained" || status === "recovered";
+}
+
+/** An outage's one alarm, in the shape every alarm label reads. */
+export function incidentAlarmTarget({ alarmState, ringAt }: FactoryIncident) {
+  return { alarmState, alarmFireAt: ringAt };
+}
+
+export function incidentAlarmLabel(incident: FactoryIncident, now: number): string | null {
+  return alarmLabel(incidentAlarmTarget(incident), now);
+}
+
+export function compactIncidentAlarmLabel(incident: FactoryIncident, now: number): string {
+  return compactAlarmLabel(incidentAlarmTarget(incident), now);
+}
+
+/** What a collapsed group of outages says for all of them, as `emergencySummary` does for tasks. */
+export function incidentSummary(entries: readonly FleetIncident[]) {
+  const alarm = loudestAlarm(entries, ({ incident }) => incidentAlarmTarget(incident))?.incident;
+  const first = entries[0]?.incident;
+  const calm =
+    !!first &&
+    alarm?.alarmState !== "firing" &&
+    entries.every(({ incident }) => incidentIsCalm(incident));
+  const sameStatus = calm && entries.every(({ incident }) => incident.status === first.status);
+  return { calm, alarm, statusLabel: sameStatus ? incidentStatusLabel(first.status) : null };
+}
+
+function incidentChatThread(
+  chat: FactoryIncidentChat | null,
+  fallback: EnvironmentId,
+): ScopedThreadRef | null {
+  return chat?.threadId
+    ? { environmentId: chat.environmentId ?? fallback, threadId: chat.threadId }
+    : null;
+}
+
+/** The chat running the response to an outage. Null before it has one. */
+export function incidentCommanderThread(
+  incident: FactoryIncident,
+  fallbackEnvId: EnvironmentId,
+): ScopedThreadRef | null {
+  return incidentChatThread(incident.coordination.commander, fallbackEnvId);
+}
+
+export function incidentFixThread(
+  fix: FactoryIncidentFix,
+  fallbackEnvId: EnvironmentId,
+): ScopedThreadRef | null {
+  return incidentChatThread(fix, fallbackEnvId);
+}
+
+/** Every chat working an outage, so a ring from an absorbed fire or a fix lands on its one card. */
+export function incidentThreadKeys(
+  { coordination: { commander, supporting, fixes } }: FactoryIncident,
+  fallbackEnvId: EnvironmentId,
+): string[] {
+  const chats = [commander, ...supporting, ...fixes.flatMap((fix) => [fix, fix.audit])];
+  const keys = chats.flatMap((chat) => {
+    const ref = incidentChatThread(chat, fallbackEnvId);
+    return ref ? [threadKey(ref)] : [];
+  });
+  return [...new Set(keys)];
+}
+
+const incidentStatusRank: Record<FactoryIncident["status"], number> = {
+  stalled: 2,
+  degraded: 3,
+  contained: 4,
+  recovered: 5,
+};
+
+function compareIncidents({ incident: a }: FleetIncident, { incident: b }: FleetIncident) {
+  const rank = ({ alarmState, status }: FactoryIncident) =>
+    alarmState === "firing" ? 0 : alarmState === "armed" ? 1 : incidentStatusRank[status];
+  const ringsAt = ({ alarmState, ringAt }: FactoryIncident) =>
+    ((alarmState === "firing" || alarmState === "armed") && ringAt && Date.parse(ringAt)) ||
+    Infinity;
+  const movedAt = ({ recoveredAt, startedAt }: FactoryIncident) =>
+    Date.parse(recoveredAt ?? startedAt) || 0;
+  return rank(a) - rank(b) || ringsAt(a) - ringsAt(b) || movedAt(b) - movedAt(a);
+}
+
+/**
+ * Every outage, sorted into where a person finds it: still on the HUD, dismissed from it
+ * but not recovered, or recovered. The loudest leads each section. An absorbed fire has no
+ * entry of its own: Factory lists it under the outage that owns it.
+ */
+export function incidentRoom(hud: readonly FleetIncident[], all: readonly FleetIncident[]) {
+  const onHud = new Set(hud.map(({ incident }) => incident.id));
+  const rest = all.filter(({ incident }) => !onHud.has(incident.id));
+  const recovered = ({ incident }: FleetIncident) => incident.status === "recovered";
+  return {
+    pinned: [...hud].sort(compareIncidents),
+    monitoring: rest.filter((entry) => !recovered(entry)).sort(compareIncidents),
+    resolved: rest.filter(recovered).sort(compareIncidents),
+  };
+}
+
+/** The outage a link names, by its own id or key, or by any fire or fix it owns. */
+export function findIncidentByRef(
+  entries: readonly FleetIncident[],
+  ref: string | null | undefined,
+): FleetIncident | undefined {
+  if (!ref) return undefined;
+  return (
+    entries.find(({ incident }) => incident.id === ref || incident.incidentKey === ref) ??
+    entries.find(({ incident }) => incidentTaskIds(incident).includes(ref))
+  );
 }
 
 /** Every pending founder override across the connected servers, each listed once. */
@@ -518,7 +747,7 @@ export function deliveryStageElapsed(at: string | null | undefined, now: number)
 }
 
 /** The alarm in words. Null when the task has none. */
-export function alarmLabel(task: Pick<TaskRun, "alarmState" | "alarmFireAt">, now: number) {
+export function alarmLabel(task: AlarmRun, now: number) {
   switch (task.alarmState) {
     case "armed": {
       const remaining = remainingMs(task.alarmFireAt, now);
