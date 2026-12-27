@@ -242,6 +242,7 @@ function incidentServer(initial: UnifiedIncidentFeed | null) {
   };
   const state = {
     feed: initial,
+    feedStatus: 200,
     lookup: null as UnifiedIncidentFeed | null,
     actions: [] as FactoryGraphAction[],
     reply: Promise.withResolvers<Response>(),
@@ -249,7 +250,12 @@ function incidentServer(initial: UnifiedIncidentFeed | null) {
   const missing = () => Response.json({ error: "Not found" }, { status: 404 });
   const focusApi = async (request: Request) => {
     const path = new URL(request.url).pathname;
-    if (path.endsWith("/incidents")) return state.feed ? Response.json(state.feed) : missing();
+    if (path.endsWith("/incidents")) {
+      if (state.feedStatus !== 200) {
+        return Response.json({ error: "Unavailable" }, { status: state.feedStatus });
+      }
+      return state.feed ? Response.json(state.feed) : missing();
+    }
     if (path.includes("/incidents/")) return state.lookup ? Response.json(state.lookup) : missing();
     if (path.endsWith("/graph/action")) {
       state.actions.push((await request.json()) as FactoryGraphAction);
@@ -458,6 +464,26 @@ it("shows alarm and HUD presses at once, keeps accepted ones and returns rejecte
   await expect.element(button("Pin to HUD")).toBeVisible();
   answer(503);
   await expect.element(button("Dismiss from HUD")).toBeEnabled();
+
+  // Advancing to a new generation resets any open containment confirmation.
+  state.feed = feed([stalled]);
+  refresh();
+  await vi.waitFor(() => expect(alarm()).toBe("firing"));
+  await button("Contain & silence").click();
+  await expect.element(button("Confirm contain & silence")).toBeVisible();
+  state.feed = feed([{ ...stalled, generation: stalled.generation + 1 }]);
+  refresh();
+  await expect.element(button("Confirm contain & silence")).not.toBeInTheDocument();
+  await expect.element(button("Contain & silence")).toBeVisible();
+
+  // A failed poll keeps the last snapshot visible but pauses controls until reconnected.
+  state.feedStatus = 503;
+  refresh();
+  await expect.element(page.getByText("Controls paused while reconnecting.")).toBeVisible();
+  await expect.element(button("Snooze 15m")).toBeDisabled();
+  await expect.element(button("Contain & silence")).toBeDisabled();
+  await expect.element(button("Dismiss from HUD")).toBeDisabled();
+
   const target = {
     environmentId,
     taskId: stalled.id,
