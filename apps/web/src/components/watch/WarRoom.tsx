@@ -69,6 +69,7 @@ import { useNowSecond } from "../../hooks/useNowSecond";
 import { useWatchActions } from "../../hooks/useWatchActions";
 import { cn } from "../../lib/utils";
 import { focusEnvironment } from "../../state/focus";
+import { isFactoryIncidentServer } from "@t3tools/client-runtime/state/incident-command";
 import { useEnvironmentScope } from "../../state/session";
 import { RunStateBadge, TurnProgressBar, TurnTimeline, TurnsBadge } from "../graph/astra/TaskRun";
 import { TaskMarkdown } from "../graph/TaskMarkdown";
@@ -1168,12 +1169,7 @@ export type EmergencySection = "pinned" | "monitoring" | "resolved";
 
 /** The Factory owns the room once any reachable server carries its board. */
 export function hasFactoryRoom(servers: readonly FocusServer[]) {
-  return servers.some(
-    ({ status, board }) =>
-      (status === "live" || status === "stale") &&
-      !!board?.board &&
-      board.factoryHealth?.connected !== false,
-  );
+  return servers.some(isFactoryIncidentServer);
 }
 
 const alarmRank = { firing: 0, armed: 1, none: 2, acked: 2, cancelled: 2 };
@@ -1633,7 +1629,8 @@ export function EmergencyRoomView({
   focus?: string | undefined;
   renderRow: (entry: EmergencyEntry, section: EmergencySection, focused: boolean) => ReactNode;
 }) {
-  const focused = (entry: EmergencyEntry) => !!focus && entry.task.incidentKey === focus;
+  const focused = ({ task }: EmergencyEntry) =>
+    !!focus && (task.incidentKey === focus || task.id === focus);
   const [historyOverride, setHistoryOverride] = useState<boolean | null>(null);
   const historyOpen = historyOverride ?? resolved.some(focused);
   const viewport = useRef<HTMLDivElement>(null);

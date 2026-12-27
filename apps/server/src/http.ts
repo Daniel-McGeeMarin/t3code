@@ -1326,6 +1326,33 @@ const factoryRoute =
               return yield* ops.graphReport(url?.searchParams.get("nodeId") ?? "");
             case "/api/factory/ops-strip":
               return yield* ops.strip();
+            case "/api/factory/incidents": {
+              const rawHours = url?.searchParams.get("recent_hours");
+              const rawLimit = url?.searchParams.get("limit");
+              const parseDecimalInt = (value: string | null | undefined) => {
+                if (value === null || value === undefined) return undefined;
+                if (!/^\d+$/.test(value)) return Number.NaN;
+                return Number(value);
+              };
+              const recentHours = parseDecimalInt(rawHours);
+              const limit = parseDecimalInt(rawLimit);
+              if (
+                (recentHours !== undefined &&
+                  (!Number.isInteger(recentHours) || recentHours < 0 || recentHours > 720)) ||
+                (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100))
+              ) {
+                return yield* ThreadLedger.invalid("Invalid incident query.");
+              }
+              return yield* ops.incidents({
+                ...(recentHours !== undefined ? { recentHours } : {}),
+                ...(limit !== undefined ? { limit } : {}),
+              });
+            }
+            case "/api/factory/incidents/:incidentId": {
+              const { incidentId } = yield* HttpRouter.params;
+              if (!incidentId) return yield* ThreadLedger.invalid("Missing incident id.");
+              return yield* ops.incident(incidentId);
+            }
             case "/api/factory/graph/action":
             case "/api/factory/ops-action": {
               const body = yield* request.json.pipe(
@@ -1386,6 +1413,8 @@ export const layerFactoryRoutes = Layer.unwrap(
       route("GET", "/api/factory/graph/task"),
       route("POST", "/api/factory/graph/action"),
       route("GET", "/api/factory/ops-strip"),
+      route("GET", "/api/factory/incidents"),
+      route("GET", "/api/factory/incidents/:incidentId"),
       route("POST", "/api/factory/ops-action"),
       route("GET", "/api/factory/recall"),
       route("GET", "/api/factory/decisions"),

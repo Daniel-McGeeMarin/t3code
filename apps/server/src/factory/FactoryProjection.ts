@@ -6,10 +6,34 @@ import {
   type FactoryTaskSnapshot,
   type FactoryBoard,
   type FactoryGraphNode,
+  type ProductionHealthSnapshot,
+  type ProductionHealthStatus,
+  type UnifiedIncident,
+  type UnifiedIncidentChat,
+  type UnifiedIncidentEdge,
+  type UnifiedIncidentEdgeKind,
+  type UnifiedIncidentFeed,
+  type UnifiedIncidentFix,
+  type UnifiedIncidentFixReview,
+  type UnifiedIncidentFixStage,
+  type UnifiedIncidentStage,
+  type UnifiedIncidentStatus,
 } from "@t3tools/contracts/factory";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { API, FactoryClient, Task, GraphNode as Node, Board, Graph } from "./FactoryClient.ts";
+import type {
+  API,
+  FactoryClient,
+  IncidentChatWire,
+  IncidentFeedWire,
+  IncidentFixWire,
+  IncidentWire,
+  ProductionHealthWire,
+  Task,
+  GraphNode as Node,
+  Board,
+  Graph,
+} from "./FactoryClient.ts";
 import type { Source, Todo } from "./GraphSource.ts";
 import { encodeJson, invalid } from "./ThreadLedger.ts";
 
@@ -41,6 +65,182 @@ function projectDelivery(delivery: Task["delivery"]): FactoryDeliveryProjection 
           })),
         }
       : {}),
+  };
+}
+
+const productionHealthStatuses = new Set<ProductionHealthStatus>([
+  "healthy",
+  "degraded",
+  "stalled",
+  "unknown",
+]);
+const incidentStatuses = new Set<UnifiedIncidentStatus>([
+  "stalled",
+  "degraded",
+  "contained",
+  "recovered",
+]);
+const incidentStages = new Set<UnifiedIncidentStage>([
+  "diagnosing",
+  "contained",
+  "patching",
+  "deploying",
+  "converging",
+  "verifying",
+  "recovered",
+]);
+const fixStages = new Set<UnifiedIncidentFixStage>([
+  "queued",
+  "patching",
+  "reviewing",
+  "deploying",
+  "converging",
+  "live",
+  "merged",
+  "blocked",
+  "closed",
+]);
+const fixReviews = new Set<UnifiedIncidentFixReview>(["none", "blocking", "approved", "post_hoc"]);
+const edgeKinds = new Set<UnifiedIncidentEdgeKind>(["absorbed_into", "repaired_by", "audited_by"]);
+
+function projectProductionHealth(health: ProductionHealthWire): ProductionHealthSnapshot {
+  const status = productionHealthStatuses.has(health.status as ProductionHealthStatus)
+    ? (health.status as ProductionHealthStatus)
+    : "unknown";
+  return {
+    status,
+    observedAt: health.observed_at ?? null,
+    ...(health.source ? { source: health.source } : {}),
+    runningVms: health.running_vms ?? null,
+    queuedJobs: health.queued_jobs ?? null,
+    oldestQueueWaitSeconds: health.oldest_queue_wait_seconds ?? null,
+    stalledRegions: [...(health.stalled_regions ?? [])],
+    slowQueries: (health.slow_queries ?? []).map((query) => ({
+      name: query.name,
+      ...(query.region ? { region: query.region } : {}),
+      durationSeconds: query.duration_seconds,
+      ...(query.count !== undefined ? { count: query.count } : {}),
+    })),
+    replicas: (health.replicas ?? []).map((replica) => ({
+      name: replica.name,
+      role: replica.role,
+      version: replica.version,
+      ...(replica.ready !== undefined ? { ready: replica.ready } : {}),
+    })),
+    stale: Boolean(health.stale),
+    converged: health.converged ?? null,
+  };
+}
+
+function projectIncidentChat(chat: IncidentChatWire): UnifiedIncidentChat {
+  return {
+    taskId: chat.task_id,
+    title: chat.title,
+    state: chat.state,
+    active: Boolean(chat.active),
+    ...(chat.role ? { role: chat.role } : {}),
+    ...(chat.turn_id ? { turnId: chat.turn_id } : {}),
+    ...(chat.thread_id ? { threadId: ThreadId.make(chat.thread_id) } : {}),
+    ...(chat.environment_id ? { environmentId: EnvironmentId.make(chat.environment_id) } : {}),
+    ...(chat.thread_bookmark_msg_id ? { threadBookmarkMsgId: chat.thread_bookmark_msg_id } : {}),
+    model: chat.model
+      ? {
+          provider: chat.model.provider,
+          model: chat.model.model,
+          ...(chat.model.service_tier ? { serviceTier: chat.model.service_tier } : {}),
+        }
+      : null,
+    startedAt: chat.started_at ?? null,
+    endedAt: chat.ended_at ?? null,
+  };
+}
+
+function projectIncidentFix(fix: IncidentFixWire): UnifiedIncidentFix {
+  const stage = fixStages.has(fix.stage as UnifiedIncidentFixStage)
+    ? (fix.stage as UnifiedIncidentFixStage)
+    : "queued";
+  const review = fixReviews.has(fix.review as UnifiedIncidentFixReview)
+    ? (fix.review as UnifiedIncidentFixReview)
+    : "none";
+  return {
+    ...projectIncidentChat(fix),
+    ...(fix.repo ? { repo: fix.repo } : {}),
+    stage,
+    sev1FastPath: Boolean(fix.sev1_fast_path),
+    review,
+    delivery: projectDelivery(fix.delivery),
+    audit: fix.audit ? projectIncidentChat(fix.audit) : null,
+  };
+}
+
+function projectUnifiedIncident(incident: IncidentWire): UnifiedIncident {
+  const status = incidentStatuses.has(incident.status as UnifiedIncidentStatus)
+    ? (incident.status as UnifiedIncidentStatus)
+    : "degraded";
+  const stage = incidentStages.has(incident.stage as UnifiedIncidentStage)
+    ? (incident.stage as UnifiedIncidentStage)
+    : "diagnosing";
+  const edges: UnifiedIncidentEdge[] = [];
+  for (const edge of incident.coordination.edges ?? []) {
+    if (!edgeKinds.has(edge.kind as UnifiedIncidentEdgeKind)) continue;
+    edges.push({
+      from: edge.from,
+      to: edge.to,
+      kind: edge.kind as UnifiedIncidentEdgeKind,
+    });
+  }
+  return {
+    id: incident.id,
+    title: incident.title,
+    incidentKey: incident.incident_key,
+    generation: incident.generation,
+    platform: Boolean(incident.platform),
+    status,
+    stage,
+    openedAt: incident.opened_at,
+    startedAt: incident.started_at,
+    containedAt: incident.contained_at ?? null,
+    recoveredAt: incident.recovered_at ?? null,
+    downtimeSeconds: Math.max(0, incident.downtime_seconds ?? 0),
+    alarmState: incident.alarm_state || "none",
+    ringAt: incident.ring_at ?? null,
+    emergencyDismissedAt: incident.emergency_dismissed_at ?? null,
+    regions: [...(incident.regions ?? [])],
+    alertCount: incident.alert_count ?? 0,
+    affectedCustomers: (incident.affected_customers ?? []).map((customer) => ({
+      customer: customer.customer,
+      status: customer.status,
+      alertCount: customer.alert_count,
+      firstSeenAt: customer.first_seen_at,
+      lastSeenAt: customer.last_seen_at,
+      detectors: (customer.detectors ?? []).map((detector) => ({
+        detector: detector.detector,
+        ...(detector.region ? { region: detector.region } : {}),
+        status: detector.status,
+        alertCount: detector.alert_count,
+        firstSeenAt: detector.first_seen_at,
+        lastSeenAt: detector.last_seen_at,
+      })),
+    })),
+    coordination: {
+      commander: projectIncidentChat(incident.coordination.commander),
+      supporting: (incident.coordination.supporting ?? []).map(projectIncidentChat),
+      fixes: (incident.coordination.fixes ?? []).map(projectIncidentFix),
+      activeFixTaskId: incident.coordination.active_fix_task_id ?? null,
+      edges,
+    },
+  };
+}
+
+export function projectIncidentFeed(
+  feed: IncidentFeedWire,
+  environmentId: EnvironmentId,
+): UnifiedIncidentFeed {
+  return {
+    environmentId,
+    serverTime: feed.server_time,
+    production: projectProductionHealth(feed.production),
+    incidents: (feed.incidents ?? []).map(projectUnifiedIncident),
   };
 }
 

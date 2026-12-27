@@ -12,6 +12,7 @@ import {
   type FactoryOpsAction,
   FactoryOpsActionResult,
   FactoryOpsStrip,
+  UnifiedIncidentFeed,
 } from "@t3tools/contracts/factory";
 import { EnvironmentAuthInvalidError } from "@t3tools/contracts/environmentHttp";
 import { type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -22,8 +23,13 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { HttpBody, HttpClient, type HttpClientError, HttpClientRequest } from "effect/http";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import type * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import type { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import { RemoteEnvironmentAuthFetchError } from "../rpc/http.ts";
@@ -329,9 +335,64 @@ export function createFocusEnvironmentAtoms<R, E>(
     }),
   );
   const graphVersion = Atom.family((_id: EnvironmentId) => Atom.make(0));
+  const incidentsVersion = Atom.family((_id: EnvironmentId) => Atom.make(0));
   const graphRefresh = Atom.family((id: EnvironmentId) =>
     Atom.make((get) => `${get(graphVersion(id))}:${get(chatStart(id))}`),
   );
+  const incidentsRefresh = Atom.family((id: EnvironmentId) =>
+    Atom.make((get) => `${get(incidentsVersion(id))}:${get(chatStart(id))}`),
+  );
+  const incidentsQuery = createEnvironmentQueryAtomFamily(runtime, {
+    label: "focus:incidents",
+    staleTimeMs: 3_000,
+    refreshIntervalMs: 5_000,
+    refreshTrigger: ({ environmentId }) => incidentsRefresh(environmentId),
+    execute: ({
+      environmentId,
+      recentHours,
+      limit,
+    }: {
+      environmentId: EnvironmentId;
+      recentHours: number;
+      limit: number;
+    }) =>
+      requestFocus(
+        `incidents?recent_hours=${recentHours}&limit=${limit}`,
+        UnifiedIncidentFeed,
+      ).pipe(
+        Effect.filterOrFail(
+          (result) => result.environmentId === environmentId,
+          () =>
+            new FocusRequestError({
+              status: 409,
+              message: "The incident feed belongs to another server.",
+            }),
+        ),
+      ),
+  });
+  const incidentQuery = createEnvironmentQueryAtomFamily(runtime, {
+    label: "focus:incident",
+    staleTimeMs: 3_000,
+    refreshIntervalMs: 5_000,
+    refreshTrigger: ({ environmentId }) => incidentsRefresh(environmentId),
+    execute: ({
+      environmentId,
+      incidentId,
+    }: {
+      environmentId: EnvironmentId;
+      incidentId: string;
+    }) =>
+      requestFocus(`incidents/${encodeURIComponent(incidentId)}`, UnifiedIncidentFeed).pipe(
+        Effect.filterOrFail(
+          (result) => result.environmentId === environmentId,
+          () =>
+            new FocusRequestError({
+              status: 409,
+              message: "The incident belongs to another server.",
+            }),
+        ),
+      ),
+  });
   const graphQuery = createEnvironmentQueryAtomFamily(runtime, {
     label: "focus:graph",
     staleTimeMs: 30_000,
@@ -357,6 +418,7 @@ export function createFocusEnvironmentAtoms<R, E>(
     environmentId: EnvironmentId,
   ) => {
     registry.update(graphVersion(environmentId), (n) => n + 1);
+    registry.update(incidentsVersion(environmentId), (n) => n + 1);
     registry.refresh(rawBoard(environmentId));
   };
   const publicLineup = {
@@ -367,6 +429,32 @@ export function createFocusEnvironmentAtoms<R, E>(
     board,
     lineup: publicLineup,
     refreshBoardAndGraph,
+    incidents: ({
+      environmentId,
+      input,
+    }: {
+      environmentId: EnvironmentId;
+      input?: { recentHours?: number; limit?: number } | null;
+    }) =>
+      incidentsQuery({
+        environmentId,
+        input: {
+          environmentId,
+          recentHours: input?.recentHours ?? 24,
+          limit: input?.limit ?? 20,
+        },
+      }),
+    incident: ({
+      environmentId,
+      incidentId,
+    }: {
+      environmentId: EnvironmentId;
+      incidentId: string;
+    }) =>
+      incidentQuery({
+        environmentId,
+        input: { environmentId, incidentId },
+      }),
     graph: ({
       environmentId,
       input,

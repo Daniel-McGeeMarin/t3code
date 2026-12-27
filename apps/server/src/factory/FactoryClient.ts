@@ -8,7 +8,10 @@ import type {
   FactoryWaitFor,
 } from "@t3tools/contracts/factory";
 import * as Effect from "effect/Effect";
-import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Latch from "effect/Latch";
 import * as Schema from "effect/Schema";
 import type { components, operations } from "./generated/factory-types.ts";
@@ -148,6 +151,124 @@ export type Graph = Omit<API["Graph"], "nodes" | "completedNodes"> & {
   completedNodes: GraphNode[];
 };
 
+export type ProductionReplicaWire = {
+  name: string;
+  role: string;
+  version: string;
+  ready?: boolean;
+};
+
+export type SlowQueryWire = {
+  name: string;
+  region?: string;
+  duration_seconds: number;
+  count?: number;
+};
+
+export type ProductionHealthWire = {
+  status: string;
+  observed_at: string | null;
+  source?: string;
+  running_vms: number | null;
+  queued_jobs: number | null;
+  oldest_queue_wait_seconds: number | null;
+  stalled_regions?: string[];
+  slow_queries?: SlowQueryWire[];
+  replicas?: ProductionReplicaWire[];
+  stale: boolean;
+  converged: boolean | null;
+};
+
+export type IncidentDetectorWire = {
+  detector: string;
+  region?: string;
+  status: string;
+  alert_count: number;
+  first_seen_at: string;
+  last_seen_at: string;
+};
+
+export type AffectedCustomerWire = {
+  customer: string;
+  status: string;
+  alert_count: number;
+  first_seen_at: string;
+  last_seen_at: string;
+  detectors?: IncidentDetectorWire[];
+};
+
+export type IncidentModelWire = {
+  provider: string;
+  model: string;
+  service_tier?: string;
+};
+
+export type IncidentChatWire = {
+  task_id: string;
+  title: string;
+  state: Task["state"];
+  active: boolean;
+  role?: Turn["role"];
+  turn_id?: string;
+  thread_id?: string;
+  environment_id?: string;
+  thread_bookmark_msg_id?: string;
+  model: IncidentModelWire | null;
+  started_at: string | null;
+  ended_at: string | null;
+};
+
+export type IncidentFixWire = IncidentChatWire & {
+  repo?: string;
+  stage: string;
+  sev1_fast_path: boolean;
+  review: string;
+  delivery: DeliveryProjection | null;
+  audit: IncidentChatWire | null;
+};
+
+export type IncidentEdgeWire = {
+  from: string;
+  to: string;
+  kind: string;
+};
+
+export type IncidentGraphWire = {
+  commander: IncidentChatWire;
+  supporting?: IncidentChatWire[];
+  fixes?: IncidentFixWire[];
+  active_fix_task_id: string | null;
+  edges?: IncidentEdgeWire[];
+};
+
+export type IncidentWire = {
+  id: string;
+  title: string;
+  incident_key: string;
+  generation: number;
+  platform: boolean;
+  status: string;
+  stage: string;
+  opened_at: string;
+  started_at: string;
+  contained_at: string | null;
+  recovered_at: string | null;
+  downtime_seconds: number;
+  alarm_state: Task["alarm_state"];
+  ring_at: string | null;
+  emergency_dismissed_at: string | null;
+  regions?: string[];
+  alert_count: number;
+  affected_customers?: AffectedCustomerWire[];
+  coordination: IncidentGraphWire;
+};
+
+export type IncidentFeedWire = {
+  server_time: string;
+  production: ProductionHealthWire;
+  incidents?: IncidentWire[];
+};
+
 export function taskWait(wait: FactoryWaitFor): API["WaitFor"] {
   return {
     target: wait.target,
@@ -276,10 +397,10 @@ export class FactoryClient {
       body,
     );
   }
-  alarmAction(task: string, body: Wire["AlarmAction"]) {
+  alarmAction(task: string, body: Wire["AlarmAction"] & { expected_generation?: number }) {
     return this.request<Wire["AlarmResponse"]>(`tasks/${id(task)}/alarm`, body);
   }
-  dismissEmergency(task: string, body: { dismissed?: boolean } = {}) {
+  dismissEmergency(task: string, body: { dismissed?: boolean; expected_generation?: number } = {}) {
     return this.request<Wire["DismissResponse"]>(`tasks/${id(task)}/dismiss-emergency`, body);
   }
   createFounderOverride(body: Override) {
@@ -349,6 +470,19 @@ export class FactoryClient {
   }
   pipelineHealth() {
     return this.request<{ report: unknown; updated_at: string | null }>("ops/pipeline-health");
+  }
+  productionHealth() {
+    return this.request<ProductionHealthWire>("ops/production-health");
+  }
+  incidents(params: { recent_hours?: number; limit?: number } = {}) {
+    const query = new URLSearchParams();
+    if (params.recent_hours !== undefined) query.set("recent_hours", String(params.recent_hours));
+    if (params.limit !== undefined) query.set("limit", String(params.limit));
+    const suffix = query.toString();
+    return this.request<IncidentFeedWire>(`incidents${suffix ? "?" + suffix : ""}`);
+  }
+  incident(incidentId: string) {
+    return this.request<IncidentFeedWire>(`incidents/${id(incidentId)}`);
   }
   health() {
     return this.request<Wire["Health"]>("health/factory");
