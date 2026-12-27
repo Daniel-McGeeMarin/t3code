@@ -301,7 +301,7 @@ const RunContextSelector = memo(function RunContextSelector({
       ? null
       : (activeWorktreePath ?? workspaceRoot);
   const handleContextMenu = (event: ReactMouseEvent) => {
-    if (isPanel && workspacePath) {
+    if (isPanel && mode !== "machine" && workspacePath) {
       showWorkspaceContextMenu(event, workspacePath, m);
     }
   };
@@ -366,7 +366,6 @@ const RunContextSelector = memo(function RunContextSelector({
           workspaceLabel
         )}
       </ComposerContextLabel>
-      {mode === "machine" && !offersWorkspaceModes ? workspaceIcon : null}
     </>
   );
 

@@ -21,13 +21,13 @@ import { observeResize } from "../../lib/observeResize";
 import { requestWorkspaceFocus } from "../../lib/workspaceFocus";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 
-// Environment and workspace stay visible at compact density so they remain reachable by scrolling
-// without pushing previously compact cards into essential density.
+// Environment stays visible at compact density so it remains reachable by scrolling without pushing
+// previously compact cards into essential density.
 function compactRetainedWorkspaceHeight(element: HTMLElement) {
   const ignoredUnits = new Set<HTMLElement>();
   let total = 0;
   for (const block of element.querySelectorAll<HTMLElement>(
-    "[data-thread-details-block-id='environment'], [data-thread-details-block-id='workspace']",
+    "[data-thread-details-block-id='environment']",
   )) {
     const unit = block.closest<HTMLElement>("[data-thread-details-unit]");
     if (unit && ignoredUnits.has(unit)) continue;
@@ -35,9 +35,7 @@ function compactRetainedWorkspaceHeight(element: HTMLElement) {
       unit !== null &&
       Array.from(unit.querySelectorAll<HTMLElement>("[data-thread-details-block-id]")).some(
         (candidate) =>
-          candidate.dataset.threadDetailsBlockId !== "environment" &&
-          candidate.dataset.threadDetailsBlockId !== "workspace" &&
-          candidate.offsetHeight > 0,
+          candidate.dataset.threadDetailsBlockId !== "environment" && candidate.offsetHeight > 0,
       );
     if (unit && !hasOtherVisibleBlock) {
       ignoredUnits.add(unit);
