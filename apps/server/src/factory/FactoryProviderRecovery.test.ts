@@ -328,9 +328,8 @@ it.effect.each([
       failed_provider_id: "codex:gpt-6.3-astra",
       failed_model_id: "gpt-6.3-astra",
       error_message: failure.message,
-      // Factory cannot recognize Codex's own spelling of the refusal code.
-      error_code:
-        failure.code === "cyberPolicy" ? "content_refusal" : (failure.code ?? failure.class),
+      // Always normalized to content_refusal so Factory leaves the model healthy regardless of spelling.
+      error_code: failure.class === "usage_limit" ? "usage_limit" : "content_refusal",
     });
     yield* fail(2, failure);
     yield* runner.wake(threadId);

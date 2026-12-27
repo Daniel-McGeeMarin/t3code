@@ -145,6 +145,7 @@ export const make = Effect.fn("Factory.recovery")(function* (
       policy?.downgrade_priority_on_speed_unavailable !== false
     ) {
       const listed = tiers.find((agent) => tierOf(agent) === "default");
+      // Downgrading priority -> default is a fast tier step (<= 2s), never a 30s ordinary backoff.
       const downgradeDelay = delay !== undefined ? Math.min(delay, 2) : 2;
       retry = {
         ...base,

@@ -34,8 +34,8 @@ export function facts(
     ? (run?.error_code ?? message?.match(/(?:^|\D)(429|5\d\d|5xx)(?!\d)/iu)?.[1] ?? null)
     : null;
   const refused = failed && isContentRefusal(run?.failure_class, reported, message);
-  // Factory reads only the code and message, so one of them must say this was a refusal.
-  const code = refused && !isContentRefusal(message) ? "content_refusal" : reported;
+  // Always normalize confirmed refusals so Factory recognizes them regardless of adapter code spelling.
+  const code = refused ? "content_refusal" : reported;
   const provider =
     refused || (failed && providerFailure.test([run?.failure_class, code, message].join(" ")));
   const id =
