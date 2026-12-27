@@ -29,6 +29,7 @@ import {
   fleetEmergencies,
   fleetIncidents,
   fleetOverrides,
+  groupRings,
   hasFactoryIncidentFeed,
   hasFactoryRoom,
   incidentActiveFix,
@@ -57,7 +58,7 @@ import {
   turnsAlert,
   waitLabel,
 } from "./factoryBoard.ts";
-import { parseThreadKey } from "./entities.ts";
+import { parseThreadKey, threadKey } from "./entities.ts";
 import type { FocusServer } from "./focusServer.ts";
 
 const a = EnvironmentId.make("a");
@@ -280,6 +281,7 @@ function feedServer(
   environmentId: EnvironmentId,
   status: FocusServer["status"],
   incidents: readonly FactoryIncident[],
+  serverTime = stamp,
 ): FocusServer {
   const base = server(environmentId, status, board());
   return {
@@ -287,10 +289,10 @@ function feedServer(
     board: {
       ...base.board!,
       incidentFeed: {
-        serverTime: stamp,
+        serverTime,
         production: {
           status: "stalled",
-          observedAt: stamp,
+          observedAt: serverTime,
           runningVms: null,
           queuedJobs: null,
           oldestQueueWaitSeconds: null,
@@ -396,6 +398,37 @@ describe("incidents", () => {
     ).toEqual([[b, "outage"]]);
     expect(activeIncidents(servers[1]!.board!.incidentFeed)).toEqual([outage]);
     expect(activeIncidents(null)).toEqual([]);
+  });
+
+  it("prefers the freshest live server so an older live feed never resurrects an absorbed fire", () => {
+    const older = feedServer(a, "live", [incident("A"), incident("B")], "2026-12-14T16:00:00Z");
+    const absorbed = incident("A", { coordination: { supporting: [chat("B")] } });
+    const newer = feedServer(b, "live", [absorbed], "2026-12-14T16:00:05Z");
+    for (const order of [
+      [older, newer],
+      [newer, older],
+    ]) {
+      const all = fleetAllIncidents(order);
+      expect(incidentIds(all)).toEqual(["A"]);
+      expect(incidentIds(fleetIncidents(order))).toEqual(["A"]);
+      expect(findIncidentByRef(all, "B")?.incident.id).toBe("A");
+    }
+  });
+
+  it("groups ringing threads onto their owning incident and leaves unrelated rings standalone", () => {
+    const entries = fleetIncidents([feedServer(a, "live", [outage])]);
+    const absorbedKey = threadKey({ environmentId: b, threadId: ThreadId.make("absorbed") });
+    const otherKey = threadKey({ environmentId: a, threadId: ThreadId.make("unrelated-thread") });
+    const rings = new Map([
+      [absorbedKey, stamp],
+      [otherKey, stamp],
+    ]);
+    const grouped = groupRings(entries, rings, ({ environmentId, incident: item }) =>
+      incidentThreadKeys(item, environmentId),
+    );
+    expect(grouped.alerts).toHaveLength(1);
+    expect(grouped.alerts[0]!.ringKeys).toEqual([absorbedKey]);
+    expect(grouped.standalone).toEqual([otherKey]);
   });
 
   it("takes over from emergency tasks only while a reachable server carries the feed", () => {

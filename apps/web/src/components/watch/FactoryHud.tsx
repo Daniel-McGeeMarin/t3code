@@ -1,7 +1,7 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { useAtomValue } from "@effect/atom-react";
 import { useRouter } from "@tanstack/react-router";
-import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
+import { parseThreadKey } from "@t3tools/client-runtime/state/entities";
 import {
   alarmLabel,
   compactAlarmLabel,
@@ -10,6 +10,7 @@ import {
   fleetEmergencies,
   fleetIncidents,
   fleetOverrides,
+  groupRings,
   hasFactoryIncidentFeed,
   incidentAlarmLabel,
   incidentAlarmTarget,
@@ -18,6 +19,7 @@ import {
   incidentStatusLabel,
   incidentSummary,
   incidentThreadKeys,
+  taskThreadKeys,
   taskTurnLabel,
   type FleetIncident,
 } from "@t3tools/client-runtime/state/factory-board";
@@ -417,27 +419,6 @@ function Countdown({ alarm }: { alarm: Alarm }) {
 }
 
 type FactoryEmergencies = ReturnType<typeof fleetEmergencies>;
-
-const taskThreadKeys = ({ environmentId, task }: FactoryEmergencies[number]) =>
-  [task.activeAgent, ...(task.turns ?? [])].flatMap((turn) =>
-    turn?.threadId
-      ? [threadKey({ environmentId: turn.environmentId ?? environmentId, threadId: turn.threadId })]
-      : [],
-  );
-
-// An alert can reuse a chat across turns or have several different chats ringing at once.
-function groupRings<T>(
-  entries: readonly T[],
-  rings: ReadonlyMap<string, string>,
-  threadKeys: (entry: T) => readonly string[],
-) {
-  const standalone = new Set(rings.keys());
-  const alerts = entries.map((entry) => ({
-    entry,
-    ringKeys: standalone.size ? threadKeys(entry).filter((key) => standalone.delete(key)) : [],
-  }));
-  return { alerts, standalone: [...standalone] };
-}
 
 function AlertGroup({
   count,

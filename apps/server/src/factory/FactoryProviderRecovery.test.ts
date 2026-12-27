@@ -406,3 +406,48 @@ it.effect("tries a listed default tier once when the requested speed is unavaila
     expect(beats.at(-1)).toMatchObject({ failed_provider_id: "codex:gpt-6.3-astra" });
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
+
+it.effect("steps to the default tier on a non-retryable transport error instead of aborting", () =>
+  Effect.gen(function* () {
+    const { beats, messages, fail, restart } = yield* outageSetup;
+    const runner = yield* restart;
+    yield* fail(1, { class: "transport_error", retryable: false, message: "Stalled retry" });
+    yield* runner.wake(threadId);
+    expect(messages.map((message) => message.modelSelection)).toEqual([onAstra(normal)]);
+    expect(beats.at(-1)).toMatchObject({
+      run_status: "retrying",
+      provider_id: "codex:gpt-6.3-astra",
+      retry_attempt: 0,
+    });
+    expect(beats.at(-1)).not.toHaveProperty("failed_provider_id");
+    yield* fail(2, { class: "transport_error", retryable: false, message: "Stalled retry" });
+    yield* runner.wake(threadId);
+    expect(messages.map((message) => message.modelSelection)).toEqual([onAstra(normal), onNeon]);
+    expect(beats.at(-1)).toMatchObject({
+      run_status: "retrying",
+      failed_provider_id: "codex:gpt-6.3-astra",
+    });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("respects claimed backoff when stepping down from an unavailable speed", () =>
+  Effect.gen(function* () {
+    const { sql, messages, fail, restart, sent } = yield* outageSetup;
+    const rows = yield* sql<{
+      lease_json: string;
+    }>`SELECT lease_json FROM factory_leases WHERE thread_id=${threadId}`;
+    const existing = JSON.parse(rows[0]!.lease_json) as { retry_policy: Record<string, unknown> };
+    const updated = {
+      ...existing,
+      retry_policy: { ...existing.retry_policy, backoff_seconds: [1, 5] },
+    };
+    yield* sql`UPDATE factory_leases SET lease_json=${JSON.stringify(updated)} WHERE thread_id=${threadId}`;
+    const runner = yield* restart;
+    yield* fail(1, { class: "provider_error", message: "requested_speed_unavailable" });
+    yield* runner.wake(threadId);
+    expect(messages).toHaveLength(0);
+    yield* TestClock.adjust("1 seconds");
+    yield* Deferred.await(sent[0]!);
+    expect(messages.map((message) => message.modelSelection)).toEqual([onAstra(normal)]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);

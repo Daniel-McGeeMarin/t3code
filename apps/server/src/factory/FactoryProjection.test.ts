@@ -454,7 +454,7 @@ it.effect("projects a folded outage onto the strip, and drops the feed when it i
     const environmentId = EnvironmentId.make("env");
     let reply: unknown = outage();
     const url = yield* serveFactory((request) =>
-      request.url === "/v1/incidents" && reply
+      request.url === "/v1/incidents?limit=100" && reply
         ? HttpServerResponse.jsonUnsafe(reply)
         : HttpServerResponse.jsonUnsafe({ message: "Not found" }, { status: 404 }),
     );
@@ -571,4 +571,76 @@ it.effect("projects a folded outage onto the strip, and drops the feed when it i
       expect(yield* strip).not.toHaveProperty("incidentFeed");
     }
   }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "backfills missing open emergencies and resolves absorbed fires via /v1/incidents/{id}",
+  () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("env");
+      const first = outage();
+      const extra = outage();
+      extra.incidents[0] = {
+        ...extra.incidents[0]!,
+        id: "fire-extra",
+        title: "Second outage past cap",
+        incident_key: "second",
+        coordination: {
+          commander: {
+            task_id: "fire-extra",
+            title: "Second outage past cap",
+            state: "running",
+            active: true,
+            model: null,
+            started_at: null,
+            ended_at: null,
+          },
+          supporting: [],
+          fixes: [],
+          active_fix_task_id: null,
+          edges: [],
+        },
+      };
+      const seen: string[] = [];
+      const url = yield* serveFactory((request) => {
+        seen.push(request.url);
+        if (request.url === "/v1/incidents?limit=100") return HttpServerResponse.jsonUnsafe(first);
+        if (request.url === "/v1/incidents/fire-extra" || request.url === "/v1/incidents/fire-1") {
+          return HttpServerResponse.jsonUnsafe(request.url.endsWith("/fire-extra") ? extra : first);
+        }
+        if (request.url === "/v1/board") {
+          return HttpServerResponse.jsonUnsafe({
+            tasks: [],
+            emergencies: [
+              { id: "fire-0", title: "Pickup stalled", state: "running", is_emergency: true },
+              {
+                id: "fire-extra",
+                title: "Second outage past cap",
+                state: "running",
+                is_emergency: true,
+              },
+            ],
+            lineup: { task_ids: [], history: [] },
+            lanes: [],
+            factoryRunning: [],
+            autoQueued: 0,
+            escalated: 0,
+            unlaunchableCount: 0,
+          });
+        }
+        return HttpServerResponse.jsonUnsafe({ message: "Not found" }, { status: 404 });
+      });
+      const client = new FactoryClient(url, "worker");
+      const snapshot = yield* FactoryProjection.read(client, environmentId);
+      expect(snapshot.incidentFeed?.incidents.map((item) => item.id)).toEqual([
+        "fire-0",
+        "fire-extra",
+      ]);
+      expect(seen).toContain("/v1/incidents?limit=100");
+      expect(seen).toContain("/v1/incidents/fire-extra");
+
+      const resolved = yield* FactoryProjection.readIncident(client, "fire-1");
+      expect(resolved?.incidents.map((item) => item.id)).toEqual(["fire-0"]);
+      expect(yield* FactoryProjection.readIncident(client, "missing")).toBeNull();
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

@@ -1,7 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useNavigation } from "@react-navigation/native";
+import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { hasFactoryRoom } from "@t3tools/client-runtime/state/factory-board";
 import {
+  findWatchItem,
   groupWatchByPhase,
   selectCustomerWatchHistory,
   selectWatchHealth,
@@ -20,7 +21,10 @@ import { focusEnvironment } from "../../state/focus";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { EmergencyRoom, WarRoomCard, WarRoomGroupLabel, WarRoomHealthPill } from "./WarRoom";
 
-export function CustomerWatchScreen() {
+export function CustomerWatchScreen({
+  route,
+}: StaticScreenProps<{ incident?: string } | undefined>) {
+  const incident = route.params?.incident;
   const gt = useGT();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -28,6 +32,7 @@ export function CustomerWatchScreen() {
   const now = new Date(useNowMinuteMs()).toISOString();
   const servers = useAtomValue(focusEnvironment.servers);
   const all = selectCustomerWatchHistory(servers);
+  const linked = incident ? findWatchItem(all, incident) : undefined;
   const groups = groupWatchByPhase(all);
   const health = selectWatchHealth(servers);
   const factory = hasFactoryRoom(servers);
@@ -49,7 +54,10 @@ export function CustomerWatchScreen() {
           <View className="gap-5 p-4">
             {health ? <WarRoomHealthPill health={health} /> : null}
             {factory ? (
-              <EmergencyRoom />
+              <EmergencyRoom
+                focus={linked?.incident.id ?? incident}
+                focusTaskId={linked?.incident.nodeId}
+              />
             ) : (
               <>
                 {!fresh ? (

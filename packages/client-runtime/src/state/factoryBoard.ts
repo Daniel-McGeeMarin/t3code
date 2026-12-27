@@ -468,15 +468,29 @@ export function activeIncidents(feed: FactoryIncidentFeed | null | undefined): F
 const incidentTaskIds = ({ coordination }: FactoryIncident) =>
   [...coordination.supporting, ...coordination.fixes].map(({ taskId }) => taskId);
 
+/** Incident-feed servers ordered live first, then newest serverTime first. */
+function incidentFeedServers(servers: readonly FocusServer[]) {
+  const feedTime = (server: FocusServer) => {
+    const parsed = Date.parse(server.board?.incidentFeed?.serverTime ?? "");
+    return Number.isFinite(parsed) ? parsed : -Infinity;
+  };
+  return boardServers(servers)
+    .filter(({ board }) => !!board?.incidentFeed)
+    .sort(
+      (a, b) =>
+        Number(b.status === "live") - Number(a.status === "live") || feedTime(b) - feedTime(a),
+    );
+}
+
 /**
  * Every outage in the connected servers' feeds, dismissed and recovered ones included.
- * Several servers can watch one Factory, so an outage is listed once, from a live server
- * when one reports it. A lagging server can still list a fire on its own after another
+ * Several servers can watch one Factory, so an outage is listed once, from the freshest
+ * live server first. A lagging server can still list a fire on its own after another
  * reported it absorbed; that fire stays with its owner.
  */
 export function fleetAllIncidents(servers: readonly FocusServer[]): FleetIncident[] {
   const seen = new Set<string>();
-  return boardServers(servers).flatMap(({ environmentId, board }) => {
+  return incidentFeedServers(servers).flatMap(({ environmentId, board }) => {
     const feed = board?.incidentFeed;
     if (!feed) return [];
     const fresh = feed.incidents.filter(({ id }) => !seen.has(id));
@@ -605,6 +619,32 @@ export function incidentThreadKeys(
     return ref ? [threadKey(ref)] : [];
   });
   return [...new Set(keys)];
+}
+
+/** Every chat on an emergency task, for Factory servers predating `/v1/incidents`. */
+export function taskThreadKeys({
+  environmentId,
+  task,
+}: ReturnType<typeof fleetEmergencies>[number]): string[] {
+  return [task.activeAgent, ...(task.turns ?? [])].flatMap((turn) =>
+    turn?.threadId
+      ? [threadKey({ environmentId: turn.environmentId ?? environmentId, threadId: turn.threadId })]
+      : [],
+  );
+}
+
+/** Assigns ringing chats to the alert card that owns them; remaining rings stay standalone. */
+export function groupRings<T>(
+  entries: readonly T[],
+  rings: ReadonlyMap<string, string>,
+  threadKeys: (entry: T) => readonly string[],
+): { alerts: Array<{ entry: T; ringKeys: string[] }>; standalone: string[] } {
+  const standalone = new Set(rings.keys());
+  const alerts = entries.map((entry) => ({
+    entry,
+    ringKeys: standalone.size ? threadKeys(entry).filter((key) => standalone.delete(key)) : [],
+  }));
+  return { alerts, standalone: [...standalone] };
 }
 
 const incidentStatusRank: Record<FactoryIncident["status"], number> = {

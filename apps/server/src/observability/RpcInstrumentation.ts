@@ -89,6 +89,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.factoryGetAgentConfig]: "server",
   [WS_METHODS.factoryUpdateAgentConfig]: "server",
   [WS_METHODS.factoryProviderAction]: "server",
+  [WS_METHODS.factoryGetIncident]: "server",
   [WS_METHODS.serverGetSettings]: "server",
   [WS_METHODS.threadHandoffOptions]: "threadHandoff",
   [WS_METHODS.threadHandoffStart]: "threadHandoff",

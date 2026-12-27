@@ -192,6 +192,7 @@ import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import { FactoryAuthority } from "./factory/FactoryAuthority.ts";
+import * as FactoryProjection from "./factory/FactoryProjection.ts";
 import * as ThreadStages from "./factory/ThreadStages.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
@@ -1273,6 +1274,7 @@ const FACTORY_WS_RPC_TAGS = [
   WS_METHODS.factoryGetAgentConfig,
   WS_METHODS.factoryUpdateAgentConfig,
   WS_METHODS.factoryProviderAction,
+  WS_METHODS.factoryGetIncident,
 ] as const;
 const FactoryWsRpcGroup = pickServerWsRpcGroup(FACTORY_WS_RPC_TAGS);
 
@@ -2297,6 +2299,10 @@ export const layerFactoryWsRpc = FactoryWsRpcGroup.toLayer(
     return FactoryWsRpcGroup.of({
       [WS_METHODS.factoryGetAgentConfig]: () =>
         factory ? factory.client.getAgentConfig().pipe(Effect.mapError(factoryError)) : unavailable,
+      [WS_METHODS.factoryGetIncident]: ({ id }) =>
+        factory
+          ? FactoryProjection.readIncident(factory.client, id).pipe(Effect.mapError(factoryError))
+          : unavailable,
       [WS_METHODS.factoryUpdateAgentConfig]: (config) =>
         operator.pipe(
           Effect.flatMap((client) =>

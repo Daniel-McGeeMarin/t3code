@@ -10,6 +10,7 @@ import {
   type FactoryGraphNode,
 } from "@t3tools/contracts/factory";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { API, FactoryClient, Task, GraphNode as Node, Board, Graph } from "./FactoryClient.ts";
@@ -534,6 +535,93 @@ const projectIncidents = (feed: API["IncidentFeed"], bindings: ReadonlyMap<strin
     Effect.orElseSucceed(() => null),
   );
 
+const activeBindingsQuery = (sql: SqlClient.SqlClient) =>
+  sql<
+    LocalBinding & { attemptNum: number }
+  >`SELECT factory_task_id taskId, thread_id threadId, environment_id environmentId, attempt_num attemptNum,
+      state, json_extract(lease_json,'$.turn.id') turnId
+    FROM factory_leases WHERE state IN ('launching','active','cancelling')`;
+
+const addCoveredIncidentTasks = (covered: Set<string>, item: API["Incident"]) => {
+  covered.add(item.id);
+  for (const support of item.coordination.supporting) covered.add(support.task_id);
+  for (const fix of item.coordination.fixes) covered.add(fix.task_id);
+};
+
+/**
+ * Older Factory servers cap `GET /v1/incidents` across open and closed outages alike.
+ * Resolve any open or undismissed emergency missing from the feed via `GET /v1/incidents/{id}`
+ * so an active outage can never drop off the HUD or War Room.
+ */
+const backfillMissingOpenIncidents = Effect.fn("FactoryProjection.backfillMissingOpenIncidents")(
+  function* (
+    client: FactoryClient,
+    feed: API["IncidentFeed"],
+    board: Board | null,
+    nodes: ReadonlyMap<string, FactoryNode>,
+  ) {
+    if (!Array.isArray(feed.incidents)) return feed;
+    const covered = new Set<string>();
+    const byId = new Set<string>();
+    for (const item of feed.incidents) {
+      byId.add(item.id);
+      addCoveredIncidentTasks(covered, item);
+    }
+    const missing = new Set<string>();
+    for (const task of board?.emergencies ?? []) {
+      if (task.state !== "trashed" && !covered.has(task.id)) missing.add(task.id);
+    }
+    for (const node of nodes.values()) {
+      const task = node.task;
+      if (
+        task.is_emergency &&
+        !task.done_duplicate_of &&
+        task.state !== "done" &&
+        task.state !== "trashed" &&
+        !covered.has(task.id)
+      ) {
+        missing.add(task.id);
+      }
+    }
+    if (missing.size === 0) return feed;
+    const resolved = yield* Effect.forEach(
+      [...missing],
+      (taskId) => client.incident(taskId).pipe(Effect.orElseSucceed(() => null)),
+      { concurrency: 4 },
+    );
+    const added: API["Incident"][] = [];
+    for (const entry of resolved) {
+      for (const item of entry?.incidents ?? []) {
+        if (byId.has(item.id)) continue;
+        byId.add(item.id);
+        addCoveredIncidentTasks(covered, item);
+        added.push(item);
+      }
+    }
+    return added.length > 0 ? { ...feed, incidents: [...feed.incidents, ...added] } : feed;
+  },
+);
+
+/** Resolve one outage (or an absorbed fire / repair task) directly from Factory. */
+export const readIncident = Effect.fn("FactoryProjection.readIncident")(function* (
+  client: FactoryClient,
+  taskId: string,
+) {
+  const feed = yield* client.incident(taskId).pipe(
+    Effect.catchIf(
+      (error) => error.status === 404,
+      () => Effect.succeed(null),
+    ),
+  );
+  if (!feed) return null;
+  const maybeSql = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const bindings = Option.isSome(maybeSql)
+    ? yield* activeBindingsQuery(maybeSql.value).pipe(Effect.orElseSucceed(() => []))
+    : [];
+  const bindingByTask = new Map(bindings.map((binding) => [binding.taskId, binding]));
+  return yield* projectIncidents(feed, bindingByTask);
+});
+
 export const read = Effect.fn("FactoryProjection.read")(function* (
   client: FactoryClient,
   localEnvironmentId: EnvironmentId,
@@ -544,7 +632,7 @@ export const read = Effect.fn("FactoryProjection.read")(function* (
       readGraph(client).pipe(Effect.orElseSucceed(() => null)),
       client.board().pipe(Effect.orElseSucceed(() => null)),
       client.health().pipe(Effect.orElseSucceed(() => null)),
-      client.incidents().pipe(Effect.orElseSucceed(() => null)),
+      client.incidents({ limit: 100 }).pipe(Effect.orElseSucceed(() => null)),
     ],
     { concurrency: 4 },
   );
@@ -598,11 +686,7 @@ export const read = Effect.fn("FactoryProjection.read")(function* (
   }
   for (const node of nodes.values())
     node.unlocksIds = [...(openDownstreamByTask.get(node.id) ?? [])];
-  const bindings = yield* sql<
-    LocalBinding & { attemptNum: number }
-  >`SELECT factory_task_id taskId, thread_id threadId, environment_id environmentId, attempt_num attemptNum,
-      state, json_extract(lease_json,'$.turn.id') turnId
-    FROM factory_leases WHERE state IN ('launching','active','cancelling')`;
+  const bindings = yield* activeBindingsQuery(sql);
   for (const b of bindings) {
     const node = nodes.get(b.taskId);
     if (
@@ -613,7 +697,10 @@ export const read = Effect.fn("FactoryProjection.read")(function* (
       node.attemptNum = b.attemptNum;
   }
   const bindingByTask = new Map(bindings.map((binding) => [binding.taskId, binding]));
-  const incidentFeed = incidents ? yield* projectIncidents(incidents, bindingByTask) : null;
+  const fullIncidents = incidents
+    ? yield* backfillMissingOpenIncidents(client, incidents, board, nodes)
+    : null;
+  const incidentFeed = fullIncidents ? yield* projectIncidents(fullIncidents, bindingByTask) : null;
   const historyEntries = board?.lineup.history ?? [];
   const historyNodes = historyEntries.flatMap((entry) => {
     const node = nodes.get(entry.task_id) ?? trashed.get(entry.task_id);

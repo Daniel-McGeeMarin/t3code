@@ -98,12 +98,12 @@ export const make = Effect.fn("Factory.recovery")(function* (
         ]
       ).includes(failure);
     const streamClosed = /event stream closed unexpectedly/i.test(row.error_message ?? "");
+    const transport = failure === "transport_error" || streamClosed;
     if (
       !skip &&
       !speed &&
-      !streamClosed &&
-      (row.retryable === 0 ||
-        !["transport_error", "usage_limit", "provider_error"].includes(failure))
+      !transport &&
+      (row.retryable === 0 || !["usage_limit", "provider_error"].includes(failure))
     )
       return;
     const current = Option.getOrUndefined(decodeSelection(row.model_json));
@@ -117,7 +117,7 @@ export const make = Effect.fn("Factory.recovery")(function* (
     const tierFault =
       !refused &&
       !["usage_limit", "permission_error", "validation_error"].includes(failure) &&
-      (speed || streamClosed || failure === "transport_error");
+      (speed || transport);
     const tried = [
       ...new Set([
         ...(parent?.tried ?? []),
@@ -145,10 +145,11 @@ export const make = Effect.fn("Factory.recovery")(function* (
       policy?.downgrade_priority_on_speed_unavailable !== false
     ) {
       const listed = tiers.find((agent) => tierOf(agent) === "default");
+      const downgradeDelay = delay !== undefined ? Math.min(delay, 2) : 2;
       retry = {
         ...base,
         downgraded: true,
-        nextAt: now + 2000,
+        nextAt: now + downgradeDelay * 1000,
         target: listed
           ? yield* selection(listed)
           : {
@@ -159,7 +160,12 @@ export const make = Effect.fn("Factory.recovery")(function* (
               ],
             },
       };
-    } else if (!skip && !(speed && tiers.length > 0) && delay !== undefined) {
+    } else if (
+      !skip &&
+      !(speed && tiers.length > 0) &&
+      !(transport && row.retryable === 0) &&
+      delay !== undefined
+    ) {
       retry = { ...base, attempt: base.attempt + 1, nextAt: now + delay * 1000 };
     } else {
       const health = chain.some((agent) => !wasTried(agent, tried))

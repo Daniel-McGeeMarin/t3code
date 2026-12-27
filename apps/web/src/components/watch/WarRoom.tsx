@@ -45,6 +45,9 @@ import {
   type IncidentPhase,
 } from "@t3tools/contracts/factory";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Effect from "effect/Effect";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, useMessages } from "gt-react";
 import {
   ArrowLeftIcon,
@@ -81,6 +84,7 @@ import { useNowSecond } from "../../hooks/useNowSecond";
 import { useWatchActions } from "../../hooks/useWatchActions";
 import { cn } from "../../lib/utils";
 import { focusEnvironment } from "../../state/focus";
+import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { RunStateBadge, TurnProgressBar, TurnTimeline, TurnsBadge } from "../graph/astra/TaskRun";
 import { TaskMarkdown } from "../graph/TaskMarkdown";
@@ -1849,14 +1853,47 @@ function EmergencyRoomView<Entry>({
   );
 }
 
+// Scope the request to the link and live feeds, so changing either drops a late answer.
+const linkedIncidentAtom = Atom.family(
+  ({ refs, environments }: { refs: readonly string[]; environments: readonly EnvironmentId[] }) =>
+    Atom.make((get) =>
+      Effect.gen(function* () {
+        for (const id of refs) {
+          for (const environmentId of environments) {
+            const feed = yield* serverEnvironment.factoryGetIncident
+              .run(get.registry, { environmentId, input: { id } })
+              .pipe(Effect.orElseSucceed(() => null));
+            const incident = feed?.incidents[0];
+            if (feed && incident) return { environmentId, incident, serverTime: feed.serverTime };
+          }
+        }
+        return undefined;
+      }),
+    ).pipe(Atom.setIdleTTL(0)),
+);
+
 function IncidentRoom({ refs }: { refs: readonly (string | undefined)[] }) {
   const servers = useAtomValue(focusEnvironment.servers);
   const all = fleetAllIncidents(servers);
-  const owner = refs.map((ref) => findIncidentByRef(all, ref)).find((entry) => !!entry);
+  const local = refs.map((ref) => findIncidentByRef(all, ref)).find((entry) => !!entry);
+  const environments = servers
+    .filter(({ status, board }) => status === "live" && !!board?.incidentFeed)
+    .map(({ environmentId }) => environmentId);
+  const lookup = useAtomValue(
+    linkedIncidentAtom({
+      refs: local ? [] : refs.filter((ref): ref is string => !!ref),
+      environments,
+    }),
+  );
+  const owner = local ?? AsyncResult.getOrElse(lookup, () => undefined);
+  const entries =
+    owner && !local && !all.some(({ incident }) => incident.id === owner.incident.id)
+      ? [...all, owner]
+      : all;
   return (
     <EmergencyRoomView
-      {...incidentRoom(fleetIncidents(servers), all)}
-      live={servers.some(({ status, board }) => status === "live" && !!board?.incidentFeed)}
+      {...incidentRoom(fleetIncidents(servers), entries)}
+      live={environments.length > 0}
       focus={owner?.incident.id}
       isFocused={({ incident }, focus) => incident.id === focus}
       renderRow={(entry, section, focused) => (

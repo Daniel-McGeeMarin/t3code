@@ -1,6 +1,7 @@
 import {
   FactoryAgentConfigSnapshot,
   FactoryAgentRoutingConfig,
+  FactoryIncidentFeed,
   FactoryProviderActionInput,
   FactoryProviderHealth,
   FactoryAgentConfigError,
@@ -689,6 +690,7 @@ export const WS_METHODS = {
   factoryGetAgentConfig: "factory.getAgentConfig",
   factoryUpdateAgentConfig: "factory.updateAgentConfig",
   factoryProviderAction: "factory.providerAction",
+  factoryGetIncident: "factory.getIncident",
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
@@ -1214,6 +1216,11 @@ const WsFactoryUpdateAgentConfigRpc = Rpc.make(WS_METHODS.factoryUpdateAgentConf
 const WsFactoryProviderActionRpc = Rpc.make(WS_METHODS.factoryProviderAction, {
   payload: FactoryProviderActionInput,
   success: FactoryProviderHealth,
+  error: factoryError,
+});
+const WsFactoryGetIncidentRpc = Rpc.make(WS_METHODS.factoryGetIncident, {
+  payload: Schema.Struct({ id: TrimmedNonEmptyString }),
+  success: Schema.NullOr(FactoryIncidentFeed),
   error: factoryError,
 });
 
@@ -2880,6 +2887,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsFactoryGetAgentConfigRpc,
   WsFactoryUpdateAgentConfigRpc,
   WsFactoryProviderActionRpc,
+  WsFactoryGetIncidentRpc,
   WsServerGetSettingsRpc,
   WsServerReclaimDatabaseSpaceRpc,
   WsServerUpdateSettingsRpc,

@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
+import { parseThreadKey } from "@t3tools/client-runtime/state/entities";
 import {
   alarmLabel,
   compactAlarmLabel,
@@ -8,14 +9,19 @@ import {
   fleetEmergencies,
   fleetIncidents,
   fleetOverrides,
+  groupRings,
   hasFactoryIncidentFeed,
   incidentAlarmTarget,
   incidentIsCalm,
   incidentStatusLabel,
   incidentSummary,
+  incidentThreadKeys,
   overrideMutations,
+  taskThreadKeys,
   type FleetIncident,
 } from "@t3tools/client-runtime/state/factory-board";
+import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { FactoryFounderOverride, FactoryTaskSnapshot } from "@t3tools/contracts/factory";
 import { useGT } from "gt-react-native";
@@ -28,7 +34,11 @@ import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { Sheet } from "../../components/ui/Sheet";
 import { cn } from "../../lib/cn";
+import { useQuietThreadShell } from "../../state/entities";
 import { focusEnvironment } from "../../state/focus";
+import { useEnvironmentScope } from "../../state/session";
+import { environmentThreadShells, threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { currentChat } from "./factoryRun";
 import { IncidentFacts, IncidentFix, useIncidentLinks } from "./IncidentParts";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
@@ -79,18 +89,76 @@ function DismissAlert({
   );
 }
 
+function RingingThread({
+  ringKey,
+  taskTitle,
+  close,
+}: {
+  ringKey: string;
+  taskTitle?: string;
+  close: () => void;
+}) {
+  const gt = useGT();
+  const ref = parseThreadKey(ringKey);
+  const thread = useQuietThreadShell(ref);
+  const openChat = useOpenLinkedThread();
+  const canOperate = useEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope);
+  const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata, { reportFailure: false });
+  const ring = thread?.ring;
+  if (!ring) return null;
+  return (
+    <View className="flex-row items-center gap-2 rounded-xl bg-danger-foreground/10 px-2 py-1">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityHint={gt`Open chat`}
+        className="min-h-[44px] min-w-0 flex-1 justify-center gap-0.5 active:opacity-60"
+        onPress={() => {
+          close();
+          openChat(ref);
+        }}
+      >
+        <View className="flex-row items-center gap-1">
+          <SymbolView name="bell.badge" size={14} tintColorClassName="accent-danger-foreground" />
+          <Text className="text-xs font-t3-bold text-danger-foreground">{gt`Ringing`}</Text>
+        </View>
+        {thread.title !== taskTitle ? (
+          <Text numberOfLines={2} className="text-sm font-t3-medium">
+            {thread.title}
+          </Text>
+        ) : null}
+        {ring.reason ? <Text className="text-xs">{ring.reason}</Text> : null}
+      </Pressable>
+      <Button
+        label={gt`Silence`}
+        size="compact"
+        disabled={!canOperate}
+        onPress={async () => {
+          const result = await updateMetadata({
+            environmentId: ref.environmentId,
+            input: { threadId: ref.threadId, silenceRingAt: ring.triggeredAt },
+          });
+          if (result._tag === "Failure" && !isAtomCommandInterrupted(result))
+            Dialog.alert(gt`Couldn’t silence thread`);
+        }}
+      />
+    </View>
+  );
+}
+
 function Emergency({
   environmentId,
   task,
+  ringKeys,
   close,
 }: {
   environmentId: EnvironmentId;
   task: FactoryTaskSnapshot;
+  ringKeys: readonly string[];
   close: () => void;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
-  const chat = currentChat(task, environmentId);
+  const chat = ringKeys[0] ? parseThreadKey(ringKeys[0]) : currentChat(task, environmentId);
   const openChat = useOpenLinkedThread();
   const phase = emergencyPhaseLabel(task);
   return (
@@ -119,13 +187,24 @@ function Emergency({
           <Alarm task={task} />
         </View>
       </Pressable>
+      {ringKeys.map((key) => (
+        <RingingThread key={key} ringKey={key} taskTitle={task.title} close={close} />
+      ))}
       <DismissAlert environmentId={environmentId} taskId={task.id} title={task.title} />
     </View>
   );
 }
 
 /** One outage, with every fire Factory folded into it. */
-function Incident({ entry, close }: { entry: FleetIncident; close: () => void }) {
+function Incident({
+  entry,
+  ringKeys,
+  close,
+}: {
+  entry: FleetIncident;
+  ringKeys: readonly string[];
+  close: () => void;
+}) {
   const gt = useGT();
   const { environmentId, incident } = entry;
   const { chat, fix, openChat, openFix } = useIncidentLinks(entry);
@@ -150,7 +229,9 @@ function Incident({ entry, close }: { entry: FleetIncident; close: () => void })
           <Text
             className={cn(
               "text-xs font-t3-medium",
-              incidentIsCalm(incident) ? "text-adaptive-amber-700-300" : "text-danger-foreground",
+              !ringKeys.length && incidentIsCalm(incident)
+                ? "text-adaptive-amber-700-300"
+                : "text-danger-foreground",
             )}
           >
             {incidentStatusLabel(incident.status)}
@@ -168,6 +249,9 @@ function Incident({ entry, close }: { entry: FleetIncident; close: () => void })
           }}
         />
       ) : null}
+      {ringKeys.map((key) => (
+        <RingingThread key={key} ringKey={key} taskTitle={incident.title} close={close} />
+      ))}
       <DismissAlert environmentId={environmentId} taskId={incident.id} title={incident.title} />
     </View>
   );
@@ -175,12 +259,16 @@ function Incident({ entry, close }: { entry: FleetIncident; close: () => void })
 
 function AlertGroup({
   count,
-  calm,
-  alarm,
-  label,
+  standalone,
+  ringing,
+  calm: summaryCalm,
+  alarm: summaryAlarm,
+  label: summaryLabel,
   children,
 }: {
   count: number;
+  standalone: readonly string[];
+  ringing: boolean;
   calm: boolean;
   alarm: AlarmTarget | undefined;
   /** What every alert has in common, shown while no alarm is pending. */
@@ -189,6 +277,10 @@ function AlertGroup({
 }) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
+  const close = () => setExpanded(false);
+  const calm = !ringing && summaryCalm;
+  const alarm = ringing ? undefined : summaryAlarm;
+  const label = ringing ? gt`Ringing` : summaryLabel;
   const now = useVisibleSecondClock(alarm?.alarmState === "armed");
   const tone = calm ? "text-adaptive-amber-700-300" : "text-danger-foreground";
   return (
@@ -224,35 +316,67 @@ function AlertGroup({
       </Pressable>
       {expanded ? (
         <ScrollView className="max-h-64" nestedScrollEnabled>
-          {children(() => setExpanded(false))}
+          {standalone.map((key) => (
+            <RingingThread key={key} ringKey={key} close={close} />
+          ))}
+          {children(close)}
         </ScrollView>
       ) : null}
     </View>
   );
 }
 
-function Emergencies({ entries }: { entries: ReturnType<typeof fleetEmergencies> }) {
+function Emergencies({
+  entries,
+  rings,
+}: {
+  entries: ReturnType<typeof fleetEmergencies>;
+  rings: ReadonlyMap<string, string>;
+}) {
+  const { alerts, standalone } = groupRings(entries, rings, taskThreadKeys);
   const { calm, alarm, phase } = emergencySummary(entries);
   return (
-    <AlertGroup count={entries.length} calm={calm} alarm={alarm} label={phase}>
+    <AlertGroup
+      count={entries.length + standalone.length}
+      standalone={standalone}
+      ringing={rings.size > 0}
+      calm={calm}
+      alarm={alarm}
+      label={phase}
+    >
       {(close) =>
-        entries.map((entry) => <Emergency key={entry.task.id} {...entry} close={close} />)
+        alerts.map(({ entry, ringKeys }) => (
+          <Emergency key={entry.task.id} {...entry} ringKeys={ringKeys} close={close} />
+        ))
       }
     </AlertGroup>
   );
 }
 
-function Incidents({ entries }: { entries: readonly FleetIncident[] }) {
+function Incidents({
+  entries,
+  rings,
+}: {
+  entries: readonly FleetIncident[];
+  rings: ReadonlyMap<string, string>;
+}) {
+  const { alerts, standalone } = groupRings(entries, rings, ({ environmentId, incident }) =>
+    incidentThreadKeys(incident, environmentId),
+  );
   const { calm, alarm, statusLabel } = incidentSummary(entries);
   return (
     <AlertGroup
-      count={entries.length}
+      count={entries.length + standalone.length}
+      standalone={standalone}
+      ringing={rings.size > 0}
       calm={calm}
       alarm={alarm && incidentAlarmTarget(alarm)}
       label={statusLabel}
     >
       {(close) =>
-        entries.map((entry) => <Incident key={entry.incident.id} entry={entry} close={close} />)
+        alerts.map(({ entry, ringKeys }) => (
+          <Incident key={entry.incident.id} entry={entry} ringKeys={ringKeys} close={close} />
+        ))
       }
     </AlertGroup>
   );
@@ -319,18 +443,23 @@ function Override({
 export function FactoryHud() {
   const gt = useGT();
   const servers = useAtomValue(focusEnvironment.servers);
+  const rings = useAtomValue(environmentThreadShells.ringsAtom);
   // Factory's own incidents replace the emergency tasks. Mixing the two would list a fire twice.
-  const incidents = hasFactoryIncidentFeed(servers) ? fleetIncidents(servers) : [];
-  const emergencies = hasFactoryIncidentFeed(servers) ? [] : fleetEmergencies(servers);
+  const incidents = hasFactoryIncidentFeed(servers) ? fleetIncidents(servers) : null;
+  const emergencies = incidents ? [] : fleetEmergencies(servers);
+  const hasEmergencies = (incidents ?? emergencies).length > 0 || rings.size > 0;
   const overrides = fleetOverrides(servers);
   const [showOverrides, setShowOverrides] = useState(false);
   if (showOverrides && !overrides.length) setShowOverrides(false);
-  if (!incidents.length && !emergencies.length && !overrides.length) return null;
+  if (!hasEmergencies && !overrides.length) return null;
   const approval = gt`Founder override`;
   return (
     <View className="gap-1 px-3 pb-1">
-      {incidents.length ? <Incidents entries={incidents} /> : null}
-      {emergencies.length ? <Emergencies entries={emergencies} /> : null}
+      {!hasEmergencies ? null : incidents ? (
+        <Incidents entries={incidents} rings={rings} />
+      ) : (
+        <Emergencies entries={emergencies} rings={rings} />
+      )}
       {overrides.length ? (
         <Pressable
           accessibilityRole="button"

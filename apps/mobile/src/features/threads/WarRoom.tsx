@@ -3,6 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import {
   alarmLabel,
+  findIncidentByRef,
   fleetAllIncidents,
   fleetEmergencies,
   fleetIncidents,
@@ -40,6 +41,7 @@ import {
   type IncidentPhase,
 } from "@t3tools/contracts/factory";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Effect from "effect/Effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react-native";
@@ -51,6 +53,7 @@ import { Button } from "../../components/ui/Button";
 import { cn } from "../../lib/cn";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
+import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { factoryRuns, type FactoryRun, type LocatedRun } from "./factoryRun";
@@ -654,7 +657,7 @@ export function WarRoomRow({ item, now }: { item: CustomerWatchItem; now: string
         "min-h-[44px] justify-center gap-0.5 rounded-lg px-2 py-1.5 active:bg-secondary",
         stale && "opacity-75",
       )}
-      onPress={() => navigation.navigate("CustomerWatch")}
+      onPress={() => navigation.navigate("CustomerWatch", { incident: incident.generation })}
     >
       <View className="flex-row items-center gap-2">
         <Text className="min-w-0 flex-1 text-sm font-t3-medium text-foreground" numberOfLines={1}>
@@ -846,7 +849,7 @@ function EmergencyAction({
   );
 }
 
-function cardLook(section: EmergencySection, calm: boolean, ringing: boolean) {
+function cardLook(section: EmergencySection, calm: boolean, ringing: boolean, focused: boolean) {
   return cn(
     "gap-3 rounded-2xl border bg-card p-3.5",
     section !== "pinned"
@@ -856,6 +859,7 @@ function cardLook(section: EmergencySection, calm: boolean, ringing: boolean) {
         : calm
           ? "border-adaptive-amber-700-300/45"
           : "border-danger-foreground/55",
+    focused && "border-2 border-adaptive-sky-600-400",
   );
 }
 
@@ -918,7 +922,15 @@ function CardActions({
  * One emergency, whichever section holds it: what it is, how loud it is, where its run
  * stands, and the three things a person does about it, each one tap away.
  */
-function EmergencyCard({ entry, section }: { entry: LocatedRun; section: EmergencySection }) {
+function EmergencyCard({
+  entry,
+  section,
+  focused = false,
+}: {
+  entry: LocatedRun;
+  section: EmergencySection;
+  focused?: boolean;
+}) {
   const { task, environmentId } = entry;
   const navigation = useNavigation();
   const openChat = useOpenLinkedThread();
@@ -933,7 +945,7 @@ function EmergencyCard({ entry, section }: { entry: LocatedRun; section: Emergen
   const settledAt = history ? emergencySettledAt(task) : null;
   const question = task.state === "waiting_human" ? task.humanQuestion?.trim() : "";
   return (
-    <View className={cardLook(section, calmPhase(task), ringing)}>
+    <View className={cardLook(section, calmPhase(task), ringing, focused)}>
       <View className="gap-2">
         <Text
           numberOfLines={3}
@@ -1003,13 +1015,28 @@ const incidentStatusTone: Record<FactoryIncident["status"], string> = {
 };
 
 /** One outage, with every fire Factory folded into it. An absorbed fire has no card of its own. */
-function IncidentCard({ entry, section }: { entry: FleetIncident; section: EmergencySection }) {
+function IncidentCard({
+  entry,
+  section,
+  focused = false,
+}: {
+  entry: FleetIncident;
+  section: EmergencySection;
+  focused?: boolean;
+}) {
   const { environmentId, incident } = entry;
   const { chat, fix, openChat, openFactory, openFix } = useIncidentLinks(entry);
   const { status, title, recoveredAt } = incident;
   const history = section === "resolved";
   return (
-    <View className={cardLook(section, incidentIsCalm(incident), incident.alarmState === "firing")}>
+    <View
+      className={cardLook(
+        section,
+        incidentIsCalm(incident),
+        incident.alarmState === "firing",
+        focused,
+      )}
+    >
       <View className="gap-2">
         <Text
           numberOfLines={3}
@@ -1122,13 +1149,19 @@ function EmergencySections<Entry>({
   pinned,
   monitoring,
   resolved,
+  focus,
+  isFocused,
   renderCard,
 }: Record<EmergencySection, readonly Entry[]> & {
-  renderCard: (entry: Entry, section: EmergencySection) => ReactNode;
+  focus: string | undefined;
+  isFocused: (entry: Entry, focus: string) => boolean;
+  renderCard: (entry: Entry, section: EmergencySection, focused: boolean) => ReactNode;
 }) {
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const focused = (entry: Entry) => !!focus && isFocused(entry, focus);
+  const [history, setHistory] = useState<{ focus: string | undefined; open: boolean }>();
+  const historyOpen = history && history.focus === focus ? history.open : resolved.some(focused);
   const cards = (section: EmergencySection, entries: readonly Entry[]) =>
-    entries.map((entry) => renderCard(entry, section));
+    entries.map((entry) => renderCard(entry, section, focused(entry)));
   return (
     <>
       <View className="gap-2.5">
@@ -1151,7 +1184,7 @@ function EmergencySections<Entry>({
             accessibilityRole="button"
             accessibilityState={{ expanded: historyOpen }}
             className="min-h-[44px] flex-row items-center gap-1.5 active:opacity-70"
-            onPress={() => setHistoryOpen(!historyOpen)}
+            onPress={() => setHistory({ focus, open: !historyOpen })}
           >
             <EmergencyGroupLabel section="resolved" count={resolved.length} />
             <View className="ml-auto">
@@ -1169,38 +1202,83 @@ function EmergencySections<Entry>({
   );
 }
 
-function IncidentRoom() {
+// Scope the request to the link and live feeds, so changing either drops a late answer.
+const linkedIncidentAtom = Atom.family(
+  ({ refs, environments }: { refs: readonly string[]; environments: readonly EnvironmentId[] }) =>
+    Atom.make((get) =>
+      Effect.gen(function* () {
+        for (const id of refs) {
+          for (const environmentId of environments) {
+            const feed = yield* serverEnvironment.factoryGetIncident
+              .run(get.registry, { environmentId, input: { id } })
+              .pipe(Effect.orElseSucceed(() => null));
+            const incident = feed?.incidents[0];
+            if (feed && incident) return { environmentId, incident, serverTime: feed.serverTime };
+          }
+        }
+        return undefined;
+      }),
+    ).pipe(Atom.setIdleTTL(0)),
+);
+
+function IncidentRoom({ refs }: { refs: readonly (string | undefined)[] }) {
   const servers = useAtomValue(focusEnvironment.servers);
+  const all = fleetAllIncidents(servers);
+  const local = refs.map((ref) => findIncidentByRef(all, ref)).find((entry) => !!entry);
+  const environments = servers
+    .filter(({ status, board }) => status === "live" && !!board?.incidentFeed)
+    .map(({ environmentId }) => environmentId);
+  const lookup = useAtomValue(
+    linkedIncidentAtom({
+      refs: local ? [] : refs.filter((ref): ref is string => !!ref),
+      environments,
+    }),
+  );
+  const owner = local ?? AsyncResult.getOrElse(lookup, () => undefined);
+  const entries =
+    owner && !local && !all.some(({ incident }) => incident.id === owner.incident.id)
+      ? [...all, owner]
+      : all;
   return (
     <EmergencySections
-      {...incidentRoom(fleetIncidents(servers), fleetAllIncidents(servers))}
-      renderCard={(entry, section) => (
-        <IncidentCard key={entry.incident.id} entry={entry} section={section} />
+      {...incidentRoom(fleetIncidents(servers), entries)}
+      focus={owner?.incident.id}
+      isFocused={({ incident }, id) => incident.id === id}
+      renderCard={(entry, section, focused) => (
+        <IncidentCard key={entry.incident.id} entry={entry} section={section} focused={focused} />
       )}
     />
   );
 }
 
 /** The room for a Factory that predates its own incident feed: one card per emergency task. */
-function TaskEmergencyRoom() {
+function TaskEmergencyRoom({ focus, focusTaskId }: EmergencyRoomProps) {
+  const room = useAtomValue(emergencyRoomAtom);
   return (
     <EmergencySections
-      {...useAtomValue(emergencyRoomAtom)}
-      renderCard={(entry, section) => (
-        <EmergencyCard key={entry.task.id} entry={entry} section={section} />
+      {...room}
+      focus={focusTaskId ?? focus}
+      isFocused={({ task }, id) => task.id === id || (!!focus && task.incidentKey === focus)}
+      renderCard={(entry, section, focused) => (
+        <EmergencyCard key={entry.task.id} entry={entry} section={section} focused={focused} />
       )}
     />
   );
+}
+
+interface EmergencyRoomProps {
+  focus?: string | undefined;
+  focusTaskId?: string | undefined;
 }
 
 /**
  * The room while the Factory is connected: every outage it knows, in the three places a
  * person looks for one. The incident cards stay for a server without it.
  */
-export function EmergencyRoom() {
+export function EmergencyRoom({ focus, focusTaskId }: EmergencyRoomProps) {
   return hasFactoryIncidentFeed(useAtomValue(focusEnvironment.servers)) ? (
-    <IncidentRoom />
+    <IncidentRoom refs={[focus, focusTaskId]} />
   ) : (
-    <TaskEmergencyRoom />
+    <TaskEmergencyRoom focus={focus} focusTaskId={focusTaskId} />
   );
 }

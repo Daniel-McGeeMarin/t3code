@@ -2335,6 +2335,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:factory-provider-action",
       tag: WS_METHODS.factoryProviderAction,
     }),
+    factoryGetIncident: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:factory-get-incident",
+      tag: WS_METHODS.factoryGetIncident,
+    }),
     setTelemetryTier: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:set-telemetry-tier",
       tag: WS_METHODS.serverSetTelemetryTier,
