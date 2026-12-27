@@ -23,6 +23,7 @@ type Action = Extract<
       | "wake_task"
       | "reply_task"
       | "dismiss_emergency"
+      | "alarm_action"
       | "resolve_override"
       | "intervene_task"
       | "reopen_in_lineup";

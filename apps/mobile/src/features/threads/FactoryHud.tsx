@@ -22,8 +22,6 @@ import * as Dialog from "../../components/ui/Dialog";
 import { Sheet } from "../../components/ui/Sheet";
 import { cn } from "../../lib/cn";
 import { focusEnvironment } from "../../state/focus";
-import { currentChat } from "./factoryRun";
-import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { TurnProgress } from "./FactoryTurns";
 import { useFactoryAction } from "./useFactoryAction";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
@@ -49,20 +47,18 @@ function Emergency({
 }) {
   const gt = useGT();
   const navigation = useNavigation();
-  const chat = currentChat(task, environmentId);
-  const openChat = useOpenLinkedThread();
   const phase = emergencyPhaseLabel(task);
   const { busy, readOnly, submit } = useFactoryAction(environmentId);
   return (
     <View className="gap-1 border-b border-border px-2 py-2">
       <Pressable
         accessibilityRole="button"
-        accessibilityHint={chat ? gt`Open chat` : gt`Open in Factory`}
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- Fork-specific Incident Command copy stays in English.
+        accessibilityHint="Open Incident Command"
         className="min-h-[44px] gap-2 active:opacity-60"
         onPress={() => {
           close();
-          if (chat) return openChat(chat);
-          navigation.navigate("TaskGraph", { environmentId, nodeId: task.id, explicit: true });
+          navigation.navigate("CustomerWatch", { incidentId: task.id });
         }}
       >
         <View className="flex-row items-center gap-2">

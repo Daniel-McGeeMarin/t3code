@@ -312,7 +312,7 @@ function FailedChecks({ task }: { task: FactoryRun }) {
   );
 }
 
-function PullRequestLink({ task }: { task: FactoryRun }) {
+export function PullRequestLink({ task }: { task: Parameters<typeof deliveryPrLink>[0] }) {
   const pr = deliveryPrLink(task);
   if (!pr) return null;
   return (

@@ -7,6 +7,7 @@ import {
   orderedTurns,
   turnThread,
 } from "@t3tools/client-runtime/state/factory-board";
+import { isFactoryIncidentServer } from "@t3tools/client-runtime/state/incident-command";
 import {
   focusCountdown,
   focusPriority,
@@ -31,7 +32,8 @@ import {
   type IncidentPhase,
 } from "@t3tools/contracts/factory";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react-native";
 import { useState, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
@@ -670,12 +672,7 @@ export type EmergencySection = "pinned" | "monitoring" | "resolved";
 
 /** The Factory owns the room once any reachable server carries its board. */
 export function hasFactoryRoom(servers: readonly FocusServer[]) {
-  return servers.some(
-    ({ status, board }) =>
-      (status === "live" || status === "stale") &&
-      !!board?.board &&
-      board.factoryHealth?.connected !== false,
-  );
+  return servers.some(isFactoryIncidentServer);
 }
 
 const alarmRank = { firing: 0, armed: 1, none: 2, acked: 2, cancelled: 2 };
@@ -744,10 +741,10 @@ const emergencyRoomAtom = Atom.make((get) => {
   return emergencyRoom(fleetEmergencies(servers), factoryRuns(servers, page).tasks.values());
 });
 
-const pill = "overflow-hidden rounded-full px-2 py-0.5 text-[11px] font-t3-medium";
-const quietPill = "bg-secondary text-foreground-muted";
-const amberPill = "bg-adaptive-amber-700-300/15 text-adaptive-amber-700-300";
-const emeraldPill = "bg-adaptive-emerald-700-300/15 text-adaptive-emerald-700-300";
+export const pill = "overflow-hidden rounded-full px-2 py-0.5 text-[11px] font-t3-medium";
+export const quietPill = "bg-secondary text-foreground-muted";
+export const amberPill = "bg-adaptive-amber-700-300/15 text-adaptive-amber-700-300";
+export const emeraldPill = "bg-adaptive-emerald-700-300/15 text-adaptive-emerald-700-300";
 
 const alarmTone: Record<FactoryTaskSnapshot["alarmState"], string> = {
   none: "",

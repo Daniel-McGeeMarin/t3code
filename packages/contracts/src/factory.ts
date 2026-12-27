@@ -1241,6 +1241,16 @@ export const FactoryGraphAction = Schema.Union([
     action: Schema.Literal("dismiss_emergency"),
     dismissed: Schema.optionalKey(Schema.Boolean),
     taskId: nodeId,
+    expectedGeneration: Schema.optionalKey(Schema.Int),
+  }),
+  Schema.Struct({
+    environmentId: EnvironmentId,
+    action: Schema.Literal("alarm_action"),
+    taskId: nodeId,
+    alarmAction: Schema.Literals(["snooze", "cancel", "ring_now"]),
+    minutes: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 15 }))),
+    reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+    expectedGeneration: Schema.optionalKey(Schema.Int),
   }),
   Schema.Struct({
     environmentId: EnvironmentId,
@@ -1352,3 +1362,190 @@ export const FactorySplitResult = Schema.Struct({
   yakShaveCheckRequired: Schema.Boolean,
   next: Schema.String,
 });
+
+export const ProductionHealthStatus = Schema.Literals([
+  "healthy",
+  "degraded",
+  "stalled",
+  "unknown",
+]);
+export type ProductionHealthStatus = typeof ProductionHealthStatus.Type;
+
+export const ProductionReplica = Schema.Struct({
+  name: Schema.String,
+  role: Schema.String,
+  version: Schema.String,
+  ready: Schema.optionalKey(Schema.Boolean),
+});
+export type ProductionReplica = typeof ProductionReplica.Type;
+
+export const ProductionSlowQuery = Schema.Struct({
+  name: Schema.String,
+  region: Schema.optionalKey(Schema.String),
+  durationSeconds: Schema.Number,
+  count: Schema.optionalKey(Schema.Int),
+});
+export type ProductionSlowQuery = typeof ProductionSlowQuery.Type;
+
+export const ProductionHealthSnapshot = Schema.Struct({
+  status: ProductionHealthStatus,
+  observedAt: Schema.NullOr(Schema.String),
+  source: Schema.optionalKey(Schema.String),
+  runningVms: Schema.NullOr(Schema.Int),
+  queuedJobs: Schema.NullOr(Schema.Int),
+  oldestQueueWaitSeconds: Schema.NullOr(Schema.Number),
+  stalledRegions: Schema.Array(Schema.String),
+  slowQueries: Schema.Array(ProductionSlowQuery),
+  replicas: Schema.Array(ProductionReplica),
+  stale: Schema.Boolean,
+  converged: Schema.NullOr(Schema.Boolean),
+});
+export type ProductionHealthSnapshot = typeof ProductionHealthSnapshot.Type;
+
+export const UnifiedIncidentStatus = Schema.Literals([
+  "stalled",
+  "degraded",
+  "contained",
+  "recovered",
+]);
+export type UnifiedIncidentStatus = typeof UnifiedIncidentStatus.Type;
+
+export const UnifiedIncidentStage = Schema.Literals([
+  "diagnosing",
+  "contained",
+  "patching",
+  "deploying",
+  "converging",
+  "verifying",
+  "recovered",
+]);
+export type UnifiedIncidentStage = typeof UnifiedIncidentStage.Type;
+
+export const UnifiedIncidentDetector = Schema.Struct({
+  detector: Schema.String,
+  region: Schema.optionalKey(Schema.String),
+  status: Schema.String,
+  alertCount: Schema.Int,
+  firstSeenAt: Schema.String,
+  lastSeenAt: Schema.String,
+});
+export type UnifiedIncidentDetector = typeof UnifiedIncidentDetector.Type;
+
+export const UnifiedAffectedCustomer = Schema.Struct({
+  customer: Schema.String,
+  status: Schema.String,
+  alertCount: Schema.Int,
+  firstSeenAt: Schema.String,
+  lastSeenAt: Schema.String,
+  detectors: Schema.Array(UnifiedIncidentDetector),
+});
+export type UnifiedAffectedCustomer = typeof UnifiedAffectedCustomer.Type;
+
+export const UnifiedIncidentModel = Schema.Struct({
+  provider: Schema.String,
+  model: Schema.String,
+  serviceTier: Schema.optionalKey(Schema.String),
+});
+export type UnifiedIncidentModel = typeof UnifiedIncidentModel.Type;
+
+export const UnifiedIncidentChat = Schema.Struct({
+  taskId: Schema.String,
+  title: Schema.String,
+  state: FactoryTaskState,
+  active: Schema.Boolean,
+  role: Schema.optionalKey(FactoryTurnRole),
+  turnId: Schema.optionalKey(Schema.String),
+  threadId: Schema.optionalKey(ThreadId),
+  environmentId: Schema.optionalKey(EnvironmentId),
+  threadBookmarkMsgId: Schema.optionalKey(Schema.String),
+  model: Schema.NullOr(UnifiedIncidentModel),
+  startedAt: Schema.NullOr(Schema.String),
+  endedAt: Schema.NullOr(Schema.String),
+});
+export type UnifiedIncidentChat = typeof UnifiedIncidentChat.Type;
+
+export const UnifiedIncidentFixStage = Schema.Literals([
+  "queued",
+  "patching",
+  "reviewing",
+  "deploying",
+  "converging",
+  "live",
+  "merged",
+  "blocked",
+  "closed",
+]);
+export type UnifiedIncidentFixStage = typeof UnifiedIncidentFixStage.Type;
+
+export const UnifiedIncidentFixReview = Schema.Literals([
+  "none",
+  "blocking",
+  "approved",
+  "post_hoc",
+]);
+export type UnifiedIncidentFixReview = typeof UnifiedIncidentFixReview.Type;
+
+export const UnifiedIncidentFix = Schema.Struct({
+  ...UnifiedIncidentChat.fields,
+  repo: Schema.optionalKey(Schema.String),
+  stage: UnifiedIncidentFixStage,
+  sev1FastPath: Schema.Boolean,
+  review: UnifiedIncidentFixReview,
+  delivery: Schema.NullOr(FactoryDeliveryProjection),
+  audit: Schema.NullOr(UnifiedIncidentChat),
+});
+export type UnifiedIncidentFix = typeof UnifiedIncidentFix.Type;
+
+export const UnifiedIncidentEdgeKind = Schema.Literals([
+  "absorbed_into",
+  "repaired_by",
+  "audited_by",
+]);
+export type UnifiedIncidentEdgeKind = typeof UnifiedIncidentEdgeKind.Type;
+
+export const UnifiedIncidentEdge = Schema.Struct({
+  from: Schema.String,
+  to: Schema.String,
+  kind: UnifiedIncidentEdgeKind,
+});
+export type UnifiedIncidentEdge = typeof UnifiedIncidentEdge.Type;
+
+export const UnifiedIncidentGraph = Schema.Struct({
+  commander: UnifiedIncidentChat,
+  supporting: Schema.Array(UnifiedIncidentChat),
+  fixes: Schema.Array(UnifiedIncidentFix),
+  activeFixTaskId: Schema.NullOr(Schema.String),
+  edges: Schema.Array(UnifiedIncidentEdge),
+});
+export type UnifiedIncidentGraph = typeof UnifiedIncidentGraph.Type;
+
+export const UnifiedIncident = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  incidentKey: Schema.String,
+  generation: Schema.Int,
+  platform: Schema.Boolean,
+  status: UnifiedIncidentStatus,
+  stage: UnifiedIncidentStage,
+  openedAt: Schema.String,
+  startedAt: Schema.String,
+  containedAt: Schema.NullOr(Schema.String),
+  recoveredAt: Schema.NullOr(Schema.String),
+  downtimeSeconds: Schema.Number,
+  alarmState: FactoryAlarmState,
+  ringAt: Schema.NullOr(Schema.String),
+  emergencyDismissedAt: Schema.NullOr(Schema.String),
+  regions: Schema.Array(Schema.String),
+  alertCount: Schema.Int,
+  affectedCustomers: Schema.Array(UnifiedAffectedCustomer),
+  coordination: UnifiedIncidentGraph,
+});
+export type UnifiedIncident = typeof UnifiedIncident.Type;
+
+export const UnifiedIncidentFeed = Schema.Struct({
+  environmentId: EnvironmentId,
+  serverTime: Schema.String,
+  production: ProductionHealthSnapshot,
+  incidents: Schema.Array(UnifiedIncident),
+});
+export type UnifiedIncidentFeed = typeof UnifiedIncidentFeed.Type;

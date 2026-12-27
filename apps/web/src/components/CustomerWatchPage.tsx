@@ -19,8 +19,8 @@ import { primaryServerKeybindingsAtom } from "../state/server";
 import { Button } from "./ui/button";
 import { Kbd } from "./ui/kbd";
 import { SidebarInset } from "./ui/sidebar";
+import { UnifiedIncidentCommandPage } from "./watch/UnifiedIncidentCommandPage";
 import {
-  EmergencyRoom,
   hasFactoryRoom,
   WarRoomAllClear,
   WarRoomCoveragePill,
@@ -33,7 +33,7 @@ import { toggleWarRoom } from "./watch/navigation";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 
 /**
- * The War Room. With the Factory connected it is the emergency command center. Without
+ * The War Room. With the Factory connected it is the incident command page. Without
  * it, every incident sits on a rail beside one incident on the workbench, and narrow,
  * the rail drills into the workbench.
  */
@@ -64,10 +64,10 @@ export function CustomerWatchPage() {
   const shown = linked ?? (incident ? undefined : all.find((item) => item.phase !== "closed"));
   // Closed incidents stay out of the way while anything is open, unless one was asked for.
   const closedExpanded = closedOverride ?? (open === 0 || shown?.phase === "closed");
-  const select = (generation: string) =>
+  const select = (id: string) =>
     void navigate({
       to: "/customer-watch",
-      search: { incident: generation },
+      search: { incident: id },
       // Walking the rail swaps the incident in place. Only the first drill-in adds history.
       replace: !!incident,
       state: true,
@@ -112,8 +112,12 @@ export function CustomerWatchPage() {
           </Button>
         </WorkspacePageHeader>
         {factory ? (
-          // A link to an incident lands on the emergency the Factory opened for it.
-          <EmergencyRoom focus={linked?.incident.id ?? incident} />
+          // A link to an incident lands on the one the Factory opened for it.
+          <UnifiedIncidentCommandPage
+            requested={incident}
+            alias={linked?.incident.id}
+            onSelect={select}
+          />
         ) : (
           <>
             <div className="shrink-0 overflow-x-auto border-b border-border px-3 py-1.5 @5xl/war:hidden">

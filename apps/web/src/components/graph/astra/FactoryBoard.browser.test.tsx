@@ -437,9 +437,11 @@ it("keeps an emergency on the HUD until a person dismisses it, whatever the task
   expect(pill.querySelector("[data-run-state]")?.getAttribute("data-run-state")).toBe("done");
   await expect.element(screen.getByText("Turn 2: execute")).toBeVisible();
 
-  // The pill itself is the way to the chat working the emergency.
+  // The pill itself is the way to the incident's command page.
   await userEvent.click(
-    screen.getByRole("button", { name: "Emergency: Checkout returns errors. Open its chat" }),
+    screen.getByRole("button", {
+      name: "Emergency: Checkout returns errors. Open incident command",
+    }),
   );
   expect(onOpen).toHaveBeenCalledOnce();
   expect(onDismiss).not.toHaveBeenCalled();

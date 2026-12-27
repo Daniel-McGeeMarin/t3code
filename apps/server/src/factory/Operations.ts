@@ -33,6 +33,7 @@ import * as Commands from "./Commands.ts";
 import * as Graph from "./Graph.ts";
 import * as Pager from "./PagerSource.ts";
 import { FactoryAuthority } from "./FactoryAuthority.ts";
+import * as FactoryProjection from "./FactoryProjection.ts";
 import * as PipelineHealth from "./PipelineHealth.ts";
 import * as SourceIO from "./SourceIO.ts";
 import { compact, encodeJson, FactoryError, nowIso } from "./ThreadLedger.ts";
@@ -128,6 +129,7 @@ function incidentBrief(incident: FocusIncident, requests: readonly FocusItem[]) 
 export const make = Effect.gen(function* () {
   const environmentId = yield* (yield* ServerEnvironmentIdentity).getEnvironmentId;
   const sql = yield* SqlClient.SqlClient;
+  const factory = yield* FactoryAuthority;
   const io = yield* SourceIO.make;
   const workflows = yield* Workflows.Workflows;
   const submit = yield* Commands.make;
@@ -416,6 +418,26 @@ export const make = Effect.gen(function* () {
       ),
     );
   });
+  const incidents = Effect.fn("Focus.incidents")(function* (params?: {
+    recentHours?: number;
+    limit?: number;
+  }) {
+    if (!factory)
+      return yield* new FactoryError({ status: 404, message: "Factory is unavailable." });
+    const feed = yield* factory.client.incidents({
+      ...(params?.recentHours !== undefined ? { recent_hours: params.recentHours } : {}),
+      ...(params?.limit !== undefined ? { limit: params.limit } : {}),
+    });
+    return FactoryProjection.projectIncidentFeed(feed, environmentId);
+  });
+  const incident = Effect.fn("Focus.incident")(function* (incidentId: string) {
+    if (!factory)
+      return yield* new FactoryError({ status: 404, message: "Factory is unavailable." });
+    if (!/^[a-zA-Z0-9_.:-]{1,128}$/.test(incidentId))
+      return yield* new FactoryError({ status: 400, message: "Invalid incident id." });
+    const feed = yield* factory.client.incident(incidentId);
+    return FactoryProjection.projectIncidentFeed(feed, environmentId);
+  });
   return {
     strip,
     clear: dependencyGraph.clear,
@@ -423,6 +445,8 @@ export const make = Effect.gen(function* () {
     sync,
     graph,
     graphAction,
+    incidents,
+    incident,
     lineup: dependencyGraph.lineup,
     interveneTask: dependencyGraph.interveneTask,
     linkedTaskId: dependencyGraph.linkedTaskId,
