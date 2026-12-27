@@ -344,6 +344,14 @@ export function LineupHistoryShelf({
   );
 }
 
+const logFilterStyle = (active: boolean) =>
+  cn(
+    "inline-flex h-6 items-center rounded-full px-2.5 text-2xs font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+    active
+      ? "bg-sidebar-foreground/10 text-sidebar-foreground"
+      : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+  );
+
 /** Every task that has gone through the Factory, newest first, with search and a status filter. */
 export function FactoryLogsShelf({
   environmentId,
@@ -360,6 +368,7 @@ export function FactoryLogsShelf({
   const [text, setText] = useState("");
   const [q, search] = useState("");
   const [status, setStatus] = useState<FactoryLogFilter>("all");
+  const [includeTelemetry, setIncludeTelemetry] = useState(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Debounce the log request while typing.
   useEffect(() => {
     const timer = setTimeout(() => search(text.trim()), 200);
@@ -367,7 +376,14 @@ export function FactoryLogsShelf({
   }, [text]);
   // A collapsed shelf asks the server for nothing.
   const page = useTaskPages(
-    { environmentId, status, domain: "factory", q, limit: 20 },
+    {
+      environmentId,
+      status,
+      domain: "factory",
+      q,
+      limit: 20,
+      ...(includeTelemetry ? { includeTelemetry: true } : {}),
+    },
     expanded ? "" : null,
   );
   // Recency only breaks ties between equal matches, so the clock is read once per shelf.
@@ -414,25 +430,31 @@ export function FactoryLogsShelf({
               value={text}
               onChange={(event) => setText(event.target.value)}
             />
-            <div role="radiogroup" aria-label="Filter factory logs" className="flex gap-1">
-              {factoryLogFilters.map((filter) => (
-                <button
-                  key={filter.status}
-                  type="button"
-                  role="radio"
-                  aria-checked={status === filter.status}
-                  data-factory-log-filter={filter.status}
-                  className={cn(
-                    "inline-flex h-6 items-center rounded-full px-2.5 text-2xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                    status === filter.status
-                      ? "bg-sidebar-foreground/10 text-sidebar-foreground"
-                      : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-                  )}
-                  onClick={() => setStatus(filter.status)}
-                >
-                  {filter.label}
-                </button>
-              ))}
+            <div className="flex flex-wrap gap-1">
+              <div role="radiogroup" aria-label="Filter factory logs" className="flex gap-1">
+                {factoryLogFilters.map((filter) => (
+                  <button
+                    key={filter.status}
+                    type="button"
+                    role="radio"
+                    aria-checked={status === filter.status}
+                    data-factory-log-filter={filter.status}
+                    className={logFilterStyle(status === filter.status)}
+                    onClick={() => setStatus(filter.status)}
+                  >
+                    {filter.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                aria-pressed={includeTelemetry}
+                data-factory-log-telemetry=""
+                className={logFilterStyle(includeTelemetry)}
+                onClick={() => setIncludeTelemetry(!includeTelemetry)}
+              >
+                Telemetry / Glances
+              </button>
             </div>
           </li>
           {page.items.map((node) => {

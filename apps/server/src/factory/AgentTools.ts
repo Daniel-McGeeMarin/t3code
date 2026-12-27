@@ -1,6 +1,12 @@
 import { FactoryAuthority, leaseProof, readClaim } from "./FactoryAuthority.ts";
 import { FactoryRosterSettings } from "@t3tools/contracts/settings";
-import { FactoryTaskState, FactoryTurnRole, FactoryWaitFor } from "@t3tools/contracts/factory";
+import {
+  FactoryExecutionGrant,
+  FactoryRequestedPauseKind,
+  FactoryTaskState,
+  FactoryTurnRole,
+  FactoryWaitFor,
+} from "@t3tools/contracts/factory";
 import { ThreadId, TrimmedNonEmptyString as text } from "@t3tools/contracts/baseSchemas";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
@@ -14,7 +20,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { taskWait } from "./FactoryClient.ts";
+import { taskWait, type TurnEnd } from "./FactoryClient.ts";
 import { digest } from "./BoardProjection.ts";
 import * as Operations from "./Operations.ts";
 import { FactoryError, humanMessage, invalid } from "./ThreadLedger.ts";
@@ -111,9 +117,25 @@ export const TurnEndInput = Schema.Union([
     summary: optional(text),
     finding: optional(reviewFinding),
     findings: optional(Schema.NonEmptyArray(reviewFinding)),
+    extend_review_round: optional(Schema.Boolean),
+    extension_reason: optional(text),
+    review_extension_reason: optional(text),
   }).check(
     Schema.makeFilter(
       (input) => !!(input.finding || input.findings) || "Repair requires a finding or findings.",
+    ),
+    Schema.makeFilter(
+      (input) =>
+        input.extension_reason === undefined ||
+        input.review_extension_reason === undefined ||
+        input.extension_reason === input.review_extension_reason ||
+        "Conflicting review extension reasons.",
+    ),
+    Schema.makeFilter(
+      (input) =>
+        input.extend_review_round !== true ||
+        !!(input.extension_reason ?? input.review_extension_reason) ||
+        "extend_review_round requires extension_reason or review_extension_reason.",
     ),
   ),
   Schema.Struct({
@@ -150,8 +172,26 @@ export const TurnEndInput = Schema.Union([
     question: text,
     options: optional(strings),
     recommended: optional(text),
+    pause_kind: optional(FactoryRequestedPauseKind),
+    what_broke: optional(text),
+    mess_summary: optional(text),
+    blast_radius: optional(text),
   }),
 ]);
+
+function turnEnding(input: typeof TurnEndInput.Type): TurnEnd {
+  if (input.ending !== "repair") return input;
+  const { review_extension_reason, ...repair } = input;
+  // Factory ignores a reason without the flag, so giving one asks for the round.
+  const extension_reason = input.extension_reason ?? review_extension_reason;
+  return extension_reason === undefined
+    ? repair
+    : { ...repair, extend_review_round: input.extend_review_round ?? true, extension_reason };
+}
+
+export const DigestInput = Schema.Struct({
+  window_hours: optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 168 }))),
+});
 export const TaskListInput = Schema.Struct({
   q: optional(text),
   state: optional(FactoryTaskState),
@@ -159,6 +199,7 @@ export const TaskListInput = Schema.Struct({
   repo: optional(text),
   limit: optional(Schema.Int),
   cursor: optional(text),
+  include_telemetry: optional(Schema.Boolean),
 });
 export const TaskInspectInput = Schema.Struct({
   taskId,
@@ -222,11 +263,34 @@ export const TaskReplyInput = Schema.Struct({
 });
 export const TaskInterveneInput = Schema.Struct({
   taskId,
-  action: Schema.Literals(["evict_mq", "evict_main", "reopen_turn", "unpause"]),
-  reason: text,
+  action: Schema.Literals([
+    "evict_mq",
+    "evict_main",
+    "reopen_turn",
+    "unpause",
+    "park",
+    "dismiss_emergency",
+  ]),
+  reason: optional(text),
   brief: optional(text),
   reuse_thread: optional(Schema.Boolean),
-});
+  dismissed: optional(Schema.Boolean),
+  expected_revision: optional(Schema.Int),
+}).check(
+  Schema.makeFilter((input) => {
+    const { action } = input;
+    if (input.dismissed !== undefined && action !== "dismiss_emergency")
+      return "dismissed applies only to dismiss_emergency.";
+    if (input.expected_revision !== undefined && action !== "park")
+      return "expected_revision applies only to park.";
+    if (action !== "park" && action !== "dismiss_emergency")
+      return !!input.reason || `${action} requires a reason.`;
+    return (
+      (input.brief === undefined && input.reuse_thread === undefined) ||
+      `${action} does not accept brief or reuse_thread.`
+    );
+  }),
+);
 export const TaskCreateInput = Schema.Struct({
   title: text,
   brief: text,
@@ -238,7 +302,10 @@ export const TaskCreateInput = Schema.Struct({
   parentEmergencyTaskId: optional(Schema.NullOr(taskId)),
   starterTurn: optional(starter),
   starter_turn: optional(starter),
+  autonomy: optional(Schema.Literals(["auto", "human"])),
   autoStart: optional(Schema.Boolean),
+  auto_start: optional(Schema.Boolean),
+  execution_grant: optional(FactoryExecutionGrant),
   waitFor: optional(FactoryWaitFor),
   dependsOn: optional(Schema.Array(taskId)),
   provenance: optional(json),
@@ -256,6 +323,21 @@ export const TaskCreateInput = Schema.Struct({
       input.parent_emergency_task_id === undefined ||
       input.parentEmergencyTaskId === input.parent_emergency_task_id ||
       "Conflicting parent emergency tasks.",
+  ),
+  Schema.makeFilter(
+    (input) =>
+      input.autoStart === undefined ||
+      input.auto_start === undefined ||
+      input.autoStart === input.auto_start ||
+      "Conflicting auto start values.",
+  ),
+  // Factory leaves an auto task unstarted when it lacks either field.
+  Schema.makeFilter(
+    (input) =>
+      input.autonomy !== "auto" ||
+      (input.autoStart ?? input.auto_start) === false ||
+      !!(input.lane && input.acceptance) ||
+      "An auto task requires lane and acceptance. Pass auto_start: false to file it unstarted.",
   ),
 );
 export const AlarmInput = Schema.Struct({
@@ -411,10 +493,13 @@ export const make = Effect.gen(function* () {
     const factory = yield* configured;
     const binding = yield* factory.binding(caller);
     if (!binding) return yield* invalid("Only a leased thread can end a turn.");
-    return yield* factory.endTurn(binding, input);
+    return yield* factory.endTurn(binding, turnEnding(input));
   });
   const listTasks = Effect.fn("Factory.taskList")(function* (input: typeof TaskListInput.Type) {
     return yield* (yield* configured).client.listTasks(input);
+  });
+  const readDigest = Effect.fn("Factory.digest")(function* (input: typeof DigestInput.Type) {
+    return yield* (yield* configured).client.digest(input.window_hours);
   });
   const inspectTask = Effect.fn("Factory.taskInspect")(function* (
     input: typeof TaskInspectInput.Type,
@@ -488,29 +573,72 @@ export const make = Effect.gen(function* () {
   });
   const interveneTask = Effect.fn("Factory.taskIntervene")(function* (
     caller: ThreadId,
-    { taskId, ...input }: typeof TaskInterveneInput.Type,
+    {
+      taskId,
+      action,
+      reason,
+      dismissed,
+      expected_revision,
+      ...input
+    }: typeof TaskInterveneInput.Type,
   ) {
+    if (action === "park") {
+      const operator = yield* operatorOnly(caller, "park Factory tasks");
+      const revision =
+        expected_revision ?? (yield* operator.inspectTask(taskId, "summary")).revision;
+      if (!revision) return yield* invalid("Missing task revision.");
+      return yield* operator
+        .transition(taskId, {
+          expected_revision: revision,
+          state: "parked",
+          ...(reason ? { reason } : {}),
+        })
+        .pipe(Effect.ensuring(ops.clear));
+    }
+    if (action === "dismiss_emergency") {
+      const operator = yield* operatorOnly(caller, "dismiss emergency alerts");
+      return yield* operator
+        .dismissEmergencyOperator(taskId, dismissed !== undefined ? { dismissed } : {})
+        .pipe(Effect.ensuring(ops.clear));
+    }
+    if (!reason) return yield* invalid(`${action} requires a reason.`);
     const { client, proof } = yield* writer(caller);
-    return yield* ops.interveneTask(client, taskId, { ...input, ...proof });
+    return yield* ops.interveneTask(client, taskId, { action, reason, ...input, ...proof });
   });
   const createTask = Effect.fn("Factory.taskCreate")(function* (
     caller: ThreadId,
     input: typeof TaskCreateInput.Type,
   ) {
-    const { factory, binding } = yield* writer(caller);
     const {
       starterTurn,
-      autoStart,
+      autoStart: camelAutoStart,
+      auto_start: autoStart = camelAutoStart,
       waitFor,
       dependsOn,
       parent_emergency_task_id,
       parentEmergencyTaskId,
+      execution_grant: requestedGrant,
       ...task
     } = input;
+    if (requestedGrant === "autonomous_to_done") {
+      yield* operatorOnly(caller, "grant autonomous_to_done execution");
+    }
+    const { factory, binding } = yield* writer(caller);
+    const isOperator = !binding && (yield* isLiveOperatorChat(sql, caller));
+    const claim = binding ? yield* readClaim(binding) : undefined;
+    const callerCanInferAutoGrant =
+      isOperator ||
+      claim?.execution_grant === "autonomous_to_done" ||
+      claim?.turn.role === "emergency";
+    const execution_grant =
+      requestedGrant !== undefined
+        ? requestedGrant
+        : callerCanInferAutoGrant
+          ? undefined
+          : ("none" as const);
     let parent =
       parent_emergency_task_id !== undefined ? parent_emergency_task_id : parentEmergencyTaskId;
-    if (parent === undefined && binding) {
-      const claim = yield* readClaim(binding);
+    if (parent === undefined && binding && claim) {
       if (
         claim.task?.is_emergency === true ||
         (claim.turn.role === "emergency" && claim.task?.is_emergency !== false)
@@ -522,6 +650,7 @@ export const make = Effect.gen(function* () {
       source_kind: "agent",
       source_key: SecureRandom.uuidV4Unsafe(),
       created_by: factory.actor,
+      ...(execution_grant !== undefined ? { execution_grant } : {}),
       ...(parent ? { parent_emergency_task_id: parent } : {}),
       ...(starterTurn !== undefined ? { starter_turn: starterTurn } : {}),
       ...(autoStart !== undefined ? { auto_start: autoStart } : {}),
@@ -583,6 +712,7 @@ export const make = Effect.gen(function* () {
     lineup,
     endTurn,
     listTasks,
+    digest: readDigest,
     inspectTask,
     editTask,
     reparentDependencies,

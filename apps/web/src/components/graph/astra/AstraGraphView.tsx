@@ -20,6 +20,7 @@ import { TaskDialog, type Creation, type GraphCommands } from "../GraphControls"
 import { TaskInspector } from "../TaskInspector";
 import { useClusterLink } from "../useClusterLink";
 import { FilterBar, GraphHeader } from "./Controls";
+import { DailyDigestPanel } from "./DailyDigestPanel";
 import { matchesBoard } from "./factory";
 import { FleetBanner } from "./FleetBanner";
 import { openFactorySearchResult, useSearchCursor } from "./FactorySearchMatch";
@@ -48,6 +49,9 @@ export interface AstraGraphViewProps {
   readonly onPick: (node?: string) => void;
   readonly onOpenChat: (ref: ScopedThreadRef, draft?: string) => void;
   readonly onOpenManager: () => void;
+  /** Leaves a draft in the Factory Manager's chat and opens it. The person sends it. */
+  readonly onAskManager: (draft: string) => void;
+  readonly askManagerDisabled?: boolean;
   readonly onClose: () => void;
   /** The server's answer to the search box: chat and ledger hits beside the tasks themselves. */
   readonly searchState?: FactorySearchState;
@@ -66,7 +70,12 @@ export function AstraGraphView(props: AstraGraphViewProps) {
   const [filter, setFilter] = useState<AstraFilter>(() =>
     task ? revealFilter(listTask(task), index, initialGraphFilter) : initialGraphFilter,
   );
-  useClusterLink(filter, setFilter);
+  // The digest covers the whole Factory, so anything that narrows or picks a task leaves it.
+  const [view, setView] = useState<"board" | "digest">("board");
+  useClusterLink(filter, (next) => {
+    setFilter(next);
+    setView("board");
+  });
   const [revealed, setRevealed] = useState(selected);
   const [creation, create] = useState<Creation | null>(null);
   const [trail, setTrail] = useState<{ id: string; filter: AstraFilter }[]>([]);
@@ -80,6 +89,7 @@ export function AstraGraphView(props: AstraGraphViewProps) {
   );
   if (revealed !== selected) {
     setRevealed(selected);
+    if (selected) setView("board");
     // A task the list already shows needs nothing revealed, such as one found by its chat alone.
     if (task && !flow.entries.has(task.id)) {
       // A picked task always shows. Drop whichever narrowing filter would hide it.
@@ -111,6 +121,12 @@ export function AstraGraphView(props: AstraGraphViewProps) {
   const change = (next: AstraFilter) => {
     if (selected) pick();
     setFilter(next);
+    setView("board");
+  };
+  const digestOpen = view === "digest" && filter.domainScope === "factory";
+  const toggleDigest = () => {
+    if (selected) pick();
+    setView(digestOpen ? "board" : "digest");
   };
   const reset = () => change(unnarrowed(filter));
   // The search box drives the ranked list: Enter opens the result the arrow keys rest on.
@@ -160,6 +176,7 @@ export function AstraGraphView(props: AstraGraphViewProps) {
           return;
         event.stopPropagation();
         if (selected) dismiss("escape");
+        else if (digestOpen) setView("board");
         else if (isNarrowed(filter)) reset();
         else onClose();
       }}
@@ -170,11 +187,13 @@ export function AstraGraphView(props: AstraGraphViewProps) {
         flow={flow}
         change={change}
         create={() => create({ kind: "create", domain: filter.domainScope })}
+        digestOpen={digestOpen}
+        toggleDigest={toggleDigest}
         addToLineup={toggleLineup}
         onSearchMove={cursor.move}
         onSearchOpen={openResult}
       />
-      <FilterBar flow={flow} filter={filter} change={change} />
+      {!digestOpen && <FilterBar flow={flow} filter={filter} change={change} />}
       {filter.domainScope === "factory" && (
         <>
           <FleetBanner
@@ -200,21 +219,30 @@ export function AstraGraphView(props: AstraGraphViewProps) {
         </>
       )}
       <div className="@container/graph relative flex min-h-0 flex-1">
-        <FactoryList
-          flow={flow}
-          selected={selected}
-          pick={pick}
-          commands={commands}
-          onOpenChat={onOpenChat}
-          roster={lineup.roster}
-          toggleLineup={toggleLineup}
-          reset={reset}
-          change={change}
-          filter={filter}
-          now={now}
-          activeResult={cursor.active?.entry.task.id ?? null}
-          searching={!!props.searchState?.loading}
-        />
+        {digestOpen ? (
+          <DailyDigestPanel
+            environmentId={data.environmentId}
+            onOpenChat={onOpenChat}
+            onAskManager={props.onAskManager}
+            askManagerDisabled={props.askManagerDisabled}
+          />
+        ) : (
+          <FactoryList
+            flow={flow}
+            selected={selected}
+            pick={pick}
+            commands={commands}
+            onOpenChat={onOpenChat}
+            roster={lineup.roster}
+            toggleLineup={toggleLineup}
+            reset={reset}
+            change={change}
+            filter={filter}
+            now={now}
+            activeResult={cursor.active?.entry.task.id ?? null}
+            searching={!!props.searchState?.loading}
+          />
+        )}
         {task && (
           <TaskInspector
             key={task.id}

@@ -3,6 +3,7 @@ import type { FactoryTaskSnapshot } from "@t3tools/contracts/factory";
 import {
   deliveryPrLink,
   evictionAction,
+  isParkablePlanTask,
   isReleasePaused,
   releasePauseReason,
   replyAction,
@@ -14,6 +15,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
+  CirclePauseIcon,
   HandIcon,
   MessageSquareIcon,
   RotateCcwIcon,
@@ -24,6 +26,7 @@ import {
 import { useId, useState } from "react";
 import { RunStateBadge, shownDeliveryPhase } from "./TaskRun";
 import { cn } from "../../../lib/utils";
+import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Textarea } from "../../ui/textarea";
 import { Input } from "../../ui/input";
@@ -149,6 +152,7 @@ export function NeedsYouCard({
   const collapsed = collapsible && (controlledCollapsed ?? localCollapsed);
   const contentId = useId();
   const waiting = node.state === "waiting_human";
+  const mess = waiting && node.pauseKind === "mess_report";
   if (!waiting && !("escalated" in node && node.escalated)) return null;
   const readOnly = locked || commands.readOnly;
   const recommended = node.humanRecommended?.trim() || null;
@@ -172,19 +176,39 @@ export function NeedsYouCard({
         </>
       )}
       Needs you
+      {mess ? (
+        <Badge size="sm" variant="destructive">
+          Mess Report
+        </Badge>
+      ) : null}
     </span>
   );
+  const damage = mess
+    ? [
+        ["What broke", node.whatBroke?.trim() || node.messSummary?.trim()],
+        ["Blast radius", node.blastRadius?.trim()],
+      ].filter(([, value]) => value)
+    : [];
   return (
     <section
       data-task-reply={waiting ? "factory" : "chat"}
+      data-pause-kind={node.pauseKind ?? undefined}
       aria-label="Needs you"
-      className="min-w-0 rounded-lg border border-warning/35 bg-warning/8"
+      className={cn(
+        "min-w-0 rounded-lg border",
+        mess ? "border-destructive/40 bg-destructive/8" : "border-warning/35 bg-warning/8",
+      )}
     >
-      <h3 className="text-xs font-semibold text-warning-foreground">
+      <h3
+        className={cn(
+          "text-xs font-semibold",
+          mess ? "text-destructive-foreground" : "text-warning-foreground",
+        )}
+      >
         {collapsible ? (
           <button
             type="button"
-            className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 py-2 text-left hover:bg-warning/10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+            className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 py-2 text-left hover:bg-foreground/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             aria-expanded={!collapsed}
             aria-controls={contentId}
             onClick={() => {
@@ -218,6 +242,18 @@ export function NeedsYouCard({
         <p dir="auto" className="text-sm leading-snug font-medium wrap-anywhere">
           {question}
         </p>
+        {damage.length ? (
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+            {damage.map(([name, value]) => (
+              <div key={name} className="col-span-2 grid grid-cols-subgrid">
+                <dt className="text-muted-foreground">{name}</dt>
+                <dd dir="auto" className="wrap-anywhere">
+                  {value}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
         {waiting ? (
           <>
             {options.length ? (
@@ -273,6 +309,27 @@ export function NeedsYouCard({
                 </Button>
               </form>
             )}
+            {!readOnly && isParkablePlanTask(node) ? (
+              <Button
+                size="sm"
+                variant="outline"
+                data-park-plan={node.id}
+                disabled={commands.busy}
+                onClick={() =>
+                  void commands.submit({
+                    environmentId: commands.environmentId,
+                    nodeId: node.id,
+                    action: "park",
+                    ...("revision" in node && typeof node.revision === "number"
+                      ? { expectedRevision: node.revision }
+                      : {}),
+                  })
+                }
+              >
+                <CirclePauseIcon />
+                Park plan
+              </Button>
+            ) : null}
           </>
         ) : null}
         {onOpenChat && (!waiting || readOnly) ? (

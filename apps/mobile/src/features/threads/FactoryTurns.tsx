@@ -6,6 +6,7 @@ import {
   deliveryPrLink,
   deliveryStageElapsed,
   evictionAction,
+  isParkablePlanTask,
   isReleasePaused,
   orderedTurns,
   releasePauseReason,
@@ -341,6 +342,41 @@ interface DetailsProps extends LocatedRun {
   readonly onOpen: (ref: ScopedThreadRef) => void;
 }
 
+function MessReport({ task }: { task: FactoryRun }) {
+  const broke = task.whatBroke ?? task.messSummary;
+  return (
+    <View
+      accessibilityRole="alert"
+      className="gap-2 rounded-xl border border-danger-foreground/40 bg-danger-foreground/10 p-3"
+    >
+      <View className="flex-row items-center gap-2">
+        <SymbolView
+          name="exclamationmark.triangle"
+          size={17}
+          tintColorClassName="accent-danger-foreground"
+        />
+        <Text className="text-sm font-t3-bold text-danger-foreground">Mess Report</Text>
+      </View>
+      {broke ? (
+        <View className="gap-0.5">
+          <Text className="text-xs font-t3-medium text-foreground-muted">What broke</Text>
+          <Text selectable className="text-sm leading-5">
+            {broke}
+          </Text>
+        </View>
+      ) : null}
+      {task.blastRadius ? (
+        <View className="gap-0.5">
+          <Text className="text-xs font-t3-medium text-foreground-muted">Blast radius</Text>
+          <Text selectable className="text-sm leading-5">
+            {task.blastRadius}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function FactoryQuestion({ task, environmentId, readOnly, busy, submit }: DetailsProps) {
   const gt = useGT();
   const [text, setText] = useState("");
@@ -350,6 +386,7 @@ function FactoryQuestion({ task, environmentId, readOnly, busy, submit }: Detail
   };
   return (
     <View className="gap-2">
+      {task.pauseKind === "mess_report" ? <MessReport task={task} /> : null}
       <Text selectable className="text-base font-t3-medium">
         {task.humanQuestion || gt`The agent is waiting on your answer.`}
       </Text>
@@ -384,6 +421,22 @@ function FactoryQuestion({ task, environmentId, readOnly, busy, submit }: Detail
           fullWidth
           disabled={busy || !text.trim()}
           onPress={() => void reply()}
+        />
+      ) : null}
+      {!readOnly && isParkablePlanTask(task) ? (
+        <Button
+          label="Park plan"
+          tone="secondary"
+          fullWidth
+          disabled={busy}
+          onPress={() =>
+            void submit({
+              environmentId,
+              nodeId: task.id,
+              action: "park",
+              ...(typeof task.revision === "number" ? { expectedRevision: task.revision } : {}),
+            })
+          }
         />
       ) : null}
     </View>

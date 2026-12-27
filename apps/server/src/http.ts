@@ -1286,6 +1286,14 @@ const decodeTaskLookup = Schema.decodeUnknownEffect(FactoryGetTaskInput);
 const decodeGraphAction = Schema.decodeUnknownEffect(FactoryGraphAction);
 const decodeFactoryAction = Schema.decodeUnknownEffect(FactoryOpsAction);
 const isFactoryError = Schema.is(ThreadLedger.FactoryError);
+const parseDecimalInt = (value: string | null | undefined) => {
+  if (value === null || value === undefined) return undefined;
+  if (!/^\d+$/.test(value)) return Number.NaN;
+  return Number(value);
+};
+// Anything else stays a string, so the query schema rejects it.
+const parseQueryBoolean = (value: string) =>
+  value === "true" || value === "1" ? true : value === "false" || value === "0" ? false : value;
 const factoryRoute =
   (ops: Effect.Success<typeof FactoryOperations.make>) =>
   (method: "GET" | "POST", path: `/api/factory/${string}`) =>
@@ -1310,9 +1318,13 @@ const factoryRoute =
               return yield* ops.graph(url?.searchParams.get("includeParked") !== "0");
             case "/api/factory/graph/search": {
               const params = Object.fromEntries(url?.searchParams ?? []);
+              const includeTelemetry = params.includeTelemetry ?? params.include_telemetry;
               const input = yield* decodeTaskSearch({
                 ...params,
                 ...(params.limit === undefined ? {} : { limit: Number(params.limit) }),
+                ...(includeTelemetry === undefined
+                  ? {}
+                  : { includeTelemetry: parseQueryBoolean(includeTelemetry) }),
               }).pipe(Effect.mapError(() => ThreadLedger.invalid("Invalid task search.")));
               return yield* ops.searchTasks(input);
             }
@@ -1326,14 +1338,15 @@ const factoryRoute =
               return yield* ops.graphReport(url?.searchParams.get("nodeId") ?? "");
             case "/api/factory/ops-strip":
               return yield* ops.strip();
+            case "/api/factory/digest": {
+              const windowHours = parseDecimalInt(url?.searchParams.get("window_hours"));
+              if (windowHours !== undefined && !(windowHours >= 1 && windowHours <= 168))
+                return yield* ThreadLedger.invalid("Invalid digest window.");
+              return yield* ops.digest(windowHours);
+            }
             case "/api/factory/incidents": {
               const rawHours = url?.searchParams.get("recent_hours");
               const rawLimit = url?.searchParams.get("limit");
-              const parseDecimalInt = (value: string | null | undefined) => {
-                if (value === null || value === undefined) return undefined;
-                if (!/^\d+$/.test(value)) return Number.NaN;
-                return Number(value);
-              };
               const recentHours = parseDecimalInt(rawHours);
               const limit = parseDecimalInt(rawLimit);
               if (
@@ -1413,6 +1426,7 @@ export const layerFactoryRoutes = Layer.unwrap(
       route("GET", "/api/factory/graph/task"),
       route("POST", "/api/factory/graph/action"),
       route("GET", "/api/factory/ops-strip"),
+      route("GET", "/api/factory/digest"),
       route("GET", "/api/factory/incidents"),
       route("GET", "/api/factory/incidents/:incidentId"),
       route("POST", "/api/factory/ops-action"),

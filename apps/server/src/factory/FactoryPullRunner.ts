@@ -17,6 +17,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { FactoryRequestedPauseKind } from "@t3tools/contracts/factory";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -31,8 +32,8 @@ import * as Layer from "effect/Layer";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Random from "effect/Random";
 import * as Option from "effect/Option";
-import type { SqlError } from "effect/sql/SqlError";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import type { OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
@@ -107,6 +108,27 @@ const formatMatchedPaths = (paths: readonly string[] | undefined): string | unde
     : `${prefix}${kept.join(", ")}`;
 };
 
+const pauseKinds = FactoryRequestedPauseKind.literals.join(", ");
+
+/** One approval covers the whole task. Older Factory servers send no grant, only the autonomy. */
+const hasAutonomousRunway = ({ execution_grant, task }: Claim) => {
+  const grant = execution_grant ?? task.execution_grant;
+  return grant === undefined ? task.autonomy === "auto" : grant === "autonomous_to_done";
+};
+
+const runwayInstructions = (shipping: boolean) =>
+  [
+    "## One-Approval Autonomous Runway",
+    "This task is already approved through to done. Do not ask for approval again.",
+    shipping
+      ? "- You have full autonomy to build, test, run cross-provider review, merge, deploy or canary reversible flags, verify live, and log receipts."
+      : "- You have full autonomy to investigate, plan, build, test and verify. This turn cannot ship, so hand verified work to a turn that can.",
+    "- Review has a soft cap of 2 rounds. If it is converging on 1-2 narrow fixes, it may take 1 agent-chosen extension, to a maximum of 3, with extend_review_round: true and review_extension_reason. Otherwise simplify or redesign.",
+    "- NEVER pause with needs_human for a routine merge, deploy or canary rubber-stamp.",
+    '- DO pause immediately on a genuine mess, a broken invariant or a redesign trigger: t3_factory_turn_end(ending: "needs_human", pause_kind: "mess_report", what_broke, blast_radius, question).',
+    '- DO pause with pause_kind: "requested_checkin" whenever the user explicitly asked for a milestone check-in, such as "benchmark X and let me know before building".',
+  ].join("\n");
+
 const reviewInstructions = (b: Binding, claim: Claim) => {
   const { turn, review_policy: policy } = claim;
   const rereview =
@@ -133,7 +155,7 @@ const reviewInstructions = (b: Binding, claim: Claim) => {
       "Re-review scope: verify whether the prior finding is fixed and whether the fix introduced any new P0/P1 regression. Do not move goalposts.",
     "End with t3_factory_turn_end using one of these endings:",
     "- approve: optional reviewed_head_sha, summary and follow_up_notes. Notes stay on the task summary and never spawn extra tasks.",
-    "- repair: Rule of Proof required. Supply finding or a nonempty findings list, each with file, line > 0, repro and fix_plan.",
+    "- repair: Rule of Proof required. Supply finding or a nonempty findings list, each with file, line > 0, repro and fix_plan. Review has a soft cap of 2 rounds. At the cap, if the change is converging on 1-2 narrow fixes, you may choose 1 extension, to a hard ceiling of 3, with extend_review_round: true and review_extension_reason (or extension_reason). Otherwise use redesign.",
     "- redesign: name the structural_smell and provide smell_evidence.",
     "- escalate_human: only for escalation_category founder_policy, irreversible_migration or product_call. Include the question.",
   ]
@@ -448,7 +470,11 @@ const turnMessage = (
             `Alarm: ${truncateText(String(claim.alarm_state || task.alarm_state || ""), 100)}${task.alarm_fire_at ? " until " + truncateText(task.alarm_fire_at, 100) : ""}. Use t3_factory_alarm (ring_now, cancel or snooze) with a reason.`,
             `Finish with t3_factory_turn_end (done${shipping ? " | ship" : ""} | wait). For wait, list tasks in wait_on_tasks. All must be done to resume. Mark emergency_phase contained or non_fire when applicable.`,
           ].join("\n")
-        : "Preserve and verify prior work. End this turn with t3_factory_turn_end. Use needs_human for a human decision.",
+        : `Preserve and verify prior work. End this turn with t3_factory_turn_end. Use needs_human for a human decision, always with a typed pause_kind: ${pauseKinds}.`,
+    turn.role !== "review" &&
+      turn.role !== "emergency" &&
+      hasAutonomousRunway(claim) &&
+      runwayInstructions(shipping),
     !shipping &&
       "Shipping is disabled for this turn. Do not use shipment tools or the ship ending.",
     "## Task",
@@ -1044,7 +1070,7 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
   const wake = Effect.fn("Factory.providerWake")(function* (
     thread: string,
     failed = true,
-  ): Effect.fn.Return<void, SqlError> {
+  ): Effect.fn.Return<void, SqlError.SqlError> {
     if (!factory.connected()) return;
     const current = yield* factory.binding(thread);
     if (

@@ -3,6 +3,7 @@ import {
   FactoryIncidentFeed,
   taskDomain,
   type FactoryDeliveryProjection,
+  type FactoryDigest,
   type FactoryHealth,
   type FactoryIncidentChat,
   type FactoryTaskSnapshot,
@@ -262,6 +263,84 @@ export function projectIncidentFeed(
   };
 }
 
+export function projectDigest(
+  wire: API["DigestResponse"],
+  environmentId: EnvironmentId,
+): FactoryDigest {
+  const thread = (id: string | null) => (id ? ThreadId.make(id) : null);
+  const flow = wire.flow_efficiency;
+  return {
+    environmentId,
+    generatedAt: wire.generated_at,
+    windowHours: wire.window_hours,
+    windowStart: wire.window_start,
+    windowEnd: wire.window_end,
+    messesAndAlerts: (wire.messes_and_alerts ?? []).map((mess) => ({
+      kind: mess.kind,
+      taskId: mess.task_id ?? null,
+      title: mess.title,
+      repo: mess.repo ?? null,
+      pauseKind: mess.pause_kind ?? null,
+      whatBroke: mess.what_broke ?? null,
+      messSummary: mess.mess_summary ?? null,
+      blastRadius: mess.blast_radius ?? null,
+      threadId: thread(mess.thread_id),
+      prNumber: mess.pr_number ?? null,
+      prUrl: mess.pr_url ?? null,
+      occurredAt: mess.occurred_at,
+    })),
+    shipped: (wire.shipped ?? []).map((row) => ({
+      taskId: row.task_id,
+      title: row.title,
+      repo: row.repo ?? null,
+      lane: row.lane ?? null,
+      priority: row.priority,
+      doneOutcome: row.done_outcome,
+      mergedSha: row.merged_sha ?? null,
+      prNumber: row.pr_number ?? null,
+      prUrl: row.pr_url ?? null,
+      threadId: thread(row.thread_id),
+      doneAt: row.done_at,
+      turnsTotal: row.turns_total,
+      reviewRounds: row.review_rounds,
+    })),
+    completedOps: (wire.completed_ops ?? []).map((row) => ({
+      taskId: row.task_id,
+      title: row.title,
+      repo: row.repo ?? null,
+      lane: row.lane ?? null,
+      priority: row.priority,
+      doneOutcome: row.done_outcome,
+      doneReason: row.done_reason ?? null,
+      threadId: thread(row.thread_id),
+      doneAt: row.done_at,
+      turnsTotal: row.turns_total,
+    })),
+    flowEfficiency: {
+      activeSeconds: flow.active_seconds,
+      necessaryHumanWaitSeconds: flow.necessary_human_wait_seconds,
+      avoidableHumanWaitSeconds: flow.avoidable_human_wait_seconds,
+      otherWaitSeconds: flow.other_wait_seconds,
+      totalTrackedSeconds: flow.total_tracked_seconds,
+      activePct: flow.active_pct,
+      necessaryHumanWaitPct: flow.necessary_human_wait_pct,
+      avoidableHumanWaitPct: flow.avoidable_human_wait_pct,
+      otherWaitPct: flow.other_wait_pct,
+      humanPauses: {
+        necessary: flow.human_pauses.necessary,
+        avoidable: flow.human_pauses.avoidable,
+        byKind: flow.human_pauses.by_kind,
+      },
+    },
+    glanceTelemetry: {
+      count: wire.glance_telemetry.count,
+      p50Seconds: wire.glance_telemetry.p50_seconds ?? null,
+      escalatedCount: wire.glance_telemetry.escalated_count,
+    },
+    plainText: wire.plain_text,
+  };
+}
+
 function deliveryFields(task: Task) {
   const outcome = doneOutcome(task);
   const sha = mergedSha(task);
@@ -331,6 +410,11 @@ function turnFields(task: Task) {
     humanQuestion: task.human_question ?? null,
     humanOptions: task.human_options ?? [],
     humanRecommended: task.human_recommended ?? null,
+    ...(task.execution_grant ? { executionGrant: task.execution_grant } : {}),
+    pauseKind: task.pause_kind ?? null,
+    messSummary: task.mess_summary ?? null,
+    whatBroke: task.what_broke ?? null,
+    blastRadius: task.blast_radius ?? null,
     turnsTotal: task.turns_total ?? 0,
     turnsWarning: task.turns_warning ?? false,
     nonMergeStreak: task.non_merge_streak ?? 0,
@@ -385,6 +469,9 @@ export function boardView(
     waitingRelease: bucket(board.waitingRelease),
     ready: bucket(board.ready),
     turnsWarnings: bucket(board.turnsWarnings),
+    messReports: bucket(
+      board.messReports ?? (board.needsYou ?? []).filter((t) => t.pause_kind === "mess_report"),
+    ),
     providers: (board.providers ?? []).map((p) => ({
       providerId: p.provider_id,
       status: p.status,
@@ -503,8 +590,13 @@ function latestTimestamp(values: readonly (string | null | undefined)[]) {
     .toSorted((a, b) => (Date.parse(b) || 0) - (Date.parse(a) || 0))[0];
 }
 
-const readGraph = Effect.fn("FactoryProjection.graph")(function* (client: FactoryClient) {
-  const graph = yield* client.graph(undefined, true);
+const readGraph = Effect.fn("FactoryProjection.graph")(function* (
+  client: FactoryClient,
+  includeTelemetry = false,
+) {
+  const page = (cursor?: string) =>
+    client.graph(cursor, true, includeTelemetry ? { include_telemetry: true } : {});
+  const graph = yield* page();
   const split = (value: Graph) => {
     const all = [...value.nodes, ...value.completedNodes];
     const trashed = all.filter((node) => node.task.state === "trashed");
@@ -520,7 +612,7 @@ const readGraph = Effect.fn("FactoryProjection.graph")(function* (client: Factor
   while (initial.nextCursor) {
     if (seen.has(initial.nextCursor)) return yield* invalid("Factory repeated a graph cursor.");
     seen.add(initial.nextCursor);
-    const next = split(yield* client.graph(initial.nextCursor, true));
+    const next = split(yield* page(initial.nextCursor));
     initial.nodes.push(...next.nodes);
     initial.completedNodes.push(...next.completedNodes);
     initial.trashedNodes.push(...next.trashedNodes);
@@ -825,11 +917,12 @@ export const readIncident = Effect.fn("FactoryProjection.readIncident")(function
 export const read = Effect.fn("FactoryProjection.read")(function* (
   client: FactoryClient,
   localEnvironmentId: EnvironmentId,
+  options?: { readonly includeTelemetry?: boolean },
 ) {
   const sql = yield* SqlClient.SqlClient;
   const [graph, board, health, incidents] = yield* Effect.all(
     [
-      readGraph(client).pipe(Effect.orElseSucceed(() => null)),
+      readGraph(client, options?.includeTelemetry).pipe(Effect.orElseSucceed(() => null)),
       client.board().pipe(Effect.orElseSucceed(() => null)),
       client.health().pipe(Effect.orElseSucceed(() => null)),
       client.incidents({ limit: 100 }).pipe(Effect.orElseSucceed(() => null)),

@@ -30,7 +30,9 @@ import {
   successfulProcess,
 } from "./factory.testkit.ts";
 import * as SqlClient from "effect/sql/SqlClient";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { AgentAwarenessRelay } from "../relay/AgentAwarenessRelay.ts";
@@ -509,6 +511,18 @@ it.effect(
       }
       expect((yield* call("graph/task" + scope + "&nodeId=..")).status).toBe(400);
       expect((yield* call("graph/search" + scope + "&limit=0")).status).toBe(400);
+      for (const [flag, status] of [
+        ["includeTelemetry=true", 200],
+        ["include_telemetry=0", 200],
+        ["includeTelemetry=maybe", 400],
+      ] as const)
+        expect((yield* call(`graph/search${scope}&${flag}`)).status).toBe(status);
+      for (const hours of ["0", "169", "1.5", "day", ""])
+        expect((yield* call("digest?window_hours=" + hours)).status).toBe(400);
+      // Valid windows reach the operation, which has no Factory in this harness.
+      for (const query of ["", "?window_hours=1", "?window_hours=168"])
+        expect((yield* call("digest" + query)).status).toBe(404);
+      expect((yield* call("digest", undefined, null)).status).toBe(401);
       const item = board.needsYou[0]!;
       const action = {
         environmentId: board.environmentId,

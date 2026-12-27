@@ -25,13 +25,20 @@ export const FactoryToolkit = Toolkit.make(
   Tool.make("t3_factory_turn_end", {
     ...shared,
     description:
-      "End a leased turn with done, ship, wait, handoff, sleep or needs_human. Reviews use approve, repair, redesign or escalate_human. Ship with pr_url or pr_number (include repo if missing from the task). intent_id is optional. Wait resumes only when every task in wait_on_tasks is done. Set emergency_phase to contained or non_fire when appropriate. Factory supplies the lease proof.",
+      "End a leased turn with done, ship, wait, handoff, sleep or needs_human. Reviews use approve, repair, redesign or escalate_human. Ship with pr_url or pr_number (include repo if missing from the task). intent_id is optional. Wait resumes only when every task in wait_on_tasks is done. Set emergency_phase to contained or non_fire when appropriate. Give every needs_human a pause_kind: mess_report (with what_broke and blast_radius), requested_checkin, plan_approval, customer_cost, founder_gate or blocked_external. A repair at the review cap can request one extra round with extend_review_round and review_extension_reason. Factory supplies the lease proof.",
     parameters: Inputs.TurnEndInput,
   }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("t3_factory_task_list", {
     ...shared,
-    description: "Search Factory tasks by text, state, emergency or repository.",
+    description:
+      "Search Factory tasks by text, state, emergency or repository. Set include_telemetry to also list Stage-1 Glances.",
     parameters: Inputs.TaskListInput,
+  }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("t3_factory_digest", {
+    ...shared,
+    description:
+      "Read the Factory digest: open messes and alerts, shipped work, finished operations and where the time went. Covers the last window_hours, from 1 to 168.",
+    parameters: Inputs.DigestInput,
   }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("t3_factory_task_inspect", {
     ...shared,
@@ -77,13 +84,13 @@ export const FactoryToolkit = Toolkit.make(
   Tool.make("t3_factory_task_intervene", {
     ...shared,
     description:
-      "Intervene in a Factory task with a reason and optional brief. For reopen_turn, set reuse_thread to continue in the previous chat.",
+      "Intervene in a Factory task. evict_mq, evict_main, reopen_turn and unpause require a reason and accept a brief. For reopen_turn, set reuse_thread to continue in the previous chat. Operator only: park shelves a task, with an optional reason and expected_revision. dismiss_emergency clears an emergency alert and records no reason. Pass dismissed: false to pin it again.",
     parameters: Inputs.TaskInterveneInput,
   }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("t3_factory_task_create", {
     ...shared,
     description:
-      "Create a Factory task with an optional starter turn, dependencies and release wait. A leased emergency turn sends its own task ID as parent_emergency_task_id by default, so the new task counts as a repair of that outage. For an unrelated follow-up, pass parent_emergency_task_id: null.",
+      "Create a Factory task with an optional starter turn, dependencies and release wait. Set autonomy to auto, with lane and acceptance, for work that agents carry to done. execution_grant none withholds that approval. A leased emergency turn sends its own task ID as parent_emergency_task_id by default, so the new task counts as a repair of that outage. For an unrelated follow-up, pass parent_emergency_task_id: null.",
     parameters: Inputs.TaskCreateInput,
   }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("t3_factory_alarm", {

@@ -1,4 +1,4 @@
-import { HttpServerResponse } from "effect/http";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as FileSystem from "effect/FileSystem";
@@ -754,6 +754,83 @@ it.effect("publishes the new lease and ship permission before each reused turn d
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+const capturePrompt = Effect.fnUntraced(function* (
+  binding: Authority.Binding,
+  processRunner = stubProcess,
+) {
+  let prompt = "";
+  const launcher = yield* Pull.makeLauncher.pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        ServerSettingsService.layerTest({}),
+        NodeFileSystem.layer,
+        Layer.succeed(ProcessRunner, processRunner),
+        threadLaunchLayer((input) =>
+          Effect.sync(() => {
+            prompt = input.initialMessage!.text;
+            return {
+              threadId: input.threadId!,
+              resumed: false,
+              projection: idleThreadProjection(liveThreadShell(input.threadId!)),
+            };
+          }),
+        ),
+      ),
+    ),
+  );
+  yield* launcher(binding);
+  return prompt;
+});
+
+it.effect("grants the one-approval runway from the claim, and typed pauses to every turn", () =>
+  Effect.gen(function* () {
+    const { runner, sql, launched } = yield* setup;
+    yield* runner.tick();
+    yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+      VALUES('repo','repo',${import.meta.dirname},'[]',${time},${time})`;
+    const promptFor = (claim: { grant?: string; task?: object; role?: string; tools?: string[] }) =>
+      capturePrompt({
+        ...launched[0]!,
+        lease_json: JSON.stringify({
+          ...lease,
+          ...(claim.grant ? { execution_grant: claim.grant } : {}),
+          disallowed_tools: claim.tools ?? [],
+          turn: { ...lease.turn, role: claim.role ?? "execute" },
+          task: { ...lease.task, ...claim.task },
+        }),
+      });
+    const runway = "One-Approval Autonomous Runway";
+    const granted = { execution_grant: "autonomous_to_done" };
+    const human = { autonomy: "human" };
+
+    const autonomous = yield* promptFor({ grant: "autonomous_to_done", task: human });
+    for (const part of [
+      runway,
+      "merge, deploy or canary",
+      "extend_review_round: true",
+      'pause_kind: "mess_report", what_broke, blast_radius, question',
+      'pause_kind: "requested_checkin"',
+      "mess_report, requested_checkin, plan_approval, customer_cost, founder_gate, blocked_external",
+    ])
+      expect(autonomous).toContain(part);
+
+    // The claim is what this turn may do now, so it outranks the stored grant and the autonomy.
+    const withheld = yield* promptFor({ grant: "none", task: granted });
+    expect(withheld).not.toContain(runway);
+    expect(withheld).toContain("typed pause_kind: mess_report");
+    expect(yield* promptFor({ task: { ...human, ...granted } })).toContain(runway);
+    expect(yield* promptFor({ task: { execution_grant: "none" } })).not.toContain(runway);
+    expect(yield* promptFor({})).toContain(runway);
+    expect(yield* promptFor({ task: human })).not.toContain(runway);
+    expect(yield* promptFor({ role: "emergency", task: granted })).not.toContain(runway);
+
+    const plan = yield* promptFor({ role: "plan", grant: "autonomous_to_done" });
+    expect(plan).toContain(runway);
+    expect(plan).not.toContain("full autonomy to build");
+    expect(plan).toContain("Shipping is disabled for this turn.");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 const launchReview = Effect.fnUntraced(function* (
   binding: Authority.Binding,
   repo?: { root: string; head: string; runner: ProcessRunner["Service"] },
@@ -890,11 +967,15 @@ it.effect("keeps the builder and reviewer in separate chats across repairs and r
       "repair",
       "redesign",
       "escalate_human",
+      "soft cap of 2 rounds",
+      "extend_review_round: true and review_extension_reason",
+      "hard ceiling of 3",
       `[${builder.thread_id}](`,
     ])
       expect(prompt).toContain(part);
     expect(prompt).not.toContain("Re-review scope");
     expect(prompt).not.toContain("Use needs_human");
+    expect(prompt).not.toContain("Autonomous Runway");
     yield* factory.endTurn(reviewer, {
       ending: "repair",
       finding: { file: "src/check.ts", line: 3, repro: "Run checks", fix_plan: "Restore guard" },
@@ -1966,33 +2047,10 @@ it.effect(
         claimOverride: Record<string, unknown>,
         processOverride: ProcessRunner["Service"] = stubProcess,
       ) =>
-        Effect.gen(function* () {
-          let captured = "";
-          const launcher = yield* Pull.makeLauncher.pipe(
-            Effect.provide(
-              Layer.mergeAll(
-                ServerSettingsService.layerTest({}),
-                NodeFileSystem.layer,
-                Layer.succeed(ProcessRunner, processOverride),
-                threadLaunchLayer((input) =>
-                  Effect.sync(() => {
-                    captured = input.initialMessage!.text;
-                    return {
-                      threadId: input.threadId!,
-                      resumed: false,
-                      projection: idleThreadProjection(liveThreadShell(input.threadId!)),
-                    };
-                  }),
-                ),
-              ),
-            ),
-          );
-          yield* launcher({
-            ...baseBinding,
-            lease_json: JSON.stringify(claimOverride),
-          });
-          return captured;
-        });
+        capturePrompt(
+          { ...baseBinding, lease_json: JSON.stringify(claimOverride) },
+          processOverride,
+        );
 
       const supersededTurns = Array.from({ length: 320 }, (_, index) => ({
         id: `turn-sup-${index + 1}`,

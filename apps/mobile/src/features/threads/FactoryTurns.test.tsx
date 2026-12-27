@@ -47,6 +47,8 @@ vi.mock("@t3tools/client-runtime/state/factory-board", () => ({
       : null,
   deliveryStageElapsed: () => "14m",
   evictionAction: () => null,
+  isParkablePlanTask: (task: { state?: string; pauseKind?: string }) =>
+    task.state === "waiting_human" && task.pauseKind === "plan_approval",
   isReleasePaused: (task: Shipping) => task.delivery?.phase === "release_paused",
   orderedTurns: () => [],
   releasePauseReason: (task: Shipping) => task.delivery?.releasePauseReason ?? null,
@@ -215,6 +217,42 @@ it("shows the pipeline, pause reason and pull request for a paused release", asy
     expect(openLink).toHaveBeenCalledWith(pullRequest, "pull-request");
   } finally {
     act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("parks a waiting plan and says what a mess report broke", async () => {
+  const submit = vi.fn(async () => true) as Details["submit"];
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const plan = renderDetails(submit, {
+    id: "plan-task",
+    state: "waiting_human",
+    pauseKind: "plan_approval",
+    revision: 7,
+  });
+  const mess = renderDetails(submit, {
+    id: "mess-task",
+    state: "waiting_human",
+    pauseKind: "mess_report",
+    whatBroke: "The nightly export wrote empty files.",
+    blastRadius: "Two scheduled runs",
+  });
+  try {
+    await act(async () => button(plan.container, "Park plan").click());
+    expect(submit).toHaveBeenCalledWith({
+      environmentId: "environment",
+      nodeId: "plan-task",
+      action: "park",
+      expectedRevision: 7,
+    });
+    expect(plan.container.textContent).not.toContain("Mess Report");
+
+    expect(mess.container.textContent).toContain("The nightly export wrote empty files.");
+    expect(mess.container.textContent).toContain("Two scheduled runs");
+    expect(button(mess.container, "Park plan")).toBeUndefined();
+  } finally {
+    act(() => plan.root.unmount());
+    act(() => mess.root.unmount());
     vi.unstubAllGlobals();
   }
 });

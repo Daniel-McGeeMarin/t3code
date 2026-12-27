@@ -3,6 +3,10 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   FactoryBoard,
   FactoryDeliveryPhase,
+  FactoryDigest,
+  FactoryDigestMess,
+  FactoryDigestOp,
+  FactoryDigestShipped,
   FactoryFounderOverride,
   FactoryGraphAction,
   FactoryGraphNode,
@@ -389,6 +393,58 @@ export function fleetEmergencies(servers: readonly FocusServer[]) {
   );
 }
 
+/** A task that broke something, or a release that stopped rolling out. */
+export interface FleetMessAlert {
+  readonly environmentId: EnvironmentId;
+  readonly task: FactoryTaskSnapshot;
+  readonly kind: "mess_report" | "release_paused";
+  readonly summary: string | null;
+  readonly blastRadius: string | null;
+}
+
+/** Tasks stopped on a mess report. Older Factory servers list them only in `needsYou`. */
+function activeMessReports(
+  board: Pick<FactoryBoard, "messReports" | "needsYou"> | null | undefined,
+): FactoryTaskSnapshot[] {
+  const byId = new Map<string, FactoryTaskSnapshot>();
+  for (const task of [
+    ...(board?.messReports ?? []),
+    ...(board?.needsYou ?? []).filter(({ pauseKind }) => pauseKind === "mess_report"),
+  ])
+    if (!byId.has(task.id)) byId.set(task.id, task);
+  return [...byId.values()];
+}
+
+/** Every mess across the connected servers, each task once from a live server first. */
+export function fleetMessReports(servers: readonly FocusServer[]): FleetMessAlert[] {
+  const seen = new Set<string>();
+  const alerts = boardServers(servers).flatMap(({ environmentId, board }): FleetMessAlert[] => {
+    const messes = activeMessReports(board?.board).map((task) => ({
+      environmentId,
+      task,
+      kind: "mess_report" as const,
+      summary: task.whatBroke ?? task.messSummary ?? task.humanQuestion ?? null,
+      blastRadius: task.blastRadius ?? null,
+    }));
+    const paused = (board?.board?.waitingRelease ?? []).filter(isReleasePaused).map((task) => ({
+      environmentId,
+      task,
+      kind: "release_paused" as const,
+      summary: releasePauseReason(task),
+      blastRadius: null,
+    }));
+    return [...messes, ...paused].filter(({ task }) => {
+      if (seen.has(task.id)) return false;
+      seen.add(task.id);
+      return true;
+    });
+  });
+  return [
+    ...alerts.filter(({ kind }) => kind === "mess_report"),
+    ...alerts.filter(({ kind }) => kind === "release_paused"),
+  ];
+}
+
 export function emergencyPhaseLabel(task: FactoryTaskSnapshot) {
   switch (task.emergencyPhase) {
     case "contained":
@@ -712,6 +768,57 @@ export function orderedTurns(task: TaskRun): readonly FactoryTurn[] {
   return [...(task.turns ?? [])].sort((a, b) => a.turnSeq - b.turnSeq);
 }
 
+/** Whether a waiting task holds a plan that a person can park instead of approving. */
+export function isParkablePlanTask(
+  task: Partial<
+    Pick<
+      FactoryTaskSnapshot,
+      | "state"
+      | "pauseKind"
+      | "starterTurn"
+      | "turns"
+      | "delivery"
+      | "deliveryStage"
+      | "deliveryIntentId"
+      | "prUrl"
+      | "prNumber"
+      | "mergedSha"
+    >
+  > & {
+    readonly factoryTask?: Partial<
+      Pick<
+        FactoryTaskSnapshot,
+        "delivery" | "deliveryStage" | "deliveryIntentId" | "prUrl" | "prNumber" | "mergedSha"
+      >
+    >;
+  },
+): boolean {
+  if (task.state !== "waiting_human") return false;
+  const inner = task.factoryTask;
+  if (
+    task.delivery ||
+    task.deliveryStage ||
+    task.deliveryIntentId ||
+    task.prUrl ||
+    task.prNumber != null ||
+    task.mergedSha ||
+    inner?.delivery ||
+    inner?.deliveryStage ||
+    inner?.deliveryIntentId ||
+    inner?.prUrl ||
+    inner?.prNumber != null ||
+    inner?.mergedSha
+  ) {
+    return false;
+  }
+  if (task.pauseKind && task.pauseKind !== "plan_approval" && task.pauseKind !== "untyped_legacy") {
+    return false;
+  }
+  const turns = orderedTurns(task);
+  if (turns.length > 0) return turns.at(-1)?.role === "plan";
+  return task.starterTurn === "plan";
+}
+
 /** The turn an agent holds now: the one the Factory names, or the last one still open. */
 export function activeTurn(task: TaskRun): FactoryTurn | null {
   const turns = orderedTurns(task);
@@ -895,4 +1002,47 @@ export function replyAction(
     message,
     ...(reply.option ? { options: [reply.option] } : {}),
   };
+}
+
+/** A chat draft about the whole digest. It ends where the person types their question. */
+export function formatDigestManagerPrompt(
+  digest: Pick<FactoryDigest, "windowHours" | "plainText">,
+): string {
+  return `Let's discuss this Factory digest (last ${digest.windowHours}h):\n\n${digest.plainText.trim()}\n\nQuestion: `;
+}
+
+const digestMessName: Record<FactoryDigestMess["kind"], string> = {
+  mess_report: "Mess report",
+  release_rollback: "Release rollback",
+  evict_main: "Reverted from main",
+  emergency: "Emergency",
+};
+
+/** A chat draft about one digest entry, with the facts an agent needs to look it up. */
+export function formatDigestItemManagerPrompt(
+  item: FactoryDigestMess | FactoryDigestShipped | FactoryDigestOp,
+): string {
+  const row = (label: string, value: string | null) => (value ? [`${label}: ${value}`] : []);
+  const pr =
+    "prUrl" in item
+      ? [item.prNumber === null ? null : `#${item.prNumber}`, item.prUrl].filter(Boolean).join(" ")
+      : null;
+  const type =
+    "kind" in item ? digestMessName[item.kind] : "mergedSha" in item ? "Shipped" : "Completed";
+  return [
+    "Let's discuss this item from the Factory digest:",
+    "",
+    `${type}: ${item.title}`,
+    ...row("Task", item.taskId),
+    ...row("Repo", item.repo),
+    ...row("PR", pr),
+    ...("kind" in item
+      ? [
+          ...row("What broke", item.whatBroke ?? item.messSummary),
+          ...row("Blast radius", item.blastRadius),
+        ]
+      : row("Outcome", sentence(item.doneOutcome))),
+    ...("doneReason" in item ? row("Reason", item.doneReason) : []),
+    "\nQuestion: ",
+  ].join("\n");
 }

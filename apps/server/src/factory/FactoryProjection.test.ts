@@ -1,10 +1,12 @@
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { FactoryBoard, FactoryDigest } from "@t3tools/contracts/factory";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { type API, FactoryClient, type Task } from "./FactoryClient.ts";
+import { type API, type Board, FactoryClient, type Task } from "./FactoryClient.ts";
 import { projectBoard, withFactory } from "./BoardProjection.ts";
 import { serveFactory, thread } from "./factory.testkit.ts";
 import * as FactoryProjection from "./FactoryProjection.ts";
@@ -33,6 +35,8 @@ const task = (id: string, source_kind: string): Task => ({
   alarm_state: "none",
 });
 const node = FactoryProjection.detail;
+const isBoard = Schema.is(FactoryBoard);
+const isDigest = Schema.is(FactoryDigest);
 it("projects active agents and full turn details including the exact bookmark", () => {
   const value: Task = {
     ...task("a", "t3.thread:previous"),
@@ -143,6 +147,141 @@ it("projects structured delivery phases, pause reasons, and failed checks with n
   const legacy = FactoryProjection.fields(node(task("legacy-ship", "manual")), "ship");
   expect(legacy.delivery).toBeNull();
   expect(legacy.factoryTask?.delivery).toBeNull();
+});
+
+it("projects typed pauses and derives mess reports for servers that do not list them", () => {
+  const mess: Task = {
+    ...task("mess", "manual"),
+    state: "waiting_human",
+    execution_grant: "autonomous_to_done",
+    pause_kind: "mess_report",
+    mess_summary: "Migration half applied",
+    what_broke: "Migration half applied",
+    blast_radius: "acme/repo writes",
+  };
+  const plan: Task = {
+    ...task("plan", "manual"),
+    state: "waiting_human",
+    pause_kind: "plan_approval",
+  };
+  const board = (messReports?: Task[]) =>
+    FactoryProjection.boardView({
+      needsYou: [mess, plan],
+      ...(messReports ? { messReports } : {}),
+    } as unknown as Board);
+
+  const derived = board();
+  expect(isBoard(derived)).toBe(true);
+  expect(derived.messReports).toMatchObject([
+    {
+      id: "mess",
+      executionGrant: "autonomous_to_done",
+      pauseKind: "mess_report",
+      messSummary: "Migration half applied",
+      whatBroke: "Migration half applied",
+      blastRadius: "acme/repo writes",
+    },
+  ]);
+  expect(board([]).messReports).toEqual([]);
+  expect(FactoryProjection.fields(node(task("calm", "manual")), "ship")).toMatchObject({
+    pauseKind: null,
+    whatBroke: null,
+  });
+});
+
+it("projects the digest onto its wire contract", () => {
+  const shared = { repo: "acme/repo", thread_id: null, pr_number: null, pr_url: null };
+  const wire: API["DigestResponse"] = {
+    generated_at: time,
+    window_hours: 24,
+    window_start: time,
+    window_end: time,
+    messes_and_alerts: [
+      {
+        ...shared,
+        kind: "release_rollback",
+        task_id: null,
+        title: "Rolled back",
+        pause_kind: null,
+        what_broke: "Release rolled back",
+        mess_summary: null,
+        blast_radius: null,
+        occurred_at: time,
+      },
+    ],
+    shipped: [
+      {
+        ...shared,
+        task_id: "ship",
+        title: "Ship",
+        lane: "product",
+        priority: "p1",
+        done_outcome: "merged",
+        merged_sha: "abc",
+        pr_number: 7,
+        pr_url: "https://example.com/pr/7",
+        thread_id: "thread",
+        done_at: time,
+        turns_total: 3,
+        review_rounds: 1,
+      },
+    ],
+    completed_ops: [
+      {
+        task_id: "op",
+        title: "Op",
+        repo: null,
+        lane: null,
+        priority: "p2",
+        // Factory finishes work with outcomes that task snapshots cannot name.
+        done_outcome: "self_recovered",
+        done_reason: "Recovered",
+        thread_id: null,
+        done_at: time,
+        turns_total: 1,
+      },
+    ],
+    flow_efficiency: {
+      active_seconds: 60,
+      necessary_human_wait_seconds: 20,
+      avoidable_human_wait_seconds: 10,
+      other_wait_seconds: 10,
+      total_tracked_seconds: 100,
+      active_pct: 60,
+      necessary_human_wait_pct: 20,
+      avoidable_human_wait_pct: 10,
+      other_wait_pct: 10,
+      human_pauses: {
+        necessary: 2,
+        avoidable: 1,
+        by_kind: {
+          mess_report: 1,
+          requested_checkin: 1,
+          plan_approval: 1,
+          customer_cost: 0,
+          founder_gate: 0,
+          blocked_external: 0,
+          untyped_legacy: 0,
+        },
+      },
+    },
+    glance_telemetry: { count: 4, p50_seconds: 12.5, escalated_count: 1 },
+    plain_text: "Factory digest",
+  };
+  const digest = FactoryProjection.projectDigest(wire, EnvironmentId.make("env"));
+  expect(isDigest(digest)).toBe(true);
+  expect(digest).toMatchObject({
+    environmentId: "env",
+    messesAndAlerts: [{ kind: "release_rollback", taskId: null, whatBroke: "Release rolled back" }],
+    shipped: [{ taskId: "ship", mergedSha: "abc", prNumber: 7, threadId: "thread" }],
+    completedOps: [{ taskId: "op", doneOutcome: "self_recovered", doneReason: "Recovered" }],
+    flowEfficiency: {
+      necessaryHumanWaitSeconds: 20,
+      avoidableHumanWaitPct: 10,
+      humanPauses: { necessary: 2, byKind: { plan_approval: 1 } },
+    },
+    glanceTelemetry: { p50Seconds: 12.5, escalatedCount: 1 },
+  });
 });
 
 it.effect("joins sparse board gates with graph evidence and counts distinct open dependents", () =>

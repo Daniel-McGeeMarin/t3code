@@ -1,7 +1,9 @@
 import { useGraphCommands } from "./useGraphCommands";
 import { useAtomValue } from "@effect/atom-react";
 import { useLocation, useNavigate, useRouter, useSearch } from "@tanstack/react-router";
+import { factoryManagerThreadAtom, useFactoryManagerSlot } from "../../hooks/useFactoryManager";
 import { useFactoryLineup } from "../../hooks/useFactoryRoster";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { useTaskPages } from "../../hooks/useTaskPages";
 import {
   graphIndex,
@@ -184,6 +186,7 @@ function PagedGraph({
   const { environmentId } = data;
   const commands = useGraphCommands(environmentId, readOnly, onRefresh);
   const lineup = useFactoryLineup();
+  const managerSlot = useFactoryManagerSlot();
   const [q, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [done, setDone] = useState(false);
@@ -220,9 +223,12 @@ function PagedGraph({
     if (router.state.location.pathname !== "/graph") return;
     void router.navigate({ to: "/$environmentId/$threadId", params: ref });
   };
-  // The Factory Manager is one long-lived chat. Reuse the latest open one, or start a fresh chat.
-  const openManager = () => {
-    if (router.state.location.pathname !== "/graph") return;
+  // The Factory Manager is one long-lived chat: the one in its slot, or else the latest open one.
+  const readManager = (): ScopedThreadRef | null => {
+    // An empty state with a slot set means the slotted chat is gone.
+    const slot =
+      managerSlot.state.kind === "empty" ? null : appAtomRegistry.get(factoryManagerThreadAtom);
+    if (slot) return { environmentId: slot.environmentId, threadId: slot.threadId };
     const manager = appAtomRegistry
       .get(environmentThreadShells.threadShellsAtom)
       .filter((t) => !t.archivedAt && t.title.toLowerCase().includes("factory manager"))
@@ -231,13 +237,35 @@ function PagedGraph({
           Number(b.environmentId === environmentId) - Number(a.environmentId === environmentId) ||
           b.updatedAt.localeCompare(a.updatedAt),
       )[0];
-    if (manager)
-      void router.navigate({
-        to: "/$environmentId/$threadId",
-        params: { environmentId: manager.environmentId, threadId: manager.id },
-      });
-    else void router.navigate({ to: "/" });
+    return manager ? { environmentId: manager.environmentId, threadId: manager.id } : null;
   };
+  const openManager = useStableCallback(() => {
+    if (router.state.location.pathname !== "/graph") return;
+    const manager = readManager();
+    if (manager) void router.navigate({ to: "/$environmentId/$threadId", params: manager });
+    else void router.navigate({ to: "/" });
+  });
+  const askManagerDisabled = managerSlot.state.kind === "loading" || managerSlot.creating;
+  const askManager = useStableCallback((draft: string) => {
+    if (managerSlot.state.kind === "loading") return;
+    const openWithDraft = (ref: ScopedThreadRef) => {
+      const existing = readComposerDraftPrompt(ref) ?? "";
+      useComposerDraftStore
+        .getState()
+        .setPrompt(ref, existing.trim() ? `${existing.trimEnd()}\n\n${draft}` : draft);
+      // Creating the chat takes a moment. Someone who left Factory by then stays where they went.
+      if (router.state.location.pathname !== "/graph") return;
+      void router.navigate({ to: "/$environmentId/$threadId", params: ref });
+    };
+    if (managerSlot.state.kind === "occupied") {
+      openWithDraft({
+        environmentId: managerSlot.state.thread.environmentId,
+        threadId: managerSlot.state.thread.id,
+      });
+      return;
+    }
+    void managerSlot.createAndSlotFactoryManager(openWithDraft);
+  });
   const controls = (
     label: string,
     total: number | undefined,
@@ -273,6 +301,8 @@ function PagedGraph({
         onPick={onPick}
         onOpenChat={openChat}
         onOpenManager={openManager}
+        onAskManager={askManager}
+        askManagerDisabled={askManagerDisabled}
         onClose={onClose}
         selected={!initial && !detail.data ? null : selected}
         searchState={{

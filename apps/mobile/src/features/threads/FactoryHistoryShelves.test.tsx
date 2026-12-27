@@ -353,6 +353,16 @@ it("searches after a pause in typing and filters by status", async () => {
   expect(lastSearch().input).toMatchObject({ status: "open", q: "flaky" });
 });
 
+it("lists Stage-1 glances only while the telemetry toggle is on", async () => {
+  logs(true);
+  expect(lastSearch().input).not.toHaveProperty("includeTelemetry");
+  await press("Telemetry / Glances");
+  expect(button("Telemetry / Glances")?.getAttribute("aria-checked")).toBe("true");
+  expect(lastSearch().input).toMatchObject({ status: "all", includeTelemetry: true });
+  await press("Telemetry / Glances");
+  expect(button("Telemetry / Glances")?.getAttribute("aria-checked")).toBe("false");
+});
+
 it("opens a log row's chat first, with Factory one tap away, and pages on request", async () => {
   const threadId = ThreadId.make("thread-9");
   // A settled request answers with the same page object on every render.

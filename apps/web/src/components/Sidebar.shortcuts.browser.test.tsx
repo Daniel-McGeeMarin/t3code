@@ -723,6 +723,15 @@ it("logs every Factory task newest first under Factory logs, filters and searche
   await sidebar.getByRole("radio", { name: "All", exact: true }).click();
   await vi.waitFor(() => expect(ids()).toEqual(["task-live", "task-latest"]));
 
+  // Glances stay out until asked for.
+  expect(searches.some((search) => search.has("includeTelemetry"))).toBe(false);
+  const telemetry = sidebar.getByRole("button", { name: "Telemetry / Glances", exact: true });
+  await telemetry.click();
+  await expect.element(telemetry).toHaveAttribute("aria-pressed", "true");
+  await vi.waitFor(() => expect(searches.at(-1)!.get("includeTelemetry")).toBe("true"));
+  await telemetry.click();
+  await vi.waitFor(() => expect(ids()).toEqual(["task-live", "task-latest"]));
+
   // A search that matches only the chat's name says which chat it matched.
   await sidebar.getByRole("searchbox", { name: "Search factory logs" }).fill("compiler");
   await vi.waitFor(() => expect(ids()).toEqual(["task-older"]));

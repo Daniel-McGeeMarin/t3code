@@ -1078,6 +1078,8 @@ export function TaskGraphTimeline({
   filter,
   onFilter,
   onIntake,
+  onDigest,
+  digestAlert,
   onRefresh,
   refreshing,
   machines,
@@ -1092,6 +1094,9 @@ export function TaskGraphTimeline({
   filter: FlowFilter;
   onFilter: (filter: FlowFilter) => void;
   onIntake: () => void;
+  onDigest: () => void;
+  /** The worst open mess, which the Digest button marks with a dot. */
+  digestAlert: "mess_report" | "release_paused" | null;
   onRefresh: () => void;
   refreshing: boolean;
   machines: readonly { id: EnvironmentId; label: string }[];
@@ -1393,21 +1398,40 @@ export function TaskGraphTimeline({
               });
             }}
           />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Intake (${{ count: data.intakeCount }})`}
-            className="min-h-[44px] min-w-[44px] flex-row items-center justify-center gap-1 rounded-full px-2 active:bg-secondary"
-            onPress={onIntake}
-          >
-            <SymbolView
-              name="tray.and.arrow.down"
-              size={18}
-              tintColorClassName={data.intakeCount ? "accent-primary" : "accent-foreground-muted"}
-            />
-            {data.intakeCount ? (
+          {data.intakeCount > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Intake (${{ count: data.intakeCount }})`}
+              className="min-h-[44px] min-w-[44px] flex-row items-center justify-center gap-1 rounded-full px-2 active:bg-secondary"
+              onPress={onIntake}
+            >
+              <SymbolView
+                name="tray.and.arrow.down"
+                size={18}
+                tintColorClassName="accent-primary"
+              />
               <Text className="text-xs font-t3-bold tabular-nums text-primary-text">
                 {data.intakeCount}
               </Text>
+            </Pressable>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
+            accessibilityLabel={digestAlert ? "Daily Digest, needs attention" : "Daily Digest"}
+            className="size-[44px] items-center justify-center rounded-full active:bg-secondary"
+            onPress={onDigest}
+          >
+            <SymbolView name="doc.text" size={18} tintColorClassName="accent-foreground-muted" />
+            {digestAlert ? (
+              <View
+                className={cn(
+                  "absolute top-2 right-2 size-2 rounded-full",
+                  digestAlert === "mess_report"
+                    ? "bg-danger-foreground"
+                    : "bg-adaptive-amber-700-300",
+                )}
+              />
             ) : null}
           </Pressable>
           {readOnly ? null : (

@@ -9,6 +9,7 @@ import {
   emergencySummary,
   fleetEmergencies,
   fleetIncidents,
+  fleetMessReports,
   fleetOverrides,
   groupRings,
   hasFactoryIncidentFeed,
@@ -21,9 +22,12 @@ import {
   incidentThreadKeys,
   taskThreadKeys,
   taskTurnLabel,
+  turnThread,
   type FleetIncident,
+  type FleetMessAlert,
 } from "@t3tools/client-runtime/state/factory-board";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
+import { landmark } from "@t3tools/client-runtime/state/task-graph";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -39,6 +43,7 @@ import {
   ChevronDownIcon,
   ShieldAlertIcon,
   SirenIcon,
+  TriangleAlertIcon,
   WorkflowIcon,
   WrenchIcon,
 } from "lucide-react";
@@ -75,6 +80,13 @@ const alarmTone: Record<FactoryTaskSnapshot["alarmState"], string> = {
   acked: "bg-foreground/8 text-muted-foreground",
 };
 
+const alertHeader =
+  "group flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md border px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+const alertHeaderTone = {
+  calm: "border-warning/35 bg-warning/10 text-warning-foreground hover:bg-warning/15",
+  loud: "border-destructive/35 bg-destructive/10 text-destructive-foreground hover:bg-destructive/15",
+};
+
 const openEmergency =
   "flex min-w-0 flex-1 cursor-pointer flex-col gap-1 py-1.5 ps-2 pe-1 text-start outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
@@ -86,6 +98,25 @@ function emergencyRow(calm: boolean, ringing: boolean) {
       ? "border-warning/40 bg-warning/8 text-warning-foreground before:bg-warning"
       : "border-destructive/55 bg-destructive/10 text-destructive-foreground before:bg-destructive",
     ringing && "border-destructive bg-destructive/20",
+  );
+}
+
+function OpenInFactory({ onClick }: { onClick: () => void }) {
+  return (
+    <SharedTooltipTrigger
+      label="Open task in Factory"
+      render={
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label="Open task in Factory"
+          onClick={onClick}
+        >
+          <WorkflowIcon aria-hidden />
+        </Button>
+      }
+    />
   );
 }
 
@@ -119,22 +150,7 @@ function AlertActions({
           </Button>
         }
       />
-      {onOpenGraph ? (
-        <SharedTooltipTrigger
-          label="Open task in Factory"
-          render={
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              aria-label="Open task in Factory"
-              onClick={onOpenGraph}
-            >
-              <WorkflowIcon aria-hidden />
-            </Button>
-          }
-        />
-      ) : null}
+      {onOpenGraph ? <OpenInFactory onClick={onOpenGraph} /> : null}
     </div>
   );
 }
@@ -436,12 +452,7 @@ function AlertGroup({
   return (
     <Collapsible open={expanded ?? count === 1} onOpenChange={setExpanded}>
       <CollapsibleTrigger
-        className={cn(
-          "group flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md border px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-          calm
-            ? "border-warning/35 bg-warning/10 text-warning-foreground hover:bg-warning/15"
-            : "border-destructive/35 bg-destructive/10 text-destructive-foreground hover:bg-destructive/15",
-        )}
+        className={cn(alertHeader, calm ? alertHeaderTone.calm : alertHeaderTone.loud)}
       >
         <span
           aria-hidden
@@ -522,6 +533,105 @@ function Incidents({
   );
 }
 
+const messName: Record<FleetMessAlert["kind"], string> = {
+  mess_report: "Mess Report",
+  release_paused: "Release Paused",
+};
+
+/** One mess. It opens the chat that raised it, or the task itself before it has a chat. */
+function MessAlert({ alert }: { alert: FleetMessAlert }) {
+  const { environmentId, task, kind, summary, blastRadius } = alert;
+  const router = useRouter();
+  const closeSidebar = useCloseSidebar();
+  const chat = turnThread(task, environmentId);
+  const label = `${landmark(task)} · ${messName[kind]}`;
+  const openGraph = () => {
+    closeSidebar();
+    void router.navigate({ to: "/graph", search: factoryTaskSearch(environmentId, task.id) });
+  };
+  const openChat = (ref: NonNullable<typeof chat>) => {
+    closeSidebar();
+    void router.navigate({ to: "/$environmentId/$threadId", params: ref });
+  };
+  return (
+    <li
+      data-mess-alert={task.id}
+      data-mess-kind={kind}
+      className={emergencyRow(kind === "release_paused", false)}
+    >
+      <button
+        type="button"
+        aria-label={`${label}. ${chat ? "Open chat" : "Open in Factory"}`}
+        className={openEmergency}
+        onClick={() => (chat ? openChat(chat) : openGraph())}
+      >
+        <span className="flex min-w-0 max-w-full items-start gap-1.5">
+          <TriangleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0" />
+          <span dir="auto" className="line-clamp-2 text-xs font-semibold wrap-anywhere">
+            {label}
+          </span>
+        </span>
+        {summary ? (
+          <span
+            dir="auto"
+            className="line-clamp-2 text-2xs wrap-anywhere text-sidebar-muted-foreground"
+          >
+            {summary}
+          </span>
+        ) : null}
+        {blastRadius ? (
+          <span className="line-clamp-1 text-2xs wrap-anywhere text-sidebar-muted-foreground">
+            Blast radius: <bdi>{blastRadius}</bdi>
+          </span>
+        ) : null}
+      </button>
+      {chat ? (
+        <span className="flex shrink-0 items-center pe-1">
+          <OpenInFactory onClick={openGraph} />
+        </span>
+      ) : null}
+    </li>
+  );
+}
+
+/** Mess reports and paused releases. One shows whole, and more fold under a count. */
+function MessStrip({ alerts }: { alerts: readonly FleetMessAlert[] }) {
+  const [expanded, setExpanded] = useState<boolean>();
+  const rows = alerts.map((alert) => <MessAlert key={alert.task.id} alert={alert} />);
+  if (alerts.length === 1)
+    return (
+      <ul data-mess-strip="" aria-label="Factory messes">
+        {rows}
+      </ul>
+    );
+  const messes = alerts.filter(({ kind }) => kind === "mess_report").length;
+  return (
+    <Collapsible
+      data-mess-strip=""
+      open={expanded ?? alerts.length === 2}
+      onOpenChange={setExpanded}
+    >
+      <CollapsibleTrigger
+        className={cn(alertHeader, messes ? alertHeaderTone.loud : alertHeaderTone.calm)}
+      >
+        <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />
+        <span className="min-w-0 flex-1 truncate text-start font-semibold">
+          {alerts.length} {messes === alerts.length ? "Mess Reports" : "Factory Alerts"}
+        </span>
+        <ChevronDownIcon
+          aria-hidden
+          className="size-3.5 shrink-0 transition-transform group-aria-expanded:rotate-180 motion-reduce:transition-none"
+        />
+      </CollapsibleTrigger>
+      <CollapsiblePanel>
+        <ul className="max-h-[min(40dvh,24rem)] space-y-1 overflow-y-auto overscroll-contain pt-1">
+          {rows}
+        </ul>
+      </CollapsiblePanel>
+    </Collapsible>
+  );
+}
+
 function Override({
   environmentId,
   override,
@@ -572,8 +682,8 @@ export function OverridesPill({ count, children }: { count: number; children: Re
 
 /**
  * Thread rings and Factory alerts, pinned above the sidebar on every page: each outage until a
- * person dismisses it, and any override waiting on the founder. Renders nothing, and
- * takes no space, while there are none.
+ * person dismisses it, each mess or paused release, and any override waiting on the founder.
+ * Renders nothing, and takes no space, while there are none.
  */
 export function FactoryHud() {
   const servers = useAtomValue(focusEnvironment.servers);
@@ -581,9 +691,10 @@ export function FactoryHud() {
   // Factory's own incidents replace the emergency tasks. Mixing the two would list a fire twice.
   const incidents = hasFactoryIncidentFeed(servers) ? fleetIncidents(servers) : null;
   const emergencies = incidents ? [] : fleetEmergencies(servers);
+  const messes = fleetMessReports(servers);
   const overrides = fleetOverrides(servers);
   const hasEmergencies = (incidents ?? emergencies).length > 0 || rings.size > 0;
-  if (!hasEmergencies && !overrides.length) return null;
+  if (!hasEmergencies && !messes.length && !overrides.length) return null;
   return (
     <section
       aria-label="Factory alerts"
@@ -596,6 +707,7 @@ export function FactoryHud() {
       ) : (
         <Emergencies entries={emergencies} rings={rings} />
       )}
+      {messes.length ? <MessStrip alerts={messes} /> : null}
       {overrides.length ? (
         <OverridesPill count={overrides.length}>
           {overrides.map(({ environmentId, override, key }) => (

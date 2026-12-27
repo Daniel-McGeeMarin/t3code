@@ -568,6 +568,25 @@ export type FactoryEmergencyPhase = typeof FactoryEmergencyPhase.Type;
 export const FactoryAlarmState = Schema.Literals(["none", "armed", "firing", "cancelled", "acked"]);
 export type FactoryAlarmState = typeof FactoryAlarmState.Type;
 
+export const FactoryExecutionGrant = Schema.Literals(["none", "autonomous_to_done"]);
+export type FactoryExecutionGrant = typeof FactoryExecutionGrant.Type;
+/** Why a turn may ask for a person. */
+export const FactoryRequestedPauseKind = Schema.Literals([
+  "mess_report",
+  "requested_checkin",
+  "plan_approval",
+  "customer_cost",
+  "founder_gate",
+  "blocked_external",
+]);
+export type FactoryRequestedPauseKind = typeof FactoryRequestedPauseKind.Type;
+/** Every stored pause. Older workers pause without a kind, which reads as `untyped_legacy`. */
+export const FactoryPauseKind = Schema.Literals([
+  ...FactoryRequestedPauseKind.literals,
+  "untyped_legacy",
+]);
+export type FactoryPauseKind = typeof FactoryPauseKind.Type;
+
 export const FactoryWaitFor = Schema.Struct({
   target: Schema.Literals(["merged", "dev_live", "prod_live"]),
   deadlineHours: Schema.optionalKey(Schema.Number),
@@ -700,6 +719,11 @@ const turnFields = {
   humanQuestion: Schema.NullOr(Schema.String),
   humanOptions: Schema.optionalKey(Schema.Array(Schema.String)),
   humanRecommended: Schema.NullOr(Schema.String),
+  executionGrant: Schema.optionalKey(FactoryExecutionGrant),
+  pauseKind: Schema.optionalKey(Schema.NullOr(FactoryPauseKind)),
+  messSummary: Schema.optionalKey(nullable),
+  whatBroke: Schema.optionalKey(nullable),
+  blastRadius: Schema.optionalKey(nullable),
   turnsTotal: Schema.Int,
   turnsWarning: Schema.Boolean,
   nonMergeStreak: Schema.Int,
@@ -738,9 +762,94 @@ export const FactoryBoard = Schema.Struct({
   providers: Schema.Array(FactoryBoardProviderHealth),
   founderOverrides: Schema.Array(FactoryFounderOverride),
   turnsWarnings: Schema.Array(FactoryTaskSnapshot),
+  /** The `needsYou` tasks that stopped on a mess report. */
+  messReports: Schema.optionalKey(Schema.Array(FactoryTaskSnapshot)),
   updatedAt: Schema.optionalKey(IsoDateTimeWithOffset),
 });
 export type FactoryBoard = typeof FactoryBoard.Type;
+
+export const FactoryDigestMessKind = Schema.Literals([
+  "mess_report",
+  "release_rollback",
+  "evict_main",
+  "emergency",
+]);
+export type FactoryDigestMessKind = typeof FactoryDigestMessKind.Type;
+export const FactoryDigestMess = Schema.Struct({
+  kind: FactoryDigestMessKind,
+  /** Null for a rollback that matches no Factory task. */
+  taskId: nullable,
+  title: Schema.String,
+  repo: nullable,
+  pauseKind: Schema.NullOr(FactoryPauseKind),
+  whatBroke: nullable,
+  messSummary: nullable,
+  blastRadius: nullable,
+  threadId: Schema.NullOr(ThreadId),
+  prNumber: Schema.NullOr(Schema.Int),
+  prUrl: nullable,
+  occurredAt: IsoDateTimeWithOffset,
+});
+export type FactoryDigestMess = typeof FactoryDigestMess.Type;
+const digestTask = {
+  taskId: Schema.String,
+  title: Schema.String,
+  repo: nullable,
+  lane: nullable,
+  priority: Schema.Literals(["p0", "p1", "p2", "p3"]),
+  doneOutcome: Schema.String,
+  threadId: Schema.NullOr(ThreadId),
+  doneAt: IsoDateTimeWithOffset,
+  turnsTotal: Schema.Int,
+};
+export const FactoryDigestShipped = Schema.Struct({
+  ...digestTask,
+  mergedSha: nullable,
+  prNumber: Schema.NullOr(Schema.Int),
+  prUrl: nullable,
+  reviewRounds: Schema.Int,
+});
+export type FactoryDigestShipped = typeof FactoryDigestShipped.Type;
+export const FactoryDigestOp = Schema.Struct({ ...digestTask, doneReason: nullable });
+export type FactoryDigestOp = typeof FactoryDigestOp.Type;
+/** Where tracked time went. The four buckets never overlap and add up to `totalTrackedSeconds`. */
+export const FactoryDigestFlow = Schema.Struct({
+  activeSeconds: Schema.Number,
+  necessaryHumanWaitSeconds: Schema.Number,
+  avoidableHumanWaitSeconds: Schema.Number,
+  otherWaitSeconds: Schema.Number,
+  totalTrackedSeconds: Schema.Number,
+  activePct: Schema.Number,
+  necessaryHumanWaitPct: Schema.Number,
+  avoidableHumanWaitPct: Schema.Number,
+  otherWaitPct: Schema.Number,
+  humanPauses: Schema.Struct({
+    necessary: Schema.Int,
+    avoidable: Schema.Int,
+    byKind: Schema.Record(FactoryPauseKind, Schema.Int),
+  }),
+});
+export type FactoryDigestFlow = typeof FactoryDigestFlow.Type;
+export const FactoryDigestGlanceTelemetry = Schema.Struct({
+  count: Schema.Int,
+  p50Seconds: Schema.NullOr(Schema.Number),
+  escalatedCount: Schema.Int,
+});
+export type FactoryDigestGlanceTelemetry = typeof FactoryDigestGlanceTelemetry.Type;
+export const FactoryDigest = Schema.Struct({
+  environmentId: EnvironmentId,
+  generatedAt: IsoDateTimeWithOffset,
+  windowHours: Schema.Int,
+  windowStart: IsoDateTimeWithOffset,
+  windowEnd: IsoDateTimeWithOffset,
+  messesAndAlerts: Schema.Array(FactoryDigestMess),
+  shipped: Schema.Array(FactoryDigestShipped),
+  completedOps: Schema.Array(FactoryDigestOp),
+  flowEfficiency: FactoryDigestFlow,
+  glanceTelemetry: FactoryDigestGlanceTelemetry,
+  plainText: Schema.String,
+});
+export type FactoryDigest = typeof FactoryDigest.Type;
 
 export const FactoryLineupHistoryReason = Schema.Literals([
   "added",
@@ -1123,6 +1232,11 @@ export const FactoryGraphNode = Schema.Struct({
   sleepReason: Schema.optionalKey(turnFields.sleepReason),
   humanQuestion: Schema.optionalKey(turnFields.humanQuestion),
   humanRecommended: Schema.optionalKey(turnFields.humanRecommended),
+  executionGrant: turnFields.executionGrant,
+  pauseKind: turnFields.pauseKind,
+  messSummary: turnFields.messSummary,
+  whatBroke: turnFields.whatBroke,
+  blastRadius: turnFields.blastRadius,
   turnsTotal: Schema.optionalKey(turnFields.turnsTotal),
   turnsWarning: Schema.optionalKey(turnFields.turnsWarning),
   nonMergeStreak: Schema.optionalKey(turnFields.nonMergeStreak),
@@ -1225,6 +1339,8 @@ export const FactorySearchTasksInput = Schema.Struct({
   cluster: Schema.optionalKey(Schema.String),
   limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
   cursor: Schema.optionalKey(Schema.String),
+  /** Also list Stage-1 Glances, which are hidden by default. */
+  includeTelemetry: Schema.optionalKey(Schema.Boolean),
 });
 export type FactorySearchTasksInput = typeof FactorySearchTasksInput.Type;
 export const FactoryTaskSearchMatch = Schema.Struct({

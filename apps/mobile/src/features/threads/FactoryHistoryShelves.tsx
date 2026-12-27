@@ -351,6 +351,39 @@ export function LineupHistoryShelf({
   );
 }
 
+/** A log filter: one of the status set (radio), or an independent toggle (checkbox). */
+function LogPill({
+  role,
+  label,
+  checked,
+  onPress,
+}: {
+  role: "radio" | "checkbox";
+  label: string;
+  checked: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole={role}
+      accessibilityState={{ checked }}
+      className="min-h-[44px] justify-center px-1.5 active:opacity-60"
+      onPress={onPress}
+    >
+      <View className={cn("rounded-full px-3 py-1", checked && "bg-secondary")}>
+        <Text
+          className={cn(
+            "text-xs font-t3-medium",
+            checked ? "text-foreground" : "text-foreground-muted",
+          )}
+        >
+          {label}
+        </Text>
+      </View>
+    </Pressable>
+  );
+}
+
 /** Every task that has gone through the Factory, newest first, with search and a status filter. */
 export function FactoryLogsShelf({
   environmentId,
@@ -363,6 +396,7 @@ export function FactoryLogsShelf({
   const [text, setText] = useState("");
   const [q, search] = useState("");
   const [status, setStatus] = useState<FactoryLogFilter>("all");
+  const [includeTelemetry, setIncludeTelemetry] = useState(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Debounce the log request while typing.
   useEffect(() => {
     const timer = setTimeout(() => search(text.trim()), 200);
@@ -370,7 +404,14 @@ export function FactoryLogsShelf({
   }, [text]);
   // A collapsed shelf asks the server for nothing.
   const page = useTaskPages(
-    { environmentId, status, domain: "factory", q, limit: 20 },
+    {
+      environmentId,
+      status,
+      domain: "factory",
+      q,
+      limit: 20,
+      ...(includeTelemetry ? { includeTelemetry: true } : {}),
+    },
     expanded ? "" : null,
   );
   const now = useNowMinuteMs();
@@ -392,33 +433,32 @@ export function FactoryLogsShelf({
             onChangeText={setText}
           />
           <View
-            accessibilityRole="radiogroup"
-            accessibilityLabel={labels.filterFactoryLogs}
-            className={cn("flex-row", pane === "sidebar" ? "px-1.5" : "px-3.5")}
+            className={cn(
+              "flex-row flex-wrap items-center",
+              pane === "sidebar" ? "px-1.5" : "px-3.5",
+            )}
           >
-            {factoryLogFilters.map((filter) => {
-              const checked = status === filter.status;
-              return (
-                <Pressable
+            <View
+              accessibilityRole="radiogroup"
+              accessibilityLabel={labels.filterFactoryLogs}
+              className="flex-row"
+            >
+              {factoryLogFilters.map((filter) => (
+                <LogPill
                   key={filter.status}
-                  accessibilityRole="radio"
-                  accessibilityState={{ checked }}
-                  className="min-h-[44px] justify-center px-1.5 active:opacity-60"
+                  role="radio"
+                  label={filter.label}
+                  checked={status === filter.status}
                   onPress={() => setStatus(filter.status)}
-                >
-                  <View className={cn("rounded-full px-3 py-1", checked && "bg-secondary")}>
-                    <Text
-                      className={cn(
-                        "text-xs font-t3-medium",
-                        checked ? "text-foreground" : "text-foreground-muted",
-                      )}
-                    >
-                      {filter.label}
-                    </Text>
-                  </View>
-                </Pressable>
-              );
-            })}
+                />
+              ))}
+            </View>
+            <LogPill
+              role="checkbox"
+              label={labels.telemetryGlances}
+              checked={includeTelemetry}
+              onPress={() => setIncludeTelemetry(!includeTelemetry)}
+            />
           </View>
           {page.items.map((node) => {
             const title = factoryHistoryTitle(node);

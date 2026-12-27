@@ -1,6 +1,9 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
+import { useAtomValue } from "@effect/atom-react";
+import { fleetMessReports } from "@t3tools/client-runtime/state/factory-board";
 import { graphSubject, landmark, type Task } from "@t3tools/client-runtime/state/task-graph";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { rankFactoryClusters } from "@t3tools/shared/factorySearch";
 import {
   BotIcon,
@@ -14,6 +17,7 @@ import {
   InboxIcon,
   LayersIcon,
   MessagesSquareIcon,
+  NewspaperIcon,
   PlusIcon,
   SlidersHorizontalIcon,
   TriangleAlertIcon,
@@ -26,6 +30,8 @@ import { isElectron } from "../../../env";
 import { useStableCallback } from "../../../hooks/useStableCallback";
 import { observeResize } from "../../../lib/observeResize";
 import { cn, randomUUID } from "../../../lib/utils";
+import { focusEnvironment } from "../../../state/focus";
+import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
 import {
@@ -56,6 +62,9 @@ interface HeaderProps {
   filter: AstraFilter;
   change: (next: AstraFilter) => void;
   create: () => void;
+  /** Whether the finished-work digest has the page instead of the task list. */
+  digestOpen: boolean;
+  toggleDigest: () => void;
   addToLineup: (task: Task) => void;
   /** Arrow keys in the search box walk the ranked results, and Enter opens the one they rest on. */
   onSearchMove?: (step: 1 | -1) => void;
@@ -78,6 +87,7 @@ function Intake({ graph, flow }: Pick<HeaderProps, "graph" | "flow">) {
       setRequest(randomUUID());
     }
   };
+  if (data.intakeCount === 0) return null;
   return (
     <Popover
       open={open}
@@ -92,22 +102,17 @@ function Intake({ graph, flow }: Pick<HeaderProps, "graph" | "flow">) {
             size="sm"
             variant="ghost"
             aria-label={`Intake (${data.intakeCount})`}
-            data-graph-intake={data.intakeCount ? "pending" : "clear"}
+            data-graph-intake="pending"
           />
         }
       >
         <InboxIcon />
         <span className="@max-5xl/bar:sr-only">Intake</span>
-        {data.intakeCount > 0 && (
-          <span className="text-xs text-info-foreground">{data.intakeCount}</span>
-        )}
+        <span className="text-xs text-info-foreground">{data.intakeCount}</span>
       </PopoverTrigger>
       <PopoverPopup width="md" align="end" aria-label="Intake">
         <h2 className="mb-2 text-sm font-semibold">Intake</h2>
         <div className="mb-3 max-h-[48dvh] overflow-y-auto text-sm">
-          {data.intakeCount === 0 && (
-            <p className="text-muted-foreground">No tasks waiting for triage.</p>
-          )}
           {flow.intake.map((task) => (
             <button
               type="button"
@@ -131,7 +136,7 @@ function Intake({ graph, flow }: Pick<HeaderProps, "graph" | "flow">) {
           <Button
             size="sm"
             variant="outline"
-            disabled={!data.intakeCount || commands.busy || graph.readOnly}
+            disabled={commands.busy || graph.readOnly}
             onClick={() => void submit()}
           >
             Run Plan Triage
@@ -139,6 +144,43 @@ function Intake({ graph, flow }: Pick<HeaderProps, "graph" | "flow">) {
         )}
       </PopoverPopup>
     </Popover>
+  );
+}
+
+/** Opens the digest, and says how many messes are open before anyone looks. */
+function DigestToggle({
+  environmentId,
+  open,
+  toggle,
+}: {
+  environmentId: EnvironmentId;
+  open: boolean;
+  toggle: () => void;
+}) {
+  const servers = useAtomValue(focusEnvironment.servers);
+  const messCount = fleetMessReports(
+    servers.filter((server) => server.environmentId === environmentId),
+  ).length;
+  return (
+    <Button
+      size="sm"
+      variant={open ? "outline" : "ghost"}
+      data-graph-digest=""
+      title="Digest"
+      aria-label={
+        messCount ? `Digest (${messCount} ${messCount === 1 ? "alert" : "alerts"})` : "Digest"
+      }
+      aria-pressed={open}
+      onClick={toggle}
+    >
+      <NewspaperIcon />
+      <span className="@max-5xl/bar:sr-only">Digest</span>
+      {messCount > 0 ? (
+        <Badge size="sm" variant="destructive">
+          {messCount}
+        </Badge>
+      ) : null}
+    </Button>
   );
 }
 
@@ -686,6 +728,8 @@ export function GraphHeader({
   filter,
   change,
   create,
+  digestOpen,
+  toggleDigest,
   addToLineup,
   onSearchMove,
   onSearchOpen,
@@ -719,6 +763,11 @@ export function GraphHeader({
             onEscalated={() => change({ ...filter, owner: "escalated" })}
           />
           <Rule className="in-data-[slot=popover-popup]:hidden" />
+          <DigestToggle
+            environmentId={graph.data.environmentId}
+            open={digestOpen}
+            toggle={toggleDigest}
+          />
         </>
       )}
       <Intake graph={graph} flow={flow} />
