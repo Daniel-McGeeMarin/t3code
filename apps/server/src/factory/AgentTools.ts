@@ -1,4 +1,4 @@
-import { FactoryAuthority, leaseProof } from "./FactoryAuthority.ts";
+import { FactoryAuthority, leaseProof, readClaim } from "./FactoryAuthority.ts";
 import { FactoryRosterSettings } from "@t3tools/contracts/settings";
 import { FactoryTaskState, FactoryTurnRole, FactoryWaitFor } from "@t3tools/contracts/factory";
 import { ThreadId, TrimmedNonEmptyString as text } from "@t3tools/contracts/baseSchemas";
@@ -233,6 +233,9 @@ export const TaskCreateInput = Schema.Struct({
   acceptance: optional(text),
   repo: optional(text),
   priority: optional(priority),
+  lane: optional(Schema.Literals(["repair", "product", "hardening"])),
+  parent_emergency_task_id: optional(Schema.NullOr(taskId)),
+  parentEmergencyTaskId: optional(Schema.NullOr(taskId)),
   starterTurn: optional(starter),
   starter_turn: optional(starter),
   autoStart: optional(Schema.Boolean),
@@ -246,6 +249,13 @@ export const TaskCreateInput = Schema.Struct({
       input.starter_turn === undefined ||
       input.starterTurn === input.starter_turn ||
       "Conflicting starter turns.",
+  ),
+  Schema.makeFilter(
+    (input) =>
+      input.parentEmergencyTaskId === undefined ||
+      input.parent_emergency_task_id === undefined ||
+      input.parentEmergencyTaskId === input.parent_emergency_task_id ||
+      "Conflicting parent emergency tasks.",
   ),
 );
 export const AlarmInput = Schema.Struct({
@@ -487,13 +497,32 @@ export const make = Effect.gen(function* () {
     caller: ThreadId,
     input: typeof TaskCreateInput.Type,
   ) {
-    const { factory } = yield* writer(caller);
-    const { starterTurn, autoStart, waitFor, dependsOn, ...task } = input;
+    const { factory, binding } = yield* writer(caller);
+    const {
+      starterTurn,
+      autoStart,
+      waitFor,
+      dependsOn,
+      parent_emergency_task_id,
+      parentEmergencyTaskId,
+      ...task
+    } = input;
+    let parent =
+      parent_emergency_task_id !== undefined ? parent_emergency_task_id : parentEmergencyTaskId;
+    if (parent === undefined && binding) {
+      const claim = yield* readClaim(binding);
+      if (
+        claim.task?.is_emergency === true ||
+        (claim.turn.role === "emergency" && claim.task?.is_emergency !== false)
+      )
+        parent = binding.factory_task_id;
+    }
     return yield* (yield* factory.operator).createTask({
       ...task,
       source_kind: "agent",
       source_key: SecureRandom.uuidV4Unsafe(),
       created_by: factory.actor,
+      ...(parent ? { parent_emergency_task_id: parent } : {}),
       ...(starterTurn !== undefined ? { starter_turn: starterTurn } : {}),
       ...(autoStart !== undefined ? { auto_start: autoStart } : {}),
       ...(dependsOn ? { depends_on: [...dependsOn] } : {}),

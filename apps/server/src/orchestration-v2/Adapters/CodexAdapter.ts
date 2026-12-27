@@ -34,6 +34,7 @@ import {
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import type { CodexEffectiveRuntime } from "../../provider/CodexManagedRuntime.ts";
 import { classifyCodexManagedError } from "../../provider/CodexManagedErrors.ts";
+import { isContentRefusal } from "../../provider/ContentRefusal.ts";
 import {
   buildCodexInitializeParams,
   codexAppServerEnvironment,
@@ -1538,21 +1539,39 @@ function codexTerminalErrorNeedsEvidence(
 /**
  * Codex wraps structured service failures in generic turn errors. Preserve the
  * inner code and safe message; sharing allowance limits also change the class.
+ * A content refusal keeps the provider's own words, which Factory matches.
  */
 function withCodexManagedFailure(
   failure: OrchestrationV2ProviderFailure,
-  nativeError: unknown,
+  nativeError:
+    | string
+    | undefined
+    | { readonly message: string; readonly additionalDetails?: string | null },
 ): OrchestrationV2ProviderFailure {
   const managed = classifyCodexManagedError(nativeError);
-  return managed === undefined
-    ? failure
-    : {
-        ...failure,
-        message: managed.message,
-        code: managed.code,
-        ...("retryable" in managed ? { retryable: managed.retryable } : {}),
-        ...(managed.usageLimit ? { class: "usage_limit" } : {}),
-      };
+  if (managed !== undefined)
+    return {
+      ...failure,
+      message: managed.message,
+      code: managed.code,
+      ...("retryable" in managed ? { retryable: managed.retryable } : {}),
+      ...(managed.usageLimit ? { class: "usage_limit" } : {}),
+    };
+  if (failure.class === "usage_limit") return failure;
+  // The refusal can sit in the message while the details hold only a request id.
+  const refusal = [
+    failure.message,
+    ...(typeof nativeError === "object"
+      ? [nativeError.message, nativeError.additionalDetails]
+      : [nativeError]),
+  ].find((text) => isContentRefusal(text));
+  if (refusal == null && !isContentRefusal(failure.code)) return failure;
+  return {
+    ...failure,
+    ...(refusal == null ? {} : { message: makeProviderFailure({ message: refusal }).message }),
+    class: "content_refusal",
+    retryable: false,
+  };
 }
 
 function failureResetAt(
@@ -8141,8 +8160,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 previousFailure !== undefined &&
                 (input.failureMessage === undefined ||
                   input.failureMessage === previousFailure.nativeMessage) &&
-                (failureCode === undefined || failureCode === previousFailure.nativeCode) &&
-                (!completionHasClass || previousFailure.failure.class === failureClass)
+                (previousFailure.failure.class === "content_refusal" ||
+                  ((failureCode === undefined || failureCode === previousFailure.nativeCode) &&
+                    (!completionHasClass || previousFailure.failure.class === failureClass)))
                   ? previousFailure.failure
                   : withCodexManagedFailure(
                       makeProviderFailure({
@@ -9227,7 +9247,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ...(payload.turn.error?.message === undefined
                 ? {}
                 : {
-                    failureMessage: payload.turn.error.message,
+                    failureMessage:
+                      [payload.turn.error.message, payload.turn.error.additionalDetails].find(
+                        (text) => isContentRefusal(text),
+                      ) ?? payload.turn.error.message,
                     ...(payload.turn.error.codexErrorInfo == null
                       ? {}
                       : { failureErrorInfo: payload.turn.error.codexErrorInfo }),

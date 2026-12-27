@@ -1,9 +1,12 @@
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import type { API, Task, FactoryClient } from "./FactoryClient.ts";
+import { type API, FactoryClient, type Task } from "./FactoryClient.ts";
+import { projectBoard, withFactory } from "./BoardProjection.ts";
+import { serveFactory, thread } from "./factory.testkit.ts";
 import * as FactoryProjection from "./FactoryProjection.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 
@@ -197,6 +200,7 @@ it.effect("joins sparse board gates with graph evidence and counts distinct open
           })),
         }),
       health: () => Effect.succeed(null),
+      incidents: () => Effect.succeed(null),
     } as unknown as FactoryClient;
     const result = yield* FactoryProjection.read(client, EnvironmentId.make("env"));
     expect(result.view?.needsYou).toMatchObject([
@@ -268,6 +272,7 @@ it.effect("projects pool capacity ahead of the sum of lane capacities", () =>
           unlaunchableCount: 0,
         } as unknown as API["Board"]),
       health: () => Effect.succeed(null),
+      incidents: () => Effect.succeed(null),
     } as unknown as FactoryClient;
     const snapshot = yield* FactoryProjection.read(client, EnvironmentId.make("env"));
     expect(snapshot.slots).toEqual({ used: 3, cap: 8 });
@@ -331,6 +336,7 @@ it.effect("projects lineup history with thread activity ordering", () =>
           unlaunchableCount: 0,
         } as unknown as API["Board"]),
       health: () => Effect.succeed(null),
+      incidents: () => Effect.succeed(null),
     } as unknown as FactoryClient;
     const sql = yield* SqlClient.SqlClient;
     yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,is_factory,created_at,updated_at,payload_json)
@@ -348,5 +354,221 @@ it.effect("projects lineup history with thread activity ordering", () =>
       doneOutcome: "no_change",
       lastActivityAt: "2026-01-01T10:45:00.000Z",
     });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+const outage = (): API["IncidentFeed"] => {
+  const chat = (task_id: string, active = false): API["IncidentChat"] => ({
+    task_id,
+    title: "Pickup stalled",
+    state: active ? "running" : "done",
+    active,
+    model: null,
+    started_at: null,
+    ended_at: null,
+  });
+  const signal = { status: "stalled", first_seen_at: time, last_seen_at: time } as const;
+  const absorbed = Array.from({ length: 23 }, (_, index) => "fire-" + (index + 1));
+  return {
+    server_time: "2026-01-01T00:14:00.123456789Z",
+    production: {
+      status: "stalled",
+      observed_at: time,
+      running_vms: 0,
+      queued_jobs: 572,
+      oldest_queue_wait_seconds: 840,
+      stalled_regions: ["us-west-2"],
+      slow_queries: [{ name: "RouterOwed", region: "us-west-2", duration_seconds: 31.5 }],
+      replicas: [
+        { name: "a", role: "leader", version: "new", ready: true },
+        { name: "b", role: "standby", version: "old", ready: true },
+      ],
+      stale: false,
+      converged: false,
+    },
+    incidents: [
+      {
+        id: "fire-0",
+        title: "Pickup stalled",
+        incident_key: "pickup",
+        generation: 1,
+        platform: true,
+        status: "stalled",
+        stage: "deploying",
+        opened_at: time,
+        started_at: time,
+        contained_at: null,
+        recovered_at: null,
+        downtime_seconds: 840.5,
+        alarm_state: "firing",
+        ring_at: time,
+        emergency_dismissed_at: null,
+        regions: ["us-west-2"],
+        alert_count: 24,
+        affected_customers: Array.from({ length: 8 }, (_, index) => ({
+          ...signal,
+          customer: "customer-" + index,
+          alert_count: 3,
+          detectors: ["pickup", "queue", "boot"].map((detector) => ({
+            ...signal,
+            detector,
+            region: "us-west-2",
+            alert_count: 1,
+          })),
+        })),
+        coordination: {
+          commander: { ...chat("fire-0", true), role: "emergency", turn_id: "lead-turn" },
+          supporting: absorbed.map((id) => chat(id)),
+          fixes: [
+            {
+              ...chat("fix", true),
+              role: "execute",
+              turn_id: "build",
+              thread_id: "remote-build",
+              environment_id: "remote",
+              thread_bookmark_msg_id: "bookmark",
+              model: { provider: "antigravity", model: "gemini-4-neon", service_tier: "priority" },
+              started_at: time,
+              repo: "example/repo",
+              stage: "deploying",
+              sev1_fast_path: true,
+              review: "post_hoc",
+              delivery: { phase: "rolling_prod", pr_number: 7 },
+              audit: chat("audit"),
+            },
+          ],
+          active_fix_task_id: "fix",
+          edges: [
+            ...absorbed.map((from) => ({ from, to: "fire-0", kind: "absorbed_into" as const })),
+            { from: "fire-0", to: "fix", kind: "repaired_by" },
+          ],
+        },
+      },
+    ],
+  };
+};
+
+it.effect("projects a folded outage onto the strip, and drops the feed when it is unusable", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const environmentId = EnvironmentId.make("env");
+    let reply: unknown = outage();
+    const url = yield* serveFactory((request) =>
+      request.url === "/v1/incidents" && reply
+        ? HttpServerResponse.jsonUnsafe(reply)
+        : HttpServerResponse.jsonUnsafe({ message: "Not found" }, { status: 404 }),
+    );
+    const feed = () => ({ rows: [] });
+    const strip = Effect.gen(function* () {
+      const snapshot = yield* FactoryProjection.read(
+        new FactoryClient(url, "worker"),
+        environmentId,
+      );
+      const { board } = projectBoard(
+        environmentId,
+        {
+          pager: feed(),
+          checkin: feed(),
+          handoffs: feed(),
+          outgoing: feed(),
+          workflows: feed(),
+          threads: feed(),
+        },
+        [],
+        new Map(),
+        time,
+      );
+      return withFactory(board, snapshot, 0);
+    });
+    yield* thread("commander-thread");
+    yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
+      VALUES('commander-thread',${environmentId},'fire-0','lease',1,1,'auto','work','active','{"turn":{"id":"lead-turn"}}')`;
+
+    const { incidentFeed } = yield* strip;
+    expect(incidentFeed).toMatchObject({
+      serverTime: "2026-01-01T00:14:00.123456789Z",
+      production: {
+        status: "stalled",
+        runningVms: 0,
+        queuedJobs: 572,
+        oldestQueueWaitSeconds: 840,
+        stalledRegions: ["us-west-2"],
+        slowQueries: [{ name: "RouterOwed", region: "us-west-2", durationSeconds: 31.5 }],
+        replicas: [{ name: "a" }, { name: "b", role: "standby", version: "old", ready: true }],
+        converged: false,
+      },
+      incidents: [
+        {
+          id: "fire-0",
+          stage: "deploying",
+          downtimeSeconds: 840.5,
+          alarmState: "firing",
+          ringAt: time,
+          alertCount: 24,
+          coordination: {
+            // Factory did not know the thread yet. The local lease for the same turn does.
+            commander: { threadId: "commander-thread", environmentId: "env", turnId: "lead-turn" },
+            activeFixTaskId: "fix",
+          },
+        },
+      ],
+    });
+    const [incident] = incidentFeed!.incidents;
+    expect(incident!.affectedCustomers).toHaveLength(8);
+    expect(incident!.affectedCustomers[7]).toEqual({
+      customer: "customer-7",
+      status: "stalled",
+      alertCount: 3,
+      firstSeenAt: time,
+      lastSeenAt: time,
+      detectors: ["pickup", "queue", "boot"].map((detector) => ({
+        detector,
+        region: "us-west-2",
+        status: "stalled",
+        alertCount: 1,
+        firstSeenAt: time,
+        lastSeenAt: time,
+      })),
+    });
+    const { supporting, fixes, edges } = incident!.coordination;
+    expect(supporting).toHaveLength(23);
+    expect(supporting[0]).not.toHaveProperty("threadId");
+    expect(edges).toHaveLength(24);
+    const audit = { taskId: "audit", title: "Pickup stalled", state: "done", active: false };
+    expect(fixes).toEqual([
+      {
+        taskId: "fix",
+        title: "Pickup stalled",
+        state: "running",
+        active: true,
+        role: "execute",
+        turnId: "build",
+        threadId: "remote-build",
+        environmentId: "remote",
+        threadBookmarkMsgId: "bookmark",
+        model: { provider: "antigravity", model: "gemini-4-neon", serviceTier: "priority" },
+        startedAt: time,
+        endedAt: null,
+        repo: "example/repo",
+        stage: "deploying",
+        sev1FastPath: true,
+        review: "post_hoc",
+        delivery: { phase: "rolling_prod", prNumber: 7 },
+        audit: { ...audit, model: null, startedAt: null, endedAt: null },
+      },
+    ]);
+
+    // A lease for an earlier turn must not lend its thread to the current one.
+    yield* sql`UPDATE factory_leases SET lease_json='{"turn":{"id":"earlier"}}'`;
+    expect((yield* strip).incidentFeed!.incidents[0]!.coordination.commander).not.toHaveProperty(
+      "threadId",
+    );
+
+    const unknown = outage();
+    Object.assign(unknown.incidents[0]!, { stage: "a stage from a newer Factory" });
+    for (const unusable of [unknown, { server_time: time }, null]) {
+      reply = unusable;
+      expect(yield* strip).not.toHaveProperty("incidentFeed");
+    }
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

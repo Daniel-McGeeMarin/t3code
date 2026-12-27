@@ -1,21 +1,38 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  FactoryIncidentFeed,
   taskDomain,
   type FactoryDeliveryProjection,
   type FactoryHealth,
+  type FactoryIncidentChat,
   type FactoryTaskSnapshot,
   type FactoryBoard,
   type FactoryGraphNode,
 } from "@t3tools/contracts/factory";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { API, FactoryClient, Task, GraphNode as Node, Board, Graph } from "./FactoryClient.ts";
 import type { Source, Todo } from "./GraphSource.ts";
-import { encodeJson, invalid } from "./ThreadLedger.ts";
+import { encodeJson, FactoryError, invalid } from "./ThreadLedger.ts";
 
 export type FactoryNode = Node & { attemptNum?: number };
 
-const doneOutcome = (task: Task) => task.done_outcome ?? task.done?.outcome;
+const doneOutcome = (task: Task) => {
+  const outcome = task.done_outcome ?? task.done?.outcome;
+  switch (outcome) {
+    // Pager closes incidents with outcomes that clients cannot decode.
+    case "fixed":
+      return "completed";
+    case "duplicate":
+      return "duplicate_of";
+    case "self_recovered":
+    case "customer_code":
+      return "no_change";
+    default:
+      return outcome;
+  }
+};
 
 export function mergedSha(task: Task) {
   return task.merged_sha || (task.done?.outcome === "merged" ? task.done.merged_sha : undefined);
@@ -376,18 +393,160 @@ function healthView(
   };
 }
 
+interface LocalBinding {
+  readonly taskId: string;
+  readonly threadId: string;
+  readonly environmentId: string;
+  readonly turnId: string | null;
+  readonly state: string;
+}
+
+const decodeIncidentFeed = Schema.decodeSync(FactoryIncidentFeed);
+
+function encodeIncidents(
+  feed: API["IncidentFeed"],
+  bindings: ReadonlyMap<string, LocalBinding>,
+): typeof FactoryIncidentFeed.Encoded {
+  const chat = (value: API["IncidentChat"]): typeof FactoryIncidentChat.Encoded => {
+    // Factory can list an active turn before it learns which thread runs it.
+    const local = value.active ? bindings.get(value.task_id) : undefined;
+    const link =
+      local?.state === "active" &&
+      (!value.turn_id || value.turn_id === local.turnId) &&
+      (!value.thread_id || value.thread_id === local.threadId) &&
+      (!value.environment_id || value.environment_id === local.environmentId)
+        ? local
+        : undefined;
+    const threadId = value.thread_id || link?.threadId;
+    const environmentId = value.environment_id || link?.environmentId;
+    return {
+      taskId: value.task_id,
+      title: value.title,
+      state: value.state,
+      active: value.active,
+      ...(value.role ? { role: value.role } : {}),
+      ...(value.turn_id ? { turnId: value.turn_id } : {}),
+      ...(threadId ? { threadId } : {}),
+      ...(environmentId ? { environmentId } : {}),
+      ...(value.thread_bookmark_msg_id
+        ? { threadBookmarkMsgId: value.thread_bookmark_msg_id }
+        : {}),
+      model: value.model
+        ? {
+            provider: value.model.provider,
+            model: value.model.model,
+            ...(value.model.service_tier ? { serviceTier: value.model.service_tier } : {}),
+          }
+        : null,
+      startedAt: value.started_at,
+      endedAt: value.ended_at,
+    };
+  };
+  const signal = (value: {
+    alert_count: number;
+    first_seen_at: string;
+    last_seen_at: string;
+    status: API["CustomerStatus"];
+  }) => ({
+    status: value.status,
+    alertCount: value.alert_count,
+    firstSeenAt: value.first_seen_at,
+    lastSeenAt: value.last_seen_at,
+  });
+  const incident = (
+    value: API["Incident"],
+  ): (typeof FactoryIncidentFeed.Encoded)["incidents"][0] => ({
+    id: value.id,
+    title: value.title,
+    incidentKey: value.incident_key,
+    generation: value.generation,
+    platform: value.platform,
+    status: value.status,
+    stage: value.stage,
+    openedAt: value.opened_at,
+    startedAt: value.started_at,
+    containedAt: value.contained_at,
+    recoveredAt: value.recovered_at,
+    downtimeSeconds: value.downtime_seconds,
+    alarmState: value.alarm_state,
+    ringAt: value.ring_at,
+    emergencyDismissedAt: value.emergency_dismissed_at,
+    regions: value.regions,
+    alertCount: value.alert_count,
+    affectedCustomers: value.affected_customers.map((row) => ({
+      customer: row.customer,
+      ...signal(row),
+      detectors: row.detectors.map((detector) => ({
+        detector: detector.detector,
+        ...(detector.region ? { region: detector.region } : {}),
+        ...signal(detector),
+      })),
+    })),
+    coordination: {
+      commander: chat(value.coordination.commander),
+      supporting: value.coordination.supporting.map(chat),
+      fixes: value.coordination.fixes.map((fix) => ({
+        ...chat(fix),
+        ...(fix.repo ? { repo: fix.repo } : {}),
+        stage: fix.stage,
+        sev1FastPath: fix.sev1_fast_path,
+        review: fix.review,
+        delivery: projectDelivery(fix.delivery),
+        audit: fix.audit ? chat(fix.audit) : null,
+      })),
+      activeFixTaskId: value.coordination.active_fix_task_id,
+      edges: value.coordination.edges,
+    },
+  });
+  const { production } = feed;
+  return {
+    serverTime: feed.server_time,
+    production: {
+      status: production.status,
+      observedAt: production.observed_at,
+      ...(production.source ? { source: production.source } : {}),
+      runningVms: production.running_vms,
+      queuedJobs: production.queued_jobs,
+      oldestQueueWaitSeconds: production.oldest_queue_wait_seconds,
+      stalledRegions: production.stalled_regions,
+      slowQueries: production.slow_queries.map((query) => ({
+        name: query.name,
+        ...(query.region ? { region: query.region } : {}),
+        durationSeconds: query.duration_seconds,
+        ...(query.count !== undefined ? { count: query.count } : {}),
+      })),
+      replicas: production.replicas,
+      stale: production.stale,
+      converged: production.converged,
+    },
+    incidents: feed.incidents.map(incident),
+  };
+}
+
+/** One unreadable field would otherwise fail the whole board on the wire. */
+const projectIncidents = (feed: API["IncidentFeed"], bindings: ReadonlyMap<string, LocalBinding>) =>
+  Effect.try({
+    try: () => decodeIncidentFeed(encodeIncidents(feed, bindings)),
+    catch: (cause) =>
+      new FactoryError({ status: 503, message: "Invalid Factory incident feed.", cause }),
+  }).pipe(
+    Effect.tapError((error) => Effect.logWarning(error.message, { error })),
+    Effect.orElseSucceed(() => null),
+  );
+
 export const read = Effect.fn("FactoryProjection.read")(function* (
   client: FactoryClient,
   localEnvironmentId: EnvironmentId,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const [graph, board, health] = yield* Effect.all(
+  const [graph, board, health, incidents] = yield* Effect.all(
     [
       readGraph(client).pipe(Effect.orElseSucceed(() => null)),
       client.board().pipe(Effect.orElseSucceed(() => null)),
       client.health().pipe(Effect.orElseSucceed(() => null)),
+      client.incidents().pipe(Effect.orElseSucceed(() => null)),
     ],
-    { concurrency: 3 },
+    { concurrency: 4 },
   );
   const nodes = new Map<string, FactoryNode>();
   const trashed = new Map<string, FactoryNode>();
@@ -439,12 +598,10 @@ export const read = Effect.fn("FactoryProjection.read")(function* (
   }
   for (const node of nodes.values())
     node.unlocksIds = [...(openDownstreamByTask.get(node.id) ?? [])];
-  const bindings = yield* sql<{
-    taskId: string;
-    threadId: string;
-    environmentId: string;
-    attemptNum: number;
-  }>`SELECT factory_task_id taskId, thread_id threadId, environment_id environmentId, attempt_num attemptNum
+  const bindings = yield* sql<
+    LocalBinding & { attemptNum: number }
+  >`SELECT factory_task_id taskId, thread_id threadId, environment_id environmentId, attempt_num attemptNum,
+      state, json_extract(lease_json,'$.turn.id') turnId
     FROM factory_leases WHERE state IN ('launching','active','cancelling')`;
   for (const b of bindings) {
     const node = nodes.get(b.taskId);
@@ -456,6 +613,7 @@ export const read = Effect.fn("FactoryProjection.read")(function* (
       node.attemptNum = b.attemptNum;
   }
   const bindingByTask = new Map(bindings.map((binding) => [binding.taskId, binding]));
+  const incidentFeed = incidents ? yield* projectIncidents(incidents, bindingByTask) : null;
   const historyEntries = board?.lineup.history ?? [];
   const historyNodes = historyEntries.flatMap((entry) => {
     const node = nodes.get(entry.task_id) ?? trashed.get(entry.task_id);
@@ -550,6 +708,7 @@ export const read = Effect.fn("FactoryProjection.read")(function* (
     lineupHistory,
     slots,
     health: healthView(graph, board, health),
+    incidentFeed,
   };
 });
 export type Snapshot = Effect.Success<ReturnType<typeof read>>;

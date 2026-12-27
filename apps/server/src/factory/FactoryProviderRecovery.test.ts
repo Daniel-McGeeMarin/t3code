@@ -5,7 +5,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpServerResponse } from "effect/http";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { ProcessRunner } from "../processRunner.ts";
 import * as Authority from "./FactoryAuthority.ts";
@@ -41,7 +41,10 @@ const policy = {
   circuit_breaker_threshold: 2,
   circuit_breaker_cooldown_seconds: 300,
 };
-const setup = Effect.gen(function* () {
+const makeSetup = Effect.fnUntraced(function* (options: {
+  first: typeof primary;
+  claim: { provider_chain: object[]; retry_policy?: object };
+}) {
   const sql = yield* SqlClient.SqlClient;
   const beats: Heartbeat[] = [];
   const messages: Extract<OrchestrationV2Command, { type: "message.dispatch" }>[] = [];
@@ -92,11 +95,11 @@ const setup = Effect.gen(function* () {
     fencing_token: 1,
     turn: { id: "turn", task_id: "task" },
     disallowed_tools: [],
-    provider_chain: chain,
+    ...options.claim,
   };
   yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
     VALUES(${threadId},${environmentId},'task','lease',1,1,'auto','work','active',${JSON.stringify(claim)})`;
-  const sent = yield* Effect.forEach([0, 1, 2, 3], () => Deferred.make<void>());
+  const sent = yield* Effect.forEach([0, 1, 2, 3, 4, 5], () => Deferred.make<void>());
   const restart = Effect.gen(function* () {
     const factory = yield* Authority.make(client, environmentId);
     yield* factory.reconcile();
@@ -119,7 +122,7 @@ const setup = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       const last = messages.at(-1);
-      const modelSelection = last?.modelSelection ?? primary;
+      const modelSelection = last?.modelSelection ?? options.first;
       const payload = {
         userMessageId: last?.messageId ?? "request",
         providerInstanceId: modelSelection.instanceId,
@@ -137,6 +140,28 @@ const setup = Effect.gen(function* () {
     Effect.map((rows) => rows[0]!.provider_retry_json),
   );
   return { sql, beats, messages, fail, restart, state, control, sent, claim };
+});
+const setup = makeSetup({ first: primary, claim: { provider_chain: chain } });
+
+const priority = [{ id: "serviceTier", value: "priority" }];
+const normal = [{ id: "serviceTier", value: "default" }];
+const outageSetup = makeSetup({
+  first: { instanceId: "codex", model: "gpt-6.3-astra", options: priority },
+  claim: {
+    provider_chain: [
+      { provider: "codex", model: "gpt-6.3-astra", options: { serviceTier: "priority" } },
+      { provider: "codex", model: "gpt-6.3-astra", options: { serviceTier: "default" } },
+      { provider: "antigravity", model: "gemini-4-neon" },
+    ],
+    // An older policy that does not list content_refusal.
+    retry_policy: { ...policy, backoff_seconds: [2, 5] },
+  },
+});
+const onNeon = { instanceId: "antigravity", model: "gemini-4-neon" };
+const onAstra = (options: typeof priority) => ({
+  instanceId: "codex",
+  model: "gpt-6.3-astra",
+  options,
 });
 
 it.effect(
@@ -277,5 +302,107 @@ it.effect.each(["human", "revoked", "cancel"])("drops a pending retry on %s", (r
     yield* TestClock.adjust("31 seconds");
     expect(messages).toHaveLength(0);
     expect(yield* state).toBeNull();
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+const refusal =
+  "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.";
+it.effect.each([
+  { class: "content_refusal", code: "other", retryable: false, message: refusal },
+  // Another adapter can report the refusal without classifying it.
+  { class: "provider_error", code: null, retryable: true, message: refusal },
+  { class: "content_refusal", code: "cyberPolicy", retryable: false, message: "Blocked." },
+  { class: "usage_limit", code: null, retryable: null, message: "quota" },
+])("leaves every tier of the model at once on $class ($code)", (failure) =>
+  Effect.gen(function* () {
+    const { beats, messages, fail, restart, state } = yield* outageSetup;
+    const runner = yield* restart;
+    yield* fail(1, failure);
+    yield* runner.wake(threadId);
+    // The clock has not moved, so there was no wait.
+    expect(messages.map((message) => message.modelSelection)).toEqual([onNeon]);
+    expect(beats.at(-1)).toMatchObject({
+      run_status: "retrying",
+      retry_attempt: 0,
+      retry_next_at: "1970-01-01T00:00:00.000Z",
+      failed_provider_id: "codex:gpt-6.3-astra",
+      failed_model_id: "gpt-6.3-astra",
+      error_message: failure.message,
+      // Factory cannot recognize Codex's own spelling of the refusal code.
+      error_code:
+        failure.code === "cyberPolicy" ? "content_refusal" : (failure.code ?? failure.class),
+    });
+    yield* fail(2, failure);
+    yield* runner.wake(threadId);
+    expect(beats.at(-1)).toMatchObject({
+      run_status: "provider_error",
+      all_fallbacks_exhausted: true,
+      failed_provider_id: "antigravity:gemini-4-neon",
+      error_message: failure.message,
+    });
+    expect(yield* state).toBeNull();
+    expect(messages).toHaveLength(1);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("exhausts the next tier before it reports the model as failed", () =>
+  Effect.gen(function* () {
+    const { beats, messages, fail, restart, sent } = yield* outageSetup;
+    const runner = yield* restart;
+    let run = 0;
+    for (const [index, wait] of [
+      "2 seconds",
+      "5 seconds",
+      null,
+      "2 seconds",
+      "5 seconds",
+    ].entries()) {
+      yield* fail(++run);
+      yield* runner.wake(threadId);
+      if (wait) {
+        expect(messages).toHaveLength(index);
+        yield* TestClock.adjust(wait as "2 seconds");
+      }
+      yield* Deferred.await(sent[index]!);
+      expect(beats.at(-1)).toMatchObject({
+        run_status: "retrying",
+        provider_id: "codex:gpt-6.3-astra",
+        retry_attempt: [1, 2, 0, 1, 2][index],
+      });
+      // Factory counts a failure against the model whenever this field is set.
+      expect(beats.at(-1)).not.toHaveProperty("failed_provider_id");
+    }
+    yield* fail(++run);
+    yield* runner.wake(threadId);
+    expect(beats.at(-1)).toMatchObject({
+      run_status: "retrying",
+      failed_provider_id: "codex:gpt-6.3-astra",
+      error_message: "Lost connection",
+    });
+    expect(messages.map((message) => message.modelSelection)).toEqual([
+      onAstra(priority),
+      onAstra(priority),
+      onAstra(normal),
+      onAstra(normal),
+      onAstra(normal),
+      onNeon,
+    ]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("tries a listed default tier once when the requested speed is unavailable", () =>
+  Effect.gen(function* () {
+    const { beats, messages, fail, restart, sent } = yield* outageSetup;
+    const runner = yield* restart;
+    const speed = { class: "provider_error", message: "requested_speed_unavailable" };
+    yield* fail(1, speed);
+    yield* runner.wake(threadId);
+    expect(beats.at(-1)).not.toHaveProperty("failed_provider_id");
+    yield* TestClock.adjust("2 seconds");
+    yield* Deferred.await(sent[0]!);
+    yield* fail(2, speed);
+    yield* runner.wake(threadId);
+    expect(messages.map((message) => message.modelSelection)).toEqual([onAstra(normal), onNeon]);
+    expect(beats.at(-1)).toMatchObject({ failed_provider_id: "codex:gpt-6.3-astra" });
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

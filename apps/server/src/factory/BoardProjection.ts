@@ -355,6 +355,7 @@ export function withFactory(
     intakeCount:
       [...factory.nodes.values()].filter((n) => n.task.state === "unstarted").length + handoffs,
     factoryHealth: factory.health,
+    ...(factory.incidentFeed ? { incidentFeed: factory.incidentFeed } : {}),
     ...(factory.view
       ? {
           board: factory.view,

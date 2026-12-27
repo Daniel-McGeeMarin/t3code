@@ -7,7 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { HttpServerResponse } from "effect/http";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { ProcessRunner } from "../processRunner.ts";
@@ -62,7 +62,12 @@ const makeToolsHarness = Effect.fnUntraced(function* (options?: { operator?: boo
         depends_on: body.depends_on,
       });
     }
+    if (path.endsWith("/end")) {
+      if (control.error) return send(control.error, { status: control.error.status });
+      return send({ task: { id: "job" }, turn_id: "current", ending: body.ending });
+    }
     if (req.method === "PATCH" && path === "/v1/tasks/job") {
+      if (control.error) return send(control.error, { status: control.error.status });
       control.revision += 1;
       return send({ id: "job", revision: control.revision, state: "unstarted", ...body });
     }
@@ -116,9 +121,9 @@ const makeToolsHarness = Effect.fnUntraced(function* (options?: { operator?: boo
   );
   yield* factory.reconcile();
   yield* thread(caller, false);
-  const bind = () =>
+  const bind = (claim: { role?: string; task?: object } = {}) =>
     sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
-      VALUES(${caller},${environmentId},'job','lease',17,2,'auto','work/test','active',${JSON.stringify({ lease_id: "lease", fencing_token: 17, disallowed_tools: [], turn: { id: "current", task_id: "job" } })})`;
+      VALUES(${caller},${environmentId},'job','lease',17,2,'auto','work/test','active',${JSON.stringify({ lease_id: "lease", fencing_token: 17, disallowed_tools: [], turn: { id: "current", task_id: "job", role: claim.role }, task: claim.task })})`;
   const tools = yield* AgentTools.make.pipe(
     Effect.provide(
       Layer.mergeAll(
@@ -138,7 +143,7 @@ const makeToolsHarness = Effect.fnUntraced(function* (options?: { operator?: boo
       ),
     ),
   );
-  return { tools, requests, control, bind, sql };
+  return { tools, requests, control, bind, sql, factory };
 });
 
 it("requires reproducible review findings, structural evidence and a valid escalation", () => {
@@ -544,4 +549,81 @@ it.effect(
       expect(leasedErr.message).toContain("Leased turns cannot");
       expect(requests).toHaveLength(0);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect.each([
+  { name: "an emergency turn", claim: { role: "emergency" }, parent: "job" },
+  {
+    name: "another turn on an emergency task",
+    claim: { role: "execute", task: { is_emergency: true } },
+    parent: "job",
+  },
+  {
+    name: "an ordinary turn",
+    claim: { role: "execute", task: { is_emergency: false } },
+    parent: undefined,
+  },
+  { name: "an unleased chat", claim: undefined, parent: undefined },
+])("attaches tasks created by $name to its own outage only", ({ claim, parent }) =>
+  Effect.gen(function* () {
+    const { tools, requests, bind } = yield* makeToolsHarness();
+    if (claim) yield* bind(claim);
+    const task = { title: "Fix pickup", brief: "Restore pickup", lane: "repair" as const };
+    yield* tools.createTask(caller, task);
+    expect(requests.at(-1)?.body).toMatchObject(task);
+    expect(requests.at(-1)?.body.parent_emergency_task_id).toBe(parent);
+
+    for (const optOut of [{ parent_emergency_task_id: null }, { parentEmergencyTaskId: null }]) {
+      yield* tools.createTask(caller, { ...task, ...optOut });
+      expect(requests.at(-1)?.body).not.toHaveProperty("parent_emergency_task_id");
+      expect(requests.at(-1)?.body).not.toHaveProperty("parentEmergencyTaskId");
+    }
+    yield* tools.createTask(caller, { ...task, parentEmergencyTaskId: "other-fire" });
+    expect(requests.at(-1)?.body.parent_emergency_task_id).toBe("other-fire");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it("rejects conflicting parent emergency tasks", () => {
+  const accepts = Schema.is(AgentTools.TaskCreateInput);
+  const task = { title: "Fix", brief: "Fix", parent_emergency_task_id: "fire" };
+  expect(accepts({ ...task, parentEmergencyTaskId: "fire" })).toBe(true);
+  expect(accepts({ ...task, parentEmergencyTaskId: "other" })).toBe(false);
+  expect(accepts({ ...task, parentEmergencyTaskId: null })).toBe(false);
+});
+
+it.effect.each([
+  { ending: "done" as const, outcome: "completed" as const },
+  {
+    ending: "sleep" as const,
+    duration_seconds: 600,
+    emergency_phase: "contained" as const,
+    reason: "pickup restored",
+  },
+])("keeps the lease usable after Factory refuses to $ending a recurring fire", (ending) =>
+  Effect.gen(function* () {
+    const { tools, control, bind, sql, factory, requests } = yield* makeToolsHarness();
+    yield* bind({ role: "emergency" });
+    const message =
+      "The fire recurred at 2026-01-01T00:05:00Z, after your containment. Two customers are still stalled.";
+    control.error = { status: 409, code: "conflict", message };
+    const refused = { _tag: "FactoryError", status: 409, message };
+    expect(yield* tools.endTurn(caller, ending).pipe(Effect.flip)).toMatchObject(refused);
+    expect(
+      yield* tools
+        .editTask(caller, { taskId: "job", expected_revision: 7, emergency_phase: "contained" })
+        .pipe(Effect.flip),
+    ).toMatchObject(refused);
+    const lease = sql`SELECT state,receipt_json FROM factory_leases`;
+    expect(yield* lease).toEqual([{ state: "active", receipt_json: null }]);
+    expect(factory.uncertain("lease")).toBe(false);
+    expect(factory.connected()).toBe(true);
+
+    control.error = null;
+    expect(yield* tools.endTurn(caller, ending)).toMatchObject({ turn_id: "current" });
+    expect(requests.at(-1)).toMatchObject({
+      path: "/v1/turns/current/end",
+      body: { ...ending, lease_id: "lease", fencing_token: 17 },
+    });
+    expect(yield* lease).toMatchObject([{ state: "stopped" }]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

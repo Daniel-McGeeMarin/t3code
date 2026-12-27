@@ -381,7 +381,12 @@ it("computes per-task bounded backoff for delegated completion wakes that fail b
   });
   const errorItem = (
     runId: RunId,
-    failureClass: "provider_error" | "usage_limit" | "permission_error" | "validation_error",
+    failureClass:
+      | "provider_error"
+      | "usage_limit"
+      | "permission_error"
+      | "validation_error"
+      | "content_refusal",
   ) =>
     ({
       id: TurnItemId.make(`item:err:${runId}`),
@@ -469,7 +474,12 @@ it("computes per-task bounded backoff for delegated completion wakes that fail b
   );
 
   // Non-retryable failure classes must not retry.
-  for (const failureClass of ["usage_limit", "permission_error", "validation_error"] as const) {
+  for (const failureClass of [
+    "usage_limit",
+    "permission_error",
+    "validation_error",
+    "content_refusal",
+  ] as const) {
     assert.isUndefined(
       delegatedDeliveryStartRetry(attempt1, parent.id, [taskA], {
         runs: [parent, attempt1],

@@ -8,7 +8,10 @@ import type {
   FactoryWaitFor,
 } from "@t3tools/contracts/factory";
 import * as Effect from "effect/Effect";
-import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Latch from "effect/Latch";
 import * as Schema from "effect/Schema";
 import type { components, operations } from "./generated/factory-types.ts";
@@ -24,8 +27,17 @@ export type Turn = Omit<API["Turn"], "ending"> & {
   ending?: FactoryTurnEnding | null;
 };
 type LeaseProof = Pick<API["TurnEndRequest"], "lease_id" | "fencing_token">;
-export type TurnEnd = Omit<API["TurnEndRequest"], "ending" | "findings" | keyof LeaseProof> & {
+export type TurnEnd = Omit<
+  API["TurnEndRequest"],
+  | "ending"
+  | "findings"
+  | "emergency_phase"
+  | "wait_on_tasks"
+  | "reuse_thread_role"
+  | keyof LeaseProof
+> & {
   findings?: readonly API["ReviewFinding"][];
+  reuse_thread_role?: string;
 } & Phase &
   (
     | { ending: API["TurnEndRequest"]["ending"]; repo?: string }
@@ -75,7 +87,7 @@ export type TurnResult = Omit<API["TurnResult"], "task" | "turn" | "ending"> & {
   turn: Turn;
   ending: FactoryTurnEnding;
 };
-export type ReviewPolicyClaimContext = API["ReviewPolicyClaimContext"];
+export type ReviewPolicyClaimContext = API["ReviewPolicy"];
 export type Claim = Omit<API["ClaimResponse"], "task" | "turn" | "prior_turns" | "wait_for"> & {
   wait_for?: Task["wait_for"];
   task: Task;
@@ -252,7 +264,7 @@ export class FactoryClient {
   inspectTask(task: string, detail: "summary" | "full" = "full") {
     return this.request<TaskDetail>(`tasks/${id(task)}?detail=${detail}`);
   }
-  editTask(task: string, body: Wire["TaskEdit"] & Phase) {
+  editTask(task: string, body: Omit<Wire["TaskEdit"], "emergency_phase"> & Phase) {
     return this.request<Task>(`tasks/${id(task)}`, body, "PATCH");
   }
   wakeTask(task: string, body: Wire["WakeTask"] = {}) {
@@ -323,7 +335,7 @@ export class FactoryClient {
     return this.request<Wire["ProvidersResponse"]>("providers");
   }
   providerAction(provider: string, body: Wire["ProviderAction"]) {
-    return this.request<Wire["Provider"]>(`providers/${id(provider)}`, body);
+    return this.request<Wire["ProviderHealthRow"]>(`providers/${id(provider)}`, body);
   }
   board() {
     return this.request<Board>("board");
@@ -352,6 +364,17 @@ export class FactoryClient {
   }
   health() {
     return this.request<Wire["Health"]>("health/factory");
+  }
+  incidents(params: NonNullable<operations["listIncidents"]["parameters"]["query"]> = {}) {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params))
+      if (value !== undefined) query.set(key, String(value));
+    const suffix = query.toString();
+    return this.request<Wire["IncidentFeed"]>(`incidents${suffix ? "?" + suffix : ""}`);
+  }
+  /** Resolves an absorbed fire or a repair task to the outage it belongs to. */
+  incident(task: string) {
+    return this.request<Wire["IncidentFeed"]>(`incidents/${id(task)}`);
   }
   setLineup(task_ids: string[]) {
     return this.request<Roster>("lineup", { task_ids }, "PUT");

@@ -4770,6 +4770,8 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
     primary: { usedPercent: 100, resetsAt: 2_000_100_000, windowDurationMins: 300 },
   };
   const allowanceResetAt = "2033-05-19T07:20:00.000Z";
+  const codexCyberRefusal =
+    "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.";
 
   it.effect.each([
     { name: "account-unavailable", account: null, expectedClass: "provider_error" as const },
@@ -4962,6 +4964,41 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
       expectedCode: "invalid_encrypted_content",
       expectedMessage: "encrypted conversation history",
     },
+    {
+      name: "cyber-refusal",
+      notification: { message: codexCyberRefusal, codexErrorInfo: "other" },
+      error: { message: codexCyberRefusal, codexErrorInfo: "other" },
+      expectedClass: "content_refusal" as const,
+      refusal: codexCyberRefusal,
+    },
+    {
+      name: "cyber-refusal-in-notification-details",
+      notification: {
+        message: "stream disconnected before completion",
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+        additionalDetails: codexCyberRefusal,
+      },
+      error: { message: "stream disconnected before completion", codexErrorInfo: "other" },
+      expectedClass: "content_refusal" as const,
+      refusal: codexCyberRefusal,
+    },
+    {
+      name: "cyber-refusal-beside-request-id",
+      notification: {
+        message: codexCyberRefusal,
+        codexErrorInfo: "badRequest",
+        additionalDetails: "request id: req_1",
+      },
+      error: { message: codexCyberRefusal, codexErrorInfo: "badRequest" },
+      expectedClass: "content_refusal" as const,
+      refusal: codexCyberRefusal,
+    },
+    {
+      name: "cyber-policy-code",
+      error: { message: "Request blocked.", codexErrorInfo: "cyberPolicy" },
+      expectedClass: "content_refusal" as const,
+      refusal: "Request blocked.",
+    },
   ])("classifies terminal Codex failure ($name)", (testCase) =>
     Effect.gen(function* () {
       const { thread } = yield* openCodexHarness({
@@ -4996,6 +5033,10 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
       assert.equal(terminal.failure.class, testCase.expectedClass);
       if (testCase.name === "speed-unavailable") assert.isTrue(terminal.failure.retryable);
       if (testCase.name === "disconnected-429") assert.isTrue(terminal.rateLimited);
+      if ("refusal" in testCase) {
+        assert.equal(terminal.failure.message, testCase.refusal);
+        assert.isFalse(terminal.failure.retryable);
+      }
       assert.notInclude(terminal.failure.message, "dummy-sensitive");
       assert.equal(terminal.threadDisposition, "reusable");
       if ("expectedCode" in testCase) assert.equal(terminal.failure.code, testCase.expectedCode);

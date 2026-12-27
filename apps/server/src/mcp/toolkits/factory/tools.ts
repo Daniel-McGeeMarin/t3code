@@ -1,6 +1,8 @@
 import { FactoryRosterSettings } from "@t3tools/contracts/settings";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as Schema from "effect/Schema";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as Inputs from "../../../factory/AgentTools.ts";
@@ -81,7 +83,7 @@ export const FactoryToolkit = Toolkit.make(
   Tool.make("t3_factory_task_create", {
     ...shared,
     description:
-      "Create a Factory task with an optional starter turn, dependencies and release wait.",
+      "Create a Factory task with an optional starter turn, dependencies and release wait. A leased emergency turn sends its own task ID as parent_emergency_task_id by default, so the new task counts as a repair of that outage. For an unrelated follow-up, pass parent_emergency_task_id: null.",
     parameters: Inputs.TaskCreateInput,
   }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("t3_factory_alarm", {

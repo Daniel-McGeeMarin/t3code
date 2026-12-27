@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
+import { isContentRefusal } from "../provider/ContentRefusal.ts";
 import { digest } from "./BoardProjection.ts";
 import type { Authority, Binding } from "./FactoryAuthority.ts";
 import type { Claim } from "./FactoryClient.ts";
@@ -26,6 +27,19 @@ export const healthyChain = (
           p.status !== "healthy",
       ),
   );
+
+const tierOf = (agent: FactoryAgentEntry) => agent.options?.serviceTier;
+// A bare provider:model in tried rules out every tier. With @tier, only that one.
+const wasTried = (agent: FactoryAgentEntry, tried: readonly string[]) => {
+  const id = key(agent);
+  const tier = tierOf(agent);
+  return (
+    tried.includes(id) ||
+    (tier === undefined
+      ? tried.some((entry) => entry.startsWith(id + "@"))
+      : tried.includes(id + "@" + tier))
+  );
+};
 
 const decodeAgent = Schema.decodeEffect(ModelSelection);
 export const selection = (agent: FactoryAgentEntry) =>
@@ -67,12 +81,22 @@ export const make = Effect.fn("Factory.recovery")(function* (
     if (row.exhausted_run_id === row.run_id) return "exhausted" as const;
     const policy = claim.retry_policy;
     const failure = row.failure_class ?? row.error_code ?? "";
-    const speed = /requested_speed_unavailable/i.test(
-      [row.error_code, row.error_message].join(" "),
-    );
-    const skip = (
-      policy?.skip_backoff_on ?? ["usage_limit", "permission_error", "validation_error"]
-    ).includes(failure);
+    const refused =
+      failure === "content_refusal" || isContentRefusal(row.error_code, row.error_message);
+    const speed =
+      !refused &&
+      /requested_speed_unavailable/i.test([row.error_code, row.error_message].join(" "));
+    // Factory may still serve a policy that predates content_refusal.
+    const skip =
+      refused ||
+      (
+        policy?.skip_backoff_on ?? [
+          "usage_limit",
+          "permission_error",
+          "validation_error",
+          "content_refusal",
+        ]
+      ).includes(failure);
     const streamClosed = /event stream closed unexpectedly/i.test(row.error_message ?? "");
     if (
       !skip &&
@@ -87,7 +111,20 @@ export const make = Effect.fn("Factory.recovery")(function* (
     const model =
       current ?? (yield* selection({ provider: row.provider_id!, model: row.model_id! }));
     const id = model.instanceId + ":" + model.model;
-    const tried = [...new Set([...(parent?.tried ?? []), id])];
+    const chain = claim.provider_chain ?? [];
+    const tier = model.options?.find((option) => option.id === "serviceTier")?.value;
+    // Only capacity and connection faults can differ between tiers of one model.
+    const tierFault =
+      !refused &&
+      !["usage_limit", "permission_error", "validation_error"].includes(failure) &&
+      (speed || streamClosed || failure === "transport_error");
+    const tried = [
+      ...new Set([
+        ...(parent?.tried ?? []),
+        tierFault && tier !== undefined ? id + "@" + tier : id,
+      ]),
+    ];
+    const tiers = chain.filter((agent) => key(agent) === id && tierOf(agent) !== undefined);
     const now = yield* Clock.currentTimeMillis;
     const base = {
       source: row.run_id,
@@ -101,37 +138,45 @@ export const make = Effect.fn("Factory.recovery")(function* (
     };
     const delay = (policy?.backoff_seconds ?? [30, 300])[base.attempt];
     let retry: Retry;
-    if (speed && !base.downgraded && policy?.downgrade_priority_on_speed_unavailable !== false) {
+    if (
+      speed &&
+      !base.downgraded &&
+      !tried.includes(id + "@default") &&
+      policy?.downgrade_priority_on_speed_unavailable !== false
+    ) {
+      const listed = tiers.find((agent) => tierOf(agent) === "default");
       retry = {
         ...base,
         downgraded: true,
         nextAt: now + 2000,
-        target: {
-          ...model,
-          options: [
-            ...(model.options ?? []).filter((o) => o.id !== "serviceTier"),
-            { id: "serviceTier", value: "default" },
-          ],
-        },
+        target: listed
+          ? yield* selection(listed)
+          : {
+              ...model,
+              options: [
+                ...(model.options ?? []).filter((o) => o.id !== "serviceTier"),
+                { id: "serviceTier", value: "default" },
+              ],
+            },
       };
-    } else if (!skip && delay !== undefined) {
+    } else if (!skip && !(speed && tiers.length > 0) && delay !== undefined) {
       retry = { ...base, attempt: base.attempt + 1, nextAt: now + delay * 1000 };
     } else {
-      const chain = claim.provider_chain ?? [];
-      const health = chain.some((agent) => !tried.includes(key(agent)))
+      const health = chain.some((agent) => !wasTried(agent, tried))
         ? yield* factory.client.getAgentConfig().pipe(
             Effect.map((s) => s.providers),
             Effect.orElseSucceed(() => []),
           )
         : [];
-      const backup = healthyChain(chain, health).find((agent) => !tried.includes(key(agent)));
+      const backup = healthyChain(chain, health).find((agent) => !wasTried(agent, tried));
       if (!backup) return "exhausted" as const;
       retry = {
         ...base,
         attempt: 0,
         downgraded: false,
         target: yield* selection(backup),
-        reportSeq: b.seq + 1,
+        // Another tier of the same model has not run yet, so the model has not failed.
+        reportSeq: key(backup) === id ? null : b.seq + 1,
       };
     }
     return retry;

@@ -1,4 +1,6 @@
-import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as HttpServer from "effect/http/HttpServer";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as Context from "effect/Context";
 import * as NetAddress from "effect/net/NetAddress";
@@ -4125,7 +4127,7 @@ it.effect(
         })).items.map((n) => n.id),
       ).toEqual(["past-new", "past"]);
       expect(requests.filter((r) => r.path === "GET /v1/ops/pipeline-health")).toHaveLength(1);
-      expect(requests).toHaveLength(6);
+      expect(requests).toHaveLength(7);
       expect(requests.every((r) => r.auth === "Bearer worker")).toBe(true);
       const decode = Schema.decodeUnknownEffect(FactoryGraphAction);
       const change = {

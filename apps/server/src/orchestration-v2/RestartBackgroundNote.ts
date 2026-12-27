@@ -6,6 +6,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2PendingBackgroundTask,
+  type OrchestrationV2ProviderFailureClass,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2RestartCancelledBackgroundWork,
@@ -556,6 +557,14 @@ export function continuationFailedBeforePrompt(
   );
 }
 
+// These fail the same way however often they start.
+const REPEATING_FAILURES: ReadonlySet<OrchestrationV2ProviderFailureClass> = new Set([
+  "usage_limit",
+  "permission_error",
+  "validation_error",
+  "content_refusal",
+]);
+
 const CONTINUATION_START_RETRY_DELAYS_MS = [60_000, 180_000];
 
 /** Backoff before restarting a continuation that failed to start, or undefined to let it fail. */
@@ -570,14 +579,8 @@ export function continuationStartRetryDelayMs(
   },
 ): number | undefined {
   if (!continuationFailedBeforePrompt(run, projection.providerTurns)) return;
-  // These fail the same way however often they start.
   const failureClass = latestRootProviderFailure(run, projection.turnItems)?.class;
-  if (
-    failureClass === "usage_limit" ||
-    failureClass === "permission_error" ||
-    failureClass === "validation_error"
-  )
-    return;
+  if (failureClass !== undefined && REPEATING_FAILURES.has(failureClass)) return;
   let failedStarts = 0;
   for (
     let current: OrchestrationV2Run | undefined = run;
@@ -632,15 +635,8 @@ export function delegatedDeliveryStartRetry(
   },
 ): DelegatedDeliveryStartRetryPlan | undefined {
   if (!delegatedDeliveryFailedBeforePrompt(deliveryRun, projection.providerTurns)) return;
-  // These fail the same way however often they start.
   const failureClass = latestRootProviderFailure(deliveryRun, projection.turnItems)?.class;
-  if (
-    failureClass === "usage_limit" ||
-    failureClass === "permission_error" ||
-    failureClass === "validation_error"
-  ) {
-    return;
-  }
+  if (failureClass !== undefined && REPEATING_FAILURES.has(failureClass)) return;
   const messageTaskIdsById = new Map<MessageId, ReadonlySet<NodeId>>();
   for (const message of projection.messages) {
     if (message.delegatedCompletion?.parentRunId === parentRunId) {
