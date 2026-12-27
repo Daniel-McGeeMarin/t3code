@@ -1912,7 +1912,7 @@ function TaskEmergencyRoom({ focus }: { focus: string | undefined }) {
       {...emergencyRoom(fleetEmergencies(servers), tasks.byId.values())}
       live={servers.some(({ status, board }) => status === "live" && !!board?.board)}
       focus={focus}
-      isFocused={({ task }, key) => task.incidentKey === key}
+      isFocused={({ task }, key) => task.incidentKey === key || task.id === key}
       renderRow={(entry, section, focused) => (
         <LiveEmergencyRow key={entry.task.id} entry={entry} section={section} focused={focused} />
       )}

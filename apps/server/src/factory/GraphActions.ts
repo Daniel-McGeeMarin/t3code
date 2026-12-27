@@ -921,6 +921,7 @@ export const make = Effect.fn("GraphActions.make")(function* (
       action === "resolve_override" ||
       action === "reply_task" ||
       action === "dismiss_emergency" ||
+      action === "alarm_action" ||
       action === "wake_task"
     ) {
       if (!factory) return yield* invalid("Factory is unavailable.");
@@ -940,12 +941,46 @@ export const make = Effect.fn("GraphActions.make")(function* (
           });
           break;
         }
-        case "dismiss_emergency":
-          yield* client.dismissEmergency(
-            input.taskId,
-            input.dismissed === undefined ? {} : { dismissed: input.dismissed },
-          );
+        case "dismiss_emergency": {
+          if (input.expectedGeneration !== undefined) {
+            const feed = yield* client.incident(input.taskId);
+            const current = feed.incidents?.[0];
+            if (!current || current.generation !== input.expectedGeneration) {
+              return yield* new FactoryError({
+                status: 409,
+                message: "This incident moved to a new generation. Refresh before acting.",
+              });
+            }
+          }
+          yield* client.dismissEmergency(input.taskId, {
+            ...(input.dismissed === undefined ? {} : { dismissed: input.dismissed }),
+            ...(input.expectedGeneration === undefined
+              ? {}
+              : { expected_generation: input.expectedGeneration }),
+          });
           break;
+        }
+        case "alarm_action": {
+          if (input.expectedGeneration !== undefined) {
+            const feed = yield* client.incident(input.taskId);
+            const current = feed.incidents?.[0];
+            if (!current || current.generation !== input.expectedGeneration) {
+              return yield* new FactoryError({
+                status: 409,
+                message: "This incident moved to a new generation. Refresh before acting.",
+              });
+            }
+          }
+          yield* client.alarmAction(input.taskId, {
+            action: input.alarmAction,
+            ...(input.minutes !== undefined ? { minutes: input.minutes } : {}),
+            ...(input.reason ? { reason: input.reason } : {}),
+            ...(input.expectedGeneration === undefined
+              ? {}
+              : { expected_generation: input.expectedGeneration }),
+          });
+          break;
+        }
         case "wake_task":
           yield* client.wakeTask(input.taskId, input.message ? { message: input.message } : {});
           break;

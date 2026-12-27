@@ -39,7 +39,6 @@ import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { currentChat } from "./factoryRun";
 import { IncidentFacts, IncidentFix, useIncidentLinks } from "./IncidentParts";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { TurnProgress } from "./FactoryTurns";
@@ -156,21 +155,18 @@ function Emergency({
   ringKeys: readonly string[];
   close: () => void;
 }) {
-  const gt = useGT();
   const navigation = useNavigation();
-  const chat = ringKeys[0] ? parseThreadKey(ringKeys[0]) : currentChat(task, environmentId);
-  const openChat = useOpenLinkedThread();
   const phase = emergencyPhaseLabel(task);
   return (
     <View className="gap-1 border-b border-border px-2 py-2">
       <Pressable
         accessibilityRole="button"
-        accessibilityHint={chat ? gt`Open chat` : gt`Open in Factory`}
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- Fork-specific Incident Command copy stays in English.
+        accessibilityHint="Open Incident Command"
         className="min-h-[44px] gap-2 active:opacity-60"
         onPress={() => {
           close();
-          if (chat) return openChat(chat);
-          navigation.navigate("TaskGraph", { environmentId, nodeId: task.id, explicit: true });
+          navigation.navigate("CustomerWatch", { incidentId: task.id });
         }}
       >
         <View className="flex-row items-center gap-2">

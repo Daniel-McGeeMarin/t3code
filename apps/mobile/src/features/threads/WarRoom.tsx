@@ -748,10 +748,10 @@ const emergencyRoomAtom = Atom.make((get) => {
   return emergencyRoom(fleetEmergencies(servers), factoryRuns(servers, page).tasks.values());
 });
 
-const pill = "overflow-hidden rounded-full px-2 py-0.5 text-[11px] font-t3-medium";
-const quietPill = "bg-secondary text-foreground-muted";
-const amberPill = "bg-adaptive-amber-700-300/15 text-adaptive-amber-700-300";
-const emeraldPill = "bg-adaptive-emerald-700-300/15 text-adaptive-emerald-700-300";
+export const pill = "overflow-hidden rounded-full px-2 py-0.5 text-[11px] font-t3-medium";
+export const quietPill = "bg-secondary text-foreground-muted";
+export const amberPill = "bg-adaptive-amber-700-300/15 text-adaptive-amber-700-300";
+export const emeraldPill = "bg-adaptive-emerald-700-300/15 text-adaptive-emerald-700-300";
 
 const alarmTone: Record<FactoryTaskSnapshot["alarmState"], string> = {
   none: "",

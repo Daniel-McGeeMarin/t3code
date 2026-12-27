@@ -61,7 +61,8 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collaps
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { toastManager } from "../ui/toast";
 import { IncidentFacts, useIncidentLinks } from "./IncidentParts";
-import { currentTurnChat, factoryTaskSearch } from "./TurnPillBar";
+import { openIncidentCommand } from "./navigation";
+import { factoryTaskSearch } from "./TurnPillBar";
 import { useSidebarMobile } from "../ui/sidebar";
 
 const chip =
@@ -157,7 +158,7 @@ export function EmergencyPill({
   /** Only a signed-in operator clears an alert. An agent has no way to. */
   canDismiss: boolean;
   busy: boolean;
-  /** Opens the chat of the turn working the emergency. */
+  /** Opens the emergency's incident command page. */
   onOpen: () => void;
   onOpenGraph?: (() => void) | undefined;
   onDismiss: () => Promise<boolean> | boolean | void;
@@ -177,7 +178,7 @@ export function EmergencyPill({
       <button
         type="button"
         data-emergency-open=""
-        aria-label={`Emergency: ${task.title}. Open its chat`}
+        aria-label={`Emergency: ${task.title}. Open incident command`}
         className={openEmergency}
         onClick={onOpen}
       >
@@ -308,13 +309,8 @@ function Emergency({
       canDismiss={canDismiss}
       busy={busy}
       onOpen={() => {
-        const ref = ringKeys[0]
-          ? parseThreadKey(ringKeys[0])
-          : currentTurnChat(task, environmentId);
-        // Before the first turn has a chat, the task itself is the nearest thing to open.
-        if (!ref) return openGraph();
         closeSidebar();
-        void router.navigate({ to: "/$environmentId/$threadId", params: ref });
+        void openIncidentCommand(router, task.id);
       }}
       onOpenGraph={openGraph}
       onDismiss={() => dismissEmergency(task.id)}

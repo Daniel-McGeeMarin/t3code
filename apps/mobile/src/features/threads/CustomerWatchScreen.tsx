@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { hasFactoryRoom } from "@t3tools/client-runtime/state/factory-board";
+import { fleetEmergencies, hasFactoryRoom } from "@t3tools/client-runtime/state/factory-board";
 import {
   findWatchItem,
   groupWatchByPhase,
@@ -18,13 +18,14 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useNowMinuteMs } from "../../lib/clock";
 import { focusEnvironment } from "../../state/focus";
+import { UnifiedIncidentCommand, useIncidentRoom } from "./UnifiedIncidentCommand";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { EmergencyRoom, WarRoomCard, WarRoomGroupLabel, WarRoomHealthPill } from "./WarRoom";
 
-export function CustomerWatchScreen({
-  route,
-}: StaticScreenProps<{ incident?: string } | undefined>) {
-  const incident = route.params?.incident;
+type CustomerWatchParams = { readonly incidentId?: string; readonly incident?: string } | undefined;
+
+export function CustomerWatchScreen({ route }: StaticScreenProps<CustomerWatchParams>) {
+  const incident = route.params?.incidentId ?? route.params?.incident;
   const gt = useGT();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -36,6 +37,13 @@ export function CustomerWatchScreen({
   const groups = groupWatchByPhase(all);
   const health = selectWatchHealth(servers);
   const factory = hasFactoryRoom(servers);
+  const requestedId = incident;
+  const room = useIncidentRoom(requestedId);
+  // The HUD keeps listing emergencies while Factory reconnects, so a tap still has to land on one.
+  const heldEmergency =
+    !factory &&
+    requestedId !== undefined &&
+    fleetEmergencies(servers).some(({ task }) => task.id === requestedId);
   const active = all.length - groups.closed.length;
   const [closedOverride, setClosedOverride] = useState<boolean | null>(null);
   // Closed incidents stay out of the way while anything is open.
@@ -45,7 +53,11 @@ export function CustomerWatchScreen({
   );
   return (
     <View className="flex-1 bg-screen">
-      <AppBar title={gt`War Room`} onBack={() => navigation.goBack()} />
+      <AppBar
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- Fork-specific Incident Command copy stays in English.
+        title={factory && room.status === "ready" ? "Incident Command" : gt`War Room`}
+        onBack={() => navigation.goBack()}
+      />
       <ScreenContent surface="canvas">
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
@@ -53,7 +65,15 @@ export function CustomerWatchScreen({
         >
           <View className="gap-5 p-4">
             {health ? <WarRoomHealthPill health={health} /> : null}
-            {factory ? (
+            {factory && room.status === "ready" ? (
+              <UnifiedIncidentCommand
+                room={room}
+                requestedId={requestedId}
+                request={route.params}
+              />
+            ) : factory && room.status === "loading" ? (
+              <Text className="text-sm text-foreground-muted">{gt`Loading incidents…`}</Text>
+            ) : factory || heldEmergency ? (
               <EmergencyRoom
                 focus={linked?.incident.id ?? incident}
                 focusTaskId={linked?.incident.nodeId}

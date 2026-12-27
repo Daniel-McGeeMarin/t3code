@@ -23,6 +23,7 @@ import {
   FactoryGraphResponse,
   FactorySearchTasksResult,
   FactoryGraphAction,
+  UnifiedIncidentFeed,
   incidentPhase,
   type FocusItem,
 } from "@t3tools/contracts/factory";
@@ -3985,6 +3986,7 @@ it.effect(
             return send({ ...running.task, autonomy: "human" });
           case "POST /v1/tasks/decide/reply":
           case "POST /v1/tasks/eng/dismiss-emergency":
+          case "POST /v1/tasks/eng/alarm":
           case "POST /v1/providers/main":
           case "POST /v1/founder-overrides/request/resolve":
           case "POST /v1/tasks/eng/wake":
@@ -4160,6 +4162,22 @@ it.effect(
           { action: "dismiss_emergency", taskId: "eng", dismissed: false },
           "tasks/eng/dismiss-emergency",
           { dismissed: false },
+        ],
+        [
+          {
+            action: "alarm_action",
+            taskId: "eng",
+            alarmAction: "snooze",
+            minutes: 15,
+            reason: "mitigating",
+          },
+          "tasks/eng/alarm",
+          { action: "snooze", minutes: 15, reason: "mitigating" },
+        ],
+        [
+          { action: "alarm_action", taskId: "eng", alarmAction: "cancel", reason: "silenced" },
+          "tasks/eng/alarm",
+          { action: "cancel", reason: "silenced" },
         ],
         [
           { action: "provider_action", providerId: "main", providerAction: "pause" },
@@ -4608,5 +4626,187 @@ it.effect(
       // The next strip MUST NOT receive the stale cached snapshot — it must read the new lineup size 5!
       const freshStrip = yield* ops.strip();
       expect(freshStrip.factoryBoard?.lineupSize).toBe(5);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "projects unified incident feeds and single-incident lookups from Factory /v1/incidents",
+  () =>
+    Effect.gen(function* () {
+      const decodeFeed = Schema.decodeUnknownEffect(UnifiedIncidentFeed);
+      const wireFeed = {
+        server_time: "2026-12-25T07:15:00Z",
+        production: {
+          status: "stalled",
+          observed_at: "2026-12-25T07:14:50Z",
+          source: "health-poller",
+          running_vms: 0,
+          queued_jobs: 572,
+          oldest_queue_wait_seconds: 380,
+          stalled_regions: ["us-east-1"],
+          slow_queries: [
+            { name: "claim_next_job", region: "us-east-1", duration_seconds: 21.5, count: 4 },
+          ],
+          replicas: [
+            { name: "prod-leader", role: "leader", version: "v1.9.2", ready: true },
+            { name: "prod-standby", role: "standby", version: "v1.9.1", ready: true },
+          ],
+          stale: false,
+          converged: false,
+        },
+        incidents: [
+          {
+            id: "task-lead-1",
+            title: "Regional job pickup stall",
+            incident_key: "platform:pickup:us-east-1",
+            generation: 2,
+            platform: true,
+            status: "stalled",
+            stage: "patching",
+            opened_at: "2026-12-25T07:09:00Z",
+            started_at: "2026-12-25T07:09:00Z",
+            contained_at: null,
+            recovered_at: null,
+            downtime_seconds: 360,
+            alarm_state: "firing",
+            ring_at: "2026-12-25T07:14:00Z",
+            emergency_dismissed_at: null,
+            regions: ["us-east-1"],
+            alert_count: 31,
+            affected_customers: [
+              {
+                customer: "Sample Org",
+                status: "stalled",
+                alert_count: 14,
+                first_seen_at: "2026-12-25T07:09:00Z",
+                last_seen_at: "2026-12-25T07:14:50Z",
+                detectors: [
+                  {
+                    detector: "pickup",
+                    region: "us-east-1",
+                    status: "stalled",
+                    alert_count: 14,
+                    first_seen_at: "2026-12-25T07:09:00Z",
+                    last_seen_at: "2026-12-25T07:14:50Z",
+                  },
+                ],
+              },
+            ],
+            coordination: {
+              commander: {
+                task_id: "task-lead-1",
+                title: "Regional job pickup stall",
+                state: "running",
+                active: true,
+                role: "emergency",
+                turn_id: "turn-1",
+                thread_id: "thread-cmd",
+                environment_id: environmentId,
+                model: { provider: "codex", model: "gpt-6.3-astra", service_tier: "priority" },
+                started_at: "2026-12-25T07:09:05Z",
+                ended_at: null,
+              },
+              supporting: [
+                {
+                  task_id: "task-absorbed-1",
+                  title: "Timeout spike",
+                  state: "done",
+                  active: false,
+                  role: "emergency",
+                  thread_id: "thread-abs",
+                  environment_id: environmentId,
+                  model: null,
+                  started_at: "2026-12-25T07:10:00Z",
+                  ended_at: "2026-12-25T07:10:40Z",
+                },
+              ],
+              fixes: [
+                {
+                  task_id: "task-fix-1",
+                  title: "Add composite index for job pickup",
+                  state: "running",
+                  active: true,
+                  role: "execute",
+                  thread_id: "thread-fix",
+                  environment_id: environmentId,
+                  model: { provider: "codex", model: "gpt-6.3-astra", service_tier: "priority" },
+                  started_at: "2026-12-25T07:11:00Z",
+                  ended_at: null,
+                  repo: "example/ci-base",
+                  stage: "patching",
+                  sev1_fast_path: true,
+                  review: "post_hoc",
+                  delivery: {
+                    phase: "ci_checks",
+                    pr_number: 748,
+                    pr_url: "https://github.com/example/ci-base/pull/748",
+                  },
+                  audit: null,
+                },
+              ],
+              active_fix_task_id: "task-fix-1",
+              edges: [
+                { from: "task-absorbed-1", to: "task-lead-1", kind: "absorbed_into" },
+                { from: "task-lead-1", to: "task-fix-1", kind: "repaired_by" },
+              ],
+            },
+          },
+        ],
+      };
+      const seenUrls: string[] = [];
+      const server = Context.get(
+        yield* Layer.build(NodeHttpServer.layerTest),
+        HttpServer.HttpServer,
+      );
+      yield* server.serve(
+        Effect.gen(function* () {
+          const req = yield* HttpServerRequest.HttpServerRequest;
+          seenUrls.push(`${req.method} ${req.url}`);
+          if (req.url.includes("/environments/") && req.url.endsWith("/reconcile"))
+            return HttpServerResponse.jsonUnsafe({
+              draining: false,
+              ownership_uncertain: false,
+              leases: [],
+            });
+          if (req.url.startsWith("/v1/incidents")) return HttpServerResponse.jsonUnsafe(wireFeed);
+          return HttpServerResponse.jsonUnsafe({}, { status: 404 });
+        }),
+      );
+      if (!NetAddress.isInetAddress(server.address)) return yield* Effect.die("No HTTP listener");
+      const url = "http://127.0.0.1:" + server.address.port;
+      const factory = yield* Authority.make(
+        new FactoryClient(url, "worker"),
+        environmentId,
+        1,
+        environmentId,
+        new FactoryClient(url, "operator"),
+      );
+      yield* factory.reconcile();
+      const { ops } = yield* setup.pipe(Effect.provideService(Authority.FactoryAuthority, factory));
+
+      const feed = yield* ops.incidents({ recentHours: 24, limit: 20 });
+      const decoded = yield* decodeFeed(feed);
+      expect(decoded.production.runningVms).toBe(0);
+      expect(decoded.production.converged).toBe(false);
+      expect(decoded.incidents).toHaveLength(1);
+      expect(decoded.incidents[0]?.coordination.activeFixTaskId).toBe("task-fix-1");
+      expect(decoded.incidents[0]?.coordination.fixes[0]?.delivery?.prNumber).toBe(748);
+
+      const single = yield* ops.incident("task-absorbed-1");
+      expect(single.incidents[0]?.id).toBe("task-lead-1");
+      expect(seenUrls).toContain("GET /v1/incidents?recent_hours=24&limit=20");
+      expect(seenUrls).toContain("GET /v1/incidents/task-absorbed-1");
+
+      // Generation-fenced alarm action rejects stale generations with 409 before hitting Pager.
+      const staleAlarm = yield* Effect.flip(
+        ops.graphAction({
+          environmentId,
+          action: "alarm_action",
+          taskId: "task-lead-1",
+          alarmAction: "cancel",
+          expectedGeneration: 1,
+        }),
+      );
+      expect(staleAlarm).toMatchObject({ status: 409 });
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
