@@ -65,6 +65,12 @@ export const layer = McpToolAccess.toLayer(
           return yield* service.listTasks(input).pipe(Effect.mapError(failure));
         }),
       ),
+      t3_factory_digest: McpToolAccess.actsAsCaller((input) =>
+        Effect.gen(function* () {
+          yield* caller("read");
+          return yield* service.digest(input).pipe(Effect.mapError(failure));
+        }),
+      ),
       t3_factory_task_inspect: McpToolAccess.actsAsCaller((input) =>
         Effect.gen(function* () {
           yield* caller("read");

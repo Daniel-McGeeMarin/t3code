@@ -1,6 +1,7 @@
 import {
   DecisionHits,
   FactoryCapsule,
+  FactoryDigest,
   FactoryGraphResponse,
   FactoryGraphReport,
   FactorySearchTasksResult,
@@ -413,6 +414,29 @@ export function createFocusEnvironmentAtoms<R, E>(
         ),
       ),
   });
+  const digestQuery = createEnvironmentQueryAtomFamily(runtime, {
+    label: "focus:digest",
+    staleTimeMs: 30_000,
+    refreshIntervalMs: 60_000,
+    refreshTrigger: ({ environmentId }) => graphRefresh(environmentId),
+    execute: ({
+      environmentId,
+      windowHours,
+    }: {
+      environmentId: EnvironmentId;
+      windowHours: number;
+    }) =>
+      requestFocus(`digest?window_hours=${windowHours}`, FactoryDigest).pipe(
+        Effect.filterOrFail(
+          (result) => result.environmentId === environmentId,
+          () =>
+            new FocusRequestError({
+              status: 409,
+              message: "The digest belongs to another server.",
+            }),
+        ),
+      ),
+  });
   const refreshBoardAndGraph = (
     registry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
@@ -468,6 +492,17 @@ export function createFocusEnvironmentAtoms<R, E>(
           environmentId,
           includeParked: input?.includeParked ?? true,
         },
+      }),
+    digest: ({
+      environmentId,
+      input,
+    }: {
+      environmentId: EnvironmentId;
+      input?: { windowHours?: number } | null;
+    }) =>
+      digestQuery({
+        environmentId,
+        input: { environmentId, windowHours: input?.windowHours ?? 24 },
       }),
     searchTasks: createEnvironmentQueryAtomFamily(runtime, {
       label: "focus:searchTasks",

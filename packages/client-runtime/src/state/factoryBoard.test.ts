@@ -28,7 +28,10 @@ import {
   fleetAllIncidents,
   fleetEmergencies,
   fleetIncidents,
+  fleetMessReports,
   fleetOverrides,
+  formatDigestItemManagerPrompt,
+  formatDigestManagerPrompt,
   groupRings,
   hasFactoryIncidentFeed,
   hasFactoryRoom,
@@ -43,6 +46,7 @@ import {
   incidentRoom,
   incidentSummary,
   incidentThreadKeys,
+  isParkablePlanTask,
   isReleasePaused,
   lineupHistoryStatus,
   overrideMutations,
@@ -883,4 +887,151 @@ describe("delivery projection helpers", () => {
       ["prod_live", false, true],
     ]);
   });
+});
+
+describe("messes", () => {
+  it("lists each mess once from a live server, ahead of paused releases", () => {
+    const mess = (id: string, patch: Partial<FactoryTaskSnapshot> = {}) =>
+      task(id, { state: "waiting_human", pauseKind: "mess_report", ...patch });
+    const paused = task("paused", {
+      state: "waiting_release",
+      delivery: { phase: "release_paused", releasePauseReason: "Canary failed" },
+    });
+    const both = mess("both", { whatBroke: "Writes fail", messSummary: "x", blastRadius: "EU" });
+    const alerts = fleetMessReports([
+      server(b, "stale", board({ messReports: [mess("both", { whatBroke: "Old" })] })),
+      server(b, "offline", board({ messReports: [mess("unreachable")] })),
+      server(
+        a,
+        "live",
+        board({
+          waitingRelease: [task("rolling", { state: "waiting_release" }), paused],
+          messReports: [both],
+          needsYou: [
+            both,
+            mess("asked", { humanQuestion: "Revert?" }),
+            task("plan", { state: "waiting_human", pauseKind: "plan_approval" }),
+          ],
+        }),
+      ),
+      server(b, "live", board({ needsYou: [mess("late", { messSummary: "Queue stuck" })] })),
+    ]);
+    expect(
+      alerts.map((row) => [row.environmentId, row.task.id, row.kind, row.summary, row.blastRadius]),
+    ).toEqual([
+      [a, "both", "mess_report", "Writes fail", "EU"],
+      [a, "asked", "mess_report", "Revert?", null],
+      [b, "late", "mess_report", "Queue stuck", null],
+      [a, "paused", "release_paused", "Canary failed", null],
+    ]);
+  });
+
+  it("parks only a waiting plan without an attached delivery or non-plan pause", () => {
+    const waiting = { state: "waiting_human", starterTurn: "execute" } as const;
+    expect(isParkablePlanTask({ ...waiting, starterTurn: "plan" })).toBe(true);
+    expect(
+      isParkablePlanTask({ ...waiting, starterTurn: "plan", pauseKind: "plan_approval" }),
+    ).toBe(true);
+    expect(isParkablePlanTask({ ...waiting, turns: [turn(2, "plan"), turn(1, "execute")] })).toBe(
+      true,
+    );
+    expect(
+      isParkablePlanTask({
+        ...waiting,
+        starterTurn: "plan",
+        turns: [turn(1, "plan"), turn(2, "execute")],
+      }),
+    ).toBe(false);
+    expect(
+      isParkablePlanTask({
+        ...waiting,
+        starterTurn: "plan",
+        pauseKind: "plan_approval",
+        prUrl: "https://github.com/acme/repo/pull/9",
+      }),
+    ).toBe(false);
+    expect(
+      isParkablePlanTask({
+        ...waiting,
+        starterTurn: "plan",
+        pauseKind: "plan_approval",
+        deliveryStage: "awaiting_review",
+      }),
+    ).toBe(false);
+    expect(
+      isParkablePlanTask({
+        ...waiting,
+        starterTurn: "plan",
+        pauseKind: "plan_approval",
+        factoryTask: { prUrl: "https://github.com/acme/repo/pull/9", prNumber: 9 },
+      }),
+    ).toBe(false);
+    expect(isParkablePlanTask({ state: "running", starterTurn: "plan" })).toBe(false);
+    expect(isParkablePlanTask({ ...waiting, starterTurn: "plan", pauseKind: "mess_report" })).toBe(
+      false,
+    );
+    expect(isParkablePlanTask({ ...waiting, starterTurn: "plan", pauseKind: "founder_gate" })).toBe(
+      false,
+    );
+  });
+});
+
+it("drafts digest questions that end where the person types", () => {
+  expect(formatDigestManagerPrompt({ windowHours: 24, plainText: "Shipped 2\n" })).toBe(
+    "Let's discuss this Factory digest (last 24h):\n\nShipped 2\n\nQuestion: ",
+  );
+  const shared = { title: "Restore pickup", repo: "acme/repo", threadId: null };
+  expect(
+    formatDigestItemManagerPrompt({
+      ...shared,
+      kind: "release_rollback",
+      taskId: null,
+      pauseKind: null,
+      whatBroke: null,
+      messSummary: "Canary failed",
+      blastRadius: "EU",
+      prNumber: 7,
+      prUrl: "https://example.com/pr/7",
+      occurredAt: stamp,
+    }),
+  ).toBe(
+    [
+      "Let's discuss this item from the Factory digest:",
+      "",
+      "Release rollback: Restore pickup",
+      "Repo: acme/repo",
+      "PR: #7 https://example.com/pr/7",
+      "What broke: Canary failed",
+      "Blast radius: EU",
+      "",
+      "Question: ",
+    ].join("\n"),
+  );
+  const finished = {
+    ...shared,
+    taskId: "t1",
+    lane: null,
+    priority: "p1",
+    doneAt: stamp,
+    turnsTotal: 2,
+  } as const;
+  expect(
+    formatDigestItemManagerPrompt({
+      ...finished,
+      doneOutcome: "merged",
+      mergedSha: null,
+      prNumber: null,
+      prUrl: null,
+      reviewRounds: 1,
+    }),
+  ).toBe(
+    "Let's discuss this item from the Factory digest:\n\nShipped: Restore pickup\nTask: t1\nRepo: acme/repo\nOutcome: Merged\n\nQuestion: ",
+  );
+  expect(
+    formatDigestItemManagerPrompt({
+      ...finished,
+      doneOutcome: "no_change",
+      doneReason: "Recovered",
+    }),
+  ).toContain("Completed: Restore pickup\nTask: t1\nRepo: acme/repo\nOutcome: No change\nReason: ");
 });

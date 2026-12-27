@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { parseThreadKey } from "@t3tools/client-runtime/state/entities";
@@ -8,6 +9,7 @@ import {
   emergencySummary,
   fleetEmergencies,
   fleetIncidents,
+  fleetMessReports,
   fleetOverrides,
   groupRings,
   hasFactoryIncidentFeed,
@@ -18,9 +20,12 @@ import {
   incidentThreadKeys,
   overrideMutations,
   taskThreadKeys,
+  turnThread,
   type FleetIncident,
+  type FleetMessAlert,
 } from "@t3tools/client-runtime/state/factory-board";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
+import { landmark } from "@t3tools/client-runtime/state/task-graph";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { FactoryFounderOverride, FactoryTaskSnapshot } from "@t3tools/contracts/factory";
@@ -161,7 +166,6 @@ function Emergency({
     <View className="gap-1 border-b border-border px-2 py-2">
       <Pressable
         accessibilityRole="button"
-        // oxlint-disable-next-line t3code/no-untranslated-copy -- Fork-specific Incident Command copy stays in English.
         accessibilityHint="Open Incident Command"
         className="min-h-[44px] gap-2 active:opacity-60"
         onPress={() => {
@@ -208,7 +212,6 @@ function Incident({
     <View className="gap-1 border-b border-border px-2 py-2">
       <Pressable
         accessibilityRole="button"
-        // oxlint-disable-next-line t3code/no-untranslated-copy -- Fork-specific Incident Command copy stays in English.
         accessibilityHint="Open Incident Command"
         className="min-h-[44px] gap-2 active:opacity-60"
         onPress={() => {
@@ -379,6 +382,120 @@ function Incidents({
   );
 }
 
+const messKindName: Record<FleetMessAlert["kind"], string> = {
+  mess_report: "Mess Report",
+  release_paused: "Release Paused",
+};
+
+/** Opens the chat of the turn that raised the alert, or its task before any turn has a chat. */
+function MessAlert({
+  alert,
+  row = false,
+  onOpen,
+}: {
+  alert: FleetMessAlert;
+  /** Sits in an expanded group, which already carries the tint. */
+  row?: boolean;
+  onOpen?: () => void;
+}) {
+  const navigation = useNavigation();
+  const openChat = useOpenLinkedThread();
+  const { environmentId, task, kind, summary, blastRadius } = alert;
+  const amber = kind === "release_paused";
+  const tint = amber ? "accent-adaptive-amber-700-300" : "accent-danger-foreground";
+  const title = `${landmark(task)} · ${messKindName[kind]}`;
+  const preview = summary?.trim() || blastRadius?.trim();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={[title, preview].filter(Boolean).join(". ")}
+      accessibilityHint="Opens the task’s chat"
+      className={cn(
+        "min-h-[44px] flex-row items-center gap-2 px-3 py-1.5 active:opacity-60",
+        row
+          ? "border-b border-border"
+          : amber
+            ? "rounded-xl bg-adaptive-amber-700-300/10"
+            : "rounded-xl bg-danger-foreground/10",
+      )}
+      onPress={() => {
+        onOpen?.();
+        const thread = turnThread(task, environmentId);
+        if (thread) openChat(thread);
+        else navigation.navigate("TaskGraph", { environmentId, nodeId: task.id, explicit: true });
+      }}
+    >
+      <SymbolView name="exclamationmark.triangle" size={17} tintColorClassName={tint} />
+      <View className="min-w-0 flex-1 gap-0.5">
+        <Text
+          numberOfLines={2}
+          className={cn(
+            "text-sm font-t3-bold",
+            amber ? "text-adaptive-amber-700-300" : "text-danger-foreground",
+          )}
+        >
+          {title}
+        </Text>
+        {preview ? (
+          <Text numberOfLines={2} className="text-xs">
+            {preview}
+          </Text>
+        ) : null}
+      </View>
+      <SymbolView name="chevron.right" size={14} tintColorClassName={tint} />
+    </Pressable>
+  );
+}
+
+/** Broken work and stalled rollouts: one alert opens directly, several fold into a group. */
+function MessStrip({ alerts }: { alerts: readonly FleetMessAlert[] }) {
+  const [expanded, setExpanded] = useState(false);
+  const [first] = alerts;
+  if (!first) return null;
+  if (alerts.length === 1) return <MessAlert alert={first} />;
+  const amber = alerts.every(({ kind }) => kind === "release_paused");
+  const label = alerts.every(({ kind }) => kind === "mess_report")
+    ? "Mess Reports"
+    : "Factory Alerts";
+  const tint = amber ? "accent-adaptive-amber-700-300" : "accent-danger-foreground";
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        className={cn(
+          "min-h-[44px] flex-row items-center gap-2 rounded-xl px-3 active:opacity-60",
+          amber ? "bg-adaptive-amber-700-300/10" : "bg-danger-foreground/10",
+        )}
+        onPress={() => setExpanded(!expanded)}
+      >
+        <SymbolView name="exclamationmark.triangle" size={17} tintColorClassName={tint} />
+        <Text
+          numberOfLines={1}
+          className={cn(
+            "min-w-0 flex-1 text-sm font-t3-bold",
+            amber ? "text-adaptive-amber-700-300" : "text-danger-foreground",
+          )}
+        >
+          {`${alerts.length} ${label}`}
+        </Text>
+        <SymbolView
+          name={expanded ? "chevron.down" : "chevron.right"}
+          size={14}
+          tintColorClassName={tint}
+        />
+      </Pressable>
+      {expanded ? (
+        <ScrollView className="max-h-64" nestedScrollEnabled>
+          {alerts.map((alert) => (
+            <MessAlert key={alert.task.id} row alert={alert} onOpen={() => setExpanded(false)} />
+          ))}
+        </ScrollView>
+      ) : null}
+    </View>
+  );
+}
+
 function Override({
   environmentId,
   override,
@@ -446,9 +563,10 @@ export function FactoryHud() {
   const emergencies = incidents ? [] : fleetEmergencies(servers);
   const hasEmergencies = (incidents ?? emergencies).length > 0 || rings.size > 0;
   const overrides = fleetOverrides(servers);
+  const messes = fleetMessReports(servers);
   const [showOverrides, setShowOverrides] = useState(false);
   if (showOverrides && !overrides.length) setShowOverrides(false);
-  if (!hasEmergencies && !overrides.length) return null;
+  if (!hasEmergencies && !overrides.length && !messes.length) return null;
   const approval = gt`Founder override`;
   return (
     <View className="gap-1 px-3 pb-1">
@@ -457,6 +575,7 @@ export function FactoryHud() {
       ) : (
         <Emergencies entries={emergencies} rings={rings} />
       )}
+      <MessStrip alerts={messes} />
       {overrides.length ? (
         <Pressable
           accessibilityRole="button"

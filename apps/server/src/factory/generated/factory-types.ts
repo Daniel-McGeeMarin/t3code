@@ -11,7 +11,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description Search engineering tasks. Trash is hidden unless state=trashed or include_trashed=true. Cursor is opaque and bound to filters. */
+    /** @description Search engineering tasks. Trash is hidden unless state=trashed or include_trashed=true. Stage-1 Glances are hidden unless include_telemetry=true. Cursor is opaque and bound to filters. */
     get: operations["listTasks"];
     put?: never;
     /**
@@ -424,7 +424,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description Read lineup history ordered by the most recent task or lineup change. Active lineup rows are hidden unless include_active=true. Trashed tasks remain available through their history rows. */
+    /** @description Read lineup history ordered by the most recent task or lineup change. Active lineup rows are hidden unless include_active=true. Trashed tasks remain available through their history rows. Stage-1 Glances never appear. */
     get: operations["getLineupHistory"];
     put?: never;
     post?: never;
@@ -475,7 +475,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description Hide trashed tasks and their edges unless include_trashed=true or state=trashed. Edges point from prerequisite to dependent. */
+    /** @description Hide trashed tasks and their edges unless include_trashed=true or state=trashed. Hide Stage-1 Glances and their edges unless include_telemetry=true. Edges point from prerequisite to dependent. */
     get: operations["getGraph"];
     put?: never;
     post?: never;
@@ -875,6 +875,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/autonomy/config": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations["getAutonomyConfig"];
+    /** @description Operators replace the kill switches and review caps. Changes take effect on the next claim, verdict or sweep, without a deploy. */
+    put: operations["setAutonomyConfig"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/digest": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description Finished work, open messes and where the time went, read from one snapshot. Stage-1 Glances appear only in glance_telemetry. */
+    get: operations["getDigest"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/providers": {
     parameters: {
       query?: never;
@@ -1019,7 +1053,7 @@ export interface paths {
     /** @description Reader, worker, operator, intake or producer. Newest first. */
     get: operations["listHotfixAudit"];
     put?: never;
-    /** @description Worker, operator, intake or producer. Append a hotfix record. */
+    /** @description Worker, operator, intake or producer. Append a hotfix record. A non-empty payload.event_id makes the append idempotent. An identical retry returns the original receipt, and a different body for the same event_id returns 409. Without one, every request appends a new record. */
     post: operations["appendHotfixAudit"];
     delete?: never;
     options?: never;
@@ -1207,7 +1241,7 @@ export interface components {
       lease: components["schemas"]["ClaimResponse"];
     };
     NewTask: {
-      /** @description Defaults to true when a starter role is provided. False keeps the task unstarted. */
+      /** @description Defaults to true when a starter role is provided or inferred. An auto task with a lane, brief and acceptance infers execute. False keeps the task unstarted. */
       auto_start?: boolean;
       starter_turn?: components["schemas"]["StarterRole"];
       wait_for?: components["schemas"]["WaitFor"];
@@ -1233,6 +1267,8 @@ export interface components {
       provenance?: {
         [key: string]: unknown;
       };
+      /** @description Defaults to autonomous_to_done for auto work and none otherwise. An explicit none also stops a later plan approval from granting it. Responses show the stored grant. Workers act on the claim's execution_grant. */
+      execution_grant?: components["schemas"]["ExecutionGrant"];
       /** @description The outage this task repairs. Defaults to the emergency named by provenance.incident_key. While that outage is uncontained the task runs on the emergency models and merges before its review, except in the hardening lane. */
       parent_emergency_task_id?: components["schemas"]["Text"];
     };
@@ -1363,6 +1399,7 @@ export interface components {
     TaskEdit: {
       /** @constant */
       emergency_phase?: "contained";
+      /** @description With a starter role, launches an unstarted task that has never run once its dependencies are satisfied. While both are set, an edit must leave autonomy, lane, brief and acceptance complete. */
       auto_start?: boolean;
       starter_turn?: components["schemas"]["StarterRole"];
       wait_for?: components["schemas"]["WaitFor"];
@@ -1374,6 +1411,7 @@ export interface components {
       brief?: components["schemas"]["Text"];
       acceptance?: components["schemas"]["Text"];
       project?: components["schemas"]["NullableText"];
+      execution_grant?: components["schemas"]["ExecutionGrant"];
       repo?: components["schemas"]["NullableText"];
       landmark?: components["schemas"]["NullableText"];
       lease_id?: components["schemas"]["NullableText"];
@@ -1730,6 +1768,8 @@ export interface components {
       lineup_size: components["schemas"]["LineupSize"];
       pool: components["schemas"]["Pool"];
       lanes: components["schemas"]["Capacities"];
+      /** @description The needsYou tasks that stopped on a mess_report. */
+      messReports?: components["schemas"]["V3Task"][];
       turnsWarnings?: components["schemas"]["V3Task"][];
       /** @description The board window plus every emergency and all non-terminal queue pins and lineup tasks. */
       tasks?: components["schemas"]["V3Task"][];
@@ -1870,6 +1910,16 @@ export interface components {
     TurnFields: {
       delivery?: components["schemas"]["DeliveryProjection"] | null;
       delivery_intent_id?: components["schemas"]["Text"];
+      /** @description Why the task waits for a person. Absent otherwise, and on tasks that were already waiting before pauses had a kind. */
+      pause_kind?: components["schemas"]["PauseKind"];
+      mess_summary?: string;
+      /** @description Same text as mess_summary. */
+      what_broke?: string;
+      blast_radius?: string;
+      /** @description The one extra review round was used since the last approval or redesign. */
+      review_round_extended?: boolean;
+      wait_deadline_checks?: components["schemas"]["Count"];
+      provider_recovery_attempts?: components["schemas"]["Count"];
       delivery_stage?: components["schemas"]["DeliveryStage"];
       review_round?: components["schemas"]["Count"];
       review_total_rounds?: components["schemas"]["Count"];
@@ -1961,6 +2011,130 @@ export interface components {
       turn_seq: components["schemas"]["Positive"];
       role: components["schemas"]["TurnRole"];
     };
+    /** @enum {string} */
+    ExecutionGrant: "none" | "autonomous_to_done";
+    /** @enum {string} */
+    RequestedPauseKind:
+      | "mess_report"
+      | "requested_checkin"
+      | "plan_approval"
+      | "customer_cost"
+      | "founder_gate"
+      | "blocked_external";
+    /** @enum {string} */
+    PauseKind:
+      | "mess_report"
+      | "requested_checkin"
+      | "plan_approval"
+      | "customer_cost"
+      | "founder_gate"
+      | "blocked_external"
+      | "untyped_legacy";
+    AutonomyConfig: {
+      /** @description Off makes every claim report execution_grant none. Stored grants stay. */
+      autonomous_runway_enabled: boolean;
+      /** @description Repair verdicts before a redesign. */
+      review_soft_cap: number;
+      /** @description The most repair verdicts even with an extension. At least review_soft_cap. */
+      review_hard_cap: number;
+      /** @description Off sends an overdue release wait straight to a person. */
+      wait_deadline_diagnostic_enabled: boolean;
+      /** @description Off sends exhausted provider retries straight to a person. */
+      provider_recovery_sleep_enabled: boolean;
+    };
+    DigestMess: {
+      /** @enum {string} */
+      kind: "mess_report" | "release_rollback" | "evict_main" | "emergency";
+      /** @description Null for a rollback that matches no Factory task. */
+      task_id: components["schemas"]["NullableText"];
+      title: components["schemas"]["Text"];
+      repo: components["schemas"]["NullableText"];
+      pause_kind: components["schemas"]["PauseKind"] | null;
+      what_broke: components["schemas"]["NullableText"];
+      mess_summary: components["schemas"]["NullableText"];
+      blast_radius: components["schemas"]["NullableText"];
+      thread_id: components["schemas"]["NullableText"];
+      pr_number: number | null;
+      pr_url: components["schemas"]["NullableText"];
+      occurred_at: components["schemas"]["Time"];
+    };
+    DigestShipped: {
+      task_id: components["schemas"]["Text"];
+      title: components["schemas"]["Text"];
+      repo: components["schemas"]["NullableText"];
+      lane: components["schemas"]["NullableText"];
+      priority: components["schemas"]["Priority"];
+      done_outcome: string;
+      merged_sha: components["schemas"]["NullableText"];
+      pr_number: number | null;
+      pr_url: components["schemas"]["NullableText"];
+      thread_id: components["schemas"]["NullableText"];
+      done_at: components["schemas"]["Time"];
+      turns_total: components["schemas"]["Count"];
+      review_rounds: components["schemas"]["Count"];
+    };
+    DigestOp: {
+      task_id: components["schemas"]["Text"];
+      title: components["schemas"]["Text"];
+      repo: components["schemas"]["NullableText"];
+      lane: components["schemas"]["NullableText"];
+      priority: components["schemas"]["Priority"];
+      done_outcome: string;
+      done_reason: components["schemas"]["NullableText"];
+      thread_id: components["schemas"]["NullableText"];
+      done_at: components["schemas"]["Time"];
+      turns_total: components["schemas"]["Count"];
+    };
+    /** @description Time inside the window from each task's first attempt or pause until it finished or was shelved. Time between finishing or shelving and a reopen is not tracked. The four buckets never overlap and add up to total_tracked_seconds. */
+    DigestFlow: {
+      active_seconds: components["schemas"]["Count"];
+      /** @description Pauses of kind plan_approval, requested_checkin, customer_cost, founder_gate or blocked_external. */
+      necessary_human_wait_seconds: components["schemas"]["Count"];
+      /** @description Pauses of kind mess_report or untyped_legacy. */
+      avoidable_human_wait_seconds: components["schemas"]["Count"];
+      /** @description Queued, sleeping or waiting for a release. */
+      other_wait_seconds: components["schemas"]["Count"];
+      total_tracked_seconds: components["schemas"]["Count"];
+      active_pct: number;
+      necessary_human_wait_pct: number;
+      avoidable_human_wait_pct: number;
+      other_wait_pct: number;
+      /** @description Pauses that overlap the window. */
+      human_pauses: {
+        necessary: components["schemas"]["Count"];
+        avoidable: components["schemas"]["Count"];
+        by_kind: {
+          mess_report: components["schemas"]["Count"];
+          requested_checkin: components["schemas"]["Count"];
+          plan_approval: components["schemas"]["Count"];
+          customer_cost: components["schemas"]["Count"];
+          founder_gate: components["schemas"]["Count"];
+          blocked_external: components["schemas"]["Count"];
+          untyped_legacy: components["schemas"]["Count"];
+        };
+      };
+    };
+    DigestResponse: {
+      generated_at: components["schemas"]["Time"];
+      window_hours: number;
+      window_start: components["schemas"]["Time"];
+      window_end: components["schemas"]["Time"];
+      /** @description Open mess reports and undismissed emergencies, plus rollbacks and reverts inside the window, newest first. */
+      messes_and_alerts: components["schemas"]["DigestMess"][];
+      /** @description Tasks finished with a merge inside the window, newest first. */
+      shipped: components["schemas"]["DigestShipped"][];
+      /** @description Tasks finished without a merge inside the window, newest first. */
+      completed_ops: components["schemas"]["DigestOp"][];
+      flow_efficiency: components["schemas"]["DigestFlow"];
+      /** @description Stage-1 Glances filed inside the window. escalated_count is the verdicts that found a real fault. */
+      glance_telemetry: {
+        count: components["schemas"]["Count"];
+        /** @description Median time to a verdict. Null if none finished. */
+        p50_seconds: number | null;
+        escalated_count: components["schemas"]["Count"];
+      };
+      plain_text: string;
+    };
     TurnLease: {
       turn: components["schemas"]["Turn"];
       task: components["schemas"]["V3Task"];
@@ -2044,10 +2218,23 @@ export interface components {
       question?: string | null;
       options?: components["schemas"]["Text"][];
       recommended?: components["schemas"]["NullableText"];
+      /** @description Why a needs_human ending needs a person. Older workers may omit it, which Factory records as untyped_legacy. */
+      pause_kind?: components["schemas"]["RequestedPauseKind"];
+      /** @description Alias of mess_summary for a mess_report. */
+      what_broke?: string;
+      mess_summary?: string;
+      blast_radius?: string;
+      /** @description On a repair verdict at review_soft_cap, asks for the one extra round instead of a redesign. Never passes review_hard_cap. */
+      extend_review_round?: boolean;
+      /** @description Required with extend_review_round. */
+      extension_reason?: string;
+      /** @description With ending wait, waits on tasks, or resumes the release wait of an already shipped delivery. Omit it to resume that wait unchanged. */
       wait_for?: components["schemas"]["WaitFor"];
     };
     TurnResult: {
       head_moved?: boolean;
+      /** @description The verdict was granted the one extra review round. */
+      review_extended?: boolean;
       /** @enum {unknown} */
       converted_to?: "redesign" | "escalate_human";
       task: components["schemas"]["V3Task"];
@@ -2058,6 +2245,10 @@ export interface components {
     TaskReply: {
       message: components["schemas"]["Text"];
       selected_option?: components["schemas"]["Text"];
+      /** @description An operator or live chat reply that approves a waiting plan grants autonomous_to_done, unless a person said none before. A worker credential cannot send autonomous_to_done. */
+      execution_grant?: components["schemas"]["ExecutionGrant"];
+      /** @description Same as execution_grant none. Cannot be combined with autonomous_to_done. */
+      revoke_execution_grant?: boolean;
       /**
        * @description Immediate claim preference. Queued replies always request thread reuse.
        * @default true
@@ -2662,9 +2853,22 @@ export interface components {
       question?: string | null;
       options?: components["schemas"]["Text"][];
       recommended?: components["schemas"]["NullableText"];
+      /** @description Why a needs_human ending needs a person. Older workers may omit it, which Factory records as untyped_legacy. */
+      pause_kind?: components["schemas"]["RequestedPauseKind"];
+      /** @description Alias of mess_summary for a mess_report. */
+      what_broke?: string;
+      mess_summary?: string;
+      blast_radius?: string;
+      /** @description On a repair verdict at review_soft_cap, asks for the one extra round instead of a redesign. Never passes review_hard_cap. */
+      extend_review_round?: boolean;
+      /** @description Required with extend_review_round. */
+      extension_reason?: string;
+      /** @description With ending wait, waits on tasks, or resumes the release wait of an already shipped delivery. Omit it to resume that wait unchanged. */
       wait_for?: components["schemas"]["WaitFor"];
-    } & (unknown & unknown & unknown);
+    } & (unknown & unknown & unknown & unknown);
     ClaimResponse: {
+      /** @description What this turn may do now. Always none while autonomous_runway_enabled is off, whatever grant the task stores. */
+      execution_grant?: components["schemas"]["ExecutionGrant"];
       /** @description This turn answers or repairs an uncontained outage. provider_chain holds only emergency models, available ones first. */
       sev1_fast_path?: boolean;
       review_policy?: components["schemas"]["ReviewPolicy"];
@@ -2800,6 +3004,8 @@ export interface components {
       actor?: string;
       reason?: string;
       payload?: {
+        event_id?: string | null;
+      } & {
         [key: string]: unknown;
       };
     };
@@ -3043,6 +3249,10 @@ export interface components {
     State: components["schemas"]["State"];
     /** @description Include recycle-bin tasks in list and graph projections. */
     IncludeTrashed: boolean;
+    /** @description Include Stage-1 Glance tasks in list and graph projections. */
+    IncludeTelemetry: boolean;
+    /** @description Alias of include_telemetry. Either one set to true includes Glances. */
+    IncludeGlance: boolean;
     /** @description Include tasks that are currently in the lineup. */
     IncludeActive: boolean;
     Limit: number;
@@ -3067,6 +3277,10 @@ export interface operations {
         state?: components["parameters"]["State"];
         /** @description Include recycle-bin tasks in list and graph projections. */
         include_trashed?: components["parameters"]["IncludeTrashed"];
+        /** @description Include Stage-1 Glance tasks in list and graph projections. */
+        include_telemetry?: components["parameters"]["IncludeTelemetry"];
+        /** @description Alias of include_telemetry. Either one set to true includes Glances. */
+        include_glance?: components["parameters"]["IncludeGlance"];
         lane?: components["parameters"]["LaneFilter"];
         emergency?: boolean;
         repo?: components["schemas"]["Text"];
@@ -3809,6 +4023,10 @@ export interface operations {
         lane?: components["parameters"]["LaneFilter"];
         /** @description Include recycle-bin tasks in list and graph projections. */
         include_trashed?: components["parameters"]["IncludeTrashed"];
+        /** @description Include Stage-1 Glance tasks in list and graph projections. */
+        include_telemetry?: components["parameters"]["IncludeTelemetry"];
+        /** @description Alias of include_telemetry. Either one set to true includes Glances. */
+        include_glance?: components["parameters"]["IncludeGlance"];
         emergency?: boolean;
         repo?: components["schemas"]["Text"];
         limit?: components["parameters"]["Limit"];
@@ -4450,6 +4668,75 @@ export interface operations {
       default: components["responses"]["Error"];
     };
   };
+  getAutonomyConfig: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Current autonomy policy. Defaults apply if none was saved. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AutonomyConfig"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  setAutonomyConfig: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AutonomyConfig"];
+      };
+    };
+    responses: {
+      /** @description Updated autonomy policy */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AutonomyConfig"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  getDigest: {
+    parameters: {
+      query?: {
+        window_hours?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The digest, structured and as plain text */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DigestResponse"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
   listProviders: {
     parameters: {
       query?: never;
@@ -4739,6 +5026,7 @@ export interface operations {
           "application/json": components["schemas"]["HotfixReceipt"];
         };
       };
+      409: components["responses"]["Error"];
       default: components["responses"]["Error"];
     };
   };

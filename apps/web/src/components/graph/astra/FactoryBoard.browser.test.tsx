@@ -203,6 +203,7 @@ it("restores a task from the Factory recycle bin", async () => {
     onPick: vi.fn(),
     onOpenChat: vi.fn(),
     onOpenManager: vi.fn(),
+    onAskManager: vi.fn(),
     onClose: vi.fn(),
   } satisfies Pick<AstraGraphViewProps, "data" | "index" | "readOnly" | "commands"> &
     Partial<AstraGraphViewProps>;
@@ -406,6 +407,44 @@ it("shows the question without letting a read-only viewer answer it", async () =
   await expect.element(screen.getByRole("button", { name: "Park" })).toBeDisabled();
   await expect.element(screen.getByRole("textbox")).not.toBeInTheDocument();
   expect(submit).not.toHaveBeenCalled();
+});
+
+it("parks a waiting plan, and shows a mess report's damage with no way to park it", async () => {
+  const { submit, commands: graphCommands } = commands();
+  const plan = {
+    ...raised,
+    starterTurn: "plan",
+    deliveryStage: null,
+    humanOptions: [],
+    pauseKind: "plan_approval",
+  } as const;
+  await using screen = await render(<NeedsYouCard node={plan} commands={graphCommands} />);
+  const park = screen.getByRole("button", { name: "Park plan" });
+  await userEvent.click(park);
+  expect(submit).toHaveBeenCalledExactlyOnceWith({
+    environmentId,
+    nodeId: "raised",
+    action: "park",
+    expectedRevision: 7,
+  });
+
+  await screen.rerender(
+    <NeedsYouCard
+      node={{
+        ...plan,
+        pauseKind: "mess_report",
+        whatBroke: "Writes fail",
+        blastRadius: "One repo",
+      }}
+      commands={graphCommands}
+    />,
+  );
+  await expect.element(screen.getByText("Mess Report")).toBeVisible();
+  await expect.element(screen.getByText("Writes fail")).toBeVisible();
+  await expect.element(screen.getByText("One repo")).toBeVisible();
+  await expect.element(park).not.toBeInTheDocument();
+  await screen.rerender(<NeedsYouCard node={plan} commands={commands(true).commands} />);
+  await expect.element(park).not.toBeInTheDocument();
 });
 
 it("keeps an emergency on the HUD until a person dismisses it, whatever the task says", async () => {

@@ -109,12 +109,12 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   const stageStore = yield* ThreadStages.make;
   const lock = yield* Semaphore.make(1);
   const settings = yield* ServerSettingsService;
-  const loadSnapshot = Effect.gen(function* () {
+  const loadSnapshot = Effect.fnUntraced(function* (includeTelemetry: boolean) {
     const source: Source = factory
       ? yield* Effect.all(
           [
             load(io).pipe(Effect.orElseSucceed((): Source => ({ ok: true, nodes: [], edges: [] }))),
-            FactoryProjection.read(factory.client, environmentId).pipe(
+            FactoryProjection.read(factory.client, environmentId, { includeTelemetry }).pipe(
               Effect.provideService(SqlClient.SqlClient, sql),
             ),
           ],
@@ -130,57 +130,62 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       pinnedIds: new Set(remoteLineup?.queue_pinned ?? source.factory?.board?.queue_pinned),
     };
   });
-  type SnapshotValue = Effect.Success<typeof loadSnapshot>;
-  type SnapshotError = Effect.Error<typeof loadSnapshot>;
+  type SnapshotValue = Effect.Success<ReturnType<typeof loadSnapshot>>;
+  type SnapshotError = Effect.Error<ReturnType<typeof loadSnapshot>>;
   // Generation-fenced TTL cache: an invalidation detaches any in-flight load so
   // pre-mutation reads cannot satisfy post-mutation polls or repopulate the cache.
   let snapshotGeneration = 0;
-  let cachedSnapshot: {
-    readonly generation: number;
-    readonly expiresAt: number;
-    readonly value: SnapshotValue;
-  } | null = null;
-  let inflightSnapshot: {
-    readonly generation: number;
-    readonly deferred: Deferred.Deferred<SnapshotValue, SnapshotError>;
-  } | null = null;
+  interface SnapshotSlot {
+    readonly includeTelemetry: boolean;
+    cached: {
+      readonly generation: number;
+      readonly expiresAt: number;
+      readonly value: SnapshotValue;
+    } | null;
+    inflight: {
+      readonly generation: number;
+      readonly deferred: Deferred.Deferred<SnapshotValue, SnapshotError>;
+    } | null;
+  }
+  const workSlot: SnapshotSlot = { includeTelemetry: false, cached: null, inflight: null };
+  // Glances stay out of the shared snapshot, so only a search that asks for them can list one.
+  const telemetrySlot: SnapshotSlot = { includeTelemetry: true, cached: null, inflight: null };
   const clear = Effect.sync(() => {
     snapshotGeneration += 1;
-    cachedSnapshot = null;
-    inflightSnapshot = null;
+    for (const slot of [workSlot, telemetrySlot]) {
+      slot.cached = null;
+      slot.inflight = null;
+    }
   });
-  const snapshot: Effect.Effect<SnapshotValue, SnapshotError> = Effect.suspend(() =>
-    Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis;
-      if (
-        cachedSnapshot &&
-        cachedSnapshot.generation === snapshotGeneration &&
-        now < cachedSnapshot.expiresAt
-      ) {
-        return cachedSnapshot.value;
-      }
-      const existing = inflightSnapshot;
-      if (existing && existing.generation === snapshotGeneration) {
-        return yield* Deferred.await(existing.deferred);
-      }
-      const generation = snapshotGeneration;
-      const deferred = yield* Deferred.make<SnapshotValue, SnapshotError>();
-      const flight = { generation, deferred };
-      inflightSnapshot = flight;
-      return yield* Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          const exit = yield* Effect.exit(restore(loadSnapshot));
-          const completedAt = yield* Clock.currentTimeMillis;
-          if (inflightSnapshot === flight) inflightSnapshot = null;
-          if (exit._tag === "Success" && generation === snapshotGeneration) {
-            cachedSnapshot = { generation, expiresAt: completedAt + 15_000, value: exit.value };
-          }
-          yield* Deferred.done(deferred, exit);
-          return yield* exit;
-        }),
-      );
-    }),
-  );
+  const readSnapshot = Effect.fn("FactoryGraph.snapshot")(function* (
+    slot: SnapshotSlot,
+  ): Effect.fn.Return<SnapshotValue, SnapshotError> {
+    const now = yield* Clock.currentTimeMillis;
+    const { cached, inflight: existing } = slot;
+    if (cached && cached.generation === snapshotGeneration && now < cached.expiresAt) {
+      return cached.value;
+    }
+    if (existing && existing.generation === snapshotGeneration) {
+      return yield* Deferred.await(existing.deferred);
+    }
+    const generation = snapshotGeneration;
+    const deferred = yield* Deferred.make<SnapshotValue, SnapshotError>();
+    const flight = { generation, deferred };
+    slot.inflight = flight;
+    return yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const exit = yield* Effect.exit(restore(loadSnapshot(slot.includeTelemetry)));
+        const completedAt = yield* Clock.currentTimeMillis;
+        if (slot.inflight === flight) slot.inflight = null;
+        if (exit._tag === "Success" && generation === snapshotGeneration) {
+          slot.cached = { generation, expiresAt: completedAt + 15_000, value: exit.value };
+        }
+        yield* Deferred.done(deferred, exit);
+        return yield* exit;
+      }),
+    );
+  });
+  const snapshot = readSnapshot(workSlot);
   const lineup = Effect.fn("FactoryGraph.lineup")(
     function* (
       change: ((current: FactoryRosterSettings) => FactoryRosterSettings | string) | undefined,
@@ -543,7 +548,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       ? { ok: true, nodes: page.items, edges: [] }
       : !factory && status === "done" && !offset && (cursor || limit !== 50)
         ? yield* load(io, [], cursor, limit)
-        : yield* snapshot;
+        : yield* factory && input.includeTelemetry ? readSnapshot(telemetrySlot) : snapshot;
     const view = yield* enrich(source, true, true);
     const nodes = [...view.nodes, ...view.completedNodes];
     if (page) {

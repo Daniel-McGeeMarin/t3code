@@ -18,7 +18,9 @@ import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 
 export type FactoryRun = Pick<FactoryTaskSnapshot, "id" | "title"> &
-  Partial<Omit<FactoryTaskSnapshot, "revision" | "priority">>;
+  Partial<Omit<FactoryTaskSnapshot, "revision" | "priority">> & {
+    readonly revision?: FactoryGraphNode["revision"];
+  };
 
 export function nodeRun(node: FactoryGraphNode): FactoryRun | null {
   if (node.domain === "personal") return null;

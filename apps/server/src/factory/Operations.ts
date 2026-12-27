@@ -438,6 +438,12 @@ export const make = Effect.gen(function* () {
     const feed = yield* factory.client.incident(incidentId);
     return FactoryProjection.projectIncidentFeed(feed, environmentId);
   });
+  const digest = Effect.fn("Focus.digest")(function* (windowHours?: number) {
+    if (!factory)
+      return yield* new FactoryError({ status: 404, message: "Factory is unavailable." });
+    const wire = yield* factory.client.digest(windowHours);
+    return FactoryProjection.projectDigest(wire, environmentId);
+  });
   return {
     strip,
     clear: dependencyGraph.clear,
@@ -447,6 +453,7 @@ export const make = Effect.gen(function* () {
     graphAction,
     incidents,
     incident,
+    digest,
     lineup: dependencyGraph.lineup,
     interveneTask: dependencyGraph.interveneTask,
     linkedTaskId: dependencyGraph.linkedTaskId,

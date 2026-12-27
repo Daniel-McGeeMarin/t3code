@@ -18,6 +18,7 @@ export const factoryHistoryLabels = {
   factoryLogs: "Factory logs",
   searchFactoryLogs: "Search factory logs",
   filterFactoryLogs: "Filter factory logs",
+  telemetryGlances: "Telemetry / Glances",
   noTasksMatch: "No Factory tasks match.",
   openInFactory: "Open in Factory",
   showMore: "Show more",

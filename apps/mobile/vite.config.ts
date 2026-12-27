@@ -12,6 +12,8 @@ const reactTests = [
   "src/features/threads/FactoryTurns.test.tsx",
   "src/features/threads/FactoryManagerSlot.test.tsx",
   "src/features/threads/FactoryHistoryShelves.test.tsx",
+  "src/features/threads/FactoryHud.test.tsx",
+  "src/features/threads/FactoryDigestView.test.tsx",
   "src/features/threads/useFactoryRoster.test.tsx",
   "src/features/threads/useFactoryManager.test.tsx",
   "src/features/threads/useThreadDecision.test.tsx",

@@ -3883,6 +3883,19 @@ it.effect(
         id: "intake",
         task: { ...triage.task, id: "intake", state: "unstarted" },
       };
+      const glance = { ...done, id: "glance", task: { ...done.task, id: "glance" } };
+      const digest = {
+        generated_at: time,
+        window_hours: 48,
+        window_start: time,
+        window_end: time,
+        messes_and_alerts: [],
+        shipped: [],
+        completed_ops: [],
+        flow_efficiency: { human_pauses: { by_kind: {} } },
+        glance_telemetry: { count: 1, p50_seconds: null, escalated_count: 0 },
+        plain_text: "Quiet day",
+      };
       const lanes = [{ lane: "repair", occupied: 1, capacity: 4, runnable: 2 }];
       const requests: { path: string; auth?: string | undefined; body: unknown }[] = [];
       let offline = false;
@@ -3912,6 +3925,12 @@ it.effect(
               edges: [],
               nextCursor: null,
             });
+          case "GET /v1/graph?include_trashed=true&include_telemetry=true":
+            return send({ nodes: [running], completedNodes: [], edges: [], nextCursor: "glances" });
+          case "GET /v1/graph?cursor=glances&limit=500&include_trashed=true&include_telemetry=true":
+            return send({ nodes: [], completedNodes: [done, glance], edges: [], nextCursor: null });
+          case "GET /v1/digest?window_hours=48":
+            return send(digest);
           case "GET /v1/board":
             if (offline) return send({}, { status: 503 });
             return send({
@@ -4131,6 +4150,26 @@ it.effect(
       expect(requests.filter((r) => r.path === "GET /v1/ops/pipeline-health")).toHaveLength(1);
       expect(requests).toHaveLength(7);
       expect(requests.every((r) => r.auth === "Bearer worker")).toBe(true);
+      const finished = (includeTelemetry?: boolean) =>
+        ops
+          .searchTasks({
+            environmentId,
+            domain: "factory",
+            status: "done",
+            ...(includeTelemetry === undefined ? {} : { includeTelemetry }),
+          })
+          .pipe(Effect.map(({ items }) => items.map((n) => n.id)));
+      expect(yield* finished(true)).toEqual(["glance", "past"]);
+      // A telemetry search must not leak Glances into the snapshot every other view shares.
+      expect(yield* finished()).toEqual(["past-new", "past"]);
+      expect(yield* finished(false)).toEqual(["past-new", "past"]);
+      expect((yield* ops.graph(true)).completedNodes.map((n) => n.id)).not.toContain("glance");
+      expect(yield* ops.digest(48)).toMatchObject({
+        environmentId,
+        windowHours: 48,
+        glanceTelemetry: { count: 1, p50Seconds: null },
+        plainText: "Quiet day",
+      });
       const decode = Schema.decodeUnknownEffect(FactoryGraphAction);
       const change = {
         environmentId,

@@ -141,8 +141,12 @@ export type RosterUpdate = {
   queue_pinned?: string[];
   lineup_size?: number;
 };
-export type Board = Omit<API["Board"], Buckets | "founderOverrides" | "tasks" | "lineup"> &
+export type Board = Omit<
+  API["Board"],
+  Buckets | "messReports" | "founderOverrides" | "tasks" | "lineup"
+> &
   Record<Buckets, Task[]> & {
+    messReports?: Task[];
     lineup: API["Lineup"] & {
       queue_pinned?: string[];
       lineup_size?: number;
@@ -412,6 +416,13 @@ export class FactoryClient {
   dismissEmergency(task: string, body: { dismissed?: boolean; expected_generation?: number } = {}) {
     return this.request<Wire["DismissResponse"]>(`tasks/${id(task)}/dismiss-emergency`, body);
   }
+  /** The v3 operator route. */
+  dismissEmergencyOperator(
+    task: string,
+    body: { dismissed?: boolean; expected_generation?: number } = {},
+  ) {
+    return this.request<Wire["DismissResponse"]>(`tasks/${id(task)}/emergency/dismiss`, body);
+  }
   createFounderOverride(body: Override) {
     return this.request<OverrideResult>("founder-overrides", body);
   }
@@ -463,7 +474,7 @@ export class FactoryClient {
     includeTrashed = false,
     params: Pick<
       NonNullable<operations["getGraph"]["parameters"]["query"]>,
-      "state" | "lane" | "emergency" | "repo"
+      "state" | "lane" | "emergency" | "repo" | "include_telemetry"
     > = {},
   ) {
     const query = new URLSearchParams();
@@ -482,6 +493,11 @@ export class FactoryClient {
   }
   productionHealth() {
     return this.request<ProductionHealthWire>("ops/production-health");
+  }
+  digest(windowHours?: number) {
+    return this.request<Wire["DigestResponse"]>(
+      "digest" + (windowHours === undefined ? "" : `?window_hours=${windowHours}`),
+    );
   }
   health() {
     return this.request<Wire["Health"]>("health/factory");

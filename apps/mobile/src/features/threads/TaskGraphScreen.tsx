@@ -5,7 +5,8 @@ import {
   usePreventRemove,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { fleetMessReports } from "@t3tools/client-runtime/state/factory-board";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import { focusTime, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
@@ -44,7 +45,8 @@ import {
 } from "@t3tools/client-runtime/state/task-graph";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { taskDomain, type FactoryGraphAction, type TaskDomain } from "@t3tools/contracts/factory";
-import { type EnvironmentId, type ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
+import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT, useMessages } from "gt-react-native";
 import { rankTaskPickerItems } from "@t3tools/shared/factorySearch";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -71,10 +73,12 @@ import {
   type FlowFilter,
 } from "./taskGraphFlow";
 import { currentChat, needsRunDetail, nodeRun, runLabel, showTaskStatus } from "./factoryRun";
+import { FactoryDigestView } from "./FactoryDigestView";
 import { FactoryTaskDetails, TurnProgress } from "./FactoryTurns";
 import { OwnerBadge, useOwnerLabel, useProgressDetail } from "./TaskGraphOwnership";
 import { Chip, TaskGraphTimeline, type Creation, type GraphActions } from "./TaskGraphTimeline";
 import { autonomyAction, taskAutonomy, taskOwner } from "./taskOwnership";
+import { useFactoryManager } from "./useFactoryManager";
 import { useFactoryLineup } from "./useFactoryRoster";
 import { FactorySearchExcerptLine, SearchHighlight } from "./factory-search-match";
 import { factorySearchExcerpt } from "./factoryHistory";
@@ -96,6 +100,51 @@ type GraphTarget = {
   readonly nodeId?: string;
 };
 type Actions = GraphActions;
+
+/** The digest, with its questions drafted into the Factory Manager chat. */
+function DigestPane({
+  environmentId,
+  openThread,
+}: {
+  environmentId: EnvironmentId;
+  openThread: (ref: ScopedThreadRef) => void;
+}) {
+  const manager = useFactoryManager(environmentId);
+  const canOperate = useEnvironmentScope(
+    manager.environmentId ?? environmentId,
+    AuthOrchestrationOperateScope,
+  );
+  const { slot } = manager;
+  const pasteAndOpen = (ref: ScopedThreadRef, draft: string) => {
+    const key = scopedThreadKey(ref);
+    const existing = getComposerDraftSnapshot(key).text;
+    setComposerDraftText(key, existing.trim() ? `${existing.trimEnd()}\n\n${draft}` : draft);
+    openThread(ref);
+  };
+  return (
+    <FactoryDigestView
+      environmentId={environmentId}
+      // A slot still loading may hold a chat, so asking waits instead of replacing it.
+      askBusy={slot.state === "loading" || manager.busy}
+      askDisabled={slot.state === "empty" && (!canOperate || manager.environmentId === null)}
+      onAskManager={(draft) => {
+        if (slot.state === "occupied")
+          pasteAndOpen(scopeThreadRef(slot.thread.environmentId, slot.thread.id), draft);
+        else if (slot.state === "empty")
+          void manager.createAndSlotFactoryManager((created) =>
+            pasteAndOpen(
+              scopeThreadRef(
+                EnvironmentId.make(created.environmentId),
+                ThreadId.make(created.threadId),
+              ),
+              draft,
+            ),
+          );
+      }}
+      onOpenThread={openThread}
+    />
+  );
+}
 
 export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const gt = useGT();
@@ -119,6 +168,7 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const [creation, setCreation] = useState<Creation | null>(null);
   const [filter, setFilter] = useState<FlowFilter>(initialGraphFilter);
   const [intake, setIntake] = useState(false);
+  const [digestOpen, setDigestOpen] = useState(false);
   const openThread = useOpenLinkedThread();
   const base = query.data;
   const summary =
@@ -176,10 +226,23 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const back = () => {
     if (creation) setCreation(null);
     else if (selected) setSelected(null);
+    else if (digestOpen) setDigestOpen(false);
     else if (intake) setIntake(false);
     else if (navigation.canGoBack()) navigation.goBack();
   };
-  usePreventRemove(!!(creation || selected || intake), back);
+  // Opening the chat below this screen pops it, which is a link and not a step back.
+  const leaving = useRef(false);
+  usePreventRemove(!!(creation || selected || digestOpen || intake), ({ data }) => {
+    if (leaving.current) navigation.dispatch(data.action);
+    else back();
+  });
+  const openChat = (ref: ScopedThreadRef) => {
+    // A new chat can finish starting after the user has moved on.
+    if (!navigation.isFocused()) return;
+    leaving.current = true;
+    openThread(ref);
+    leaving.current = false;
+  };
   const lineup = useFactoryLineup(environmentId);
   const actions: Actions = {
     environmentId,
@@ -199,7 +262,7 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
       const key = scopedThreadKey(ref);
       if (draft && isComposerDraftEmpty(getComposerDraftSnapshot(key)))
         setComposerDraftText(key, draft);
-      if (navigation.isFocused()) openThread(ref);
+      openChat(ref);
     },
     submit: async (input) => {
       if (inFlight.current || readOnly || input.environmentId !== environmentId) return null;
@@ -234,15 +297,17 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
         : gt`Add follow-up`
     : task
       ? gt`Task details`
-      : intake
-        ? gt`Intake`
-        : gt`Factory`;
+      : digestOpen
+        ? "Daily Digest"
+        : intake
+          ? gt`Intake`
+          : gt`Factory`;
   return (
     <View className="flex-1 bg-screen">
       <AppBar
         title={label}
         subtitle={labels.get(environmentId)}
-        guardBack={!!(selected || creation || intake)}
+        guardBack={!!(selected || creation || digestOpen || intake)}
         onBack={back}
       />
       <ScreenContent surface="canvas">
@@ -301,6 +366,8 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
                 index={index}
                 nesting={nestedSubtasks(index, filter)}
               />
+            ) : digestOpen ? (
+              <DigestPane environmentId={environmentId} openThread={openChat} />
             ) : intake ? (
               <Body>
                 <Text className="text-sm text-foreground-muted">
@@ -308,15 +375,17 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
                     ? gt`Plan Triage sorts incoming tasks and handoffs in Factory.`
                     : gt`Nothing waiting for triage.`}
                 </Text>
-                <Button
-                  label={gt`Run Plan Triage`}
-                  tone="primary"
-                  fullWidth
-                  disabled={!data.intakeCount || actions.disabled}
-                  onPress={() =>
-                    void actions.submit({ action: "triage", environmentId, requestId: uuidv4() })
-                  }
-                />
+                {data.intakeCount > 0 ? (
+                  <Button
+                    label={gt`Run Plan Triage`}
+                    tone="primary"
+                    fullWidth
+                    disabled={actions.disabled}
+                    onPress={() =>
+                      void actions.submit({ action: "triage", environmentId, requestId: uuidv4() })
+                    }
+                  />
+                ) : null}
                 {data.nodes
                   .filter((n) => n.triageState === "intake")
                   .map((n) => (
@@ -337,6 +406,11 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
                   more: searchPage.more,
                 }}
                 onIntake={() => setIntake(true)}
+                onDigest={() => setDigestOpen(true)}
+                digestAlert={
+                  fleetMessReports(servers.filter((s) => s.environmentId === environmentId))[0]
+                    ?.kind ?? null
+                }
                 onRefresh={query.refresh}
                 refreshing={query.isPending}
                 machines={servers.map((s) => ({

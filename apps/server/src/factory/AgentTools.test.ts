@@ -627,3 +627,207 @@ it.effect.each([
     expect(yield* lease).toMatchObject([{ state: "stopped" }]);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
+
+it("requires typed, complete and unambiguous turn endings, tasks and interventions", () => {
+  const ends = Schema.is(AgentTools.TurnEndInput);
+  const paused = { ending: "needs_human", question: "Roll back?" };
+  expect(ends(paused)).toBe(true);
+  expect(
+    ends({ ...paused, pause_kind: "mess_report", what_broke: "Writes", blast_radius: "acme/repo" }),
+  ).toBe(true);
+  expect(ends({ ...paused, pause_kind: "untyped_legacy" })).toBe(false);
+
+  const finding = { file: "src/check.ts", line: 3, repro: "Run checks", fix_plan: "Restore guard" };
+  const repair = { ending: "repair", finding };
+  expect(ends({ ...repair, extend_review_round: true })).toBe(false);
+  expect(ends({ ...repair, extend_review_round: true, extension_reason: "One fix" })).toBe(true);
+  expect(ends({ ...repair, review_extension_reason: "One fix" })).toBe(true);
+  expect(ends({ ...repair, extension_reason: "One", review_extension_reason: "Two" })).toBe(false);
+
+  const creates = Schema.is(AgentTools.TaskCreateInput);
+  const task = { title: "Fix", brief: "Fix pickup" };
+  const auto = { ...task, autonomy: "auto" };
+  const ready = { ...auto, lane: "repair", acceptance: "Pickup works" };
+  expect(creates(ready)).toBe(true);
+  expect(creates({ ...task, autonomy: "human" })).toBe(true);
+  expect(creates({ ...auto, lane: "repair" })).toBe(false);
+  expect(creates({ ...auto, acceptance: "Pickup works" })).toBe(false);
+  expect(creates({ ...auto, autoStart: false })).toBe(true);
+  expect(creates({ ...auto, auto_start: false })).toBe(true);
+  expect(creates({ ...ready, autoStart: true, auto_start: false })).toBe(false);
+
+  const intervenes = Schema.is(AgentTools.TaskInterveneInput);
+  const act = (action: string, rest: object = {}) => intervenes({ taskId: "job", action, ...rest });
+  for (const action of ["evict_mq", "evict_main", "reopen_turn", "unpause"]) {
+    expect(act(action)).toBe(false);
+    expect(act(action, { reason: "Bad", brief: "Fix it" })).toBe(true);
+    expect(act(action, { reason: "Bad", dismissed: true })).toBe(false);
+    expect(act(action, { reason: "Bad", expected_revision: 3 })).toBe(false);
+  }
+  expect(act("park", { expected_revision: 3 })).toBe(true);
+  expect(act("park", { dismissed: true })).toBe(false);
+  expect(act("dismiss_emergency", { dismissed: false })).toBe(true);
+  expect(act("dismiss_emergency", { expected_revision: 3 })).toBe(false);
+  for (const action of ["park", "dismiss_emergency"]) {
+    expect(act(action, { brief: "Later" })).toBe(false);
+    expect(act(action, { reuse_thread: true })).toBe(false);
+  }
+
+  const digests = Schema.is(AgentTools.DigestInput);
+  for (const [window_hours, valid] of [
+    [1, true],
+    [168, true],
+    [0, false],
+    [169, false],
+    [1.5, false],
+  ] as const)
+    expect(digests({ window_hours })).toBe(valid);
+});
+
+it.effect("parks tasks and dismisses emergencies with operator credentials only", () =>
+  Effect.gen(function* () {
+    const { tools, requests, bind } = yield* makeToolsHarness();
+    const sent = () => requests.filter((r) => r.path.startsWith("/v1/tasks/"));
+
+    yield* tools.interveneTask(caller, { taskId: "job", action: "park", reason: "Later" });
+    expect(sent()).toMatchObject([
+      { method: "GET", path: "/v1/tasks/job?detail=summary", auth: "Bearer operator" },
+      {
+        method: "POST",
+        path: "/v1/tasks/job/transition",
+        auth: "Bearer operator",
+        body: { expected_revision: 7, state: "parked", reason: "Later" },
+      },
+    ]);
+    requests.length = 0;
+    yield* tools.interveneTask(caller, { taskId: "job", action: "park", expected_revision: 3 });
+    expect(sent().map((r) => r.body)).toEqual([{ expected_revision: 3, state: "parked" }]);
+
+    for (const [input, body] of [
+      [{}, {}],
+      [{ dismissed: false }, { dismissed: false }],
+    ] as const) {
+      yield* tools.interveneTask(caller, { taskId: "job", action: "dismiss_emergency", ...input });
+      expect(requests.at(-1)).toEqual({
+        method: "POST",
+        path: "/v1/tasks/job/emergency/dismiss",
+        auth: "Bearer operator",
+        body,
+      });
+    }
+
+    yield* bind();
+    requests.length = 0;
+    for (const action of ["park", "dismiss_emergency"] as const)
+      expect(
+        yield* tools.interveneTask(caller, { taskId: "job", action }).pipe(Effect.flip),
+      ).toMatchObject({ _tag: "FactoryError", status: 403, code: "forbidden" });
+    expect(requests).toEqual([]);
+    // A leased turn keeps its own interventions, with its lease proof.
+    yield* tools.interveneTask(caller, { taskId: "job", action: "unpause", reason: "Fixed" });
+    expect(requests.at(-1)).toMatchObject({
+      path: "/v1/tasks/job/intervene",
+      auth: "Bearer worker",
+      body: { action: "unpause", reason: "Fixed", lease_id: "lease", fencing_token: 17 },
+    });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("reads the digest, lists Glances on request and forwards autonomy on new tasks", () =>
+  Effect.gen(function* () {
+    const { tools, requests } = yield* makeToolsHarness();
+    yield* tools.digest({});
+    yield* tools.digest({ window_hours: 48 });
+    yield* tools.listTasks({ state: "done", include_telemetry: true });
+    expect(requests.slice(-3).map((r) => r.path)).toEqual([
+      "/v1/digest",
+      "/v1/digest?window_hours=48",
+      "/v1/tasks?state=done&include_telemetry=true",
+    ]);
+
+    const task = {
+      title: "Fix pickup",
+      brief: "Restore pickup",
+      acceptance: "Pickup works",
+      lane: "repair" as const,
+      autonomy: "auto" as const,
+      execution_grant: "none" as const,
+    };
+    for (const start of [{ autoStart: false }, { auto_start: false }]) {
+      yield* tools.createTask(caller, { ...task, ...start });
+      expect(requests.at(-1)?.body).toMatchObject({ ...task, auto_start: false });
+      expect(requests.at(-1)?.body).not.toHaveProperty("autoStart");
+    }
+    yield* tools.createTask(caller, task);
+    expect(requests.at(-1)?.body).not.toHaveProperty("auto_start");
+    // Operator chats can grant autonomous execution explicitly.
+    yield* tools.createTask(caller, {
+      ...task,
+      autonomy: "human",
+      execution_grant: "autonomous_to_done",
+    });
+    expect(requests.at(-1)?.body.execution_grant).toBe("autonomous_to_done");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("forbids non-operator callers from elevating execution_grant on new tasks", () =>
+  Effect.gen(function* () {
+    const { tools, requests, bind } = yield* makeToolsHarness();
+    const autoTask = {
+      title: "Fix pickup",
+      brief: "Restore pickup",
+      acceptance: "Pickup works",
+      lane: "repair" as const,
+      autonomy: "auto" as const,
+    };
+
+    // A restricted leased worker (without autonomous_to_done) cannot elevate either explicitly or by default.
+    yield* bind({ role: "plan" });
+    requests.length = 0;
+    expect(
+      yield* tools
+        .createTask(caller, {
+          title: "Human follow-up",
+          brief: "Check it",
+          autonomy: "human",
+          execution_grant: "autonomous_to_done",
+        })
+        .pipe(Effect.flip),
+    ).toMatchObject({ _tag: "FactoryError", status: 403, code: "forbidden" });
+    expect(requests).toEqual([]);
+
+    yield* tools.createTask(caller, autoTask);
+    expect(requests.at(-1)?.body.execution_grant).toBe("none");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect.each([
+  {
+    role: "execute",
+    input: {
+      ending: "needs_human" as const,
+      question: "Roll back?",
+      pause_kind: "mess_report" as const,
+      what_broke: "Writes fail",
+      blast_radius: "acme/repo",
+    },
+    body: { pause_kind: "mess_report", what_broke: "Writes fail", blast_radius: "acme/repo" },
+  },
+  {
+    role: "review",
+    input: {
+      ending: "repair" as const,
+      finding: { file: "src/check.ts", line: 3, repro: "Run checks", fix_plan: "Restore guard" },
+      review_extension_reason: "One narrow fix remains",
+    },
+    body: { extend_review_round: true, extension_reason: "One narrow fix remains" },
+  },
+])("sends $input.ending in the terms Factory accepts", ({ role, input, body }) =>
+  Effect.gen(function* () {
+    const { tools, requests, bind } = yield* makeToolsHarness();
+    yield* bind({ role });
+    yield* tools.endTurn(caller, input);
+    expect(requests.at(-1)?.body).toMatchObject(body);
+    expect(requests.at(-1)?.body).not.toHaveProperty("review_extension_reason");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
