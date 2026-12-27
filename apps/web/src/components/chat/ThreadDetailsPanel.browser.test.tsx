@@ -1,7 +1,6 @@
 import "~/index.css";
 
 import { RegistryContext } from "@effect/atom-react";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { AuthSourceControlWriteScope, type AuthSessionState } from "@t3tools/contracts/auth";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -25,57 +24,15 @@ const state = vi.hoisted(() => ({
   issues: [] as unknown[],
   configLoaded: true,
   configAtom: null as unknown,
-  hasServerThread: true,
   isFactory: false,
   statusAtom: null as unknown,
   refsAtom: null as unknown,
   commitHook: Promise.withResolvers<{ createdBranch?: string }>(),
 }));
 
-// The read of t3.json is a cache: a re-read is the only way to see what is on disk now.
-const t3File = vi.hoisted(() => ({
-  disk: "",
-  cached: "",
-  listeners: new Set<() => void>(),
-}));
-
-vi.mock(import("~/components/files/projectFilesQueryState"), async (importOriginal) => {
-  const actual = await importOriginal();
-  const { useSyncExternalStore } = await import("react");
-  return {
-    ...actual,
-    useProjectFileQuery: ((_environmentId: unknown, _cwd: string, relativePath: string | null) => {
-      const contents = useSyncExternalStore(
-        (listener) => {
-          t3File.listeners.add(listener);
-          return () => t3File.listeners.delete(listener);
-        },
-        () => t3File.cached,
-      );
-      const refresh = () => {
-        t3File.cached = t3File.disk;
-        for (const listener of t3File.listeners) listener();
-      };
-      const data =
-        relativePath === "t3.json" && contents !== ""
-          ? { relativePath, contents, byteLength: contents.length, truncated: false }
-          : null;
-      return {
-        data,
-        error: null,
-        isPending: false,
-        readError: null,
-        isNotFile: false,
-        isFile: data !== null,
-        refresh,
-      };
-    }) as never,
-  };
-});
-
 vi.mock(import("~/state/entities"), async (importOriginal) => {
   const threadShell = (ref: unknown) =>
-    ref === null || !state.hasServerThread
+    ref === null
       ? null
       : {
           id: "thread",
@@ -219,7 +176,7 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
 });
 
 import { render } from "../../../test/render";
-import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { DraftId } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { GitActionsControl } from "../GitActionsControl";
@@ -243,11 +200,9 @@ function setup(input: {
   pullRequests?: ThreadPullRequestLink[];
   issues?: ThreadIssueLink[];
   configLoaded?: boolean;
-  hasServerThread?: boolean;
   isFactory?: boolean;
   repo?: { currentBranch: string; refs: readonly VcsRef[] };
   workingTree?: { insertions: number; deletions: number; files?: readonly string[] };
-  draftId?: DraftId;
 }) {
   state.isFactory = input.isFactory ?? false;
   state.configLoaded = input.configLoaded ?? true;
@@ -268,7 +223,6 @@ function setup(input: {
   state.folder = input.folder;
   state.pullRequests = input.pullRequests ?? [];
   state.issues = input.issues ?? [];
-  state.hasServerThread = input.hasServerThread ?? true;
   state.statusAtom = input.repo
     ? Atom.make(
         AsyncResult.success({
@@ -313,14 +267,11 @@ function setup(input: {
   return {
     anchor: { current: anchor },
     handle: PopoverCreateHandle(),
-    [Symbol.dispose]: () => {
-      if (input.draftId) useComposerDraftStore.getState().clearDraftThread(input.draftId);
-      anchor.remove();
-    },
+    [Symbol.dispose]: () => anchor.remove(),
   };
 }
 
-const machines = (["This Mac", "Server"] as const).map((label, index) => ({
+const machines = (["agent-box", "Server"] as const).map((label, index) => ({
   environmentId: EnvironmentId.make(index === 0 ? "environment" : "other"),
   projectId: ProjectId.make("project"),
   label,
@@ -331,27 +282,17 @@ const machines = (["This Mac", "Server"] as const).map((label, index) => ({
 function Panel({
   fixture,
   draftId,
-  draftEnvMode,
-  worktreePath,
-  isGitRepo = false,
-  offersWorkspaceModes = false,
-  forceNewWorktree = false,
-  onMachines = false,
-  withScripts = false,
+  offersWorkspaceModes = true,
+  envLocked = true,
+  onEnvironmentChange,
 }: {
   fixture: ReturnType<typeof setup>;
   draftId?: DraftId;
-  /** Renders an unsent draft in this mode instead of a started thread. */
-  draftEnvMode?: "local" | "worktree";
-  worktreePath?: string | null;
-  isGitRepo?: boolean;
   offersWorkspaceModes?: boolean;
-  forceNewWorktree?: boolean;
-  onMachines?: boolean;
-  withScripts?: boolean;
+  envLocked?: boolean;
+  onEnvironmentChange?: (environmentId: EnvironmentId) => void;
 }) {
   const noop = () => {};
-  const scriptResult = async () => ({ ok: true }) as never;
   return (
     <RegistryContext.Provider value={appAtomRegistry}>
       <ChatCanvasContext
@@ -373,39 +314,17 @@ function Panel({
           threadId={threadRef.threadId}
           projectId={ProjectId.make("project")}
           {...(draftId ? { draftId } : {})}
-          composerDraftTarget={draftId ?? threadRef}
-          worktreePath={
-            worktreePath !== undefined
-              ? worktreePath
-              : draftEnvMode === undefined
-                ? state.folder
-                : null
-          }
-          isServerThread={draftEnvMode === undefined}
-          activeProjectName={state.workspaceRoot === SCRATCH_ROOT ? "No project" : "plain"}
-          activeProjectScripts={withScripts ? [] : undefined}
-          preferredScriptId={null}
-          keybindings={[]}
-          availableEditors={[]}
-          showOpenInPicker={false}
-          openInShortcutEnabled={false}
+          worktreePath={draftId ? null : state.folder}
+          isServerThread={!draftId}
           gitCwd={state.folder}
-          workspaceMutationId={null}
-          isGitRepo={isGitRepo}
           offersWorkspaceModes={offersWorkspaceModes}
-          forceNewWorktree={forceNewWorktree}
-          envLocked={draftEnvMode === undefined}
-          availableEnvironments={onMachines ? machines : []}
-          {...(onMachines ? { onEnvironmentChange: noop } : {})}
+          envLocked={envLocked}
+          availableEnvironments={machines}
+          {...(onEnvironmentChange ? { onEnvironmentChange } : {})}
           onEnvModeChange={noop}
-          envMode={draftEnvMode ?? "local"}
+          envMode="local"
           startFromOrigin={false}
           onStartFromOriginChange={noop}
-          onComposerFocusRequest={noop}
-          onRunProjectScript={noop}
-          onAddProjectScript={scriptResult}
-          onUpdateProjectScript={scriptResult}
-          onDeleteProjectScript={scriptResult}
           usage={{} as never}
           taskList={null}
         />
@@ -424,74 +343,120 @@ it("keeps Factory controls when the task has left the graph", async () => {
   }
 });
 
-it("updates the draft base branch instead of checking out a previous worktree when forceNewWorktree is set", async () => {
-  const worktreePath = "/work/repo/.t3/worktrees/prev";
-  const draftId = DraftId.make("multi-model-draft");
+it("shows the environment and Factory controls without workspace or git rows", async () => {
+  const folder = "/work/repo/.t3/worktrees/task";
   using fixture = setup({
     workspaceRoot: "/work/repo",
-    folder: worktreePath,
-    hasServerThread: false,
+    folder,
+    isFactory: true,
     repo: {
-      currentBranch: "t3/previous",
-      refs: [
-        { name: "t3/previous", current: true, isDefault: false, worktreePath },
-        { name: "feature", current: false, isDefault: false, worktreePath: null },
-        { name: "main", current: false, isDefault: true, worktreePath: "/work/repo" },
-      ],
+      currentBranch: "feature",
+      refs: [{ name: "feature", current: true, isDefault: false, worktreePath: folder }],
     },
-    draftId,
-  });
-  const store = useComposerDraftStore.getState();
-  store.setProjectDraftThreadId(
-    scopeProjectRef(threadRef.environmentId, ProjectId.make("project")),
-    draftId,
-  );
-  store.setDraftThreadContext(draftId, {
-    branch: "t3/previous",
-    worktreePath,
-    envMode: "worktree",
+    workingTree: { insertions: 84, deletions: 2 },
+    pullRequests: [
+      {
+        host: "github.com",
+        repository: "owner/repo",
+        number: 12,
+        url: "https://github.com/owner/repo/pull/12",
+        source: "agent",
+        linkedAt: "2026-12-10T00:00:00.000Z",
+        snapshot: null,
+        stack: null,
+      },
+    ],
+    issues: [
+      decodeIssueLink({
+        tracker: "jira",
+        host: "example.atlassian.net",
+        scope: "PROJ",
+        key: "PROJ-7",
+        projectId: "project",
+        url: "https://example.atlassian.net/browse/PROJ-7",
+        source: "agent",
+        linkedAt: "2026-12-10T00:00:00.000Z",
+        displayKey: "PROJ-7",
+        title: "Linked issue",
+      }),
+    ],
   });
 
+  await using _screen = await render(<Panel fixture={fixture} />);
+
+  const environment = page.getByLabelText("Run context: agent-box", { exact: true });
+  await expect.element(environment).toBeVisible();
+  // One icon: the machine, without a worktree badge over it.
+  expect(environment.element().querySelectorAll("svg")).toHaveLength(1);
+  for (const name of ["Lineup", "Done", "Factory"]) {
+    await expect.element(page.getByRole("button", { name, exact: true })).toBeEnabled();
+  }
+
+  // The workspace row is a second run context.
+  expect(page.getByLabelText(/^Run context:/).elements()).toHaveLength(1);
+  for (const removed of [
+    page.getByRole("combobox", { name: /^Branch:/ }),
+    page.getByRole("button", { name: /^Open in/ }),
+    page.getByRole("button", { name: /project script|script actions/i }),
+    page.getByRole("button", { name: /^Changes/ }),
+    page.getByRole("button", { name: /git action/i }),
+    page.getByRole("link", { name: /PROJ-7/ }),
+    page.getByText(/#12\b/),
+  ]) {
+    await expect.element(removed).not.toBeInTheDocument();
+  }
+
+  await environment.click({ button: "right" });
+  await expect.element(page.getByText("Show in thread details")).toBeVisible();
+  expect(
+    page
+      .getByRole("menuitemcheckbox")
+      .elements()
+      .map((item) => item.textContent),
+  ).toEqual([
+    "Environment",
+    "Servers",
+    "Automations",
+    "Lineage",
+    "Side chats",
+    "Agent tasks",
+    "Usage limits",
+    "Context window",
+    "Machine load",
+  ]);
+});
+
+it.each([
+  { label: "non-Git", workspaceRoot: "/work/plain", folder: "/work/plain" },
+  { label: "scratch", workspaceRoot: SCRATCH_ROOT, folder: `${SCRATCH_ROOT}/thread` },
+])("keeps only the machine indicator for $label folders", async ({ workspaceRoot, folder }) => {
+  using fixture = setup({ workspaceRoot, folder });
+  await using _screen = await render(<Panel fixture={fixture} offersWorkspaceModes={false} />);
+
+  const environment = page.getByLabelText("Run context: agent-box", { exact: true });
+  await expect.element(environment).toBeVisible();
+  // Machine icon only — no trailing folder icon when workspace modes are absent.
+  expect(environment.element().querySelectorAll("svg")).toHaveLength(1);
+  expect(page.getByLabelText(/^Run context:/).elements()).toHaveLength(1);
+});
+
+it("lets unlocked drafts switch environments from the panel", async () => {
+  const onEnvironmentChange = vi.fn();
+  using fixture = setup({ workspaceRoot: "/work/repo", folder: "/work/repo" });
   await using _screen = await render(
     <Panel
       fixture={fixture}
-      draftId={draftId}
-      draftEnvMode="worktree"
-      worktreePath={worktreePath}
-      isGitRepo
-      offersWorkspaceModes
-      forceNewWorktree
+      draftId={DraftId.make("draft-env")}
+      envLocked={false}
+      onEnvironmentChange={onEnvironmentChange}
     />,
   );
 
-  const branchTrigger = page.getByRole("combobox", { name: /^Branch:/ });
-  await expect.element(branchTrigger).toHaveAccessibleName("Branch: From t3/previous");
-  await branchTrigger.click();
-  await page.getByRole("option", { name: "feature", exact: true }).click();
-
-  await expect.element(branchTrigger).toHaveAccessibleName("Branch: From feature");
-  expect(useComposerDraftStore.getState().getDraftSession(draftId)).toMatchObject({
-    branch: "feature",
-    worktreePath: null,
-    envMode: "worktree",
-  });
-});
-
-it("names the Changes row's line counts in words for screen readers", async () => {
-  using fixture = setup({
-    workspaceRoot: "/work/repo",
-    folder: "/work/repo",
-    repo: {
-      currentBranch: "feature",
-      refs: [{ name: "feature", current: true, isDefault: false, worktreePath: "/work/repo" }],
-    },
-    workingTree: { insertions: 84, deletions: 2 },
-  });
-
-  await using _screen = await render(<Panel fixture={fixture} isGitRepo />);
-
-  const changes = page.getByRole("button", { name: /^Changes/ });
-  await expect.element(changes).toHaveAccessibleName(/84 additions, 2 deletions/);
+  const trigger = page.getByRole("button", { name: "Run context: agent-box" });
+  await expect.element(trigger).toBeEnabled();
+  await trigger.click();
+  await page.getByRole("menuitemradio", { name: "Server" }).click();
+  expect(onEnvironmentChange).toHaveBeenCalledWith(EnvironmentId.make("other"));
 });
 
 it("keeps the message and left-out files of a commit that fails after you left the folder", async () => {
@@ -542,33 +507,6 @@ it("keeps the message and left-out files of a commit that fails after you left t
   await expect.element(message).not.toBeInTheDocument();
   await openCommitDialog();
   await expect.element(message).toHaveValue("");
-});
-
-it("lists a linked issue when the project root is not a repository", async () => {
-  using fixture = setup({
-    workspaceRoot: "/work/plain",
-    folder: "/work/plain",
-    issues: [
-      decodeIssueLink({
-        tracker: "jira",
-        host: "example.atlassian.net",
-        scope: "PROJ",
-        key: "PROJ-7",
-        projectId: "project",
-        url: "https://example.atlassian.net/browse/PROJ-7",
-        source: "agent",
-        linkedAt: "2026-12-10T00:00:00.000Z",
-        displayKey: "PROJ-7",
-        title: "Linked from a plain folder",
-      }),
-    ],
-  });
-
-  await using _screen = await render(<Panel fixture={fixture} />);
-
-  await expect
-    .element(page.getByRole("link", { name: "Issue PROJ-7: Linked from a plain folder" }))
-    .toBeInTheDocument();
 });
 
 it("gives screen readers the context row's details in its name, on an element with a role", async () => {
