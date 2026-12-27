@@ -358,10 +358,7 @@ function Incident({ entry, ringKeys }: { entry: FleetIncident; ringKeys: readonl
   const closeSidebar = useCloseSidebar();
   const canDismiss = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const { busy, dismissEmergency } = useGraphCommands(environmentId, !canDismiss);
-  const { chat, fix, openChat, openFactory, openFix, openRoom } = useIncidentLinks(
-    entry,
-    closeSidebar,
-  );
+  const { fix, openFactory, openFix, openRoom } = useIncidentLinks(entry, closeSidebar);
   const ringing = ringKeys.length > 0 || incident.alarmState === "firing";
   return (
     <li
@@ -373,9 +370,9 @@ function Incident({ entry, ringKeys }: { entry: FleetIncident; ringKeys: readonl
       <button
         type="button"
         data-incident-open=""
-        aria-label={`Emergency: ${incident.title}. ${chat ? "Open its chat" : "Open in the War Room"}`}
+        aria-label={`Emergency: ${incident.title}. Open incident command`}
         className={openEmergency}
-        onClick={() => (chat ? openChat(chat) : openRoom())}
+        onClick={openRoom}
       >
         <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
           <SirenIcon aria-hidden className="size-3.5 shrink-0" />

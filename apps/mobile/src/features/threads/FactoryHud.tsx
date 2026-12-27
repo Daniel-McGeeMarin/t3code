@@ -201,18 +201,19 @@ function Incident({
   ringKeys: readonly string[];
   close: () => void;
 }) {
-  const gt = useGT();
+  const navigation = useNavigation();
   const { environmentId, incident } = entry;
-  const { chat, fix, openChat, openFix } = useIncidentLinks(entry);
+  const { fix, openFix } = useIncidentLinks(entry);
   return (
     <View className="gap-1 border-b border-border px-2 py-2">
       <Pressable
         accessibilityRole="button"
-        accessibilityHint={chat ? gt`Open chat` : gt`Open in Factory`}
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- Fork-specific Incident Command copy stays in English.
+        accessibilityHint="Open Incident Command"
         className="min-h-[44px] gap-2 active:opacity-60"
         onPress={() => {
           close();
-          openChat();
+          navigation.navigate("CustomerWatch", { incidentId: incident.id });
         }}
       >
         <View className="flex-row items-center gap-2">
