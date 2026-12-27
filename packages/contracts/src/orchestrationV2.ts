@@ -2045,6 +2045,7 @@ export const OrchestrationV2ProviderFailureClass = Schema.Literals([
   "transport_error",
   "permission_error",
   "validation_error",
+  "content_refusal",
   "unknown",
 ]);
 export type OrchestrationV2ProviderFailureClass = typeof OrchestrationV2ProviderFailureClass.Type;

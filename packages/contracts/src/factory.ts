@@ -27,6 +27,9 @@ export type FactoryAgentRoleConfig = typeof FactoryAgentRoleConfig.Type;
 
 export const FactoryAgentRetryPolicy = Schema.Struct({
   backoff_seconds: Schema.Array(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
+  emergency_backoff_seconds: Schema.optionalKey(
+    Schema.Array(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
+  ),
   skip_backoff_on: Schema.Array(Schema.String),
   downgrade_priority_on_speed_unavailable: Schema.Boolean,
   circuit_breaker_threshold: Schema.Int,
@@ -823,8 +826,186 @@ export const FactoryHealth = Schema.Struct({
 });
 export type FactoryHealth = typeof FactoryHealth.Type;
 
+export const FactoryCustomerStatus = Schema.Literals(["stalled", "recovering", "green"]);
+export type FactoryCustomerStatus = typeof FactoryCustomerStatus.Type;
+
+export const FactoryProductionStatus = Schema.Literals([
+  "healthy",
+  "degraded",
+  "stalled",
+  "unknown",
+]);
+export type FactoryProductionStatus = typeof FactoryProductionStatus.Type;
+
+export const FactoryIncidentStatus = Schema.Literals([
+  "stalled",
+  "degraded",
+  "contained",
+  "recovered",
+]);
+export type FactoryIncidentStatus = typeof FactoryIncidentStatus.Type;
+
+export const FactoryIncidentStage = Schema.Literals([
+  "diagnosing",
+  "contained",
+  "patching",
+  "deploying",
+  "converging",
+  "verifying",
+  "recovered",
+]);
+export type FactoryIncidentStage = typeof FactoryIncidentStage.Type;
+
+export const FactoryIncidentFixStage = Schema.Literals([
+  "queued",
+  "patching",
+  "reviewing",
+  "deploying",
+  "converging",
+  "live",
+  "merged",
+  "blocked",
+  "closed",
+]);
+export type FactoryIncidentFixStage = typeof FactoryIncidentFixStage.Type;
+
+export const FactoryIncidentFixReview = Schema.Literals([
+  "none",
+  "blocking",
+  "approved",
+  "post_hoc",
+]);
+export type FactoryIncidentFixReview = typeof FactoryIncidentFixReview.Type;
+
+export const FactoryProductionHealth = Schema.Struct({
+  status: FactoryProductionStatus,
+  observedAt: Schema.NullOr(IsoDateTimeWithOffset),
+  source: Schema.optionalKey(Schema.String),
+  runningVms: Schema.NullOr(Schema.Int),
+  queuedJobs: Schema.NullOr(Schema.Int),
+  oldestQueueWaitSeconds: Schema.NullOr(Schema.Number),
+  stalledRegions: Schema.Array(Schema.String),
+  slowQueries: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      region: Schema.optionalKey(Schema.String),
+      durationSeconds: Schema.Number,
+      count: Schema.optionalKey(Schema.Int),
+    }),
+  ),
+  replicas: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      role: Schema.Literals(["leader", "standby"]),
+      version: Schema.String,
+      ready: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+  stale: Schema.Boolean,
+  converged: Schema.NullOr(Schema.Boolean),
+});
+export type FactoryProductionHealth = typeof FactoryProductionHealth.Type;
+
+export const FactoryIncidentModel = Schema.Struct({
+  provider: Schema.String,
+  model: Schema.String,
+  serviceTier: Schema.optionalKey(Schema.String),
+});
+export type FactoryIncidentModel = typeof FactoryIncidentModel.Type;
+
+export const FactoryIncidentChat = Schema.Struct({
+  taskId: Schema.String,
+  title: Schema.String,
+  state: FactoryTaskState,
+  active: Schema.Boolean,
+  role: Schema.optionalKey(FactoryTurnRole),
+  turnId: Schema.optionalKey(Schema.String),
+  threadId: Schema.optionalKey(ThreadId),
+  environmentId: Schema.optionalKey(EnvironmentId),
+  threadBookmarkMsgId: Schema.optionalKey(Schema.String),
+  model: Schema.NullOr(FactoryIncidentModel),
+  startedAt: Schema.NullOr(IsoDateTimeWithOffset),
+  endedAt: Schema.NullOr(IsoDateTimeWithOffset),
+});
+export type FactoryIncidentChat = typeof FactoryIncidentChat.Type;
+
+export const FactoryIncidentFix = Schema.Struct({
+  ...FactoryIncidentChat.fields,
+  repo: Schema.optionalKey(Schema.String),
+  stage: FactoryIncidentFixStage,
+  sev1FastPath: Schema.Boolean,
+  review: FactoryIncidentFixReview,
+  delivery: Schema.NullOr(FactoryDeliveryProjection),
+  audit: Schema.NullOr(FactoryIncidentChat),
+});
+export type FactoryIncidentFix = typeof FactoryIncidentFix.Type;
+
+export const FactoryIncidentEdge = Schema.Struct({
+  from: Schema.String,
+  to: Schema.String,
+  kind: Schema.Literals(["absorbed_into", "repaired_by", "audited_by"]),
+});
+export type FactoryIncidentEdge = typeof FactoryIncidentEdge.Type;
+
+export const FactoryIncidentDetector = Schema.Struct({
+  detector: Schema.String,
+  region: Schema.optionalKey(Schema.String),
+  status: FactoryCustomerStatus,
+  alertCount: Schema.Int,
+  firstSeenAt: IsoDateTimeWithOffset,
+  lastSeenAt: IsoDateTimeWithOffset,
+});
+export type FactoryIncidentDetector = typeof FactoryIncidentDetector.Type;
+
+export const FactoryAffectedCustomer = Schema.Struct({
+  customer: Schema.String,
+  status: FactoryCustomerStatus,
+  alertCount: Schema.Int,
+  firstSeenAt: IsoDateTimeWithOffset,
+  lastSeenAt: IsoDateTimeWithOffset,
+  detectors: Schema.Array(FactoryIncidentDetector),
+});
+export type FactoryAffectedCustomer = typeof FactoryAffectedCustomer.Type;
+
+export const FactoryIncident = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  incidentKey: Schema.String,
+  generation: Schema.Int,
+  platform: Schema.Boolean,
+  status: FactoryIncidentStatus,
+  stage: FactoryIncidentStage,
+  openedAt: IsoDateTimeWithOffset,
+  startedAt: IsoDateTimeWithOffset,
+  containedAt: Schema.NullOr(IsoDateTimeWithOffset),
+  recoveredAt: Schema.NullOr(IsoDateTimeWithOffset),
+  downtimeSeconds: Schema.Number,
+  alarmState: FactoryAlarmState,
+  ringAt: Schema.NullOr(IsoDateTimeWithOffset),
+  emergencyDismissedAt: Schema.NullOr(IsoDateTimeWithOffset),
+  regions: Schema.Array(Schema.String),
+  alertCount: Schema.Int,
+  affectedCustomers: Schema.Array(FactoryAffectedCustomer),
+  coordination: Schema.Struct({
+    commander: FactoryIncidentChat,
+    supporting: Schema.Array(FactoryIncidentChat),
+    fixes: Schema.Array(FactoryIncidentFix),
+    activeFixTaskId: nullable,
+    edges: Schema.Array(FactoryIncidentEdge),
+  }),
+});
+export type FactoryIncident = typeof FactoryIncident.Type;
+
+export const FactoryIncidentFeed = Schema.Struct({
+  serverTime: IsoDateTimeWithOffset,
+  production: FactoryProductionHealth,
+  incidents: Schema.Array(FactoryIncident),
+});
+export type FactoryIncidentFeed = typeof FactoryIncidentFeed.Type;
+
 export const FactoryOpsStrip = Schema.Struct({
   board: Schema.optionalKey(FactoryBoard),
+  incidentFeed: Schema.optionalKey(FactoryIncidentFeed),
   providers: Schema.optionalKey(Schema.Array(FactoryBoardProviderHealth)),
   founderOverrides: Schema.optionalKey(Schema.Array(FactoryFounderOverride)),
   factoryHealth: Schema.optionalKey(FactoryHealth),
