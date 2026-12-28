@@ -1,4 +1,5 @@
 import { routineSpan } from "@t3tools/shared/routineSpan";
+import { redactSecrets } from "@t3tools/shared/telemetryScrub";
 import * as Semaphore from "effect/Semaphore";
 import * as Recovery from "./FactoryProviderRecovery.ts";
 import * as Deferred from "effect/Deferred";
@@ -26,6 +27,7 @@ import {
   type ServerSettings,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts/settings";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -78,6 +80,40 @@ const truncateText = (value: string, maxChars: number, suffix = BRIEF_TRUNCATED_
   let end = maxChars - suffix.length;
   if (end > 0 && splitsSurrogatePair(value, end)) end -= 1;
   return `${value.slice(0, end)}${suffix}`;
+};
+
+const LAUNCH_ERROR_DEFAULT = "Factory turn launch failed.";
+const LAUNCH_ERROR_MAX_CHARS = 500;
+const STACK_FRAME_LINE =
+  /^(?:at\s+(?:async\s+)?(?:.*\((?:<anonymous>|native|index \d+|[^()]+:\d+(?::\d+)?)\)|(?:file:\/\/|node:|\/|[A-Za-z]:\\|\.{1,2}[\\/])\S*:\d+(?::\d+)?)|[^\s@]+@\S+:\d+(?::\d+)?)$/u;
+
+const extractErrorMessage = (value: unknown, depth = 0): string => {
+  if (typeof value === "string") return value;
+  if (!value || typeof value !== "object") return "";
+  if ("message" in value && typeof value.message === "string" && value.message.trim()) {
+    return value.message;
+  }
+  if (depth < 2 && "cause" in value && value.cause !== undefined) {
+    return extractErrorMessage(value.cause, depth + 1);
+  }
+  return "";
+};
+
+const sanitizeLaunchError = (cause: Cause.Cause<unknown>): string => {
+  const raw = extractErrorMessage(Cause.squash(cause));
+  const lines: string[] = [];
+  for (const line of raw.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (STACK_FRAME_LINE.test(trimmed)) break;
+    lines.push(trimmed);
+  }
+  const singleLine = lines
+    .join(" ")
+    .replace(/[\p{Cc}\s]+/gu, " ")
+    .trim();
+  if (!singleLine) return LAUNCH_ERROR_DEFAULT;
+  return truncateText(redactSecrets(singleLine), LAUNCH_ERROR_MAX_CHARS, "...");
 };
 
 const formatMatchedPaths = (paths: readonly string[] | undefined): string | undefined => {
@@ -805,6 +841,7 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
     b: Binding,
     launchFailed = false,
     immediate = false,
+    launchError?: string,
   ) {
     let body: Heartbeat;
     let retry: Recovery.Retry | undefined;
@@ -844,7 +881,7 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
           ? ({
               run_status: "crashed",
               error_code: "launch_failed",
-              error_message: "Factory turn launch failed.",
+              error_message: launchError?.trim() || LAUNCH_ERROR_DEFAULT,
             } as const)
           : {}),
         ...(b.state === "cancelling" && !Liveness.needsStop(row)
@@ -1044,10 +1081,11 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
             cause,
           });
           if (b.state === "launching") {
+            const launchError = sanitizeLaunchError(cause);
             yield* Effect.gen(function* () {
               const current = yield* factory.binding(b.thread_id);
               if (current?.state !== "launching" || current.lease_id !== b.lease_id) return;
-              yield* heartbeat(current, true);
+              yield* heartbeat(current, true, false, launchError);
             }).pipe(
               Effect.catchCause(() =>
                 Effect.logWarning(

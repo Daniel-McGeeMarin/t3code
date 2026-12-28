@@ -220,8 +220,16 @@ export const makeLaunchDefaults = Effect.gen(function* () {
         ),
       ),
     );
-    if (task.requireWorkspace && (!project || candidates.length !== 1))
-      return yield* invalid("Factory requires one matching local project for its worktree.");
+    if (task.requireWorkspace) {
+      if (candidates.length === 0)
+        return yield* invalid(`No registered local project matches workspace "${workspace}".`);
+      if (candidates.length > 1)
+        return yield* invalid(`Multiple registered local projects match workspace "${workspace}".`);
+      if (!project)
+        return yield* invalid(
+          `Registered project directory for workspace "${workspace}" is unavailable on disk.`,
+        );
+    }
     if (task.projectId && !project)
       return yield* invalid(
         "The selected workspace is unavailable. Choose an existing project directory.",
@@ -934,10 +942,13 @@ export const make = Effect.fn("GraphActions.make")(function* (
           yield* client.resolveFounderOverride(input.overrideId, { decision: input.decision });
           break;
         case "reply_task": {
-          // The service builds the next turn's brief from message alone.
+          // Keep chosen option in message for the next turn's brief alongside structured selected_option.
           const choices = input.options?.filter((option) => option !== input.message) ?? [];
+          const selectedOption =
+            input.options?.length === 1 && input.options[0]?.trim() ? input.options[0] : undefined;
           yield* client.replyTask(input.taskId, {
             message: [...choices, input.message].join("\n"),
+            ...(selectedOption !== undefined ? { selected_option: selectedOption } : {}),
           });
           break;
         }

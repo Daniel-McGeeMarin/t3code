@@ -305,12 +305,13 @@ export const make = Effect.gen(function* () {
           status: 409,
           message: "Factory question changed. Refresh before answering.",
         });
-      const note = input.note ?? input.reason;
+      const note = input.note?.trim() || input.reason?.trim();
       yield* dependencyGraph.action({
         action: "reply_task",
         environmentId,
         taskId: item.id.slice("factory:".length),
-        message: [input.optionId, note].filter(Boolean).join("\n"),
+        message: note || input.optionId,
+        options: [input.optionId],
       });
       return { environmentId, threadId: item.threadId };
     }
