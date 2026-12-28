@@ -4194,7 +4194,22 @@ it.effect(
         [
           { action: "reply_task", taskId: "decide", message: "after review", options: ["go"] },
           "tasks/decide/reply",
-          { message: "go\nafter review" },
+          { message: "go\nafter review", selected_option: "go" },
+        ],
+        [
+          { action: "reply_task", taskId: "decide", message: "go", options: ["go"] },
+          "tasks/decide/reply",
+          { message: "go", selected_option: "go" },
+        ],
+        [
+          { action: "reply_task", taskId: "decide", message: "custom note" },
+          "tasks/decide/reply",
+          { message: "custom note" },
+        ],
+        [
+          { action: "reply_task", taskId: "decide", message: "note", options: ["a", "b"] },
+          "tasks/decide/reply",
+          { message: "a\nb\nnote" },
         ],
         [{ action: "dismiss_emergency", taskId: "eng" }, "tasks/eng/dismiss-emergency", {}],
         [
@@ -4461,6 +4476,35 @@ it.effect(
       yield* TestClock.adjust("16 seconds");
       expect((yield* ops.strip()).factoryHealth?.escalatedCount).toBe(1);
       expect((yield* ops.strip()).factoryBoard?.needsYou).toEqual(["decide"]);
+      Object.assign(triage, { threadId: "root", environmentId });
+      yield* TestClock.adjust("16 seconds");
+      const stripItem = (yield* ops.strip()).needsYou.find((item) => item.id === "factory:decide")!;
+      expect(stripItem).toBeDefined();
+      yield* ops.action({
+        environmentId,
+        id: stripItem.id,
+        threadId: stripItem.threadId,
+        revision: stripItem.revision,
+        optionId: "go",
+        note: "approved",
+      });
+      expect(requests.at(-1)).toEqual({
+        path: "POST /v1/tasks/decide/reply",
+        auth: "Bearer operator",
+        body: { message: "go\napproved", selected_option: "go" },
+      });
+      yield* ops.action({
+        environmentId,
+        id: stripItem.id,
+        threadId: stripItem.threadId,
+        revision: stripItem.revision,
+        optionId: "go",
+      });
+      expect(requests.at(-1)).toEqual({
+        path: "POST /v1/tasks/decide/reply",
+        auth: "Bearer operator",
+        body: { message: "go", selected_option: "go" },
+      });
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 

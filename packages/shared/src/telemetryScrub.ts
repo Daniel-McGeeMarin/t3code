@@ -8,6 +8,9 @@ const TOKEN_PREFIX =
   /\b(?:sk-|sk_live_|pk_live_|rk_live_|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|xapp-|npm_|hf_|AIza|AKIA|ASIA)[A-Za-z0-9_-]{8,}/gu;
 const JWT = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu;
 const CREDENTIAL_URL = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+@\S+/giu;
+const AUTH_HEADER_OR_BEARER = /\b(?:Bearer\s+[^\s"',;]+|Basic\s+[A-Za-z0-9._~+/=-]{8,})/giu;
+const SECRET_ASSIGNMENT =
+  /\b[A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password|passwd)\s*=\s*(?:"[^"\r\n]*"?|'[^'\r\n]*'?|[^\s"',;]+)/giu;
 const EMAIL = /[A-Za-z0-9.!#$%&'*+=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/gu;
 // A URL's query and fragment can name a project, a user or a token, so only the address stays.
 const URL_QUERY_OR_HASH = /(\bhttps?:\/\/[^\s?#]+)[?#][^\s"\x60<>]*/giu;
@@ -74,6 +77,19 @@ const redactAll = (text: string, patterns: ReadonlyArray<RegExp>) => {
   }
   return result + text.slice(at);
 };
+
+/** Redacts credentials in URLs, auth headers, and secret tokens without stripping paths or SHAs. */
+export function redactSecrets(text: string): string {
+  return redactAll(text, [
+    CREDENTIAL_URL,
+    TOKEN_PREFIX,
+    JWT,
+    AUTH_HEADER_OR_BEARER,
+    SECRET_ASSIGNMENT,
+  ])
+    .replaceAll(URL_QUERY_OR_HASH, `$1?${REDACTED}`)
+    .replaceAll(REDACTED_URL_QUERY_OR_HASH, "$1");
+}
 
 /**
  * Removes anything shaped like a secret, email address, or URL with credentials,

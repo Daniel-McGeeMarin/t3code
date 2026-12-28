@@ -1051,6 +1051,7 @@ it.effect("keeps the builder and reviewer in separate chats across repairs and r
     expect(requests.findLast((request) => request.path.endsWith("/heartbeat"))?.body).toMatchObject(
       {
         error_code: "launch_failed",
+        error_message: "Could not switch a clean review worktree to the reviewed commit.",
       },
     );
     expect(yield* fs.readFileString(`${worktree}/change.txt`)).toBe("local edit");
@@ -1210,7 +1211,10 @@ it.effect("preserves the attempt workspace and private references without a scra
         ),
       ),
     );
-    yield* Effect.flip(launcher(b));
+    expect(yield* Effect.flip(launcher(b))).toMatchObject({
+      _tag: "FactoryError",
+      message: 'No registered local project matches workspace "repo".',
+    });
     yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
      VALUES('repo','repo',${import.meta.dirname},'[]',${time},${time})`;
     yield* launcher(b);
@@ -1391,11 +1395,135 @@ it.effect("isolates a missing project while continuing other leases", () =>
     expect(requests.find((r) => r.path === "/v1/leases/failed/heartbeat")?.body).toMatchObject({
       run_status: "crashed",
       error_code: "launch_failed",
+      error_message: "missing project",
     });
     expect(requests.filter((r) => r.path.endsWith("/heartbeat"))).toHaveLength(3);
     yield* retry.tick();
     expect(tries).toBe(1);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("distinguishes missing, ambiguous, and unavailable workspace projects on launch", () =>
+  Effect.gen(function* () {
+    const { runner, sql, launched } = yield* setup;
+    yield* runner.tick();
+    const binding = launched[0]!;
+    const launcher = yield* Pull.makeLauncher.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ServerSettingsService.layerTest({}),
+          NodeFileSystem.layer,
+          Layer.succeed(ProcessRunner, stubProcess),
+          threadLaunchLayer((input) =>
+            Effect.succeed({
+              threadId: input.threadId!,
+              resumed: false,
+              projection: idleThreadProjection(liveThreadShell(input.threadId!)),
+            }),
+          ),
+        ),
+      ),
+    );
+    expect(yield* Effect.flip(launcher(binding))).toMatchObject({
+      _tag: "FactoryError",
+      message: 'No registered local project matches workspace "repo".',
+    });
+    yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+      VALUES('missing-dir','repo','/nonexistent/path/for/repo','[]',${time},${time})`;
+    expect(yield* Effect.flip(launcher(binding))).toMatchObject({
+      _tag: "FactoryError",
+      message: 'Registered project directory for workspace "repo" is unavailable on disk.',
+    });
+    yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+      VALUES('duplicate','repo',${import.meta.dirname},'[]',${time},${time})`;
+    expect(yield* Effect.flip(launcher(binding))).toMatchObject({
+      _tag: "FactoryError",
+      message: 'Multiple registered local projects match workspace "repo".',
+    });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "forwards sanitized single-line launch errors on launch_failed heartbeats with fallback",
+  () =>
+    Effect.gen(function* () {
+      const { factory, sql, requests } = yield* setup;
+      const cases = [
+        {
+          leaseId: "unregistered",
+          fail: () => Effect.fail(invalid('No registered local project matches workspace "repo".')),
+          expected: 'No registered local project matches workspace "repo".',
+        },
+        {
+          leaseId: "multiline-stack",
+          fail: () =>
+            Effect.die(
+              new Error(
+                "git worktree failed:\n\tfatal: invalid ref\n    at async Promise.all (index 0)\n    at provision (/srv/launch.ts:12:4)\n    at run (/srv/runner.ts:99:1)",
+              ),
+            ),
+          expected: "git worktree failed: fatal: invalid ref",
+        },
+        {
+          leaseId: "at-prose",
+          fail: () => Effect.fail(invalid("at least one workspace is required")),
+          expected: "at least one workspace is required",
+        },
+        {
+          leaseId: "credential-redaction",
+          fail: () =>
+            Effect.fail(
+              invalid(
+                'git fetch failed for https://user:dummy@example.invalid/repo and https://example.invalid/repo?token=secret123 with Bearer abc GITHUB_TOKEN=dummyValue1234 password="dummy example value"',
+              ),
+            ),
+          expected:
+            "git fetch failed for [redacted] and https://example.invalid/repo?[redacted] with [redacted] [redacted] [redacted]",
+        },
+        {
+          leaseId: "long-quoted-secret",
+          fail: () => Effect.fail(invalid(`auth failed: password="${"s".repeat(5_000)}"`)),
+          expected: "auth failed: [redacted]",
+        },
+        {
+          leaseId: "overlong",
+          fail: () => Effect.fail(invalid("x".repeat(650))),
+          expected: `${"x".repeat(497)}...`,
+        },
+        {
+          leaseId: "empty-message",
+          fail: () => Effect.die(new Error("   \n  ")),
+          expected: "Factory turn launch failed.",
+        },
+      ] as const;
+
+      for (const [index, entry] of cases.entries()) {
+        const threadId = `launch-err-${entry.leaseId}`;
+        const leaseJson = JSON.stringify({
+          ...lease,
+          lease_id: entry.leaseId,
+          fencing_token: index + 10,
+          turn: { ...lease.turn, id: `turn-${entry.leaseId}`, task_id: `task-${entry.leaseId}` },
+        });
+        yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,lease_json)
+          VALUES(${threadId},${environmentId},${`task-${entry.leaseId}`},${entry.leaseId},${index + 10},1,'auto',${`work/${entry.leaseId}`},${leaseJson})`;
+        const runner = yield* Pull.make(
+          factory,
+          () => Effect.die("unexpected command"),
+          () => entry.fail(),
+        ).pipe(Effect.provideService(ProcessRunner, stubProcess));
+        yield* runner.tick();
+        const body = requests.find((r) => r.path === `/v1/leases/${entry.leaseId}/heartbeat`)?.body;
+        expect(body).toMatchObject({
+          run_status: "crashed",
+          error_code: "launch_failed",
+          error_message: entry.expected,
+        });
+        expect(String(body?.error_message ?? "")).not.toContain("\n");
+        expect(String(body?.error_message ?? "").length).toBeLessThanOrEqual(500);
+        yield* sql`DELETE FROM factory_leases WHERE lease_id=${entry.leaseId}`;
+      }
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect("fences ownership loss before pulls, shutdown and another boot", () =>
