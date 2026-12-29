@@ -6,14 +6,17 @@ import {
   bandLabel,
   clusterTone,
   clusterToneColors,
+  dependencyWaitLabel,
   graphResumeInput,
   graphSubject,
   initialGraphFilter,
   inPipeline,
+  isDependencyWaitingTask,
   pipelineCluster,
   landmark,
   linkedFactoryLabel,
   matchTaskProject,
+  openBlockers,
   taskBand,
   taskDomainLabel,
   taskPhase,
@@ -136,6 +139,8 @@ function StatusLine({
 }) {
   const m = useMessages();
   const phase = taskPhase(node, blockers > 0);
+  const waiting = phase === "blocked" && isDependencyWaitingTask(node, blockers);
+  const alarming = phase === "blocked" && !waiting;
   const done = phase === "completed";
   const unstarted = !done && !taskStarted(node, phase) && phase !== "blocked" && phase !== "parked";
   const tint =
@@ -143,14 +148,14 @@ function StatusLine({
       ? "accent-adaptive-emerald-700-300"
       : livePhase(phase)
         ? "accent-primary"
-        : phase === "blocked"
+        : alarming
           ? "accent-adaptive-amber-700-300"
           : "accent-foreground-muted";
   const symbol: AppSymbolName = done
     ? "checkmark"
-    : phase === "blocked"
+    : alarming
       ? lockSymbol
-      : phase === "parked"
+      : waiting || phase === "parked"
         ? "clock"
         : unstarted
           ? "circle.dashed"
@@ -170,12 +175,14 @@ function StatusLine({
         numberOfLines={1}
         className={cn(
           "shrink text-xs font-t3-medium text-foreground-muted",
-          phase === "blocked" && "text-adaptive-amber-700-300",
+          alarming && "text-adaptive-amber-700-300",
           livePhase(phase) && "text-primary-text",
           (phase === "review" || done) && "text-adaptive-emerald-700-300",
         )}
       >
-        {taskStatusLabel(node, { phase, blockers, short }, m)}
+        {waiting
+          ? dependencyWaitLabel(blockers)
+          : taskStatusLabel(node, { phase, blockers, short }, m)}
       </Text>
     </View>
   );
@@ -497,6 +504,9 @@ function ChatButton({
 function ChildRow({ entry, now, pick }: { entry: Entry; now: string; pick: CardHandlers["pick"] }) {
   const { task } = entry;
   const run = nodeRun(task);
+  const waitingBlockers = isDependencyWaitingTask(task, entry.blockers.length)
+    ? entry.blockers.length
+    : undefined;
   return (
     <Pressable
       accessibilityRole="button"
@@ -515,7 +525,7 @@ function ChildRow({ entry, now, pick }: { entry: Entry; now: string; pick: CardH
         >
           {landmark(task)}
         </Text>
-        {run ? <TurnProgress task={run} /> : null}
+        {run ? <TurnProgress task={run} waitingBlockers={waitingBlockers} /> : null}
         {entry.deadline && entry.deadline !== "upcoming" && task.deadlineAt ? (
           <DeadlinePill at={task.deadlineAt} kind={entry.deadline} now={now} />
         ) : null}
@@ -614,6 +624,8 @@ function TaskCard({
     band === "blocked" && "text-foreground-muted",
   );
   const inLineup = slot === "in";
+  const waiting = isDependencyWaitingTask(task, card.blockers.length);
+  const waitingBlockers = waiting ? card.blockers.length : undefined;
   const opens = Math.max(task.unlocksCount, card.downstream.length);
   const urgent = deadline === "overdue" || deadline === "due_soon";
   const lineupButton =
@@ -692,7 +704,7 @@ function TaskCard({
                     className="text-sm text-foreground"
                   />
                 </Text>
-                {run ? <TurnProgress task={run} /> : null}
+                {run ? <TurnProgress task={run} waitingBlockers={waitingBlockers} /> : null}
                 {matchLine}
               </View>
               <Text className="shrink-0 text-xs tabular-nums text-foreground-muted">
@@ -719,8 +731,10 @@ function TaskCard({
               owned ? ownerLabel(ownership) : "",
               label,
               run
-                ? runLabel(run)
-                : taskStatusLabel(task, { phase, blockers: card.blockers.length }, m),
+                ? runLabel(run, waitingBlockers)
+                : waiting
+                  ? dependencyWaitLabel(card.blockers.length)
+                  : taskStatusLabel(task, { phase, blockers: card.blockers.length }, m),
               run?.humanQuestion,
               excerpt && factorySearchExcerptLabel(excerpt),
             ]
@@ -764,7 +778,7 @@ function TaskCard({
                 highlightClassName="text-primary-text"
               />
             </Text>
-            {run ? <TurnProgress task={run} /> : null}
+            {run ? <TurnProgress task={run} waitingBlockers={waitingBlockers} /> : null}
             {matchLine}
             {escalated ? (
               <TaskAsk task={task} teammateName={owner} />
@@ -791,15 +805,27 @@ function TaskCard({
                     className="min-h-[44px] max-w-full justify-center active:opacity-60"
                     onPress={() => handlers.pick(id)}
                   >
-                    <View className="h-7 flex-row items-center gap-1 rounded-full border border-adaptive-amber-700-300/35 bg-adaptive-amber-700-300/10 px-2.5">
+                    <View
+                      className={cn(
+                        "h-7 flex-row items-center gap-1 rounded-full border px-2.5",
+                        waiting
+                          ? "border-border bg-secondary"
+                          : "border-adaptive-amber-700-300/35 bg-adaptive-amber-700-300/10",
+                      )}
+                    >
                       <SymbolView
                         name="arrow.up"
                         size={11}
-                        tintColorClassName="accent-adaptive-amber-700-300"
+                        tintColorClassName={
+                          waiting ? "accent-foreground-muted" : "accent-adaptive-amber-700-300"
+                        }
                       />
                       <Text
                         numberOfLines={1}
-                        className="max-w-[220px] text-xs text-adaptive-amber-700-300"
+                        className={cn(
+                          "max-w-[220px] text-xs",
+                          waiting ? "text-foreground-muted" : "text-adaptive-amber-700-300",
+                        )}
                       >
                         {landmark(source)}
                       </Text>
@@ -953,6 +979,9 @@ function LineupStrip({
                   ? gt`Overdue · ${{ time: focusTime(task.deadlineAt, true) }}`
                   : gt`Due soon · ${{ time: focusTime(task.deadlineAt, true) }}`
                 : null;
+            const blockers = task ? openBlockers(task, index, flow.nesting).length : 0;
+            const waitingBlockers =
+              task && isDependencyWaitingTask(task, blockers) ? blockers : undefined;
             return (
               <View key={key} className="min-h-[44px] flex-row items-center pl-3.5 pr-1">
                 <Pressable
@@ -984,7 +1013,7 @@ function LineupStrip({
                     <Text numberOfLines={1} className="text-sm text-foreground">
                       {title}
                     </Text>
-                    {run ? <TurnProgress task={run} /> : null}
+                    {run ? <TurnProgress task={run} waitingBlockers={waitingBlockers} /> : null}
                   </View>
                 </Pressable>
                 {task &&
@@ -1125,6 +1154,7 @@ export function TaskGraphTimeline({
     nowMs,
   );
   const [closed, setClosed] = useState<Readonly<Partial<Record<TaskBand, boolean>>>>({
+    blocked: true,
     parked: true,
     completed: true,
   });
@@ -1248,7 +1278,8 @@ export function TaskGraphTimeline({
   };
   const sectionNames: Record<TaskBand, string> = {
     frontier: gt({ context: "task graph section: work that can run now" })`Now`,
-    blocked: gt({ context: "task graph section: work waiting on other tasks" })`Downstream`,
+    // Fork-specific Factory copy stays in English.
+    blocked: "Waiting on dependencies",
     parked: bandLabel("parked", m),
     completed: bandLabel("completed", m),
   };
@@ -1563,7 +1594,7 @@ export function TaskGraphTimeline({
                       : item.band === "frontier"
                         ? "circle.dashed.inset.filled"
                         : item.band === "blocked"
-                          ? lockSymbol
+                          ? "link"
                           : "clock"
                   }
                   size={15}

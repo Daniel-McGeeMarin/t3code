@@ -8,7 +8,7 @@ import {
 } from "@t3tools/contracts/factory";
 import { describe, expect, it } from "vite-plus/test";
 import { autonomyAction, autonomyOf, factoryStats, matchesBoard, ownership } from "./factory";
-import { buildFlow, searchMatchesFor, type AstraFilter } from "./flow";
+import { buildFlow, searchMatchesFor, type AstraFilter, type Flow } from "./flow";
 
 const stamp = "2026-12-14T16:00:00Z";
 const environmentId = EnvironmentId.make("machine");
@@ -176,28 +176,165 @@ describe("owner and lane filtering", () => {
     ]);
   });
 
-  it("nests a join below each open blocker, expands descendants once and preserves filtered tasks", () => {
+  const lines = (rows: Flow["sections"][number]["rows"]) =>
+    rows.map((row) => [row.parent, row.entry.task.id, row.depth]);
+
+  it("folds a dependency chain on its own, nests joins once and keeps cycles", () => {
     const tasks = [
-      task("a"),
+      task("a", { state: "running", autonomy: "auto" }),
       task("b"),
       task("finished", { status: "done", doneAt: stamp }),
-      task("join", { blockedBy: ["a", "a", "b", "finished"] }),
+      task("left", { blockedBy: ["a"] }),
+      task("right", { blockedBy: ["b"] }),
+      task("join", { blockedBy: ["left", "left", "right", "finished"] }),
       task("next", { blockedBy: ["join"] }),
       task("loop", { blockedBy: ["back"] }),
       task("back", { blockedBy: ["loop"] }),
     ];
-    const rows = flow(tasks).sections[0]!.rows;
-    expect(
-      rows
-        .filter((row) => row.entry.task.id === "join")
-        .map((row) => [row.parent, row.depth, row.entry.blockers]),
-    ).toEqual([
-      ["a", 1, ["a", "b"]],
-      ["b", 1, ["a", "b"]],
+    const { sections } = flow(tasks);
+    expect(sections.map(({ group, rows }) => [group, lines(rows)])).toEqual([
+      ["crafts", [[undefined, "b", 0]]],
+      ["active", [[undefined, "a", 0]]],
+      ["auto", []],
+      ["done", [[undefined, "finished", 0]]],
     ]);
-    expect(rows.filter((row) => row.entry.task.id === "next").map((row) => row.depth)).toEqual([2]);
-    expect(new Set(rows.map((row) => row.entry.task.id)).size).toBe(6);
-    expect(flow(tasks, { query: "join" }).sections[0]?.rows[0]?.depth).toBe(0);
+    const auto = sections.find(({ group }) => group === "auto")!;
+    expect(lines(auto.waitingRows)).toEqual([
+      [undefined, "left", 0],
+      ["left", "join", 1],
+      ["join", "next", 2],
+      [undefined, "right", 0],
+      ["right", "join", 1],
+      [undefined, "loop", 0],
+      ["loop", "back", 1],
+      ["back", "loop", 2],
+    ]);
+    expect([auto.count, auto.waitingCount]).toEqual([6, 6]);
+    expect(flow(tasks).entries.get("join")?.blockers).toEqual(["left", "right"]);
+    expect(flow(tasks, { query: "join" }).searchResults?.direct[0]?.entry).toMatchObject({
+      dependencyWaiting: true,
+      group: "auto",
+    });
+  });
+
+  it("folds a healthy wait into the queue but never one a person has to act on", () => {
+    const blockedBy = ["phase-1"];
+    const data = graph([
+      task("phase-1", { state: "running", autonomy: "auto" }),
+      task("phase-2", { state: "ready", autonomy: "auto", blockedBy }),
+      task("queued", { state: "ready", autonomy: "auto" }),
+      task("mine", { state: "ready", autonomy: "human", blockedBy }),
+      task("seat", { state: "ready", autonomy: "human", blockedBy }),
+      task("chat", { state: "ready", autonomy: "auto", origin: { kind: "chat" }, blockedBy }),
+      task("asks", { state: "waiting_human", autonomy: "auto", blockedBy }),
+      task("mess", { state: "waiting_human", pauseKind: "mess_report", blockedBy }),
+      task("raised", { state: "ready", autonomy: "auto", escalated: true, blockedBy }),
+      task("chore", { domain: "personal", blockedBy }),
+    ]);
+    const build = (domainScope: AstraFilter["domainScope"]) =>
+      buildFlow(
+        data,
+        graphIndex(data),
+        { ...filter, domainScope },
+        Date.parse(stamp),
+        new Set([taskRosterKey("seat")]),
+      );
+    const built = build("factory");
+    const home = (rows: Flow["sections"][number]["rows"], group: string) =>
+      rows.filter((row) => row.entry.group === group).map((row) => row.entry.task.id);
+    expect(
+      built.sections.map(({ group, rows, waitingRows, count, waitingCount }) => [
+        group,
+        home(rows, group),
+        waitingRows.map((row) => row.entry.task.id),
+        count,
+        waitingCount,
+      ]),
+    ).toEqual([
+      ["needs_you", ["asks", "mess", "raised"], [], 3, 0],
+      ["crafts", [], ["seat", "chat"], 2, 2],
+      ["active", ["phase-1"], [], 1, 0],
+      ["auto", ["queued"], ["phase-2", "mine"], 3, 2],
+    ]);
+    // No waiting task hangs off its blocker in another section either.
+    expect(
+      built.sections.flatMap(({ rows }) => rows).filter((row) => row.entry.dependencyWaiting),
+    ).toEqual([]);
+    expect(built.entries.get("phase-2")?.dependencyWaiting).toBe(true);
+    expect(built.entries.get("asks")?.dependencyWaiting).toBe(false);
+    const personal = build("personal").sections[0]!;
+    expect([personal.group, personal.rows, lines(personal.waitingRows)]).toEqual([
+      "personal",
+      [],
+      [[undefined, "chore", 0]],
+    ]);
+  });
+
+  it("keeps a waiting subtask under its visible parent and live subtasks out of the fold", () => {
+    const parent = (from: string, to: string) => ({ from, to, kind: "parent" as const });
+    const built = flow(
+      [
+        task("open", { state: "running", autonomy: "auto" }),
+        task("step", { state: "ready", autonomy: "auto", parentId: "open", blockedBy: ["gate"] }),
+        task("gate", { state: "running", autonomy: "auto" }),
+        task("later", { state: "ready", autonomy: "auto", blockedBy: ["gate"] }),
+        task("part", { state: "ready", autonomy: "auto", parentId: "later", blockedBy: ["gate"] }),
+        task("asks", { state: "waiting_human", autonomy: "auto", parentId: "later" }),
+      ],
+      {},
+      { edges: [parent("step", "open"), parent("part", "later"), parent("asks", "later")] },
+    );
+    expect(
+      built.sections.map(({ group, rows, waitingRows }) => [
+        group,
+        lines(rows),
+        lines(waitingRows),
+      ]),
+    ).toEqual([
+      ["needs_you", [[undefined, "asks", 0]], []],
+      [
+        "active",
+        [
+          [undefined, "open", 0],
+          ["open", "step", 1],
+          [undefined, "gate", 0],
+        ],
+        [],
+      ],
+      [
+        "auto",
+        [],
+        [
+          [undefined, "later", 0],
+          ["later", "part", 1],
+        ],
+      ],
+    ]);
+
+    // Completed and parked subtasks nested under a waiting parent do not inflate waitingCount.
+    const withHistory = flow(
+      [
+        task("gate", { state: "running", autonomy: "auto" }),
+        task("later", { state: "ready", autonomy: "auto", blockedBy: ["gate"] }),
+        task("done-part", {
+          state: "done",
+          status: "done",
+          doneAt: stamp,
+          autonomy: "auto",
+          parentId: "later",
+        }),
+        task("parked-part", {
+          state: "parked",
+          triageState: "parked",
+          autonomy: "auto",
+          parentId: "later",
+        }),
+      ],
+      {},
+      { edges: [parent("done-part", "later"), parent("parked-part", "later")] },
+    );
+    const auto = withHistory.sections.find(({ group }) => group === "auto")!;
+    expect([auto.count, auto.waitingCount]).toEqual([1, 1]);
   });
 
   it("counts open Factory tasks per owner and per lane", () => {

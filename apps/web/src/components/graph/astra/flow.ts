@@ -7,7 +7,11 @@ import {
   domainCounts,
   factoryClusters,
   initialGraphFilter,
+  isDependencyWaitingTask,
+  isHumanAttentionTask,
   linkedFactoryProgress,
+  listIndex,
+  listTask,
   nestedSubtasks,
   openBlockers,
   taskBand,
@@ -109,6 +113,8 @@ export interface Entry {
   deadline: Deadline | undefined;
   phase: TaskPhase;
   blockers: string[];
+  /** Waits only on other tasks, so the list folds it out of the way. */
+  dependencyWaiting: boolean;
   owner: string | null;
   ownership: Ownership;
   eligible: boolean;
@@ -127,17 +133,19 @@ export const groupOrder = [
 ] as const;
 export type Group = (typeof groupOrder)[number];
 
-function groupFor(task: Task, phase: TaskPhase, seated: boolean): Group {
+function groupFor(
+  task: Task,
+  phase: TaskPhase,
+  seated: boolean,
+  dependencyWaiting: boolean,
+): Group {
   if (task.state === "done" || phase === "completed") return "done";
   if (task.state === "parked" || phase === "parked") return "parked";
   if (taskDomain(task) === "personal") return "personal";
-  if (
-    task.state === "waiting_human" ||
-    task.escalated ||
-    (!task.state && task.threadStatus === "needs_human")
-  )
-    return "needs_you";
-  if (seated || task.origin?.kind === "chat" || autonomyOf(task) === "human") return "crafts";
+  if (isHumanAttentionTask(task)) return "needs_you";
+  if (seated || task.origin?.kind === "chat") return "crafts";
+  if (dependencyWaiting) return "auto";
+  if (autonomyOf(task) === "human") return "crafts";
   if (
     task.state === "running" ||
     task.state === "waiting_release" ||
@@ -156,12 +164,45 @@ export interface ListRow {
   subtask: boolean;
 }
 
+/**
+ * The card each subtask nests under, and the entries that fold away as dependency waits. A
+ * subtask folds with its card only while it cannot move either, so a fold never hides live work.
+ */
+function foldWaiting(entries: Map<string, Entry>, nesting: TaskNesting) {
+  const parents = new Map<string, string>();
+  for (const [id, { task, blockers, dependencyWaiting }] of entries) {
+    const host = nesting.host.get(id);
+    if (!host || !entries.has(host)) continue;
+    if (!dependencyWaiting && blockers.some((key) => key !== id && entries.has(key))) continue;
+    parents.set(id, task.parentId && entries.has(task.parentId) ? task.parentId : host);
+  }
+  const folded = new Map<string, boolean>();
+  const fold = (id: string): boolean => {
+    const known = folded.get(id);
+    if (known !== undefined) return known;
+    const { dependencyWaiting, group } = entries.get(id)!;
+    const parent = parents.get(id);
+    let result = dependencyWaiting;
+    if (parent) {
+      result = fold(parent);
+      if (result && !dependencyWaiting && group !== "parked" && group !== "done") {
+        parents.delete(id);
+        result = false;
+      }
+    }
+    folded.set(id, result);
+    return result;
+  };
+  for (const id of entries.keys()) fold(id);
+  return { parents, folded };
+}
+
 // Expand each task's children once. A join gets one row per blocker without multiplying
 // every subsequent branch. A second pass gives a root to cycles and filtered chains.
 function groupRows(entries: Map<string, Entry>, nesting: TaskNesting) {
   const children = new Map<string, Entry[]>();
   const nested = new Set<string>();
-  const subtasks = new Set<string>();
+  const { parents: subtasks, folded } = foldWaiting(entries, nesting);
   const ordered = [...entries.values()].sort((a, b) => {
     if (a.group !== b.group) return groupOrder.indexOf(a.group) - groupOrder.indexOf(b.group);
     if (a.group === "done")
@@ -175,25 +216,28 @@ function groupRows(entries: Map<string, Entry>, nesting: TaskNesting) {
   });
   for (const entry of ordered) {
     const id = entry.task.id;
-    const host = nesting.host.get(id);
-    const parents = entry.blockers.filter((key) => entries.has(key) && key !== id);
-    if (!parents.length && host && entries.has(host)) {
-      const parent = entry.task.parentId;
-      parents.push(parent && entries.has(parent) ? parent : host);
-      subtasks.add(id);
-    }
+    const host = subtasks.get(id);
+    const parents = host
+      ? [host]
+      : entry.blockers.filter((key) => {
+          const blocker = entries.get(key);
+          if (!blocker || key === id || folded.get(key) !== folded.get(id)) return false;
+          // A folded chain stays inside its own section and never hangs off another task's subtask.
+          return !folded.get(id) || (blocker.group === entry.group && !subtasks.has(key));
+        });
     for (const key of parents) {
       const list = children.get(key) ?? [];
       list.push(entry);
       children.set(key, list);
-      if (entries.get(key)?.group === entry.group || subtasks.has(id)) nested.add(id);
+      if (host || entries.get(key)?.group === entry.group) nested.add(id);
     }
   }
   const expanded = new Set<string>();
-  const groups = new Map<Group, ListRow[]>();
+  const groups = new Map<Group, { rows: ListRow[]; waitingRows: ListRow[] }>();
   function append(root: Entry) {
-    const rows = groups.get(root.group) ?? [];
-    groups.set(root.group, rows);
+    const section = groups.get(root.group) ?? { rows: [], waitingRows: [] };
+    groups.set(root.group, section);
+    const rows = folded.get(root.task.id) ? section.waitingRows : section.rows;
     const stack: ListRow[] = [{ entry: root, depth: 0, subtask: false }];
     while (stack.length) {
       const row = stack.pop()!;
@@ -216,19 +260,21 @@ function groupRows(entries: Map<string, Entry>, nesting: TaskNesting) {
   }
   for (const entry of ordered) if (!nested.has(entry.task.id)) append(entry);
   for (const entry of ordered) if (!expanded.has(entry.task.id)) append(entry);
+  const countTasks = (rows: readonly ListRow[]) =>
+    new Set(rows.map((row) => row.entry.task.id)).size;
   return groupOrder.flatMap((group) => {
-    const rows = groups.get(group);
-    return rows
-      ? [
-          {
-            group,
-            rows,
-            count: new Set(
-              rows.filter((row) => row.entry.group === group).map((row) => row.entry.task.id),
-            ).size,
-          },
-        ]
-      : [];
+    const section = groups.get(group);
+    if (!section) return [];
+    const { rows, waitingRows } = section;
+    return [
+      {
+        group,
+        rows,
+        waitingRows,
+        count: countTasks([...rows, ...waitingRows].filter((row) => row.entry.group === group)),
+        waitingCount: countTasks(waitingRows.filter((row) => row.entry.group === group)),
+      },
+    ];
   });
 }
 
@@ -282,15 +328,7 @@ export function taskBlockers(task: Task, index: GraphIndex, nesting: TaskNesting
   ];
 }
 
-// The server maps unstarted Factory work to intake. Give the list, filters and counts
-// one view of those tasks while keeping the original intake state for task actions.
-export function listTask(task: Task): Task {
-  return taskDomain(task) === "factory" &&
-    task.state === "unstarted" &&
-    task.triageState === "intake"
-    ? { ...task, triageState: "placed" }
-    : task;
-}
+export { listTask };
 
 /** What the server found in chats and ledgers for a query, beside the tasks it returned. */
 export interface FactorySearchState {
@@ -356,14 +394,7 @@ export function buildFlow(
   searchMatches?: Readonly<Record<string, FactoryTaskSearchMatch>>,
   nowMs: number = Date.now(),
 ) {
-  const index = data.nodes.some(
-    (task) => task.state === "unstarted" && task.triageState === "intake",
-  )
-    ? {
-        ...source,
-        tasks: new Map(Array.from(source.tasks, ([id, task]) => [id, listTask(task)] as const)),
-      }
-    : source;
+  const index = listIndex(source);
   const factory = filter.domainScope === "factory";
   const board = boardFilter(filter);
   const query = filter.query?.trim() ?? "";
@@ -388,11 +419,13 @@ export function buildFlow(
     if (matchesBoard(task, board) && (!filter.deadline || urgent === filter.deadline)) {
       const blockers = taskBlockers(task, index, nesting);
       const phase = taskPhase(task, blockers.length > 0);
+      const dependencyWaiting = isDependencyWaitingTask(task, blockers.length);
       entries.set(task.id, {
         task,
         deadline: kind,
         phase,
         blockers,
+        dependencyWaiting,
         owner: teammate(task, index),
         ownership: ownership(task),
         eligible: lineupCandidate(
@@ -401,7 +434,7 @@ export function buildFlow(
           !!data.factoryHealth,
         ),
         factory: linkedFactoryProgress(task, index),
-        group: groupFor(task, phase, seats.has(taskRosterKey(task.id))),
+        group: groupFor(task, phase, seats.has(taskRosterKey(task.id)), dependencyWaiting),
       });
     }
     if (urgent && matchesBoard(task, board)) deadlineCounts[urgent]++;

@@ -1,5 +1,5 @@
 /**
- * The Task Graph as a timeline: Now by priority tier, then what waits downstream, with deadline
+ * The Task Graph as a timeline: Now by priority tier, then what waits on other tasks, with deadline
  * urgency on every card. The same model the desktop graph draws, so both clients sort alike.
  */
 import {
@@ -11,8 +11,10 @@ import {
   domainCounts,
   factoryClusters,
   graphLayers,
+  isDependencyWaitingTask,
   landmark,
   linkedFactoryProgress,
+  listIndex,
   nestedSubtasks,
   openBlockers,
   taskBand,
@@ -49,6 +51,15 @@ export type FlowFilter = GraphFilter & {
 /** The owner filter in force. Personal work is always a person's, so it has no Owner axis. */
 export function ownerFilterOf(filter: FlowFilter): OwnerFilter | null {
   return filter.domainScope === "factory" ? (filter.owner ?? null) : null;
+}
+
+/** Shared subtask nesting policy for the mobile timeline and task inspector. */
+export function flowNesting(index: GraphIndex, filter: FlowFilter): TaskNesting {
+  const searching = !!filter.query?.trim();
+  const hunting = !!filter.deadline || !!ownerFilterOf(filter);
+  return hunting || searching
+    ? { host: new Map(), subtasks: new Map(), graph: index }
+    : nestedSubtasks(index, filter);
 }
 const day = 86_400_000;
 
@@ -220,12 +231,13 @@ const deadlineRank = (kind: Deadline | undefined) =>
  */
 export function buildFlow(
   data: FactoryGraphResponse,
-  index: GraphIndex,
+  source: GraphIndex,
   filter: FlowFilter,
   epoch: number,
   searchMatches?: SearchMatches,
   nowMs: number = Date.now(),
 ) {
+  const index = listIndex(source);
   const searching = !!filter.query?.trim();
   // A task found by its chat or ledger alone has no matching field, so the server vouches for it.
   const serverMatchIds =
@@ -252,10 +264,7 @@ export function buildFlow(
   }
   // A matching subtask needs its own card even when its parent does not match.
   const hunting = !!filter.deadline || !!ownerFilter;
-  const nesting: TaskNesting =
-    hunting || searching
-      ? { host: new Map(), subtasks: new Map(), graph: index }
-      : nestedSubtasks(index, filter);
+  const nesting = flowNesting(index, filter);
   const matches = (task: Task) =>
     (!filter.deadline || deadlines.get(task.id) === filter.deadline) &&
     (!ownerFilter || (taskBand(task) !== "completed" && ownerOf(task) === ownerFilter));
@@ -288,7 +297,7 @@ export function buildFlow(
       ),
       children,
       preview: preview && preview !== task.project && preview !== landmark(task) ? preview : null,
-      eligible: lineupCandidate(task, data.primaryOwner),
+      eligible: lineupCandidate(source.tasks.get(task.id) ?? task, data.primaryOwner),
       factory: linkedFactoryProgress(task, index),
       upstream: [],
       downstream: [],
@@ -337,7 +346,7 @@ export function buildFlow(
       cards.set(match.item.id, card);
       return {
         card,
-        band: taskBand(match.item, card.blockers.length > 0),
+        band: taskBand(match.item, isDependencyWaitingTask(match.item, card.blockers.length)),
         ranges: match.ranges,
         serverMatch: match.serverMatch,
         // Only the cards on screen need their excerpt worked out.

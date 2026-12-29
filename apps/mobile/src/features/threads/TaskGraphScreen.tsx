@@ -14,7 +14,9 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  dependencyWaitLabel,
   graphIndex,
+  isDependencyWaitingTask,
   mergeTaskPages,
   graphResumeInput,
   graphSubject,
@@ -23,8 +25,9 @@ import {
   leverageLabel,
   linkedFactoryLabel,
   linkedFactoryProgress,
+  listIndex,
+  listTask,
   matchTaskProject,
-  nestedSubtasks,
   openBlockers,
   parentChat,
   phaseLabel,
@@ -66,6 +69,7 @@ import { useProjects } from "../../state/entities";
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
 import {
   deadlineKind,
+  flowNesting,
   lineupCandidate,
   lineupState,
   ownerFilterOf,
@@ -197,6 +201,7 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const searchPage = useTaskPages({ environmentId, q, status: "all" }, server && q ? "" : null);
   const data = base ? mergeTaskPages(base, searchPage.items, detail.data) : null;
   const index = data ? graphIndex(data) : null;
+  const displayIndex = index ? listIndex(index) : null;
   const task = selected ? index?.tasks.get(selected) : null;
   // Opening a task from Chats, or a linked Factory prerequisite, switches to the task's own tab.
   const [revealed, setRevealed] = useState<string | null>(null);
@@ -206,9 +211,9 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
     // A task found by its chat alone matches no field. It is already listed, so the search stays.
     const found = searchMatchesFor(searchPage.matches, searchPage.settledQuery, filter.query);
     const next =
-      found && visibleTask(task, index, filter, new Set(Object.keys(found)))
+      found && visibleTask(listTask(task), index, filter, new Set(Object.keys(found)))
         ? filter
-        : revealFilter(task, index, filter);
+        : revealFilter(listTask(task), index, filter);
     // A deadline or owner filter would hide a task opened from elsewhere, so it lifts for one that misses it.
     const missesDeadline = !!filter.deadline && deadlineKind(task, nowMs) !== filter.deadline;
     const shownOwner = ownerFilterOf(next);
@@ -358,13 +363,13 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
                 </Text>
                 {detail.error ? <Button label={gt`Retry`} onPress={detail.refresh} /> : null}
               </Body>
-            ) : task ? (
+            ) : task && displayIndex ? (
               <NativeInspector
                 key={task.id}
                 node={task}
                 actions={actions}
-                index={index}
-                nesting={nestedSubtasks(index, filter)}
+                index={displayIndex}
+                nesting={flowNesting(displayIndex, filter)}
               />
             ) : digestOpen ? (
               <DigestPane environmentId={environmentId} openThread={openChat} />
@@ -631,12 +636,24 @@ function Field({
     </View>
   );
 }
-function TaskLink({ node, status, onPress }: { node: Task; status?: string; onPress: () => void }) {
+function TaskLink({
+  node,
+  status,
+  waitingBlockers,
+  onPress,
+}: {
+  node: Task;
+  status?: string;
+  waitingBlockers?: number | undefined;
+  onPress: () => void;
+}) {
   const run = nodeRun(node);
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={[node.title, run ? runLabel(run) : status].filter(Boolean).join(" · ")}
+      accessibilityLabel={[node.title, run ? runLabel(run, waitingBlockers) : status]
+        .filter(Boolean)
+        .join(" · ")}
       onPress={onPress}
       className="min-h-[44px] flex-row items-center gap-2 rounded-xl bg-secondary px-3 py-3 active:opacity-70"
     >
@@ -647,7 +664,7 @@ function TaskLink({ node, status, onPress }: { node: Task; status?: string; onPr
       />
       <View className="min-w-0 flex-1 gap-1">
         <Text className="text-sm text-foreground">{node.title}</Text>
-        {run ? <TurnProgress task={run} /> : null}
+        {run ? <TurnProgress task={run} waitingBlockers={waitingBlockers} /> : null}
       </View>
       {!run && status ? (
         <Text numberOfLines={1} className="max-w-[40%] text-xs text-foreground-muted">
@@ -1325,7 +1342,11 @@ function NativeInspector({
         ) : null}
         <Text className="text-sm text-foreground-muted">
           {[
-            run?.state ? null : taskStatusLabel(node, { phase, blockers }, m),
+            run?.state
+              ? null
+              : phase === "blocked" && isDependencyWaitingTask(node, blockers)
+                ? dependencyWaitLabel(blockers)
+                : taskStatusLabel(node, { phase, blockers }, m),
             run?.state ? null : progressDetail(node, true),
             canMoveDomain ? null : taskDomainLabel(domain, m),
             leverage,
@@ -1347,6 +1368,7 @@ function NativeInspector({
           environmentId={environmentId}
           busy={disabled}
           readOnly={readOnly}
+          waitingBlockers={isDependencyWaitingTask(node, blockers) ? blockers : undefined}
           submit={async (input) => !!(await actions.submit(input))}
           onOpen={actions.open}
         />
@@ -1438,15 +1460,22 @@ function NativeInspector({
           </Text>
           {subtasks.map((subtask) => {
             const waits = openBlockers(subtask, index, nesting).length;
+            const subtaskPhase = taskPhase(subtask, waits > 0);
+            const waitingBlockers = isDependencyWaitingTask(subtask, waits) ? waits : undefined;
             return (
               <TaskLink
                 key={subtask.id}
                 node={subtask}
-                status={taskStatusLabel(
-                  subtask,
-                  { phase: taskPhase(subtask, waits > 0), blockers: waits, short: true },
-                  m,
-                )}
+                waitingBlockers={waitingBlockers}
+                status={
+                  subtaskPhase === "blocked" && waitingBlockers
+                    ? dependencyWaitLabel(waitingBlockers)
+                    : taskStatusLabel(
+                        subtask,
+                        { phase: subtaskPhase, blockers: waits, short: true },
+                        m,
+                      )
+                }
                 onPress={() => actions.pick(subtask.id)}
               />
             );

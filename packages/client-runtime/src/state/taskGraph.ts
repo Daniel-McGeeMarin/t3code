@@ -152,11 +152,82 @@ export type TaskPhase =
   | "starting"
   | "failed";
 
+/** A person has to act on this task, so it stays prominent even while other tasks block it. */
+export function isHumanAttentionTask(node: Task) {
+  return (
+    node.state === "waiting_human" ||
+    node.escalated === true ||
+    (!node.state && (node.threadStatus === "needs_human" || node.pauseKind === "mess_report"))
+  );
+}
+
 /** Pass `blocked` from `openBlockers` when a card's own nested subtasks should not lock it. */
 export function taskBand(node: Task, blocked = node.blockedBy.length > 0): TaskBand {
   if (node.doneAt || node.status === "done") return "completed";
   if (node.triageState === "parked") return "parked";
-  return blocked ? "blocked" : "frontier";
+  return blocked && !isHumanAttentionTask(node) && !node.isEmergency ? "blocked" : "frontier";
+}
+
+const activePhases: ReadonlySet<TaskPhase> = new Set([
+  "working",
+  "starting",
+  "proving",
+  "review",
+  "failed",
+]);
+/**
+ * A healthy wait on other tasks: it starts by itself once they finish, so nobody has to look at it.
+ * Pass the count from `openBlockers` when a card's own nested subtasks should not count.
+ */
+export function isDependencyWaitingTask(node: Task, openBlockerCount = node.blockedBy.length) {
+  if (openBlockerCount <= 0 || isHumanAttentionTask(node) || node.isEmergency) return false;
+  // Without its blockers, the phase says what the task itself is doing.
+  const phase = taskPhase(node, false);
+  if (phase === "completed" || phase === "parked") return false;
+  switch (node.state) {
+    case "done":
+    case "parked":
+    case "trashed":
+    case "running":
+    case "waiting_release":
+    case "sleeping":
+      return false;
+    case undefined:
+      return !activePhases.has(phase);
+    default:
+      return true;
+  }
+}
+
+/** The quiet counterpart of "Blocked by N" for a healthy dependency wait. */
+export function dependencyWaitLabel(openBlockerCount: number) {
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
+  return `Waiting on ${openBlockerCount}`;
+}
+
+/**
+ * The server maps unstarted Factory work to intake. Give lists, filters and counts
+ * one view of those tasks while keeping the original intake state for task actions.
+ */
+export function listTask(task: Task): Task {
+  return taskDomain(task) === "factory" &&
+    task.state === "unstarted" &&
+    task.triageState === "intake"
+    ? { ...task, triageState: "placed" }
+    : task;
+}
+
+/** Normalizes unstarted Factory intake tasks across a graph index for display and nesting. */
+export function listIndex(source: GraphIndex): GraphIndex {
+  for (const task of source.tasks.values()) {
+    if (listTask(task) !== task) {
+      return {
+        ...source,
+        tasks: new Map(Array.from(source.tasks, ([id, node]) => [id, listTask(node)] as const)),
+      };
+    }
+  }
+  return source;
 }
 
 export function taskPhase(node: Task, blocked = node.blockedBy.length > 0): TaskPhase {
@@ -711,11 +782,34 @@ export interface TaskNesting {
   /** The graph between cards: every link of a nested subtask moves to its card. */
   readonly graph: GraphIndex;
 }
-// Completed history and parked work never hide a task that is more alive than they are.
-const liveness = (task: Task) => {
+function computeHosts(parent: ReadonlyMap<string, string>) {
+  const host = new Map<string, string>();
+  for (const id of parent.keys()) {
+    let root = id;
+    const seen = new Set([id]);
+    while (parent.has(root) && !seen.has(parent.get(root)!)) {
+      root = parent.get(root)!;
+      seen.add(root);
+    }
+    // A parent cycle from an older server has no root. Its tasks stay cards.
+    if (!parent.has(root)) host.set(id, root);
+  }
+  return host;
+}
+
+const bandLiveness = (task: Task) => {
   const band = taskBand(task);
   return band === "completed" ? 0 : band === "parked" ? 1 : 2;
 };
+
+// Completed history, parked work and dependency waits never hide a task that is more alive than they are.
+function actualLiveness(task: Task, index: GraphIndex, host: ReadonlyMap<string, string>) {
+  const base = bandLiveness(task);
+  if (base < 2) return base;
+  const blockers = openBlockers(task, index, { host, subtasks: new Map(), graph: index });
+  return isDependencyWaitingTask(task, blockers.length) ? 2 : 3;
+}
+
 /**
  * Folds each visible subtask into the nearest visible ancestor card of its own world.
  * A subtask stays a card when that ancestor is filtered out, in the other world, or less alive.
@@ -735,29 +829,39 @@ export function nestedSubtasks(index: GraphIndex, filter: GraphFilter): TaskNest
     ) {
       seen.add(ancestor.id);
       if (!visible.has(ancestor.id)) continue;
-      if (liveness(task) <= liveness(ancestor)) parent.set(id, ancestor.id);
+      if (bandLiveness(task) <= bandLiveness(ancestor)) parent.set(id, ancestor.id);
       break;
     }
   }
-  const host = new Map<string, string>();
-  const children = new Map<string, Task[]>();
-  for (const id of parent.keys()) {
-    let root = id;
-    const seen = new Set([id]);
-    while (parent.has(root) && !seen.has(parent.get(root)!)) {
-      root = parent.get(root)!;
-      seen.add(root);
+  // Prune until every hosted subtask is no more alive than its direct parent or root card under
+  // the exact openBlockers set that graphLayers uses, so no urgent/active work hides in a fold.
+  let host = computeHosts(parent);
+  for (;;) {
+    let changed = false;
+    for (const [id, ancestorId] of parent) {
+      const rootId = host.get(id);
+      if (!rootId) continue;
+      const childLevel = actualLiveness(index.tasks.get(id)!, index, host);
+      if (
+        childLevel > actualLiveness(index.tasks.get(ancestorId)!, index, host) ||
+        childLevel > actualLiveness(index.tasks.get(rootId)!, index, host)
+      ) {
+        parent.delete(id);
+        changed = true;
+      }
     }
-    // A parent cycle from an older server has no root. Its tasks stay cards.
-    if (parent.has(root)) continue;
-    host.set(id, root);
+    if (!changed) break;
+    host = computeHosts(parent);
+  }
+  const children = new Map<string, Task[]>();
+  for (const id of host.keys()) {
     const direct = parent.get(id)!;
     const list = children.get(direct) ?? [];
     list.push(index.tasks.get(id)!);
     children.set(direct, list);
   }
   const order = (a: Task, b: Task) =>
-    liveness(b) - liveness(a) ||
+    actualLiveness(b, index, host) - actualLiveness(a, index, host) ||
     a.effectivePriority.localeCompare(b.effectivePriority) ||
     landmark(a).localeCompare(landmark(b));
   const subtasks = new Map<string, Task[]>();
@@ -821,7 +925,11 @@ export function graphLayers(
   const groups = new Map<TaskBand, Task[]>();
   for (const node of index.tasks.values()) {
     if (nesting.host.has(node.id) || !visibleTask(node, index, filter)) continue;
-    const band = taskBand(node, openBlockers(node, index, nesting).length > 0);
+    // Work that is already moving stays in view even while a dependency is open.
+    const band = taskBand(
+      node,
+      isDependencyWaitingTask(node, openBlockers(node, index, nesting).length),
+    );
     const group = groups.get(band) ?? [];
     group.push(node);
     groups.set(band, group);
