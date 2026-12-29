@@ -6,16 +6,21 @@ import {
   taskPriorityTag,
   type FocusRoster,
 } from "@t3tools/client-runtime/state/focus";
-import { landmark, phaseLabel, type Task } from "@t3tools/client-runtime/state/task-graph";
+import {
+  dependencyWaitLabel,
+  landmark,
+  phaseLabel,
+  type Task,
+} from "@t3tools/client-runtime/state/task-graph";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  BotIcon,
   CheckCheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CirclePauseIcon,
   HandIcon,
   HistoryIcon,
+  LayersIcon,
   ListCheckIcon,
   ListPlusIcon,
   MessageSquareIcon,
@@ -68,7 +73,7 @@ const groups = {
   needs_you: { title: "Needs You", icon: HandIcon, tone: "text-warning-foreground" },
   crafts: { title: "My Crafts", icon: PenLineIcon, tone: "text-foreground" },
   active: { title: "Active & Shipping", icon: RocketIcon, tone: "text-info-foreground" },
-  auto: { title: "Auto Fixes", icon: BotIcon, tone: "text-muted-foreground" },
+  auto: { title: "Queue & Backlog", icon: LayersIcon, tone: "text-muted-foreground" },
   personal: { title: "Personal", icon: ListCheckIcon, tone: "text-foreground" },
   parked: { title: "Parked", icon: CirclePauseIcon, tone: "text-muted-foreground" },
   done: { title: "Done", icon: CheckCheckIcon, tone: "text-success-foreground" },
@@ -208,8 +213,11 @@ function TaskRow({
                   </span>
                 )}
                 {blockers.length > 0 && (
-                  <span className="rounded bg-foreground/6 px-1.5 leading-4">
-                    Blocked by {blockers.length}
+                  <span
+                    data-dependency-wait={blockers.length}
+                    className="rounded bg-foreground/6 px-1.5 leading-4 text-muted-foreground"
+                  >
+                    {dependencyWaitLabel(blockers.length)}
                   </span>
                 )}
                 {!task.state && !done && !blockers.length && <span>{phaseLabel(phase)}</span>}
@@ -340,7 +348,9 @@ function StatePill({ entry }: { entry: Entry }) {
         ? "Sleeping"
         : "Running"
       : group === "auto"
-        ? "Auto"
+        ? entry.dependencyWaiting
+          ? dependencyWaitLabel(entry.blockers.length)
+          : "Queued"
         : title;
   const badge = (
     <span
@@ -529,18 +539,33 @@ function TaskGroup({
   now: string;
   searching: boolean;
 }) {
-  const { group, rows, count } = section;
+  const { group, rows, waitingRows, count, waitingCount } = section;
   const { title, icon: Icon, tone } = groups[group];
-  const containsSelection = !!selected && rows.some((row) => row.entry.task.id === selected);
+  const isSelected = (row: ListRow) => row.entry.task.id === selected;
+  const waitingSelected = waitingRows.some(isSelected);
+  const containsSelection = waitingSelected || rows.some(isSelected);
   const [preferences, save] = useLocalStorage("t3.factory.sectionOpen.v1", {}, sectionPreferences);
-  const [temporary, setTemporary] = useState<boolean | null>(null);
+  const [temporary, setTemporary] = useState<boolean | null>(containsSelection || null);
+  const [waitingChoice, setWaitingChoice] = useState<boolean | null>(null);
+  const waitingOpen = waitingChoice ?? (searching || waitingSelected);
   const open =
     temporary ?? (searching || (preferences[group] ?? (group !== "done" || containsSelection)));
   const [revealed, setRevealed] = useState(selected);
   if (selected !== revealed) {
     setRevealed(selected);
     setTemporary(containsSelection ? true : null);
+    if (waitingSelected) setWaitingChoice(true);
   }
+  const taskRow = (row: ListRow) => (
+    <TaskRow
+      key={JSON.stringify([row.parent, row.entry.task.id])}
+      row={row}
+      selected={isSelected(row)}
+      now={now}
+      {...actions}
+    />
+  );
+  const WaitingChevron = waitingOpen ? ChevronDownIcon : ChevronRightIcon;
   return (
     <section data-board-group={group} role="group" aria-label={title}>
       <h2 className="sticky top-0 z-1 border-b border-border/70 bg-background">
@@ -566,18 +591,24 @@ function TaskGroup({
           )}
         </button>
       </h2>
-      {open && (
-        <ul>
-          {rows.map((row) => (
-            <TaskRow
-              key={JSON.stringify([row.parent, row.entry.task.id])}
-              row={row}
-              selected={row.entry.task.id === selected}
-              now={now}
-              {...actions}
-            />
-          ))}
-        </ul>
+      {open && rows.length > 0 && <ul>{rows.map(taskRow)}</ul>}
+      {open && waitingRows.length > 0 && (
+        <div data-waiting-group={group} className="bg-foreground/[.01]">
+          <button
+            type="button"
+            data-waiting-toggle={group}
+            aria-expanded={waitingOpen}
+            onClick={() => setWaitingChoice(!waitingOpen)}
+            className="flex h-8 w-full cursor-pointer items-center gap-1.5 border-b border-border/50 px-3 text-2xs text-muted-foreground hover:bg-foreground/[.025] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring @lg/list:px-4"
+          >
+            <WaitingChevron className="size-3 shrink-0" aria-hidden />
+            Waiting on dependencies
+            <span className="rounded bg-foreground/6 px-1.5 leading-4 tabular-nums">
+              {waitingCount}
+            </span>
+          </button>
+          {waitingOpen && <ul>{waitingRows.map(taskRow)}</ul>}
+        </div>
       )}
     </section>
   );

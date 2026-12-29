@@ -1184,6 +1184,10 @@ const cardOf = (name: string) =>
   taskButton(name).element().closest<HTMLElement>("[data-task-card]")!;
 const taskGroup = (name: string) =>
   cardOf(name).closest<HTMLElement>("[data-board-group]")?.dataset.boardGroup;
+const showWaitingTasks = () =>
+  factoryTasks()
+    .getByRole("button", { name: /^Waiting on dependencies/ })
+    .click();
 const showCompletedTasks = async () => {
   const done = factoryTasks()
     .getByRole("group", { name: "Done" })
@@ -1699,9 +1703,21 @@ it("opens the Factory board by keyboard, follows dependencies, filters and retur
     [...factoryTasks().element().querySelectorAll<HTMLElement>(`[data-blocker="${id}"]`)].map(
       (card) => card.dataset.taskCard,
     );
-  expect(dependents("cache")).toEqual(["latency", "mobile"]);
-  expect(dependents("latency")).toEqual(["inspect"]);
-  expect(dependents("inspect")).toEqual(["perf"]);
+  // Nothing that waits on a task hangs off it in an active section.
+  for (const id of ["cache", "rollout"]) expect(dependents(id)).toEqual([]);
+  await expect.element(taskButton("Capacity forecast")).not.toBeInTheDocument();
+  await showWaitingTasks();
+  for (const name of [
+    "Faster feedback",
+    "Mobile readiness",
+    "Staged rollout",
+    "Capacity forecast",
+  ]) {
+    await expect.element(taskButton(name)).toBeVisible();
+    expect(taskGroup(name)).toBe("auto");
+  }
+  // This one already runs, so it stays with the active work instead of folding under its blocker.
+  expect(taskGroup("Queue analysis")).toBe("crafts");
   expect(taskGroup("Release controls")).toBe("crafts");
   expect(taskGroup("Shared build cache")).toBe("active");
   await button("Overdue 1").click();
@@ -3011,8 +3027,11 @@ it("keeps Factory and Personal in separate tabs, links a personal goal to its Fa
   await vi.waitFor(() => expect(cards()).toBe(all));
 
   tab("personal").click();
-  await expect.element(button("Public beta")).toBeVisible();
   await expect.element(button("Book the venue")).toBeVisible();
+  // The goal waits on Factory work, so it folds inside Personal.
+  expect(cards()).toBe(1);
+  await showWaitingTasks();
+  await expect.element(button("Public beta")).toBeVisible();
   expect(cards()).toBe(2);
   await expect.element(clusters).not.toBeInTheDocument();
   expect(cardOf("Public beta").textContent).toContain("Factory 1/2");
@@ -3578,11 +3597,13 @@ it("nests subtasks under their parent, offers the parent chat or a linked agent,
   expect(status('[data-task-card="notes"]')).toBe("starter");
   expect(q('[data-task-card="notes"] [data-task-chat]')).toBeNull();
   expect(status('[data-task-card="docs"]')).toBe("ready");
-  expect(q('[data-task-card="latency"][data-blocker="cache"]')).not.toBeNull();
-  expect(q('[data-task-card="mobile"][data-blocker="rollout"]')).not.toBeNull();
+  expect(q('[data-task-card="latency"]')).toBeNull();
+  await showWaitingTasks();
+  expect(q('[data-waiting-group="auto"] [data-task-card="latency"]')).not.toBeNull();
+  expect(q('[data-waiting-group="auto"] [data-task-card="mobile"]')).not.toBeNull();
   expect(status('[data-task-card="latency"]')).toBe("blocked");
-  expect(q('[data-task-card="latency"]')!.textContent).toContain("Blocked by 1");
-  expect(q('[data-task-card="mobile"]')!.textContent).toContain("Blocked by 2");
+  expect(q('[data-task-card="latency"]')!.textContent).toContain("Waiting on 1");
+  expect(q('[data-task-card="mobile"]')!.textContent).toContain("Waiting on 2");
   expect(q('[data-task-card="latency"]')!.getBoundingClientRect().top).toBeGreaterThan(
     q('[data-task-card="cache"]')!.getBoundingClientRect().bottom,
   );

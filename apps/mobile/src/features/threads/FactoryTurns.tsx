@@ -49,13 +49,23 @@ import { useFactoryAction } from "./useFactoryAction";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 
-export function TurnProgress({ task, onPress }: { task: FactoryRun; onPress?: () => void }) {
+export function TurnProgress({
+  task,
+  onPress,
+  waitingBlockers,
+}: {
+  task: FactoryRun;
+  onPress?: () => void;
+  /** Open blockers for a healthy dependency wait, replacing generic "Ready"/"Not started" copy. */
+  waitingBlockers?: number | undefined;
+}) {
   const gt = useGT();
   const current = activeTurn(task);
   const ticks = orderedTurns(task).slice(-6);
-  const label = runLabel(task);
+  const waiting = !!waitingBlockers && waitingBlockers > 0;
+  const label = runLabel(task, waitingBlockers);
   const paused = isReleasePaused(task);
-  const amber = paused || task.state === "waiting_human";
+  const amber = !waiting && (paused || task.state === "waiting_human");
   const pill = (
     <View
       className={cn(
@@ -80,7 +90,9 @@ export function TurnProgress({ task, onPress }: { task: FactoryRun; onPress?: ()
           ))}
         </View>
       ) : null}
-      {paused ? (
+      {waiting ? (
+        <SymbolView name="clock" size={11} tintColorClassName="accent-foreground-muted" />
+      ) : paused ? (
         <SymbolView
           name="exclamationmark.triangle"
           size={11}
@@ -91,7 +103,11 @@ export function TurnProgress({ task, onPress }: { task: FactoryRun; onPress?: ()
         numberOfLines={1}
         className={cn(
           "shrink text-xs font-t3-medium tabular-nums",
-          amber ? "text-adaptive-amber-700-300" : "text-foreground",
+          amber
+            ? "text-adaptive-amber-700-300"
+            : waiting
+              ? "text-foreground-muted"
+              : "text-foreground",
         )}
       >
         {label}
@@ -340,6 +356,7 @@ interface DetailsProps extends LocatedRun {
   readonly busy: boolean;
   readonly submit: ReturnType<typeof useFactoryAction>["submit"];
   readonly onOpen: (ref: ScopedThreadRef) => void;
+  readonly waitingBlockers?: number | undefined;
 }
 
 function MessReport({ task }: { task: FactoryRun }) {
@@ -587,7 +604,7 @@ export function FactoryTaskDetails(props: DetailsProps) {
   return (
     <View className="gap-3">
       <View className="flex-row flex-wrap items-center gap-2">
-        <TurnProgress task={task} />
+        <TurnProgress task={task} waitingBlockers={props.waitingBlockers} />
         {warning ? (
           <Text className="text-xs font-t3-medium text-adaptive-amber-700-300">
             {warning.label}

@@ -1,5 +1,7 @@
 import {
   clusterTone,
+  dependencyWaitLabel,
+  isDependencyWaitingTask,
   linkedFactoryLabel,
   taskIcon,
   taskPhase,
@@ -60,7 +62,16 @@ const live = (phase: TaskPhase) =>
   phase === "working" || phase === "starting" || phase === "proving";
 
 /** One glyph per state, so a running chat never looks like a task nobody has started. */
-function StatusMark({ node, phase }: { node: Task; phase: TaskPhase }) {
+function StatusMark({
+  node,
+  phase,
+  waiting,
+}: {
+  node: Task;
+  phase: TaskPhase;
+  /** Held only by other tasks, so nothing is wrong and nobody has to act. */
+  waiting: boolean;
+}) {
   if (phase === "completed") return <CheckIcon aria-hidden className="size-3 shrink-0" />;
   if (live(phase))
     return (
@@ -69,8 +80,8 @@ function StatusMark({ node, phase }: { node: Task; phase: TaskPhase }) {
         <span className="relative size-2 rounded-full bg-current" />
       </span>
     );
+  if (waiting || phase === "parked") return <Clock3Icon aria-hidden className="size-3 shrink-0" />;
   if (phase === "blocked") return <LockIcon aria-hidden className="size-3 shrink-0" />;
-  if (phase === "parked") return <Clock3Icon aria-hidden className="size-3 shrink-0" />;
   if (!taskStarted(node, phase))
     return <CircleDashedIcon aria-hidden className="size-3 shrink-0" />;
   return <span aria-hidden className="size-2 shrink-0 rounded-full bg-current" />;
@@ -89,6 +100,7 @@ export function Phase({
   const m = useMessages();
   const blockers = blockerCount ?? node.blockedBy.length;
   const phase = taskPhase(node, blockers > 0);
+  const waiting = phase === "blocked" && isDependencyWaitingTask(node, blockers);
   const unstarted =
     !taskStarted(node, phase) && phase !== "blocked" && phase !== "parked" && phase !== "completed";
   return (
@@ -97,11 +109,15 @@ export function Phase({
       className={cn(
         "inline-flex min-w-0 items-center gap-1.5 text-2xs font-medium",
         phaseTone[phase],
-        unstarted && "text-muted-foreground",
+        (unstarted || waiting) && "text-muted-foreground",
       )}
     >
-      <StatusMark node={node} phase={phase} />
-      <span className="truncate">{taskStatusLabel(node, { phase, blockers, short }, m)}</span>
+      <StatusMark node={node} phase={phase} waiting={waiting} />
+      <span className="truncate">
+        {waiting
+          ? dependencyWaitLabel(blockers)
+          : taskStatusLabel(node, { phase, blockers, short }, m)}
+      </span>
     </span>
   );
 }

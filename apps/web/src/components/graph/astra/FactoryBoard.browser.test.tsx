@@ -946,6 +946,77 @@ it("separates Needs You, My Crafts and active work and filters by owner", async 
   expect(change).toHaveBeenLastCalledWith({ ...filter, lane: "repair" });
 });
 
+it("folds healthy dependency waits into the queue and reveals them on click, selection and search", async () => {
+  const blockedBy = ["phase-1"];
+  const data = graph([
+    { ...raised, blockedBy },
+    task("mess", { state: "waiting_human", pauseKind: "mess_report", blockedBy }),
+    task("mine", { state: "ready", autonomy: "human" }),
+    task("phase-1", { state: "running", autonomy: "auto", lane: "product" }),
+    task("queued", { state: "ready", autonomy: "auto" }),
+    task("phase-2", { state: "ready", autonomy: "auto", lane: "product", blockedBy }),
+    task("phase-3", { state: "ready", autonomy: "human", blockedBy: ["phase-2"] }),
+  ]);
+  const index = graphIndex(data);
+  const list = (selected: string | null = null, next: Partial<AstraFilter> = {}) => {
+    const filter = { ...board, ...next };
+    return (
+      <FactoryList
+        flow={buildFlow(data, index, filter, Date.parse(stamp), undefined, {}, Date.parse(stamp))}
+        filter={filter}
+        selected={selected}
+        commands={commands().commands}
+        now={stamp}
+        pick={vi.fn()}
+        onOpenChat={vi.fn()}
+        roster={seats}
+        reset={vi.fn()}
+        toggleLineup={vi.fn()}
+      />
+    );
+  };
+  await using screen = await render(list());
+  const group = (name: string) =>
+    cards(
+      screen.container.querySelector<HTMLElement>(`[data-board-group="${name}"]`)!,
+      "[data-task-card]",
+    );
+  const toggle = screen.getByRole("button", { name: /^Waiting on dependencies/ });
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(toggle).toHaveTextContent("Waiting on dependencies2");
+  expect(group("needs_you")).toEqual(["raised", "mess"]);
+  expect(group("crafts")).toEqual(["mine"]);
+  expect(group("active")).not.toContain("phase-2");
+  expect(group("auto")).toEqual(["queued"]);
+  await expect.element(screen.getByRole("button", { name: /^Queue & Backlog/ })).toBeVisible();
+
+  await userEvent.click(toggle);
+  expect(group("auto")).toEqual(["queued", "phase-2", "phase-3"]);
+  const badge = screen.container.querySelector(
+    '[data-task-card="phase-2"] [data-dependency-wait="1"]',
+  );
+  expect(badge?.textContent).toBe("Waiting on 1");
+  await userEvent.click(toggle);
+  expect(group("auto")).toEqual(["queued"]);
+
+  // Following a link opens the fold, and the person can still close it.
+  await screen.rerender(list("phase-3"));
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(screen.container.querySelector("[data-selected]")?.getAttribute("data-task-card")).toBe(
+    "phase-3",
+  );
+  await userEvent.click(toggle);
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+
+  await screen.rerender(list(null, { lane: "product" }));
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(group("auto")).toEqual(["phase-2"]);
+  await screen.rerender(list(null, { query: "phase-2" }));
+  await expect
+    .element(screen.getByRole("group", { name: "Tasks" }).getByText("Waiting on 1"))
+    .toBeVisible();
+});
+
 it("restores section choices across remounts, reveals search matches and reopens Done tasks in Lineup", async () => {
   const key = "t3.factory.sectionOpen.v1";
   localStorage.removeItem(key);

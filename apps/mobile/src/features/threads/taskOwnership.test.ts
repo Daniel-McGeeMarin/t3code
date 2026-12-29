@@ -1,6 +1,8 @@
 import {
   graphIndex,
   initialGraphFilter,
+  listIndex,
+  openBlockers,
   type Task,
 } from "@t3tools/client-runtime/state/task-graph";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -21,7 +23,7 @@ import {
   showTaskStatus,
   turnDestination,
 } from "./factoryRun";
-import { buildFlow, searchMatchesFor, type SearchMatches } from "./taskGraphFlow";
+import { buildFlow, flowNesting, searchMatchesFor, type SearchMatches } from "./taskGraphFlow";
 import { autonomyAction, factoryStats, taskOwner } from "./taskOwnership";
 
 const stamp = "2026-12-14T16:00:00Z";
@@ -462,4 +464,64 @@ it("drops server hits once the typed query no longer relates to the one they ans
   expect(searchMatchesFor(matches, "", "quota")).toBeUndefined();
   expect(searchMatchesFor(matches, "quota", "")).toBeUndefined();
   expect(searchMatchesFor(undefined, "quota", "quota")).toBeUndefined();
+});
+
+it("keeps unstarted dependency waits visible, promotes attention children, and formats waiting labels", () => {
+  const data = graph([
+    task("phase-1", { state: "running", autonomy: "auto" }),
+    task("phase-2", {
+      state: "unstarted",
+      triageState: "intake",
+      autonomy: "auto",
+      blockedBy: ["phase-1"],
+    }),
+    task("mess", {
+      parentId: "phase-2",
+      state: "waiting_human",
+      pauseKind: "mess_report",
+    }),
+    task("fire", {
+      parentId: "phase-2",
+      state: "running",
+      isEmergency: true,
+    }),
+  ]);
+  const built = buildFlow(data, graphIndex(data), initialGraphFilter, Date.parse(stamp));
+  expect(
+    built.sections.map(({ band, rows }) => [
+      band,
+      rows.flatMap((row) => row.cards.map((card) => card.task.id)).toSorted(),
+    ]),
+  ).toEqual([
+    ["frontier", ["fire", "mess", "phase-1"]],
+    ["blocked", ["phase-2"]],
+  ]);
+  expect(built.cards.get("phase-2")?.eligible).toBe(false);
+  expect(runLabel(nodeRun(task("phase-2", { state: "ready" }))!, 2)).toBe("Waiting on 2");
+  expect(runLabel(nodeRun(task("phase-2", { state: "unstarted" }))!, 1)).toBe("Waiting on 1");
+  expect(runLabel(nodeRun(task("phase-2", { state: "ready" }))!)).toBe("Ready");
+
+  // Filtered views share the timeline's flat nesting policy with the inspector.
+  const filteredData = graph([
+    task("parent", { state: "ready", autonomy: "auto", blockedBy: ["child"] }),
+    task("child", {
+      parentId: "parent",
+      state: "unstarted",
+      triageState: "intake",
+      autonomy: "human",
+    }),
+  ]);
+  const ownerFilter = { ...initialGraphFilter, owner: "auto" as const };
+  const filteredIndex = listIndex(graphIndex(filteredData));
+  const filteredFlow = buildFlow(
+    filteredData,
+    graphIndex(filteredData),
+    ownerFilter,
+    Date.parse(stamp),
+  );
+  const inspectorNesting = flowNesting(filteredIndex, ownerFilter);
+  expect(openBlockers(filteredIndex.tasks.get("parent")!, filteredIndex, inspectorNesting)).toEqual(
+    filteredFlow.cards.get("parent")?.blockers,
+  );
+  expect(filteredFlow.cards.get("parent")?.blockers).toEqual(["child"]);
 });

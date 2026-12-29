@@ -23,6 +23,8 @@ import {
   factoryClusters,
   inCustomerIncidents,
   inPipeline,
+  isDependencyWaitingTask,
+  isHumanAttentionTask,
   graphLayout,
   graphSubject,
   initialGraphFilter,
@@ -30,6 +32,7 @@ import {
   leverageLabel,
   linkedFactoryLabel,
   linkedFactoryProgress,
+  listIndex,
   matchTaskProject,
   revealFilter,
   taskBand,
@@ -695,6 +698,243 @@ describe("Task graph", () => {
       environmentId,
       nodeId: "old",
     });
+  });
+  it("folds only healthy dependency waits and keeps a person's work in front", () => {
+    const blockedBy = ["gate"];
+    for (const patch of [
+      { state: "waiting_human" },
+      { state: "waiting_human", pauseKind: "mess_report" },
+      { escalated: true },
+      { pauseKind: "mess_report" },
+      { threadStatus: "needs_human" },
+    ] satisfies Partial<Task>[]) {
+      const node = task("t", { ...patch, blockedBy });
+      expect(isHumanAttentionTask(node)).toBe(true);
+      expect(isDependencyWaitingTask(node)).toBe(false);
+      expect(taskBand(node)).toBe("frontier");
+    }
+    // Emergencies never fold into dependency waits, even when they are not asking a question.
+    const emergency = task("e", { state: "ready", isEmergency: true, blockedBy });
+    expect(isHumanAttentionTask(emergency)).toBe(false);
+    expect(isDependencyWaitingTask(emergency)).toBe(false);
+    expect(taskBand(emergency)).toBe("frontier");
+    // Once the Factory reports a state, stale threadStatus/pauseKind no longer pins a running task to Needs You.
+    expect(isHumanAttentionTask(task("t", { state: "ready", threadStatus: "needs_human" }))).toBe(
+      false,
+    );
+    expect(isHumanAttentionTask(task("t", { state: "running", pauseKind: "mess_report" }))).toBe(
+      false,
+    );
+
+    for (const patch of [
+      {},
+      { state: "unstarted" },
+      { state: "ready", pauseKind: "plan_approval" },
+      { status: "blocked" },
+      { triageState: "intake" },
+    ] satisfies Partial<Task>[])
+      expect(isDependencyWaitingTask(task("t", { ...patch, blockedBy }))).toBe(true);
+    for (const patch of [
+      { state: "running" },
+      { state: "waiting_release" },
+      { state: "sleeping" },
+      { state: "parked" },
+      { state: "trashed" },
+      { state: "done" },
+      { triageState: "parked" },
+      { state: "ready", threadStatus: "snoozed" },
+      { status: "done", doneAt: stamp },
+      { threadStatus: "running" },
+      { threadStatus: "proving" },
+      { threadStatus: "completed" },
+      { threadStatus: "failed" },
+      { execution: startingExecution },
+    ] satisfies Partial<Task>[])
+      expect(isDependencyWaitingTask(task("t", { ...patch, blockedBy }))).toBe(false);
+    // The caller's count wins, so a card never waits on its own nested subtasks.
+    expect(isDependencyWaitingTask(task("t", { blockedBy }), 0)).toBe(false);
+    expect(isDependencyWaitingTask(task("t"), 1)).toBe(true);
+  });
+  it("keeps running and human work out of the waiting band", () => {
+    const data = graph();
+    const blockedBy = ["solo"];
+    const nodes = [
+      task("solo"),
+      task("phase-2", { state: "ready", blockedBy }),
+      task("running", { state: "running", blockedBy }),
+      task("question", { state: "waiting_human", blockedBy }),
+    ];
+    const layers = graphLayers(
+      { ...data, nodes, completedNodes: [], edges: [] },
+      graphIndex({ ...data, nodes, completedNodes: [], edges: [] }),
+      initialGraphFilter,
+    );
+    expect(
+      layers.map(({ band, rows }) => [
+        band,
+        rows
+          .flat()
+          .map((node) => node.id)
+          .toSorted(),
+      ]),
+    ).toEqual([
+      ["frontier", ["question", "running", "solo"]],
+      ["blocked", ["phase-2"]],
+    ]);
+
+    // Attention and active children stay standalone cards rather than hiding inside a waiting parent.
+    const nestedNodes = [
+      task("solo"),
+      task("parent", { state: "ready", blockedBy }),
+      task("mess", {
+        parentId: "parent",
+        state: "waiting_human",
+        pauseKind: "mess_report",
+      }),
+      task("fire", { parentId: "parent", state: "running", isEmergency: true }),
+      task("waiting-child", { parentId: "parent", state: "ready", blockedBy }),
+    ];
+    const nestedData = {
+      ...data,
+      nodes: nestedNodes,
+      completedNodes: [],
+      edges: [
+        edge("mess", "parent", "parent"),
+        edge("fire", "parent", "parent"),
+        edge("waiting-child", "parent", "parent"),
+      ],
+    };
+    const nestedIndex = graphIndex(nestedData);
+    const nesting = nestedSubtasks(nestedIndex, initialGraphFilter);
+    expect(nesting.host.has("mess")).toBe(false);
+    expect(nesting.host.has("fire")).toBe(false);
+    expect(nesting.host.get("waiting-child")).toBe("parent");
+    expect(
+      graphLayers(nestedData, nestedIndex, initialGraphFilter, nesting).map(({ band, rows }) => [
+        band,
+        rows
+          .flat()
+          .map((node) => node.id)
+          .toSorted(),
+      ]),
+    ).toEqual([
+      ["frontier", ["fire", "mess", "solo"]],
+      ["blocked", ["parent"]],
+    ]);
+
+    // A blocking child filtered out by cluster leaves its parent waiting, so visible urgent children still promote.
+    const crossClusterNodes = [
+      task("parent", { state: "ready", project: "Core", blockedBy: ["other-child"] }),
+      task("other-child", { parentId: "parent", state: "ready", project: "Other" }),
+      task("mess", {
+        parentId: "parent",
+        project: "Core",
+        state: "waiting_human",
+        pauseKind: "mess_report",
+      }),
+      task("fire", {
+        parentId: "parent",
+        project: "Core",
+        state: "running",
+        isEmergency: true,
+      }),
+    ];
+    const crossClusterData = {
+      ...data,
+      nodes: crossClusterNodes,
+      completedNodes: [],
+      edges: [
+        edge("other-child", "parent", "parent"),
+        edge("other-child", "parent", "blocks"),
+        edge("mess", "parent", "parent"),
+        edge("fire", "parent", "parent"),
+      ],
+    };
+    const coreFilter: GraphFilter = { ...initialGraphFilter, cluster: "Core" };
+    const crossClusterIndex = graphIndex(crossClusterData);
+    const crossClusterNesting = nestedSubtasks(crossClusterIndex, coreFilter);
+    expect(crossClusterNesting.host.has("mess")).toBe(false);
+    expect(crossClusterNesting.host.has("fire")).toBe(false);
+    expect(
+      graphLayers(crossClusterData, crossClusterIndex, coreFilter, crossClusterNesting).map(
+        ({ band, rows }) => [
+          band,
+          rows
+            .flat()
+            .map((node) => node.id)
+            .toSorted(),
+        ],
+      ),
+    ).toEqual([
+      ["frontier", ["fire", "mess"]],
+      ["blocked", ["parent"]],
+    ]);
+
+    // A running grandchild under a waiting intermediate parent promotes, cascading the root to waiting
+    // so urgent sibling children promote to frontier as well.
+    const cascadeData = {
+      ...data,
+      nodes: [
+        task("external", { state: "running" }),
+        task("root", { state: "ready", blockedBy: ["grandchild"] }),
+        task("mid", { parentId: "root", state: "ready", blockedBy: ["external"] }),
+        task("grandchild", { parentId: "mid", state: "running" }),
+        task("mess", {
+          parentId: "root",
+          state: "waiting_human",
+          pauseKind: "mess_report",
+        }),
+        task("fire", { parentId: "root", state: "running", isEmergency: true }),
+      ],
+      completedNodes: [],
+      edges: [
+        edge("mid", "root", "parent"),
+        edge("grandchild", "mid", "parent"),
+        edge("grandchild", "root", "blocks"),
+        edge("external", "mid", "blocks"),
+        edge("mess", "root", "parent"),
+        edge("fire", "root", "parent"),
+      ],
+    };
+    const cascadeIndex = graphIndex(cascadeData);
+    const cascadeNesting = nestedSubtasks(cascadeIndex, initialGraphFilter);
+    expect(cascadeNesting.host.has("grandchild")).toBe(false);
+    expect(cascadeNesting.host.has("mess")).toBe(false);
+    expect(cascadeNesting.host.has("fire")).toBe(false);
+    expect(cascadeNesting.host.get("mid")).toBe("root");
+    expect(
+      graphLayers(cascadeData, cascadeIndex, initialGraphFilter, cascadeNesting).map(
+        ({ band, rows }) => [
+          band,
+          rows
+            .flat()
+            .map((node) => node.id)
+            .toSorted(),
+        ],
+      ),
+    ).toEqual([
+      ["frontier", ["external", "fire", "grandchild", "mess"]],
+      ["blocked", ["root"]],
+    ]);
+
+    // Unstarted Factory intake subtasks normalize consistently for both timeline and inspector nesting.
+    const intakeParent = task("parent", { state: "ready", blockedBy: ["step"] });
+    const intakeStep = task("step", {
+      parentId: "parent",
+      state: "unstarted",
+      triageState: "intake",
+    });
+    const intakeIndex = listIndex(
+      graphIndex({
+        ...data,
+        nodes: [intakeParent, intakeStep],
+        completedNodes: [],
+        edges: [edge("step", "parent", "parent"), edge("step", "parent", "blocks")],
+      }),
+    );
+    const intakeNesting = nestedSubtasks(intakeIndex, initialGraphFilter);
+    expect(intakeNesting.host.get("step")).toBe("parent");
+    expect(openBlockers(intakeParent, intakeIndex, intakeNesting)).toEqual([]);
   });
   it("prefers the first matching workspace and falls back to the first available workspace", () => {
     const repos = ["alpha", "beta"].map((name) => ({
