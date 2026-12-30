@@ -285,9 +285,14 @@ export function NeedsYouCard({
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
 }) {
-  const [text, setText] = useState("");
+  const [draft, setDraft] = useState<{ stop: string; text: string } | null>(null);
   const [sent, setSent] = useState<{ stop: string; answer: string } | null>(null);
-  const [localCollapsed, setLocalCollapsed] = useState(false);
+  const [collapsedState, setCollapsedState] = useState<{ stop: string; collapsed: boolean } | null>(
+    null,
+  );
+  const stop = taskStopKey(node);
+  const text = draft?.stop === stop ? draft.text : "";
+  const localCollapsed = collapsedState?.stop === stop ? collapsedState.collapsed : false;
   const collapsed = collapsible && (controlledCollapsed ?? localCollapsed);
   const contentId = useId();
   const waiting = node.state === "waiting_human";
@@ -297,14 +302,13 @@ export function NeedsYouCard({
   const recommended = node.humanRecommended?.trim() || null;
   // The recommended answer leads, so it is the first thing a keyboard reaches.
   const answers = taskAnswers(node);
-  const stop = taskStopKey(node);
   const reply = async (option?: string) => {
     const action = replyAction(commands.environmentId, node.id, { option, text });
     if (!action || !(await commands.submit(action))) return;
     const answer = option ?? text.trim();
     setSent({ stop, answer });
     onSent?.(answer);
-    setText("");
+    setDraft(null);
   };
   const question =
     node.humanQuestion?.trim() || "The agent stopped and is waiting on your answer in its chat.";
@@ -350,7 +354,8 @@ export function NeedsYouCard({
             aria-expanded={!collapsed}
             aria-controls={contentId}
             onClick={() => {
-              if (controlledCollapsed === undefined) setLocalCollapsed(!collapsed);
+              if (controlledCollapsed === undefined)
+                setCollapsedState({ stop, collapsed: !collapsed });
               onCollapsedChange?.(!collapsed);
             }}
           >
@@ -495,7 +500,7 @@ export function NeedsYouCard({
                   size="sm"
                   value={text}
                   disabled={commands.busy}
-                  onChange={(event) => setText(event.currentTarget.value)}
+                  onChange={(event) => setDraft({ stop, text: event.currentTarget.value })}
                   aria-label="Reply to the agent"
                   placeholder={
                     answers.length ? "Add a note, or answer in your words" : "Your answer"
@@ -560,7 +565,7 @@ export function FactoryThreadStatus({
   const [collapsedQuestions, setCollapsedQuestions] = useState(() => new Set<string>());
   if (!task) return null;
   if (task.state === "waiting_human") {
-    const questionKey = `${scopeKey ?? ""}\0${task.id}\0${task.humanQuestion?.trim() ?? ""}`;
+    const questionKey = `${scopeKey ?? ""}\0${taskStopKey(task)}`;
     const collapsed = collapsedQuestions.has(questionKey);
     return (
       <div className="max-h-[35dvh] space-y-1 overflow-y-auto rounded-lg bg-background pb-1">

@@ -1,4 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- Factory card uses shared English fork copy.
+import { taskStopKey } from "@t3tools/client-runtime/state/factory-overview";
 import { WorkflowIcon } from "lucide-react";
 
 import { factoryRosterLabels } from "../../../hooks/useFactoryRoster";
@@ -57,7 +58,12 @@ export function OpusThreadDetailsFactoryCard({ card, regenerateButton }: Factory
       ) : null}
       {factoryTask ? <TurnsBadge task={factoryTask} className="self-start" /> : null}
       {factoryTask?.state === "waiting_human" ? (
-        <NeedsYouCard node={factoryTask} commands={commands} collapsible />
+        <NeedsYouCard
+          key={taskStopKey(factoryTask)}
+          node={factoryTask}
+          commands={commands}
+          collapsible
+        />
       ) : null}
       {factoryTask?.state === "waiting_release" && !factoryTask.waitOnTasks?.length ? (
         <DeliveryRail task={factoryTask} detail={false} className="py-0.5" />

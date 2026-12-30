@@ -131,5 +131,7 @@ export function ThreadDetailsFactoryCard({
 }) {
   const Card = cards[useFactoryUiVariant()];
   const card = useFactoryCard(threadRef);
-  return card ? <Card card={card} regenerateButton={regenerateButton} /> : null;
+  return card ? (
+    <Card key={scopedThreadKey(threadRef)} card={card} regenerateButton={regenerateButton} />
+  ) : null;
 }

@@ -1,5 +1,6 @@
 // oxlint-disable t3code/no-untranslated-copy -- Factory card uses shared English fork copy.
 import { turnThread } from "@t3tools/client-runtime/state/factory-board";
+import { taskStopKey } from "@t3tools/client-runtime/state/factory-overview";
 import { graphIndex } from "@t3tools/client-runtime/state/task-graph";
 import { GitForkIcon } from "lucide-react";
 
@@ -68,7 +69,7 @@ export function AstraThreadDetailsFactoryCard({ card, regenerateButton }: Factor
           {!task.turns?.length && !task.activeAgent && <TurnProgressBar task={task} />}
           {task.state === "waiting_human" ? (
             <NeedsYouCard
-              key={task.humanQuestion}
+              key={taskStopKey(task)}
               node={task}
               commands={commands}
               locked={locked}

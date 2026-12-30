@@ -454,6 +454,28 @@ it("parks a waiting plan, and shows a mess report's damage with no way to park i
   await expect.element(park).not.toBeInTheDocument();
 });
 
+it("does not leak an unsent decision note when switching between waiting tasks", async () => {
+  const { submit, commands: graphCommands } = commands();
+  const second = {
+    ...raised,
+    id: "other-waiting",
+    title: "Switch queue consumer",
+  };
+  await using screen = await render(<NeedsYouCard node={raised} commands={graphCommands} />);
+  await userEvent.fill(screen.getByRole("textbox", { name: "Reply to the agent" }), "Only for A");
+
+  await screen.rerender(<NeedsYouCard node={second} commands={graphCommands} />);
+  await expect.element(screen.getByRole("textbox", { name: "Reply to the agent" })).toHaveValue("");
+  await userEvent.click(screen.getByRole("button", { name: /Retry once.*Recommended/ }));
+  expect(submit).toHaveBeenCalledExactlyOnceWith({
+    environmentId,
+    action: "reply_task",
+    taskId: "other-waiting",
+    message: "Retry once",
+    options: ["Retry once"],
+  });
+});
+
 it("keeps an emergency on the HUD until a person dismisses it, whatever the task says", async () => {
   const onOpen = vi.fn();
   const onDismiss = vi.fn(async () => true);

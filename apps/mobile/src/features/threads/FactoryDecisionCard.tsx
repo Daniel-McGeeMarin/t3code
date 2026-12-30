@@ -53,11 +53,13 @@ export function FactoryDecisionCard({
   /** The Factory can take the task back at once, and the card goes with it. A screen can keep word of it. */
   readonly onSent?: ((answer: string) => void) | undefined;
 }) {
-  const [text, setText] = useState("");
-  const [noting, setNoting] = useState(false);
+  const [draft, setDraft] = useState<{ stop: string; text: string } | null>(null);
+  const [notingState, setNotingState] = useState<{ stop: string; noting: boolean } | null>(null);
   const [sent, setSent] = useState<{ stop: string; answer: string } | null>(null);
   const answers = taskAnswers(task);
   const stop = taskStopKey(task);
+  const text = draft?.stop === stop ? draft.text : "";
+  const noting = notingState?.stop === stop ? notingState.noting : false;
   const mess = task.pauseKind === "mess_report";
   const tone = mess ? "critical" : "attention";
   const broke = mess ? task.whatBroke?.trim() || task.messSummary?.trim() : null;
@@ -71,8 +73,8 @@ export function FactoryDecisionCard({
     const answer = option ?? text.trim();
     setSent({ stop, answer });
     onSent?.(answer);
-    setText("");
-    setNoting(false);
+    setDraft(null);
+    setNotingState(null);
   };
   return (
     <View
@@ -212,7 +214,7 @@ export function FactoryDecisionCard({
                   answers.length ? "A note to go with your answer, or instead of it" : "Your answer"
                 }
                 value={text}
-                onChangeText={setText}
+                onChangeText={(value) => setDraft({ stop, text: value })}
                 editable={!busy}
                 multiline
                 autoFocus={noting}
@@ -237,7 +239,7 @@ export function FactoryDecisionCard({
                   icon="square.and.pencil"
                   label="Add a note"
                   disabled={busy}
-                  onPress={() => setNoting(true)}
+                  onPress={() => setNotingState({ stop, noting: true })}
                 />
               )}
               {isParkablePlanTask(task) ? (
