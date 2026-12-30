@@ -1,0 +1,198 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- The native overview is exercised with the existing DOM test harness.
+import { graphIndex } from "@t3tools/client-runtime/state/task-graph";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { act, type ComponentProps, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vite-plus/test";
+
+const { Slot, digest } = vi.hoisted(() => ({
+  Slot: ({
+    children,
+    onPress,
+    disabled,
+    accessibilityLabel,
+  }: {
+    children?: ReactNode;
+    onPress?: () => void;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+  }) =>
+    onPress ? (
+      <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
+        {children}
+      </button>
+    ) : (
+      <div>{children}</div>
+    ),
+  digest: { current: null as object | null },
+}));
+
+vi.mock("react-native", () => ({ Pressable: Slot, ScrollView: Slot, View: Slot }));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppTextInput: () => null,
+}));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
+    <button onClick={onPress}>{label}</button>
+  ),
+}));
+vi.mock("../../components/ui/RefreshControl", () => ({ RefreshControl: () => null }));
+vi.mock("../../components/ui/SegmentedControl", () => ({ SegmentedControl: () => null }));
+vi.mock("../../lib/clock", () => ({ useNowMinuteMs: () => 0 }));
+vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: vi.fn() }));
+vi.mock("../../state/focus", () => ({ focusEnvironment: { digest: () => "digest" } }));
+vi.mock("../../state/query", () => ({
+  useEnvironmentQuery: (query: string | null) => ({
+    data: query ? digest.current : null,
+    error: null,
+    isPending: false,
+    refresh: vi.fn(),
+  }),
+}));
+vi.mock("../../state/threads", async () => {
+  const Atom = await import("effect/reactivity/Atom");
+  const none = Atom.make([]);
+  return { environmentThreadShells: { descendantSubagentsAtom: () => none } };
+});
+vi.mock("./FactoryHistoryShelves", () => ({ LineupHistoryList: () => null }));
+vi.mock("./TaskGraphOwnership", () => ({
+  FactoryHealthRow: () => null,
+  FactoryHealthSheet: () => null,
+}));
+vi.mock("./TaskGraphTimeline", () => ({ LineupStrip: () => null }));
+vi.mock("./use-visible-second-clock", () => ({ useVisibleSecondClock: () => 0 }));
+vi.mock("./taskGraphActions", () => ({ useTaskChat: () => vi.fn() }));
+
+import { FactoryOverview } from "./FactoryOverview";
+
+type Props = ComponentProps<typeof FactoryOverview>;
+const environmentId = EnvironmentId.make("factory");
+const task = (id: string, title: string, patch: object) => ({
+  id,
+  title,
+  owner: "sam",
+  kind: "task",
+  domain: "factory",
+  priority: "p2",
+  effectivePriority: "p2",
+  mode: "ship",
+  autonomy: "auto",
+  status: "open",
+  triageState: "placed",
+  unlocksCount: 0,
+  unlocksIds: [],
+  blockedBy: [],
+  parentId: null,
+  proposedPrereqs: [],
+  turns: [],
+  turnsTotal: 0,
+  ...patch,
+});
+const asks = task("task-101", "Nightly export", {
+  state: "waiting_human",
+  humanQuestion: "Roll back the export?",
+  humanOptions: ["Keep it", "Roll back"],
+  humanRecommended: "Roll back",
+});
+const rest = [
+  task("task-102", "Retry webhooks", { state: "running" }),
+  task("task-103", "Cut image size", { state: "waiting_release" }),
+  task("task-104", "Trim log volume", { state: "ready" }),
+  task("task-105", "Pick a retention policy", { autonomy: "human", state: "ready" }),
+];
+
+it("counts each slice, answers a stop in place and keeps word of the answer", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const at = "2026-12-20T12:00:00.000Z";
+  digest.current = {
+    generatedAt: at,
+    messesAndAlerts: [],
+    shipped: [],
+    completedOps: [],
+    flowEfficiency: { totalTrackedSeconds: 0 },
+  };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const submit = vi.fn(async () => ({ environmentId }));
+  const pick = vi.fn();
+  const onSlice = vi.fn();
+  const onReport = vi.fn();
+  const render = (nodes: readonly object[]) => {
+    const data = {
+      environmentId,
+      primaryOwner: "sam",
+      nodes,
+      completedNodes: [],
+      edges: [],
+      intakeCount: 0,
+    } as unknown as Props["data"];
+    return act(async () =>
+      root.render(
+        <FactoryOverview
+          data={data}
+          index={graphIndex(data)}
+          actions={
+            {
+              environmentId,
+              disabled: false,
+              readOnly: false,
+              submit,
+              pick,
+              open: vi.fn(),
+              lineup: { history: [], readd: vi.fn() },
+            } as unknown as Props["actions"]
+          }
+          windowHours={24}
+          onWindowHours={vi.fn()}
+          onSlice={onSlice}
+          onReport={onReport}
+          onIntake={vi.fn()}
+          refreshing={false}
+          onRefresh={vi.fn()}
+        />,
+      ),
+    );
+  };
+  const press = (start: string) =>
+    act(async () =>
+      [...container.querySelectorAll("button")]
+        .find((button) =>
+          (button.getAttribute("aria-label") ?? button.textContent)?.startsWith(start),
+        )!
+        .click(),
+    );
+  try {
+    await render([asks, ...rest]);
+    for (const [cell, slice] of [
+      ["Needs you: 1", "needs_you"],
+      ["Owned by you: 1", "owned"],
+      ["Running: 1", "running"],
+      ["Shipping: 1", "shipping"],
+      ["Queued: 1", "queued"],
+    ] as const) {
+      await press(cell);
+      expect(onSlice).toHaveBeenLastCalledWith(slice);
+    }
+    await press("Shipped 24h: 0");
+    expect(onReport).toHaveBeenCalledOnce();
+
+    await press("A: Roll back");
+    expect(submit).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "reply_task", taskId: "task-101" }),
+    );
+    // The Factory took the task back, so its card is gone and only the receipt says what was sent.
+    await render([{ ...asks, state: "running" }, ...rest]);
+    expect(container.textContent).not.toContain("Roll back the export?");
+    expect(container.textContent).toContain("Sent: Roll back to Nightly export");
+    await press("Sent: Roll back");
+    expect(pick).toHaveBeenLastCalledWith("task-101");
+    await press("Dismiss");
+    expect(container.textContent).not.toContain("Sent:");
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

@@ -1,0 +1,398 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
+import { useAtomValue } from "@effect/atom-react";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  agentFoldName,
+  buildTaskAgentGraph,
+  foldAgentNodes,
+  taskGraphThread,
+  taskSubagents,
+  type AgentFoldGroup,
+  type AgentGraph as Graph,
+  type AgentGraphNode,
+  type LinkedTask,
+} from "@t3tools/client-runtime/state/factory-agent-graph";
+import { activeTurn } from "@t3tools/client-runtime/state/factory-board";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { deriveThreadRelationshipGraph } from "@t3tools/client-runtime/state/thread-relationships";
+import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Atom from "effect/reactivity/Atom";
+import { useState, type ReactNode } from "react";
+import { Pressable, View } from "react-native";
+
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { cn } from "../../lib/cn";
+import { tryOpenWebLink } from "../../lib/openExternalUrl";
+import { environmentThreadShells } from "../../state/threads";
+import { Elapsed, toneBorder, toneFill, toneText, type FactoryTone } from "./factoryLook";
+import type { LocatedRun } from "./factoryRun";
+
+const nodeTone: Record<AgentGraphNode["state"], FactoryTone> = {
+  live: "live",
+  attention: "attention",
+  critical: "critical",
+  done: "neutral",
+  idle: "neutral",
+};
+
+const line = "bg-foreground-muted/30";
+const liveLine = "bg-adaptive-emerald-700-300/60";
+
+/**
+ * One step on the rail. The dot sits at the middle of a 44pt row, so it lines up with the title
+ * of a one-line step and of the current turn's card alike.
+ */
+function Step({
+  first,
+  last,
+  branch = false,
+  tone,
+  hollow = false,
+  live = false,
+  leadsLive = false,
+  children,
+}: {
+  first: boolean;
+  last: boolean;
+  /** A sub-agent hangs off the turn that started it, so it leaves the rail instead of sitting on it. */
+  branch?: boolean;
+  tone: FactoryTone;
+  hollow?: boolean;
+  /** Work is flowing into this step right now. */
+  live?: boolean;
+  /** The next step is live, so the rail below this one already carries its color. */
+  leadsLive?: boolean;
+  children: ReactNode;
+}) {
+  const stroke = live ? liveLine : line;
+  return (
+    <View className="flex-row gap-2.5">
+      <View className="w-3 items-center">
+        {branch ? (
+          <>
+            <View className={cn("absolute top-0 w-0.5", stroke, last ? "h-[22px]" : "bottom-0")} />
+            <View className={cn("absolute top-[21px] left-[5px] h-0.5 w-[25px]", stroke)} />
+          </>
+        ) : (
+          <>
+            <View className={cn("h-[16px] w-0.5", first ? "bg-transparent" : stroke)} />
+            <View
+              className={cn(
+                "my-px size-2.5 rounded-full",
+                hollow ? "border-2 border-foreground-muted/50" : toneFill[tone],
+              )}
+            />
+            {last ? null : <View className={cn("w-0.5 flex-1", leadsLive ? liveLine : line)} />}
+          </>
+        )}
+      </View>
+      <View className={cn("min-w-0 flex-1", branch && "pb-1.5 pl-4", !branch && !last && "pb-1")}>
+        {children}
+      </View>
+    </View>
+  );
+}
+
+function openLabel(node: AgentGraphNode, here: boolean) {
+  const name = `${node.title}, ${node.role}, ${node.stateLabel}`;
+  if (here) return `${name}, this chat`;
+  return node.url ? `Open ${name}` : node.taskId ? `Open task: ${name}` : `Open chat: ${name}`;
+}
+
+/** A finished turn or a linked task is context, so it takes one line. */
+function LineNode({
+  node,
+  here,
+  onOpen,
+}: {
+  node: AgentGraphNode;
+  here: boolean;
+  onOpen: (() => void) | null;
+}) {
+  const linked = node.kind === "upstream" || node.kind === "downstream";
+  return (
+    <Pressable
+      accessibilityRole={onOpen ? "button" : "text"}
+      accessibilityLabel={openLabel(node, here)}
+      disabled={!onOpen}
+      className="min-h-[44px] flex-row items-center gap-2 active:opacity-60"
+      onPress={() => onOpen?.()}
+    >
+      <Text
+        numberOfLines={1}
+        className={cn(
+          "min-w-0 flex-1 text-sm",
+          linked ? "text-foreground" : "font-t3-medium text-foreground",
+        )}
+      >
+        {node.title}
+      </Text>
+      <Text
+        numberOfLines={1}
+        className={cn(
+          "shrink-0 text-xs tabular-nums text-foreground-muted",
+          node.state === "live" && toneText.live,
+        )}
+      >
+        {here
+          ? "This chat"
+          : node.kind === "upstream"
+            ? node.state === "live"
+              ? "Running first"
+              : "Finishes first"
+            : node.kind === "downstream"
+              ? "Starts after"
+              : `${node.role} · ${node.stateLabel}`}
+      </Text>
+      {onOpen ? (
+        <SymbolView name="chevron.right" size={11} tintColorClassName="accent-foreground-muted" />
+      ) : null}
+    </Pressable>
+  );
+}
+
+/** The current turn, a sub-agent or the pull request: who it is, its state, and one press in. */
+function CardNode({
+  node,
+  here,
+  onOpen,
+  children,
+}: {
+  node: AgentGraphNode;
+  here: boolean;
+  onOpen: (() => void) | null;
+  children?: ReactNode;
+}) {
+  const tone = nodeTone[node.state];
+  const agent = node.kind === "agent";
+  return (
+    <Pressable
+      accessibilityRole={onOpen ? (node.url ? "link" : "button") : "text"}
+      accessibilityLabel={openLabel(node, here)}
+      disabled={!onOpen}
+      className={cn(
+        "border active:opacity-70",
+        agent ? "gap-0.5 rounded-xl px-3 py-2" : "gap-1 rounded-2xl px-3 py-2.5",
+        agent || node.kind === "delivery" ? "border-border" : toneBorder[tone],
+        here ? "bg-secondary" : "bg-card",
+      )}
+      onPress={() => onOpen?.()}
+    >
+      <View className="flex-row items-center gap-2">
+        <Text
+          numberOfLines={agent ? 1 : 2}
+          className={cn(
+            "min-w-0 flex-1 text-foreground",
+            agent ? "text-sm font-t3-medium" : "text-[15px] leading-5 font-t3-bold",
+          )}
+        >
+          {node.title}
+        </Text>
+        {here ? (
+          <Text className="shrink-0 text-xs text-foreground-muted">This chat</Text>
+        ) : onOpen ? (
+          <SymbolView
+            name={node.url ? "arrow.up.right" : "chevron.right"}
+            size={12}
+            tintColorClassName="accent-foreground-muted"
+          />
+        ) : null}
+      </View>
+      <View className="flex-row items-center gap-1.5">
+        {agent ? <View className={cn("size-1.5 rounded-full", toneFill[tone])} /> : null}
+        <Text className={cn("shrink-0 text-xs font-t3-medium", toneText[tone])}>
+          {node.stateLabel}
+        </Text>
+        <Text
+          numberOfLines={1}
+          className="min-w-0 flex-1 text-xs tabular-nums text-foreground-muted"
+        >
+          {/* The indent already says it is a sub-agent, which leaves room for its model. */}
+          {node.role.replace(/^Sub-agent · /, "")}
+        </Text>
+        {node.state === "live" && node.since ? <Elapsed at={node.since} /> : null}
+      </View>
+      {children}
+    </Pressable>
+  );
+}
+
+type Item =
+  | { readonly kind: "node"; readonly node: AgentGraphNode }
+  | { readonly kind: "fold"; readonly group: AgentFoldGroup; readonly count: number };
+
+/**
+ * A task as the agents on it, top to bottom: what it waits for, the turns so far, the one that
+ * runs with the agents it started, then the pull request and what finishing unlocks.
+ */
+export function FactoryAgentGraph({
+  graph,
+  hereId = null,
+  onOpen,
+  children,
+}: {
+  graph: Graph;
+  hereId?: string | null;
+  /** Null for a node that leads nowhere yet, such as a queued turn. */
+  onOpen: (node: AgentGraphNode) => (() => void) | null;
+  /** More about the current turn, inside its card. */
+  children?: ReactNode;
+}) {
+  const [opened, setOpened] = useState<readonly AgentFoldGroup[]>([]);
+  const items = (group: AgentFoldGroup): readonly Item[] => {
+    const { shown, hidden, folds } = foldAgentNodes(group, graph[group], opened.includes(group));
+    const nodes = shown.map((node): Item => ({ kind: "node", node }));
+    if (!folds) return nodes;
+    const fold: Item = { kind: "fold", group, count: hidden.length };
+    // The oldest turns fold away, so their row leads the ones that stay.
+    return group === "earlier" ? [fold, ...nodes] : [...nodes, fold];
+  };
+  const steps: readonly Item[] = [
+    ...items("upstream"),
+    ...items("earlier"),
+    { kind: "node", node: graph.current },
+    ...items("agents"),
+    ...graph.queued.map((node): Item => ({ kind: "node", node })),
+    ...(graph.delivery ? [{ kind: "node" as const, node: graph.delivery }] : []),
+    ...items("downstream"),
+  ];
+  const isLive = (step: Item | undefined) => step?.kind === "node" && step.node.state === "live";
+  return (
+    <View accessibilityLabel="Agents on this task">
+      {steps.map((step, at) => {
+        const first = at === 0;
+        const last = at === steps.length - 1;
+        if (step.kind === "fold") {
+          const open = opened.includes(step.group);
+          return (
+            <Step
+              key={`fold:${step.group}`}
+              first={first}
+              last={last}
+              branch={step.group === "agents"}
+              tone="neutral"
+              hollow
+              leadsLive={isLive(steps[at + 1])}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: open }}
+                className="min-h-[44px] flex-row items-center gap-1.5 active:opacity-60"
+                onPress={() =>
+                  setOpened(
+                    open ? opened.filter((group) => group !== step.group) : [...opened, step.group],
+                  )
+                }
+              >
+                <Text className="text-[13px] text-foreground-muted">
+                  {open ? "Show fewer" : agentFoldName[step.group](step.count)}
+                </Text>
+                <SymbolView
+                  name={open ? "chevron.up" : "chevron.down"}
+                  size={11}
+                  tintColorClassName="accent-foreground-muted"
+                />
+              </Pressable>
+            </Step>
+          );
+        }
+        const { node } = step;
+        const current = node === graph.current;
+        const card = current || node.kind === "agent" || node.kind === "delivery";
+        const here = node.id === hereId;
+        const open = onOpen(node);
+        return (
+          <Step
+            key={node.id}
+            first={first}
+            last={last}
+            branch={node.kind === "agent"}
+            tone={nodeTone[node.state]}
+            hollow={node.state === "idle"}
+            live={isLive(step)}
+            leadsLive={isLive(steps[at + 1])}
+          >
+            {card ? (
+              <CardNode node={node} here={here} onOpen={open}>
+                {current ? children : null}
+              </CardNode>
+            ) : (
+              <LineNode node={node} here={here} onOpen={open} />
+            )}
+          </Step>
+        );
+      })}
+    </View>
+  );
+}
+
+const noThreads = Atom.make<readonly OrchestrationV2ThreadShell[]>([]);
+const noLinks: readonly LinkedTask[] = [];
+
+/** The graph of one Factory task, wired to its chats: sub-agents come from the live thread list. */
+export function TaskAgentGraph({
+  task,
+  environmentId,
+  upstream = noLinks,
+  downstream = noLinks,
+  chat,
+  onOpenChat,
+  onPickTask,
+}: LocatedRun & {
+  readonly upstream?: readonly LinkedTask[] | undefined;
+  readonly downstream?: readonly LinkedTask[] | undefined;
+  /** The chat on screen, when the graph opens over one. */
+  readonly chat?: ScopedThreadRef | undefined;
+  readonly onOpenChat: (ref: ScopedThreadRef) => void;
+  readonly onPickTask?: ((id: string) => void) | undefined;
+}) {
+  const thread = taskGraphThread(task, environmentId);
+  const shells = useAtomValue(
+    thread ? environmentThreadShells.descendantSubagentsAtom(thread) : noThreads,
+  );
+  const graph = buildTaskAgentGraph({
+    task,
+    environmentId,
+    upstream,
+    downstream,
+    subagents: thread
+      ? taskSubagents(
+          deriveThreadRelationshipGraph({ threads: shells, projection: null }),
+          thread.threadId,
+        )
+      : [],
+  });
+  // Turns can share a chat, so the latest one in it is the one on screen.
+  const here = chat
+    ? [...graph.earlier, graph.current, ...graph.agents].findLast(
+        (node) => node.thread?.threadId === chat.threadId,
+      )
+    : undefined;
+  const brief = activeTurn(task)?.brief?.trim();
+  return (
+    <FactoryAgentGraph
+      graph={graph}
+      hereId={here?.id ?? null}
+      onOpen={(node) => {
+        const { taskId, url, thread: ref, bookmark } = node;
+        if (url) return () => void tryOpenWebLink(url, "pull-request");
+        if (taskId) return onPickTask ? () => onPickTask(taskId) : null;
+        if (!ref) return null;
+        return () => {
+          // The bookmark lands on the turn that was pressed.
+          if (bookmark) requestThreadMessageJump(scopedThreadKey(ref), MessageId.make(bookmark));
+          onOpenChat(ref);
+        };
+      }}
+    >
+      {brief ? (
+        <Text numberOfLines={3} className="pt-0.5 text-[13px] leading-[18px] text-foreground-muted">
+          {brief}
+        </Text>
+      ) : null}
+    </FactoryAgentGraph>
+  );
+}

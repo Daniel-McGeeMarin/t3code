@@ -3,7 +3,9 @@
  * `taskPhase`. Kept free of React so the card, the filter chips, the strip and the inspector
  * agree and can be tested. The desktop graph keeps the same model beside its own views.
  */
+import { taskAutonomy } from "@t3tools/client-runtime/state/factory-overview";
 import {
+  isHumanAttentionTask,
   taskBand,
   taskPhase,
   teammate,
@@ -13,7 +15,6 @@ import {
 } from "@t3tools/client-runtime/state/task-graph";
 import {
   taskDomain,
-  type FactoryGraphAction,
   type FactoryGraphResponse,
   type FactoryHealth,
 } from "@t3tools/contracts/factory";
@@ -21,17 +22,8 @@ import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 /** `teammate` is a person other than the viewer. It has no chip: their name is already on the card. */
 export type TaskOwner = "you" | "auto" | "escalated" | "teammate";
-export const ownerFilters = ["you", "auto", "escalated"] as const;
-export type OwnerFilter = (typeof ownerFilters)[number];
 
-/**
- * How a task runs. A server that predates the Owner axis says it through the mode, and an
- * unclassified task waits for a person to decide, so it counts as theirs.
- */
-export function taskAutonomy(task: Pick<Task, "autonomy" | "mode">): "auto" | "human" {
-  const autonomy = task.autonomy ?? (task.mode === "ship" ? "auto" : "human");
-  return autonomy === "auto" ? "auto" : "human";
-}
+export { taskAutonomy };
 
 /**
  * Escalated wins over both owners: an automatic task that stopped for a person is no longer
@@ -39,9 +31,7 @@ export function taskAutonomy(task: Pick<Task, "autonomy" | "mode">): "auto" | "h
  */
 export function taskOwner(task: Task, external = false): TaskOwner {
   if (
-    (task.escalated ||
-      task.state === "waiting_human" ||
-      task.factoryTask?.state === "waiting_human") &&
+    (isHumanAttentionTask(task) || task.factoryTask?.state === "waiting_human") &&
     taskBand(task) !== "completed"
   )
     return "escalated";
@@ -49,11 +39,10 @@ export function taskOwner(task: Task, external = false): TaskOwner {
   return external ? "teammate" : "you";
 }
 
-export function emptyOwnerCounts(): Record<OwnerFilter, number> {
-  return { you: 0, auto: 0, escalated: 0 };
-}
-
-function factorySubject(environmentId: EnvironmentId, task: Pick<Task, "id" | "revision">) {
+function factorySubject(
+  environmentId: EnvironmentId,
+  task: Pick<Task, "id"> & Partial<Pick<Task, "revision">>,
+) {
   return {
     environmentId,
     taskId: task.id,
@@ -64,11 +53,11 @@ function factorySubject(environmentId: EnvironmentId, task: Pick<Task, "id" | "r
 /** Null when the task already runs that way, so a second tap sends nothing. */
 export function autonomyAction(
   environmentId: EnvironmentId,
-  task: Pick<Task, "id" | "revision" | "autonomy" | "mode">,
+  task: Pick<Task, "id" | "autonomy"> & Partial<Pick<Task, "revision" | "mode">>,
   autonomy: "auto" | "human",
-): FactoryGraphAction | null {
+) {
   if (task.autonomy !== "unclassified" && taskAutonomy(task) === autonomy) return null;
-  return { ...factorySubject(environmentId, task), action: "set_autonomy", autonomy };
+  return { ...factorySubject(environmentId, task), action: "set_autonomy" as const, autonomy };
 }
 
 export interface FactoryStats {

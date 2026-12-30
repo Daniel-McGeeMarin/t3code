@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { landmark, type GraphIndex, type Task } from "@t3tools/client-runtime/state/task-graph";
 import { useGT } from "gt-react-native";
 import { Pressable, ScrollView, View } from "react-native";
@@ -13,26 +14,21 @@ const ownerSymbols: Record<Exclude<TaskOwner, "teammate">, AppSymbolName> = {
   escalated: "exclamationmark.triangle",
 };
 
-/** The three owner names, shared by the badge, the filter chips and the inspector. */
-export function useOwnerLabel() {
-  const gt = useGT();
-  return (owner: TaskOwner) =>
-    owner === "auto"
-      ? gt({ context: "task owner: the Factory runs it without a person" })`Auto`
-      : owner === "you"
-        ? gt({ context: "task owner: the task waits on the person reading" })`For you`
-        : owner === "escalated"
-          ? gt({ context: "task owner: an automatic task that stopped to ask a person" })`Escalated`
-          : "";
-}
+const ownerNames: Record<TaskOwner, string> = {
+  auto: "Autonomous",
+  you: "Yours",
+  escalated: "Needs you",
+  teammate: "",
+};
+/** The three owner names, shared by the badge and every accessibility label. */
+export const ownerLabel = (owner: TaskOwner) => ownerNames[owner];
 
-/** Auto stays quiet, For you takes the accent, Escalated is the only amber one. */
+/** Autonomous stays quiet, Yours takes the accent, Needs you is the only amber one. */
 export function OwnerBadge({ owner, compact = false }: { owner: TaskOwner; compact?: boolean }) {
-  const label = useOwnerLabel();
   if (owner === "teammate") return null;
   return (
     <View
-      accessibilityLabel={label(owner)}
+      accessibilityLabel={ownerLabel(owner)}
       className={cn(
         "shrink-0 flex-row items-center gap-1 rounded-full py-px",
         compact ? "px-1" : "px-1.5",
@@ -66,7 +62,7 @@ export function OwnerBadge({ owner, compact = false }: { owner: TaskOwner; compa
                 : "text-foreground-muted",
           )}
         >
-          {label(owner)}
+          {ownerLabel(owner)}
         </Text>
       )}
     </View>
@@ -80,7 +76,7 @@ function useAskLabel() {
     teammateName
       ? gt`Needs ${{ owner: teammateName }}`
       : taskAutonomy(task) === "auto"
-        ? gt`Auto → Needs you`
+        ? "Autonomous, needs you"
         : gt`Needs you`;
 }
 
@@ -165,80 +161,46 @@ const laneSymbols: Record<string, AppSymbolName> = {
   hardening: "checkmark.shield",
 };
 
-/** One line of Factory state above the graph. It turns red when Auto work cannot launch. */
-export function FactoryStrip({ stats, onPress }: { stats: FactoryStats; onPress: () => void }) {
-  const gt = useGT();
-  const ownerLabel = useOwnerLabel();
-  const alarm = stats.level === "critical";
-  const cells = [
-    { key: "running", text: gt`${{ count: stats.running }} running`, tone: "plain" },
-    { key: "queued", text: gt`${{ count: stats.queued }} queued`, tone: "plain" },
-    {
-      key: "escalated",
-      text: gt`${{ count: stats.escalated }} escalated`,
-      tone: stats.escalated > 0 ? "amber" : "plain",
-    },
-    // Nothing reports this while Check-In still runs the Factory, and a zero would claim it does.
-    ...(stats.unlaunchable === null
-      ? []
-      : [
-          {
-            key: "unlaunchable",
-            text: gt`${{ count: stats.unlaunchable }} unlaunchable`,
-            tone: stats.unlaunchable > 0 ? "rose" : "plain",
-          },
-        ]),
-  ];
+/** The Factory's own health in one line. It turns red when autonomous work cannot launch. */
+export function FactoryHealthRow({ stats, onPress }: { stats: FactoryStats; onPress: () => void }) {
+  const critical = stats.level === "critical";
+  const detail = stats.unlaunchable
+    ? `${stats.unlaunchable} can’t start`
+    : stats.items.length
+      ? `${stats.items.length} ${stats.items.length === 1 ? "warning" : "warnings"}`
+      : stats.connected
+        ? "Nothing is stuck"
+        : "Report incomplete";
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={ownerLabel("auto") + ": " + cells.map((cell) => cell.text).join(" · ")}
-      accessibilityHint={gt`Factory health`}
-      className="min-h-[44px] justify-center px-3 pb-1.5 active:opacity-60"
+      accessibilityLabel={`Factory health, ${detail}`}
+      className={cn(
+        "min-h-[48px] flex-row items-center gap-2.5 rounded-2xl border px-3.5 py-2 active:opacity-60",
+        critical ? "border-danger-foreground/55 bg-danger-foreground/10" : "border-border bg-card",
+      )}
       onPress={onPress}
     >
-      <View
+      <SymbolView
+        name={critical ? "exclamationmark.triangle" : "robot"}
+        size={15}
+        tintColorClassName={critical ? "accent-danger-foreground" : "accent-foreground-muted"}
+      />
+      <Text className="text-sm font-t3-medium text-foreground">Factory health</Text>
+      <Text
+        numberOfLines={1}
         className={cn(
-          "flex-row items-center gap-2 rounded-2xl border px-3 py-2",
-          alarm
-            ? "border-adaptive-rose-600-400/55 bg-adaptive-rose-600-400/10"
-            : "border-border bg-card",
+          "min-w-0 flex-1 text-right text-xs tabular-nums",
+          critical
+            ? "text-danger-foreground"
+            : stats.level === "warn"
+              ? "text-adaptive-amber-700-300"
+              : "text-foreground-muted",
         )}
       >
-        <SymbolView
-          name={alarm ? "exclamationmark.triangle" : "robot"}
-          size={14}
-          tintColorClassName={alarm ? "accent-adaptive-rose-600-400" : "accent-foreground-muted"}
-        />
-        <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-1.5">
-          <Text
-            className={cn(
-              "text-xs font-t3-bold",
-              alarm ? "text-adaptive-rose-600-400" : "text-foreground",
-            )}
-          >
-            {ownerLabel("auto")}
-          </Text>
-          {cells.map((cell, at) => (
-            <Text
-              key={cell.key}
-              className={cn(
-                "text-xs tabular-nums text-foreground-muted",
-                cell.tone === "amber" && "font-t3-medium text-adaptive-amber-700-300",
-                cell.tone === "rose" && "font-t3-bold text-adaptive-rose-600-400",
-              )}
-            >
-              {cell.text}
-              {/* The dot trails its number, so a wrapped line never starts with one. */}
-              {at < cells.length - 1 ? <Text className="text-foreground-muted"> ·</Text> : null}
-            </Text>
-          ))}
-        </View>
-        {stats.level === "warn" ? (
-          <View className="size-2 shrink-0 rounded-full bg-adaptive-amber-700-300" />
-        ) : null}
-        <SymbolView name="chevron.right" size={11} tintColorClassName="accent-foreground-muted" />
-      </View>
+        {detail}
+      </Text>
+      <SymbolView name="chevron.right" size={11} tintColorClassName="accent-foreground-muted" />
     </Pressable>
   );
 }
@@ -351,7 +313,7 @@ export function FactoryHealthSheet({
     },
     {
       key: "escalated",
-      label: gt({ context: "count of Factory tasks" })`Escalated`,
+      label: "Need you",
       count: stats.escalated,
       tone: "amber",
     },

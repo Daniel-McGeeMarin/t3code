@@ -51,10 +51,15 @@ const pillClassName =
   "shrink-0 overflow-hidden rounded px-1.5 py-px text-[11px] leading-[15px] font-t3-medium";
 
 /** Opens a row's chat, or its task in Factory when it has none. */
-function useOpenDestination(onOpenThread: OpenThread) {
+function useOpenDestination(
+  onOpenThread: OpenThread,
+  /** Set on the Factory screen itself, which shows a task without navigating to itself. */
+  onOpenTask?: (nodeId: string) => void,
+) {
   const navigation = useNavigation();
   return (destination: FactoryHistoryDestination) => {
     if (destination.kind === "thread") return onOpenThread(destination);
+    if (onOpenTask) return onOpenTask(destination.nodeId);
     navigation.navigate("TaskGraph", {
       environmentId: destination.environmentId,
       nodeId: destination.nodeId,
@@ -261,30 +266,42 @@ interface ShelfProps {
   readonly onOpenThread: OpenThread;
 }
 
-/** Everything that has ever sat in the lineup and left it, most recently active first. */
-export function LineupHistoryShelf({
+interface LineupHistoryProps {
+  readonly rows: readonly FocusLineupHistoryRow[];
+  /** Where a chat lives when its row does not say. */
+  readonly fallbackEnvironmentId: EnvironmentId | null;
+  /** Resolves once the task is back in the lineup, or the attempt was refused. */
+  readonly onReadd: (row: FocusLineupHistoryRow) => Promise<FactoryReaddResult>;
+  readonly canOperate: (environmentId: EnvironmentId) => boolean;
+  readonly onOpenThread: OpenThread;
+}
+
+/** What has held a lineup slot and left it, with the way back in. */
+export function LineupHistoryList({
   rows,
   fallbackEnvironmentId,
   onReadd,
   canOperate,
   pane,
-  expanded,
-  onToggle,
   onOpenThread,
-}: ShelfProps & {
-  rows: readonly FocusLineupHistoryRow[];
-  /** Where a chat lives when its row does not say. */
-  fallbackEnvironmentId: EnvironmentId | null;
-  /** Resolves once the task is back in the lineup, or the attempt was refused. */
-  onReadd: (row: FocusLineupHistoryRow) => Promise<FactoryReaddResult>;
-  canOperate: (environmentId: EnvironmentId) => boolean;
+  onOpenTask,
+  limit,
+}: LineupHistoryProps & {
+  pane: Pane;
+  /** Shows only the latest few. A summary has no search, so it starts from the full list. */
+  limit?: number | undefined;
+  onOpenTask?: (nodeId: string) => void;
 }) {
-  const open = useOpenDestination(onOpenThread);
+  const open = useOpenDestination(onOpenThread, onOpenTask);
   const [filter, setFilter] = useState("");
   const pending = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ nodeId: string; message: string } | null>(null);
-  const shown = searchLineupHistory(rows, filter, useNowMinuteMs());
+  const searchable = limit === undefined && rows.length > HISTORY_FILTER_THRESHOLD;
+  const shown = searchLineupHistory(rows, searchable ? filter : "", useNowMinuteMs()).slice(
+    0,
+    limit,
+  );
   const readd = async (row: FocusLineupHistoryRow) => {
     // A second tap lands before the first one's state has drawn.
     if (pending.current) return;
@@ -297,15 +314,8 @@ export function LineupHistoryShelf({
     if (!result.ok) setFailure({ nodeId: row.nodeId, message: result.message });
   };
   return (
-    <View>
-      <ThreadShelfButton
-        pane={pane}
-        label={labels.lineupHistory}
-        count={`(${rows.length})`}
-        expanded={expanded}
-        onToggle={onToggle}
-      />
-      {expanded && rows.length > HISTORY_FILTER_THRESHOLD ? (
+    <>
+      {searchable ? (
         <ShelfSearch
           pane={pane}
           label={labels.searchLineupHistory}
@@ -313,40 +323,57 @@ export function LineupHistoryShelf({
           onChangeText={setFilter}
         />
       ) : null}
-      {expanded && rows.length === 0 ? (
+      {rows.length === 0 ? (
         <ShelfNote pane={pane}>{labels.lineupHistoryEmpty}</ShelfNote>
-      ) : null}
-      {expanded && rows.length > 0 && shown.length === 0 ? (
+      ) : shown.length === 0 ? (
         <ShelfNote pane={pane}>{labels.noTasksMatch}</ShelfNote>
       ) : null}
-      {expanded
-        ? shown.map(({ row, ranges, hint }) => {
-            const title = factoryHistoryTitle(row);
-            return (
-              <HistoryRow
-                key={row.nodeId}
-                pane={pane}
-                title={title}
-                ranges={ranges}
-                status={lineupHistoryStatus(row)}
-                at={row.lastActivityAt}
-                hint={hint}
-                failure={failure?.nodeId === row.nodeId ? failure.message : undefined}
-                onOpen={() => open(lineupHistoryDestination(row, fallbackEnvironmentId))}
-              >
-                {row.state !== "done" ? (
-                  <RowAction
-                    symbol="arrow.uturn.backward"
-                    label={`${labels.readd}: ${title}`}
-                    busy={busy === row.nodeId}
-                    disabled={busy !== null || !canOperate(row.factoryEnvironmentId)}
-                    onPress={() => void readd(row)}
-                  />
-                ) : null}
-              </HistoryRow>
-            );
-          })
-        : null}
+      {shown.map(({ row, ranges, hint }) => {
+        const title = factoryHistoryTitle(row);
+        return (
+          <HistoryRow
+            key={row.nodeId}
+            pane={pane}
+            title={title}
+            ranges={ranges}
+            status={lineupHistoryStatus(row)}
+            at={row.lastActivityAt}
+            hint={hint}
+            failure={failure?.nodeId === row.nodeId ? failure.message : undefined}
+            onOpen={() => open(lineupHistoryDestination(row, fallbackEnvironmentId))}
+          >
+            {row.state !== "done" ? (
+              <RowAction
+                symbol="arrow.uturn.backward"
+                label={`${labels.readd}: ${title}`}
+                busy={busy === row.nodeId}
+                disabled={busy !== null || !canOperate(row.factoryEnvironmentId)}
+                onPress={() => void readd(row)}
+              />
+            ) : null}
+          </HistoryRow>
+        );
+      })}
+    </>
+  );
+}
+
+/** Everything that has ever sat in the lineup and left it, most recently active first. */
+export function LineupHistoryShelf({
+  expanded,
+  onToggle,
+  ...list
+}: ShelfProps & LineupHistoryProps) {
+  return (
+    <View>
+      <ThreadShelfButton
+        pane={list.pane}
+        label={labels.lineupHistory}
+        count={`(${list.rows.length})`}
+        expanded={expanded}
+        onToggle={onToggle}
+      />
+      {expanded ? <LineupHistoryList {...list} /> : null}
     </View>
   );
 }

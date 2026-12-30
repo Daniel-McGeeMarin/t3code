@@ -1,10 +1,13 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
+  agentFoldName,
   buildTaskAgentGraph,
+  foldAgentNodes,
   taskGraphThread,
   taskSubagents,
   type AgentEdgeKind,
+  type AgentFoldGroup,
   type AgentGraph as Graph,
   type AgentGraphNode,
   type LinkedTask,
@@ -65,33 +68,8 @@ function edgeLabels(drawn: readonly DrawnEdge<GraphEdge>[]) {
   });
 }
 
-type FoldGroup = "upstream" | "earlier" | "agents" | "downstream";
-/** Nodes a group shows before the rest fold into one. */
-const shownBeforeFold: Record<FoldGroup, number> = {
-  upstream: 3,
-  earlier: 3,
-  agents: 4,
-  downstream: 2,
-};
-const foldName: Record<FoldGroup, (count: number) => string> = {
-  upstream: (count) => `${count} more to wait for`,
-  earlier: (count) => `${count} earlier turns`,
-  agents: (count) => `${count} more sub-agents`,
-  downstream: (count) => `${count} more waiting on this`,
-};
-
-function foldNodes(group: FoldGroup, nodes: readonly AgentGraphNode[], open: boolean) {
-  const limit = shownBeforeFold[group];
-  if (nodes.length <= limit) return { shown: nodes, hidden: [], folds: false };
-  // The newest turns lead to the current one, so it is the oldest that fold away.
-  const kept =
-    group === "earlier" ? nodes.slice(nodes.length - limit + 1) : nodes.slice(0, limit - 1);
-  const hidden = nodes.filter((node) => !kept.includes(node));
-  return { shown: open ? nodes : kept, hidden, folds: true };
-}
-
 /** Every node a closed fold stands in for, with the fold that stands in for it. */
-const foldedInto = (group: FoldGroup, { shown, hidden }: ReturnType<typeof foldNodes>) =>
+const foldedInto = (group: AgentFoldGroup, { shown, hidden }: ReturnType<typeof foldAgentNodes>) =>
   hidden.filter((node) => !shown.includes(node)).map((node) => [node.id, `fold:${group}`] as const);
 
 function Node({
@@ -228,8 +206,9 @@ export function AgentGraph({
   children?: ReactNode;
   className?: string;
 }) {
-  const [opened, setOpened] = useState<readonly FoldGroup[]>([]);
-  const fold = (group: FoldGroup) => foldNodes(group, graph[group], opened.includes(group));
+  const [opened, setOpened] = useState<readonly AgentFoldGroup[]>([]);
+  const fold = (group: AgentFoldGroup) =>
+    foldAgentNodes(group, graph[group], opened.includes(group));
   const upstream = fold("upstream");
   const earlier = fold("earlier");
   const agents = fold("agents");
@@ -295,7 +274,7 @@ export function AgentGraph({
       </Node>
     );
   };
-  const toggle = (group: FoldGroup, count: number) => {
+  const toggle = (group: AgentFoldGroup, count: number) => {
     const open = opened.includes(group);
     return (
       <button
@@ -311,7 +290,7 @@ export function AgentGraph({
           setOpened(open ? opened.filter((entry) => entry !== group) : [...opened, group])
         }
       >
-        {open ? "Show fewer" : foldName[group](count)}
+        {open ? "Show fewer" : agentFoldName[group](count)}
         <ChevronDownIcon
           aria-hidden
           className={cn("ms-auto size-3.5 shrink-0", open && "rotate-180")}

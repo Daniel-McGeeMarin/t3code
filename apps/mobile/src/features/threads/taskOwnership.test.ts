@@ -1,3 +1,4 @@
+import type { FactorySlice } from "@t3tools/client-runtime/state/factory-overview";
 import {
   graphIndex,
   initialGraphFilter,
@@ -92,19 +93,19 @@ function graph(nodes: Task[], completedNodes: Task[] = []): FactoryGraphResponse
 
 function flow(
   data: FactoryGraphResponse,
-  owner?: "you" | "auto" | "escalated",
+  slice?: FactorySlice,
   domainScope: "factory" | "personal" = "factory",
 ) {
   const built = buildFlow(
     data,
     graphIndex(data),
-    { ...initialGraphFilter, allOwners: true, domainScope, owner: owner ?? null },
+    { ...initialGraphFilter, allOwners: true, domainScope, slice: slice ?? null },
     Date.parse(stamp),
   );
   return { ...built, ids: [...built.cards.keys()].toSorted() };
 }
 
-it("filters the graph to one owner and counts each chip", () => {
+it("filters the graph to one slice and counts each chip", () => {
   const data = graph(
     [
       task("mine", { autonomy: "human" }),
@@ -113,7 +114,9 @@ it("filters the graph to one owner and counts each chip", () => {
       task("legacy-robot", { mode: "ship" }),
       task("unsorted", { autonomy: "unclassified" }),
       task("parent", { autonomy: "auto" }),
-      // A subtask normally nests in its parent, which would hide it from the Escalated chip.
+      task("building", { autonomy: "auto", state: "running" }),
+      task("releasing", { autonomy: "auto", state: "waiting_release" }),
+      // A subtask normally nests in its parent, which would hide it from the Needs you chip.
       task("stuck-child", {
         autonomy: "auto",
         parentId: "parent",
@@ -129,17 +132,19 @@ it("filters the graph to one owner and counts each chip", () => {
     [task("shipped", { autonomy: "auto", escalated: true, status: "done", doneAt: stamp })],
   );
   const all = flow(data);
-  expect(all.ownerCounts).toEqual({ you: 2, auto: 3, escalated: 2 });
+  expect(all.sliceCounts).toEqual({ needs_you: 2, owned: 2, running: 1, shipping: 1, queued: 3 });
   // The teammate's task counts toward All only, and finished work toward nothing.
-  expect(all.ownerTotal).toBe(8);
+  expect(all.sliceTotal).toBe(10);
   expect(all.ids).toContain("shipped");
   expect(all.ids).not.toContain("stuck-child");
 
-  expect(flow(data, "you").ids).toEqual(["mine", "unsorted"]);
-  expect(flow(data, "auto").ids).toEqual(["legacy-robot", "parent", "robot"]);
-  expect(flow(data, "escalated").ids).toEqual(["raised-hand", "stuck-child"]);
-  // Personal work has no Owner axis, so a filter left over from the Factory tab hides nothing.
-  expect(flow(data, "auto", "personal").ids).toEqual(["errand"]);
+  expect(flow(data, "owned").ids).toEqual(["mine", "unsorted"]);
+  expect(flow(data, "queued").ids).toEqual(["legacy-robot", "parent", "robot"]);
+  expect(flow(data, "running").ids).toEqual(["building"]);
+  expect(flow(data, "shipping").ids).toEqual(["releasing"]);
+  expect(flow(data, "needs_you").ids).toEqual(["raised-hand", "stuck-child"]);
+  // Personal work has no slices, so a filter left over from the Factory tab hides nothing.
+  expect(flow(data, "queued", "personal").ids).toEqual(["errand"]);
 });
 
 it("keeps a retained chat out of the task tap and resolves each bookmarked turn on its own machine", () => {
@@ -447,7 +452,7 @@ it("keeps a task the server found in a linked chat or ledger, under its own head
   expect(found.hit("summary").hint).toMatchObject({ label: "Acceptance" });
   // The tabs and cluster chips count the same tasks the list shows.
   expect(found.counts).toEqual({ factory: 4, personal: 1 });
-  expect(found.ownerTotal).toBe(4);
+  expect(found.sliceTotal).toBe(4);
   expect(
     Object.fromEntries(
       found.clusters.filter(({ count }) => count > 0).map(({ name, count }) => [name, count]),
@@ -511,15 +516,15 @@ it("keeps unstarted dependency waits visible, promotes attention children, and f
       autonomy: "human",
     }),
   ]);
-  const ownerFilter = { ...initialGraphFilter, owner: "auto" as const };
+  const sliceFilter = { ...initialGraphFilter, slice: "queued" as const };
   const filteredIndex = listIndex(graphIndex(filteredData));
   const filteredFlow = buildFlow(
     filteredData,
     graphIndex(filteredData),
-    ownerFilter,
+    sliceFilter,
     Date.parse(stamp),
   );
-  const inspectorNesting = flowNesting(filteredIndex, ownerFilter);
+  const inspectorNesting = flowNesting(filteredIndex, sliceFilter);
   expect(openBlockers(filteredIndex.tasks.get("parent")!, filteredIndex, inspectorNesting)).toEqual(
     filteredFlow.cards.get("parent")?.blockers,
   );

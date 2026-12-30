@@ -9,6 +9,7 @@ import {
   waitLabel,
 } from "@t3tools/client-runtime/state/factory-board";
 import { taskNeighbors } from "@t3tools/client-runtime/state/factory-agent-graph";
+import { overviewReport } from "@t3tools/client-runtime/state/factory-overview";
 import {
   focusPriority,
   focusTime,
@@ -65,7 +66,6 @@ import type { Entry, Flow, Group } from "./flow";
 
 const focusRing =
   "outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
-/** A failure takes the room of two receipts, so the report keeps its height. */
 const RECEIPTS = 6;
 const OWNED = 5;
 const HISTORY = 6;
@@ -221,38 +221,27 @@ function DailyReport({
   onFullReport: () => void;
 }) {
   const { data: digest, error, isPending, refresh } = report;
-  const finished = digest
-    ? [...digest.shipped, ...digest.completedOps].sort((a, b) => b.doneAt.localeCompare(a.doneAt))
-    : [];
-  const messes =
-    digest?.messesAndAlerts.filter(({ taskId }) => !taskId || !waiting.has(taskId)).slice(0, 1) ??
-    [];
-  const shown = finished.slice(0, RECEIPTS - messes.length * 2);
-  const more = finished.length - shown.length;
+  const summary = digest ? overviewReport(digest, waiting, RECEIPTS) : null;
   const now = digest ? Date.parse(digest.generatedAt) : undefined;
   return (
     <section data-overview-report="" aria-label="Daily report" className="min-w-0">
-      <SectionHead
-        title="Daily report"
-        count={digest ? finished.length : undefined}
-        note="finished"
-      >
+      <SectionHead title="Daily report" count={summary?.finished} note="finished">
         <ReportWindowToggle value={windowHours} onChange={setWindowHours} />
         <Button size="sm" variant="ghost" onClick={onFullReport}>
           Full report
           <ArrowRightIcon />
         </Button>
       </SectionHead>
-      {digest ? (
+      {digest && summary ? (
         <div className={reportPanel}>
           {digest.flowEfficiency.totalTrackedSeconds > 0 ? (
             <div className="px-3.5 py-3">
               <FlowPulse flow={digest.flowEfficiency} compact />
             </div>
           ) : null}
-          {messes.length ? (
+          {summary.messes.length ? (
             <ul className="divide-y divide-(--incident-line)">
-              {messes.map((mess) => (
+              {summary.messes.map((mess) => (
                 <MessRow
                   key={[mess.kind, mess.taskId, mess.title, mess.occurredAt].join("\0")}
                   mess={mess}
@@ -262,9 +251,9 @@ function DailyReport({
               ))}
             </ul>
           ) : null}
-          {shown.length ? (
+          {summary.receipts.length ? (
             <ul className="divide-y divide-(--incident-line)">
-              {shown.map((item) => (
+              {summary.receipts.map((item) => (
                 <ReceiptRow key={item.taskId} item={item} now={now} openChat={openChat} />
               ))}
             </ul>
@@ -273,7 +262,7 @@ function DailyReport({
               Nothing finished in the last {reportWindowName(windowHours)}.
             </p>
           )}
-          {more > 0 ? (
+          {summary.more > 0 ? (
             <button
               type="button"
               className={cn(
@@ -282,7 +271,7 @@ function DailyReport({
               )}
               onClick={onFullReport}
             >
-              {more} more in the full report
+              {summary.more} more in the full report
             </button>
           ) : null}
         </div>

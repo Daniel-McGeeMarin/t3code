@@ -78,10 +78,8 @@ vi.mock("../../state/query", () => ({
     ...query.current,
   }),
 }));
-vi.mock("./FactoryTurns", () => ({
-  PullRequestLink: ({ task }: { task: { prUrl: string | null; prNumber: number | null } }) =>
-    task.prUrl ? <button onClick={() => openLink()}>{`PR #${task.prNumber}`}</button> : null,
-}));
+vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: openLink }));
+vi.mock("./use-visible-second-clock", () => ({ useVisibleSecondClock: () => 0 }));
 
 import { FactoryDigestView } from "./FactoryDigestView";
 
@@ -172,7 +170,10 @@ const digest: FactoryDigest = {
 let container: HTMLElement;
 let unmount: () => void;
 
-function render(props: { askBusy?: boolean } = {}) {
+function render(
+  props: Partial<Pick<Parameters<typeof FactoryDigestView>[0], "askBusy" | "renderOpenMess">> = {},
+) {
+  const onWindowHours = vi.fn();
   const onAskManager = vi.fn();
   const onOpenThread = vi.fn();
   const root = createRoot(container);
@@ -183,11 +184,13 @@ function render(props: { askBusy?: boolean } = {}) {
         environmentId={environmentId}
         onAskManager={onAskManager}
         onOpenThread={onOpenThread}
+        windowHours={24}
+        onWindowHours={onWindowHours}
         {...props}
       />,
     ),
   );
-  return { onAskManager, onOpenThread };
+  return { onAskManager, onOpenThread, onWindowHours };
 }
 const button = (label: string) =>
   [...container.querySelectorAll("button")].find(
@@ -206,14 +209,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("leads with the mess, then flow, shipped work, ops and the glance count", async () => {
+it("says where the time went, what broke, what shipped and what else finished", async () => {
   const { onAskManager, onOpenThread } = render();
   expect(container.textContent).toMatch(
-    /1 mess needs attention.*Mess Report.*The export wrote empty files\..*Two scheduled runs.*Flow Efficiency.*Active60%.*Human Wait30%.*Necessary 20% · 2 pauses.*Avoidable 10% · 1 pause.*Other Wait10%.*Faster uploads.*3 turns · 1 review round.*Slow login.*No change.*It recovered on its own\..*Stage-1 Glance: 42 classified · p50 8s · 3 escalated/,
+    /Agents working60%.*Waiting on you, avoidable10% · 1 pause.*Waiting on you, needed20% · 2 pauses.*Other waiting10%.*What went wrong1.*Nightly export.*What broke: The export wrote empty files\..*Blast radius: Two scheduled runs.*Mess report · acme\/app.*Shipped1.*Faster uploads.*Merged · acme\/app · 3 turns · 1 review round.*Finished without shipping1.*Slow login.*It recovered on its own\..*No change · 1 turn.*42 alerts sorted automatically, 8s each\. 3 became tasks/,
   );
   await press("Open chat for Nightly export");
   expect(onOpenThread).toHaveBeenCalledWith({ environmentId, threadId });
   expect(button("Open chat for Faster uploads")).toBeUndefined();
+  await press("Open pull request 8: Faster uploads");
+  expect(openLink).toHaveBeenCalledWith("https://github.com/acme/app/pull/8", "pull-request");
 
   await press("Ask Factory Manager about Nightly export");
   expect(onAskManager).toHaveBeenLastCalledWith(
@@ -223,18 +228,25 @@ it("leads with the mess, then flow, shipped work, ops and the glance count", asy
   expect(onAskManager).toHaveBeenLastCalledWith(expect.stringContaining(digest.plainText));
 });
 
+it("answers a mess that still waits in place of its row", () => {
+  render({ renderOpenMess: (mess) => <p>{`Decide: ${mess.title}`}</p> });
+  expect(container.textContent).toContain("Decide: Nightly export");
+  expect(button("Open chat for Nightly export")).toBeUndefined();
+});
+
 it("shows and copies the plain text, and asks for the window picked", async () => {
-  render();
+  const { onWindowHours } = render();
+  expect(digestQuery).toHaveBeenLastCalledWith({ environmentId, input: { windowHours: 24 } });
   expect(container.textContent).not.toContain(digest.plainText);
   await press("View as text");
   expect(container.textContent).toContain(digest.plainText);
-  expect(container.textContent).not.toContain("Flow Efficiency");
+  expect(container.textContent).not.toContain("Agents working");
   await press("Copy text");
   expect(copy).toHaveBeenCalledWith(digest.plainText, expect.anything());
   expect(button("Copied")).toBeDefined();
 
   await press("7d");
-  expect(digestQuery).toHaveBeenLastCalledWith({ environmentId, input: { windowHours: 168 } });
+  expect(onWindowHours).toHaveBeenCalledWith(168);
 });
 
 it("retries a failed load, and holds questions while the Factory Manager chat loads", async () => {

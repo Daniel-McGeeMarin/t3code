@@ -3,68 +3,59 @@ import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-const { Slot, openLink } = vi.hoisted(() => ({
-  Slot: ({ children, onPress, ...props }: { children?: ReactNode; onPress?: () => void }) => (
-    <div {...props} onClick={onPress}>
-      {children}
-    </div>
-  ),
+const { Slot, addToLineup, graph, navigate, openLink, sheetSubmit, shells } = vi.hoisted(() => ({
+  Slot: ({
+    children,
+    onPress,
+    disabled,
+    accessibilityLabel,
+  }: {
+    children?: ReactNode;
+    onPress?: () => void;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+  }) =>
+    onPress ? (
+      <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
+        {children}
+      </button>
+    ) : (
+      <div>{children}</div>
+    ),
+  addToLineup: vi.fn(),
+  graph: { current: null as object | null },
+  navigate: vi.fn(),
   openLink: vi.fn(async () => true),
+  sheetSubmit: vi.fn(async () => true),
+  shells: { current: [] as readonly object[] },
 }));
-
-interface Shipping {
-  readonly delivery?: {
-    readonly phase: string;
-    readonly prUrl?: string;
-    readonly prNumber?: number;
-    readonly releasePauseReason?: string;
-  } | null;
-}
 
 vi.mock("react-native", () => ({
   Pressable: Slot,
   ScrollView: Slot,
   View: Slot,
 }));
-vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({}) }));
-vi.mock("@t3tools/contracts/baseSchemas", () => ({ MessageId: { make: (id: string) => id } }));
-vi.mock("@t3tools/client-runtime/environment", () => ({ scopedThreadKey: vi.fn() }));
-vi.mock("@t3tools/client-runtime/state/factory-board", () => ({
-  activeTurn: () => null,
-  deliveryPipelineSteps: (task: Shipping) =>
-    task.delivery
-      ? [
-          { key: "review", label: "Review", status: "completed" },
-          { key: "ci_mq", label: "CI / MQ", status: "completed" },
-          { key: "merged", label: "Merged", status: "completed" },
-          { key: "dev_live", label: "Dev live", status: "completed" },
-          { key: "prod_live", label: "Prod live", status: "paused" },
-        ]
-      : [],
-  deliveryPrLink: (task: Shipping) =>
-    task.delivery?.prUrl
-      ? { url: task.delivery.prUrl, number: task.delivery.prNumber ?? null }
-      : null,
-  deliveryStageElapsed: () => "14m",
-  evictionAction: () => null,
-  isParkablePlanTask: (task: { state?: string; pauseKind?: string }) =>
-    task.state === "waiting_human" && task.pauseKind === "plan_approval",
-  isReleasePaused: (task: Shipping) => task.delivery?.phase === "release_paused",
-  orderedTurns: () => [],
-  releasePauseReason: (task: Shipping) => task.delivery?.releasePauseReason ?? null,
-  remainingMs: () => null,
-  replyAction: vi.fn(),
-  starterTurnName: {},
-  turnEndingName: {},
-  turnsAlert: () => null,
-  waitTargetName: {},
-}));
-vi.mock("@t3tools/client-runtime/state/focus", () => ({ focusTime: () => "" }));
-vi.mock("@t3tools/client-runtime/state/war-room", () => ({ watchClock: () => "" }));
+vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate }) }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children, ...props }: { children?: ReactNode }) => <span {...props}>{children}</span>,
-  AppTextInput: () => null,
+  AppText: ({ children, className: _, ...props }: { children?: ReactNode; className?: string }) => (
+    <span {...props}>{children}</span>
+  ),
+  AppTextInput: ({
+    value,
+    onChangeText,
+    accessibilityLabel,
+  }: {
+    value: string;
+    onChangeText: (text: string) => void;
+    accessibilityLabel: string;
+  }) => (
+    <input
+      aria-label={accessibilityLabel}
+      value={value}
+      onChange={(event) => onChangeText(event.currentTarget.value)}
+    />
+  ),
 }));
 vi.mock("../../components/ui/Button", () => ({
   Button: ({
@@ -83,26 +74,58 @@ vi.mock("../../components/ui/Button", () => ({
     </button>
   ),
 }));
+vi.mock("../../components/ui/SegmentedControl", () => ({
+  SegmentedControl: (props: {
+    options: readonly { value: string; label: string }[];
+    selected: string;
+    onSelect: (value: string) => void;
+  }) =>
+    props.options.map(({ value, label }) => (
+      <button
+        key={value}
+        aria-pressed={value === props.selected}
+        onClick={() => props.onSelect(value)}
+      >
+        {label}
+      </button>
+    )),
+}));
 vi.mock("../../components/ui/Sheet", () => ({
   Sheet: ({ children }: { children?: ReactNode }) => children,
 }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: openLink }));
-vi.mock("../../state/focus", () => ({ focusEnvironment: vi.fn() }));
-vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => null }));
-vi.mock("./factoryRun", () => ({
-  needsRunDetail: () => false,
-  nodeRun: () => null,
-  runLabel: () => "Done",
-  turnDestination: () => null,
+vi.mock("../../state/focus", () => ({
+  focusEnvironment: { getTask: () => "task", graph: () => "graph" },
 }));
-vi.mock("@t3tools/client-runtime/thread-message-jump", () => ({
-  requestThreadMessageJump: vi.fn(),
+vi.mock("../../state/query", () => ({
+  useEnvironmentQuery: (query: string | null) => ({
+    data: query === "graph" ? graph.current : null,
+    error: null,
+    isPending: false,
+    refresh: vi.fn(),
+  }),
 }));
-vi.mock("./useFactoryAction", () => ({ useFactoryAction: () => ({ submit: vi.fn() }) }));
+vi.mock("../../state/threads", async () => {
+  const Atom = await import("effect/reactivity/Atom");
+  const agents = Atom.make(() => shells.current);
+  return { environmentThreadShells: { descendantSubagentsAtom: () => agents } };
+});
+vi.mock("./useFactoryAction", () => ({
+  useFactoryAction: () => ({ readOnly: false, busy: false, submit: sheetSubmit }),
+}));
+vi.mock("./useFactoryRoster", () => ({
+  useFactoryLineup: () => ({
+    roster: { keys: new Set(), size: 4, filled: 1, emptySlots: 3 },
+    add: addToLineup,
+    remove: vi.fn(),
+  }),
+}));
 vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThread: () => vi.fn() }));
-vi.mock("./use-visible-second-clock", () => ({ useVisibleSecondClock: () => 0 }));
+vi.mock("./use-visible-second-clock", () => ({
+  useVisibleSecondClock: () => Date.parse("2026-12-20T12:14:00.000Z"),
+}));
 
-import { FactoryTaskDetails } from "./FactoryTurns";
+import { FactoryTaskDetails, FactoryTaskSheet } from "./FactoryTurns";
 
 type Details = ComponentProps<typeof FactoryTaskDetails>;
 
@@ -119,6 +142,7 @@ function renderDetails(submit: Details["submit"], patch: object = {}) {
   } as unknown as Details["task"];
   const container = document.createElement("div");
   const root = createRoot(container);
+  const onOpen = vi.fn();
   act(() =>
     root.render(
       <FactoryTaskDetails
@@ -127,16 +151,16 @@ function renderDetails(submit: Details["submit"], patch: object = {}) {
         readOnly={false}
         busy={false}
         submit={submit}
-        onOpen={vi.fn()}
+        onOpen={onOpen}
       />,
     ),
   );
-  return { container, root };
+  return { container, root, onOpen };
 }
 
 function button(container: HTMLElement, label: string) {
   return [...container.querySelectorAll<HTMLButtonElement>("button")].find(
-    (candidate) => candidate.textContent === label,
+    (candidate) => (candidate.getAttribute("aria-label") ?? candidate.textContent) === label,
   )!;
 }
 
@@ -196,7 +220,7 @@ it("shows the pipeline, pause reason and pull request for a paused release", asy
       phase: "release_paused",
       prNumber: 123,
       prUrl: pullRequest,
-      stageEnteredAt: "2026-12-14T16:00:00Z",
+      stageEnteredAt: "2026-12-20T12:00:00.000Z",
       releasePauseReason: "Prod canary error rate is above the threshold.",
       failedChecks: [{ name: "canary / prod", conclusion: "timed_out" }],
     },
@@ -204,16 +228,13 @@ it("shows the pipeline, pause reason and pull request for a paused release", asy
   try {
     const text = container.textContent ?? "";
     expect(text).toMatch(/Review.*CI \/ MQ.*Merged.*Dev live.*Prod live/);
-    expect(text).toContain("In stage · 14m");
+    expect(text).toContain("In stage14m");
     expect(text).toContain("Release paused");
     expect(text).toContain("Prod canary error rate is above the threshold.");
     expect(text).toContain("canary / prod");
     expect(text).toContain("timed out");
 
-    const link = [...container.querySelectorAll<HTMLElement>("div")].find(
-      (candidate) => candidate.textContent === "PR #123",
-    )!;
-    await act(async () => link.click());
+    await act(async () => button(container, "PR #123").click());
     expect(openLink).toHaveBeenCalledWith(pullRequest, "pull-request");
   } finally {
     act(() => root.unmount());
@@ -228,6 +249,7 @@ it("parks a waiting plan and says what a mess report broke", async () => {
     id: "plan-task",
     state: "waiting_human",
     pauseKind: "plan_approval",
+    starterTurn: "plan",
     revision: 7,
   });
   const mess = renderDetails(submit, {
@@ -245,7 +267,7 @@ it("parks a waiting plan and says what a mess report broke", async () => {
       action: "park",
       expectedRevision: 7,
     });
-    expect(plan.container.textContent).not.toContain("Mess Report");
+    expect(plan.container.textContent).not.toContain("Mess report");
 
     expect(mess.container.textContent).toContain("The nightly export wrote empty files.");
     expect(mess.container.textContent).toContain("Two scheduled runs");
@@ -253,6 +275,203 @@ it("parks a waiting plan and says what a mess report broke", async () => {
   } finally {
     act(() => plan.root.unmount());
     act(() => mess.root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+const turn = (id: string, turnSeq: number, patch: object) => ({
+  id,
+  taskId: "task-101",
+  turnSeq,
+  role: "plan",
+  brief: null,
+  threadId: `chat-${id}`,
+  environmentId: null,
+  threadBookmarkMsgId: null,
+  reuseThread: false,
+  state: "ended",
+  ending: "handoff",
+  triggeredBy: null,
+  startedAt: "2026-12-20T12:00:00.000Z",
+  endedAt: "2026-12-20T12:05:00.000Z",
+  ...patch,
+});
+
+it("draws the turns, the live agent with its brief, its sub-agents and the pull request", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  shells.current = [
+    {
+      id: "chat-helper",
+      title: "Check the retry path",
+      status: "running",
+      activityRunStatus: "running",
+      forkedFrom: null,
+      lineage: { parentThreadId: "chat-build", relationshipToParent: "subagent" },
+      providerInstanceId: "claudeAgent",
+      modelSelection: { model: "claude-opus-5-6" },
+    },
+  ];
+  const submit = vi.fn(async () => true) as Details["submit"];
+  const { container, root, onOpen } = renderDetails(submit, {
+    id: "task-101",
+    title: "Retry failed webhooks",
+    state: "running",
+    autonomy: "auto",
+    prNumber: 41,
+    prUrl: "https://github.com/acme/app/pull/41",
+    turns: [
+      turn("plan", 1, {}),
+      turn("build", 2, {
+        role: "execute",
+        brief: "Add backoff to the webhook sender.",
+        state: "active",
+        ending: null,
+        endedAt: null,
+      }),
+    ],
+  });
+  const node = (label: string) =>
+    [...container.querySelectorAll("button")].find((candidate) =>
+      candidate.getAttribute("aria-label")?.startsWith(label),
+    )!;
+  try {
+    expect(container.textContent).toContain("Autonomous");
+    expect(node("Open chat: Building").textContent).toMatch(
+      /Live.*Turn 2.*14m.*Add backoff to the webhook sender\./,
+    );
+    await act(async () => node("Open chat: Plan").click());
+    expect(onOpen).toHaveBeenLastCalledWith({
+      environmentId: "environment",
+      threadId: "chat-plan",
+    });
+    expect(node("Open chat: Check the retry path").textContent).toContain("Opus 5.6");
+    await act(async () => node("Open chat: Check the retry path").click());
+    expect(onOpen).toHaveBeenLastCalledWith({
+      environmentId: "environment",
+      threadId: "chat-helper",
+    });
+    await act(async () => node("Open Opened for review, PR #41").click());
+    expect(openLink).toHaveBeenLastCalledWith(
+      "https://github.com/acme/app/pull/41",
+      "pull-request",
+    );
+
+    await act(async () => button(container, "Auto").click());
+    expect(submit).not.toHaveBeenCalled();
+    await act(async () => button(container, "Human").click());
+    expect(submit).toHaveBeenCalledWith({
+      environmentId: "environment",
+      taskId: "task-101",
+      action: "set_autonomy",
+      autonomy: "human",
+    });
+  } finally {
+    act(() => root.unmount());
+    shells.current = [];
+    vi.unstubAllGlobals();
+  }
+});
+
+it("answers a stop with the recommended choice first, and lets the answer be changed", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const submit = vi.fn(async () => true) as Details["submit"];
+  const { container, root } = renderDetails(submit, {
+    id: "task-101",
+    state: "waiting_human",
+    autonomy: "auto",
+    pauseKind: "mess_report",
+    whatBroke: "The nightly export wrote empty files.",
+    humanQuestion: "Roll back the export?",
+    humanOptions: ["Keep it", "Roll back"],
+    humanRecommended: "Roll back",
+  });
+  try {
+    expect(container.textContent).toMatch(/Roll backRecommended.*Keep it/);
+    await act(async () => button(container, "A: Roll back, recommended").click());
+    expect(submit).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "reply_task", taskId: "task-101" }),
+    );
+    expect(container.textContent).toContain("Sent: Roll back.");
+    expect(button(container, "B: Keep it")).toBeUndefined();
+    await act(async () => button(container, "Change answer").click());
+    expect(button(container, "B: Keep it")).toBeTruthy();
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the sheet open after a quick action, and leads a linked task into Factory", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const listed = (id: string, patch: object) => ({
+    id,
+    title: id,
+    owner: "sam",
+    kind: "task",
+    domain: "factory",
+    priority: "p2",
+    effectivePriority: "p2",
+    mode: "ship",
+    autonomy: "auto",
+    status: "open",
+    triageState: "placed",
+    unlocksCount: 0,
+    unlocksIds: [],
+    blockedBy: [],
+    parentId: null,
+    proposedPrereqs: [],
+    revision: 3,
+    ...patch,
+  });
+  graph.current = {
+    environmentId: "environment",
+    primaryOwner: "sam",
+    nodes: [
+      listed("task-101", { state: "running", unlocksIds: ["task-102"] }),
+      listed("task-102", { title: "Announce the webhook change", blockedBy: ["task-101"] }),
+    ],
+    completedNodes: [],
+    edges: [{ from: "task-101", to: "task-102", kind: "blocks" }],
+  };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const onClose = vi.fn();
+  act(() =>
+    root.render(
+      <FactoryTaskSheet
+        task={
+          { id: "task-101", title: "Retry failed webhooks", state: "running", turns: [] } as never
+        }
+        environmentId={"environment" as Details["environmentId"]}
+        onClose={onClose}
+      />,
+    ),
+  );
+  try {
+    await act(async () => button(container, "Add to lineup").click());
+    expect(addToLineup).toHaveBeenCalledWith("node:task-101");
+    await act(async () => button(container, "Mark done").click());
+    expect(sheetSubmit).toHaveBeenCalledWith({
+      environmentId: "environment",
+      nodeId: "task-101",
+      action: "done",
+      expectedRevision: 3,
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () =>
+      [...container.querySelectorAll("button")]
+        .find((candidate) => candidate.textContent?.startsWith("Announce the webhook change"))!
+        .click(),
+    );
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(navigate).toHaveBeenCalledWith("TaskGraph", {
+      environmentId: "environment",
+      nodeId: "task-102",
+      explicit: true,
+    });
+  } finally {
+    act(() => root.unmount());
+    graph.current = null;
     vi.unstubAllGlobals();
   }
 });

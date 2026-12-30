@@ -190,15 +190,11 @@ function focusFootersEqual(
 export type FactoryRosterAction = "add" | "remove" | "unlock";
 
 export interface FactoryRowState {
-  readonly shelf: "lineup" | "blocked" | "queue";
+  readonly shelf: "lineup" | "blocked";
   /** The linked task is finished. In the lineup the row waits to be unlocked. */
   readonly taskDone: boolean;
   /** The user locked this member in, so finishing its chat has to release the slot too. */
   readonly locked: boolean;
-  /** Pinned to the top of the queue, by hand or by a Check-In promotion. */
-  readonly queuePinned: boolean;
-  /** The pin comes from Check-In, so unpinning clears it there as well. */
-  readonly queuePromoted: boolean;
 }
 
 function factoryRowStatesEqual(a: FactoryRowState | undefined, b: FactoryRowState | undefined) {
@@ -208,9 +204,7 @@ function factoryRowStatesEqual(a: FactoryRowState | undefined, b: FactoryRowStat
       b !== undefined &&
       a.shelf === b.shelf &&
       a.taskDone === b.taskDone &&
-      a.locked === b.locked &&
-      a.queuePinned === b.queuePinned &&
-      a.queuePromoted === b.queuePromoted)
+      a.locked === b.locked)
   );
 }
 
@@ -241,6 +235,7 @@ export interface FocusListItem {
     | "actions"
     | "watch"
     | "extraBlocked"
+    | "elsewhere"
     | "emptySlot"
     | "task"
     | "lineupHistory"
@@ -379,6 +374,7 @@ export function buildThreadListRowItems(
     if (lane === "blocked" && expanded.blocked && view.extraBlocked.length)
       result.push(row("extraBlocked"));
   }
+  if (!view.empty) result.push(row("elsewhere"));
   if (view.signIn.length || view.retry.length) result.push(row("actions"));
   // The two history shelves always close the list. Each draws its own rows when opened.
   result.push(row("lineupHistory"), row("factoryLogs"));
@@ -399,8 +395,8 @@ function personalTaskListItems(section: PersonalTaskSection | undefined): Person
   return items;
 }
 
-/** The Factory's shelves, top to bottom. Its queue holds everything outside the lineup. */
-const factoryLanes = ["blocked", "now", "waiting"] as const satisfies readonly FocusLane[];
+/** The shelves listed here, top to bottom. Queued work is the Factory's to order, so it is one line. */
+const factoryLanes = ["blocked", "now"] as const satisfies readonly FocusLane[];
 
 export function buildThreadListItems(
   input: Parameters<typeof buildSharedItems>[0] & {
@@ -457,7 +453,7 @@ export function buildThreadListItems(
           thread,
           variant: "card",
           snoozed: snoozed.has(thread),
-          // Pins and High Priority order the Chats list. The Factory orders by lineup and queue.
+          // Pins and High Priority order the Chats list. The Factory orders by lineup.
           pinned: false,
           highPriority: false,
           wokeAt: resolveThreadListWokeAt(thread, { now }),
@@ -470,11 +466,9 @@ export function buildThreadListItems(
           rosterKey: row.rosterKey,
           rosterAction: row.inRoster ? (taskDone ? "unlock" : "remove") : open ? "add" : undefined,
           factory: {
-            shelf: row.inRoster ? "lineup" : lane === "blocked" ? "blocked" : "queue",
+            shelf: row.inRoster ? "lineup" : "blocked",
             taskDone,
             locked: row.inRoster,
-            queuePinned: !row.inRoster && row.queuePinned === true,
-            queuePromoted: !row.inRoster && Boolean(row.queueTopAt),
           },
           focusFooter,
           countdown: taskDone

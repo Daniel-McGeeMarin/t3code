@@ -479,7 +479,11 @@ function FactoryThreadBar(props: {
         }
       />
       {run && inspecting === run.task.id ? (
-        <FactoryTaskSheet {...run} onClose={() => setInspecting(null)} />
+        <FactoryTaskSheet
+          {...run}
+          chat={{ environmentId, threadId }}
+          onClose={() => setInspecting(null)}
+        />
       ) : null}
     </>
   );

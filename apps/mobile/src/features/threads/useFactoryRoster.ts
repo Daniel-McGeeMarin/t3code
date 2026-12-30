@@ -32,7 +32,8 @@ import {
   type FactoryRosterSettings,
 } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useContext, useMemo, useState } from "react";
 
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
@@ -243,6 +244,8 @@ export function useFactoryLineup(environmentId: EnvironmentId | null) {
     ...controls,
     roster,
     members,
+    /** What has held a slot and left it, most recently active first. */
+    history: view.lineupHistory,
     canFill: roster.emptySlots > 0 && queue.length > 0,
     fill: () => controls.fill(queue),
   };

@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { useAtomValue } from "@effect/atom-react";
 import {
   StackActions,
@@ -6,7 +7,8 @@ import {
   type StaticScreenProps,
 } from "@react-navigation/native";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { fleetMessReports } from "@t3tools/client-runtime/state/factory-board";
+import { taskNeighbors } from "@t3tools/client-runtime/state/factory-agent-graph";
+import { factorySlice, type FactorySlice } from "@t3tools/client-runtime/state/factory-overview";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import { focusTime, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
@@ -72,16 +74,19 @@ import {
   flowNesting,
   lineupCandidate,
   lineupState,
-  ownerFilterOf,
+  sliceOf,
   searchMatchesFor,
   type FlowFilter,
 } from "./taskGraphFlow";
 import { currentChat, needsRunDetail, nodeRun, runLabel, showTaskStatus } from "./factoryRun";
 import { FactoryDigestView } from "./FactoryDigestView";
 import { FactoryTaskDetails, TurnProgress } from "./FactoryTurns";
-import { OwnerBadge, useOwnerLabel, useProgressDetail } from "./TaskGraphOwnership";
-import { Chip, TaskGraphTimeline, type Creation, type GraphActions } from "./TaskGraphTimeline";
-import { autonomyAction, taskAutonomy, taskOwner } from "./taskOwnership";
+import { FactoryDecisionCard } from "./FactoryDecisionCard";
+import { FactoryOverview } from "./FactoryOverview";
+import type { ReportWindow } from "./FactoryReport";
+import { useProgressDetail } from "./TaskGraphOwnership";
+import { Chip, FilterPill, TaskGraphTimeline } from "./TaskGraphTimeline";
+import type { Creation, GraphActions } from "./taskGraphActions";
 import { useFactoryManager } from "./useFactoryManager";
 import { useFactoryLineup } from "./useFactoryRoster";
 import { FactorySearchExcerptLine, SearchHighlight } from "./factory-search-match";
@@ -104,15 +109,27 @@ type GraphTarget = {
   readonly nodeId?: string;
 };
 type Actions = GraphActions;
+type FactoryTab = "overview" | "tasks" | "reports" | "personal";
+const tabs: readonly { readonly value: FactoryTab; readonly label: string }[] = [
+  { value: "overview", label: "Overview" },
+  { value: "tasks", label: "Tasks" },
+  { value: "reports", label: "Reports" },
+  { value: "personal", label: "Personal" },
+];
 
-/** The digest, with its questions drafted into the Factory Manager chat. */
-function DigestPane({
-  environmentId,
-  openThread,
+/** The full report. Its open messes are answered in place, and its questions go to the Factory Manager. */
+function ReportPane({
+  actions,
+  index,
+  windowHours,
+  onWindowHours,
 }: {
-  environmentId: EnvironmentId;
-  openThread: (ref: ScopedThreadRef) => void;
+  actions: Actions;
+  index: GraphIndex;
+  windowHours: ReportWindow;
+  onWindowHours: (hours: ReportWindow) => void;
 }) {
+  const { environmentId, open: openThread } = actions;
   const manager = useFactoryManager(environmentId);
   const canOperate = useEnvironmentScope(
     manager.environmentId ?? environmentId,
@@ -146,6 +163,24 @@ function DigestPane({
           );
       }}
       onOpenThread={openThread}
+      windowHours={windowHours}
+      onWindowHours={onWindowHours}
+      renderOpenMess={(mess) => {
+        const node = mess.taskId ? index.tasks.get(mess.taskId) : undefined;
+        const run = node && nodeRun(node);
+        if (!node || run?.state !== "waiting_human") return null;
+        return (
+          <FactoryDecisionCard
+            task={run}
+            environmentId={environmentId}
+            readOnly={actions.readOnly || !!teammate(node, index)}
+            busy={actions.disabled}
+            submit={async (input) => !!(await actions.submit(input))}
+            title={landmark(node)}
+            onOpenTask={() => actions.pick(node.id)}
+          />
+        );
+      }}
     />
   );
 }
@@ -172,7 +207,10 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const [creation, setCreation] = useState<Creation | null>(null);
   const [filter, setFilter] = useState<FlowFilter>(initialGraphFilter);
   const [intake, setIntake] = useState(false);
-  const [digestOpen, setDigestOpen] = useState(false);
+  const [view, setView] = useState<"overview" | "tasks" | "reports">("overview");
+  // A tap on the overview goes deeper, so Back returns to it. A tab is a place of its own.
+  const [jumped, setJumped] = useState(false);
+  const [windowHours, setWindowHours] = useState<ReportWindow>(24);
   const openThread = useOpenLinkedThread();
   const base = query.data;
   const summary =
@@ -214,15 +252,16 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
       found && visibleTask(listTask(task), index, filter, new Set(Object.keys(found)))
         ? filter
         : revealFilter(listTask(task), index, filter);
-    // A deadline or owner filter would hide a task opened from elsewhere, so it lifts for one that misses it.
+    // A deadline or slice filter would hide a task opened from elsewhere, so it lifts for one that misses it.
     const missesDeadline = !!filter.deadline && deadlineKind(task, nowMs) !== filter.deadline;
-    const shownOwner = ownerFilterOf(next);
-    const missesOwner = !!shownOwner && taskOwner(task, !!teammate(task, index)) !== shownOwner;
-    if (missesDeadline || missesOwner)
+    const slice = sliceOf(next);
+    const missesSlice =
+      !!slice && !!displayIndex && factorySlice(listTask(task), displayIndex) !== slice;
+    if (missesDeadline || missesSlice)
       setFilter({
         ...next,
         ...(missesDeadline ? { deadline: null } : {}),
-        ...(missesOwner ? { owner: null } : {}),
+        ...(missesSlice ? { slice: null } : {}),
       });
     else if (next !== filter) setFilter(next);
   }
@@ -231,13 +270,15 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const back = () => {
     if (creation) setCreation(null);
     else if (selected) setSelected(null);
-    else if (digestOpen) setDigestOpen(false);
     else if (intake) setIntake(false);
-    else if (navigation.canGoBack()) navigation.goBack();
+    else if (jumped) {
+      setJumped(false);
+      setView("overview");
+    } else if (navigation.canGoBack()) navigation.goBack();
   };
   // Opening the chat below this screen pops it, which is a link and not a step back.
   const leaving = useRef(false);
-  usePreventRemove(!!(creation || selected || digestOpen || intake), ({ data }) => {
+  usePreventRemove(!!(creation || selected || intake || jumped), ({ data }) => {
     if (leaving.current) navigation.dispatch(data.action);
     else back();
   });
@@ -298,22 +339,59 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
     ? creation.kind === "create"
       ? gt`New task`
       : creation.kind === "attach_child"
-        ? gt`Add blocking child`
+        ? "Add prerequisite"
         : gt`Add follow-up`
     : task
       ? gt`Task details`
-      : digestOpen
-        ? "Daily Digest"
-        : intake
-          ? gt`Intake`
-          : gt`Factory`;
+      : intake
+        ? gt`Intake`
+        : gt`Factory`;
+  const personal = view === "tasks" && filter.domainScope === "personal";
+  const tab: FactoryTab = personal ? "personal" : view;
+  const covered = !!(creation || selected || intake);
+  const goTo = (next: FactoryTab) => {
+    setJumped(false);
+    if (next === "overview" || next === "reports") return setView(next);
+    setView("tasks");
+    const domainScope = next === "personal" ? "personal" : "factory";
+    if (domainScope === filter.domainScope) {
+      // A slice belongs to the tap that asked for it. Coming in by the tab shows every task.
+      if (view !== "tasks" && filter.slice) setFilter({ ...filter, slice: null });
+      return;
+    }
+    setFilter({
+      ...filter,
+      domainScope,
+      cluster: null,
+      coreOnly: false,
+      deadline: null,
+      slice: null,
+    });
+  };
+  const jumpTo = (slice: FactorySlice) => {
+    setFilter({ ...initialGraphFilter, slice });
+    setView("tasks");
+    setJumped(true);
+  };
   return (
     <View className="flex-1 bg-screen">
       <AppBar
         title={label}
         subtitle={labels.get(environmentId)}
-        guardBack={!!(selected || creation || digestOpen || intake)}
+        guardBack={!!(selected || creation || intake || jumped)}
         onBack={back}
+        actions={
+          covered || readOnly
+            ? []
+            : [
+                {
+                  accessibilityLabel: gt`New task`,
+                  icon: "plus",
+                  onPress: () =>
+                    actions.create({ kind: "create", domain: personal ? "personal" : "factory" }),
+                },
+              ]
+        }
       />
       <ScreenContent surface="canvas">
         {!data || !index ? (
@@ -371,8 +449,6 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
                 index={displayIndex}
                 nesting={flowNesting(displayIndex, filter)}
               />
-            ) : digestOpen ? (
-              <DigestPane environmentId={environmentId} openThread={openChat} />
             ) : intake ? (
               <Body>
                 <Text className="text-sm text-foreground-muted">
@@ -397,38 +473,79 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
                     <TaskLink key={n.id} node={n} onPress={() => actions.pick(n.id)} />
                   ))}
               </Body>
-            ) : (
-              <TaskGraphTimeline
-                data={data}
-                index={index}
-                actions={actions}
-                filter={filter}
-                onFilter={setFilter}
-                searchState={{
-                  matches: searchPage.matches,
-                  loading: searchPage.loading || wanted !== q,
-                  query: searchPage.settledQuery,
-                  more: searchPage.more,
-                }}
-                onIntake={() => setIntake(true)}
-                onDigest={() => setDigestOpen(true)}
-                digestAlert={
-                  fleetMessReports(servers.filter((s) => s.environmentId === environmentId))[0]
-                    ?.kind ?? null
-                }
-                onRefresh={query.refresh}
-                refreshing={query.isPending}
-                machines={servers.map((s) => ({
-                  id: s.environmentId,
-                  label: labels.get(s.environmentId) ?? s.environmentId,
-                }))}
-                onMachine={(id) =>
-                  navigation.dispatch(
-                    StackActions.push("TaskGraph", { environmentId: id, explicit: true }),
-                  )
-                }
-              />
-            )}
+            ) : null}
+            {/* The overview stays mounted under a task, so Back lands where the tap was. */}
+            <View className={covered ? "hidden" : "flex-1"}>
+              <View className="gap-1 px-3 pt-1 pb-1.5">
+                <SegmentedControl role="tab" options={tabs} selected={tab} onSelect={goTo} />
+              </View>
+              {servers.length > 1 ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  className="grow-0"
+                  contentContainerClassName="items-center gap-1.5 px-3"
+                >
+                  {servers.map((s) => (
+                    <FilterPill
+                      key={s.environmentId}
+                      label={labels.get(s.environmentId) ?? s.environmentId}
+                      active={s.environmentId === environmentId}
+                      onPress={() => {
+                        if (s.environmentId !== environmentId)
+                          navigation.dispatch(
+                            StackActions.push("TaskGraph", {
+                              environmentId: s.environmentId,
+                              explicit: true,
+                            }),
+                          );
+                      }}
+                    />
+                  ))}
+                </ScrollView>
+              ) : null}
+              {view === "overview" ? (
+                <FactoryOverview
+                  data={data}
+                  index={index}
+                  actions={actions}
+                  windowHours={windowHours}
+                  onWindowHours={setWindowHours}
+                  onSlice={jumpTo}
+                  onReport={() => {
+                    setView("reports");
+                    setJumped(true);
+                  }}
+                  onIntake={() => setIntake(true)}
+                  refreshing={query.isPending}
+                  onRefresh={query.refresh}
+                />
+              ) : view === "reports" ? (
+                <ReportPane
+                  actions={actions}
+                  index={index}
+                  windowHours={windowHours}
+                  onWindowHours={setWindowHours}
+                />
+              ) : (
+                <TaskGraphTimeline
+                  data={data}
+                  index={index}
+                  actions={actions}
+                  filter={filter}
+                  onFilter={setFilter}
+                  searchState={{
+                    matches: searchPage.matches,
+                    loading: searchPage.loading || wanted !== q,
+                    query: searchPage.settledQuery,
+                    more: searchPage.more,
+                  }}
+                  onIntake={() => setIntake(true)}
+                  onRefresh={query.refresh}
+                  refreshing={query.isPending}
+                />
+              )}
+            </View>
           </>
         )}
       </ScreenContent>
@@ -888,7 +1005,7 @@ function TaskEditor({
             onSelect={(id) => setDepends(toggle(depends, id))}
           />
           <TaskChoices
-            title={gt`Blocks`}
+            title="Unlocks"
             options={options.filter((n) => !depends.includes(n.id))}
             selected={blocks}
             onSelect={(id) => setBlocks(toggle(blocks, id))}
@@ -1079,12 +1196,9 @@ function NativeInspector({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const ownerLabel = useOwnerLabel();
   const progressDetail = useProgressDetail();
   const { environmentId, disabled } = actions;
   const owner = teammate(node, index);
-  const ownership = taskOwner(node, !!owner);
-  const autonomy = taskAutonomy(node);
   const readOnly = actions.readOnly || !!owner;
   const [requestId] = useState(() => uuidv4());
   const subject = graphSubject(environmentId, node);
@@ -1111,7 +1225,6 @@ function NativeInspector({
     action: "accept_prereqs" | "park" | "unpark" | "promote" | "cram" | "uncram" | "done",
   ) => void actions.submit({ ...subject, action });
   const crammed = Boolean(node.crammedAt);
-  const queued = Boolean(node.queueTopAt);
   // Shown to every viewer, since a read-only one has no buttons to read the state from.
   const domain = taskDomain(node);
   // The lineup covers live Factory work. A personal task keeps its own cram.
@@ -1120,6 +1233,9 @@ function NativeInspector({
   // Every open Factory task of the user's own can take a slot, queued or not.
   const slot = lineupCandidate(node, index.primaryOwner) ? lineupState(node, lineup.roster) : null;
   const inLineup = domain === "factory" && lineup.roster.keys.has(rosterKey);
+  const queued =
+    Boolean(node.queueTopAt) ||
+    (domain === "factory" && lineup.settings.queuePinned?.includes(rosterKey) === true);
   const slotStatus = done
     ? null
     : inLineup
@@ -1247,11 +1363,33 @@ function NativeInspector({
         {/* A row of their own, so four labels never share one phone-width row. */}
         {parked || node.kind === "errand" || node.kind === "incident" ? null : (
           <View className="flex-row gap-2">
-            <BarButton
-              disabled={disabled || queued}
-              label={queued ? gt`Queued next` : gt`Queue next`}
-              onPress={() => act("promote")}
-            />
+            {domain !== "factory" ? (
+              <BarButton
+                disabled={disabled || queued}
+                label={queued ? gt`Queued next` : gt`Queue next`}
+                onPress={() => act("promote")}
+              />
+            ) : inLineup && !queued ? null : (
+              <BarButton
+                disabled={disabled}
+                label={queued ? gt`Unpin from queue` : gt`Queue next`}
+                onPress={() => {
+                  // The board caps ready tasks. One outside that window is surfaced first.
+                  if (!queued) return slot ? lineup.pinToQueue(rosterKey) : act("promote");
+                  void lineup.unpinFromQueue(
+                    rosterKey,
+                    node.queueTopAt
+                      ? {
+                          environmentId,
+                          ...(typeof node.revision === "number"
+                            ? { expectedRevision: node.revision }
+                            : {}),
+                        }
+                      : undefined,
+                  );
+                }}
+              />
+            )}
             {domain !== "factory" ? (
               <BarButton
                 disabled={disabled}
@@ -1326,9 +1464,6 @@ function NativeInspector({
               .filter(Boolean)
               .join("  ·  ")}
           </Text>
-          {!done && (ownership === "escalated" || domain === "factory") ? (
-            <OwnerBadge owner={ownership} />
-          ) : null}
           {owner ? <OwnerPill owner={owner} /> : null}
         </View>
         <Text className="font-t3-bold text-xl text-foreground">{landmark(node)}</Text>
@@ -1369,42 +1504,26 @@ function NativeInspector({
           busy={disabled}
           readOnly={readOnly}
           waitingBlockers={isDependencyWaitingTask(node, blockers) ? blockers : undefined}
+          node={node}
+          teammate={owner}
+          findTitle={(id) => {
+            const other = index.tasks.get(id);
+            return other && landmark(other);
+          }}
+          links={taskNeighbors(
+            node,
+            (id) => index.tasks.get(id),
+            openBlockers(node, index, nesting),
+          )}
           submit={async (input) => !!(await actions.submit(input))}
           onOpen={actions.open}
+          onPickTask={actions.pick}
         />
       ) : null}
       {owner && !actions.readOnly ? (
         workspace
       ) : !done && !readOnly ? (
         <>
-          {domain === "factory" && node.kind !== "incident" ? (
-            <View className="gap-1">
-              <ChoiceRow
-                inline
-                label={gt`Owner`}
-                disabled={disabled}
-                choices={[
-                  { id: "auto", label: ownerLabel("auto") },
-                  {
-                    id: "human",
-                    label: gt({ context: "task owner choice: a person runs this task" })`Human`,
-                  },
-                ]}
-                value={node.autonomy === "unclassified" ? null : autonomy}
-                onSelect={(next) => {
-                  const input = autonomyAction(environmentId, node, next);
-                  if (input) void actions.submit(input);
-                }}
-              />
-              <Text className="text-xs text-foreground-muted">
-                {node.autonomy === "unclassified"
-                  ? gt`Not sorted yet. Choose who runs it.`
-                  : autonomy === "auto"
-                    ? gt`The Factory runs and ships it, and escalates when it needs you.`
-                    : gt`It waits for you at plan and review.`}
-              </Text>
-            </View>
-          ) : null}
           <ChoiceRow
             label={gt`Priority`}
             disabled={disabled}
@@ -1580,6 +1699,9 @@ function NativeInspector({
         const other = index.tasks.get(upstream ? edge.from : edge.to);
         const source = index.tasks.get(edge.from);
         if (!other || !source) return null;
+        // The agent graph above already draws the unfinished ones.
+        if (run && !editLinks && edge.kind === "blocks" && taskBand(other) !== "completed")
+          return null;
         const label =
           edge.kind === "blocks"
             ? upstream
@@ -1636,7 +1758,7 @@ function NativeInspector({
                   relation === "depends"
                     ? gt`Depends on`
                     : relation === "blocks"
-                      ? gt`Blocks`
+                      ? "Unlocks"
                       : relation === "parent"
                         ? gt`Parent`
                         : gt`Retires`;
@@ -1681,7 +1803,7 @@ function NativeInspector({
           />
           {!done ? (
             <Button
-              label={gt`Add blocking child`}
+              label="Add prerequisite"
               size="compact"
               disabled={disabled}
               onPress={() => actions.create({ kind: "attach_child", parent: node, domain })}

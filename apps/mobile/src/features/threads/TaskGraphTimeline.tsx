@@ -1,13 +1,14 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { TaskRing } from "./ThreadRing";
 import { LegendList } from "@legendapp/list/react-native";
 import { useIsFocused } from "@react-navigation/native";
+import { factorySlices, type FactorySlice } from "@t3tools/client-runtime/state/factory-overview";
 import { focusCountdown, focusTime, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
   bandLabel,
   clusterTone,
   clusterToneColors,
   dependencyWaitLabel,
-  graphResumeInput,
   graphSubject,
   initialGraphFilter,
   inPipeline,
@@ -15,10 +16,8 @@ import {
   pipelineCluster,
   landmark,
   linkedFactoryLabel,
-  matchTaskProject,
   openBlockers,
   taskBand,
-  taskDomainLabel,
   taskPhase,
   taskStarted,
   taskStatusLabel,
@@ -28,13 +27,7 @@ import {
   type TaskBand,
   type TaskPhase,
 } from "@t3tools/client-runtime/state/task-graph";
-import {
-  taskDomain,
-  type FactoryGraphAction,
-  type FactoryGraphActionResult,
-  type FactoryGraphResponse,
-  type TaskDomain,
-} from "@t3tools/contracts/factory";
+import { taskDomain, type FactoryGraphResponse, type TaskDomain } from "@t3tools/contracts/factory";
 import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT, useMessages } from "gt-react-native";
@@ -47,23 +40,21 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { SearchField } from "../../components/ui/SearchField";
-import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useNowMinuteMs } from "../../lib/clock";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { cn } from "../../lib/cn";
-import { useProjects } from "../../state/entities";
 import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 import {
   buildFlow,
   deadlineEpoch,
+  deadlineKind,
   lineupState,
-  ownerFilterOf,
+  sliceOf,
   searchMatchesFor,
   type Card,
   type Deadline,
   type Entry,
-  type Flow,
   type FlowFilter,
   type SearchHit,
   type SearchMatches,
@@ -74,23 +65,20 @@ import {
   SearchHighlight,
 } from "./factory-search-match";
 import { factoryHistoryLabels as searchLabels, factorySearchExcerpt } from "./factoryHistory";
-import {
-  FactoryHealthSheet,
-  FactoryStrip,
-  OwnerBadge,
-  TaskAsk,
-  useOwnerLabel,
-  useProgressDetail,
-} from "./TaskGraphOwnership";
-import { currentChat, currentChatTurn, nodeRun, runLabel, showTaskStatus } from "./factoryRun";
+import { OwnerBadge, TaskAsk, ownerLabel, useProgressDetail } from "./TaskGraphOwnership";
+import { currentChatTurn, nodeRun, runLabel, showTaskStatus } from "./factoryRun";
 import { TurnProgress } from "./FactoryTurns";
-import { factoryStats, ownerFilters } from "./taskOwnership";
+import { useTaskChat, type GraphActions } from "./taskGraphActions";
 import { RosterStepper } from "./ThreadFocus";
-import type { FactoryLineupControls } from "./useFactoryRoster";
 
-export type Creation =
-  | { kind: "create"; domain: TaskDomain }
-  | { kind: "attach_child" | "add_followup"; parent: Task; domain: TaskDomain };
+/** The same names the overview's numbers carry. */
+export const sliceName: Record<FactorySlice, string> = {
+  needs_you: "Needs you",
+  owned: "Yours",
+  running: "Running",
+  shipping: "Shipping",
+  queued: "Queued",
+};
 
 /** The server's search of linked chats and ledger decisions, for the query it last answered. */
 export interface GraphSearchState {
@@ -102,19 +90,6 @@ export interface GraphSearchState {
   readonly more?: (() => void) | null;
 }
 
-export interface GraphActions {
-  readonly environmentId: EnvironmentId;
-  readonly disabled: boolean;
-  readonly readOnly: boolean;
-  readonly submit: (input: FactoryGraphAction) => Promise<FactoryGraphActionResult | null>;
-  readonly pick: (id: string | null) => void;
-  readonly create: (intent: Creation) => void;
-  readonly open: (ref: ScopedThreadRef, draft?: string) => void;
-  /** The Factory lineup across every chat and task, with its controls. */
-  readonly lineup: FactoryLineupControls;
-}
-
-const lockSymbol: AppSymbolName = { ios: "lock", android: "lock" };
 const livePhase = (phase: TaskPhase) =>
   phase === "working" || phase === "starting" || phase === "proving";
 
@@ -154,7 +129,7 @@ function StatusLine({
   const symbol: AppSymbolName = done
     ? "checkmark"
     : alarming
-      ? lockSymbol
+      ? "exclamationmark.triangle"
       : waiting || phase === "parked"
         ? "clock"
         : unstarted
@@ -238,7 +213,7 @@ export function Chip({
 }
 
 /** A dense filter pill: 32pt tall inside a 44pt row, so a row of them stays thumb-sized. */
-function FilterPill({
+export function FilterPill({
   label,
   count,
   active,
@@ -565,7 +540,6 @@ function TaskCard({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const ownerLabel = useOwnerLabel();
   const progressDetail = useProgressDetail();
   const { task, phase, children, owner, ownership, factory, deadline } = card;
   const done = phase === "completed";
@@ -895,29 +869,35 @@ function TaskCard({
   );
 }
 
-/** The lineup at the top of the Factory graph: every slot, its urgency, and one tap to open or free it. */
-function LineupStrip({
+/** The lineup: every slot, its urgency, and one tap to open or free it. */
+export function LineupStrip({
   actions,
-  flow,
   index,
+  nowMs,
   onChat,
+  startsOpen = false,
+  onPickTask,
 }: {
   actions: GraphActions;
-  flow: Flow;
   index: GraphIndex;
+  nowMs: number;
   onChat: (task: Task) => void;
+  startsOpen?: boolean;
+  /** Where an empty slot leads. Without it the tasks to add are already on this screen. */
+  onPickTask?: (() => void) | undefined;
 }) {
   const gt = useGT();
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(startsOpen);
   const { lineup, readOnly } = actions;
   const { roster, members } = lineup;
   const empty = roster.emptySlots;
   const urgent = members.filter(({ key }) => {
-    const kind = key.startsWith("node:") ? flow.deadlines.get(key.slice(5)) : undefined;
+    const task = key.startsWith("node:") ? index.tasks.get(key.slice(5)) : undefined;
+    const kind = task && deadlineKind(task, nowMs);
     return kind === "overdue" || kind === "due_soon";
   }).length;
   return (
-    <View className="mx-3 mb-2 overflow-hidden rounded-2xl border border-border bg-card">
+    <View className="overflow-hidden rounded-2xl border border-border bg-card">
       <View className="flex-row items-center pr-1">
         <Pressable
           accessibilityRole="button"
@@ -966,7 +946,7 @@ function LineupStrip({
           {members.map(({ key, row }, at) => {
             const task = key.startsWith("node:") ? index.tasks.get(key.slice(5)) : undefined;
             const run = task && nodeRun(task);
-            const kind = task ? flow.deadlines.get(task.id) : undefined;
+            const kind = task && deadlineKind(task, nowMs);
             const thread = row?.kind === "thread" ? row.thread : null;
             const title = task
               ? landmark(task)
@@ -979,7 +959,7 @@ function LineupStrip({
                   ? gt`Overdue · ${{ time: focusTime(task.deadlineAt, true) }}`
                   : gt`Due soon · ${{ time: focusTime(task.deadlineAt, true) }}`
                 : null;
-            const blockers = task ? openBlockers(task, index, flow.nesting).length : 0;
+            const blockers = task ? openBlockers(task, index).length : 0;
             const waitingBlockers =
               task && isDependencyWaitingTask(task, blockers) ? blockers : undefined;
             return (
@@ -1052,17 +1032,31 @@ function LineupStrip({
             );
           })}
           {Array.from({ length: empty }, (_, slot) => (
-            <View
+            <Pressable
               key={"empty-" + slot}
-              className="mx-3.5 my-1 min-h-9 flex-row items-center gap-2 rounded-xl border border-dashed border-border px-3"
+              accessibilityRole={onPickTask ? "button" : "text"}
+              disabled={!onPickTask}
+              className="mx-2.5 my-1 min-h-[44px] flex-row items-center gap-2 rounded-xl border border-dashed border-border px-3 active:opacity-60"
+              onPress={() => onPickTask?.()}
             >
               <Text className="w-5 font-mono text-xs tabular-nums text-foreground-muted">
                 {String(members.length + slot + 1).padStart(2, "0")}
               </Text>
-              <Text numberOfLines={1} className="min-w-0 flex-1 text-xs text-foreground-muted">
-                {readOnly ? gt`Empty slot` : gt`Empty slot. Tap + Lineup on a task below.`}
+              <Text numberOfLines={1} className="min-w-0 flex-1 text-[13px] text-foreground-muted">
+                {readOnly
+                  ? "Empty slot"
+                  : onPickTask
+                    ? "Empty slot. Pick a task"
+                    : "Empty slot. Tap + Lineup on a task below."}
               </Text>
-            </View>
+              {onPickTask ? (
+                <SymbolView
+                  name="chevron.right"
+                  size={11}
+                  tintColorClassName="accent-foreground-muted"
+                />
+              ) : null}
+            </Pressable>
           ))}
         </View>
       ) : null}
@@ -1107,12 +1101,8 @@ export function TaskGraphTimeline({
   filter,
   onFilter,
   onIntake,
-  onDigest,
-  digestAlert,
   onRefresh,
   refreshing,
-  machines,
-  onMachine,
   searchState,
 }: {
   /** Chat and ledger hits for the search query. Without it the search covers task fields only. */
@@ -1123,20 +1113,13 @@ export function TaskGraphTimeline({
   filter: FlowFilter;
   onFilter: (filter: FlowFilter) => void;
   onIntake: () => void;
-  onDigest: () => void;
-  /** The worst open mess, which the Digest button marks with a dot. */
-  digestAlert: "mess_report" | "release_paused" | null;
   onRefresh: () => void;
   refreshing: boolean;
-  machines: readonly { id: EnvironmentId; label: string }[];
-  onMachine: (id: EnvironmentId) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const ownerLabel = useOwnerLabel();
   const insets = useSafeAreaInsets();
   const clusterColor = useClusterColor();
-  const [healthOpen, setHealthOpen] = useState(false);
   const search = useRef<TextInputInstance>(null);
   const focused = useIsFocused();
   useHardwareKeyboardCommand(focused ? ["graphSearch", "focusSearch"] : [], () =>
@@ -1158,16 +1141,15 @@ export function TaskGraphTimeline({
     parked: true,
     completed: true,
   });
-  const projects = useProjects();
+  const chat = useTaskChat(actions);
   const { environmentId, readOnly, lineup } = actions;
   const scope = filter.domainScope;
   const factory = scope === "factory";
   const query = filter.query ?? "";
   const searching = query.trim().length > 0;
-  const ownerFilter = ownerFilterOf(filter);
-  // A search, a deadline or an owner is a hunt for specific tasks, so nothing stays folded away.
-  const hunting = searching || !!filter.deadline || !!ownerFilter;
-  const stats = factory ? factoryStats(data, index) : null;
+  const slice = sliceOf(filter);
+  // A search, a deadline or a slice is a hunt for specific tasks, so nothing stays folded away.
+  const hunting = searching || !!filter.deadline || !!slice;
   const other: TaskDomain = factory ? "personal" : "factory";
   const selectedCluster = filter.cluster?.trim().toLowerCase();
   const clusters =
@@ -1180,42 +1162,10 @@ export function TaskGraphTimeline({
     filter.allOwners ||
     !filter.includeParked ||
     !!filter.deadline ||
-    !!ownerFilter ||
+    !!slice ||
     (factory && !!filter.cluster);
   const label = gt`Search tasks…`;
 
-  const chat = async (node: Task) => {
-    const run = nodeRun(node);
-    if (run && showTaskStatus(run)) return actions.pick(node.id);
-    const active = run && currentChat(run, environmentId);
-    if (active) return actions.open(active);
-    const workerThreadId = node.execution?.threadId ?? node.threadId;
-    if (workerThreadId) {
-      const resume = readOnly || run?.state ? null : graphResumeInput(environmentId, node);
-      if (resume && !(await actions.submit(resume))) return;
-      actions.open({
-        environmentId: node.execution?.environmentId ?? node.environmentId ?? environmentId,
-        threadId: workerThreadId,
-      });
-      return;
-    }
-    if (readOnly || taskBand(node) !== "frontier") return;
-    const projectId = matchTaskProject(
-      node.project,
-      projects.filter((p) => p.environmentId === environmentId && !p.archivedAt),
-    );
-    const result = await actions.submit({
-      ...graphSubject(environmentId, node),
-      action: "start",
-      ...(node.detailLoaded === false ? {} : { starterPrompt: node.starterPrompt?.trim() || null }),
-      ...(projectId ? { projectId } : {}),
-    });
-    if (result?.threadId)
-      actions.open(
-        { environmentId: result.environmentId, threadId: result.threadId },
-        result.draft,
-      );
-  };
   const toggleLineup = (node: Task) => {
     if (readOnly) return;
     const state = lineupState(node, lineup.roster);
@@ -1286,26 +1236,6 @@ export function TaskGraphTimeline({
 
   const header = (
     <View className="pb-1">
-      {machines.length > 1 ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-          contentContainerClassName="items-center gap-1.5 px-3"
-        >
-          {machines.map((machine) => (
-            <FilterPill
-              key={machine.id}
-              label={machine.label}
-              active={machine.id === data.environmentId}
-              onPress={() => {
-                if (machine.id !== data.environmentId) onMachine(machine.id);
-              }}
-            />
-          ))}
-        </ScrollView>
-      ) : null}
-      {stats ? <FactoryStrip stats={stats} onPress={() => setHealthOpen(true)} /> : null}
       {factory ? (
         <ScrollView
           horizontal
@@ -1314,23 +1244,23 @@ export function TaskGraphTimeline({
           contentContainerClassName="items-center gap-1.5 px-3"
         >
           <FilterPill
-            label={gt({ context: "filter: tasks of every owner" })`All`}
-            count={flow.ownerTotal}
-            active={!ownerFilter}
-            onPress={() => onFilter({ ...filter, owner: null })}
+            label="All"
+            count={flow.sliceTotal}
+            active={!slice}
+            onPress={() => onFilter({ ...filter, slice: null })}
           />
-          {ownerFilters.map((owner) => {
-            const count = flow.ownerCounts[owner];
-            const active = ownerFilter === owner;
+          {factorySlices.map((name) => {
+            const count = flow.sliceCounts[name];
+            const active = slice === name;
             return (
               <FilterPill
-                key={owner}
-                // Amber only while something is escalated, so a calm Factory keeps a calm row.
-                tone={owner === "escalated" && (count > 0 || active) ? "soon" : "neutral"}
-                label={ownerLabel(owner)}
+                key={name}
+                // Amber only while something waits, so a calm Factory keeps a calm row.
+                tone={name === "needs_you" && (count > 0 || active) ? "soon" : "neutral"}
+                label={sliceName[name]}
                 count={count}
                 active={active}
-                onPress={() => onFilter({ ...filter, owner: active ? null : owner })}
+                onPress={() => onFilter({ ...filter, slice: active ? null : name })}
               />
             );
           })}
@@ -1399,7 +1329,9 @@ export function TaskGraphTimeline({
         />
       </ScrollView>
       {factory && !hunting ? (
-        <LineupStrip actions={actions} flow={flow} index={index} onChat={handlers.chat} />
+        <View className="px-3 pb-2">
+          <LineupStrip actions={actions} index={index} nowMs={nowMs} onChat={handlers.chat} />
+        </View>
       ) : null}
     </View>
   );
@@ -1407,28 +1339,21 @@ export function TaskGraphTimeline({
   return (
     <View className="flex-1">
       <View className="gap-1.5 px-3 pt-1 pb-1">
-        <View className="flex-row items-center gap-1">
-          <SegmentedControl
-            className="min-w-0 flex-1"
-            role="tab"
-            options={(["factory", "personal"] as const).map((value) => ({
-              value,
-              label: taskDomainLabel(value, m) + "  " + flow.counts[value],
-              accessibilityLabel: gt`${{ domain: taskDomainLabel(value, m) }}, ${{ count: flow.counts[value] }} open`,
-            }))}
-            selected={scope}
-            onSelect={(domainScope) => {
-              if (domainScope === scope) return;
-              onFilter({
-                ...filter,
-                domainScope,
-                cluster: null,
-                coreOnly: false,
-                deadline: null,
-                owner: null,
-              });
-            }}
+        <View className="flex-row items-center gap-2">
+          <SearchField
+            inputRef={search}
+            autoFocus={false}
+            accessibilityLabel={label}
+            clearAccessibilityLabel={gt`Clear search`}
+            placeholder={label}
+            value={query}
+            onChangeText={(text) => onFilter({ ...filter, query: text })}
           />
+          {searching && searchState?.loading ? (
+            <View accessibilityLabel={searchLabels.searching} className="shrink-0 px-1">
+              <AppActivityIndicator size="small" />
+            </View>
+          ) : null}
           {data.intakeCount > 0 ? (
             <Pressable
               accessibilityRole="button"
@@ -1445,53 +1370,6 @@ export function TaskGraphTimeline({
                 {data.intakeCount}
               </Text>
             </Pressable>
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            // oxlint-disable-next-line t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
-            accessibilityLabel={digestAlert ? "Daily Digest, needs attention" : "Daily Digest"}
-            className="size-[44px] items-center justify-center rounded-full active:bg-secondary"
-            onPress={onDigest}
-          >
-            <SymbolView name="doc.text" size={18} tintColorClassName="accent-foreground-muted" />
-            {digestAlert ? (
-              <View
-                className={cn(
-                  "absolute top-2 right-2 size-2 rounded-full",
-                  digestAlert === "mess_report"
-                    ? "bg-danger-foreground"
-                    : "bg-adaptive-amber-700-300",
-                )}
-              />
-            ) : null}
-          </Pressable>
-          {readOnly ? null : (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt`New task`}
-              className="size-[44px] items-center justify-center active:opacity-60"
-              onPress={() => actions.create({ kind: "create", domain: scope })}
-            >
-              <View className="size-8 items-center justify-center rounded-full bg-primary">
-                <SymbolView name="plus" size={15} tintColorClassName="accent-primary-foreground" />
-              </View>
-            </Pressable>
-          )}
-        </View>
-        <View className="flex-row items-center gap-2">
-          <SearchField
-            inputRef={search}
-            autoFocus={false}
-            accessibilityLabel={label}
-            clearAccessibilityLabel={gt`Clear search`}
-            placeholder={label}
-            value={query}
-            onChangeText={(text) => onFilter({ ...filter, query: text })}
-          />
-          {searching && searchState?.loading ? (
-            <View accessibilityLabel={searchLabels.searching} className="shrink-0 px-1">
-              <AppActivityIndicator size="small" />
-            </View>
           ) : null}
           {readOnly ? (
             <Text className="shrink-0 text-xs text-foreground-muted">{gt`Read only`}</Text>
@@ -1543,7 +1421,7 @@ export function TaskGraphTimeline({
                     domainScope: other,
                     cluster: null,
                     deadline: null,
-                    owner: null,
+                    slice: null,
                   })
                 }
               />
@@ -1659,17 +1537,6 @@ export function TaskGraphTimeline({
           );
         }}
       />
-      {stats && healthOpen ? (
-        <FactoryHealthSheet
-          stats={stats}
-          index={index}
-          onClose={() => setHealthOpen(false)}
-          onPick={(id) => {
-            setHealthOpen(false);
-            actions.pick(id);
-          }}
-        />
-      ) : null}
     </View>
   );
 }

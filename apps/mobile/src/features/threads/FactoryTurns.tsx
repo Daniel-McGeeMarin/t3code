@@ -2,23 +2,28 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   activeTurn,
-  deliveryPipelineSteps,
   deliveryPrLink,
-  deliveryStageElapsed,
   evictionAction,
-  isParkablePlanTask,
   isReleasePaused,
   orderedTurns,
   releasePauseReason,
   remainingMs,
-  replyAction,
   starterTurnName,
   turnEndingName,
   turnsAlert,
   waitTargetName,
-  type DeliveryPipelineStep,
 } from "@t3tools/client-runtime/state/factory-board";
-import { focusTime } from "@t3tools/client-runtime/state/focus";
+import { taskNeighbors } from "@t3tools/client-runtime/state/factory-agent-graph";
+import { taskStopKey } from "@t3tools/client-runtime/state/factory-overview";
+import { focusTime, taskRosterKey } from "@t3tools/client-runtime/state/focus";
+import {
+  graphIndex,
+  isDependencyWaitingTask,
+  landmark,
+  openBlockers,
+  teammate,
+  type Task,
+} from "@t3tools/client-runtime/state/task-graph";
 import { watchClock } from "@t3tools/client-runtime/state/war-room";
 import { MessageId } from "@t3tools/contracts/baseSchemas";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -36,6 +41,15 @@ import { cn } from "../../lib/cn";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentQuery } from "../../state/query";
+import { TaskAgentGraph } from "./FactoryAgentGraph";
+import { FactoryDecisionCard } from "./FactoryDecisionCard";
+import { factoryPanel, PillButton } from "./factoryLook";
+import {
+  DeliveryRail,
+  OwnerPanel,
+  ProgressLine,
+  type SubmitFactoryAction,
+} from "./FactoryTaskParts";
 import {
   needsRunDetail,
   nodeRun,
@@ -45,7 +59,9 @@ import {
   type LocatedRun,
 } from "./factoryRun";
 import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
+import { lineupCandidate, lineupState } from "./taskGraphFlow";
 import { useFactoryAction } from "./useFactoryAction";
+import { useFactoryLineup } from "./useFactoryRoster";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 
@@ -142,110 +158,6 @@ function SleepCountdown({ until }: { until: string }) {
         {remaining ? gt`Wakes in ${{ time: watchClock(remaining) }}` : gt`Wake time reached`}
       </Text>
       <Text className="text-sm text-foreground-muted">{focusTime(until, true)}</Text>
-    </View>
-  );
-}
-
-function StageElapsed({ at }: { at: string }) {
-  const entered = Date.parse(at);
-  // The label changes once per whole minute in the stage, so the ticks between are skipped.
-  const now = useVisibleSecondClock(true, (ms) => ms - ((ms - entered) % 60_000));
-  const elapsed = deliveryStageElapsed(at, now);
-  return elapsed ? (
-    <Text className="text-xs tabular-nums text-foreground-muted">{`In stage · ${elapsed}`}</Text>
-  ) : null;
-}
-
-const stepStatusName: Record<DeliveryPipelineStep["status"], string> = {
-  completed: "Done",
-  active: "In progress",
-  paused: "Paused",
-  pending: "Not started",
-};
-
-function StepMark({ status }: { status: DeliveryPipelineStep["status"] }) {
-  if (status === "completed")
-    return (
-      <SymbolView
-        name="checkmark.circle.fill"
-        size={18}
-        tintColorClassName="accent-adaptive-emerald-700-300"
-      />
-    );
-  if (status === "paused")
-    return (
-      <SymbolView
-        name="exclamationmark.triangle"
-        size={17}
-        tintColorClassName="accent-adaptive-amber-700-300"
-      />
-    );
-  if (status === "active")
-    return (
-      <View className="size-[18px] items-center justify-center rounded-full border-2 border-primary">
-        <View className="size-2 rounded-full bg-primary" />
-      </View>
-    );
-  return <View className="size-3.5 rounded-full border-2 border-foreground-muted/40" />;
-}
-
-/** The five shipping steps, top to bottom so the current one has room for its detail. */
-function DeliveryPipeline({ task }: { task: FactoryRun }) {
-  const steps = deliveryPipelineSteps(task);
-  // Without a delivery signal every step is pending, which says nothing the target line doesn't.
-  if (steps.every((step) => step.status === "pending")) return null;
-  const enteredAt = task.delivery?.stageEnteredAt;
-  // A paused release holds its clock on the paused step, not on the dev step still rolling.
-  const current =
-    steps.find((step) => step.status === "paused") ??
-    steps.find((step) => step.status === "active");
-  return (
-    <View className="pt-1">
-      {steps.map((step, index) => {
-        const last = index === steps.length - 1;
-        return (
-          <View
-            key={step.key}
-            className={cn(
-              "flex-row gap-3",
-              step.beyondTarget && step.status === "pending" && "opacity-50",
-            )}
-          >
-            <View className="w-5 items-center">
-              <View className="h-5 items-center justify-center">
-                <StepMark status={step.status} />
-              </View>
-              {last ? null : (
-                <View
-                  className={cn(
-                    "w-0.5 flex-1 rounded-full",
-                    step.status === "completed" ? "bg-adaptive-emerald-700-300" : "bg-border",
-                  )}
-                />
-              )}
-            </View>
-            <View className={cn("min-w-0 flex-1", !last && "pb-3")}>
-              <View className="min-h-5 flex-row flex-wrap items-center justify-between gap-x-2">
-                <Text
-                  accessibilityLabel={`${step.label}, ${stepStatusName[step.status]}`}
-                  className={cn(
-                    "text-sm",
-                    step.status === "active" && "font-t3-bold text-primary-text",
-                    step.status === "paused" && "font-t3-bold text-adaptive-amber-700-300",
-                    step.status === "pending" && "text-foreground-muted",
-                  )}
-                >
-                  {step.label}
-                </Text>
-                {step === current && enteredAt ? <StageElapsed at={enteredAt} /> : null}
-              </View>
-              {step.status === "active" && step.detail ? (
-                <Text className="text-xs text-foreground-muted">{step.detail}</Text>
-              ) : null}
-            </View>
-          </View>
-        );
-      })}
     </View>
   );
 }
@@ -354,110 +266,18 @@ export function PullRequestLink({ task }: { task: Parameters<typeof deliveryPrLi
 interface DetailsProps extends LocatedRun {
   readonly readOnly: boolean;
   readonly busy: boolean;
-  readonly submit: ReturnType<typeof useFactoryAction>["submit"];
+  readonly submit: SubmitFactoryAction;
   readonly onOpen: (ref: ScopedThreadRef) => void;
   readonly waitingBlockers?: number | undefined;
-}
-
-function MessReport({ task }: { task: FactoryRun }) {
-  const broke = task.whatBroke ?? task.messSummary;
-  return (
-    <View
-      accessibilityRole="alert"
-      className="gap-2 rounded-xl border border-danger-foreground/40 bg-danger-foreground/10 p-3"
-    >
-      <View className="flex-row items-center gap-2">
-        <SymbolView
-          name="exclamationmark.triangle"
-          size={17}
-          tintColorClassName="accent-danger-foreground"
-        />
-        <Text className="text-sm font-t3-bold text-danger-foreground">Mess Report</Text>
-      </View>
-      {broke ? (
-        <View className="gap-0.5">
-          <Text className="text-xs font-t3-medium text-foreground-muted">What broke</Text>
-          <Text selectable className="text-sm leading-5">
-            {broke}
-          </Text>
-        </View>
-      ) : null}
-      {task.blastRadius ? (
-        <View className="gap-0.5">
-          <Text className="text-xs font-t3-medium text-foreground-muted">Blast radius</Text>
-          <Text selectable className="text-sm leading-5">
-            {task.blastRadius}
-          </Text>
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
-function FactoryQuestion({ task, environmentId, readOnly, busy, submit }: DetailsProps) {
-  const gt = useGT();
-  const [text, setText] = useState("");
-  const reply = async (option?: string) => {
-    const input = replyAction(environmentId, task.id, { option, text });
-    if (input && (await submit(input))) setText("");
-  };
-  return (
-    <View className="gap-2">
-      {task.pauseKind === "mess_report" ? <MessReport task={task} /> : null}
-      <Text selectable className="text-base font-t3-medium">
-        {task.humanQuestion || gt`The agent is waiting on your answer.`}
-      </Text>
-      {task.humanRecommended ? (
-        <Text selectable className="text-sm text-adaptive-amber-700-300">
-          {gt`Recommended · ${{ answer: task.humanRecommended }}`}
-        </Text>
-      ) : null}
-      {!readOnly ? (
-        <AppTextInput
-          accessibilityLabel={gt`Reply to the agent`}
-          placeholder={gt`Reply to the agent`}
-          value={text}
-          onChangeText={setText}
-          editable={!busy}
-          multiline
-        />
-      ) : null}
-      {task.humanOptions?.map((option) => (
-        <Button
-          key={option}
-          label={option}
-          fullWidth
-          disabled={busy || readOnly}
-          tone={option === task.humanRecommended ? "primary" : "secondary"}
-          onPress={() => void reply(option)}
-        />
-      ))}
-      {!readOnly && (text.trim() || !task.humanOptions?.length) ? (
-        <Button
-          label={gt`Send reply`}
-          fullWidth
-          disabled={busy || !text.trim()}
-          onPress={() => void reply()}
-        />
-      ) : null}
-      {!readOnly && isParkablePlanTask(task) ? (
-        <Button
-          label="Park plan"
-          tone="secondary"
-          fullWidth
-          disabled={busy}
-          onPress={() =>
-            void submit({
-              environmentId,
-              nodeId: task.id,
-              action: "park",
-              ...(typeof task.revision === "number" ? { expectedRevision: task.revision } : {}),
-            })
-          }
-        />
-      ) : null}
-    </View>
-  );
+  /** The task on the graph. It carries who runs the task and what surrounds it. */
+  readonly node?: Task | undefined;
+  readonly links?: ReturnType<typeof taskNeighbors> | undefined;
+  /** The chat the details open over. */
+  readonly chat?: ScopedThreadRef | undefined;
+  readonly onPickTask?: ((id: string) => void) | undefined;
+  /** The teammate who holds the task. Null for the viewer's own and the Factory's. */
+  readonly teammate?: string | null | undefined;
+  readonly findTitle?: ((id: string) => string | undefined) | undefined;
 }
 
 function FollowUpTurn({ task, environmentId, busy, submit }: DetailsProps) {
@@ -590,74 +410,197 @@ function ReopenLineupTurn({ task, environmentId, busy, submit }: DetailsProps) {
   );
 }
 
-export function FactoryTaskDetails(props: DetailsProps) {
-  const gt = useGT();
-  const { task, environmentId, readOnly, busy, submit, onOpen } = props;
+/** Every turn with its brief and when it ended, which the graph has no room for. */
+function TurnLog({
+  task,
+  environmentId,
+  onOpen,
+}: Pick<DetailsProps, "task" | "environmentId" | "onOpen">) {
+  const [open, setOpen] = useState(false);
   const turns = [...orderedTurns(task)].reverse();
-  const agent = task.activeAgent;
-  const warning = turnsAlert(task);
-  const wait = task.waitFor;
-  const openTurn = (ref: ScopedThreadRef, bookmark?: string | null) => {
-    if (bookmark) requestThreadMessageJump(scopedThreadKey(ref), MessageId.make(bookmark));
-    onOpen(ref);
-  };
+  if (!turns.length) return null;
   return (
-    <View className="gap-3">
-      <View className="flex-row flex-wrap items-center gap-2">
-        <TurnProgress task={task} waitingBlockers={props.waitingBlockers} />
-        {warning ? (
-          <Text className="text-xs font-t3-medium text-adaptive-amber-700-300">
-            {warning.label}
-          </Text>
-        ) : null}
-      </View>
-      {!readOnly && task.state === "done" ? <ReopenLineupTurn key={task.id} {...props} /> : null}
-      {!readOnly ? <FollowUpTurn key={task.id + evictionAction(task)} {...props} /> : null}
-      {task.state === "waiting_release" && task.waitOnTasks?.length ? (
-        <View className="gap-2">
-          <Text className="text-base font-t3-bold">{gt`Waiting for all tasks to finish`}</Text>
-          {task.waitOnTasks.map((id) => (
-            <Text key={id} selectable className="text-sm">
-              {id}
-            </Text>
-          ))}
-        </View>
-      ) : task.state === "waiting_release" ? (
-        <View className="gap-2">
-          {isReleasePaused(task) ? <ReleasePausedBanner task={task} /> : null}
-          <Text className="text-base font-t3-bold">
-            {wait
-              ? gt`Target · ${{ target: waitTargetName[wait.target] }}`
-              : gt`Waiting on release`}
-          </Text>
-          <Text className="text-sm tabular-nums text-foreground-muted">
-            {task.waitDeadlineAt
+    <View className={factoryPanel}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Turn log, ${turns.length}`}
+        accessibilityState={{ expanded: open }}
+        className="min-h-[44px] flex-row items-center gap-2 px-3.5 active:bg-secondary"
+        onPress={() => setOpen(!open)}
+      >
+        <Text className="text-sm font-t3-medium text-foreground">Turn log</Text>
+        <Text className="min-w-0 flex-1 text-[13px] tabular-nums text-foreground-muted">
+          {turns.length}
+        </Text>
+        <SymbolView
+          name={open ? "chevron.up" : "chevron.down"}
+          size={12}
+          tintColorClassName="accent-foreground-muted"
+        />
+      </Pressable>
+      {open
+        ? turns.map((turn) => {
+            const target = turnDestination(turn, environmentId);
+            const time = turn.endedAt ?? turn.startedAt;
+            const status = turn.ending
+              ? turnEndingName[turn.ending]
+              : turn.state === "active"
+                ? "Active"
+                : turn.state === "queued"
+                  ? "Queued"
+                  : "Ended";
+            return (
+              <Pressable
+                key={turn.id}
+                disabled={!target}
+                accessibilityRole={target ? "button" : "text"}
+                accessibilityHint={target ? "Open this turn in chat" : undefined}
+                className="min-h-[52px] flex-row items-center gap-2 border-t border-border px-3.5 py-2 active:bg-secondary"
+                onPress={() => {
+                  if (!target) return;
+                  if (target.bookmark)
+                    requestThreadMessageJump(
+                      scopedThreadKey(target.ref),
+                      MessageId.make(target.bookmark),
+                    );
+                  onOpen(target.ref);
+                }}
+              >
+                <View className="min-w-0 flex-1 gap-0.5">
+                  <Text className="text-sm font-t3-medium text-foreground">
+                    {`Turn ${turn.turnSeq} · ${starterTurnName[turn.role]}`}
+                  </Text>
+                  <Text className="text-xs tabular-nums text-foreground-muted">
+                    {[status, time ? focusTime(time, true) : null, target ? null : "No chat"]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </Text>
+                  {turn.brief ? (
+                    <Text
+                      numberOfLines={target ? 2 : undefined}
+                      className="pt-0.5 text-[13px] leading-[18px] text-foreground"
+                    >
+                      {turn.brief}
+                    </Text>
+                  ) : null}
+                </View>
+                {target ? (
+                  <SymbolView
+                    name="chevron.right"
+                    size={12}
+                    tintColorClassName="accent-foreground-muted"
+                  />
+                ) : null}
+              </Pressable>
+            );
+          })
+        : null}
+    </View>
+  );
+}
+
+/** Where a shipping task is, what holds it, and what happens once it is live. */
+function Shipping({ task }: { task: FactoryRun }) {
+  const gt = useGT();
+  const wait = task.waitFor;
+  return (
+    <View className="gap-2.5">
+      {isReleasePaused(task) ? <ReleasePausedBanner task={task} /> : null}
+      <DeliveryRail task={task} />
+      <View className="flex-row flex-wrap items-center gap-x-3">
+        <PullRequestLink task={task} />
+        <Text className="text-[13px] tabular-nums text-foreground-muted">
+          {[
+            wait ? gt`Target · ${{ target: waitTargetName[wait.target] }}` : null,
+            task.waitDeadlineAt
               ? gt`Deadline · ${{ time: focusTime(task.waitDeadlineAt, true) }}`
               : wait?.deadlineHours != null
                 ? gt`Deadline · ${{ hours: wait.deadlineHours }}h`
-                : gt`No deadline set`}
+                : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </Text>
+      </View>
+      <FailedChecks task={task} />
+      {wait?.afterWaitRole || wait?.afterWaitItems?.length ? (
+        <Text className="px-1 text-sm font-t3-bold">
+          {wait.afterWaitRole
+            ? gt`Next turn · ${{ role: starterTurnName[wait.afterWaitRole] }}`
+            : gt`After release`}
+        </Text>
+      ) : null}
+      {wait?.afterWaitItems?.map((item) => (
+        <View key={item} className="flex-row items-start gap-2 px-1">
+          <View className="mt-2 size-1.5 rounded-full bg-foreground-muted" />
+          <Text selectable className="flex-1 text-sm leading-5">
+            {item}
           </Text>
-          <DeliveryPipeline task={task} />
-          <FailedChecks task={task} />
-          <PullRequestLink task={task} />
-          {wait?.afterWaitRole || wait?.afterWaitItems?.length ? (
-            <Text className="pt-1 text-sm font-t3-bold">
-              {wait.afterWaitRole
-                ? gt`Next turn · ${{ role: starterTurnName[wait.afterWaitRole] }}`
-                : gt`After release`}
-            </Text>
-          ) : null}
-          {wait?.afterWaitItems?.map((item) => (
-            <View key={item} className="flex-row items-start gap-2">
-              <View className="mt-2 size-1.5 rounded-full bg-foreground-muted" />
-              <Text selectable className="flex-1 text-sm leading-5">
-                {item}
-              </Text>
-            </View>
-          ))}
         </View>
+      ))}
+    </View>
+  );
+}
+
+/**
+ * One Factory task, in the order a person asks about it: whose it is, what it is doing, what it
+ * needs, how far it shipped, and who works on it.
+ */
+export function FactoryTaskDetails(props: DetailsProps) {
+  const gt = useGT();
+  const { task, environmentId, readOnly, busy, submit, onOpen, node, links } = props;
+  const warning = turnsAlert(task);
+  const asking = task.state === "waiting_human";
+  const open = task.state !== "done" && task.state !== "trashed";
+  // Someone else's task is neither yours nor the Factory's, so the panel would name the wrong owner.
+  const owned = node ? !props.teammate : task.autonomy !== undefined;
+  return (
+    <View className="gap-3.5">
+      {open && owned ? (
+        <OwnerPanel
+          task={node ?? task}
+          environmentId={environmentId}
+          stopped={asking || node?.escalated === true}
+          editable={!readOnly && node?.kind !== "incident"}
+          disabled={busy}
+          submit={submit}
+        />
+      ) : null}
+      {/* A stop and a paused release each open with a card that says it in full. */}
+      {asking || isReleasePaused(task) ? null : (
+        <ProgressLine task={task} blockers={props.waitingBlockers} />
+      )}
+      {warning ? (
+        <Text className="px-1 text-xs font-t3-medium text-adaptive-amber-700-300">
+          {warning.label}
+        </Text>
+      ) : null}
+      {asking ? (
+        <FactoryDecisionCard
+          key={taskStopKey(task)}
+          task={task}
+          environmentId={environmentId}
+          readOnly={readOnly || !!props.teammate}
+          busy={busy}
+          submit={submit}
+        />
+      ) : null}
+      {!readOnly && task.state === "done" ? <ReopenLineupTurn key={task.id} {...props} /> : null}
+      {task.state === "waiting_release" ? (
+        task.waitOnTasks?.length ? (
+          <View className="gap-2 px-1">
+            <Text className="text-sm font-t3-bold">{gt`Waiting for all tasks to finish`}</Text>
+            {task.waitOnTasks.map((id) => (
+              <Text key={id} selectable className="text-sm">
+                {props.findTitle?.(id) ?? id}
+              </Text>
+            ))}
+          </View>
+        ) : (
+          <Shipping task={task} />
+        )
       ) : task.state === "sleeping" ? (
-        <View className="gap-2">
+        <View className="gap-2.5 rounded-2xl border border-border bg-card p-3.5">
           {task.sleepUntil ? <SleepCountdown until={task.sleepUntil} /> : null}
           {task.sleepReason ? (
             <Text selectable className="text-sm leading-5">
@@ -668,15 +611,24 @@ export function FactoryTaskDetails(props: DetailsProps) {
             <Button
               label={gt`Wake now`}
               tone="primary"
+              fullWidth
               loading={busy}
               onPress={() => void submit({ environmentId, action: "wake_task", taskId: task.id })}
             />
           ) : null}
         </View>
-      ) : task.state === "waiting_human" ? (
-        <FactoryQuestion key={task.humanQuestion} {...props} />
-      ) : task.state === "ready" || task.state === "unstarted" ? (
-        <View className="gap-2">
+      ) : null}
+      <TaskAgentGraph
+        task={task}
+        environmentId={environmentId}
+        upstream={links?.upstream}
+        downstream={links?.downstream}
+        chat={props.chat}
+        onOpenChat={onOpen}
+        onPickTask={props.onPickTask}
+      />
+      {task.state === "ready" || task.state === "unstarted" ? (
+        <View className="gap-2 px-1">
           <Text className="text-sm font-t3-bold">{gt`Brief`}</Text>
           <Text selectable className="text-[15px] leading-5">
             {task.brief?.trim() || gt`No brief yet.`}
@@ -692,86 +644,107 @@ export function FactoryTaskDetails(props: DetailsProps) {
         </View>
       ) : null}
       {task.inactiveReason ? (
-        <Text className="text-sm text-foreground-muted">{task.inactiveReason}</Text>
+        <Text className="px-1 text-sm text-foreground-muted">{task.inactiveReason}</Text>
       ) : null}
-      {agent?.threadId && !turns.some((turn) => turn.id === agent.turnId && turn.threadId) ? (
-        <Button
-          label={gt`Open active turn`}
-          onPress={() => {
-            if (agent.threadId)
-              openTurn(
-                { environmentId: agent.environmentId ?? environmentId, threadId: agent.threadId },
-                agent.threadBookmarkMsgId,
-              );
-          }}
+      <TurnLog key={`log:${task.id}`} task={task} environmentId={environmentId} onOpen={onOpen} />
+      {!readOnly ? <FollowUpTurn key={task.id + evictionAction(task)} {...props} /> : null}
+    </View>
+  );
+}
+
+/** The few things a person does to a task from its chat, in one row under its name. */
+function QuickActions({
+  task,
+  node,
+  owner,
+  primaryOwner,
+  environmentId,
+  readOnly,
+  busy,
+  submit,
+  onOpenFactory,
+}: Pick<DetailsProps, "task" | "environmentId" | "readOnly" | "busy" | "submit"> & {
+  node: Task | undefined;
+  owner: string | null;
+  primaryOwner: string | undefined;
+  onOpenFactory: () => void;
+}) {
+  const { roster, add, remove } = useFactoryLineup(environmentId);
+  const seat =
+    node && !readOnly && lineupCandidate(node, primaryOwner) ? lineupState(node, roster) : null;
+  const key = taskRosterKey(task.id);
+  const finishable =
+    node &&
+    !owner &&
+    !readOnly &&
+    task.state !== "done" &&
+    task.state !== "parked" &&
+    task.state !== "trashed";
+  return (
+    <View className="flex-row flex-wrap gap-x-2">
+      {seat ? (
+        <PillButton
+          label={
+            seat === "in"
+              ? "In lineup"
+              : seat === "add"
+                ? "Lineup"
+                : `Lineup full (${roster.filled}/${roster.size})`
+          }
+          accessibilityLabel={
+            seat === "in" ? "Remove from lineup" : seat === "add" ? "Add to lineup" : "Lineup full"
+          }
+          icon={seat === "in" ? "checkmark" : "plus"}
+          tone={seat === "in" ? "member" : "neutral"}
+          selected={seat === "in"}
+          disabled={seat === "full"}
+          onPress={() => (seat === "in" ? remove(key) : add(key))}
         />
       ) : null}
-      {turns.length ? (
-        <View>
-          <Text accessibilityRole="header" className="pb-1 text-sm font-t3-bold">{gt`Turns`}</Text>
-          {turns.map((turn) => {
-            const target = turnDestination(turn, environmentId);
-            const time = turn.endedAt ?? turn.startedAt;
-            const status = turn.ending
-              ? turnEndingName[turn.ending]
-              : turn.state === "active"
-                ? gt`Active`
-                : turn.state === "queued"
-                  ? gt`Queued`
-                  : gt`Ended`;
-            return (
-              <Pressable
-                key={turn.id}
-                disabled={!target}
-                accessibilityRole={target ? "button" : "text"}
-                accessibilityHint={target ? gt`Open this turn in chat` : undefined}
-                className="min-h-[52px] flex-row items-center gap-2 border-t border-border py-2 active:bg-secondary"
-                onPress={() => {
-                  if (target) openTurn(target.ref, target.bookmark);
-                }}
-              >
-                <View className="min-w-0 flex-1 gap-0.5">
-                  <Text
-                    className={cn(
-                      "text-sm font-t3-medium",
-                      turn.state === "active" && "text-primary-text",
-                    )}
-                  >
-                    {gt`Turn ${{ number: turn.turnSeq }} · ${{ role: starterTurnName[turn.role] }}`}
-                  </Text>
-                  <Text className="text-xs tabular-nums text-foreground-muted">
-                    {[status, time ? focusTime(time, true) : null, target ? null : gt`No chat`]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </Text>
-                  {turn.brief ? (
-                    <Text numberOfLines={target ? 2 : undefined} className="pt-1 text-sm leading-5">
-                      {turn.brief}
-                    </Text>
-                  ) : null}
-                </View>
-                {target ? (
-                  <SymbolView
-                    name="chevron.right"
-                    size={14}
-                    tintColorClassName="accent-foreground-muted"
-                  />
-                ) : null}
-              </Pressable>
-            );
-          })}
-        </View>
+      {finishable ? (
+        <PillButton
+          label="Mark done"
+          icon="checkmark.circle"
+          disabled={busy}
+          onPress={() =>
+            void submit({
+              environmentId,
+              nodeId: task.id,
+              action: "done",
+              ...(typeof node.revision === "number" ? { expectedRevision: node.revision } : {}),
+            })
+          }
+        />
       ) : null}
+      {node && !owner && !readOnly && task.state === "parked" ? (
+        <PillButton
+          label="Unpark"
+          icon="play.fill"
+          disabled={busy}
+          onPress={() =>
+            void submit({
+              environmentId,
+              nodeId: task.id,
+              action: "unpark",
+              ...(typeof node.revision === "number" ? { expectedRevision: node.revision } : {}),
+            })
+          }
+        />
+      ) : null}
+      <PillButton label="Open in Factory" icon="arrow.triangle.branch" onPress={onOpenFactory} />
     </View>
   );
 }
 
 export function FactoryTaskSheet({
-  task,
+  task: summary,
   environmentId,
+  chat,
   onClose,
   onOpen,
 }: LocatedRun & {
+  /** The chat the sheet opens over, which the graph marks. */
+  chat?: ScopedThreadRef | undefined;
   onClose: () => void;
   onOpen?: ((ref: ScopedThreadRef) => void) | undefined;
 }) {
@@ -779,58 +752,84 @@ export function FactoryTaskSheet({
   const navigation = useNavigation();
   const open = useOpenLinkedThread();
   const action = useFactoryAction(environmentId);
-  const needsDetail = needsRunDetail(task);
+  const needsDetail = needsRunDetail(summary);
   const query = useEnvironmentQuery(
     needsDetail
-      ? focusEnvironment.getTask({ environmentId, input: { environmentId, nodeId: task.id } })
+      ? focusEnvironment.getTask({ environmentId, input: { environmentId, nodeId: summary.id } })
       : null,
   );
+  const page = useEnvironmentQuery(focusEnvironment.graph({ environmentId })).data;
+  const index = page ? graphIndex(page) : null;
   const detail = query.data ? nodeRun(query.data.node) : null;
+  const task = detail ?? summary;
+  const node = index?.tasks.get(summary.id) ?? query.data?.node;
+  const owner = node && index ? teammate(node, index) : null;
+  const blockers = node && index ? openBlockers(node, index) : [];
+  const readOnly = action.readOnly || (needsDetail && !detail);
+  const openFactory = (nodeId: string) => {
+    onClose();
+    navigation.navigate("TaskGraph", { environmentId, nodeId, explicit: true });
+  };
   return (
     <Sheet title={gt`Factory`} onClose={onClose}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
-        contentContainerClassName="gap-4 px-5 pt-3 pb-10"
+        contentContainerClassName="gap-3.5 px-4 pt-3 pb-10"
       >
-        <Text selectable className="text-lg font-t3-bold">
-          {task.title}
-        </Text>
+        <View className="gap-1.5 px-1">
+          <Text selectable className="text-lg leading-6 font-t3-bold">
+            {task.title}
+          </Text>
+          <QuickActions
+            task={task}
+            node={node}
+            owner={owner}
+            primaryOwner={page?.primaryOwner}
+            environmentId={environmentId}
+            readOnly={readOnly}
+            busy={action.busy}
+            submit={action.submit}
+            onOpenFactory={() => openFactory(task.id)}
+          />
+        </View>
         <FactoryTaskDetails
           busy={action.busy}
-          readOnly={action.readOnly || (needsDetail && !detail)}
+          readOnly={readOnly}
           environmentId={environmentId}
-          task={detail ?? task}
+          task={task}
+          node={node}
+          teammate={owner}
+          findTitle={(id) => {
+            const other = index?.tasks.get(id);
+            return other && landmark(other);
+          }}
+          links={
+            node && index ? taskNeighbors(node, (id) => index.tasks.get(id), blockers) : undefined
+          }
+          waitingBlockers={
+            node && isDependencyWaitingTask(node, blockers.length) ? blockers.length : undefined
+          }
+          chat={chat}
+          onPickTask={openFactory}
           submit={async (input) => {
             const success = await action.submit(input);
-            if (success) {
-              onClose();
-              if (input.action === "reopen_in_lineup" || input.action === "intervene_task")
-                navigation.navigate("TaskGraph", {
-                  environmentId,
-                  nodeId: task.id,
-                  explicit: true,
-                });
-            }
-            return success;
+            if (!success) return false;
+            // A new turn is worth watching from Factory. Everything else reads fine right here.
+            if (input.action === "reopen_in_lineup" || input.action === "intervene_task")
+              openFactory(task.id);
+            else if (needsDetail) query.refresh();
+            return true;
           }}
           onOpen={(ref) => {
             onClose();
             (onOpen ?? open)(ref);
           }}
         />
-        {query.isPending ? (
-          <Text className="text-sm text-foreground-muted">{gt`Loading turns…`}</Text>
+        {query.isPending && !detail ? (
+          <Text className="px-1 text-sm text-foreground-muted">{gt`Loading turns…`}</Text>
         ) : null}
         {query.error ? <Button label={gt`Retry loading turns`} onPress={query.refresh} /> : null}
-        <Button
-          label={gt`Open in Factory`}
-          fullWidth
-          onPress={() => {
-            onClose();
-            navigation.navigate("TaskGraph", { environmentId, nodeId: task.id, explicit: true });
-          }}
-        />
       </ScrollView>
     </Sheet>
   );

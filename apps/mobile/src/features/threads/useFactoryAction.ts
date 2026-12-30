@@ -27,11 +27,12 @@ type Action =
           | "alarm_action"
           | "resolve_override"
           | "intervene_task"
-          | "reopen_in_lineup";
+          | "reopen_in_lineup"
+          | "set_autonomy";
       }
     >
   | {
-      readonly action: "park";
+      readonly action: "park" | "unpark" | "done";
       readonly environmentId: EnvironmentId;
       readonly nodeId: string;
       readonly expectedRevision?: number;

@@ -1,3 +1,4 @@
+import { taskAutonomy } from "@t3tools/client-runtime/state/factory-overview";
 import {
   graphSubject,
   isHumanAttentionTask,
@@ -22,15 +23,11 @@ type Autonomy = "auto" | "human";
 export type Lane = NonNullable<Task["lane"]>;
 export const laneOrder: readonly Lane[] = ["repair", "product", "hardening"];
 
-/** An unclassified task waits for a person to decide, so it counts as theirs. */
-export function autonomyOf(task: Pick<Task, "autonomy"> & Partial<Pick<Task, "mode">>): Autonomy {
-  const autonomy = task.autonomy ?? (task.mode === "ship" ? "auto" : "human");
-  return autonomy === "auto" ? "auto" : "human";
-}
+export { taskAutonomy as autonomyOf };
 
 export function ownership(task: Task): Ownership {
   if (isHumanAttentionTask(task) && taskBand(task) !== "completed") return "escalated";
-  return autonomyOf(task);
+  return taskAutonomy(task);
 }
 
 export interface BoardFilter {

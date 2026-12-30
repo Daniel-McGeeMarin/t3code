@@ -158,7 +158,7 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
       },
     },
   ] as const;
-  const rows = (expand: boolean, reviews: EnvironmentThreadShell[] = [], showWaiting = false) => {
+  const rows = (expand: boolean, reviews: EnvironmentThreadShell[] = []) => {
     const layout = buildThreadListItems({
       threads: [waiting, needed, ...reviews],
       environmentId: null,
@@ -178,7 +178,7 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
           benched: [],
           emptySlots: 0,
         },
-        expanded: { ...defaultFocusExpansion, waiting: showWaiting, working: expand },
+        expanded: { ...defaultFocusExpansion, working: expand },
       },
     });
     return buildThreadListRowItems({
@@ -195,10 +195,11 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     "list-thread:environment-1:wait",
     "list-thread:environment-1:ask",
     "focus-empty-slot-0",
+    "focus-elsewhere",
     "focus-lineupHistory",
     "focus-factoryLogs",
   ]);
-  // The unused slot stays visible even without a Queue.
+  // The unused slot stays visible even without queued work.
   expect(rows(false).map((i) => (i.type === "list-focus" ? i.kind : i.type))).toEqual([
     "manager",
     "now",
@@ -206,6 +207,7 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     "list-thread",
     "list-thread",
     "emptySlot",
+    "elsewhere",
     "lineupHistory",
     "factoryLogs",
   ]);
@@ -237,7 +239,7 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
       // Factory rows never carry the Chats list's pin or High Priority.
       pinned: false,
       highPriority: false,
-      factory: { shelf: "lineup", taskDone: false, queuePinned: false },
+      factory: { shelf: "lineup", taskDone: false },
     },
   });
   expect(rows(false)[2]).toMatchObject({ item: { thread: child, taskPriority: "p1" } });
@@ -250,9 +252,9 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     }),
   );
   const collapsed = rows(false, reviews);
-  // The queue is the last live shelf: everything outside the lineup waits there, above history.
+  // Everything outside the lineup is one line into Factory, above history.
   expect(collapsed.slice(-3).map((i) => i.key)).toEqual([
-    "focus-waiting",
+    "focus-elsewhere",
     "focus-lineupHistory",
     "focus-factoryLogs",
   ]);
@@ -267,18 +269,6 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
   expect(
     collapsed.filter((i) => i.type === "list-thread" && i.item.focusBadgeKind === "review"),
   ).toHaveLength(1);
-  const expanded = rows(false, reviews, true);
-  expect(briefs(expanded)).toHaveLength(12);
-  expect(expanded.every((i) => i.type === "list-thread" || i.type === "list-focus")).toBe(true);
-  const queued = expanded.filter(
-    (i) => i.type === "list-thread" && i.item.focusBadgeKind === "review",
-  );
-  expect(queued).toHaveLength(12);
-  // A full lineup offers no way in from the queue.
-  expect(queued.map((i) => i.type === "list-thread" && i.item.rosterAction)).toEqual([
-    "remove",
-    ...Array.from({ length: 11 }, () => undefined),
-  ]);
   // The waiting reason rides inside the waiting chat's card, as its footer.
   const waitingRow = () =>
     rows(true).find((row) => row.type === "list-thread" && row.item.thread === waiting)!;
@@ -396,6 +386,7 @@ it("holds a finished lineup member until it is unlocked, then leaves it to Lineu
     { key: "focus-empty-slot-0" },
     { key: "focus-empty-slot-1" },
     { key: "focus-empty-slot-2" },
+    { key: "focus-elsewhere", kind: "elsewhere" },
     { key: "focus-lineupHistory", kind: "lineupHistory", history: defaultFactoryHistoryExpansion },
     { key: "focus-factoryLogs", kind: "factoryLogs", history: defaultFactoryHistoryExpansion },
   ]);

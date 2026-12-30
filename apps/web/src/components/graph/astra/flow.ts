@@ -4,11 +4,14 @@ import {
   type FocusRoster,
 } from "@t3tools/client-runtime/state/focus";
 import {
+  factoryTaskGroup,
+  type FactoryTaskGroup,
+} from "@t3tools/client-runtime/state/factory-overview";
+import {
   domainCounts,
   factoryClusters,
   initialGraphFilter,
   isDependencyWaitingTask,
-  isHumanAttentionTask,
   linkedFactoryProgress,
   listIndex,
   listTask,
@@ -36,7 +39,6 @@ import {
 } from "@t3tools/shared/factorySearch";
 import { foldSearchQuery, type SearchRange } from "@t3tools/shared/paletteSearch";
 import {
-  autonomyOf,
   factoryStats,
   matchesBoard,
   ownership,
@@ -132,27 +134,8 @@ export const groupOrder = [
   "personal",
   "parked",
   "done",
-] as const;
-export type Group = (typeof groupOrder)[number];
-
-function groupFor(task: Task, phase: TaskPhase, dependencyWaiting: boolean): Group {
-  if (task.state === "done" || phase === "completed") return "done";
-  if (task.state === "parked" || phase === "parked") return "parked";
-  if (taskDomain(task) === "personal") return "personal";
-  if (isHumanAttentionTask(task)) return "needs_you";
-  // A lineup seat is attention, not ownership: an autonomous task keeps running from one.
-  if (autonomyOf(task) === "human") return "crafts";
-  if (dependencyWaiting) return "auto";
-  if (
-    task.state === "running" ||
-    task.state === "waiting_release" ||
-    task.state === "sleeping" ||
-    (!task.state &&
-      (phase === "working" || phase === "starting" || phase === "proving" || phase === "review"))
-  )
-    return "active";
-  return "auto";
-}
+] as const satisfies readonly FactoryTaskGroup[];
+export type Group = FactoryTaskGroup;
 
 export interface ListRow {
   entry: Entry;
@@ -432,7 +415,7 @@ export function buildFlow(
         ),
         factory: linkedFactoryProgress(task, index),
         seated: seats.has(taskRosterKey(task.id)),
-        group: groupFor(task, phase, dependencyWaiting),
+        group: factoryTaskGroup(task, phase, dependencyWaiting),
       });
     }
     if (urgent && matchesBoard(task, board)) deadlineCounts[urgent]++;

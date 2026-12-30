@@ -10,6 +10,7 @@ import {
   replyAction,
   taskProgress,
 } from "@t3tools/client-runtime/state/factory-board";
+import { taskAnswers, taskStopKey } from "@t3tools/client-runtime/state/factory-overview";
 import { focusTime } from "@t3tools/client-runtime/state/focus";
 import type { Task } from "@t3tools/client-runtime/state/task-graph";
 import {
@@ -252,12 +253,6 @@ export function FactoryMeta({
   );
 }
 
-/** One stop, one answer. Another turn that asks the same question again is a new stop. */
-const stopKey = (node: Task | FactoryTaskSnapshot) =>
-  [node.id, node.humanQuestion?.trim(), node.turnsTotal ?? 0, node.turns?.at(-1)?.id].join("\0");
-
-const optionLetter = (index: number) => String.fromCharCode(65 + (index % 26));
-
 /**
  * The question a task stopped on, answered in place. A Factory task takes the reply
  * itself: one of the answers it offered, typed text, or both. Any other task that raised
@@ -301,10 +296,8 @@ export function NeedsYouCard({
   const readOnly = locked || commands.readOnly;
   const recommended = node.humanRecommended?.trim() || null;
   // The recommended answer leads, so it is the first thing a keyboard reaches.
-  const options = (node.humanOptions ?? []).toSorted(
-    (a, b) => Number(b === recommended) - Number(a === recommended),
-  );
-  const stop = stopKey(node);
+  const answers = taskAnswers(node);
+  const stop = taskStopKey(node);
   const reply = async (option?: string) => {
     const action = replyAction(commands.environmentId, node.id, { option, text });
     if (!action || !(await commands.submit(action))) return;
@@ -453,30 +446,30 @@ export function NeedsYouCard({
           </div>
         ) : waiting ? (
           <>
-            {options.length ? (
+            {answers.length ? (
               <ol aria-label="Answers" className="space-y-1.5">
-                {options.map((option, index) => (
+                {answers.map(({ option, letter, recommended: best }) => (
                   <li key={option}>
                     <button
                       type="button"
                       data-reply-option={option}
-                      data-recommended={option === recommended ? "" : undefined}
+                      data-recommended={best ? "" : undefined}
                       disabled={commands.busy || readOnly}
                       className={cn(
                         "flex w-full min-w-0 cursor-pointer items-start gap-2.5 rounded-md border px-3 py-2 text-start text-sm/5 transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:opacity-60",
-                        option === recommended
+                        best
                           ? "border-primary bg-primary font-medium text-primary-foreground not-disabled:hover:bg-primary/90"
                           : "border-(--incident-line) not-disabled:hover:border-foreground/30 not-disabled:hover:bg-(--incident-well)",
                       )}
                       onClick={() => void reply(option)}
                     >
                       <span aria-hidden className="shrink-0 font-mono opacity-70">
-                        {optionLetter(index)}
+                        {letter}
                       </span>
                       {/* A long answer takes the whole line, and the mark drops under it. */}
                       <span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-3">
                         <bdi className="max-w-full min-w-0 wrap-anywhere">{option}</bdi>
-                        {option === recommended ? (
+                        {best ? (
                           <span className="shrink-0 text-2xs/5 font-semibold">Recommended</span>
                         ) : null}
                       </span>
@@ -485,7 +478,7 @@ export function NeedsYouCard({
                 ))}
               </ol>
             ) : null}
-            {recommended && !options.includes(recommended) ? (
+            {recommended && !answers.some(({ option }) => option === recommended) ? (
               <p dir="auto" className="text-xs wrap-anywhere text-secondary-label">
                 The agent recommends: <bdi className="text-foreground">{recommended}</bdi>
               </p>
@@ -505,7 +498,7 @@ export function NeedsYouCard({
                   onChange={(event) => setText(event.currentTarget.value)}
                   aria-label="Reply to the agent"
                   placeholder={
-                    options.length ? "Add a note, or answer in your words" : "Your answer"
+                    answers.length ? "Add a note, or answer in your words" : "Your answer"
                   }
                 />
                 <Button

@@ -34,7 +34,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { steadyFocusThreadShellsAtom } from "../../state/threads";
 import { FocusBadgePill } from "./FocusBadgePill";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
-import { useGT, useMessages } from "gt-react-native";
+import { part as gtPart, plural, useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -69,19 +69,9 @@ import { ThreadShelfButton } from "./thread-list-items";
 import {
   defaultFactoryHistoryExpansion,
   type FactoryRosterAction,
-  type FactoryRowState,
   type FocusListItem,
   type PersonalTaskListItem,
 } from "./threadList";
-
-/** A queued row's pin, and where to clear a Check-In promotion that put it there. */
-interface QueuePin {
-  readonly rosterKey: string;
-  readonly pinned: boolean;
-  readonly promoted: boolean;
-  readonly environmentId: EnvironmentId;
-  readonly revision?: number | string | null;
-}
 
 /** Mitigated incidents can wait for days. The list shows a few, the War Room shows all. */
 const MITIGATED_PREVIEW_COUNT = 3;
@@ -133,19 +123,6 @@ export function useThreadFocus(
     servers.some((server) =>
       server.board?.needsYou.some((item) => scopedThreadKey(item) === openThreadKey),
     );
-  /** Pins a queued row to the top, or clears its pin and any Check-In promotion behind it. */
-  const toggleQueuePin = (pin: QueuePin) => {
-    if (!pin.pinned) return lineup.pinToQueue(pin.rosterKey);
-    void lineup.unpinFromQueue(
-      pin.rosterKey,
-      pin.promoted
-        ? {
-            environmentId: pin.environmentId,
-            ...(typeof pin.revision === "number" ? { expectedRevision: pin.revision } : {}),
-          }
-        : undefined,
-    );
-  };
   return {
     available,
     environmentId: graphEnvironmentId,
@@ -181,15 +158,6 @@ export function useThreadFocus(
     /** Unlocking a finished member is a removal: its task moves on to Lineup history. */
     changeRoster: (key: string, action: FactoryRosterAction) =>
       action === "add" ? lineup.add(key) : lineup.remove(key),
-    toggleQueuePin,
-    /** The same pin, for a queued chat's row. */
-    pinQueueRow: (thread: EnvironmentThreadShell, key: string, factory: FactoryRowState) =>
-      toggleQueuePin({
-        rosterKey: key,
-        pinned: factory.queuePinned,
-        promoted: factory.queuePromoted,
-        environmentId: thread.environmentId,
-      }),
     toggleHistory: () =>
       setHistory((previous) => ({ ...previous, lineupHistory: !previous.lineupHistory })),
     toggleLogs: () =>
@@ -378,11 +346,6 @@ export function ThreadFocusShelf({
           item.task.inRoster ? "remove" : rosterHasOpenSlot(view.roster) ? "add" : undefined
         }
         onRosterAction={focus.changeRoster}
-        onQueuePin={
-          item.task.inRoster || item.task.badgeKind === "needs_you"
-            ? undefined
-            : focus.toggleQueuePin
-        }
       />
     ) : null;
   if (kind === "emptySlot") {
@@ -404,6 +367,45 @@ export function ThreadFocusShelf({
           <SymbolView name="chevron.right" size={11} tintColorClassName="accent-foreground-muted" />
         </Pressable>
       </View>
+    );
+  }
+  if (kind === "elsewhere") {
+    const { environmentId, explicit } = focus;
+    const count = view.shelves.waiting.rows.length;
+    return (
+      <Pressable
+        accessibilityRole="button"
+        disabled={!environmentId}
+        className={cn(
+          "min-h-[44px] flex-row items-center gap-2 active:opacity-60",
+          pane === "sidebar" ? "ps-3 pe-3" : "ps-5 pe-5",
+        )}
+        onPress={() => {
+          if (environmentId) navigation.navigate("TaskGraph", { environmentId, explicit });
+        }}
+      >
+        <SymbolView
+          name="arrow.triangle.branch"
+          size={13}
+          tintColorClassName="accent-foreground-muted"
+        />
+        <Text
+          numberOfLines={1}
+          className="min-w-0 flex-1 text-xs text-foreground-muted"
+          style={{ fontVariant: ["tabular-nums"] }}
+        >
+          {count
+            ? gt`${plural(
+                { count },
+                {
+                  one: gtPart`${{ count }} more task in Factory`,
+                  other: gtPart`${{ count }} more tasks in Factory`,
+                },
+              )}`
+            : gt`See everything in Factory`}
+        </Text>
+        <SymbolView name="chevron.right" size={11} tintColorClassName="accent-foreground-muted" />
+      </Pressable>
     );
   }
   if (kind === "lineupHistory")
@@ -765,15 +767,12 @@ function MobileTask({
   actions,
   rosterAction,
   onRosterAction,
-  onQueuePin,
 }: {
   row: FocusTaskRow;
   pane: "screen" | "sidebar";
   actions: TaskActions;
   rosterAction?: "add" | "remove" | undefined;
   onRosterAction?: (key: string, action: "add" | "remove") => void;
-  /** Set on a queued task: pins it to the top of the queue, or unpins it. */
-  onQueuePin?: ((pin: QueuePin) => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -887,30 +886,6 @@ function MobileTask({
             </View>
           </Pressable>
         )}
-        {onQueuePin && actions.canOperate(environmentId) ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={row.queuePinned ? gt`Unpin from queue` : gt`Pin to top of queue`}
-            accessibilityHint={name}
-            accessibilityState={{ selected: row.queuePinned === true }}
-            className="min-h-[44px] w-9 items-center justify-center active:opacity-60"
-            onPress={() =>
-              onQueuePin({
-                rosterKey: row.rosterKey,
-                pinned: row.queuePinned === true,
-                promoted: Boolean(row.queueTopAt),
-                environmentId,
-                revision: row.revision,
-              })
-            }
-          >
-            <SymbolView
-              name="pin"
-              size={14}
-              tintColorClassName={row.queuePinned ? "accent-primary" : "accent-foreground-muted"}
-            />
-          </Pressable>
-        ) : null}
         {rosterAction && onRosterAction ? (
           <Pressable
             accessibilityRole="button"

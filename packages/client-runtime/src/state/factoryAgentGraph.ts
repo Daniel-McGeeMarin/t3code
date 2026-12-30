@@ -348,3 +348,32 @@ export function buildTaskAgentGraph({
     edges,
   };
 }
+
+export type AgentFoldGroup = "upstream" | "earlier" | "agents" | "downstream";
+/** Nodes a group shows before the rest fold into one. */
+const shownBeforeFold: Record<AgentFoldGroup, number> = {
+  upstream: 3,
+  earlier: 3,
+  agents: 4,
+  downstream: 2,
+};
+export const agentFoldName: Record<AgentFoldGroup, (count: number) => string> = {
+  upstream: (count) => `${count} more to wait for`,
+  earlier: (count) => `${count} earlier turns`,
+  agents: (count) => `${count} more sub-agents`,
+  downstream: (count) => `${count} more waiting on this`,
+};
+
+export function foldAgentNodes(
+  group: AgentFoldGroup,
+  nodes: readonly AgentGraphNode[],
+  open: boolean,
+) {
+  const limit = shownBeforeFold[group];
+  if (nodes.length <= limit) return { shown: nodes, hidden: [], folds: false };
+  // The newest turns lead to the current one, so it is the oldest that fold away.
+  const kept =
+    group === "earlier" ? nodes.slice(nodes.length - limit + 1) : nodes.slice(0, limit - 1);
+  const hidden = nodes.filter((node) => !kept.includes(node));
+  return { shown: open ? nodes : kept, hidden, folds: true };
+}

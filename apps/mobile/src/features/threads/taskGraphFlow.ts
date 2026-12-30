@@ -2,6 +2,7 @@
  * The Task Graph as a timeline: Now by priority tier, then what waits on other tasks, with deadline
  * urgency on every card. The same model the desktop graph draws, so both clients sort alike.
  */
+import { factorySlice, type FactorySlice } from "@t3tools/client-runtime/state/factory-overview";
 import {
   rosterHasOpenSlot,
   taskRosterKey,
@@ -39,24 +40,24 @@ import {
   type FactorySearchHint,
 } from "@t3tools/shared/factorySearch";
 import { foldSearchQuery, type SearchRange } from "@t3tools/shared/paletteSearch";
-import { emptyOwnerCounts, taskOwner, type OwnerFilter, type TaskOwner } from "./taskOwnership";
+import { taskOwner, type TaskOwner } from "./taskOwnership";
 
 export type Deadline = "overdue" | "due_soon" | "upcoming";
 export type FlowFilter = GraphFilter & {
   deadline?: Exclude<Deadline, "upcoming"> | null;
-  /** Open Factory work of one owner. Finished work has no owner left to wait on. */
-  owner?: OwnerFilter | null;
+  /** One slice of the live Factory, the same tasks its number on the overview counts. */
+  slice?: FactorySlice | null;
 };
 
-/** The owner filter in force. Personal work is always a person's, so it has no Owner axis. */
-export function ownerFilterOf(filter: FlowFilter): OwnerFilter | null {
-  return filter.domainScope === "factory" ? (filter.owner ?? null) : null;
+/** The slice in force. Personal work is always a person's, so it has none. */
+export function sliceOf(filter: FlowFilter): FactorySlice | null {
+  return filter.domainScope === "factory" ? (filter.slice ?? null) : null;
 }
 
 /** Shared subtask nesting policy for the mobile timeline and task inspector. */
 export function flowNesting(index: GraphIndex, filter: FlowFilter): TaskNesting {
   const searching = !!filter.query?.trim();
-  const hunting = !!filter.deadline || !!ownerFilterOf(filter);
+  const hunting = !!filter.deadline || !!sliceOf(filter);
   return hunting || searching
     ? { host: new Map(), subtasks: new Map(), graph: index }
     : nestedSubtasks(index, filter);
@@ -244,30 +245,28 @@ export function buildFlow(
     searching && searchMatches ? new Set(Object.keys(searchMatches)) : undefined;
   const shown = (task: Task) => visibleTask(task, index, filter, serverMatchIds);
   const deadlineCounts = { overdue: 0, due_soon: 0 };
-  const ownerCounts = emptyOwnerCounts();
-  let ownerTotal = 0;
+  const sliceCounts = { needs_you: 0, owned: 0, running: 0, shipping: 0, queued: 0 };
+  let sliceTotal = 0;
   const deadlines = new Map<string, Deadline>();
-  const ownerFilter = ownerFilterOf(filter);
-  const ownerOf = (task: Task) => taskOwner(task, !!teammate(task, index));
+  const slice = sliceOf(filter);
   // Each chip counts what a tap on it would show, so the two filters count inside each other.
   for (const task of index.tasks.values()) {
     if (taskBand(task) === "completed") continue;
     const kind = deadlineKind(task, epoch);
     if (kind) deadlines.set(task.id, kind);
     if (!shown(task)) continue;
-    const owner = ownerOf(task);
-    if (kind && kind !== "upcoming" && (!ownerFilter || owner === ownerFilter))
-      deadlineCounts[kind]++;
+    const own = factorySlice(task, index);
+    if (kind && kind !== "upcoming" && (!slice || own === slice)) deadlineCounts[kind]++;
     if (filter.deadline && kind !== filter.deadline) continue;
-    ownerTotal++;
-    if (owner !== "teammate") ownerCounts[owner]++;
+    sliceTotal++;
+    if (own) sliceCounts[own]++;
   }
   // A matching subtask needs its own card even when its parent does not match.
-  const hunting = !!filter.deadline || !!ownerFilter;
+  const hunting = !!filter.deadline || !!slice;
   const nesting = flowNesting(index, filter);
   const matches = (task: Task) =>
     (!filter.deadline || deadlines.get(task.id) === filter.deadline) &&
-    (!ownerFilter || (taskBand(task) !== "completed" && ownerOf(task) === ownerFilter));
+    (!slice || factorySlice(task, index) === slice);
   const layers = (searching ? [] : graphLayers(data, index, filter, nesting)).map((layer) => {
     if (!hunting) return layer;
     const rows = layer.rows.map((row) => row.filter(matches)).filter((row) => row.length > 0);
@@ -373,8 +372,8 @@ export function buildFlow(
     sections: sections.filter((section) => section.count > 0),
     deadlines,
     deadlineCounts,
-    ownerCounts,
-    ownerTotal,
+    sliceCounts,
+    sliceTotal,
     cards,
     nesting,
     candidates,
