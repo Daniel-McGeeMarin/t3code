@@ -2,8 +2,8 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   activeTurn,
-  orderedTurns,
   taskStateName,
+  taskTurnLabel,
   waitLabel,
 } from "@t3tools/client-runtime/state/factory-board";
 import { orderServersForSharedTasks, type FocusServer } from "@t3tools/client-runtime/state/focus";
@@ -52,8 +52,8 @@ export function runLabel(task: FactoryRun, waitingBlockers?: number) {
   if (waitingBlockers && waitingBlockers > 0) return dependencyWaitLabel(waitingBlockers);
   if (task.state === "waiting_release") return waitLabel(task);
   if (task.state && task.state !== "running") return taskStateName[task.state];
-  const current = task.activeAgent ?? activeTurn(task) ?? orderedTurns(task).at(-1);
-  if (current) return `Turn ${current.turnSeq} · ${current.role}`;
+  const turn = taskTurnLabel(task);
+  if (turn) return turn;
   return task.state ? taskStateName[task.state] : "Factory";
 }
 

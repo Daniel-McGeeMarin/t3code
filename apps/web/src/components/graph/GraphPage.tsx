@@ -290,6 +290,41 @@ function PagedGraph({
       ) : null}
     </div>
   );
+  const pages =
+    q ||
+    data.openTotal !== undefined ||
+    data.completedTotal !== undefined ||
+    data.openCursor ||
+    data.completedCursor ? (
+      <div
+        data-graph-pages=""
+        className="flex shrink-0 items-center justify-center gap-4 overflow-x-auto border-t border-border px-2 py-1 text-xs text-muted-foreground tabular-nums"
+      >
+        {q ? (
+          controls(gt`Search results`, results.total, results)
+        ) : (
+          <>
+            {controls(
+              gt`Open`,
+              data.openTotal ?? data.nodes.length,
+              openPage,
+              !open && (data.openCursor || (data.openTotal ?? 0) > data.nodes.length)
+                ? () => setOpen(true)
+                : undefined,
+            )}
+            {controls(
+              gt`Done`,
+              data.completedTotal ?? data.completedNodes.length,
+              donePage,
+              !done &&
+                (data.completedCursor || (data.completedTotal ?? 0) > data.completedNodes.length)
+                ? () => setDone(true)
+                : undefined,
+            )}
+          </>
+        )}
+      </div>
+    ) : null;
   return (
     <GraphSearchContext.Provider value={setQuery}>
       <AstraGraphView
@@ -304,6 +339,7 @@ function PagedGraph({
         onAskManager={askManager}
         askManagerDisabled={askManagerDisabled}
         onClose={onClose}
+        pages={pages}
         selected={!initial && !detail.data ? null : selected}
         searchState={{
           matches: results.matches,
@@ -317,40 +353,6 @@ function PagedGraph({
           {detail.error ?? gt`Loading tasks…`}
           {detail.error && <Button size="xs" onClick={detail.refresh}>{gt`Retry`}</Button>}
           <Button size="xs" variant="ghost" onClick={() => onPick()}>{gt`Dismiss`}</Button>
-        </div>
-      ) : null}
-      {q ||
-      data.openTotal !== undefined ||
-      data.completedTotal !== undefined ||
-      data.openCursor ||
-      data.completedCursor ? (
-        <div
-          data-graph-pages=""
-          className="flex shrink-0 items-center justify-center gap-4 overflow-x-auto border-t border-border px-2 py-1 text-xs text-muted-foreground tabular-nums"
-        >
-          {q ? (
-            controls(gt`Search results`, results.total, results)
-          ) : (
-            <>
-              {controls(
-                gt`Open`,
-                data.openTotal ?? data.nodes.length,
-                openPage,
-                !open && (data.openCursor || (data.openTotal ?? 0) > data.nodes.length)
-                  ? () => setOpen(true)
-                  : undefined,
-              )}
-              {controls(
-                gt`Done`,
-                data.completedTotal ?? data.completedNodes.length,
-                donePage,
-                !done &&
-                  (data.completedCursor || (data.completedTotal ?? 0) > data.completedNodes.length)
-                  ? () => setDone(true)
-                  : undefined,
-              )}
-            </>
-          )}
         </div>
       ) : null}
     </GraphSearchContext.Provider>

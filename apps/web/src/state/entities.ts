@@ -710,14 +710,16 @@ const relationshipShellsAtomFamily = Atom.family((key: string) => {
   }).pipe(Atom.withLabel(`web-thread-relationship-shells:${key}`));
 });
 
-export function useThreadRelationshipShells(
-  ref: ScopedThreadRef,
-): ReadonlyArray<OrchestrationV2ThreadShell> {
-  return useAtomValue(relationshipShellsAtomFamily(threadKey(ref)));
-}
-
 const EMPTY_SUBAGENT_SHELLS: ReadonlyArray<OrchestrationV2ThreadShell> = [];
 const EMPTY_SUBAGENT_SHELLS_ATOM = Atom.make(EMPTY_SUBAGENT_SHELLS);
+
+export function useThreadRelationshipShells(
+  ref: ScopedThreadRef | null,
+): ReadonlyArray<OrchestrationV2ThreadShell> {
+  return useAtomValue(
+    ref === null ? EMPTY_SUBAGENT_SHELLS_ATOM : relationshipShellsAtomFamily(threadKey(ref)),
+  );
+}
 
 export function useDescendantSubagentShells(
   ref: ScopedThreadRef | null,

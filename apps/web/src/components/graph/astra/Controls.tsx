@@ -3,7 +3,6 @@ import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { useAtomValue } from "@effect/atom-react";
 import { fleetMessReports } from "@t3tools/client-runtime/state/factory-board";
 import { graphSubject, landmark, type Task } from "@t3tools/client-runtime/state/task-graph";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { rankFactoryClusters } from "@t3tools/shared/factorySearch";
 import {
   BotIcon,
@@ -11,16 +10,16 @@ import {
   ClockAlertIcon,
   ClockIcon,
   EllipsisIcon,
-  FactoryIcon,
   FunnelXIcon,
   HandIcon,
   InboxIcon,
   LayersIcon,
+  LayoutDashboardIcon,
+  ListIcon,
   MessagesSquareIcon,
   NewspaperIcon,
   PlusIcon,
   SlidersHorizontalIcon,
-  TriangleAlertIcon,
   Trash2Icon,
   UserRoundIcon,
   XIcon,
@@ -31,7 +30,6 @@ import { useStableCallback } from "../../../hooks/useStableCallback";
 import { observeResize } from "../../../lib/observeResize";
 import { cn, randomUUID } from "../../../lib/utils";
 import { focusEnvironment } from "../../../state/focus";
-import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
 import {
@@ -50,7 +48,7 @@ import { ClusterDot } from "../GraphPrimitives";
 import { GraphSearch } from "../GraphControls";
 import { HighlightedSearchText } from "../../ThreadSearchMatch";
 import { LineupTray } from "../LineupTray";
-import type { AstraGraphViewProps } from "./AstraGraphView";
+import type { AstraGraphViewProps, FactoryView } from "./AstraGraphView";
 import { laneOrder, type Ownership } from "./factory";
 import { laneName } from "./FactoryControls";
 import { FactoryStrip } from "./FactoryStrip";
@@ -62,9 +60,8 @@ interface HeaderProps {
   filter: AstraFilter;
   change: (next: AstraFilter) => void;
   create: () => void;
-  /** Whether the finished-work digest has the page instead of the task list. */
-  digestOpen: boolean;
-  toggleDigest: () => void;
+  view: FactoryView;
+  show: (view: FactoryView) => void;
   addToLineup: (task: Task) => void;
   /** Arrow keys in the search box walk the ranked results, and Enter opens the one they rest on. */
   onSearchMove?: (step: 1 | -1) => void;
@@ -147,40 +144,68 @@ function Intake({ graph, flow }: Pick<HeaderProps, "graph" | "flow">) {
   );
 }
 
-/** Opens the digest, and says how many messes are open before anyone looks. */
-function DigestToggle({
-  environmentId,
-  open,
-  toggle,
-}: {
-  environmentId: EnvironmentId;
-  open: boolean;
-  toggle: () => void;
-}) {
+/** Every page of the Factory in one switch. Reports carry the open messes, so none has to be found. */
+function FactoryNav({
+  graph,
+  flow,
+  filter,
+  change,
+  view,
+  show,
+}: Omit<HeaderProps, "create" | "addToLineup">) {
   const servers = useAtomValue(focusEnvironment.servers);
   const messCount = fleetMessReports(
-    servers.filter((server) => server.environmentId === environmentId),
+    servers.filter((server) => server.environmentId === graph.data.environmentId),
   ).length;
+  const factory = filter.domainScope === "factory";
+  const tabs = [
+    { value: "overview", label: "Overview", icon: LayoutDashboardIcon },
+    { value: "board", label: "Tasks", icon: ListIcon, count: flow.counts.factory },
+    { value: "digest", label: "Reports", icon: NewspaperIcon, messes: messCount },
+    { value: "personal", label: "Personal", icon: UserRoundIcon, count: flow.counts.personal },
+  ] as const;
   return (
-    <Button
+    <ToggleGroup
       size="sm"
-      variant={open ? "outline" : "ghost"}
-      data-graph-digest=""
-      title="Digest"
-      aria-label={
-        messCount ? `Digest (${messCount} ${messCount === 1 ? "alert" : "alerts"})` : "Digest"
-      }
-      aria-pressed={open}
-      onClick={toggle}
+      className="shrink-0 @lg/bar:mr-1"
+      aria-label="Factory view"
+      value={[factory ? view : "personal"]}
+      onValueChange={([next]) => {
+        if (next === "personal") change(domainFilter(filter, "personal"));
+        else if (next === "board") {
+          if (factory) show("board");
+          else change(domainFilter(filter, "factory"));
+        } else if (next === "overview" || next === "digest") show(next);
+      }}
     >
-      <NewspaperIcon />
-      <span className="@max-5xl/bar:sr-only">Digest</span>
-      {messCount > 0 ? (
-        <Badge size="sm" variant="destructive">
-          {messCount}
-        </Badge>
-      ) : null}
-    </Button>
+      {tabs.map((tab) => {
+        const { value, label, icon: Icon } = tab;
+        const messes = "messes" in tab ? tab.messes : 0;
+        return (
+          <Toggle
+            key={value}
+            value={value}
+            data-graph-nav={value}
+            aria-label={
+              messes ? `${label} (${messes} ${messes === 1 ? "alert" : "alerts"})` : label
+            }
+          >
+            <Icon className="@3xl/bar:hidden" />
+            <span className="@max-3xl/bar:sr-only">{label}</span>
+            {"count" in tab && tab.count > 0 ? (
+              <span className="font-mono text-2xs font-normal text-muted-foreground tabular-nums @max-5xl/bar:hidden">
+                {tab.count}
+              </span>
+            ) : null}
+            {messes ? (
+              <span className="font-mono text-2xs font-semibold text-status-critical tabular-nums">
+                {messes}
+              </span>
+            ) : null}
+          </Toggle>
+        );
+      })}
+    </ToggleGroup>
   );
 }
 
@@ -248,10 +273,10 @@ export function TrashBin({ graph }: { graph: AstraGraphViewProps }) {
 type FilterProps = Pick<HeaderProps, "flow" | "filter" | "change">;
 
 const pill =
-  "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-2.5 text-xs whitespace-nowrap text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-pressed:border-info/25 aria-pressed:bg-info/10 aria-pressed:font-medium aria-pressed:text-info-foreground";
+  "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-2.5 text-xs whitespace-nowrap text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-pressed:border-(--incident-line) aria-pressed:bg-(--incident-well) aria-pressed:font-medium aria-pressed:text-foreground";
 /** A menu's trigger carrying a choice wears the pressed pill's look without claiming to be a toggle. */
 const chosen =
-  "border-info/25 bg-info/10 font-medium text-info-foreground hover:bg-info/15 hover:text-info-foreground";
+  "border-(--incident-line) bg-(--incident-well) font-medium text-foreground hover:bg-(--incident-well) hover:text-foreground";
 const count = "font-normal tabular-nums";
 
 function Rule({ className }: { className?: string }) {
@@ -337,9 +362,9 @@ function Deadlines({ flow, filter, change }: FilterProps) {
 }
 
 const owners = [
-  ["human", "For you", HandIcon],
+  ["escalated", "Needs you", HandIcon],
+  ["human", "Yours", UserRoundIcon],
   ["auto", "Autonomous", BotIcon],
-  ["escalated", "Escalated", TriangleAlertIcon],
 ] as const satisfies readonly (readonly [Ownership, string, typeof BotIcon])[];
 
 /** Who moves next, across the whole Factory. */
@@ -366,8 +391,8 @@ function OwnerLens({ flow, filter, change }: FilterProps) {
             className={cn(
               pill,
               raised &&
-                "aria-pressed:border-warning/30 aria-pressed:bg-warning/12 aria-pressed:text-warning-foreground",
-              raised && tasks > 0 && "text-warning-foreground hover:text-warning-foreground",
+                tasks > 0 &&
+                "text-status-attention hover:text-status-attention aria-pressed:border-status-attention/40 aria-pressed:text-status-attention",
             )}
             aria-pressed={active}
             data-graph-owner={kind}
@@ -728,8 +753,8 @@ export function GraphHeader({
   filter,
   change,
   create,
-  digestOpen,
-  toggleDigest,
+  view,
+  show,
   addToLineup,
   onSearchMove,
   onSearchOpen,
@@ -755,23 +780,19 @@ export function GraphHeader({
       )}
       {factory && (
         <>
-          <LineupTray graph={graph} flow={flow} add={addToLineup} />
+          {/* The overview already holds the lineup and the counts. */}
+          {view === "overview" ? null : <LineupTray graph={graph} flow={flow} add={addToLineup} />}
           <FactoryStrip
+            compact={view === "overview"}
             stats={flow.factory}
             index={graph.index}
             onPick={graph.onPick}
             onEscalated={() => change({ ...filter, owner: "escalated" })}
           />
-          <Rule className="in-data-[slot=popover-popup]:hidden" />
-          <DigestToggle
-            environmentId={graph.data.environmentId}
-            open={digestOpen}
-            toggle={toggleDigest}
-          />
         </>
       )}
       <Intake graph={graph} flow={flow} />
-      <TrashBin graph={graph} />
+      {graph.data.trashedNodes?.length ? <TrashBin graph={graph} /> : null}
       <Button
         size="icon-sm"
         variant="ghost"
@@ -798,31 +819,14 @@ export function GraphHeader({
     >
       <h1 className="sr-only">Factory</h1>
       <div className="flex min-w-0 flex-1 items-center gap-1.5 [-webkit-app-region:no-drag] @max-md/bar:[&_input]:text-ellipsis @max-md/bar:[&_kbd]:hidden">
-        <ToggleGroup
-          size="sm"
-          className="shrink-0 @lg/bar:mr-1"
-          aria-label="Factory view"
-          value={[filter.domainScope]}
-          onValueChange={([domain]) => {
-            if (domain === "factory" || domain === "personal") change(domainFilter(filter, domain));
-          }}
-        >
-          {(["factory", "personal"] as const).map((domain) => (
-            <Toggle key={domain} value={domain} data-graph-domain={domain}>
-              {domain === "factory" ? (
-                <FactoryIcon className="@lg/bar:hidden" />
-              ) : (
-                <UserRoundIcon className="@lg/bar:hidden" />
-              )}
-              <span className="@max-lg/bar:sr-only">
-                {domain === "factory" ? "Factory" : "Personal"}
-              </span>
-              <span className="text-2xs font-normal text-muted-foreground tabular-nums @max-4xl/bar:hidden">
-                {flow.counts[domain]}
-              </span>
-            </Toggle>
-          ))}
-        </ToggleGroup>
+        <FactoryNav
+          graph={graph}
+          flow={flow}
+          filter={filter}
+          change={change}
+          view={view}
+          show={show}
+        />
         <GraphSearch
           value={filter.query ?? ""}
           onChange={(query) => change({ ...filter, query })}

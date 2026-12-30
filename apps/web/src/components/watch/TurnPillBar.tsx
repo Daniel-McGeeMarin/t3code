@@ -5,6 +5,7 @@ import {
   orderedTurns,
   releasePauseReason,
   taskStateName,
+  turnLabel,
   waitLabel,
   type TaskRun,
 } from "@t3tools/client-runtime/state/factory-board";
@@ -16,6 +17,7 @@ import { useState } from "react";
 import { cn } from "../../lib/utils";
 import { shownDeliveryPhase, TurnTimeline, useViewedTurn } from "../graph/astra/TaskRun";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { incidentTheme } from "./incidentLook";
 
 type Run = TaskRun & {
   readonly waitFor?: FactoryWaitFor | null;
@@ -57,7 +59,8 @@ export function TurnPillBar({
   const [open, setOpen] = useState(false);
   const turns = orderedTurns(task);
   const viewed = useViewedTurn(turns, environmentId, current);
-  const active = task.activeAgent ?? activeTurn(task);
+  const agent = task.activeAgent;
+  const active = activeTurn(task) ?? (agent ? { ...agent, id: agent.turnId } : null);
   const turn = viewed ?? active;
   const human = current && !turns.length;
   const status =
@@ -71,9 +74,9 @@ export function TurnPillBar({
     task.state === "waiting_release" && status && (livePhase || !viewed)
       ? status
       : human
-        ? "Active turn · Human"
+        ? "Your chat"
         : turn && (viewed || task.state === "running" || !task.state)
-          ? `T${turn.turnSeq} · ${turn.role}`
+          ? turnLabel(turn.id === active?.id ? { ...turn, state: "active" } : turn)
           : (status ?? "Ready");
   const paused = isReleasePaused(task);
   // A turn picked from the timeline takes over the label, so the pause mark follows the label.
@@ -86,13 +89,14 @@ export function TurnPillBar({
   };
   const tone =
     task.state === "waiting_human"
-      ? "text-warning-foreground bg-warning/10"
+      ? "text-status-attention bg-status-attention/12"
       : paused
-        ? "text-warning-foreground bg-warning/15"
+        ? "text-status-attention bg-status-attention/15"
         : task.state === "running" || task.state === "waiting_release"
-          ? "text-info-foreground bg-info/10"
+          ? "text-(--incident-live) bg-(--incident-live)/12"
           : "text-muted-foreground bg-foreground/5";
   const style = cn(
+    incidentTheme,
     "inline-flex h-5 min-w-0 max-w-full items-center gap-1.5 rounded-md px-1.5 text-2xs font-medium whitespace-nowrap tabular-nums",
     tone,
   );
@@ -106,9 +110,9 @@ export function TurnPillBar({
               className={cn(
                 "w-1 rounded-full",
                 item.state === "active"
-                  ? "h-2.5 bg-info-foreground"
+                  ? "h-2.5 bg-current"
                   : item.state === "ended"
-                    ? "h-1.5 bg-success-foreground/70"
+                    ? "h-1.5 bg-foreground/45"
                     : "h-1.5 bg-foreground/20",
                 item.id === viewed?.id &&
                   "ring-1 ring-current ring-offset-1 ring-offset-background",

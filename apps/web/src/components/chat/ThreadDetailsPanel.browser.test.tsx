@@ -337,8 +337,7 @@ it("keeps Factory controls when the task has left the graph", async () => {
   using fixture = setup({ workspaceRoot: "/work/repo", folder: "/work/repo", isFactory: true });
   await using _screen = await render(<Panel fixture={fixture} />);
   await expect.element(page.getByText("Archived graph task")).toBeVisible();
-  await expect.element(page.getByText("Factory", { exact: true })).toBeVisible();
-  for (const name of ["Lineup", "Done", "Factory"]) {
+  for (const name of ["Lineup", "Done", "Open in Factory"]) {
     await expect.element(page.getByRole("button", { name, exact: true })).toBeEnabled();
   }
 });
@@ -388,7 +387,7 @@ it("shows the environment and Factory controls without workspace or git rows", a
   await expect.element(environment).toBeVisible();
   // One icon: the machine, without a worktree badge over it.
   expect(environment.element().querySelectorAll("svg")).toHaveLength(1);
-  for (const name of ["Lineup", "Done", "Factory"]) {
+  for (const name of ["Lineup", "Done", "Open in Factory"]) {
     await expect.element(page.getByRole("button", { name, exact: true })).toBeEnabled();
   }
 
@@ -396,7 +395,7 @@ it("shows the environment and Factory controls without workspace or git rows", a
   expect(page.getByLabelText(/^Run context:/).elements()).toHaveLength(1);
   for (const removed of [
     page.getByRole("combobox", { name: /^Branch:/ }),
-    page.getByRole("button", { name: /^Open in/ }),
+    page.getByRole("button", { name: /^Open in (?!Factory)/ }),
     page.getByRole("button", { name: /project script|script actions/i }),
     page.getByRole("button", { name: /^Changes/ }),
     page.getByRole("button", { name: /git action/i }),

@@ -93,7 +93,7 @@ export const taskStateName: Record<FactoryTaskState, string> = {
   ready: "Ready",
   running: "Running",
   sleeping: "Sleeping",
-  waiting_release: "Waiting on release",
+  waiting_release: "Shipping",
   waiting_human: "Needs you",
   done: "Done",
   parked: "Parked",
@@ -133,7 +133,7 @@ export function lineupHistoryStatus(
     case "waiting_release":
       return { label: "Shipped", tone: "info" };
     case "waiting_human":
-      return { label: "Waiting", tone: "warning" };
+      return { label: "Needs you", tone: "warning" };
     case "sleeping":
       return { label: "Sleeping", tone: "muted" };
     case "parked":
@@ -161,7 +161,7 @@ export function factoryLogStatus(
     return { label: "Parked", tone: "warning" };
   if (state === "running") return { label: "Running", tone: "info" };
   if (state === "waiting_release" || state === "shipped") return { label: "Shipped", tone: "info" };
-  if (state === "waiting_human") return { label: "Waiting", tone: "warning" };
+  if (state === "waiting_human") return { label: "Needs you", tone: "warning" };
   if (state === "sleeping") return { label: "Sleeping", tone: "muted" };
   if (state === "unstarted") return { label: "Unstarted", tone: "muted" };
   if (state === "ready") return { label: "Ready", tone: "muted" };
@@ -353,15 +353,47 @@ export function deliveryPipelineSteps(
   });
 }
 
+/** A turn's step as a thing that is done or still to do. The wire roles are Factory jargon. */
 export const starterTurnName: Record<FactoryTurnRole | "blank", string> = {
-  execute: "Execute",
+  execute: "Build",
   plan: "Plan",
-  emergency: "Emergency",
+  emergency: "Incident response",
   review: "Review",
   rollout: "Rollout",
-  repair: "Repair",
-  custom: "Custom",
+  repair: "Fix",
+  custom: "Custom work",
   blank: "Blank",
+};
+
+/** The same step while an agent is on it. */
+export const activeTurnName: Record<FactoryTurnRole, string> = {
+  execute: "Building",
+  plan: "Planning",
+  emergency: "Responding",
+  review: "Reviewing",
+  rollout: "Rolling out",
+  repair: "Fixing",
+  custom: "Working",
+};
+
+const activeTurnSentence: Record<FactoryTurnRole, string> = {
+  execute: "Building the change",
+  plan: "Writing the plan",
+  emergency: "Responding to the incident",
+  review: "Reviewing the change",
+  rollout: "Watching the rollout",
+  repair: "Fixing what the last check found",
+  custom: "Working on it",
+};
+
+const deliverySentence: Record<FactoryDeliveryPhase, string> = {
+  review: "In code review",
+  ci_checks: "Running CI checks",
+  queueing: "Joining the merge queue",
+  merge_queue: "In the merge queue",
+  rolling_dev: "Rolling out to Dev",
+  rolling_prod: "Rolling out to Prod",
+  release_paused: "Release paused",
 };
 
 /** Emergencies still on the HUD. A person clears one; the task's own state never does. */
@@ -842,14 +874,98 @@ export function turnThread(task: TaskRun, fallback: EnvironmentId): ScopedThread
     : null;
 }
 
-export function turnLabel(turn: Pick<FactoryTurn, "turnSeq" | "role">) {
-  return `#${turn.turnSeq} ${turn.role}`;
+/** A turn by its step, such as `Building · turn 2` while it runs and `Build · turn 2` after. */
+export function turnLabel(
+  turn: Pick<FactoryTurn, "turnSeq" | "role"> & Partial<Pick<FactoryTurn, "state">>,
+) {
+  const step = turn.state === "active" ? activeTurnName[turn.role] : starterTurnName[turn.role];
+  return `${step} · turn ${turn.turnSeq}`;
 }
 
-/** Where the work stands, such as `Turn 2: execute`. Null before the first turn. */
+/** Where the work stands, such as `Building · turn 2`. Null before the first turn. */
 export function taskTurnLabel(task: TaskRun): string | null {
-  const turn = task.activeAgent ?? activeTurn(task) ?? orderedTurns(task).at(-1);
-  return turn ? `Turn ${turn.turnSeq}: ${turn.role}` : null;
+  const active = task.activeAgent ?? activeTurn(task);
+  if (active) return turnLabel({ ...active, state: "active" });
+  const last = orderedTurns(task).at(-1);
+  return last ? turnLabel(last) : null;
+}
+
+export type TaskProgressTone = "critical" | "attention" | "live" | "neutral";
+export interface TaskProgress {
+  /** One plain sentence: what is happening to this task right now. */
+  readonly headline: string;
+  /** What this turn was asked to do, or why the task stopped. */
+  readonly detail: string | null;
+  readonly tone: TaskProgressTone;
+  /** When the current turn or delivery stage began. */
+  readonly since: string | null;
+}
+
+const firstLine = (text: string | null | undefined) =>
+  text
+    ?.split("\n")
+    .map((line) => line.replace(/^[\s#>*-]+/, "").trim())
+    .find(Boolean) ?? null;
+
+/** What a task is doing, for a reader who knows neither turns nor roles. */
+export function taskProgress(
+  task: TaskRun &
+    Partial<Pick<FactoryTaskSnapshot, "pauseKind" | "sleepReason" | "doneOutcome" | "autonomy">>,
+  openBlockers = 0,
+): TaskProgress {
+  const say = (
+    headline: string,
+    tone: TaskProgressTone = "neutral",
+    detail: string | null = null,
+    since: string | null = null,
+  ): TaskProgress => ({ headline, tone, detail, since });
+  const turn = activeTurn(task);
+  switch (task.state) {
+    case "running": {
+      const role = task.activeAgent?.role ?? turn?.role;
+      return say(
+        role ? activeTurnSentence[role] : "An agent is working on it",
+        "live",
+        firstLine(turn?.brief),
+        turn?.startedAt ?? null,
+      );
+    }
+    case "waiting_human":
+      return task.pauseKind === "mess_report"
+        ? say("Stopped after something broke", "critical")
+        : task.pauseKind === "plan_approval"
+          ? say("Plan ready for your approval", "attention")
+          : say("Stopped and waiting for your answer", "attention");
+    case "waiting_release": {
+      const others = task.waitOnTasks?.length ?? 0;
+      if (others)
+        return say(`Waiting for ${others === 1 ? "another task" : `${others} tasks`} to finish`);
+      const phase = task.delivery?.phase;
+      const since = task.delivery?.stageEnteredAt ?? null;
+      if (isReleasePaused(task))
+        return say(deliverySentence.release_paused, "attention", releasePauseReason(task), since);
+      return say(phase ? deliverySentence[phase] : "Shipping the change", "live", null, since);
+    }
+    case "sleeping":
+      return say("Sleeping until its wake time", "neutral", firstLine(task.sleepReason));
+    case "done":
+      return say(task.doneOutcome === "merged" ? "Merged and finished" : "Finished");
+    case "parked":
+      return say("Parked. Nothing runs until you unpark it");
+    case "trashed":
+      return say("In the Trash");
+    default:
+      if (openBlockers > 0)
+        return say(
+          `Waiting for ${openBlockers === 1 ? "another task" : `${openBlockers} tasks`} to finish`,
+        );
+      if (task.state !== "ready") return say("Not started yet");
+      return say(
+        task.autonomy === "auto"
+          ? "Queued. An agent picks it up when a slot opens"
+          : "Ready when you are",
+      );
+  }
 }
 
 export interface TurnsAlert {
@@ -863,8 +979,8 @@ export function turnsAlert(task: TaskRun): TurnsAlert | null {
   const total = task.turnsTotal ?? 0;
   const limit = task.hardStopLimit;
   if (limit !== undefined && total >= limit)
-    return { level: "hard_stop", label: `${total}/${limit} turns · hard stop` };
-  return task.turnsWarning ? { level: "warning", label: `${total} turns` } : null;
+    return { level: "hard_stop", label: `Stopped after ${total} turns` };
+  return task.turnsWarning ? { level: "warning", label: `${total} turns so far` } : null;
 }
 
 /** Milliseconds until a deadline, never below zero. Null without a readable time. */

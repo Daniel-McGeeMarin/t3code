@@ -264,7 +264,7 @@ it("pins mess reports and paused releases above the sidebar, one click from thei
   await vi.waitFor(() => expect(strip()).toBeNull());
 });
 
-it("shows the digest from the Factory header and leaves questions about it in the manager's draft", async () => {
+it("opens on the daily report, reads it in full and leaves questions about it in the manager's draft", async () => {
   const { state, digestWindows, focusApi } = server({ messReports: [mess] });
   // Only a chat outside the Factory can hold the manager's slot.
   const manager = { ...threads[6]!, isFactory: false };
@@ -284,11 +284,19 @@ it("shows the digest from the Factory header and leaves questions about it in th
   state.graph = { ...state.graph, intakeCount: 0 };
   refresh();
   await expect.element(button(/^Intake/)).not.toBeInTheDocument();
-  await button("Digest (1 alert)").click();
+  // Factory opens on the report and the open question, with nothing to press first.
+  const overview = page.getByRole("region", { name: "Factory overview" });
+  await expect.element(overview.getByText("Faster pickup")).toBeVisible();
+  await expect.element(overview.getByText("Builds read stale outputs")).toBeVisible();
+  // Every agent on the live task is a way into its chat.
+  await overview.getByRole("button", { name: /^Open chat: Shared build cache/ }).click();
+  await at(app, threads[2]!.id);
+  await openGraph();
+  await button("Reports (1 alert)").click();
 
   await vi.waitFor(() => expect(part("mess-banner")).toContain("Reverted from main"));
   expect(part("mess-banner")).toContain("Builds read stale outputs");
-  expect(part("mess-banner")).toContain("Blast radius: Every branch build");
+  expect(part("mess-banner")).toContain("Blast radiusEvery branch build");
   await expect
     .element(page.getByRole("link", { name: "#12" }))
     .toHaveAttribute("href", digest.messesAndAlerts[0]!.prUrl!);
@@ -297,10 +305,10 @@ it("shows the digest from the Factory header and leaves questions about it in th
   expect(app.container.querySelector("[data-digest-shipped] a")).toBeNull();
   expect(part("ops")).toContain("No change");
   expect(part("ops")).toContain("Recovered on its own");
-  expect(part("flow")).toContain("Human Wait25%");
-  expect(part("flow")).toContain("Necessary 20% · 3 pauses");
-  expect(part("flow")).toContain("Avoidable 5% · 1 pause");
-  expect(part("glance")).toBe("Stage-1 Glance telemetry: 42 classified · p50 7s · 2 escalated");
+  expect(part("flow")).toContain("Agents working60%");
+  expect(part("flow")).toContain("Waiting on you, needed20% · 3 pauses");
+  expect(part("flow")).toContain("Waiting on you, avoidable5% · 1 pause");
+  expect(part("glance")).toBe("First-look triage: 42 alerts classified, median 7s, 2 escalated");
 
   await button("View as text").click();
   expect(part("plain-text")).toBe(digest.plainText);
@@ -317,9 +325,9 @@ it("shows the digest from the Factory header and leaves questions about it in th
   expect(dispatchedCommands().filter(({ type }) => type.startsWith("message"))).toEqual([]);
 
   // A link to a task takes the page back from the digest.
-  const panel = page.getByRole("region", { name: "Daily digest" });
+  const panel = page.getByRole("region", { name: "Daily report", exact: true });
   await openGraph();
-  await button("Digest (1 alert)").click();
+  await button("Reports (1 alert)").click();
   await expect.element(panel).toBeVisible();
   await app.router.navigate({ to: "/graph", search: { env: environmentId, node: "docs" } });
   await expect.element(panel).not.toBeInTheDocument();

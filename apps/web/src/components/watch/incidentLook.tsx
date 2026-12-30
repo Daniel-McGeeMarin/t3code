@@ -28,9 +28,9 @@ export const productionStatusTone: Record<ProductionHealthStatus, IncidentTone> 
 /** Set once on the page root. Dark is graphite whatever black the app canvas uses. */
 export const incidentTheme = cn(
   "[--incident-ground:var(--background)] [--incident-line:var(--border)] [--incident-panel:var(--card)]",
-  "[--incident-live:#2f6f65] [--incident-well:var(--muted)]",
+  "[--incident-edge:#a3a7a5] [--incident-live:#2f6f65] [--incident-well:var(--muted)]",
   "dark:[--incident-ground:#111211] dark:[--incident-line:rgb(255_255_255/0.1)] dark:[--incident-panel:#181a19]",
-  "dark:[--incident-live:#6eb8ac] dark:[--incident-well:#1f2220]",
+  "dark:[--incident-edge:#5f6361] dark:[--incident-live:#6eb8ac] dark:[--incident-well:#1f2220]",
 );
 
 export const toneText: Record<IncidentTone, string> = {

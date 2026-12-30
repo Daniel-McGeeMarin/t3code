@@ -165,8 +165,11 @@ export function FactoryStrip({
   index,
   onPick,
   onEscalated,
+  compact = false,
 }: {
   stats: FactoryStats;
+  /** The word and the level alone, where the page already shows the counts. */
+  compact?: boolean;
   index: GraphIndex;
   onPick: (id: string) => void;
   /** Narrows the graph to the escalated tasks. */
@@ -215,20 +218,26 @@ export function FactoryStrip({
             />
           )}
         </span>
-        <span className="font-medium text-foreground @max-6xl/bar:sr-only">Auto</span>
-        <Stat count={running} word="running" tone="text-info-foreground" fold={fold} />
-        {sep}
-        <Stat count={queued} word="queued" tone="text-foreground" fold={fold} />
-        {unlaunchable === null ? null : (
-          // An all-clear zero is the first thing a narrow bar drops.
-          <span className={cn("flex items-center gap-1.5", !stuck && "@max-6xl/bar:hidden")}>
+        <span className={cn("font-medium text-foreground", !compact && "@max-6xl/bar:sr-only")}>
+          {compact ? "Health" : "Auto"}
+        </span>
+        {compact ? null : (
+          <>
+            <Stat count={running} word="running" tone="text-(--incident-live)" fold={fold} />
             {sep}
-            <Stat
-              count={unlaunchable}
-              word="unlaunchable"
-              tone="font-semibold text-destructive-foreground"
-            />
-          </span>
+            <Stat count={queued} word="queued" tone="text-foreground" fold={fold} />
+            {unlaunchable === null ? null : (
+              // An all-clear zero is the first thing a narrow bar drops.
+              <span className={cn("flex items-center gap-1.5", !stuck && "@max-6xl/bar:hidden")}>
+                {sep}
+                <Stat
+                  count={unlaunchable}
+                  word="unlaunchable"
+                  tone="font-semibold text-destructive-foreground"
+                />
+              </span>
+            )}
+          </>
         )}
       </PopoverTrigger>
       <PopoverPopup align="end" width="lg" aria-label="Factory health">

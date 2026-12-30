@@ -1,5 +1,6 @@
 import {
   graphSubject,
+  isHumanAttentionTask,
   taskBand,
   taskPhase,
   teammate,
@@ -15,20 +16,20 @@ import {
 } from "@t3tools/contracts/factory";
 import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
-/** Who moves a task next. An escalation outranks the autonomy the task was given. */
+/** Who moves a task next. A task that stopped on a person outranks the autonomy it was given. */
 export type Ownership = "auto" | "human" | "escalated";
 type Autonomy = "auto" | "human";
 export type Lane = NonNullable<Task["lane"]>;
 export const laneOrder: readonly Lane[] = ["repair", "product", "hardening"];
 
 /** An unclassified task waits for a person to decide, so it counts as theirs. */
-export function autonomyOf(task: Task): Autonomy {
+export function autonomyOf(task: Pick<Task, "autonomy"> & Partial<Pick<Task, "mode">>): Autonomy {
   const autonomy = task.autonomy ?? (task.mode === "ship" ? "auto" : "human");
   return autonomy === "auto" ? "auto" : "human";
 }
 
 export function ownership(task: Task): Ownership {
-  if (task.escalated && taskBand(task) !== "completed") return "escalated";
+  if (isHumanAttentionTask(task) && taskBand(task) !== "completed") return "escalated";
   return autonomyOf(task);
 }
 
@@ -158,14 +159,17 @@ export function factoryStats(data: FactoryGraphResponse, index: GraphIndex): Fac
   };
 }
 
-function factorySubject(environmentId: EnvironmentId, node: Task) {
+function factorySubject(
+  environmentId: EnvironmentId,
+  node: Pick<Task, "id"> & Partial<Pick<Task, "revision">>,
+) {
   const { nodeId, ...subject } = graphSubject(environmentId, node);
   return { ...subject, taskId: nodeId };
 }
 
 export function autonomyAction(
   environmentId: EnvironmentId,
-  node: Task,
+  node: Pick<Task, "id"> & Partial<Pick<Task, "revision">>,
   autonomy: Autonomy,
 ): FactoryGraphAction {
   return { ...factorySubject(environmentId, node), action: "set_autonomy", autonomy };

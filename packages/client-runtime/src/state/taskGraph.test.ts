@@ -344,7 +344,7 @@ describe("Task graph", () => {
     expect(layers[2]!.rows.map((r) => r.map((n) => n.id))).toEqual([["wide", "urgent"], ["deep"]]);
     // A finished blocker no longer locks anything.
     expect(openBlockers(index.tasks.get("wide")!, index)).toEqual(["gate"]);
-    expect(taskStatusLabel(index.tasks.get("wide")!, { blockers: 1 })).toBe("Blocked by 1");
+    expect(taskStatusLabel(index.tasks.get("wide")!, { blockers: 1 })).toBe("Waiting on 1");
     const layout = graphLayout(layers, index, 1200);
     for (const link of layout.connectors) {
       if (link.edge.to === "shelved") continue;

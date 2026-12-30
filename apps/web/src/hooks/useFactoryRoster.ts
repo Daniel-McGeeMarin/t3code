@@ -7,7 +7,6 @@ import {
   createFactoryTasksAtom,
   pinToQueueTop,
   unpinFromQueue,
-  reorderQueuePinned,
   taskRosterKey,
   readdToRoster,
   removeFromRoster,
@@ -30,7 +29,8 @@ import { MAX_FACTORY_ROSTER_SIZE, type FactoryRosterSettings } from "@t3tools/co
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
 import { useContext, useMemo, useState } from "react";
 
@@ -294,9 +294,6 @@ export function useFactoryRosterSettings() {
         current.queuePinned?.includes(key) ? unpinFromQueue(current, key) : current,
       );
     },
-    reorderQueuePinned: (keys: readonly string[]) => {
-      void edit((current) => reorderQueuePinned(current, keys));
-    },
     resize: (delta: 1 | -1) => {
       void edit((current) => resizeRoster(current, delta));
     },
@@ -333,6 +330,7 @@ export function useFactoryLineup() {
     ...controls,
     roster,
     members,
+    history: view.lineupHistory,
     canFill: roster.emptySlots > 0 && queue.length > 0,
     fill: () => controls.fill(queue),
   };

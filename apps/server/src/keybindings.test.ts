@@ -128,7 +128,7 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     }).pipe(Effect.provide(layerKeybindings())),
   );
 
-  const oldGraph = { key: "alt+g", command: "graph.toggle", when: "!terminalFocus" } as const;
+  const oldGraph = { key: "alt+e", command: "graph.toggle", when: "!terminalFocus" } as const;
   it.effect("moves the legacy graph shortcut in place once and respects a later rebind", () =>
     Effect.gen(function* () {
       const { keybindingsConfigPath: path } = yield* ServerConfig.ServerConfig;
@@ -145,7 +145,7 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     }).pipe(Effect.provide(layerKeybindings())),
   );
 
-  it.effect("retires Alt+G without duplicating an existing graph default", () =>
+  it.effect("retires Alt+E without duplicating an existing graph default", () =>
     Effect.gen(function* () {
       const { keybindingsConfigPath: path } = yield* ServerConfig.ServerConfig;
       yield* writeKeybindingsConfig(path, [oldGraph, ...SharedKeybindings.DEFAULT_KEYBINDINGS]);
@@ -158,7 +158,7 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     Effect.gen(function* () {
       const { keybindingsConfigPath: path } = yield* ServerConfig.ServerConfig;
       const { syncDefaultKeybindingsOnStartup: sync } = yield* Keybindings.Keybindings;
-      const original = [oldGraph, { key: "Alt+E", command: "terminal.split" }] as const;
+      const original = [oldGraph, { key: "Alt+G", command: "terminal.split" }] as const;
       yield* writeKeybindingsConfig(path, original);
       yield* sync;
       assert.deepEqual((yield* readKeybindingsConfig(path)).slice(-2), [...original]);
@@ -168,7 +168,7 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     }).pipe(Effect.provide(layerKeybindings())),
   );
 
-  it.effect("preserves a customized graph condition even when Alt+E is free", () =>
+  it.effect("preserves a customized graph condition even when Alt+G is free", () =>
     Effect.gen(function* () {
       const { keybindingsConfigPath: path } = yield* ServerConfig.ServerConfig;
       const custom = { ...oldGraph, when: "terminalOpen" };

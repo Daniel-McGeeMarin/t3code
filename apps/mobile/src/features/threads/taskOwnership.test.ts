@@ -178,7 +178,7 @@ it("keeps a retained chat out of the task tap and resolves each bookmarked turn 
   expect(indexed.threads.get(scopedThreadKey(ref))?.task.id).toBe(node.id);
   expect(indexed.threads.has(scopedThreadKey({ environmentId, threadId }))).toBe(false);
   expect(currentChat(node, environmentId)).toEqual(ref);
-  expect(runLabel(node)).toBe("Turn 2 · execute");
+  expect(runLabel(node)).toBe("Building · turn 2");
   expect(
     currentChat(
       {

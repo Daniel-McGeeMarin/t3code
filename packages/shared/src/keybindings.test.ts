@@ -24,7 +24,9 @@ it("keeps just the Focus toggle, human priority and ordinary composer shortcuts"
   expect(keys("sidebar.focus")).toEqual(["alt+a"]);
   expect(keys("sidebar.factory")).toEqual(["alt+q"]);
   expect(keys("sidebar.chats")).toEqual(["alt+w"]);
-  expect(keys("graph.toggle")).toEqual(["alt+e"]);
+  expect(keys("graph.toggle")).toEqual(["alt+g"]);
+  // Alt+G opens Factory and nothing else.
+  expect(DEFAULT_KEYBINDINGS.filter(({ key }) => key === "alt+g")).toHaveLength(1);
   expect(keys("warRoom.toggle")).toEqual(["alt+r"]);
   expect(keys("thread.priority")).toEqual(["mod+i"]);
   expect(keys("composer.sendBackground")).toEqual(["mod+enter", "mod+alt+enter"]);

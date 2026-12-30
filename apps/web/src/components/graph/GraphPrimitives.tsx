@@ -2,6 +2,7 @@ import {
   clusterTone,
   dependencyWaitLabel,
   isDependencyWaitingTask,
+  isHumanAttentionTask,
   linkedFactoryLabel,
   taskIcon,
   taskPhase,
@@ -22,14 +23,14 @@ import {
   FlameIcon,
   CircleIcon,
   HandIcon,
-  LockIcon,
   ShieldCheckIcon,
   TargetIcon,
-  TriangleAlertIcon,
+  UserRoundIcon,
   ZapIcon,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
+import { incidentTheme } from "../watch/incidentLook";
 import type { Ownership } from "./astra/factory";
 
 const symbols: Record<ReturnType<typeof taskIcon>, LucideIcon> = {
@@ -69,7 +70,7 @@ function StatusMark({
 }: {
   node: Task;
   phase: TaskPhase;
-  /** Held only by other tasks, so nothing is wrong and nobody has to act. */
+  /** Held by other tasks or an outside event, so nothing is wrong and nobody has to act. */
   waiting: boolean;
 }) {
   if (phase === "completed") return <CheckIcon aria-hidden className="size-3 shrink-0" />;
@@ -81,7 +82,7 @@ function StatusMark({
       </span>
     );
   if (waiting || phase === "parked") return <Clock3Icon aria-hidden className="size-3 shrink-0" />;
-  if (phase === "blocked") return <LockIcon aria-hidden className="size-3 shrink-0" />;
+  if (phase === "blocked") return <HandIcon aria-hidden className="size-3 shrink-0" />;
   if (!taskStarted(node, phase))
     return <CircleDashedIcon aria-hidden className="size-3 shrink-0" />;
   return <span aria-hidden className="size-2 shrink-0 rounded-full bg-current" />;
@@ -100,7 +101,8 @@ export function Phase({
   const m = useMessages();
   const blockers = blockerCount ?? node.blockedBy.length;
   const phase = taskPhase(node, blockers > 0);
-  const waiting = phase === "blocked" && isDependencyWaitingTask(node, blockers);
+  const waiting = phase === "blocked" && !isHumanAttentionTask(node);
+  const dependencyWaiting = waiting && isDependencyWaitingTask(node, blockers);
   const unstarted =
     !taskStarted(node, phase) && phase !== "blocked" && phase !== "parked" && phase !== "completed";
   return (
@@ -114,7 +116,7 @@ export function Phase({
     >
       <StatusMark node={node} phase={phase} waiting={waiting} />
       <span className="truncate">
-        {waiting
+        {dependencyWaiting
           ? dependencyWaitLabel(blockers)
           : taskStatusLabel(node, { phase, blockers, short }, m)}
       </span>
@@ -154,19 +156,19 @@ export function OwnerPill({ owner }: { owner: string }) {
 
 // The Astra graph speaks English only, like the rest of that skin.
 export const ownershipName: Record<Ownership, string> = {
-  auto: "Auto",
-  human: "For you",
-  escalated: "Escalated",
+  auto: "Autonomous",
+  human: "Yours",
+  escalated: "Needs you",
 };
 const ownershipIcon: Record<Ownership, LucideIcon> = {
   auto: BotIcon,
-  human: HandIcon,
-  escalated: TriangleAlertIcon,
+  human: UserRoundIcon,
+  escalated: HandIcon,
 };
 const ownershipTone: Record<Ownership, string> = {
-  auto: "bg-foreground/5 text-muted-foreground",
-  human: "bg-foreground/8 text-foreground/85",
-  escalated: "bg-warning/15 font-semibold text-warning-foreground",
+  auto: "bg-(--incident-live)/12 text-(--incident-live)",
+  human: "bg-foreground text-background",
+  escalated: "bg-status-attention/15 font-semibold text-status-attention",
 };
 
 /**
@@ -188,6 +190,7 @@ export function OwnershipPill({
     <span
       data-ownership={owner}
       className={cn(
+        incidentTheme,
         "inline-flex h-4.5 shrink-0 items-center gap-1 rounded-full text-2xs leading-none font-medium whitespace-nowrap",
         compact ? "w-4.5 justify-center" : "px-1.5",
         ownershipTone[owner],

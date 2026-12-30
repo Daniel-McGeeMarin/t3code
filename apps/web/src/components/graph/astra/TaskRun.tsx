@@ -1,6 +1,7 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import {
   activeTurn,
+  activeTurnName,
   isReleasePaused,
   orderedTurns,
   releasePauseReason,
@@ -37,20 +38,22 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { requestThreadMessageJump, useThreadMessageJump } from "../../../lib/threadMessageJump";
 import { cn } from "../../../lib/utils";
 import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
+import { incidentTheme } from "../../watch/incidentLook";
 
 const pill =
   "inline-flex h-4.5 shrink-0 items-center gap-1 rounded-full px-1.5 text-2xs leading-none font-medium whitespace-nowrap";
 const quiet = "bg-foreground/5 text-muted-foreground";
-const amber = "bg-warning/15 font-semibold text-warning-foreground";
+const amber = "bg-status-attention/15 font-semibold text-status-attention";
+const live = "bg-(--incident-live)/12 text-(--incident-live)";
 
 const stateTone: Record<FactoryTaskState, string> = {
   unstarted: quiet,
   ready: quiet,
-  running: "bg-info/10 text-info-foreground",
+  running: live,
   sleeping: "bg-foreground/8 text-foreground/80",
-  waiting_release: "bg-info/10 text-info-foreground",
+  waiting_release: live,
   waiting_human: amber,
-  done: "bg-success/10 text-success-foreground",
+  done: quiet,
   parked: quiet,
   trashed: quiet,
 };
@@ -106,12 +109,16 @@ export function TurnProgressBar({
     state === "waiting_release"
       ? waitLabel(task)
       : state === "waiting_human"
-        ? "Needs you"
+        ? taskStateName[state]
         : state
           ? taskStateName[state]
           : "No turns";
   const label = running
-    ? `Turn ${last?.turnSeq ?? count} · ${last?.role ?? task.starterTurn ?? "Running"}`
+    ? last
+      ? turnLabel({ ...last, state: "active" })
+      : task.starterTurn
+        ? activeTurnName[task.starterTurn]
+        : "Working"
     : state === "done" || !state
       ? total
       : counted
@@ -119,12 +126,10 @@ export function TurnProgressBar({
         : phase;
   const color =
     state === "waiting_human" || paused
-      ? "text-warning-foreground"
-      : state === "waiting_release"
-        ? "text-cluster-sky"
-        : running
-          ? "text-info-foreground"
-          : "text-muted-foreground";
+      ? "text-status-attention"
+      : running || state === "waiting_release"
+        ? "text-(--incident-live)"
+        : "text-muted-foreground";
   const showPhase = state && state !== "done" && state !== "trashed";
   return withPauseReason(
     pauseReason,
@@ -133,6 +138,7 @@ export function TurnProgressBar({
       data-delivery-phase={livePhase}
       data-pause-reason={pauseReason ?? undefined}
       className={cn(
+        incidentTheme,
         "flex min-w-0 flex-col gap-1.5 tabular-nums",
         compact ? "text-2xs" : "text-xs font-medium",
         color,
@@ -155,7 +161,7 @@ export function TurnProgressBar({
           <svg
             viewBox="0 0 100 1"
             preserveAspectRatio="none"
-            className="h-full min-w-0 flex-1 text-success-foreground/60"
+            className="h-full min-w-0 flex-1 text-foreground/35"
             data-completed-turns={completed}
           >
             <path
@@ -204,7 +210,7 @@ export function RunStateBadge({ task, className }: { task: RunState; className?:
       data-run-state={state}
       data-delivery-phase={shownDeliveryPhase(task)}
       data-pause-reason={pauseReason ?? undefined}
-      className={cn(pill, paused ? amber : stateTone[state], className)}
+      className={cn(incidentTheme, pill, paused ? amber : stateTone[state], className)}
     >
       {Icon ? <Icon aria-hidden className="size-3 shrink-0" strokeWidth={2} /> : null}
       {releasing ? waitLabel(task) : taskStateName[state]}
@@ -222,10 +228,7 @@ export function TurnsBadge({ task, className }: { task: TaskRun; className?: str
   const alert = turnsAlert(task);
   if (!alert) return null;
   return (
-    <span
-      data-turns-alert={alert.level}
-      className={cn(pill, "bg-warning/15 text-warning-foreground tabular-nums", className)}
-    >
+    <span data-turns-alert={alert.level} className={cn(pill, amber, "tabular-nums", className)}>
       <TriangleAlertIcon aria-hidden className="size-3 shrink-0" strokeWidth={2} />
       {alert.label}
       <span className="sr-only">
@@ -238,26 +241,26 @@ export function TurnsBadge({ task, className }: { task: TaskRun; className?: str
 }
 
 const endingTone: Record<FactoryTurnEnding, string> = {
-  done: "bg-success/10 text-success-foreground",
-  ship: "bg-success/10 text-success-foreground",
+  done: quiet,
+  ship: quiet,
   wait: quiet,
   handoff: quiet,
   sleep: quiet,
-  needs_human: "bg-warning/15 text-warning-foreground",
-  approve: "bg-success/10 text-success-foreground",
-  repair: "bg-warning/15 text-warning-foreground",
-  redesign: "bg-warning/15 text-warning-foreground",
-  escalate_human: "bg-warning/15 text-warning-foreground",
+  needs_human: amber,
+  approve: quiet,
+  repair: amber,
+  redesign: amber,
+  escalate_human: amber,
   superseded: quiet,
 };
 
 function TurnMark({ turn }: { turn: FactoryTurn }) {
   if (turn.state === "active")
     return (
-      <span aria-hidden className="relative flex size-2 shrink-0 text-info-foreground">
-        <span className="absolute inset-0 rounded-full bg-current opacity-60 motion-safe:animate-ping" />
-        <span className="relative size-2 rounded-full bg-current" />
-      </span>
+      <span
+        aria-hidden
+        className={cn(incidentTheme, "size-2 shrink-0 rounded-full bg-(--incident-live)")}
+      />
     );
   if (turn.state === "queued")
     return <CircleDashedIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />;
@@ -318,11 +321,11 @@ export function TurnTimeline({
               data-turn={turn.turnSeq}
               data-turn-state={turn.state}
               aria-current={here ? "step" : undefined}
-              aria-label={`Turn ${turnLabel(turn)}${
+              aria-label={`${starterTurnName[turn.role]}, turn ${turn.turnSeq}${
                 turn.ending
                   ? `, ${turnEndingName[turn.ending]}`
                   : turn.state === "active"
-                    ? ", active"
+                    ? ", live"
                     : turn.state === "queued"
                       ? ", queued"
                       : ""
@@ -342,24 +345,25 @@ export function TurnTimeline({
               }}
             >
               <TurnMark turn={turn} />
-              <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-                #{turn.turnSeq}
-              </span>
               <span
                 className={cn(
                   "min-w-0 flex-1 truncate",
                   turn.state === "active" ? "font-medium text-foreground" : "text-foreground/85",
                 )}
               >
-                {turn.role}
+                {turn.state === "active" ? activeTurnName[turn.role] : starterTurnName[turn.role]}
+                <span className="font-normal text-muted-foreground tabular-nums">
+                  {" "}
+                  · turn {turn.turnSeq}
+                </span>
               </span>
               {turn.ending ? (
                 <span data-turn-ending={turn.ending} className={cn(pill, endingTone[turn.ending])}>
                   {turnEndingName[turn.ending]}
                 </span>
               ) : turn.state !== "ended" ? (
-                <span className={cn(pill, turn.state === "active" ? stateTone.running : quiet)}>
-                  {turn.state === "active" ? "Active" : "Queued"}
+                <span className={cn(incidentTheme, pill, turn.state === "active" ? live : quiet)}>
+                  {turn.state === "active" ? "Live" : "Up next"}
                 </span>
               ) : null}
             </button>
@@ -367,27 +371,6 @@ export function TurnTimeline({
         );
       })}
     </ol>
-  );
-}
-
-/** The turn timeline under its own heading, for a panel of labeled sections. */
-export function TurnHistory(props: Parameters<typeof TurnTimeline>[0]) {
-  const count = props.task.turns?.length ?? 0;
-  const total = Math.max(count, props.task.turnsTotal ?? 0);
-  if (!total && !props.task.state) return null;
-  return (
-    <section className="min-w-0 space-y-2">
-      <h3 className="text-xs font-medium text-muted-foreground">
-        Turns <span className="tabular-nums">{total}</span>
-      </h3>
-      {count ? (
-        <TurnTimeline {...props} className="-mx-1.5" />
-      ) : (
-        <p className="text-xs text-muted-foreground">
-          {props.task.turnsTotal ? "Turn details unavailable." : "No turns yet."}
-        </p>
-      )}
-    </section>
   );
 }
 
@@ -408,19 +391,16 @@ export function WaitFor({ task, compact = false }: { task: WaitTask; compact?: b
       data-task-wait={wait.target}
       aria-label="Release wait"
       className={cn(
-        "min-w-0 space-y-2 rounded-lg border p-3 text-xs",
-        waiting ? "border-info/25 bg-info/5" : "border-border/70",
+        incidentTheme,
+        "min-w-0 space-y-2 rounded-lg border border-(--incident-line) p-3 text-xs",
       )}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <h3 className="flex items-center gap-1.5 font-semibold">
-          <RocketIcon aria-hidden className="size-3.5 shrink-0 text-info-foreground" />
-          {waiting ? "Waiting on release" : "After shipping, waits for"}
+          <RocketIcon aria-hidden className="size-3.5 shrink-0 text-(--incident-live)" />
+          {waiting ? "Finished once it is" : "Ships, and is finished once it is"}
         </h3>
-        <span
-          data-wait-target={wait.target}
-          className={cn(pill, "bg-info/10 text-info-foreground")}
-        >
+        <span data-wait-target={wait.target} className={cn(pill, live)}>
           {waitTargetName[wait.target]}
         </span>
         {deadline ? (
@@ -439,7 +419,10 @@ export function WaitFor({ task, compact = false }: { task: WaitTask; compact?: b
       {items.length ? (
         <div className="space-y-1">
           <p className="text-2xs font-medium text-muted-foreground">
-            Rollout checklist{wait.afterWaitRole ? `, in a ${wait.afterWaitRole} turn` : ""}
+            Rollout checklist
+            {wait.afterWaitRole
+              ? `, checked in a ${starterTurnName[wait.afterWaitRole].toLowerCase()} turn`
+              : ""}
           </p>
           <ul className="space-y-1">
             {items.map((item, at) => (
@@ -454,7 +437,9 @@ export function WaitFor({ task, compact = false }: { task: WaitTask; compact?: b
           </ul>
         </div>
       ) : wait.afterWaitRole ? (
-        <p className="text-2xs text-muted-foreground">Then a {wait.afterWaitRole} turn starts.</p>
+        <p className="text-2xs text-muted-foreground">
+          Then a {starterTurnName[wait.afterWaitRole].toLowerCase()} turn starts.
+        </p>
       ) : null}
     </section>
   );

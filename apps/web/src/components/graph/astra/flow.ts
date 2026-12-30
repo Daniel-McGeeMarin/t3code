@@ -118,6 +118,8 @@ export interface Entry {
   owner: string | null;
   ownership: Ownership;
   eligible: boolean;
+  /** Holds a lineup slot. */
+  seated: boolean;
   factory: ReturnType<typeof linkedFactoryProgress>;
   group: Group;
 }
@@ -133,19 +135,14 @@ export const groupOrder = [
 ] as const;
 export type Group = (typeof groupOrder)[number];
 
-function groupFor(
-  task: Task,
-  phase: TaskPhase,
-  seated: boolean,
-  dependencyWaiting: boolean,
-): Group {
+function groupFor(task: Task, phase: TaskPhase, dependencyWaiting: boolean): Group {
   if (task.state === "done" || phase === "completed") return "done";
   if (task.state === "parked" || phase === "parked") return "parked";
   if (taskDomain(task) === "personal") return "personal";
   if (isHumanAttentionTask(task)) return "needs_you";
-  if (seated || task.origin?.kind === "chat") return "crafts";
-  if (dependencyWaiting) return "auto";
+  // A lineup seat is attention, not ownership: an autonomous task keeps running from one.
   if (autonomyOf(task) === "human") return "crafts";
+  if (dependencyWaiting) return "auto";
   if (
     task.state === "running" ||
     task.state === "waiting_release" ||
@@ -434,7 +431,8 @@ export function buildFlow(
           !!data.factoryHealth,
         ),
         factory: linkedFactoryProgress(task, index),
-        group: groupFor(task, phase, seats.has(taskRosterKey(task.id)), dependencyWaiting),
+        seated: seats.has(taskRosterKey(task.id)),
+        group: groupFor(task, phase, dependencyWaiting),
       });
     }
     if (urgent && matchesBoard(task, board)) deadlineCounts[urgent]++;

@@ -147,9 +147,9 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
     },
     threads.map((thread) => ({ ...thread, isFactory: false })),
   );
-  const needs = page.getByRole("button", { name: /^Blocked/ });
+  const needs = page.getByRole("button", { name: /^Needs you/ });
   await expect.element(needs).toBeVisible();
-  expect(needs.element().textContent).toBe("Blocked");
+  expect(needs.element().textContent).toBe("Needs you");
   waiting.resolve();
   const retry = page.getByRole("button", { name: "Retry", exact: true });
   await expect.element(retry).toBeVisible();
@@ -879,18 +879,18 @@ it("follows the active Factory turn, keeps earlier chats reachable and opens a s
   update(false);
   const sidebar = page.elementLocator(sidebarOf(screen));
   const task = sidebar.getByRole("button", { name: "Release controls", exact: true });
-  await expect.element(sidebar.getByRole("button", { name: /T2 · execute/ })).toBeVisible();
+  await expect.element(sidebar.getByRole("button", { name: /Building · turn 2/ })).toBeVisible();
   using _clock = afterSidebarShift();
   await task.click();
   const header = () =>
     screen.container.querySelector<HTMLElement>("[data-chat-header] [data-turn-bar]");
-  await vi.waitFor(() => expect(header()?.textContent).toContain("T2 · execute"));
+  await vi.waitFor(() => expect(header()?.textContent).toContain("Building · turn 2"));
   await page.elementLocator(header()!).click();
   await page
     .getByRole("dialog", { name: "Task turns" })
-    .getByRole("button", { name: /Turn #1 plan/ })
+    .getByRole("button", { name: /^Plan, turn 1/ })
     .click();
-  await vi.waitFor(() => expect(header()?.textContent).toContain("T1 · plan"));
+  await vi.waitFor(() => expect(header()?.textContent).toContain("Plan · turn 1"));
   update(true);
   await expect.element(sidebar.getByRole("button", { name: /Shipping → Prod/ })).toBeVisible();
   await task.click();
@@ -930,15 +930,15 @@ it("uses the visible Focus order for keyboard navigation, linked threads and dec
     .getByRole("group", { name: "Thread view" })
     .getByRole("button", { name: "Lineup", exact: true });
   await expect.element(toggle).toBeVisible();
-  await expect.element(page.getByText("Blocked", { exact: true })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /^Needs you/ })).toBeVisible();
   const primary = page.getByRole("button", { name: "Hold rollout" });
   await expect.element(primary).toBeVisible();
   await expect.element(lineupHeader()).toHaveTextContent("Lineup7/12");
   await expect.element(page.getByRole("group", { name: "Lineup size" })).toBeVisible();
   await userEvent.keyboard("{Alt>}a{/Alt}");
-  await expect.element(page.getByText("Blocked", { exact: true })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: /^Needs you/ })).not.toBeInTheDocument();
   await userEvent.keyboard("{Alt>}a{/Alt}");
-  await expect.element(page.getByText("Blocked", { exact: true })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /^Needs you/ })).toBeVisible();
   // The first request belongs to a thread omitted from the cold shell.
   await expect.element(page.getByText(threads[1]!.title, { exact: true }).first()).toBeVisible();
   const onThread = (index: number) =>
@@ -977,9 +977,7 @@ it("uses the visible Focus order for keyboard navigation, linked threads and dec
   // A waiting member keeps its slot, so its countdown shows without opening the queue.
   await expect.element(page.getByText("in 3h", { exact: true })).toBeVisible();
   await expect.element(page.getByText("Collect release notes", { exact: true })).toBeVisible();
-  await expect
-    .element(page.getByRole("button", { name: /^Queue/ }).first())
-    .toHaveAttribute("aria-expanded", "false");
+  await expect.element(page.getByRole("button", { name: /^Queue/ })).not.toBeInTheDocument();
 });
 
 it("opens the actual side chat for a child request missing from the initial shell", async () => {
@@ -995,7 +993,7 @@ it("opens the actual side chat for a child request missing from the initial shel
   );
   const row = sidebar.getByRole("button", { name: /Choose a release window/ });
   await expect.element(row).toBeVisible();
-  await expect.element(sidebar.getByText("Blocked", { exact: true })).not.toBeInTheDocument();
+  await expect.element(sidebar.getByRole("button", { name: /^Needs you/ })).not.toBeInTheDocument();
   await expect.element(row).toHaveAttribute("data-lineup-state", "needs_you");
   await expect.element(row.getByText("Needs you", { exact: true })).toBeVisible();
   using _clock = afterSidebarShift();
@@ -1184,10 +1182,13 @@ const cardOf = (name: string) =>
   taskButton(name).element().closest<HTMLElement>("[data-task-card]")!;
 const taskGroup = (name: string) =>
   cardOf(name).closest<HTMLElement>("[data-board-group]")?.dataset.boardGroup;
-const showWaitingTasks = () =>
-  factoryTasks()
+/** Each owner's waits fold inside their own section. */
+const showWaitingTasks = async () => {
+  for (const fold of factoryTasks()
     .getByRole("button", { name: /^Waiting on dependencies/ })
-    .click();
+    .all())
+    await fold.click();
+};
 const showCompletedTasks = async () => {
   const done = factoryTasks()
     .getByRole("group", { name: "Done" })
@@ -1197,11 +1198,16 @@ const showCompletedTasks = async () => {
 const openGraph = async () => {
   appAtomRegistry.refresh(environmentSession.sessionStateAtom(environmentId));
   appAtomRegistry.refresh(focusEnvironment.graph({ environmentId }));
-  await userEvent.keyboard("{Alt>}e{/Alt}");
+  await userEvent.keyboard("{Alt>}g{/Alt}");
+  // Factory opens on its overview. These tests read the task list.
+  await page
+    .getByRole("group", { name: "Factory view" })
+    .getByRole("button", { name: "Tasks", exact: true })
+    .click();
   await expect.element(taskButton("Shared build cache").first()).toBeVisible();
 };
 
-it("allows only pinned queue rows to swap positions and lets any row fill an open slot", async () => {
+it("names what waits in Factory on one line and still fills an open slot from it", async () => {
   const board = data();
   const { focusApi, state } = graphApi();
   const preferences: unknown[] = [];
@@ -1246,53 +1252,27 @@ it("allows only pinned queue rows to swap positions and lets any row fill an ope
     focusApi,
   });
   refresh();
-  const queue = page.getByRole("button", { name: /^Queue.*\(12\)/ });
-  await expect.element(queue).toHaveAttribute("aria-expanded", "false");
-  (queue.element() as HTMLButtonElement).focus();
-  await userEvent.keyboard("{Enter}");
-  await expect.element(queue).toHaveAttribute("aria-expanded", "true");
-  const task = (name: string) =>
-    page.elementLocator(
-      screen.container.querySelector<HTMLElement>(
-        `[data-focus-task="${name}"] [data-sidebar-row]`,
-      )!,
-    );
-  const order = () =>
-    Array.from(
-      screen.container.querySelectorAll<HTMLElement>("[data-queue-pinned] [data-focus-task]"),
-      (row) => row.dataset.focusTask,
-    );
-  await vi.waitFor(() => expect(order()).toEqual(["first", "second", "third", "fourth"]));
-  await expect.element(task("fourth")).toBeVisible();
+  // Work outside the lineup is one quiet line. The Factory orders and starts it.
+  const elsewhere = button("12 more tasks in Factory");
+  await expect.element(elsewhere).toBeVisible();
+  expect(screen.container.querySelector('[data-focus-task="first"]')).toBeNull();
   using _clock = afterSidebarShift();
-  await userEvent.dragAndDrop(task("fourth"), task("first"));
-  expect(order()).toEqual(["first", "second", "third", "fourth"]);
-  await userEvent.dragAndDrop(task("second"), task("first"));
-  await vi.waitFor(() => expect(order()).toEqual(["second", "first", "third", "fourth"]));
+  await elsewhere.click();
+  await vi.waitFor(() => expect(screen.router.state.location.pathname).toBe("/graph"));
+  await page.getByRole("button", { name: "Fill empty slots from Factory" }).first().click();
   await vi.waitFor(() =>
     expect(state.actions.at(-1)).toMatchObject({
       action: "set_lineup",
       before: [],
-      after: [],
-      queuePinnedBefore: ["first", "second"],
-      queuePinnedAfter: ["second", "first"],
+      after: ["first"],
     }),
   );
-  expect(preferences).toHaveLength(0);
-  await userEvent.dragAndDrop(task("fourth"), lineupHeader());
   await expect.element(lineupHeader()).toHaveTextContent("Lineup1/1");
-  expect(order()).toEqual(["second", "first", "third"]);
   expect(preferences).toHaveLength(0);
-  await vi.waitFor(() =>
-    expect(state.actions.at(-1)).toMatchObject({
-      action: "set_lineup",
-      before: [],
-      after: ["fourth"],
-    }),
-  );
+  await expect.element(button("11 more tasks in Factory")).toBeVisible();
 });
 
-it("hydrates cross-machine queuePinned & lineupSize from factoryBoard and renders pinned unstarted & waiting_human tasks above Working", async () => {
+it("hydrates cross-machine queuePinned & lineupSize from factoryBoard and fills the lineup from it", async () => {
   const board = data();
   const { focusApi, state } = graphApi();
   const workingThread = {
@@ -1391,7 +1371,7 @@ it("hydrates cross-machine queuePinned & lineupSize from factoryBoard and render
       turnsWarnings: [],
     },
   };
-  await using screen = await openFocus(
+  await using _screen = await openFocus(
     302,
     {
       settings: {
@@ -1409,28 +1389,18 @@ it("hydrates cross-machine queuePinned & lineupSize from factoryBoard and render
   );
   refresh();
   await expect.element(lineupHeader()).toHaveTextContent("Lineup0/6");
-  const queue = page.getByRole("button", { name: /^Queue.*\(3\)/ });
-  await queue.click();
-  await expect.element(queue).toHaveAttribute("aria-expanded", "true");
-  const queueRows = () =>
-    Array.from(screen.container.querySelectorAll<HTMLElement>("[data-queue-pinned]"), (el) => ({
-      pinned: el.dataset.queuePinned,
-      task: el.querySelector<HTMLElement>("[data-focus-task]")?.dataset.focusTask ?? null,
-      text: el.textContent?.trim() ?? "",
-    }));
-  await vi.waitFor(() => {
-    const rows = queueRows();
-    expect(rows).toHaveLength(3);
-    expect(rows[0]?.pinned).toBe("true");
-    expect(rows[0]?.task).toBe("unstarted-pin");
-    expect(rows[1]?.pinned).toBe("true");
-    expect(rows[1]?.text).toContain("Needs human job");
-    expect(rows[2]?.pinned).toBe("false");
-    expect(rows[2]?.text).toContain("Working job");
-  });
+  await expect.element(button("3 more tasks in Factory")).toBeVisible();
+  await page.getByRole("button", { name: "Fill empty slots from Factory" }).first().click();
+  // Pinned work leads the fill, ahead of a more urgent task that already runs.
+  await vi.waitFor(() =>
+    expect(state.actions.at(-1)).toMatchObject({
+      action: "set_lineup",
+      after: ["unstarted-pin", "wh-task", "working-task"],
+    }),
+  );
 });
 
-it("keeps four lineup members visible and exposes the other nine in Queue on demand", async () => {
+it("keeps four lineup members visible and leaves the other nine to Factory", async () => {
   const { focusApi, state } = graphApi();
   const reviews = [
     "Verify notifications",
@@ -1468,8 +1438,7 @@ it("keeps four lineup members visible and exposes the other nine in Queue on dem
     .getByRole("button", { name: /Fill empty slots/ })
     .first()
     .click();
-  const waiting = page.getByRole("button", { name: /Queue.*\(9\)/ });
-  await expect.element(waiting).toHaveAttribute("aria-expanded", "false");
+  await expect.element(button("9 more tasks in Factory")).toBeVisible();
   const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
   await expect.element(lineupHeader()).toHaveTextContent("Lineup4/4");
   await vi.waitFor(() =>
@@ -1478,33 +1447,11 @@ it("keeps four lineup members visible and exposes the other nine in Queue on dem
     ]),
   );
   refresh();
-  // Every member can leave in one click, and a full lineup offers the queue no way in.
+  // Every member can leave in one click, and a full lineup offers no way in.
   await vi.waitFor(() =>
     expect(sidebar.querySelectorAll('[data-roster-action="remove"]')).toHaveLength(4),
   );
   expect(sidebar.querySelectorAll('[data-roster-action="add"]')).toHaveLength(0);
-  const initialBriefs = sidebar.querySelectorAll("[data-review-brief]").length;
-  expect(initialBriefs).toBeGreaterThanOrEqual(1);
-  using _clock = afterSidebarShift();
-  await waiting.click();
-  await expect.element(waiting).toHaveAttribute("aria-expanded", "true");
-  await vi.waitFor(() => expect(sidebar.querySelectorAll("[data-review-brief]")).toHaveLength(10));
-  const pin = page.getByRole("button", { name: "Pin to top of queue" });
-  await expect.element(pin).toHaveLength(9);
-  await pin.last().click();
-  const unpin = page.getByRole("button", { name: "Unpin from queue" });
-  await expect.element(unpin).toHaveLength(1);
-  expect(sidebar.querySelector("[data-queue-pinned]")?.getAttribute("data-queue-pinned")).toBe(
-    "true",
-  );
-  await unpin.click();
-  await expect.element(pin).toHaveLength(9);
-  (waiting.element() as HTMLButtonElement).focus();
-  await userEvent.keyboard("{Enter}");
-  await expect.element(waiting).toHaveAttribute("aria-expanded", "false");
-  await vi.waitFor(() =>
-    expect(sidebar.querySelectorAll("[data-review-brief]")).toHaveLength(initialBriefs),
-  );
 });
 
 it("paginates both task windows, searches by chat and hydrates off-page task links", async () => {
@@ -1714,7 +1661,8 @@ it("opens the Factory board by keyboard, follows dependencies, filters and retur
     "Capacity forecast",
   ]) {
     await expect.element(taskButton(name)).toBeVisible();
-    expect(taskGroup(name)).toBe("auto");
+    // The forecast is a person's own task, so it waits under their work.
+    expect(taskGroup(name)).toBe(name === "Capacity forecast" ? "crafts" : "auto");
   }
   // This one already runs, so it stays with the active work instead of folding under its blocker.
   expect(taskGroup("Queue analysis")).toBe("crafts");
@@ -1727,7 +1675,7 @@ it("opens the Factory board by keyboard, follows dependencies, filters and retur
   await expect.element(button("Shared build cache")).toBeVisible();
   const toolbars = screen.container.querySelectorAll("[data-graph-toolbar]");
   expect(toolbars).toHaveLength(1);
-  expect(toolbars[0]!.querySelector('[data-graph-domain="factory"]')).not.toBeNull();
+  expect(toolbars[0]!.querySelector('[data-graph-nav="board"]')).not.toBeNull();
   await expect
     .element(page.getByRole("combobox", { name: "Graph environment" }))
     .not.toBeInTheDocument();
@@ -1737,7 +1685,7 @@ it("opens the Factory board by keyboard, follows dependencies, filters and retur
   await page.getByRole("checkbox", { name: "Include parked" }).click();
   await userEvent.keyboard("{Escape}");
   await expect.element(button("Archive migration")).not.toBeInTheDocument();
-  await userEvent.keyboard("{Alt>}e{/Alt}");
+  await userEvent.keyboard("{Alt>}g{/Alt}");
   await vi.waitFor(() =>
     expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${threadId}`),
   );
@@ -1852,7 +1800,7 @@ it("opens a task's chat in one click from its card, without opening the inspecto
   const card = () => screen.container.querySelector<HTMLElement>('[data-task-card="coverage"]')!;
   await vi.waitFor(() => expect(card().querySelector("[data-task-chat]")).not.toBeNull());
   expect(card().dataset.phase).toBe("working");
-  expect(card().querySelector("[data-task-chat]")!.textContent).toBe("Chat");
+  expect(card().querySelector("[data-task-chat]")!.textContent).toBe("Open chat");
   // A task without a chat has nothing to open.
   expect(screen.container.querySelector('[data-task-card="notes"] [data-task-chat]')).toBeNull();
   await page
@@ -2063,7 +2011,7 @@ it("shows only health warnings above Factory, even with tasks waiting for review
   expect(strip()!.textContent).toBe("Factory unreachable");
 });
 
-it("keeps unexpected gates in Blocked and quiet human plans in Queue", async () => {
+it("asks for unexpected gates and leaves quiet human plans to Factory", async () => {
   const { focusApi, state } = graphApi();
   const chats = ["Review rollout", "Plan next steps"].map((title, i) => ({
     ...threadWithHistory("gate-" + i, 1),
@@ -2118,8 +2066,8 @@ it("keeps unexpected gates in Blocked and quiet human plans in Queue", async () 
   await using screen = await openFocus(296, { focusApi }, chats, chats[0]!.id);
   refresh();
   const sidebar = sidebarOf(screen);
-  const blocked = page.getByRole("button", { name: /^Blocked/ });
-  await expect.element(blocked).toHaveTextContent("Blocked3");
+  const needs = page.elementLocator(sidebar).getByRole("button", { name: /^Needs you/ });
+  await expect.element(needs).toHaveTextContent("Needs you3");
   expect(pipelineStrip(screen.container)).toBeNull();
   expect(sidebar.querySelectorAll('[data-focus-badge="needs_you"]')).toHaveLength(2);
   using _clock = afterSidebarShift();
@@ -2128,18 +2076,11 @@ it("keeps unexpected gates in Blocked and quiet human plans in Queue", async () 
     expect(sidebar.querySelectorAll('[data-focus-badge="needs_you"]')).toHaveLength(3),
   );
   expect(sidebar.textContent).not.toContain("Plan next steps");
-  await blocked.click();
-  await expect.element(blocked).toHaveAttribute("aria-expanded", "false");
-  await page.getByRole("button", { name: /^Queue.*\(2\)/ }).click();
-  await vi.waitFor(() =>
-    expect(sidebar.querySelectorAll('[data-focus-badge="planned"]')).toHaveLength(2),
-  );
-  expect(sidebar.textContent).toContain("Plan next steps");
-  expect(
-    sidebar.querySelector('[data-focus-task="manual"] [data-focus-badge="planned"]')?.textContent,
-  ).toBe("Planned");
-  expect(sidebar.querySelector('[data-focus-badge="needs_you"]')).toBeNull();
-  expect(sidebar.textContent).not.toContain("Input");
+  await needs.click();
+  await expect.element(needs).toHaveAttribute("aria-expanded", "false");
+  // A plan its owner has yet to read is no interruption. Factory lists it.
+  await expect.element(button("2 more tasks in Factory")).toBeVisible();
+  expect(sidebar.textContent).not.toContain("Plan next steps");
 });
 
 it("shows a fire's decision, bottom line, undo and silence on the workbench and answers in one click", async () => {
@@ -2496,9 +2437,7 @@ it("keeps all shelves, the fire strip and a cached review accessible at the narr
   };
   await using screen = await openFocus(208, { focusApi });
   await expect.element(lineupHeader()).toBeVisible();
-  await expect
-    .element(page.getByRole("button", { name: /^Queue/ }).first())
-    .toHaveAttribute("aria-expanded", "false");
+  await expect.element(page.getByRole("button", { name: /^Queue/ })).not.toBeInTheDocument();
   refresh();
   appAtomRegistry.refresh(focusEnvironment.graph({ environmentId }));
   const fires = () =>
@@ -2997,9 +2936,9 @@ it("keeps Factory and Personal in separate tabs, links a personal goal to its Fa
   await using screen = await openFocus(268, { focusApi });
   await openGraph();
   const tab = (domain: string) =>
-    screen.container.querySelector<HTMLElement>(`[data-graph-domain="${domain}"]`)!;
+    screen.container.querySelector<HTMLElement>(`[data-graph-nav="${domain}"]`)!;
   const cards = () => screen.container.querySelectorAll("[data-task-node]").length;
-  expect(tab("factory").getAttribute("aria-pressed")).toBe("true");
+  expect(tab("board").getAttribute("aria-pressed")).toBe("true");
   expect(tab("personal").textContent).toContain("2");
   await expect.element(button("Public beta")).not.toBeInTheDocument();
   expect(screen.container.querySelector("[data-factory-progress]")).toBeNull();
@@ -3042,7 +2981,7 @@ it("keeps Factory and Personal in separate tabs, links a personal goal to its Fa
   await expect.element(drawer.getByText("Linked Factory work")).toBeVisible();
   await drawer.getByRole("button", { name: "Open Shared build cache in Factory" }).click();
   await expect.element(drawer.getByRole("heading", { name: "Shared build cache" })).toBeVisible();
-  expect(tab("factory").getAttribute("aria-pressed")).toBe("true");
+  expect(tab("board").getAttribute("aria-pressed")).toBe("true");
   // The Factory task still names the goal it unlocks, but the goal has no card here.
   await expect.element(drawer.getByRole("button", { name: "Public beta" })).toBeVisible();
   expect(screen.container.querySelector('[data-task-node="goal"]')).toBeNull();
@@ -3497,6 +3436,8 @@ it("fits the graph's command and scope bars in two rows with nothing scrolling s
       expect(box.right).toBeLessThanOrEqual(strip.right + 0.5);
       expect(box.bottom).toBeLessThanOrEqual(strip.bottom + 0.5);
     }
+    // The strip measures itself once the pane has its new width.
+    await vi.waitFor(() => expect(shown().length).toBeGreaterThan(fits.at(-1) ?? 0));
     fits.push(shown().length);
   }
   expect(fits[1]).toBeGreaterThan(fits[0]!);
@@ -3539,7 +3480,9 @@ it("fits the graph's command and scope bars in two rows with nothing scrolling s
   await page.elementLocator(health).click();
   await button("Show 1 escalated task").click();
   await expect
-    .element(page.getByRole("button", { name: /^Escalated\s*1$/ }))
+    .element(
+      page.getByRole("group", { name: "Owner" }).getByRole("button", { name: /^Needs you\s*1$/ }),
+    )
     .toHaveAttribute("aria-pressed", "true");
   expect(screen.container.querySelectorAll("[data-task-node]")).toHaveLength(1);
 });
@@ -3788,7 +3731,9 @@ it("groups work by owner, answers an escalation's question and hands the task ba
     "Factory health. Auto: 1 running, 2 queued, 1 escalated, 1 unlaunchable",
   );
 
-  const escalated = page.getByRole("button", { name: /^Escalated\s*1$/ });
+  const escalated = page
+    .getByRole("group", { name: "Owner" })
+    .getByRole("button", { name: /^Needs you\s*1$/ });
   await escalated.click();
   expect(screen.container.querySelectorAll("[data-task-node]")).toHaveLength(1);
   await escalated.click();

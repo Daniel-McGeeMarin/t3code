@@ -7,7 +7,6 @@ import {
   fixStageLabel,
   formatIncidentTimePt,
   formatModelBadge,
-  type FixPipelineStep,
 } from "@t3tools/client-runtime/state/incident-command";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -17,36 +16,23 @@ import type {
   UnifiedIncidentEdgeKind,
   UnifiedIncidentFix,
 } from "@t3tools/contracts/factory";
-import { ArrowUpRightIcon, CheckIcon, ChevronDownIcon, XIcon, ZapIcon } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { observeResize } from "../../lib/observeResize";
+import { ArrowUpRightIcon, ChevronDownIcon, ZapIcon } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { cn } from "../../lib/utils";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { IncidentPill, plural, ToneDot, toneText } from "./incidentLook";
+import { Connectors, useNodeBoxes, type DrawnEdge, type MeasuredEdge } from "./measuredGraph";
+import { StageRail } from "./StageRail";
 
 const MAX_CHATS = 5;
 const FOLDED_CHATS = 4;
 const FOLD_NODE = "fold";
 const PLACEHOLDER_NODE = "no-fix";
 
-interface GraphEdge {
-  readonly from: string;
-  readonly to: string;
+interface GraphEdge extends MeasuredEdge {
   readonly kind: UnifiedIncidentEdgeKind;
-  readonly live?: boolean;
-  readonly dashed?: boolean;
-  /** Drawn when the columns stack. Only neighbors are, or a line would run behind a node. */
-  readonly stacked: boolean;
 }
-
-interface Box {
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-}
-type Boxes = Readonly<Record<string, Box>>;
 
 const edgeLabel: Record<UnifiedIncidentEdgeKind, string> = {
   absorbed_into: "Folded into",
@@ -54,84 +40,10 @@ const edgeLabel: Record<UnifiedIncidentEdgeKind, string> = {
   audited_by: "Audited by",
 };
 
-const sameBoxes = (a: Boxes, b: Boxes) => {
-  const ids = Object.keys(b);
-  return (
-    ids.length === Object.keys(a).length &&
-    ids.every((id) => {
-      const [before, after] = [a[id], b[id]!];
-      return (
-        before?.x === after.x &&
-        before.y === after.y &&
-        before.width === after.width &&
-        before.height === after.height
-      );
-    })
-  );
-};
-
-/** Node text wraps with the column and the font, so edges follow measured nodes. */
-function useNodeBoxes(nodeKey: string) {
-  const canvas = useRef<HTMLDivElement>(null);
-  const [boxes, setBoxes] = useState<Boxes>({});
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Node positions exist only in the browser's layout.
-  useLayoutEffect(() => {
-    const root = canvas.current;
-    if (!root) return;
-    const listed = new Set(nodeKey.split("\n"));
-    const nodes = [...root.querySelectorAll<HTMLElement>("[data-graph-node]")].filter((node) =>
-      listed.has(node.dataset.graphNode ?? ""),
-    );
-    return observeResize([root, ...nodes], () => {
-      const next: Record<string, Box> = {};
-      for (const node of nodes)
-        next[node.dataset.graphNode!] = {
-          x: node.offsetLeft,
-          y: node.offsetTop,
-          width: node.offsetWidth,
-          height: node.offsetHeight,
-        };
-      setBoxes((current) => (sameBoxes(current, next) ? current : next));
-    });
-  }, [nodeKey]);
-  return { canvas, boxes };
-}
-
-function edgeGeometry(edge: GraphEdge, boxes: Boxes) {
-  const from = boxes[edge.from];
-  const to = boxes[edge.to];
-  if (!from || !to) return null;
-  if (to.x >= from.x + from.width) {
-    const [x1, y1] = [from.x + from.width, from.y + from.height / 2];
-    const [x2, y2] = [to.x - 3, to.y + to.height / 2];
-    const bend = (x2 - x1) / 2;
-    return {
-      line: `M${x1} ${y1}C${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}`,
-      head: `M${x2 - 6} ${y2 - 4}L${x2} ${y2}L${x2 - 6} ${y2 + 4}`,
-      x: (x1 + x2) / 2,
-      y: (y1 + y2) / 2,
-    };
-  }
-  if (!edge.stacked) return null;
-  const [x1, y1] = [from.x + from.width / 2, from.y + from.height];
-  const [x2, y2] = [to.x + to.width / 2, to.y - 3];
-  const bend = (y2 - y1) / 2;
-  return {
-    line: `M${x1} ${y1}C${x1} ${y1 + bend} ${x2} ${y2 - bend} ${x2} ${y2}`,
-    head: `M${x2 - 4} ${y2 - 6}L${x2} ${y2}L${x2 + 4} ${y2 - 6}`,
-    x: (x1 + x2) / 2,
-    y: (y1 + y2) / 2,
-  };
-}
-
-function Connectors({ edges, boxes }: { edges: readonly GraphEdge[]; boxes: Boxes }) {
-  const drawn = edges.flatMap((edge) => {
-    const geometry = edgeGeometry(edge, boxes);
-    return geometry ? [{ ...edge, ...geometry }] : [];
-  });
-  // Every folded chat shares one label, centered on its fan.
+/** Every folded chat shares one label, centered on its fan. */
+function edgeLabels(drawn: readonly DrawnEdge<GraphEdge>[]) {
   const folded = drawn.filter((edge) => edge.kind === "absorbed_into");
-  const labels = [
+  return [
     ...(folded.length
       ? [
           {
@@ -141,35 +53,12 @@ function Connectors({ edges, boxes }: { edges: readonly GraphEdge[]; boxes: Boxe
         ]
       : []),
     ...drawn.filter((edge) => edge.kind !== "absorbed_into" && !edge.dashed),
-  ];
-  return (
-    <div aria-hidden className="pointer-events-none absolute inset-0">
-      <svg className="absolute inset-0 size-full overflow-visible" fill="none">
-        {drawn.map((edge) => (
-          <g
-            key={`${edge.from}>${edge.to}`}
-            data-graph-edge={edge.kind}
-            className={edge.live ? "stroke-(--incident-live)" : "stroke-muted-foreground/60"}
-            strokeWidth={1.5}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d={edge.line} strokeDasharray={edge.dashed ? "4 5" : undefined} />
-            <path d={edge.head} />
-          </g>
-        ))}
-      </svg>
-      {labels.map((edge) => (
-        <span
-          key={`${edge.from}>${edge.to}`}
-          className="absolute -translate-1/2 bg-(--incident-ground) px-1 text-2xs/4 whitespace-nowrap text-secondary-label"
-          style={{ left: edge.x, top: edge.y }}
-        >
-          {edgeLabel[edge.kind]}
-        </span>
-      ))}
-    </div>
-  );
+  ].map((edge) => ({
+    key: `${edge.from}>${edge.to}`,
+    x: edge.x,
+    y: edge.y,
+    text: edgeLabel[edge.kind],
+  }));
 }
 
 interface NodeActions {
@@ -283,77 +172,6 @@ function ChatNode({
   );
 }
 
-function StepMark({ state }: { state: FixPipelineStep["state"] }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "relative z-1 flex size-4 items-center justify-center rounded-full border",
-        state === "completed"
-          ? "border-(--incident-live) bg-(--incident-live) text-(--incident-panel)"
-          : state === "active"
-            ? "border-(--incident-live) bg-(--incident-panel)"
-            : state === "blocked"
-              ? "border-status-critical bg-(--incident-panel) text-status-critical"
-              : "border-muted-foreground/50 bg-(--incident-panel)",
-      )}
-    >
-      {state === "completed" ? (
-        <CheckIcon className="size-2.5" strokeWidth={3} />
-      ) : state === "blocked" ? (
-        <XIcon className="size-2.5" strokeWidth={3} />
-      ) : state === "active" ? (
-        <span className="size-1.5 rounded-full bg-(--incident-live)" />
-      ) : null}
-    </span>
-  );
-}
-
-function FixStageRail({ steps }: { steps: readonly FixPipelineStep[] }) {
-  return (
-    <ol aria-label="Remediation stages" className="mt-3.5 grid grid-cols-5">
-      {steps.map((step, index) => {
-        const { key, label, state } = step;
-        return (
-          <li
-            key={key}
-            data-fix-step={key}
-            data-step-state={state}
-            aria-current={state === "active" ? "step" : undefined}
-            className="relative flex min-w-0 flex-col items-center gap-1.5"
-          >
-            {index > 0 ? (
-              <span
-                aria-hidden
-                className={cn(
-                  "absolute end-1/2 top-[7px] h-0.5 w-full",
-                  steps[index - 1]!.state === "completed" && state !== "pending"
-                    ? "bg-(--incident-live)"
-                    : "bg-(--incident-line)",
-                )}
-              />
-            ) : null}
-            <StepMark state={state} />
-            <span
-              className={cn(
-                "max-w-full truncate text-3xs/4",
-                state === "blocked"
-                  ? toneText.critical
-                  : state === "active"
-                    ? "font-semibold text-foreground"
-                    : "text-secondary-label",
-              )}
-            >
-              {label}
-            </span>
-            <span className="sr-only">{state}</span>
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
 const reviewLabel: Partial<Record<UnifiedIncidentFix["review"], string>> = {
   post_hoc: "Post-hoc audit",
   approved: "Approved",
@@ -391,7 +209,13 @@ function FixBody({
           ) : null}
         </div>
       ) : null}
-      {secondary ? null : <FixStageRail steps={fixPipelineSteps(fix, incident)} />}
+      {secondary ? null : (
+        <StageRail
+          label="Remediation stages"
+          steps={fixPipelineSteps(fix, incident)}
+          className="mt-3.5"
+        />
+      )}
       {pr || fix.delivery ? (
         <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2 text-xs">
           {pr ? (
@@ -516,7 +340,7 @@ export function IncidentCoordinationGraph({
         <p className="text-xs text-secondary-label">{summary}</p>
       </div>
       <div ref={canvas} data-incident-graph="" className="relative">
-        <Connectors edges={edges} boxes={boxes} />
+        <Connectors edges={edges} boxes={boxes} labels={edgeLabels} />
         <div
           className={cn(
             "grid gap-y-10 @5xl/incident:gap-x-22",

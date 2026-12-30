@@ -55,6 +55,7 @@ import {
   providerCommands,
   releasePauseReason,
   replyAction,
+  taskProgress,
   taskTurnLabel,
   troubledProviders,
   turnLabel,
@@ -533,7 +534,7 @@ describe("turns", () => {
     };
     expect(activeTurn({ turns, activeAgent: agent })?.id).toBe("turn-1");
     expect(activeTurn({ turns: [turn(1, "plan")] })).toBeNull();
-    expect(turnLabel(turns[0]!)).toBe("#3 review");
+    expect(turnLabel(turns[0]!)).toBe("Review · turn 3");
   });
 
   it("opens the active turn's chat on the machine that runs it", () => {
@@ -551,20 +552,48 @@ describe("turns", () => {
   });
 
   it("says which turn a task is on", () => {
-    expect(taskTurnLabel({ turns })).toBe("Turn 2: execute");
-    expect(taskTurnLabel({ turns: [turn(1, "plan"), turn(2, "review")] })).toBe("Turn 2: review");
+    expect(taskTurnLabel({ turns })).toBe("Building · turn 2");
+    expect(taskTurnLabel({ turns: [turn(1, "plan"), turn(2, "review")] })).toBe("Review · turn 2");
     expect(taskTurnLabel({})).toBeNull();
+  });
+
+  it("says what a task is doing without naming turns, roles or states", () => {
+    const say = (task: Parameters<typeof taskProgress>[0], blockers = 0) => {
+      const { headline, detail, tone } = taskProgress(task, blockers);
+      return [headline, detail, tone];
+    };
+    const active = turn(2, "repair", {
+      state: "active",
+      ending: null,
+      brief: "\n## Cap the retries\nThen add the index.",
+    });
+    expect(say({ state: "running", turns: [turn(1, "execute"), active] })).toEqual([
+      "Fixing what the last check found",
+      "Cap the retries",
+      "live",
+    ]);
+    expect(say({ state: "waiting_human", pauseKind: "mess_report" })[2]).toBe("critical");
+    expect(
+      say({
+        state: "waiting_release",
+        delivery: { phase: "release_paused", releasePauseReason: "Canary failed" },
+      }),
+    ).toEqual(["Release paused", "Canary failed", "attention"]);
+    expect(say({ state: "ready", autonomy: "auto" }, 2)[0]).toBe("Waiting for 2 tasks to finish");
+    // Only an autonomous task starts by itself.
+    expect(say({ state: "ready", autonomy: "auto" })[0]).toMatch(/^Queued/);
+    expect(say({ state: "ready", autonomy: "human" })[0]).toBe("Ready when you are");
   });
 
   it("warns on a long run and marks the hard stop, without blocking either", () => {
     expect(turnsAlert({ turnsTotal: 9, turnsWarning: false })).toBeNull();
     expect(turnsAlert({ turnsTotal: 10, turnsWarning: true })).toEqual({
       level: "warning",
-      label: "10 turns",
+      label: "10 turns so far",
     });
     expect(turnsAlert({ turnsTotal: 20, turnsWarning: true, hardStopLimit: 20 })).toEqual({
       level: "hard_stop",
-      label: "20/20 turns · hard stop",
+      label: "Stopped after 20 turns",
     });
   });
 });
@@ -666,7 +695,7 @@ describe("Factory history status pills", () => {
     running: ["Running", "info"],
     sleeping: ["Sleeping", "muted"],
     waiting_release: ["Shipped", "info"],
-    waiting_human: ["Waiting", "warning"],
+    waiting_human: ["Needs you", "warning"],
     done: ["Done", "success"],
     parked: ["Parked", "warning"],
     trashed: ["Trashed", "muted"],

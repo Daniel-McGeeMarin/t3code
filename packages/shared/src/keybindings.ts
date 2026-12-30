@@ -172,7 +172,7 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "alt+a", command: "sidebar.focus", when: "!terminalFocus" },
   { key: "alt+q", command: "sidebar.factory", when: "!terminalFocus" },
   { key: "alt+w", command: "sidebar.chats", when: "!terminalFocus" },
-  { key: "alt+e", command: "graph.toggle", when: "!terminalFocus" },
+  { key: "alt+g", command: "graph.toggle", when: "!terminalFocus" },
   { key: "alt+r", command: "warRoom.toggle", when: "!terminalFocus" },
   { key: "mod+z", command: "thread.undo", when: "!terminalFocus && !editableFocus" },
   ...THREAD_JUMP_KEYBINDING_COMMANDS.map((command, index) => ({

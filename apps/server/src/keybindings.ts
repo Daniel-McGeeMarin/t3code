@@ -118,16 +118,16 @@ interface ShortcutMigration {
 
 const SHORTCUT_MIGRATIONS: ReadonlyArray<ShortcutMigration> = [
   {
-    id: "graph.toggle:alt+e",
+    id: "graph.toggle:alt+g",
     matchesLegacy: Schema.is(
       Schema.Struct({
-        key: Schema.Literal("alt+g"),
+        key: Schema.Literal("alt+e"),
         command: Schema.Literal("graph.toggle"),
         when: Schema.Literal("!terminalFocus"),
       }),
     ),
     command: "graph.toggle",
-    nextKey: "alt+e",
+    nextKey: "alt+g",
   },
   {
     id: "composer.dictation:alt+x",

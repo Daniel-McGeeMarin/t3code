@@ -14,6 +14,7 @@ import {
 } from "@t3tools/client-runtime/state/task-graph";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
+  BotIcon,
   CheckCheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -25,11 +26,11 @@ import {
   ListPlusIcon,
   MessageSquareIcon,
   PanelRightIcon,
-  PenLineIcon,
   ReplyIcon,
   RocketIcon,
   SearchIcon,
   TriangleAlertIcon,
+  UserRoundIcon,
   XIcon,
 } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
@@ -51,6 +52,7 @@ import { ClusterDot, FactoryProgress, OwnerPill } from "../GraphPrimitives";
 import { PipelineBlockingPill } from "../PipelineBlockingPill";
 import { TaskPriorityPill } from "../TaskPriorityPill";
 import { HighlightedSearchText } from "../../ThreadSearchMatch";
+import { incidentTheme } from "../../watch/incidentLook";
 import { NeedsYouCard, NewTurnButton } from "./FactoryControls";
 import {
   factoryMatchThread,
@@ -70,13 +72,38 @@ import {
 import { shownDeliveryPhase, TurnProgressBar, TurnTimeline, TurnsBadge } from "./TaskRun";
 
 const groups = {
-  needs_you: { title: "Needs You", icon: HandIcon, tone: "text-warning-foreground" },
-  crafts: { title: "My Crafts", icon: PenLineIcon, tone: "text-foreground" },
-  active: { title: "Active & Shipping", icon: RocketIcon, tone: "text-info-foreground" },
-  auto: { title: "Queue & Backlog", icon: LayersIcon, tone: "text-muted-foreground" },
-  personal: { title: "Personal", icon: ListCheckIcon, tone: "text-foreground" },
-  parked: { title: "Parked", icon: CirclePauseIcon, tone: "text-muted-foreground" },
-  done: { title: "Done", icon: CheckCheckIcon, tone: "text-success-foreground" },
+  needs_you: {
+    title: "Needs you",
+    note: "Stopped until you decide",
+    icon: HandIcon,
+    tone: "text-status-attention",
+  },
+  crafts: {
+    title: "Owned by you",
+    note: "Moves when you move it",
+    icon: UserRoundIcon,
+    tone: "text-foreground",
+  },
+  active: {
+    title: "Autonomous, live",
+    note: "Running and shipping without you",
+    icon: BotIcon,
+    tone: "text-(--incident-live)",
+  },
+  auto: {
+    title: "Autonomous, queued",
+    note: "Starts by itself as slots open",
+    icon: LayersIcon,
+    tone: "text-muted-foreground",
+  },
+  personal: { title: "Personal", note: null, icon: ListCheckIcon, tone: "text-foreground" },
+  parked: {
+    title: "Parked",
+    note: "Nothing runs until you unpark it",
+    icon: CirclePauseIcon,
+    tone: "text-muted-foreground",
+  },
+  done: { title: "Done", note: null, icon: CheckCheckIcon, tone: "text-muted-foreground" },
 };
 
 interface RowActions {
@@ -159,7 +186,7 @@ function TaskRow({
           "relative border-b border-border/50 hover:bg-foreground/[.025] focus-within:bg-foreground/[.025]",
           depth > 0 &&
             "border-s border-s-border before:absolute before:top-6 before:left-0 before:w-2 before:border-t before:border-border",
-          selected && "bg-info/7 hover:bg-info/8",
+          selected && "bg-(--incident-well) hover:bg-(--incident-well)",
         )}
       >
         <div className="flex items-center gap-2 px-3 py-2.5 @lg/list:gap-4 @lg/list:px-4">
@@ -167,7 +194,7 @@ function TaskRow({
             type="button"
             data-task-node={subtask ? undefined : task.id}
             aria-label={task.title}
-            aria-description={v3Chat ? "Open current turn" : "Inspect task"}
+            aria-description={v3Chat ? "Open its chat" : "Inspect task"}
             onClick={v3Chat ? open : inspect}
             className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @2xl/list:flex-row @2xl/list:items-center @2xl/list:gap-5"
           >
@@ -182,13 +209,21 @@ function TaskRow({
                   {title}
                 </bdi>
                 {done && <Outcome task={task} />}
+                {entry.seated && !done && (
+                  <span
+                    data-lineup-seat=""
+                    className="inline-flex h-4.5 shrink-0 items-center rounded-sm border border-(--incident-line) px-1 text-2xs font-medium text-secondary-label"
+                  >
+                    In lineup
+                  </span>
+                )}
                 {owner && <OwnerPill owner={owner} />}
               </span>
               {waiting && expanded !== "reply" && (
                 <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                   <bdi className="line-clamp-2 wrap-anywhere text-foreground/85">{question}</bdi>
                   {recommendation && (
-                    <span className="max-w-full truncate rounded-full bg-warning/10 px-2 py-0.5 text-2xs font-medium text-warning-foreground">
+                    <span className="max-w-full truncate rounded-sm border border-status-attention/40 px-1.5 py-0.5 text-2xs font-medium text-status-attention">
                       Recommended · <bdi>{recommendation}</bdi>
                     </span>
                   )}
@@ -272,7 +307,7 @@ function TaskRow({
                 onClick={open}
               >
                 <MessageSquareIcon />
-                <span className="@max-lg/list:sr-only">{task.state ? "Open turn" : "Chat"}</span>
+                <span className="@max-lg/list:sr-only">Open chat</span>
               </Button>
             )}
             {!commands.readOnly && (entry.eligible || inLineup) && (
@@ -358,11 +393,12 @@ function StatePill({ entry }: { entry: Entry }) {
       data-delivery-phase={shownDeliveryPhase(task)}
       data-pause-reason={pauseReason ?? undefined}
       className={cn(
+        incidentTheme,
         "inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium whitespace-nowrap",
         paused
-          ? "bg-warning/15 text-warning-foreground"
+          ? "bg-status-attention/15 text-status-attention"
           : shipping
-            ? "bg-info/10 text-info-foreground"
+            ? "bg-(--incident-live)/12 text-(--incident-live)"
             : ["bg-foreground/5", tone],
       )}
     >
@@ -404,7 +440,7 @@ function SearchRow({
         className={cn(
           "relative border-b border-border/50 hover:bg-foreground/[.025] focus-within:bg-foreground/[.025]",
           active && "bg-foreground/[.04] ring-1 ring-ring/70 ring-inset",
-          selected && "bg-info/7 hover:bg-info/8",
+          selected && "bg-(--incident-well) hover:bg-(--incident-well)",
         )}
       >
         <div className="flex items-center gap-2 px-3 py-2 @lg/list:gap-4 @lg/list:px-4">
@@ -465,7 +501,7 @@ function SearchRow({
                 onClick={() => void openTurnChat(task, commands, onOpenChat)}
               >
                 <MessageSquareIcon />
-                <span className="@max-lg/list:sr-only">{task.state ? "Open turn" : "Chat"}</span>
+                <span className="@max-lg/list:sr-only">Open chat</span>
               </Button>
             )}
             <Button
@@ -503,7 +539,7 @@ function SearchResults({
   return sections.map(({ key, title, icon: Icon, rows }) =>
     rows.length ? (
       <section key={key} data-search-section={key} role="group" aria-label={title}>
-        <h2 className="sticky top-0 z-1 flex h-10 items-center gap-2 border-b border-border/70 bg-background px-3 text-xs font-semibold @lg/list:px-4">
+        <h2 className="sticky top-0 z-1 flex h-10 items-center gap-2 border-b border-(--incident-line) bg-(--incident-ground) px-3 text-xs font-semibold @lg/list:px-4">
           <Icon className="size-3.5 text-muted-foreground" aria-hidden />
           {title}
           <span className="font-normal text-muted-foreground tabular-nums">{rows.length}</span>
@@ -540,7 +576,7 @@ function TaskGroup({
   searching: boolean;
 }) {
   const { group, rows, waitingRows, count, waitingCount } = section;
-  const { title, icon: Icon, tone } = groups[group];
+  const { title, note, icon: Icon, tone } = groups[group];
   const isSelected = (row: ListRow) => row.entry.task.id === selected;
   const waitingSelected = waitingRows.some(isSelected);
   const containsSelection = waitingSelected || rows.some(isSelected);
@@ -568,7 +604,7 @@ function TaskGroup({
   const WaitingChevron = waitingOpen ? ChevronDownIcon : ChevronRightIcon;
   return (
     <section data-board-group={group} role="group" aria-label={title}>
-      <h2 className="sticky top-0 z-1 border-b border-border/70 bg-background">
+      <h2 className="sticky top-0 z-1 border-b border-(--incident-line) bg-(--incident-ground)">
         <button
           className="flex h-10 w-full cursor-pointer items-center gap-2 px-3 text-xs font-semibold hover:bg-foreground/[.03] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring @lg/list:px-4"
           type="button"
@@ -583,7 +619,12 @@ function TaskGroup({
         >
           <Icon className={cn("size-3.5", tone)} aria-hidden />
           {title}
-          <span className="font-normal text-muted-foreground tabular-nums">{count}</span>
+          <span className="font-mono font-normal text-secondary-label tabular-nums">{count}</span>
+          {note ? (
+            <span className="truncate font-normal text-muted-foreground @max-lg/list:hidden">
+              {note}
+            </span>
+          ) : null}
           {open ? (
             <ChevronDownIcon className="ms-auto size-3.5 text-muted-foreground" />
           ) : (

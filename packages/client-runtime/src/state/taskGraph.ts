@@ -199,7 +199,7 @@ export function isDependencyWaitingTask(node: Task, openBlockerCount = node.bloc
   }
 }
 
-/** The quiet counterpart of "Blocked by N" for a healthy dependency wait. */
+/** A task held only by other tasks. It starts by itself, so the label stays quiet. */
 export function dependencyWaitLabel(openBlockerCount: number) {
   // oxlint-disable-next-line t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
   return `Waiting on ${openBlockerCount}`;
@@ -272,7 +272,7 @@ export function phaseLabel(phase: TaskPhase, m: M = mSource) {
     case "review":
       return m(msg("Ready for review"));
     case "blocked":
-      return m(msg("Blocked"));
+      return m(msg("Waiting"));
     case "parked":
       return m(msg("Parked"));
     case "starter":
@@ -307,7 +307,9 @@ export function taskStatusLabel(
   }: { phase?: TaskPhase; blockers?: number; short?: boolean } = {},
   m: M = mSource,
 ) {
-  if (phase === "blocked" && blockers > 0) return m(msg`Blocked by ${{ count: blockers }}`);
+  // Nothing is ever just stuck: a person is needed, or other tasks finish first.
+  if (phase === "blocked" && isHumanAttentionTask(node)) return m(msg("Needs you"));
+  if (phase === "blocked" && blockers > 0) return dependencyWaitLabel(blockers);
   if (short && phase === "completed") return m(msg("Done"));
   if (short && phase === "review") return m(msg("Review"));
   // A row has no room to say why a task is ready. A card keeps "Starter ready".
@@ -369,7 +371,7 @@ export function bandLabel(band: TaskBand, m: M = mSource) {
     case "frontier":
       return m(msg("Ready & Active"));
     case "blocked":
-      return m(msg("Locked / Downstream"));
+      return m(msg("Waiting on dependencies"));
     case "parked":
       return m(msg("Parked"));
   }
@@ -438,7 +440,10 @@ export function taskPreview(node: Task) {
     node.contextPacket;
   return (text && workflowOneLine(text)) || node.project;
 }
-export function graphSubject(environmentId: EnvironmentId, node: Task) {
+export function graphSubject(
+  environmentId: EnvironmentId,
+  node: Pick<Task, "id"> & Partial<Pick<Task, "revision">>,
+) {
   return {
     environmentId,
     nodeId: node.id,

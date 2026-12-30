@@ -28,7 +28,8 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import type { OpenThread } from "../home/HostPressurePill";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { MAX_FACTORY_ROSTER_SIZE, MIN_FACTORY_ROSTER_SIZE } from "@t3tools/contracts/settings";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { steadyFocusThreadShellsAtom } from "../../state/threads";
 import { FocusBadgePill } from "./FocusBadgePill";
@@ -446,7 +447,7 @@ export function ThreadFocusShelf({
     );
   const shelf = view.shelves[kind];
   const label = {
-    blocked: gt`Blocked`,
+    blocked: gt`Needs you`,
     now: gt`Lineup`,
     waiting: gt`Queue`,
     working: gt`Bench`,

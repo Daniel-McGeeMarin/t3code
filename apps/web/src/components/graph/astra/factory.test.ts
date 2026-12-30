@@ -142,7 +142,7 @@ describe("owner and lane filtering", () => {
     task("old", { autonomy: "auto", status: "done", doneAt: stamp }),
   ];
 
-  it("keeps decisions and crafted work apart from active turns and the auto queue", () => {
+  it("keeps decisions and owned work apart from active turns and the auto queue", () => {
     const data = graph([
       ...nodes,
       task("chat", { state: "running", autonomy: "auto", origin: { kind: "chat" } }),
@@ -169,8 +169,9 @@ describe("owner and lane filtering", () => {
       built.sections.map(({ group, rows }) => [group, rows.map((row) => row.entry.task.id)]),
     ).toEqual([
       ["needs_you", ["raised"]],
-      ["crafts", ["urgent", "mine", "chat", "seat"]],
-      ["active", ["robot", "shipped", "nap", "release"]],
+      ["crafts", ["urgent", "mine"]],
+      // A lineup seat or a chat origin does not make autonomous work a person's own.
+      ["active", ["robot", "shipped", "chat", "seat", "nap", "release"]],
       ["auto", ["waiting", "intake"]],
       ["done", ["old"]],
     ]);
@@ -184,12 +185,12 @@ describe("owner and lane filtering", () => {
       task("a", { state: "running", autonomy: "auto" }),
       task("b"),
       task("finished", { status: "done", doneAt: stamp }),
-      task("left", { blockedBy: ["a"] }),
-      task("right", { blockedBy: ["b"] }),
-      task("join", { blockedBy: ["left", "left", "right", "finished"] }),
-      task("next", { blockedBy: ["join"] }),
-      task("loop", { blockedBy: ["back"] }),
-      task("back", { blockedBy: ["loop"] }),
+      task("left", { autonomy: "auto", blockedBy: ["a"] }),
+      task("right", { autonomy: "auto", blockedBy: ["b"] }),
+      task("join", { autonomy: "auto", blockedBy: ["left", "left", "right", "finished"] }),
+      task("next", { autonomy: "auto", blockedBy: ["join"] }),
+      task("loop", { autonomy: "auto", blockedBy: ["back"] }),
+      task("back", { autonomy: "auto", blockedBy: ["loop"] }),
     ];
     const { sections } = flow(tasks);
     expect(sections.map(({ group, rows }) => [group, lines(rows)])).toEqual([
@@ -252,9 +253,9 @@ describe("owner and lane filtering", () => {
       ]),
     ).toEqual([
       ["needs_you", ["asks", "mess", "raised"], [], 3, 0],
-      ["crafts", [], ["seat", "chat"], 2, 2],
+      ["crafts", [], ["mine", "seat"], 2, 2],
       ["active", ["phase-1"], [], 1, 0],
-      ["auto", ["queued"], ["phase-2", "mine"], 3, 2],
+      ["auto", ["queued"], ["phase-2", "chat"], 3, 2],
     ]);
     // No waiting task hangs off its blocker in another section either.
     expect(

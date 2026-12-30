@@ -251,6 +251,11 @@ it.each(["ship", "needs_human"] as const)(
       message: "Retry once",
       options: ["Retry once"],
     });
+    // The card says what was sent, and a person can still send something else.
+    await expect
+      .element(screen.getByRole("status"))
+      .toHaveTextContent("Sent: Retry once The agent picks it up from here.");
+    await userEvent.click(screen.getByRole("button", { name: "Change answer" }));
     await userEvent.fill(
       screen.getByRole("textbox", { name: "Reply to the agent" }),
       "Summarize the options",
@@ -276,7 +281,7 @@ it("keeps a draft while folded and remembers the collapsed question per chat", a
   const collapse = screen.getByRole("button", { name: /Collapse/ });
   const expand = screen.getByRole("button", { name: /Needs you.*Expand/ });
   const reply = screen.getByRole("textbox", { name: "Reply to the agent" });
-  const helper = screen.getByText(/Reply here or send a message/);
+  const helper = screen.getByText(/Answer here or in the chat/);
   await expect.element(collapse).toHaveAttribute("aria-expanded", "true");
   await expect.element(helper).toBeVisible();
   await userEvent.fill(reply, "Please check the logs");
@@ -298,6 +303,7 @@ it("keeps a draft while folded and remembers the collapsed question per chat", a
     taskId: raised.id,
     message: "Please check the logs",
   });
+  await userEvent.click(screen.getByRole("button", { name: "Change answer" }));
   await expect.element(reply).toHaveValue("");
 
   await userEvent.fill(reply, "Only for this chat");
@@ -387,6 +393,7 @@ it("answers a waiting task with an offered option, a typed note, or both", async
     message: "rebase first",
     options: ["Retry once"],
   });
+  await userEvent.click(screen.getByRole("button", { name: "Change answer" }));
   await expect.element(note).toHaveValue("");
 
   // A person can also answer in words of their own, with none of the options.
@@ -439,7 +446,7 @@ it("parks a waiting plan, and shows a mess report's damage with no way to park i
       commands={graphCommands}
     />,
   );
-  await expect.element(screen.getByText("Mess Report")).toBeVisible();
+  await expect.element(screen.getByRole("heading", { name: /^Mess report/ })).toBeVisible();
   await expect.element(screen.getByText("Writes fail")).toBeVisible();
   await expect.element(screen.getByText("One repo")).toBeVisible();
   await expect.element(park).not.toBeInTheDocument();
@@ -474,7 +481,7 @@ it("keeps an emergency on the HUD until a person dismisses it, whatever the task
   expect(pill.getAttribute("data-alarm")).toBe("firing");
   await expect.element(screen.getByText("Alarm ringing")).toBeVisible();
   expect(pill.querySelector("[data-run-state]")?.getAttribute("data-run-state")).toBe("done");
-  await expect.element(screen.getByText("Turn 2: execute")).toBeVisible();
+  await expect.element(screen.getByText("Build · turn 2")).toBeVisible();
 
   // The pill itself is the way to the incident's command page.
   await userEvent.click(
@@ -533,15 +540,15 @@ it("lists a task's turns in order and jumps to the chat of the one picked", asyn
 
   const rows = screen.getByRole("button").elements();
   expect(rows.map((row) => row.textContent)).toEqual([
-    "#1planHanded off",
-    "#2executeActive",
-    "#3reviewQueued",
+    "Plan · turn 1Handed off",
+    "Building · turn 2Live",
+    "Review · turn 3Up next",
   ]);
   // The turn of the open chat is marked, and a turn with no chat yet has nowhere to go.
   expect(rows.map((row) => row.getAttribute("aria-current"))).toEqual([null, "step", null]);
-  await expect.element(screen.getByRole("button", { name: /^Turn #3 review/ })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: /^Review, turn 3/ })).toBeDisabled();
 
-  await userEvent.click(screen.getByRole("button", { name: /^Turn #1 plan/ }));
+  await userEvent.click(screen.getByRole("button", { name: /^Plan, turn 1/ }));
   const ref = { environmentId: EnvironmentId.make("other"), threadId: ThreadId.make("thread-2") };
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(ref, "first");
   expect(useThreadMessageJump.getState().pending).toEqual({
@@ -570,14 +577,14 @@ it("selects the picked turn when two bookmarks share the open chat", async () =>
       onOpen={onOpen}
     />,
   );
-  await userEvent.click(screen.getByRole("button", { name: /T2 · execute/ }));
-  await userEvent.click(page.getByRole("button", { name: /Turn #1 plan/ }));
+  await userEvent.click(screen.getByRole("button", { name: /Building · turn 2/ }));
+  await userEvent.click(page.getByRole("button", { name: /^Plan, turn 1/ }));
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(current, "plan");
   expect(useThreadMessageJump.getState().pending).toEqual({
     threadKey: scopedThreadKey(current),
     messageId: "plan",
   });
-  await expect.element(screen.getByRole("button", { name: /T1 · plan/ })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: /Plan · turn 1/ })).toBeVisible();
   await screen.rerender(
     <TurnPillBar
       task={{
@@ -596,7 +603,7 @@ it("selects the picked turn when two bookmarks share the open chat", async () =>
       onOpen={onOpen}
     />,
   );
-  await expect.element(screen.getByRole("button", { name: /T3 · repair/ })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: /Fixing · turn 3/ })).toBeVisible();
 });
 
 it("says a provider outage once for the fleet, with its controls", async () => {
@@ -856,7 +863,7 @@ it("opens live turns and inspects shipping without resuming a past chat", async 
   expect(onOpenChat).not.toHaveBeenCalled();
   await expect.element(screen.getByText("Verify rollout")).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Turns for release" }));
-  await userEvent.click(screen.getByRole("button", { name: /^Turn #1 execute/ }));
+  await userEvent.click(screen.getByRole("button", { name: /^Build, turn 1/ }));
   expect(onOpenChat).toHaveBeenCalledExactlyOnceWith({ environmentId, threadId: "thread-1" });
   await userEvent.click(screen.getByRole("button", { name: raised.title, exact: true }));
   expect(onOpenChat).toHaveBeenLastCalledWith({ environmentId, threadId: "thread-2" });
@@ -877,7 +884,7 @@ it("opens live turns and inspects shipping without resuming a past chat", async 
   });
 });
 
-it("separates Needs You, My Crafts and active work and filters by owner", async () => {
+it("separates decisions, owned and autonomous work and filters by owner", async () => {
   const data = graph(
     [
       raised,
@@ -918,9 +925,9 @@ it("separates Needs You, My Crafts and active work and filters by owner", async 
     </div>,
   );
 
-  const needsYou = screen.getByRole("group", { name: /^Needs You/ });
-  const running = screen.getByRole("group", { name: /^Active & Shipping/ });
-  const crafts = screen.getByRole("group", { name: "My Crafts" });
+  const needsYou = screen.getByRole("group", { name: /^Needs you/ });
+  const running = screen.getByRole("group", { name: "Autonomous, live" });
+  const crafts = screen.getByRole("group", { name: "Owned by you" });
   expect(
     needsYou
       .getByRole("article")
@@ -940,7 +947,7 @@ it("separates Needs You, My Crafts and active work and filters by owner", async 
     .element(crafts.getByRole("button", { name: "Add Decide the pricing page to the lineup" }))
     .toBeVisible();
 
-  await userEvent.click(screen.getByRole("button", { name: /^Escalated\s*1$/ }));
+  await userEvent.click(screen.getByRole("button", { name: /^Needs you\s*1$/ }));
   expect(change).toHaveBeenLastCalledWith({ ...filter, owner: "escalated" });
   await userEvent.click(screen.getByRole("button", { name: /^Repair\s*2$/ }));
   expect(change).toHaveBeenLastCalledWith({ ...filter, lane: "repair" });
@@ -981,17 +988,21 @@ it("folds healthy dependency waits into the queue and reveals them on click, sel
       screen.container.querySelector<HTMLElement>(`[data-board-group="${name}"]`)!,
       "[data-task-card]",
     );
-  const toggle = screen.getByRole("button", { name: /^Waiting on dependencies/ });
+  const toggle = page
+    .elementLocator(screen.container.querySelector('[data-board-group="auto"]')!)
+    .getByRole("button", { name: /^Waiting on dependencies/ });
   await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect.element(toggle).toHaveTextContent("Waiting on dependencies2");
+  await expect.element(toggle).toHaveTextContent("Waiting on dependencies1");
   expect(group("needs_you")).toEqual(["raised", "mess"]);
   expect(group("crafts")).toEqual(["mine"]);
   expect(group("active")).not.toContain("phase-2");
   expect(group("auto")).toEqual(["queued"]);
-  await expect.element(screen.getByRole("button", { name: /^Queue & Backlog/ })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: /^Autonomous, queued/ })).toBeVisible();
 
   await userEvent.click(toggle);
-  expect(group("auto")).toEqual(["queued", "phase-2", "phase-3"]);
+  expect(group("auto")).toEqual(["queued", "phase-2"]);
+  // A person's own task waits under their work, not in the Factory's queue.
+  expect(screen.container.querySelector('[data-waiting-toggle="crafts"]')).not.toBeNull();
   const badge = screen.container.querySelector(
     '[data-task-card="phase-2"] [data-dependency-wait="1"]',
   );
@@ -1000,10 +1011,10 @@ it("folds healthy dependency waits into the queue and reveals them on click, sel
   expect(group("auto")).toEqual(["queued"]);
 
   // Following a link opens the fold, and the person can still close it.
-  await screen.rerender(list("phase-3"));
+  await screen.rerender(list("phase-2"));
   await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
   expect(screen.container.querySelector("[data-selected]")?.getAttribute("data-task-card")).toBe(
-    "phase-3",
+    "phase-2",
   );
   await userEvent.click(toggle);
   await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
@@ -1049,7 +1060,7 @@ it("restores section choices across remounts, reveals search matches and reopens
     );
   };
   await using screen = await render(list());
-  const needs = () => screen.getByRole("button", { name: /^Needs You/ });
+  const needs = () => screen.getByRole("button", { name: /^Needs you/ });
   const done = () => screen.getByRole("button", { name: /^Done/ });
   await expect.element(done()).toHaveAttribute("aria-expanded", "false");
   await userEvent.click(needs());
@@ -1257,14 +1268,14 @@ it("ranks search results by relevance and shows each task's state, the matched w
   expect(brief.textContent).toBe("Brief: Follow the rollout checklist before merging.");
   expect(marked(brief)).toBe("rollout checklist");
   expect(marked(card("tidy").querySelector("bdi"))).toBe("");
-  expect(card("tidy").querySelector("[data-search-state]")!.textContent).toBe("My Crafts");
+  expect(card("tidy").querySelector("[data-search-state]")!.textContent).toBe("Owned by you");
 
   await screen.rerender(list("hand over"));
   await vi.waitFor(() => expect(cards(screen.container)).toEqual(["raised"]));
   const question = card("raised").querySelector('[data-search-hint="humanQuestion"]')!;
   expect(question.textContent).toBe("Question: Tests fail on main. Retry or hand over?");
   expect(marked(question)).toBe("hand over");
-  expect(card("raised").querySelector("[data-search-state]")!.textContent).toBe("Needs You");
+  expect(card("raised").querySelector("[data-search-state]")!.textContent).toBe("Needs you");
 });
 
 it("lists tasks found by their chat under Matched in chat and opens the chat at the matched message", async () => {
@@ -1555,7 +1566,7 @@ it("names the live delivery phase on every surface and turns a paused release am
     title: "Hold the rollout",
     delivery: { phase: "release_paused", releasePauseReason: ` ${pauseReason} ` },
   });
-  // A human-owned shipping task lands in My Crafts, not Active & Shipping.
+  // A human-owned shipping task stays under Owned by you.
   const craftPaused = task("craft-paused", {
     ...shipped,
     autonomy: "human",
@@ -1620,10 +1631,10 @@ it("names the live delivery phase on every surface and turns a paused release am
     const within = `[data-surface="${surface}"]`;
     const live = shown(within, "merge_queue");
     expect(live.textContent).toBe("Shipping · Merge Queue");
-    expect(live.className).not.toContain("text-warning-foreground");
+    expect(live.className).not.toContain("text-status-attention");
     const stopped = shown(within, "release_paused");
     expect(stopped.textContent).toBe("Shipping · Release Paused");
-    expect(stopped.className).toContain("text-warning-foreground");
+    expect(stopped.className).toContain("text-status-attention");
     expect(stopped.querySelector("svg")).not.toBeNull();
     // The reason is trimmed, and each surface carries it for a pointer to read.
     expect(stopped.getAttribute("data-pause-reason") ?? stopped.title).toBe(pauseReason);
@@ -1651,13 +1662,13 @@ it("names the live delivery phase on every surface and turns a paused release am
   expect(result("paused").textContent).toBe("Shipping · Release Paused");
   expect(result("paused").getAttribute("data-delivery-phase")).toBe("release_paused");
   expect(result("paused").getAttribute("data-pause-reason")).toBe(pauseReason);
-  expect(result("paused").className).toContain("text-warning-foreground");
-  // My Crafts search rows also show live paused delivery status instead of hiding behind the group name.
+  expect(result("paused").className).toContain("text-status-attention");
+  // Owned rows in search also show live paused delivery status instead of hiding behind the group name.
   expect(result("craft-paused").getAttribute("data-search-state")).toBe("crafts");
   expect(result("craft-paused").textContent).toBe("Shipping · Release Paused");
   expect(result("craft-paused").getAttribute("data-delivery-phase")).toBe("release_paused");
   expect(result("craft-paused").getAttribute("data-pause-reason")).toBe(pauseReason);
-  expect(result("craft-paused").className).toContain("text-warning-foreground");
+  expect(result("craft-paused").className).toContain("text-status-attention");
 
   await userEvent.hover(shown('[data-surface="badge"]', "release_paused"));
   await expect.element(page.getByText(pauseReason)).toBeVisible();
@@ -1688,11 +1699,11 @@ it("walks a release through five milestones with its pull request, time in stage
   const step = (key: string) => screen.container.querySelector(`[data-pipeline-step="${key}"]`)!;
   await expect.element(screen.getByRole("list", { name: "Release milestones" })).toBeVisible();
   expect(items().map((item) => item.textContent)).toEqual([
-    "ReviewCompleted",
-    "CI / MQ",
-    "Merged",
-    "Dev live",
-    "Prod liveTarget",
+    "Reviewcompleted",
+    "CI / MQactive",
+    "Mergedpending",
+    "Dev livepending",
+    "Prod livependingtarget",
   ]);
   expect(statuses()).toEqual([
     ["review", "completed"],
@@ -1776,7 +1787,7 @@ it("walks a release through five milestones with its pull request, time in stage
     "paused",
   ]);
   expect(step("prod_live").getAttribute("aria-current")).toBe("step");
-  expect(step("prod_live").textContent).toBe("Prod livePausedTarget");
+  expect(step("prod_live").textContent).toBe("Prod livepausedtarget");
   expect(screen.container.querySelector("[data-release-paused]")!.textContent).toBe(
     "Release paused" + pauseReason,
   );

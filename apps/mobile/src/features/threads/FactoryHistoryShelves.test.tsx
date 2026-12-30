@@ -192,7 +192,7 @@ it("lists each task with its pill and opens its chat, or its Factory page withou
   expect(onOpenThread).toHaveBeenCalledWith(
     expect.objectContaining({ environmentId: laptop, threadId }),
   );
-  await press(`Task b, Waiting, ${WHEN}`);
+  await press(`Task b, Needs you, ${WHEN}`);
   expect(navigate).toHaveBeenCalledWith("TaskGraph", {
     environmentId: factory,
     nodeId: "b",

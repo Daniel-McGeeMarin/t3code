@@ -13,15 +13,18 @@ import {
 import type { FactoryGraphResponse } from "@t3tools/contracts/factory";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { useFactoryLineup } from "../../../hooks/useFactoryRoster";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useStableCallback } from "../../../hooks/useStableCallback";
 import { Button } from "../../ui/button";
+import { cn } from "../../../lib/utils";
+import { incidentTheme } from "../../watch/incidentLook";
 import { TaskDialog, type Creation, type GraphCommands } from "../GraphControls";
 import { TaskInspector } from "../TaskInspector";
 import { useClusterLink } from "../useClusterLink";
 import { FilterBar, GraphHeader } from "./Controls";
-import { DailyDigestPanel } from "./DailyDigestPanel";
+import { DailyDigestPanel, type ReportWindow } from "./DailyDigestPanel";
 import { matchesBoard } from "./factory";
+import { FactoryOverview } from "./FactoryOverview";
 import { FleetBanner } from "./FleetBanner";
 import { openFactorySearchResult, useSearchCursor } from "./FactorySearchMatch";
 import { FounderOverrideList } from "./FounderOverrides";
@@ -55,7 +58,12 @@ export interface AstraGraphViewProps {
   readonly onClose: () => void;
   /** The server's answer to the search box: chat and ledger hits beside the tasks themselves. */
   readonly searchState?: FactorySearchState;
+  /** Paging for the task list, under it and nowhere else. */
+  readonly pages?: ReactNode;
 }
+
+/** The three ways to read the Factory: at a glance, task by task, and what it finished. */
+export type FactoryView = "overview" | "board" | "digest";
 
 export function AstraGraphView(props: AstraGraphViewProps) {
   const { data, index, selected, commands, lineup, onOpenChat, onPick, onClose, readOnly } = props;
@@ -70,8 +78,9 @@ export function AstraGraphView(props: AstraGraphViewProps) {
   const [filter, setFilter] = useState<AstraFilter>(() =>
     task ? revealFilter(listTask(task), index, initialGraphFilter) : initialGraphFilter,
   );
-  // The digest covers the whole Factory, so anything that narrows or picks a task leaves it.
-  const [view, setView] = useState<"board" | "digest">("board");
+  // The overview and the report cover the whole Factory, so anything that narrows them opens the list.
+  const [view, setView] = useState<FactoryView>(selected ? "board" : "overview");
+  const [windowHours, setWindowHours] = useState<ReportWindow>(24);
   useClusterLink(filter, (next) => {
     setFilter(next);
     setView("board");
@@ -89,15 +98,16 @@ export function AstraGraphView(props: AstraGraphViewProps) {
   );
   if (revealed !== selected) {
     setRevealed(selected);
-    if (selected) setView("board");
+    // The overview keeps its place beside the inspector. The report gives way to the task.
+    if (selected && view === "digest") setView("board");
     // A task the list already shows needs nothing revealed, such as one found by its chat alone.
     if (task && !flow.entries.has(task.id)) {
       // A picked task always shows. Drop whichever narrowing filter would hide it.
-      const shown: AstraFilter = revealFilter(listTask(task), index, filter);
+      const wide: AstraFilter = revealFilter(listTask(task), index, filter);
       const late = filter.deadline && deadlineKind(task, Date.parse(now)) !== filter.deadline;
-      const hidden = shown.domainScope !== "factory" || !matchesBoard(task, shown);
+      const hidden = wide.domainScope !== "factory" || !matchesBoard(task, wide);
       const next =
-        hidden && (shown.owner || shown.lane) ? { ...shown, owner: null, lane: null } : shown;
+        hidden && (wide.owner || wide.lane) ? { ...wide, owner: null, lane: null } : wide;
       if (late) setFilter({ ...next, deadline: null });
       else if (next !== filter) setFilter(next);
     }
@@ -123,10 +133,12 @@ export function AstraGraphView(props: AstraGraphViewProps) {
     setFilter(next);
     setView("board");
   };
-  const digestOpen = view === "digest" && filter.domainScope === "factory";
-  const toggleDigest = () => {
+  // Personal work has neither a report nor agents to watch.
+  const shown = filter.domainScope === "factory" ? view : "board";
+  const show = (next: FactoryView) => {
     if (selected) pick();
-    setView(digestOpen ? "board" : "digest");
+    if (next !== "board") setFilter(initialGraphFilter);
+    setView(next);
   };
   const reset = () => change(unnarrowed(filter));
   // The search box drives the ranked list: Enter opens the result the arrow keys rest on.
@@ -157,8 +169,11 @@ export function AstraGraphView(props: AstraGraphViewProps) {
     });
   return (
     <div
-      className="flex min-h-0 min-w-0 flex-1 flex-col text-foreground"
-      data-graph-view=""
+      className={cn(
+        incidentTheme,
+        "flex min-h-0 min-w-0 flex-1 flex-col bg-(--incident-ground) text-foreground",
+      )}
+      data-graph-view={shown}
       onKeyDown={(event) => {
         if (
           event.key !== "Escape" ||
@@ -176,8 +191,8 @@ export function AstraGraphView(props: AstraGraphViewProps) {
           return;
         event.stopPropagation();
         if (selected) dismiss("escape");
-        else if (digestOpen) setView("board");
         else if (isNarrowed(filter)) reset();
+        else if (shown !== "overview" && filter.domainScope === "factory") setView("overview");
         else onClose();
       }}
     >
@@ -187,13 +202,13 @@ export function AstraGraphView(props: AstraGraphViewProps) {
         flow={flow}
         change={change}
         create={() => create({ kind: "create", domain: filter.domainScope })}
-        digestOpen={digestOpen}
-        toggleDigest={toggleDigest}
+        view={shown}
+        show={show}
         addToLineup={toggleLineup}
         onSearchMove={cursor.move}
         onSearchOpen={openResult}
       />
-      {!digestOpen && <FilterBar flow={flow} filter={filter} change={change} />}
+      {shown === "board" && <FilterBar flow={flow} filter={filter} change={change} />}
       {filter.domainScope === "factory" && (
         <>
           <FleetBanner
@@ -214,17 +229,26 @@ export function AstraGraphView(props: AstraGraphViewProps) {
             busy={commands.busy}
             readOnly={readOnly}
             onResolve={resolveOverride}
-            className="max-h-[40%] shrink-0 overflow-y-auto border-b border-warning/30 px-4 py-2 [&>li]:max-w-2xl"
+            className="max-h-[40%] shrink-0 overflow-y-auto border-b border-(--incident-line) px-4 py-2 [&>li]:max-w-2xl"
           />
         </>
       )}
       <div className="@container/graph relative flex min-h-0 flex-1">
-        {digestOpen ? (
+        {shown === "overview" ? (
+          <FactoryOverview
+            graph={graph}
+            flow={flow}
+            addToLineup={toggleLineup}
+            windowHours={windowHours}
+            setWindowHours={setWindowHours}
+            onFullReport={() => show("digest")}
+            onBoard={(owner) => change({ ...initialGraphFilter, owner })}
+          />
+        ) : shown === "digest" ? (
           <DailyDigestPanel
-            environmentId={data.environmentId}
-            onOpenChat={onOpenChat}
-            onAskManager={props.onAskManager}
-            askManagerDisabled={props.askManagerDisabled}
+            windowHours={windowHours}
+            setWindowHours={setWindowHours}
+            graph={graph}
           />
         ) : (
           <FactoryList
@@ -272,6 +296,7 @@ export function AstraGraphView(props: AstraGraphViewProps) {
           </div>
         )}
       </div>
+      {shown === "board" ? props.pages : null}
       {creation && (
         <TaskDialog
           creation={creation}

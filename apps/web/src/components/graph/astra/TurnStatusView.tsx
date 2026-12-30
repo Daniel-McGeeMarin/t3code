@@ -6,19 +6,11 @@ import {
   isReleasePaused,
   releasePauseReason,
   remainingMs,
-  type DeliveryPipelineStep,
 } from "@t3tools/client-runtime/state/factory-board";
 import { focusTime } from "@t3tools/client-runtime/state/focus";
 import { landmark, type GraphIndex, type Task } from "@t3tools/client-runtime/state/task-graph";
 import { watchClock } from "@t3tools/client-runtime/state/war-room";
-import {
-  CheckIcon,
-  CircleXIcon,
-  ExternalLinkIcon,
-  FlagIcon,
-  MoonIcon,
-  TriangleAlertIcon,
-} from "lucide-react";
+import { CircleXIcon, ExternalLinkIcon, MoonIcon, TriangleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { useNowSecond } from "../../../hooks/useNowSecond";
 import { cn } from "../../../lib/utils";
@@ -27,36 +19,44 @@ import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import type { GraphCommands } from "../GraphControls";
 import { TaskMarkdown } from "../TaskMarkdown";
 import { EvictTurn, ReopenTurn, WakeButton } from "./FactoryControls";
+import { incidentTheme } from "../../watch/incidentLook";
+import { StageRail } from "../../watch/StageRail";
 import { RunStateBadge, StarterMeta, WaitFor } from "./TaskRun";
 
-const stepTone: Record<DeliveryPipelineStep["status"], string> = {
-  completed: "border-success text-success-foreground",
-  active: "border-cluster-sky font-medium text-cluster-sky",
-  paused: "border-warning font-medium text-warning-foreground",
-  pending: "border-border text-muted-foreground",
-};
-const stepSpoken: Partial<Record<DeliveryPipelineStep["status"], string>> = {
-  completed: "Completed",
-  paused: "Paused",
-};
 const externalLink =
   "inline-flex min-w-0 items-center gap-1 rounded-sm underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
-function StepMark({ step }: { step: DeliveryPipelineStep }) {
-  switch (step.status) {
-    case "completed":
-      return <CheckIcon aria-hidden className="size-3 shrink-0" />;
-    case "paused":
-      return <TriangleAlertIcon aria-hidden className="size-3 shrink-0" />;
-    case "active":
-      return (
-        <span aria-hidden className="flex size-3 shrink-0 items-center justify-center">
-          <span className="size-1.5 rounded-full bg-current" />
-        </span>
-      );
-    case "pending":
-      return step.target ? <FlagIcon aria-hidden className="size-3 shrink-0" /> : null;
-  }
+/** Review to production as one rail, the same one the War Room draws for a fix. */
+export function DeliveryRail({
+  task,
+  detail = true,
+  className,
+}: {
+  /** Names the step inside a stage. Off where a line above already says it. */
+  detail?: boolean;
+  task: Parameters<typeof deliveryPipelineSteps>[0];
+  className?: string;
+}) {
+  const steps = deliveryPipelineSteps(task);
+  return (
+    <StageRail
+      label="Release milestones"
+      className={cn(incidentTheme, className)}
+      steps={steps.map((step) => ({
+        key: step.key,
+        label: step.label,
+        state: step.status,
+        detail: detail && step.status === "active" ? step.detail : undefined,
+        target: step.target,
+        faint: step.status === "pending" && step.beyondTarget,
+      }))}
+      itemProps={({ key, state, target }) => ({
+        "data-pipeline-step": key,
+        "data-step-status": state,
+        "data-step-target": target ? "" : undefined,
+      })}
+    />
+  );
 }
 
 /** How long the release has sat in its stage. It ticks alone so the panel around it does not. */
@@ -80,11 +80,6 @@ function ReleaseProgress({ node, children }: { node: Task; children: ReactNode }
   const pr = deliveryPrLink(node);
   const paused = isReleasePaused(node);
   const failed = delivery?.failedChecks ?? [];
-  const steps = deliveryPipelineSteps(node);
-  // A paused release marks the paused step as current so aria-current stays unique.
-  const currentStep =
-    steps.find((step) => step.status === "paused") ??
-    steps.find((step) => step.status === "active");
   return (
     <section
       data-turn-status={node.state}
@@ -92,8 +87,9 @@ function ReleaseProgress({ node, children }: { node: Task; children: ReactNode }
       className="space-y-3 border-y border-border/70 py-4"
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-        <h3 className="font-medium">Release progress</h3>
-        <RunStateBadge task={node} />
+        <h3 className="font-medium">Delivery</h3>
+        {/* A paused release is explained below, once. */}
+        {paused ? null : <RunStateBadge task={node} />}
         {(pr || delivery?.stageEnteredAt) && (
           <span className="ms-auto flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
             {delivery?.stageEnteredAt && <StageElapsed at={delivery.stageEnteredAt} />}
@@ -112,52 +108,19 @@ function ReleaseProgress({ node, children }: { node: Task; children: ReactNode }
           </span>
         )}
       </div>
-      <ol aria-label="Release milestones" className="flex gap-1.5 text-xs">
-        {steps.map((step) => {
-          const pending = step.status === "pending";
-          return (
-            <li
-              key={step.key}
-              data-pipeline-step={step.key}
-              data-step-status={step.status}
-              data-step-target={step.target ? "" : undefined}
-              aria-current={step === currentStep ? "step" : undefined}
-              className={cn(
-                "flex min-w-0 flex-1 flex-col gap-0.5 border-t-2 pt-2",
-                stepTone[step.status],
-                pending && step.target && "text-foreground/85",
-                pending && step.beyondTarget && "opacity-50",
-              )}
-            >
-              <span className="flex min-w-0 items-center gap-1">
-                <StepMark step={step} />
-                <span className="truncate">{step.label}</span>
-                {stepSpoken[step.status] && (
-                  <span className="sr-only">{stepSpoken[step.status]}</span>
-                )}
-                {step.target && <span className="sr-only">Target</span>}
-              </span>
-              {step.status === "active" && step.detail && (
-                <span data-step-detail="" className="truncate text-2xs font-normal opacity-80">
-                  {step.detail}
-                </span>
-              )}
-            </li>
-          );
-        })}
-      </ol>
+      <DeliveryRail task={node} />
       {paused && (
         <section
           data-release-paused=""
           aria-label="Release paused"
-          className="flex min-w-0 items-start gap-2 rounded-lg border border-warning/35 bg-warning/8 p-3 text-xs"
+          className="flex min-w-0 items-start gap-2 rounded-lg border border-status-attention/40 p-3 text-xs"
         >
           <TriangleAlertIcon
             aria-hidden
-            className="mt-px size-3.5 shrink-0 text-warning-foreground"
+            className="mt-px size-3.5 shrink-0 text-status-attention"
           />
           <div className="min-w-0 space-y-0.5">
-            <h4 className="font-semibold text-warning-foreground">Release paused</h4>
+            <h4 className="font-semibold text-status-attention">Release paused</h4>
             <p dir="auto" className="wrap-anywhere text-foreground/85">
               {releasePauseReason(node) ?? "Release promotion is currently paused."}
             </p>

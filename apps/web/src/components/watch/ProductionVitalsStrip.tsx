@@ -38,7 +38,7 @@ function ReportAge({ observedAt, clock }: { observedAt: string | null; clock: In
   return <span className="tabular-nums">{observedAt ? `Updated ${age}` : age}</span>;
 }
 
-function Vital({
+export function Vital({
   id,
   label,
   tone = "neutral",

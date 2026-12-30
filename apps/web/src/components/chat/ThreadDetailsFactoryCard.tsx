@@ -13,7 +13,23 @@ import {
 } from "@t3tools/client-runtime/state/focus";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useGraphCommands } from "../graph/useGraphCommands";
-import { FactoryThreadStatus, NewTurnButton } from "../graph/astra/FactoryControls";
+import {
+  FactoryThreadStatus,
+  NeedsYouCard,
+  NewTurnButton,
+  OwnerPanel,
+  ProgressLine,
+  ReopenTurn,
+  WakeButton,
+} from "../graph/astra/FactoryControls";
+import { autonomyOf, ownership } from "../graph/astra/factory";
+import { DeliveryRail } from "../graph/astra/TurnStatusView";
+import { TaskAgentGraph } from "../graph/AgentGraph";
+import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
+import { incidentTheme } from "../watch/incidentLook";
+import { cn } from "../../lib/utils";
+import { taskNeighbors } from "@t3tools/client-runtime/state/factory-agent-graph";
+import { deliveryPrLink } from "@t3tools/client-runtime/state/factory-board";
 import { useEnvironmentScope } from "../../state/session";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -24,7 +40,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { useState, type ReactNode } from "react";
-import { CheckIcon, GitForkIcon, PlusIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { CheckIcon, PlusIcon, RefreshCwIcon, WorkflowIcon, XIcon } from "lucide-react";
 
 import {
   factoryRosterLabels,
@@ -36,7 +52,7 @@ import { useQuietThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { RunStateBadge, TurnsBadge, TurnTimeline } from "../graph/astra/TaskRun";
+import { TurnsBadge } from "../graph/astra/TaskRun";
 import { TurnPillBar, factoryTaskSearch } from "../watch/TurnPillBar";
 import { TaskPriorityPill } from "../graph/TaskPriorityPill";
 import { Button } from "../ui/button";
@@ -151,7 +167,13 @@ export function FactoryChatTurns({ threadRef }: { threadRef: ScopedThreadRef }) 
   );
 }
 
-/** Compact Factory task controls placed at the top of the right-hand thread details card. */
+const actionLink =
+  "inline-flex h-6 items-center gap-1.5 rounded-(--control-radius) border border-input bg-popover px-1.75 text-xs font-medium tabular-nums outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset dark:bg-input/32";
+
+/**
+ * The task behind this chat, at the top of the thread details card: who has it, what is
+ * happening, the answer it waits for, and every agent on it one press away.
+ */
 export function ThreadDetailsFactoryCard({
   threadRef,
   regenerateButton,
@@ -189,14 +211,34 @@ export function ThreadDetailsFactoryCard({
     focusPriority(node?.effectivePriority ?? link?.priority),
     link?.errand,
   );
+  const factoryTask = task && link?.domain !== "personal" ? task : null;
+  const owned = node ?? (factoryTask && "autoStart" in factoryTask ? factoryTask : null);
+  const owner = node
+    ? ownership(node)
+    : factoryTask?.state === "waiting_human"
+      ? "escalated"
+      : owned && autonomyOf(owned) === "auto"
+        ? "auto"
+        : "human";
+  const links = node
+    ? taskNeighbors(node, (id) => allNodes.find((entry) => entry.id === id))
+    : { upstream: [], downstream: [] };
+  const pr = factoryTask ? deliveryPrLink(factoryTask) : null;
+  const hasAgents =
+    !!factoryTask?.turns?.length ||
+    !!factoryTask?.activeAgent ||
+    links.upstream.length > 0 ||
+    links.downstream.length > 0;
 
-  const openInFactory = () => {
+  const openTask = (id: string | undefined) =>
     void navigate({
       to: "/graph",
-      search: nodeId ? factoryTaskSearch(graphEnvId, nodeId) : {},
+      search: id ? factoryTaskSearch(graphEnvId, id) : {},
       state: { graphReturnOnEscape: true },
     });
-  };
+  const openInFactory = () => openTask(nodeId);
+  const openChat = (ref: ScopedThreadRef) =>
+    void navigate({ to: "/$environmentId/$threadId", params: ref });
 
   const handleDone = async () => {
     if (completed) {
@@ -218,40 +260,39 @@ export function ThreadDetailsFactoryCard({
   return (
     <div
       data-thread-details-block="factory"
-      className="flex flex-col gap-2 border-b border-border/60 px-2.5 py-2.5"
+      className={cn(incidentTheme, "flex flex-col gap-2.5 border-b border-border/60 px-2.5 py-2.5")}
     >
-      <div className="flex min-w-0 items-center gap-1.5">
-        {nodeId ? <TaskPriorityPill tag={priorityTag} /> : null}
-        <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{title}</span>
-        <Button type="button" size="xs" variant="ghost-muted" onClick={openInFactory}>
-          <GitForkIcon />
-          <span>Factory</span>
-        </Button>
-      </div>
-      <div className="flex min-w-0 flex-wrap items-center gap-1">
-        <TurnPillBar task={task ?? {}} environmentId={graphEnvId} current={threadRef} />
-        {task?.state &&
-        !["running", "waiting_human", "waiting_release", "done", "parked"].includes(task.state) ? (
-          <RunStateBadge task={task} />
+      <div className="flex min-w-0 items-start gap-1.5">
+        {nodeId ? (
+          <span className="mt-0.5 flex shrink-0">
+            <TaskPriorityPill tag={priorityTag} />
+          </span>
         ) : null}
-        {task ? <TurnsBadge task={task} /> : null}
+        <h3
+          dir="auto"
+          className="line-clamp-2 min-w-0 flex-1 text-sm/5 font-semibold wrap-anywhere text-foreground"
+        >
+          {title}
+        </h3>
       </div>
-      {task && link?.domain !== "personal" ? (
-        <FactoryThreadStatus
-          scopeKey={scopedThreadKey(threadRef)}
-          task={task}
+      {factoryTask && owned ? (
+        <OwnerPanel
+          dense
+          node={owned}
+          owner={owner}
           commands={commands}
+          editable={!completed && node?.kind !== "incident"}
         />
       ) : null}
-      {task?.turns?.length ? (
-        // Each turn can run in a chat of its own. This is the way between them.
-        <TurnTimeline
-          task={task}
-          environmentId={graphEnvId}
-          current={threadRef}
-          className="-mx-1.5 max-h-60 overflow-y-auto"
-          onOpen={(ref) => void navigate({ to: "/$environmentId/$threadId", params: ref })}
-        />
+      {factoryTask?.state ? (
+        <ProgressLine task={factoryTask} blockers={links.upstream.length} />
+      ) : null}
+      {factoryTask ? <TurnsBadge task={factoryTask} className="self-start" /> : null}
+      {factoryTask?.state === "waiting_human" ? (
+        <NeedsYouCard node={factoryTask} commands={commands} collapsible />
+      ) : null}
+      {factoryTask?.state === "waiting_release" && !factoryTask.waitOnTasks?.length ? (
+        <DeliveryRail task={factoryTask} detail={false} className="py-0.5" />
       ) : null}
       {children.length > 0 ? (
         <div className="text-2xs tabular-nums text-muted-foreground">
@@ -303,8 +344,36 @@ export function ThreadDetailsFactoryCard({
             }
           />
         ) : null}
+        {factoryTask?.state === "sleeping" ? (
+          <WakeButton node={{ ...factoryTask, state: "sleeping" }} commands={commands} size="xs" />
+        ) : null}
+        {factoryTask?.state === "parked" ? (
+          <ReopenTurn node={{ id: factoryTask.id, state: "parked" }} commands={commands} />
+        ) : null}
+        {pr ? (
+          <a href={pr.url} target="_blank" rel="noopener noreferrer" className={actionLink}>
+            <PullRequestGlyph.pullRequest aria-hidden className="size-3.5" />
+            {pr.number === null ? "Pull request" : `PR #${pr.number}`}
+          </a>
+        ) : null}
+        <Button type="button" size="xs" variant="ghost-muted" onClick={openInFactory}>
+          <WorkflowIcon />
+          <span>{factoryRosterLabels.openInFactory}</span>
+        </Button>
         {regenerateButton}
       </div>
+      {factoryTask && hasAgents ? (
+        <TaskAgentGraph
+          dense
+          task={factoryTask}
+          environmentId={graphEnvId}
+          upstream={links.upstream}
+          downstream={links.downstream}
+          chat={threadRef}
+          onOpenChat={openChat}
+          onPickTask={openTask}
+        />
+      ) : null}
     </div>
   );
 }

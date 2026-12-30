@@ -1,3 +1,5 @@
+import { isReleasePaused } from "@t3tools/client-runtime/state/factory-board";
+import { taskNeighbors } from "@t3tools/client-runtime/state/factory-agent-graph";
 import { focusTime, rosterHasOpenSlot, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
   graphSubject,
@@ -54,18 +56,21 @@ import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
-import { randomUUID } from "../../lib/utils";
-import { FactoryProgress, OwnershipPill, Phase, TaskIcon, OwnerPill } from "./GraphPrimitives";
+import { cn, randomUUID } from "../../lib/utils";
+import { incidentTheme } from "../watch/incidentLook";
+import { TaskAgentGraph } from "./AgentGraph";
+import { FactoryProgress, Phase, TaskIcon, OwnerPill } from "./GraphPrimitives";
 import { autonomyOf, ownership } from "./astra/factory";
 import {
-  AutonomyToggle,
   FactoryMeta,
   NeedsYouCard,
   NewTurnButton,
+  OwnerPanel,
+  ProgressLine,
   ReopenTurn,
 } from "./astra/FactoryControls";
 import { FounderOverrideList } from "./astra/FounderOverrides";
-import { TurnHistory, TurnsBadge, TurnProgressBar } from "./astra/TaskRun";
+import { TurnsBadge } from "./astra/TaskRun";
 import { TurnStatusView } from "./astra/TurnStatusView";
 import { taskBlockers } from "./astra/flow";
 import {
@@ -573,7 +578,7 @@ function Relationships({
                 onChoose={(n) => change("link", { from: n.id, to: node.id, kind: "blocks" })}
               />
               <TaskPicker
-                label={gt`Blocks`}
+                label={gt`Unlocks`}
                 items={alternatives.filter(
                   (n) => !outgoing.some((e) => e.to === n.id && e.kind === "blocks"),
                 )}
@@ -638,6 +643,7 @@ export function TaskInspector({
   const closeButton = useRef<HTMLButtonElement>(null);
   const [reporting, setReporting] = useState(false);
   const { busy, environmentId } = commands;
+  const domain = taskDomain(node);
   const owner = teammate(node, index);
   const readOnly = commands.readOnly || !!owner;
   const done = taskBand(node) === "completed";
@@ -646,6 +652,13 @@ export function TaskInspector({
   const factory = linkedFactoryProgress(node, index);
   const dependencies = taskBlockers(node, index, nesting);
   const blockers = dependencies.length;
+  const links = taskNeighbors(node, (id) => index.tasks.get(id), dependencies);
+  const hasAgents =
+    domain === "factory" &&
+    (!!node.turns?.length ||
+      !!node.activeAgent ||
+      (node.turnsTotal ?? 0) > 0 ||
+      (!!node.state && links.upstream.length + links.downstream.length > 0));
   const preparing = node.state === "unstarted" || node.state === "ready";
   const subtasks = nesting.subtasks.get(node.id) ?? [];
   // An unstarted subtask of a task with a chat can go to that chat instead of a new agent.
@@ -659,7 +672,6 @@ export function TaskInspector({
   ) => void commands.submit({ ...graphSubject(environmentId, node), action });
   const crammed = Boolean(node.crammedAt);
   const queued = Boolean(node.queueTopAt);
-  const domain = taskDomain(node);
   // Who runs a task is a Factory question. An incident is run from the War Room.
   const owned = ownership(node);
   const canSetAutonomy = !readOnly && !done && node.kind !== "incident" && domain === "factory";
@@ -697,7 +709,10 @@ export function TaskInspector({
     <aside
       aria-label={gt`Task inspector`}
       data-task-inspector=""
-      className="absolute bg-background inset-y-0 right-0 z-10 flex w-full min-w-0 flex-col border-l border-border/80 shadow-xl transition-[opacity,translate] duration-200 ease-out starting:translate-x-5 starting:opacity-0 motion-reduce:transition-none @3xl/graph:relative @3xl/graph:w-[min(45%,480px)] @3xl/graph:shrink-0 @3xl/graph:shadow-none"
+      className={cn(
+        incidentTheme,
+        "absolute bg-(--incident-ground) inset-y-0 right-0 z-10 flex w-full min-w-0 flex-col border-l border-border/80 shadow-xl transition-[opacity,translate] duration-200 ease-out starting:translate-x-5 starting:opacity-0 motion-reduce:transition-none @3xl/graph:relative @3xl/graph:w-[min(45%,480px)] @3xl/graph:shrink-0 @3xl/graph:shadow-none",
+      )}
       onKeyDown={(e) => {
         if (e.key === "Escape" && !e.defaultPrevented) {
           e.stopPropagation();
@@ -716,17 +731,16 @@ export function TaskInspector({
             /
           </span>
           <span>{node.priority.toUpperCase()}</span>
-          <span aria-hidden className="text-border">
-            /
-          </span>
-          {canSetAutonomy ? (
-            <AutonomyToggle node={node} commands={commands} />
-          ) : domain === "factory" && !owner ? (
-            <OwnershipPill owner={autonomyOf(node)} />
-          ) : (
-            <span className="truncate rounded-full bg-foreground/5 px-2 py-0.5 text-2xs">
-              {node.mode === "ship" ? gt`Auto-ship` : gt`Review first`}
-            </span>
+          {/* A teammate's task is neither the Factory's nor the viewer's own. */}
+          {domain === "factory" && !owner ? null : (
+            <>
+              <span aria-hidden className="text-border">
+                /
+              </span>
+              <span className="truncate rounded-full bg-foreground/5 px-2 py-0.5 text-2xs">
+                {node.mode === "ship" ? gt`Auto-ship` : gt`Review first`}
+              </span>
+            </>
           )}
           {owner ? <OwnerPill owner={owner} /> : null}
         </div>
@@ -762,7 +776,6 @@ export function TaskInspector({
           ) : null}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             {!node.state && <Phase node={node} blockers={blockers} />}
-            {owned === "escalated" ? <OwnershipPill owner="escalated" /> : null}
             <TurnsBadge task={node} />
             <FactoryMeta node={node} />
 
@@ -780,8 +793,17 @@ export function TaskInspector({
               <span>{gt`Due ${{ time: focusTime(node.deadlineAt, true) }}`}</span>
             ) : null}
           </div>
-          <TurnProgressBar task={node} className="pt-1" />
         </div>
+        {domain === "factory" ? (
+          <div className="space-y-3">
+            {owner ? null : (
+              <OwnerPanel node={node} owner={owned} commands={commands} editable={canSetAutonomy} />
+            )}
+            {node.state ? (
+              <ProgressLine task={node} blockers={blockers} detail={!isReleasePaused(node)} />
+            ) : null}
+          </div>
+        ) : null}
         {onResolveOverride ? (
           <FounderOverrideList
             overrides={overrides}
@@ -798,6 +820,24 @@ export function TaskInspector({
             onOpenChat={chat ? () => void openTurnChat(node, commands, onOpen) : undefined}
           />
         )}
+        {hasAgents ? (
+          <Section label={gt`Agents`}>
+            <TaskAgentGraph
+              dense
+              task={node}
+              environmentId={environmentId}
+              upstream={links.upstream}
+              downstream={links.downstream}
+              onOpenChat={onOpen}
+              onPickTask={onPick}
+            />
+            {(node.turnsTotal ?? 0) > 0 && !node.turns?.length ? (
+              <p className="text-xs text-muted-foreground">
+                <T>Earlier turns could not be loaded.</T>
+              </p>
+            ) : null}
+          </Section>
+        ) : null}
         <TurnStatusView
           node={node}
           commands={commands}
@@ -809,7 +849,6 @@ export function TaskInspector({
         {preparing && !readOnly && (
           <AgentControls external={false} node={node} commands={commands} agent={agent} />
         )}
-        <TurnHistory task={node} environmentId={environmentId} onOpen={(ref) => onOpen(ref)} />
         {owner ? (
           <AgentControls external node={node} commands={commands} agent={agent} />
         ) : !readOnly && !done ? (
@@ -1015,7 +1054,7 @@ export function TaskInspector({
                 onClick={() => onCreate({ kind: "attach_child", node, domain })}
               >
                 <PlusIcon />
-                <T>Add blocking child</T>
+                <T>Add prerequisite</T>
               </Button>
             ) : null}
             {!reporting ? (

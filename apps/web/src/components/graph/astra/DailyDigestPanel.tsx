@@ -1,11 +1,12 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import {
+  deliveryStageElapsed,
   formatDigestItemManagerPrompt,
   formatDigestManagerPrompt,
 } from "@t3tools/client-runtime/state/factory-board";
 import { focusTime } from "@t3tools/client-runtime/state/focus";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { landmark } from "@t3tools/client-runtime/state/task-graph";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   FactoryDigest,
   FactoryDigestFlow,
@@ -14,36 +15,60 @@ import type {
   FactoryDigestOp,
   FactoryDigestShipped,
 } from "@t3tools/contracts/factory";
-import {
-  CheckIcon,
-  CopyIcon,
-  FileTextIcon,
-  HardHatIcon,
-  MessageSquareIcon,
-  TriangleAlertIcon,
-} from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { CheckIcon, CopyIcon, FileTextIcon, HardHatIcon, TriangleAlertIcon } from "lucide-react";
+import { useState } from "react";
 import { useCopyToClipboard } from "../../../hooks/useCopyToClipboard";
 import { cn } from "../../../lib/utils";
 import { focusEnvironment } from "../../../state/focus";
 import { useEnvironmentQuery } from "../../../state/query";
 import { PullRequestGlyph } from "../../pullRequest/pullRequestIcons";
-import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { RefreshIcon } from "../../ui/refresh-icon";
+import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import { Spinner } from "../../ui/spinner";
 import { toastManager } from "../../ui/toast";
 import { Toggle, ToggleGroup } from "../../ui/toggle-group";
+import { toneText } from "../../watch/incidentLook";
+import { hasTurnChat, openTurnChat } from "../GraphControls";
+import type { AstraGraphViewProps } from "./AstraGraphView";
+import { NeedsYouCard } from "./FactoryControls";
 
 const windows = [
-  { hours: 24, label: "24h" },
-  { hours: 72, label: "72h" },
-  { hours: 168, label: "7d" },
+  { hours: 24, label: "24h", spoken: "24 hours" },
+  { hours: 72, label: "72h", spoken: "72 hours" },
+  { hours: 168, label: "7d", spoken: "7 days" },
 ] as const;
-type WindowHours = (typeof windows)[number]["hours"];
+export type ReportWindow = (typeof windows)[number]["hours"];
+export const reportWindowName = (hours: ReportWindow) =>
+  windows.find((window) => window.hours === hours)!.spoken;
 
-const messName: Record<FactoryDigestMessKind, string> = {
-  mess_report: "Mess Report",
+export function ReportWindowToggle({
+  value,
+  onChange,
+}: {
+  value: ReportWindow;
+  onChange: (hours: ReportWindow) => void;
+}) {
+  return (
+    <ToggleGroup
+      aria-label="Report window"
+      value={[String(value)]}
+      onValueChange={([next]) => {
+        const picked = windows.find(({ hours }) => String(hours) === next);
+        if (picked) onChange(picked.hours);
+      }}
+    >
+      {windows.map(({ hours, label }) => (
+        <Toggle key={hours} value={String(hours)}>
+          {label}
+        </Toggle>
+      ))}
+    </ToggleGroup>
+  );
+}
+
+export const messName: Record<FactoryDigestMessKind, string> = {
+  mess_report: "Mess report",
   release_rollback: "Release rollback",
   evict_main: "Reverted from main",
   emergency: "Emergency",
@@ -56,310 +81,397 @@ const outcomeName = (outcome: string) =>
 
 type DigestItem = FactoryDigestMess | FactoryDigestShipped | FactoryDigestOp;
 interface ItemLinks {
+  /** A summary on another page: shorter rows that say how long ago instead of when. */
+  readonly now?: number | undefined;
   readonly openChat: (threadId: ThreadId) => void;
-  readonly onAskManager: (draft: string) => void;
+  /** Absent where a report is only a summary and the full one is a press away. */
+  readonly onAskManager?: ((draft: string) => void) | undefined;
   readonly askManagerDisabled?: boolean | undefined;
 }
 
-/** Where to read more about one entry, and the way to ask about it. */
-function ItemActions({
+function PullRequestLink({ item }: { item: DigestItem }) {
+  const url = "prUrl" in item && item.prUrl?.startsWith("https://") ? item.prUrl : null;
+  if (!url) return null;
+  const number = "prNumber" in item ? item.prNumber : null;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="relative z-1 inline-flex items-center gap-1 rounded-sm font-mono underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+    >
+      <PullRequestGlyph.pullRequest aria-hidden className="size-3" />
+      {number === null ? "Pull request" : `#${number}`}
+    </a>
+  );
+}
+
+function AskManager({
   item,
-  openChat,
   onAskManager,
   askManagerDisabled = false,
-  children,
-}: ItemLinks & { item: DigestItem; children?: ReactNode }) {
-  const { threadId, title } = item;
-  const prUrl = "prUrl" in item && item.prUrl?.startsWith("https://") ? item.prUrl : null;
-  const prNumber = "prNumber" in item ? item.prNumber : null;
+}: Omit<ItemLinks, "openChat"> & { item: DigestItem }) {
+  if (!onAskManager) return null;
   return (
-    <div className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-1 text-xs text-muted-foreground">
-      {children}
-      {prUrl ? (
-        <a
-          href={prUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 underline underline-offset-2 tabular-nums hover:text-foreground"
-        >
-          <PullRequestGlyph.pullRequest aria-hidden className="size-3.5" />
-          {prNumber === null ? "Pull request" : `#${prNumber}`}
-        </a>
-      ) : null}
-      {threadId ? (
-        <button
-          type="button"
-          aria-label={`Open chat: ${title}`}
-          className="inline-flex cursor-pointer items-center gap-1 underline underline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          onClick={() => openChat(threadId)}
-        >
-          <MessageSquareIcon aria-hidden className="size-3.5" />
-          Open chat
-        </button>
-      ) : null}
-      <span className="ms-auto flex">
+    <SharedTooltipTrigger
+      label="Ask Factory Manager"
+      render={
         <Button
-          size="xs"
-          variant="outline"
+          size="icon-xs"
+          variant="ghost-muted"
           disabled={askManagerDisabled}
-          aria-label={`Ask Factory Manager: ${title}`}
+          aria-label={`Ask Factory Manager: ${item.title}`}
           onClick={() => onAskManager(formatDigestItemManagerPrompt(item))}
-        >
-          <HardHatIcon />
-          Ask Factory Manager
-        </Button>
-      </span>
-    </div>
-  );
-}
-
-function MessBanner({ messes, ...links }: ItemLinks & { messes: readonly FactoryDigestMess[] }) {
-  const loud = messes.some(({ kind }) => kind !== "release_rollback");
-  return (
-    <section
-      data-digest-mess-banner=""
-      aria-label="Messes and alerts"
-      className={cn(
-        "rounded-lg border-2",
-        loud ? "border-destructive/60 bg-destructive/10" : "border-warning/50 bg-warning/10",
-      )}
+        />
+      }
     >
-      <h2
-        className={cn(
-          "flex items-center gap-2 px-4 pt-3 text-sm font-semibold",
-          loud ? "text-destructive-foreground" : "text-warning-foreground",
-        )}
-      >
-        <TriangleAlertIcon aria-hidden className="size-4 shrink-0" />
-        Messes &amp; alerts
-        <span className="font-normal tabular-nums">{messes.length}</span>
-      </h2>
-      <ul className="divide-y divide-foreground/10 px-4 pb-1">
-        {messes.map((mess) => {
-          const broke = mess.whatBroke?.trim() || null;
-          const summary = mess.messSummary?.trim() || null;
-          return (
-            <li
-              key={[mess.kind, mess.taskId, mess.prNumber, mess.title, mess.occurredAt].join("\0")}
-              data-digest-mess={mess.kind}
-              className="space-y-1.5 py-3 text-sm"
-            >
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <Badge variant={mess.kind === "release_rollback" ? "warning" : "destructive"}>
-                  {messName[mess.kind]}
-                </Badge>
-                <h3 dir="auto" className="min-w-0 font-medium wrap-anywhere">
-                  {mess.title}
-                </h3>
-              </div>
-              {broke || summary ? (
-                <p dir="auto" className="wrap-anywhere">
-                  {broke ?? summary}
-                </p>
-              ) : null}
-              {broke && summary && summary !== broke ? (
-                <p dir="auto" className="text-xs wrap-anywhere text-muted-foreground">
-                  {summary}
-                </p>
-              ) : null}
-              {mess.blastRadius ? (
-                <p className="text-xs wrap-anywhere">
-                  <span className="text-muted-foreground">Blast radius: </span>
-                  <bdi>{mess.blastRadius}</bdi>
-                </p>
-              ) : null}
-              <ItemActions item={mess} {...links}>
-                {mess.repo ? <bdi>{mess.repo}</bdi> : null}
-                <time dateTime={mess.occurredAt}>{focusTime(mess.occurredAt, true)}</time>
-              </ItemActions>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
+      <HardHatIcon />
+    </SharedTooltipTrigger>
   );
 }
 
-function FlowPulse({ flow }: { flow: FactoryDigestFlow }) {
-  const { necessary, avoidable } = flow.humanPauses;
-  const segments = [
-    ["active", flow.activeSeconds, "bg-success"],
-    ["necessary", flow.necessaryHumanWaitSeconds, "bg-info"],
-    ["avoidable", flow.avoidableHumanWaitSeconds, "bg-warning"],
-    ["other", flow.otherWaitSeconds, "bg-foreground/20"],
-  ] as const;
-  const human = percent(flow.necessaryHumanWaitPct + flow.avoidableHumanWaitPct);
-  const swatch = "me-1.5 inline-block size-2 rounded-full";
+function When({ at, now }: { at: string; now: number | undefined }) {
+  const elapsed = now === undefined ? null : deliveryStageElapsed(at, now);
   return (
-    <section
-      data-digest-flow=""
-      aria-label="Flow efficiency"
-      className="space-y-2.5 rounded-lg border border-border bg-card/70 px-4 py-3 text-xs"
-    >
-      <h2 className="text-sm font-semibold">Flow efficiency</h2>
-      {flow.totalTrackedSeconds > 0 ? (
-        <>
-          <div aria-hidden className="flex h-2 gap-0.5 overflow-hidden rounded-full">
-            {segments.map(([name, seconds, tone]) =>
-              seconds > 0 ? (
-                <span
-                  key={name}
-                  data-flow-segment={name}
-                  className={cn("min-w-0.5 basis-0", tone)}
-                  style={{ flexGrow: seconds }}
-                />
-              ) : null,
-            )}
-          </div>
-          <dl className="flex flex-wrap gap-x-6 gap-y-2 tabular-nums">
-            <div>
-              <dt className="text-muted-foreground">
-                <span aria-hidden className={cn(swatch, "bg-success")} />
-                Active
-              </dt>
-              <dd className="text-sm font-semibold">{percent(flow.activePct)}</dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground">Human Wait</dt>
-              <dd className="flex flex-wrap items-baseline gap-x-3">
-                <span className="text-sm font-semibold">{human}</span>
-                <span>
-                  <span aria-hidden className={cn(swatch, "bg-info")} />
-                  Necessary {percent(flow.necessaryHumanWaitPct)} · {counted(necessary, "pause")}
-                </span>
-                <span className={cn(avoidable > 0 && "font-medium text-warning-foreground")}>
-                  <span aria-hidden className={cn(swatch, "bg-warning")} />
-                  Avoidable {percent(flow.avoidableHumanWaitPct)} · {counted(avoidable, "pause")}
-                </span>
-              </dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground">
-                <span aria-hidden className={cn(swatch, "bg-foreground/20")} />
-                Other Wait
-              </dt>
-              <dd className="text-sm font-semibold">{percent(flow.otherWaitPct)}</dd>
-            </div>
-          </dl>
-        </>
-      ) : (
-        <p className="text-muted-foreground">No tracked time in this window.</p>
-      )}
-    </section>
+    <time dateTime={at} className="shrink-0 font-mono text-2xs/5 text-secondary-label tabular-nums">
+      {elapsed ? `${elapsed} ago` : focusTime(at, true)}
+    </time>
   );
 }
 
-function FinishedCard({
+/**
+ * One finished task as a receipt: what landed, where, and how it ended. The whole row opens
+ * the chat that did it.
+ */
+export function ReceiptRow({
   item,
-  badge,
-  children,
-  ...links
-}: ItemLinks & {
-  item: FactoryDigestShipped | FactoryDigestOp;
-  badge?: ReactNode;
-  children?: ReactNode;
-}) {
+  now,
+  openChat,
+  ...ask
+}: ItemLinks & { item: FactoryDigestShipped | FactoryDigestOp }) {
+  const { threadId } = item;
+  const shipped = "reviewRounds" in item;
+  const reason = "doneReason" in item ? item.doneReason?.trim() : null;
   return (
     <li
       data-digest-item={item.taskId}
-      className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card/70 p-3 text-sm"
+      className={cn(
+        "relative flex min-w-0 items-start gap-2.5 px-3.5",
+        now === undefined ? "py-2.5" : "py-2",
+        threadId && "hover:bg-foreground/4",
+      )}
     >
-      <h3 dir="auto" className="font-medium wrap-anywhere">
-        {item.title}
-      </h3>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {badge}
-        <Badge size="sm" variant="outline">
-          {item.priority.toUpperCase()}
-        </Badge>
-        {item.repo ? (
-          <Badge size="sm" variant="outline">
-            <bdi>{item.repo}</bdi>
-          </Badge>
+      <CheckIcon
+        aria-hidden
+        strokeWidth={2.5}
+        className={cn(
+          "mt-0.5 size-3.5 shrink-0",
+          shipped ? toneText.live : "text-muted-foreground",
+        )}
+      />
+      <div className="min-w-0 flex-1">
+        <h3 dir="auto" className="text-sm/5 font-medium wrap-anywhere">
+          {threadId ? (
+            <button
+              type="button"
+              aria-label={`Open chat: ${item.title}`}
+              className="cursor-pointer text-start outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+              onClick={() => openChat(threadId)}
+            >
+              {item.title}
+            </button>
+          ) : (
+            item.title
+          )}
+        </h3>
+        {reason ? (
+          <p
+            dir="auto"
+            className={cn(
+              "text-xs/4.5 wrap-anywhere text-secondary-label",
+              now === undefined ? "line-clamp-2" : "line-clamp-1",
+            )}
+          >
+            {reason}
+          </p>
         ) : null}
-        {item.lane ? (
-          <Badge size="sm" variant="outline">
-            <bdi>{item.lane}</bdi>
-          </Badge>
-        ) : null}
+        <p className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-2xs/4.5 text-secondary-label tabular-nums">
+          <span className={cn(shipped && toneText.live)}>{outcomeName(item.doneOutcome)}</span>
+          <PullRequestLink item={item} />
+          {item.repo ? (
+            <span dir="ltr" className="min-w-0 truncate font-mono">
+              {item.repo}
+            </span>
+          ) : null}
+          <span>
+            {counted(item.turnsTotal, "turn")}
+            {"reviewRounds" in item ? ` · ${counted(item.reviewRounds, "review round")}` : null}
+          </span>
+        </p>
       </div>
-      {children}
-      <ItemActions item={item} {...links}>
-        <span className="tabular-nums">
-          {counted(item.turnsTotal, "turn")}
-          {"reviewRounds" in item ? ` · ${counted(item.reviewRounds, "review round")}` : null}
+      <When at={item.doneAt} now={now} />
+      {ask.onAskManager ? (
+        <span className="relative z-1 -my-0.5 flex shrink-0">
+          <AskManager item={item} {...ask} />
         </span>
-        <time dateTime={item.doneAt}>{focusTime(item.doneAt, true)}</time>
-      </ItemActions>
+      ) : null}
     </li>
   );
 }
 
-const sectionHeading = "mb-2 flex items-baseline gap-2 text-sm font-semibold";
-const sectionCount = "text-xs font-normal text-muted-foreground tabular-nums";
-const cards = "grid gap-2 @4xl/digest:grid-cols-2";
+/** Something that went wrong and is no longer waiting on an answer, or never was. */
+export function MessRow({ mess, now, openChat, ...ask }: ItemLinks & { mess: FactoryDigestMess }) {
+  const { threadId } = mess;
+  const tone = mess.kind === "release_rollback" ? "attention" : "critical";
+  const broke = mess.whatBroke?.trim() || mess.messSummary?.trim() || null;
+  const summary = mess.whatBroke?.trim() ? mess.messSummary?.trim() || null : null;
+  return (
+    <li
+      data-digest-mess={mess.kind}
+      className={cn(
+        "relative flex min-w-0 items-start gap-2.5 px-3.5",
+        now === undefined ? "py-2.5" : "py-2",
+        threadId && "hover:bg-foreground/4",
+      )}
+    >
+      <TriangleAlertIcon aria-hidden className={cn("mt-0.5 size-3.5 shrink-0", toneText[tone])} />
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+          <h3 dir="auto" className="min-w-0 text-sm/5 font-medium wrap-anywhere">
+            {threadId ? (
+              <button
+                type="button"
+                aria-label={`Open chat: ${mess.title}`}
+                className="cursor-pointer text-start outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+                onClick={() => openChat(threadId)}
+              >
+                {mess.title}
+              </button>
+            ) : (
+              mess.title
+            )}
+          </h3>
+          <span className={cn("text-2xs/4 font-medium", toneText[tone])}>
+            {messName[mess.kind]}
+          </span>
+        </div>
+        {broke || mess.blastRadius ? (
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs/4.5">
+            {[
+              ["What broke", broke],
+              ["Blast radius", mess.blastRadius],
+            ].map(([label, value]) =>
+              value ? (
+                <div key={label} className="col-span-2 grid grid-cols-subgrid">
+                  <dt className="text-secondary-label">{label}</dt>
+                  <dd dir="auto" className="wrap-anywhere">
+                    {value}
+                  </dd>
+                </div>
+              ) : null,
+            )}
+          </dl>
+        ) : null}
+        {summary && summary !== broke ? (
+          <p dir="auto" className="text-xs/4.5 wrap-anywhere text-secondary-label">
+            {summary}
+          </p>
+        ) : null}
+        {mess.repo || mess.prUrl ? (
+          <p className="flex min-w-0 flex-wrap items-center gap-x-2.5 text-2xs/4 text-secondary-label">
+            <PullRequestLink item={mess} />
+            {mess.repo ? (
+              <span dir="ltr" className="min-w-0 truncate font-mono">
+                {mess.repo}
+              </span>
+            ) : null}
+          </p>
+        ) : null}
+      </div>
+      <When at={mess.occurredAt} now={now} />
+      {ask.onAskManager ? (
+        <span className="relative z-1 -my-0.5 flex shrink-0">
+          <AskManager item={mess} {...ask} />
+        </span>
+      ) : null}
+    </li>
+  );
+}
 
-function DigestBoard({ digest, ...links }: ItemLinks & { digest: FactoryDigest }) {
+/** Where the time went, as one bar and the numbers it stands for. */
+export function FlowPulse({
+  flow,
+  compact = false,
+}: {
+  flow: FactoryDigestFlow;
+  compact?: boolean;
+}) {
+  const { necessary, avoidable } = flow.humanPauses;
+  const segments = [
+    ["active", flow.activeSeconds, "bg-(--incident-live)"],
+    ["avoidable", flow.avoidableHumanWaitSeconds, "bg-status-attention"],
+    [
+      "necessary",
+      flow.necessaryHumanWaitSeconds,
+      compact ? "bg-status-attention" : "bg-foreground/55",
+    ],
+    ["other", flow.otherWaitSeconds, "bg-foreground/20"],
+  ] as const;
+  const swatch = "me-1.5 inline-block size-1.5 rounded-full align-middle";
+  // Two kinds of waiting on a person matter to the report. The summary adds them up.
+  const parts = compact
+    ? ([
+        ["Agents working", flow.activePct, segments[0][2], null],
+        [
+          "Waiting on you",
+          flow.avoidableHumanWaitPct + flow.necessaryHumanWaitPct,
+          segments[1][2],
+          null,
+        ],
+        ["Other waiting", flow.otherWaitPct, segments[3][2], null],
+      ] as const)
+    : ([
+        ["Agents working", flow.activePct, segments[0][2], null],
+        ["Waiting on you, avoidable", flow.avoidableHumanWaitPct, segments[1][2], avoidable],
+        ["Waiting on you, needed", flow.necessaryHumanWaitPct, segments[2][2], necessary],
+        ["Other waiting", flow.otherWaitPct, segments[3][2], null],
+      ] as const);
+  if (flow.totalTrackedSeconds <= 0)
+    return compact ? null : (
+      <p data-digest-flow="" className="text-xs text-secondary-label">
+        No tracked time in this window.
+      </p>
+    );
+  return (
+    <section data-digest-flow="" aria-label="Where the time went" className="space-y-2 text-xs">
+      <div aria-hidden className="flex h-1.5 gap-0.5 overflow-hidden rounded-full">
+        {segments.map(([name, seconds, tone]) =>
+          seconds > 0 ? (
+            <span
+              key={name}
+              data-flow-segment={name}
+              className={cn("min-w-0.5 basis-0", tone)}
+              style={{ flexGrow: seconds }}
+            />
+          ) : null,
+        )}
+      </div>
+      <dl className="flex flex-wrap gap-x-4 gap-y-1 text-2xs/4 text-secondary-label">
+        {parts.map(([label, value, tone, pauses]) => (
+          <div key={label} className="flex items-baseline gap-1.5">
+            <dt>
+              <span aria-hidden className={cn(swatch, tone)} />
+              {label}
+            </dt>
+            <dd className="font-mono text-foreground tabular-nums">
+              {percent(value)}
+              {pauses !== null && !compact ? (
+                <span className="font-sans text-secondary-label">
+                  {" "}
+                  · {counted(pauses, "pause")}
+                </span>
+              ) : null}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
+export const reportPanel =
+  "divide-y divide-(--incident-line) overflow-hidden rounded-lg border border-(--incident-line) bg-(--incident-panel)";
+
+const sectionHeading = "mb-2 flex items-baseline gap-2 text-sm font-semibold";
+const sectionCount = "font-mono text-xs font-normal text-secondary-label tabular-nums";
+
+function DigestBoard({
+  digest,
+  graph,
+  ...links
+}: ItemLinks & {
+  digest: FactoryDigest;
+  graph: Parameters<typeof DailyDigestPanel>[0]["graph"];
+}) {
+  const { index, commands, onPick, onOpenChat } = graph;
   const { messesAndAlerts, shipped, completedOps, flowEfficiency, glanceTelemetry } = digest;
   const { count, p50Seconds, escalatedCount } = glanceTelemetry;
+  const messes = messesAndAlerts.map((mess) => ({
+    mess,
+    key: [mess.kind, mess.taskId, mess.prNumber, mess.title, mess.occurredAt].join("\0"),
+    task: mess.kind === "mess_report" && mess.taskId ? index.tasks.get(mess.taskId) : undefined,
+  }));
+  // A mess that still waits for its answer takes it here.
+  const open = messes.flatMap(({ key, task }) =>
+    task?.state === "waiting_human" ? [{ key, task }] : [],
+  );
+  const closed = messes.filter(({ task }) => task?.state !== "waiting_human");
   return (
-    <div className="space-y-5">
-      {messesAndAlerts.length ? <MessBanner messes={messesAndAlerts} {...links} /> : null}
+    <div className="mx-auto max-w-5xl space-y-7">
       <FlowPulse flow={flowEfficiency} />
+      {messes.length ? (
+        <section data-digest-mess-banner="" aria-label="What went wrong">
+          <h2 className={sectionHeading}>
+            What went wrong <span className={sectionCount}>{messes.length}</span>
+          </h2>
+          <div className="space-y-2">
+            {open.map(({ key, task }) => (
+              <NeedsYouCard
+                key={key}
+                node={task}
+                commands={commands}
+                title={landmark(task)}
+                onOpenTask={() => onPick(task.id)}
+                onOpenChat={
+                  hasTurnChat(task, commands.environmentId)
+                    ? () => void openTurnChat(task, commands, onOpenChat)
+                    : undefined
+                }
+              />
+            ))}
+            {closed.length ? (
+              <ul className={reportPanel}>
+                {closed.map(({ key, mess }) => (
+                  <MessRow key={key} mess={mess} {...links} />
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
       {shipped.length ? (
         <section data-digest-shipped="" aria-label="Shipped and verified">
           <h2 className={sectionHeading}>
-            Shipped &amp; Verified <span className={sectionCount}>{shipped.length}</span>
+            Shipped and verified <span className={sectionCount}>{shipped.length}</span>
           </h2>
-          <ul className={cards}>
+          <ul className={reportPanel}>
             {shipped.map((item) => (
-              <FinishedCard key={item.taskId} item={item} {...links} />
+              <ReceiptRow key={item.taskId} item={item} {...links} />
             ))}
           </ul>
         </section>
       ) : null}
       {completedOps.length ? (
-        <section data-digest-ops="" aria-label="Completed ops and investigations">
+        <section data-digest-ops="" aria-label="Finished without a code change">
           <h2 className={sectionHeading}>
-            Completed Ops &amp; Investigations{" "}
+            Finished without a code change{" "}
             <span className={sectionCount}>{completedOps.length}</span>
           </h2>
-          <ul className={cards}>
+          <ul className={reportPanel}>
             {completedOps.map((item) => (
-              <FinishedCard
-                key={item.taskId}
-                item={item}
-                badge={
-                  <Badge size="sm" variant="info">
-                    {outcomeName(item.doneOutcome)}
-                  </Badge>
-                }
-                {...links}
-              >
-                {item.doneReason ? (
-                  <p
-                    dir="auto"
-                    className="line-clamp-4 text-xs wrap-anywhere text-muted-foreground"
-                  >
-                    {item.doneReason}
-                  </p>
-                ) : null}
-              </FinishedCard>
+              <ReceiptRow key={item.taskId} item={item} {...links} />
             ))}
           </ul>
         </section>
       ) : null}
       {shipped.length || completedOps.length ? null : (
-        <p role="status" className="py-8 text-center text-sm text-muted-foreground">
+        <p role="status" className="py-8 text-center text-sm text-secondary-label">
           Nothing finished in this window.
         </p>
       )}
-      <p
-        data-digest-glance=""
-        className="truncate border-t border-border pt-3 text-xs text-muted-foreground tabular-nums"
-      >
-        Stage-1 Glance telemetry: {count} classified · p50{" "}
-        {p50Seconds === null ? "n/a" : `${Math.round(p50Seconds)}s`} · {escalatedCount} escalated
+      <p data-digest-glance="" className="truncate text-xs text-muted-foreground tabular-nums">
+        First-look triage: {count} alerts classified, median{" "}
+        {p50Seconds === null ? "n/a" : `${Math.round(p50Seconds)}s`}, {escalatedCount} escalated
       </p>
     </div>
   );
@@ -367,17 +479,19 @@ function DigestBoard({ digest, ...links }: ItemLinks & { digest: FactoryDigest }
 
 /** What the Factory finished lately, what went wrong, and where the time went. */
 export function DailyDigestPanel({
-  environmentId,
-  onOpenChat,
-  onAskManager,
-  askManagerDisabled = false,
+  graph,
+  windowHours,
+  setWindowHours,
 }: {
-  environmentId: EnvironmentId;
-  onOpenChat: (ref: ScopedThreadRef) => void;
-  onAskManager: (draft: string) => void;
-  askManagerDisabled?: boolean | undefined;
+  graph: Pick<
+    AstraGraphViewProps,
+    "index" | "commands" | "onPick" | "onOpenChat" | "onAskManager" | "askManagerDisabled"
+  >;
+  windowHours: ReportWindow;
+  setWindowHours: (hours: ReportWindow) => void;
 }) {
-  const [windowHours, setWindowHours] = useState<WindowHours>(24);
+  const { onOpenChat, onAskManager, askManagerDisabled = false } = graph;
+  const { environmentId } = graph.commands;
   const [asText, setAsText] = useState(false);
   const {
     data: digest,
@@ -386,35 +500,22 @@ export function DailyDigestPanel({
     refresh,
   } = useEnvironmentQuery(focusEnvironment.digest({ environmentId, input: { windowHours } }));
   const { copyToClipboard, isCopied } = useCopyToClipboard({
-    onError: () => toastManager.add({ type: "error", title: "Couldn’t copy the digest" }),
+    onError: () => toastManager.add({ type: "error", title: "Couldn’t copy the report" }),
   });
   const openChat = (threadId: ThreadId) => onOpenChat({ environmentId, threadId });
   return (
     <section
       data-digest-panel=""
-      aria-label="Daily digest"
+      aria-label="Daily report"
       className="@container/digest flex min-h-0 min-w-0 flex-1 flex-col"
     >
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/80 py-2 pr-(--workspace-gutter-end) pl-(--workspace-gutter-start)">
-        <h2 className="text-sm font-semibold">Digest</h2>
-        <ToggleGroup
-          aria-label="Digest window"
-          value={[String(windowHours)]}
-          onValueChange={([next]) => {
-            const picked = windows.find(({ hours }) => String(hours) === next);
-            if (picked) setWindowHours(picked.hours);
-          }}
-        >
-          {windows.map(({ hours, label }) => (
-            <Toggle key={hours} value={String(hours)}>
-              {label}
-            </Toggle>
-          ))}
-        </ToggleGroup>
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-(--incident-line) py-2 pr-(--workspace-gutter-end) pl-(--workspace-gutter-start)">
+        <h2 className="text-sm font-semibold">Daily report</h2>
+        <ReportWindowToggle value={windowHours} onChange={setWindowHours} />
         <Button
           size="icon-sm"
           variant="ghost"
-          aria-label="Refresh digest"
+          aria-label="Refresh report"
           disabled={isPending}
           onClick={refresh}
         >
@@ -478,6 +579,7 @@ export function DailyDigestPanel({
           ) : (
             <DigestBoard
               digest={digest}
+              graph={graph}
               openChat={openChat}
               onAskManager={onAskManager}
               askManagerDisabled={askManagerDisabled}
@@ -489,7 +591,7 @@ export function DailyDigestPanel({
             className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground"
           >
             <Spinner size="sm" />
-            Loading digest…
+            Loading the report…
           </p>
         )}
       </div>

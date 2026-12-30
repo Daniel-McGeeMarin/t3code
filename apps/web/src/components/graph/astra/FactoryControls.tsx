@@ -2,15 +2,17 @@
 import type { FactoryTaskSnapshot } from "@t3tools/contracts/factory";
 import {
   deliveryPrLink,
+  deliveryStageElapsed,
   evictionAction,
   isParkablePlanTask,
   isReleasePaused,
   releasePauseReason,
   replyAction,
+  taskProgress,
 } from "@t3tools/client-runtime/state/factory-board";
+import { focusTime } from "@t3tools/client-runtime/state/focus";
 import type { Task } from "@t3tools/client-runtime/state/task-graph";
 import {
-  ArrowRightIcon,
   BotIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -21,20 +23,22 @@ import {
   RotateCcwIcon,
   SendIcon,
   SunriseIcon,
-  TriangleAlertIcon,
+  UserRoundIcon,
 } from "lucide-react";
 import { useId, useState } from "react";
 import { RunStateBadge, shownDeliveryPhase } from "./TaskRun";
+import { useNowSecond } from "../../../hooks/useNowSecond";
 import { cn } from "../../../lib/utils";
-import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
+import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import { Textarea } from "../../ui/textarea";
 import { Input } from "../../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { Toggle, ToggleGroup } from "../../ui/toggle-group";
 import type { GraphCommands } from "../GraphControls";
-import { autonomyAction, autonomyOf, type Lane } from "./factory";
+import { incidentTheme, ToneDot, toneText } from "../../watch/incidentLook";
+import { autonomyAction, autonomyOf, type Lane, type Ownership } from "./factory";
 
 export const laneName: Record<Lane, string> = {
   repair: "Repair",
@@ -53,16 +57,28 @@ const stageName: Record<NonNullable<Task["deliveryStage"]>, string> = {
   superseded: "Superseded",
 };
 
+type OwnedTask = Pick<Task, "id" | "autonomy"> & Partial<Pick<Task, "mode" | "revision">>;
+
 /** Hands a task to the Factory or takes it back. The change is the task's own, so it saves at once. */
-export function AutonomyToggle({ node, commands }: { node: Task; commands: GraphCommands }) {
+export function AutonomyToggle({
+  node,
+  commands,
+  dense = false,
+}: {
+  node: OwnedTask;
+  commands: GraphCommands;
+  /** Tighter sides, for a card as narrow as the thread details. */
+  dense?: boolean;
+}) {
   const value = autonomyOf(node);
   return (
     <ToggleGroup
       aria-label="Who runs this task"
       data-task-autonomy={value}
       className="shrink-0"
+      size={dense ? "segmented-dense" : "segmented"}
       value={[value]}
-      disabled={commands.busy}
+      disabled={commands.busy || commands.readOnly}
       onValueChange={(values) => {
         const next = values[0];
         if ((next === "auto" || next === "human") && next !== value)
@@ -70,15 +86,128 @@ export function AutonomyToggle({ node, commands }: { node: Task; commands: Graph
       }}
     >
       <Toggle value="auto" aria-label="Auto: the Factory runs and ships it">
-        <BotIcon className="size-3.5" />
         Auto
       </Toggle>
       <Toggle value="human" aria-label="Human: it waits for you">
-        <HandIcon className="size-3.5" />
         Human
       </Toggle>
     </ToggleGroup>
   );
+}
+
+const ownerCopy: Record<Ownership, { title: string; icon: typeof BotIcon; tone: string }> = {
+  auto: {
+    title: "Autonomous",
+    icon: BotIcon,
+    tone: "bg-(--incident-live)/15 text-(--incident-live)",
+  },
+  human: { title: "Yours", icon: UserRoundIcon, tone: "bg-foreground text-background" },
+  escalated: {
+    title: "Needs you",
+    icon: HandIcon,
+    tone: "bg-status-attention/15 text-status-attention",
+  },
+};
+
+/** Who has this task, in words and one color, with the switch that hands it over. */
+export function OwnerPanel({
+  node,
+  owner,
+  commands,
+  editable = true,
+  dense = false,
+}: {
+  node: OwnedTask;
+  owner: Ownership;
+  commands: GraphCommands;
+  editable?: boolean;
+  dense?: boolean;
+}) {
+  const { title, icon: Icon, tone } = ownerCopy[owner];
+  const auto = autonomyOf(node) === "auto";
+  const body =
+    owner === "escalated"
+      ? auto
+        ? "The Factory stopped to ask you"
+        : "It is waiting for your answer"
+      : auto
+        ? "The Factory runs and ships it"
+        : "It moves when you move it";
+  return (
+    <section
+      aria-label="Who has this task"
+      data-task-owner-panel={owner}
+      className="@container/owner min-w-0 rounded-lg border border-(--incident-line) bg-(--incident-well) py-1.5 ps-2 pe-1.5"
+    >
+      <div className="flex min-w-0 items-center gap-2.5 @max-2xs/owner:gap-2">
+        <span
+          aria-hidden
+          className={cn(
+            "flex size-7 shrink-0 items-center justify-center rounded-md @max-2xs/owner:size-6",
+            tone,
+          )}
+        >
+          <Icon className="size-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-xs/4 font-semibold">{title}</p>
+          <p className="text-2xs/4 text-secondary-label @max-2xs/owner:sr-only">{body}</p>
+        </div>
+        {editable ? <AutonomyToggle node={node} commands={commands} dense={dense} /> : null}
+      </div>
+    </section>
+  );
+}
+
+/** What is happening to a task right now, in one sentence, with what the agent was asked to do. */
+export function ProgressLine({
+  task,
+  blockers = 0,
+  detail: explained = true,
+  className,
+}: {
+  task: Parameters<typeof taskProgress>[0];
+  blockers?: number;
+  /** Off where the section below already explains it. */
+  detail?: boolean;
+  className?: string;
+}) {
+  const { headline, detail, tone, since } = taskProgress(task, blockers);
+  return (
+    <div data-task-progress={tone} className={cn("min-w-0 space-y-0.5", className)}>
+      <p className="flex min-w-0 items-baseline gap-2 text-sm/5 font-medium">
+        <ToneDot tone={tone} className="self-center" />
+        <span className="min-w-0 flex-1 wrap-anywhere">{headline}</span>
+        {since ? <Elapsed at={since} /> : null}
+      </p>
+      {explained && detail ? (
+        <p
+          dir="auto"
+          className="line-clamp-2 ps-3.5 text-xs/4.5 wrap-anywhere text-secondary-label"
+        >
+          {detail}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** It ticks alone, so the panel around it does not render every second. */
+function Elapsed({ at }: { at: string }) {
+  const elapsed = deliveryStageElapsed(at, useNowSecond());
+  return elapsed ? (
+    <SharedTooltipTrigger
+      label={`Since ${focusTime(at, true)}`}
+      render={
+        <time
+          dateTime={at}
+          className="shrink-0 font-mono text-xs font-normal text-secondary-label tabular-nums"
+        />
+      }
+    >
+      {elapsed}
+    </SharedTooltipTrigger>
+  ) : null;
 }
 
 const pill = "rounded-full bg-foreground/5 px-2 py-0.5 text-2xs font-medium whitespace-nowrap";
@@ -123,6 +252,12 @@ export function FactoryMeta({
   );
 }
 
+/** One stop, one answer. Another turn that asks the same question again is a new stop. */
+const stopKey = (node: Task | FactoryTaskSnapshot) =>
+  [node.id, node.humanQuestion?.trim(), node.turnsTotal ?? 0, node.turns?.at(-1)?.id].join("\0");
+
+const optionLetter = (index: number) => String.fromCharCode(65 + (index % 26));
+
 /**
  * The question a task stopped on, answered in place. A Factory task takes the reply
  * itself: one of the answers it offered, typed text, or both. Any other task that raised
@@ -132,7 +267,10 @@ export function NeedsYouCard({
   node,
   commands,
   locked = false,
+  title,
+  onOpenTask,
   onOpenChat,
+  onSent,
   collapsible = false,
   collapsed: controlledCollapsed,
   onCollapsedChange,
@@ -141,6 +279,11 @@ export function NeedsYouCard({
   commands: GraphCommands;
   /** A teammate's question is theirs to answer, even for someone who may edit the graph. */
   locked?: boolean;
+  /** The task by name, where the page around the card does not say which one stopped. */
+  title?: string | undefined;
+  onOpenTask?: (() => void) | undefined;
+  /** The Factory can take the task back at once, and the card goes with it. A page can keep word of it. */
+  onSent?: (answer: string) => void;
   /** Present when the task has a chat to answer in. */
   onOpenChat?: (() => void) | undefined;
   collapsible?: boolean;
@@ -148,6 +291,7 @@ export function NeedsYouCard({
   onCollapsedChange?: (collapsed: boolean) => void;
 }) {
   const [text, setText] = useState("");
+  const [sent, setSent] = useState<{ stop: string; answer: string } | null>(null);
   const [localCollapsed, setLocalCollapsed] = useState(false);
   const collapsed = collapsible && (controlledCollapsed ?? localCollapsed);
   const contentId = useId();
@@ -160,26 +304,26 @@ export function NeedsYouCard({
   const options = (node.humanOptions ?? []).toSorted(
     (a, b) => Number(b === recommended) - Number(a === recommended),
   );
+  const stop = stopKey(node);
   const reply = async (option?: string) => {
     const action = replyAction(commands.environmentId, node.id, { option, text });
-    if (action && (await commands.submit(action))) setText("");
+    if (!action || !(await commands.submit(action))) return;
+    const answer = option ?? text.trim();
+    setSent({ stop, answer });
+    onSent?.(answer);
+    setText("");
   };
   const question =
     node.humanQuestion?.trim() || "The agent stopped and is waiting on your answer in its chat.";
-  const title = (
-    <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-      <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />
-      {("mode" in node ? autonomyOf(node) : node.autonomy) === "auto" && (
-        <>
-          Auto
-          <ArrowRightIcon aria-label="to" className="size-3 shrink-0" />
-        </>
-      )}
-      Needs you
-      {mess ? (
-        <Badge size="sm" variant="destructive">
-          Mess Report
-        </Badge>
+  const tone = mess ? "critical" : "attention";
+  const heading = (
+    <span className={cn("flex shrink-0 items-center gap-2 whitespace-nowrap", toneText[tone])}>
+      <ToneDot tone={tone} />
+      {mess ? "Mess report" : "Needs you"}
+      {("mode" in node ? autonomyOf(node) : node.autonomy) === "auto" ? (
+        <span className="font-normal text-secondary-label @max-sm/decision:sr-only">
+          from an autonomous task
+        </span>
       ) : null}
     </span>
   );
@@ -189,22 +333,23 @@ export function NeedsYouCard({
         ["Blast radius", node.blastRadius?.trim()],
       ].filter(([, value]) => value)
     : [];
+  const answered = sent?.stop === stop ? sent : null;
   return (
     <section
       data-task-reply={waiting ? "factory" : "chat"}
       data-pause-kind={node.pauseKind ?? undefined}
       aria-label="Needs you"
       className={cn(
-        "min-w-0 rounded-lg border",
-        mess ? "border-destructive/40 bg-destructive/8" : "border-warning/35 bg-warning/8",
+        incidentTheme,
+        "@container/decision min-w-0 rounded-lg border bg-(--incident-panel)",
+        answered
+          ? "border-(--incident-line)"
+          : mess
+            ? "border-status-critical/50"
+            : "border-status-attention/45",
       )}
     >
-      <h3
-        className={cn(
-          "text-xs font-semibold",
-          mess ? "text-destructive-foreground" : "text-warning-foreground",
-        )}
-      >
+      <h3 className="text-xs font-semibold">
         {collapsible ? (
           <button
             type="button"
@@ -216,16 +361,13 @@ export function NeedsYouCard({
               onCollapsedChange?.(!collapsed);
             }}
           >
-            {title}
+            {heading}
             {collapsed && (
-              <>
-                <span aria-hidden>·</span>
-                <bdi className="min-w-0 flex-1 truncate font-normal text-foreground">
-                  {question}
-                </bdi>
-              </>
+              <bdi className="min-w-0 flex-1 truncate font-normal text-foreground">
+                {title ?? question}
+              </bdi>
             )}
-            <span className="ms-auto flex shrink-0 items-center gap-1 font-medium">
+            <span className="ms-auto flex shrink-0 items-center gap-1 font-medium text-secondary-label">
               {collapsed ? "Expand" : "Collapse"}
               {collapsed ? (
                 <ChevronDownIcon className="size-3.5" />
@@ -235,18 +377,57 @@ export function NeedsYouCard({
             </span>
           </button>
         ) : (
-          <span className="block p-3">{title}</span>
+          <span className="flex min-w-0 items-center gap-2 px-3.5 pt-3 pb-2">
+            {heading}
+            {onOpenChat && waiting && !readOnly ? (
+              <span className="-my-1 ms-auto flex shrink-0">
+                <Button
+                  size="xs"
+                  variant="ghost-muted"
+                  disabled={commands.busy}
+                  onClick={onOpenChat}
+                >
+                  <MessageSquareIcon />
+                  Open chat
+                </Button>
+              </span>
+            ) : null}
+          </span>
         )}
       </h3>
-      <div id={contentId} hidden={collapsed} className="space-y-3 px-3 pb-3">
-        <p dir="auto" className="text-sm leading-snug font-medium wrap-anywhere">
-          {question}
-        </p>
+      <div
+        id={contentId}
+        hidden={collapsed}
+        className={cn("space-y-3", collapsible ? "px-3 pb-3" : "px-3.5 pb-3.5")}
+      >
+        <div className="space-y-1">
+          {title ? (
+            onOpenTask ? (
+              <button
+                type="button"
+                className="max-w-full cursor-pointer truncate rounded-sm text-start text-xs text-secondary-label underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                onClick={onOpenTask}
+              >
+                <bdi>{title}</bdi>
+              </button>
+            ) : (
+              <p dir="auto" className="truncate text-xs text-secondary-label">
+                {title}
+              </p>
+            )
+          ) : null}
+          <p dir="auto" className="max-w-[72ch] text-sm/5 font-semibold wrap-anywhere">
+            {question}
+          </p>
+        </div>
         {damage.length ? (
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 border-y @max-sm/decision:grid-cols-1 border-(--incident-line) py-2.5 text-xs/4.5">
             {damage.map(([name, value]) => (
-              <div key={name} className="col-span-2 grid grid-cols-subgrid">
-                <dt className="text-muted-foreground">{name}</dt>
+              <div
+                key={name}
+                className="col-span-2 grid grid-cols-subgrid @max-sm/decision:col-span-1"
+              >
+                <dt className="text-secondary-label">{name}</dt>
                 <dd dir="auto" className="wrap-anywhere">
                   {value}
                 </dd>
@@ -254,31 +435,58 @@ export function NeedsYouCard({
             ))}
           </dl>
         ) : null}
-        {waiting ? (
+        {answered ? (
+          <div
+            data-reply-sent=""
+            className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs/4.5"
+          >
+            <p role="status" className="flex min-w-0 flex-1 basis-48 items-start gap-2">
+              <CheckIcon aria-hidden className={cn("mt-0.5 size-3.5 shrink-0", toneText.live)} />
+              <span className="min-w-0 wrap-anywhere">
+                Sent: <bdi className="font-medium">{answered.answer}</bdi>
+                <span className="text-secondary-label"> The agent picks it up from here.</span>
+              </span>
+            </p>
+            <Button size="xs" variant="ghost-muted" onClick={() => setSent(null)}>
+              Change answer
+            </Button>
+          </div>
+        ) : waiting ? (
           <>
             {options.length ? (
-              <div className="flex flex-wrap gap-1.5">
-                {options.map((option) => (
-                  <Button
-                    key={option}
-                    size="sm-multiline"
-                    className="max-w-full justify-start text-left"
-                    variant={option === recommended ? "default" : "outline"}
-                    data-reply-option={option}
-                    data-recommended={option === recommended ? "" : undefined}
-                    disabled={commands.busy || readOnly}
-                    onClick={() => void reply(option)}
-                  >
-                    <bdi className="min-w-0 wrap-anywhere">{option}</bdi>
-                    {option === recommended ? (
-                      <span className="shrink-0 text-2xs font-normal opacity-80">Recommended</span>
-                    ) : null}
-                  </Button>
+              <ol aria-label="Answers" className="space-y-1.5">
+                {options.map((option, index) => (
+                  <li key={option}>
+                    <button
+                      type="button"
+                      data-reply-option={option}
+                      data-recommended={option === recommended ? "" : undefined}
+                      disabled={commands.busy || readOnly}
+                      className={cn(
+                        "flex w-full min-w-0 cursor-pointer items-start gap-2.5 rounded-md border px-3 py-2 text-start text-sm/5 transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default disabled:opacity-60",
+                        option === recommended
+                          ? "border-primary bg-primary font-medium text-primary-foreground not-disabled:hover:bg-primary/90"
+                          : "border-(--incident-line) not-disabled:hover:border-foreground/30 not-disabled:hover:bg-(--incident-well)",
+                      )}
+                      onClick={() => void reply(option)}
+                    >
+                      <span aria-hidden className="shrink-0 font-mono opacity-70">
+                        {optionLetter(index)}
+                      </span>
+                      {/* A long answer takes the whole line, and the mark drops under it. */}
+                      <span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-3">
+                        <bdi className="max-w-full min-w-0 wrap-anywhere">{option}</bdi>
+                        {option === recommended ? (
+                          <span className="shrink-0 text-2xs/5 font-semibold">Recommended</span>
+                        ) : null}
+                      </span>
+                    </button>
+                  </li>
                 ))}
-              </div>
+              </ol>
             ) : null}
             {recommended && !options.includes(recommended) ? (
-              <p dir="auto" className="text-xs wrap-anywhere text-muted-foreground">
+              <p dir="auto" className="text-xs wrap-anywhere text-secondary-label">
                 The agent recommends: <bdi className="text-foreground">{recommended}</bdi>
               </p>
             ) : null}
@@ -296,7 +504,9 @@ export function NeedsYouCard({
                   disabled={commands.busy}
                   onChange={(event) => setText(event.currentTarget.value)}
                   aria-label="Reply to the agent"
-                  placeholder={options.length ? "Note or reply" : "Write your answer"}
+                  placeholder={
+                    options.length ? "Add a note, or answer in your words" : "Your answer"
+                  }
                 />
                 <Button
                   type="submit"
@@ -378,7 +588,7 @@ export function FactoryThreadStatus({
         />
         {!collapsed && !commands.readOnly && (
           <p className="text-xs text-muted-foreground">
-            Reply here or send a message in chat to resume the next Factory turn.
+            Answer here or in the chat below. Either one starts the next turn.
           </p>
         )}
       </div>
@@ -418,9 +628,7 @@ export function FactoryThreadStatus({
             <Button type="button" size="xs" variant="outline" onClick={focusComposer}>
               Start follow-up turn
             </Button>
-            <span className="text-muted-foreground">
-              Send a chat message while delivery continues.
-            </span>
+            <span className="text-muted-foreground">Shipping continues while you chat.</span>
           </>
         )
       ) : (
@@ -468,7 +676,10 @@ export function NewTurnButton({
   taskId,
   commands,
   onOpen,
+  iconOnly = false,
 }: {
+  /** For a row whose title needs the room. The menu still spells it out. */
+  iconOnly?: boolean;
   taskId: string;
   commands: GraphCommands;
   onOpen: () => void;
@@ -480,15 +691,16 @@ export function NewTurnButton({
       <MenuTrigger
         render={
           <Button
-            size="xs-multiline"
-            variant="outline"
+            size={iconOnly ? "icon-xs" : "xs-multiline"}
+            variant={iconOnly ? "ghost-muted" : "outline"}
             type="button"
             className="min-w-0"
+            aria-label={iconOnly ? "New turn + Lineup" : undefined}
             disabled={commands.busy}
           />
         }
       >
-        New turn + Lineup
+        {iconOnly ? <RotateCcwIcon /> : "New turn + Lineup"}
       </MenuTrigger>
       <MenuPopup align="start" width="content" aria-label="New turn + Lineup">
         <MenuItem
