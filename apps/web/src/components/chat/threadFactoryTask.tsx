@@ -1,0 +1,274 @@
+// oxlint-disable t3code/no-untranslated-copy -- Factory card uses shared English fork copy.
+import { useAtomValue } from "@effect/atom-react";
+import { useNavigate } from "@tanstack/react-router";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { taskNeighbors } from "@t3tools/client-runtime/state/factory-agent-graph";
+import { deliveryPrLink } from "@t3tools/client-runtime/state/factory-board";
+import {
+  findTaskLink,
+  focusPriority,
+  isFactoryThread,
+  rosterHasOpenSlot,
+  taskPriorityTag,
+  taskRosterKey,
+  threadRosterKey,
+} from "@t3tools/client-runtime/state/focus";
+import { mergeTaskPages, needsTaskDetail } from "@t3tools/client-runtime/state/task-graph";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { CheckIcon, PlusIcon, XIcon } from "lucide-react";
+import type { ReactNode } from "react";
+
+import {
+  factoryRosterLabels,
+  factoryTasksAtom,
+  useFactoryLineup,
+} from "../../hooks/useFactoryRoster";
+import { useQuietThreadShell } from "../../state/entities";
+import { focusEnvironment } from "../../state/focus";
+import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentScope } from "../../state/session";
+import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { autonomyOf, ownership } from "../graph/astra/factory";
+import { NewTurnButton } from "../graph/astra/FactoryControls";
+import { useGraphCommands } from "../graph/useGraphCommands";
+import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { factoryTaskSearch } from "../watch/TurnPillBar";
+
+/** The Factory task behind a chat, from the board when it lists it and from the task itself when it does not. */
+export function useThreadFactoryTask(threadRef: ScopedThreadRef) {
+  const servers = useAtomValue(focusEnvironment.servers);
+  const tasks = useAtomValue(factoryTasksAtom);
+  const thread = useQuietThreadShell(threadRef);
+  const match = findTaskLink(servers, threadRef);
+  const link = match?.link;
+  const entry = link ? tasks.byId.get(link.nodeId) : tasks.byThread.get(scopedThreadKey(threadRef));
+  const nodeId = link?.nodeId ?? entry?.task.id;
+  const graphEnvId = match?.server.environmentId ?? entry?.environmentId ?? threadRef.environmentId;
+  const graph = useEnvironmentQuery(
+    nodeId ? focusEnvironment.graph({ environmentId: graphEnvId }) : null,
+  ).data;
+  const summary =
+    graph?.nodes.find((node) => node.id === nodeId) ??
+    graph?.completedNodes.find((node) => node.id === nodeId);
+  const detail = useEnvironmentQuery(
+    nodeId && (summary ? needsTaskDetail(summary) : !entry)
+      ? focusEnvironment.getTask({
+          environmentId: graphEnvId,
+          input: { environmentId: graphEnvId, nodeId },
+        })
+      : null,
+  );
+  const node = detail.data?.node ?? summary;
+  const latest = entry?.task ?? node?.factoryTask ?? node;
+  // The board's copy is the newest, but a long history leaves its earlier turns out.
+  const turns = detail.data?.node.turns;
+  const task =
+    latest && turns && turns.length > (latest.turns?.length ?? 0) ? { ...latest, turns } : latest;
+  const connected = !!nodeId || !!(thread && isFactoryThread(thread, servers));
+  return {
+    servers,
+    thread,
+    link,
+    nodeId,
+    graphEnvId,
+    graph: graph && mergeTaskPages(graph, [], detail.data),
+    node,
+    task,
+    connected,
+  };
+}
+
+/** Everything a design needs to draw the task card, and every press on it. Null for a chat outside the Factory. */
+export function useFactoryCard(threadRef: ScopedThreadRef) {
+  const navigate = useNavigate();
+  const { servers, thread, link, nodeId, graphEnvId, graph, node, task, connected } =
+    useThreadFactoryTask(threadRef);
+  const lineup = useFactoryLineup();
+  const commands = useGraphCommands(
+    graphEnvId,
+    !useEnvironmentScope(graphEnvId, AuthOrchestrationOperateScope),
+  );
+  const settle = useAtomCommand(threadEnvironment.settle);
+  const graphAction = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+  if (!connected) return null;
+
+  const rosterKey = nodeId
+    ? taskRosterKey(nodeId)
+    : threadRosterKey({ environmentId: threadRef.environmentId, id: threadRef.threadId }, servers);
+  const inLineup = lineup.settings.locked.includes(rosterKey);
+  const canAdd = !inLineup && rosterHasOpenSlot(lineup.roster);
+  const allNodes = graph ? [...graph.nodes, ...graph.completedNodes] : [];
+  const children = graph && nodeId ? allNodes.filter((entry) => entry.parentId === nodeId) : [];
+  const openChildren = children.filter((entry) => entry.status !== "done").length;
+  const doneChildren = children.length - openChildren;
+  const completed = nodeId
+    ? (task?.state === "done" || link?.phase === "completed") && openChildren === 0
+    : thread?.settledOverride === "settled" || !!thread?.settledAt;
+  const title =
+    task?.title || node?.landmark?.trim() || link?.settlement?.landmark || thread?.title || nodeId;
+  const priorityTag = taskPriorityTag(
+    focusPriority(node?.effectivePriority ?? link?.priority),
+    link?.errand,
+  );
+  const factoryTask = task && link?.domain !== "personal" ? task : null;
+  const owned = node ?? (factoryTask && "autoStart" in factoryTask ? factoryTask : null);
+  const owner = node
+    ? ownership(node)
+    : factoryTask?.state === "waiting_human"
+      ? "escalated"
+      : owned && autonomyOf(owned) === "auto"
+        ? "auto"
+        : "human";
+  const links = node
+    ? taskNeighbors(node, (id) => allNodes.find((entry) => entry.id === id))
+    : { upstream: [], downstream: [] };
+  const pr = factoryTask ? deliveryPrLink(factoryTask) : null;
+  const hasAgents =
+    !!factoryTask?.turns?.length ||
+    !!factoryTask?.activeAgent ||
+    links.upstream.length > 0 ||
+    links.downstream.length > 0;
+
+  const personal = link?.domain === "personal";
+  // A teammate holds it, so nothing here is this person's to press.
+  const locked = !!node?.owner && graph?.primaryOwner !== node.owner;
+  const openTask = (id: string | undefined) =>
+    void navigate({
+      to: "/graph",
+      search: id ? factoryTaskSearch(graphEnvId, id) : {},
+      state: { graphReturnOnEscape: true },
+    });
+  const openInFactory = () => openTask(nodeId);
+  const openChat = (ref: ScopedThreadRef) =>
+    void navigate({ to: "/$environmentId/$threadId", params: ref });
+
+  const handleDone = async () => {
+    if (completed) {
+      lineup.remove(rosterKey);
+      return;
+    }
+    const result = nodeId
+      ? await graphAction({
+          environmentId: graphEnvId,
+          input: { environmentId: graphEnvId, nodeId, action: "done" },
+        })
+      : await settle({
+          environmentId: threadRef.environmentId,
+          input: { threadId: threadRef.threadId },
+        });
+    if (result._tag === "Success" && inLineup) lineup.remove(rosterKey);
+  };
+
+  return {
+    threadRef,
+    commands,
+    lineup,
+    link,
+    nodeId,
+    graphEnvId,
+    graph,
+    node,
+    task,
+    factoryTask,
+    owned,
+    owner,
+    personal,
+    locked,
+    links,
+    pr,
+    hasAgents,
+    children: { total: children.length, open: openChildren, done: doneChildren },
+    completed,
+    title,
+    priorityTag,
+    rosterKey,
+    inLineup,
+    canAdd,
+    openTask,
+    openInFactory,
+    openChat,
+    handleDone,
+  };
+}
+export type FactoryCard = NonNullable<ReturnType<typeof useFactoryCard>>;
+/** What every design's card takes: the task, and the Regenerate button the chat offers when it can. */
+export interface FactoryCardProps {
+  readonly card: FactoryCard;
+  readonly regenerateButton?: ReactNode;
+}
+
+export function SubtaskCount({ card }: { card: FactoryCard }) {
+  const { total, open, done } = card.children;
+  return total > 0 ? (
+    <div className="text-2xs tabular-nums text-muted-foreground">
+      {open > 0 ? `${open} open · ${done} done subtasks` : `${done}/${total} subtasks done`}
+    </div>
+  ) : null;
+}
+
+/** The lineup seat and Done, then whatever else a design puts in the row. */
+export function FactoryCardActions({
+  card,
+  disabled = false,
+  children,
+}: {
+  card: FactoryCard;
+  disabled?: boolean;
+  children?: ReactNode;
+}) {
+  const { commands, nodeId, task, personal, inLineup, canAdd, lineup, rosterKey, completed } = card;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {nodeId && !personal && !disabled && task?.state === "done" ? (
+        <NewTurnButton taskId={nodeId} commands={commands} onOpen={card.openInFactory} />
+      ) : !personal ? (
+        inLineup ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            onClick={() => lineup.remove(rosterKey)}
+          >
+            <span>In lineup</span>
+            <XIcon className="size-3 opacity-70" />
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={!canAdd || disabled}
+            onClick={() => lineup.add(rosterKey)}
+          >
+            <PlusIcon className="size-3" />
+            <span>Lineup</span>
+          </Button>
+        )
+      ) : null}
+      {!completed || inLineup ? (
+        <SharedTooltipTrigger
+          side="bottom"
+          label={
+            completed ? factoryRosterLabels.unlockDoneTooltip : factoryRosterLabels.markDoneTooltip
+          }
+          render={
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={disabled}
+              onClick={card.handleDone}
+            >
+              <CheckIcon className="size-3" />
+              <span>{completed ? "Unlock" : factoryRosterLabels.markDone}</span>
+            </Button>
+          }
+        />
+      ) : null}
+      {children}
+    </div>
+  );
+}

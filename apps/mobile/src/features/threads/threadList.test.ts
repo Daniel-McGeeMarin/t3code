@@ -158,7 +158,7 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
       },
     },
   ] as const;
-  const rows = (expand: boolean, reviews: EnvironmentThreadShell[] = []) => {
+  const rows = (expand: boolean, reviews: EnvironmentThreadShell[] = [], queueShelf = false) => {
     const layout = buildThreadListItems({
       threads: [waiting, needed, ...reviews],
       environmentId: null,
@@ -179,6 +179,7 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
           emptySlots: 0,
         },
         expanded: { ...defaultFocusExpansion, working: expand },
+        queueShelf,
       },
     });
     return buildThreadListRowItems({
@@ -258,6 +259,12 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     "focus-lineupHistory",
     "focus-factoryLogs",
   ]);
+  // The Astra design folds the same work into a shelf instead.
+  expect(
+    rows(false, reviews, true)
+      .slice(-3)
+      .map((i) => i.key),
+  ).toEqual(["focus-waiting", "focus-lineupHistory", "focus-factoryLogs"]);
   // Only the explicitly locked review joins the three existing members.
   const briefs = (items: typeof collapsed) =>
     items.flatMap((i) =>

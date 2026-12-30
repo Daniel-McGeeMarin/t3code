@@ -93,6 +93,11 @@ export function nextTaskPage(state: TaskPages): TaskPages | null {
     : null;
 }
 
+/** A summary row can carry its turn count without the turns, or leave its details out. */
+export function needsTaskDetail(task: Task) {
+  return task.detailLoaded === false || (task.turnsTotal ?? 0) > (task.turns?.length ?? 0);
+}
+
 export function mergeTaskPages(
   graph: FactoryGraphResponse,
   pages: readonly Task[],

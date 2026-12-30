@@ -1,4 +1,5 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
+import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   activeTurn,
@@ -22,6 +23,7 @@ import {
   landmark,
   openBlockers,
   teammate,
+  type GraphIndex,
   type Task,
 } from "@t3tools/client-runtime/state/task-graph";
 import { watchClock } from "@t3tools/client-runtime/state/war-room";
@@ -29,7 +31,7 @@ import { MessageId } from "@t3tools/contracts/baseSchemas";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigation } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -40,6 +42,7 @@ import { Sheet } from "../../components/ui/Sheet";
 import { cn } from "../../lib/cn";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { focusEnvironment } from "../../state/focus";
+import { factoryUiVariantAtom } from "../../state/preferences";
 import { useEnvironmentQuery } from "../../state/query";
 import { TaskAgentGraph } from "./FactoryAgentGraph";
 import { FactoryDecisionCard } from "./FactoryDecisionCard";
@@ -64,6 +67,8 @@ import { useFactoryAction } from "./useFactoryAction";
 import { useFactoryLineup } from "./useFactoryRoster";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
+import { AstraMobileAgentGraph } from "./variants/AstraMobileAgentGraph";
+import { AstraAutonomySwitch, AstraDeliveryPipeline } from "./variants/AstraMobileTaskParts";
 
 export function TurnProgress({
   task,
@@ -278,6 +283,9 @@ interface DetailsProps extends LocatedRun {
   /** The teammate who holds the task. Null for the viewer's own and the Factory's. */
   readonly teammate?: string | null | undefined;
   readonly findTitle?: ((id: string) => string | undefined) | undefined;
+  /** The graph around the task, and the way out of a sheet, for the Astra graph's own links. */
+  readonly index?: GraphIndex | undefined;
+  readonly onClose?: (() => void) | undefined;
 }
 
 function FollowUpTurn({ task, environmentId, busy, submit }: DetailsProps) {
@@ -349,7 +357,16 @@ function FollowUpTurn({ task, environmentId, busy, submit }: DetailsProps) {
   );
 }
 
-function ReopenLineupTurn({ task, environmentId, busy, submit }: DetailsProps) {
+export function ReopenLineupTurn({
+  compact = false,
+  task,
+  environmentId,
+  busy,
+  submit,
+}: Pick<DetailsProps, "task" | "environmentId" | "busy" | "submit"> & {
+  /** One of many in a list, so it stays quiet until pressed. */
+  compact?: boolean;
+}) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
   if (!open)
@@ -357,7 +374,7 @@ function ReopenLineupTurn({ task, environmentId, busy, submit }: DetailsProps) {
       <Button
         fullWidth
         label={gt`New turn + Lineup`}
-        tone="primary"
+        tone={compact ? "secondary" : "primary"}
         loading={busy}
         onPress={() => setOpen(true)}
       />
@@ -500,13 +517,13 @@ function TurnLog({
 }
 
 /** Where a shipping task is, what holds it, and what happens once it is live. */
-function Shipping({ task }: { task: FactoryRun }) {
+function Shipping({ task, rail }: { task: FactoryRun; rail: ReactNode }) {
   const gt = useGT();
   const wait = task.waitFor;
   return (
     <View className="gap-2.5">
       {isReleasePaused(task) ? <ReleasePausedBanner task={task} /> : null}
-      <DeliveryRail task={task} />
+      {rail}
       <View className="flex-row flex-wrap items-center gap-x-3">
         <PullRequestLink task={task} />
         <Text className="text-[13px] tabular-nums text-foreground-muted">
@@ -554,20 +571,33 @@ export function FactoryTaskDetails(props: DetailsProps) {
   const open = task.state !== "done" && task.state !== "trashed";
   // Someone else's task is neither yours nor the Factory's, so the panel would name the wrong owner.
   const owned = node ? !props.teammate : task.autonomy !== undefined;
+  const variant = useAtomValue(factoryUiVariantAtom);
+  const astra = variant === "astra";
+  const editable = !readOnly && node?.kind !== "incident";
   return (
     <View className="gap-3.5">
-      {open && owned ? (
+      {!open || !owned ? null : astra && editable ? (
+        <AstraAutonomySwitch
+          task={node ?? task}
+          environmentId={environmentId}
+          busy={busy}
+          submit={submit}
+        />
+      ) : (
         <OwnerPanel
+          compact={variant === "hybrid"}
           task={node ?? task}
           environmentId={environmentId}
           stopped={asking || node?.escalated === true}
-          editable={!readOnly && node?.kind !== "incident"}
+          editable={editable}
           disabled={busy}
           submit={submit}
         />
-      ) : null}
+      )}
       {/* A stop and a paused release each open with a card that says it in full. */}
-      {asking || isReleasePaused(task) ? null : (
+      {asking || isReleasePaused(task) ? null : astra ? (
+        <TurnProgress task={task} waitingBlockers={props.waitingBlockers} />
+      ) : (
         <ProgressLine task={task} blockers={props.waitingBlockers} />
       )}
       {warning ? (
@@ -597,7 +627,10 @@ export function FactoryTaskDetails(props: DetailsProps) {
             ))}
           </View>
         ) : (
-          <Shipping task={task} />
+          <Shipping
+            task={task}
+            rail={astra ? <AstraDeliveryPipeline task={task} /> : <DeliveryRail task={task} />}
+          />
         )
       ) : task.state === "sleeping" ? (
         <View className="gap-2.5 rounded-2xl border border-border bg-card p-3.5">
@@ -618,15 +651,26 @@ export function FactoryTaskDetails(props: DetailsProps) {
           ) : null}
         </View>
       ) : null}
-      <TaskAgentGraph
-        task={task}
-        environmentId={environmentId}
-        upstream={links?.upstream}
-        downstream={links?.downstream}
-        chat={props.chat}
-        onOpenChat={onOpen}
-        onPickTask={props.onPickTask}
-      />
+      {astra ? (
+        <AstraMobileAgentGraph
+          task={task}
+          environmentId={environmentId}
+          index={props.index}
+          onOpen={onOpen}
+          onPick={props.onPickTask}
+          onClose={props.onClose}
+        />
+      ) : (
+        <TaskAgentGraph
+          task={task}
+          environmentId={environmentId}
+          upstream={links?.upstream}
+          downstream={links?.downstream}
+          chat={props.chat}
+          onOpenChat={onOpen}
+          onPickTask={props.onPickTask}
+        />
+      )}
       {task.state === "ready" || task.state === "unstarted" ? (
         <View className="gap-2 px-1">
           <Text className="text-sm font-t3-bold">{gt`Brief`}</Text>
@@ -646,7 +690,10 @@ export function FactoryTaskDetails(props: DetailsProps) {
       {task.inactiveReason ? (
         <Text className="px-1 text-sm text-foreground-muted">{task.inactiveReason}</Text>
       ) : null}
-      <TurnLog key={`log:${task.id}`} task={task} environmentId={environmentId} onOpen={onOpen} />
+      {/* The Astra graph lists every turn with its brief already. */}
+      {astra ? null : (
+        <TurnLog key={`log:${task.id}`} task={task} environmentId={environmentId} onOpen={onOpen} />
+      )}
       {!readOnly ? <FollowUpTurn key={task.id + evictionAction(task)} {...props} /> : null}
     </View>
   );
@@ -811,6 +858,8 @@ export function FactoryTaskSheet({
             node && isDependencyWaitingTask(node, blockers.length) ? blockers.length : undefined
           }
           chat={chat}
+          index={index ?? undefined}
+          onClose={onClose}
           onPickTask={openFactory}
           submit={async (input) => {
             const success = await action.submit(input);

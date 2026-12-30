@@ -7,6 +7,7 @@ import {
   createFactoryTasksAtom,
   pinToQueueTop,
   unpinFromQueue,
+  reorderQueuePinned,
   taskRosterKey,
   readdToRoster,
   removeFromRoster,
@@ -294,6 +295,9 @@ export function useFactoryRosterSettings() {
         current.queuePinned?.includes(key) ? unpinFromQueue(current, key) : current,
       );
     },
+    reorderQueuePinned: (keys: readonly string[]) => {
+      void edit((current) => reorderQueuePinned(current, keys));
+    },
     resize: (delta: 1 | -1) => {
       void edit((current) => resizeRoster(current, delta));
     },
@@ -331,6 +335,8 @@ export function useFactoryLineup() {
     roster,
     members,
     history: view.lineupHistory,
+    /** What would take the next free slot, pinned rows first. */
+    queue,
     canFill: roster.emptySlots > 0 && queue.length > 0,
     fill: () => controls.fill(queue),
   };

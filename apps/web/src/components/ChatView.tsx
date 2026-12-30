@@ -4631,6 +4631,7 @@ export default function ChatView(props: ChatViewProps) {
                       <FactoryComposerStatus
                         threadRef={activeThreadRef}
                         focusComposer={focusComposerStable}
+                        detailsOpen={!embedded && threadPanelOpen}
                       />
                     )}
                     {isLocalDraftThread && draftThread?.factoryTask ? (

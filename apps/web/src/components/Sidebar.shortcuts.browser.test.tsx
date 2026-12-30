@@ -18,6 +18,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 // The thread route loads ChatView lazily; its first transform would eat the test's timeout.
 import "~/components/ChatView";
 import { setSidebarFocus } from "~/hooks/useFocusPreference";
+import { getClientSettings, updateClientSettings } from "~/hooks/useSettings";
 import {
   answerRpc,
   dispatchedCommands,
@@ -1202,7 +1203,7 @@ const openGraph = async () => {
   // Factory opens on its overview. These tests read the task list.
   await page
     .getByRole("group", { name: "Factory view" })
-    .getByRole("button", { name: "Tasks", exact: true })
+    .getByRole("button", { name: "Task board", exact: true })
     .click();
   await expect.element(taskButton("Shared build cache").first()).toBeVisible();
 };
@@ -3792,4 +3793,108 @@ it("edits personal priorities against the current revision and refreshes the gra
       priority,
     });
   }
+});
+
+it("switches Factory and the sidebar between the three designs from the Factory bar", async () => {
+  const { focusApi, state } = graphApi();
+  state.board = {
+    ...quietBoard(),
+    factoryBoard: { ...factoryBoard(), queuePinned: [], lineupSize: 1 },
+    readyTasks: ["Rotate keys", "Trim logs"].map((title, i) => ({
+      environmentId,
+      nodeId: `ready-${i}`,
+      title,
+      priority: "p2",
+      unlocksCount: 0,
+      mode: "ship" as const,
+      starterReady: true,
+      project: null,
+      deadlineAt: null,
+      updatedAt: focusTime,
+      revision: 1,
+    })),
+  };
+  await using screen = await openFocus(268, { focusApi });
+  await openGraph();
+  const sidebar = page.elementLocator(sidebarOf(screen));
+  const nav = page.getByRole("group", { name: "Factory view" });
+  const factory = () => screen.container.querySelector<HTMLElement>("[data-factory-ui]")!.dataset;
+  const pick = async (name: string) => {
+    await page.getByRole("button", { name: /^Factory design/ }).click();
+    await page.getByRole("menuitemradio", { name: new RegExp(`^${name}`) }).click();
+  };
+  const elsewhere = sidebar.getByRole("button", { name: /more tasks? in Factory$/ });
+  const queue = sidebar.getByRole("button", { name: /^Next in lineup/ });
+
+  await nav.getByRole("button", { name: "Lineup & history" }).click();
+  await expect.element(page.getByRole("heading", { name: /^Lineup history/ })).toBeVisible();
+  await expect.element(elsewhere).toBeVisible();
+
+  // Opus keeps the lineup on its overview, so the page that is gone lands there.
+  await pick("Opus 5.6");
+  await vi.waitFor(() =>
+    expect(factory()).toMatchObject({ factoryUi: "opus", graphView: "overview" }),
+  );
+  await expect.element(nav.getByRole("button", { name: "Live agents" })).not.toBeInTheDocument();
+  await expect.element(elsewhere).toBeVisible();
+
+  await pick("Astra 6.3");
+  const pages = page.getByRole("navigation", { name: "Factory pages" });
+  await expect
+    .element(pages.getByRole("button", { name: "Lineup & history" }))
+    .toHaveAttribute("aria-current", "page");
+  await expect.element(elsewhere).not.toBeInTheDocument();
+  await expect.element(queue).toHaveAttribute("aria-expanded", "false");
+  using _clock = afterSidebarShift();
+  await queue.click();
+  await expect
+    .element(sidebar.getByRole("button", { name: "Pin next in lineup" }).first())
+    .toBeVisible();
+  expect(getClientSettings().factoryUiVariant).toBe("astra");
+
+  await pick("Hybrid");
+  await expect.element(nav.getByRole("button", { name: "Live agents" })).toBeVisible();
+  await expect.element(queue).not.toBeInTheDocument();
+});
+
+it("asks a Hybrid question once: in the open task card, or above the composer when it is closed", async () => {
+  const { focusApi, state } = graphApi();
+  state.board = {
+    ...quietBoard(),
+    taskLinks: [{ nodeId: "asks", threadId, domain: "factory", mode: "ship", phase: "working" }],
+  };
+  state.graph = {
+    ...state.graph,
+    nodes: [
+      graphTask("asks", "Nightly export", {
+        threadId,
+        environmentId,
+        state: "waiting_human",
+        humanQuestion: "Roll back the export?",
+        humanOptions: ["Keep it", "Roll back"],
+        humanRecommended: "Roll back",
+      }),
+    ],
+  };
+  await using screen = await openFocus(268, { focusApi });
+  await page.viewport(1600, 970);
+  refresh();
+  appAtomRegistry.refresh(focusEnvironment.graph({ environmentId }));
+  const places = () =>
+    [...screen.container.querySelectorAll<HTMLElement>("[data-task-reply]")]
+      .filter((card) => card.checkVisibility())
+      .map((card) => (card.closest("[data-thread-details-card]") ? "card" : "composer"));
+  await vi.waitFor(() => expect(places()).toEqual(["card"]));
+  await page
+    .getByRole("button", { name: /thread details/i })
+    .first()
+    .click();
+  await vi.waitFor(() => expect(places()).toEqual(["composer"]));
+  await page
+    .getByRole("button", { name: /thread details/i })
+    .first()
+    .click();
+  await vi.waitFor(() => expect(places()).toEqual(["card"]));
+  void updateClientSettings({ factoryUiVariant: "opus" });
+  await vi.waitFor(() => expect(places().toSorted()).toEqual(["card", "composer"]));
 });

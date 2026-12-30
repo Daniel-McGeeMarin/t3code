@@ -419,3 +419,12 @@ it.each(["chatgpt", "openai"])(
     expect(settings.speechCorrectionWord).toBe("correct");
   },
 );
+
+it("keeps the Factory design, and falls back to Hybrid for one this build does not have", () => {
+  expect(decodeClientSettings({}).factoryUiVariant).toBe("hybrid");
+  const saved = encodeClientSettings(decodeClientSettings({ factoryUiVariant: "astra" }));
+  expect(decodeClientSettings(saved).factoryUiVariant).toBe("astra");
+  expect(
+    decodeClientSettings({ factoryUiVariant: "retired", diffColorScheme: "red-green" }),
+  ).toMatchObject({ factoryUiVariant: "hybrid", diffColorScheme: "red-green" });
+});

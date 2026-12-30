@@ -29,7 +29,10 @@ export function OwnerPanel({
   editable,
   disabled,
   submit,
+  compact = false,
 }: {
+  /** One line: whose it is, and the switch. */
+  compact?: boolean;
   task: OwnedTask;
   environmentId: EnvironmentId;
   /** It waits for a person right now, whoever runs it. */
@@ -56,10 +59,16 @@ export function OwnerPanel({
         ? "Runs without you"
         : "You move it";
   return (
-    <View className="flex-row items-center gap-3 rounded-2xl border border-border bg-card py-2 pr-2 pl-3">
+    <View
+      className={cn(
+        "flex-row items-center",
+        compact ? "gap-2 px-1" : "gap-3 rounded-2xl border border-border bg-card py-2 pr-2 pl-3",
+      )}
+    >
       <View
         className={cn(
-          "size-9 items-center justify-center rounded-xl",
+          "items-center justify-center",
+          compact ? "size-7 rounded-lg" : "size-9 rounded-xl",
           stopped
             ? "bg-adaptive-amber-700-300/15"
             : auto
@@ -69,7 +78,7 @@ export function OwnerPanel({
       >
         <SymbolView
           name={icon}
-          size={18}
+          size={compact ? 15 : 18}
           tintColorClassName={
             stopped
               ? "accent-adaptive-amber-700-300"
@@ -83,7 +92,7 @@ export function OwnerPanel({
         <Text numberOfLines={1} className="text-[15px] leading-5 font-t3-bold text-foreground">
           {title}
         </Text>
-        <Text className="text-xs leading-4 text-foreground-muted">{body}</Text>
+        {compact ? null : <Text className="text-xs leading-4 text-foreground-muted">{body}</Text>}
       </View>
       {editable ? (
         <SegmentedControl<"auto" | "human" | "unsorted">

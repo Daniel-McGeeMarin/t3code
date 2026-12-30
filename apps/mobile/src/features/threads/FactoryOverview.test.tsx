@@ -57,7 +57,24 @@ vi.mock("../../state/threads", async () => {
   const none = Atom.make([]);
   return { environmentThreadShells: { descendantSubagentsAtom: () => none } };
 });
-vi.mock("./FactoryHistoryShelves", () => ({ LineupHistoryList: () => null }));
+vi.mock("../../state/preferences", async () => {
+  const Atom = await import("effect/reactivity/Atom");
+  return { factoryUiVariantAtom: Atom.make("hybrid") };
+});
+vi.mock("./FactoryTurns", () => ({ PullRequestLink: () => null, ReopenLineupTurn: () => null }));
+vi.mock("./variants/AstraMobileAgentGraph", () => ({ AstraMobileAgentGraph: () => null }));
+vi.mock("./FactoryHistoryShelves", () => ({
+  LineupHistoryList: ({
+    rows,
+    onReadd,
+  }: {
+    rows: readonly { nodeId: string; title: string }[];
+    onReadd: (row: object) => void;
+  }) =>
+    rows.map((row) => (
+      <button key={row.nodeId} onClick={() => onReadd(row)}>{`Restore ${row.title}`}</button>
+    )),
+}));
 vi.mock("./TaskGraphOwnership", () => ({
   FactoryHealthRow: () => null,
   FactoryHealthSheet: () => null,
@@ -67,6 +84,8 @@ vi.mock("./use-visible-second-clock", () => ({ useVisibleSecondClock: () => 0 })
 vi.mock("./taskGraphActions", () => ({ useTaskChat: () => vi.fn() }));
 
 import { FactoryOverview } from "./FactoryOverview";
+import { AstraMobileFactoryHome } from "./variants/AstraMobileFactoryHome";
+import { HybridMobileFactory } from "./variants/HybridMobileFactory";
 
 type Props = ComponentProps<typeof FactoryOverview>;
 const environmentId = EnvironmentId.make("factory");
@@ -191,6 +210,113 @@ it("counts each slice, answers a stop in place and keeps word of the answer", as
     expect(pick).toHaveBeenLastCalledWith("task-101");
     await press("Dismiss");
     expect(container.textContent).not.toContain("Sent:");
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("gives live agents and the lineup a view each in Hybrid, and Astra the same lineup", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  digest.current = null;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const data = {
+    environmentId,
+    primaryOwner: "sam",
+    nodes: [
+      ...rest.slice(0, 1),
+      { ...rest[1]!, acceptance: "Images stay under 200 MB." },
+      ...rest.slice(2),
+    ],
+    completedNodes: [],
+    edges: [],
+    intakeCount: 0,
+  } as unknown as Props["data"];
+  const add = vi.fn();
+  const readd = vi.fn();
+  const actions = {
+    environmentId,
+    disabled: false,
+    readOnly: false,
+    submit: vi.fn(),
+    pick: vi.fn(),
+    open: vi.fn(),
+    lineup: {
+      add,
+      readd,
+      roster: { emptySlots: 1, keys: new Set() },
+      queue: [
+        {
+          kind: "task",
+          environmentId,
+          nodeId: "task-104",
+          rosterKey: "node:task-104",
+          title: "Trim log volume",
+        },
+      ],
+      history: [
+        {
+          nodeId: "task-90",
+          title: "Tune cache",
+          state: "parked",
+          revision: 3,
+          factoryEnvironmentId: environmentId,
+        },
+      ],
+    },
+  } as unknown as Props["actions"];
+  const shared = { data, index: graphIndex(data), actions, onSlice: vi.fn(), refreshing: false };
+  const hybrid = (page: "live" | "lineup") =>
+    act(async () =>
+      root.render(
+        <HybridMobileFactory
+          {...shared}
+          page={page}
+          windowHours={24}
+          onWindowHours={vi.fn()}
+          onReport={vi.fn()}
+          onIntake={vi.fn()}
+          onLineup={vi.fn()}
+          onRefresh={vi.fn()}
+        />,
+      ),
+    );
+  const press = (label: string) =>
+    act(async () =>
+      [...container.querySelectorAll("button")]
+        .find((button) =>
+          (button.getAttribute("aria-label") ?? button.textContent)?.startsWith(label),
+        )!
+        .click(),
+    );
+  try {
+    await hybrid("live");
+    expect(container.textContent).not.toContain("Images stay under 200 MB.");
+    await press("Cut image size");
+    expect(container.textContent).toContain("Images stay under 200 MB.");
+
+    for (const show of [
+      () => hybrid("lineup"),
+      () =>
+        act(async () =>
+          root.render(
+            <AstraMobileFactoryHome {...shared} page="lineup" show={vi.fn()} refresh={vi.fn()} />,
+          ),
+        ),
+    ]) {
+      await show();
+      await press("+ Lineup");
+      expect(add).toHaveBeenLastCalledWith("node:task-104");
+      await press("Restore Tune cache");
+      expect(readd).toHaveBeenLastCalledWith("task-90", {
+        state: "parked",
+        revision: 3,
+        environmentId,
+      });
+      add.mockClear();
+      readd.mockClear();
+    }
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

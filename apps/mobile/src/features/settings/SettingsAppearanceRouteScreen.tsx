@@ -12,6 +12,7 @@ import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { CodeAppearanceSection } from "./appearance/sections/CodeAppearanceSection";
+import { FactoryDesignSection } from "./appearance/sections/FactoryDesignSection";
 import { TerminalAppearanceSection } from "./appearance/sections/TerminalAppearanceSection";
 import { TextAppearanceSection } from "./appearance/sections/TextAppearanceSection";
 import { ThemeAppearanceSection } from "./appearance/sections/ThemeAppearanceSection";
@@ -40,6 +41,7 @@ export function SettingsAppearanceRouteScreen() {
         <TerminalAppearanceSection />
         <CodeAppearanceSection />
         <ToolCallsAppearanceSection />
+        <FactoryDesignSection />
         <SettingsSection>
           <SettingsSwitchRow
             label={gt`Show usage consumed`}

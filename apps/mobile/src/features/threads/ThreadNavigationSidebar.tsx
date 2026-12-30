@@ -686,6 +686,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             factory={item.item.factory}
             onOpenTurn={props.onOpenThread}
             focusFooter={item.item.focusFooter}
+            onQueuePin={focus.pinQueueRow}
             factoryManagerAction={focus.manager.rowAction(thread)}
             onFactoryManagerAction={focus.manager.changeRow}
             highPriority={item.item.highPriority === true}

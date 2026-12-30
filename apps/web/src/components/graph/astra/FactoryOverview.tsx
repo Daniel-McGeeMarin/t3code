@@ -16,7 +16,12 @@ import {
   taskPriorityTag,
   type FocusLineupHistoryRow,
 } from "@t3tools/client-runtime/state/focus";
-import { landmark, phaseLabel, type Task } from "@t3tools/client-runtime/state/task-graph";
+import {
+  landmark,
+  needsTaskDetail,
+  phaseLabel,
+  type Task,
+} from "@t3tools/client-runtime/state/task-graph";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { FactoryDigest } from "@t3tools/contracts/factory";
 import {
@@ -61,7 +66,8 @@ import {
   type ReportWindow,
 } from "./DailyDigestPanel";
 import { NeedsYouCard, NewTurnButton, WakeButton } from "./FactoryControls";
-import { ownership } from "./factory";
+import { ownership, type Ownership } from "./factory";
+import { DeliveryRail } from "./TurnStatusView";
 import type { Entry, Flow, Group } from "./flow";
 
 const focusRing =
@@ -93,24 +99,26 @@ function SectionHead({
   );
 }
 
-const byGroup = (flow: Flow, group: Group) =>
+export const byGroup = (flow: Flow, group: Group) =>
   [...flow.entries.values()]
     .filter((entry) => entry.group === group)
     .sort((a, b) => a.task.effectivePriority.localeCompare(b.task.effectivePriority));
 
 /** The state of the Factory as one hairline strip, the way the War Room shows production. */
-function Pulse({
+export function Pulse({
   flow,
   digest,
   windowHours,
   live,
   onBoard,
+  compact = false,
 }: {
+  compact?: boolean;
   flow: Flow;
   digest: FactoryDigest | null;
   windowHours: ReportWindow;
   live: readonly Entry[];
-  onBoard: (owner: "escalated" | "auto" | "human") => void;
+  onBoard: (owner: Ownership) => void;
 }) {
   const needs = byGroup(flow, "needs_you");
   const messes = needs.filter(({ task }) => task.pauseKind === "mess_report").length;
@@ -143,6 +151,7 @@ function Pulse({
     >
       <dl className="grid grid-cols-2 gap-px bg-(--incident-line) @2xl/overview:grid-cols-3 @5xl/overview:grid-cols-6">
         <Vital
+          compact={compact}
           id="needs-you"
           label="Needs you"
           tone={messes ? "critical" : needs.length ? "attention" : "neutral"}
@@ -155,6 +164,7 @@ function Pulse({
               : "All clear"}
         </Vital>
         <Vital
+          compact={compact}
           id="owned"
           label="Owned by you"
           value={jump(owned, "human", `${owned} owned by you. Show them`)}
@@ -162,6 +172,7 @@ function Pulse({
           Moves when you move it
         </Vital>
         <Vital
+          compact={compact}
           id="running"
           label="Agents running"
           tone={running ? "live" : "neutral"}
@@ -170,6 +181,7 @@ function Pulse({
           Working without you
         </Vital>
         <Vital
+          compact={compact}
           id="shipping"
           label="Shipping"
           tone={paused ? "attention" : "neutral"}
@@ -178,6 +190,7 @@ function Pulse({
           {paused ? `${paused} paused` : "Between review and live"}
         </Vital>
         <Vital
+          compact={compact}
           id="queued"
           label="Queued"
           value={jump(queued, "auto", `${queued} queued. Show them`)}
@@ -187,6 +200,7 @@ function Pulse({
             : "Starts as slots open"}
         </Vital>
         <Vital
+          compact={compact}
           id="shipped"
           label="Shipped"
           tone={digest?.shipped.length ? "live" : "neutral"}
@@ -199,7 +213,8 @@ function Pulse({
   );
 }
 
-function DailyReport({
+export function DailyReport({
+  room = RECEIPTS,
   report,
   waiting,
   windowHours,
@@ -207,6 +222,8 @@ function DailyReport({
   openChat,
   onFullReport,
 }: {
+  /** How many receipts fit. The full report holds the rest. */
+  room?: number;
   report: {
     readonly data: FactoryDigest | null;
     readonly error: string | null;
@@ -221,7 +238,7 @@ function DailyReport({
   onFullReport: () => void;
 }) {
   const { data: digest, error, isPending, refresh } = report;
-  const summary = digest ? overviewReport(digest, waiting, RECEIPTS) : null;
+  const summary = digest ? overviewReport(digest, waiting, room) : null;
   const now = digest ? Date.parse(digest.generatedAt) : undefined;
   return (
     <section data-overview-report="" aria-label="Daily report" className="min-w-0">
@@ -295,7 +312,7 @@ function DailyReport({
 }
 
 /** Every stop that waits for a person. One is open at a time, so the page never becomes a form. */
-function NeedsYou({
+export function NeedsYou({
   entries,
   graph,
   onAll,
@@ -495,21 +512,23 @@ const liveTone = (task: Task): IncidentTone =>
   isReleasePaused(task) ? "attention" : task.state === "sleeping" ? "neutral" : "live";
 
 /** One live task as its agents: the graph, and the ways into the task and its chat. */
-function LiveTask({
+export function LiveTask({
   entry,
   graph,
   flow,
+  full: whole = false,
 }: {
   entry: Entry;
   graph: AstraGraphViewProps;
   flow: Flow;
+  /** On a page of its own the task also shows its release milestones and what counts as done. */
+  full?: boolean;
 }) {
   const { commands, index, onPick, onOpenChat, readOnly } = graph;
   const { environmentId } = commands;
   const { task: listed, blockers, owner } = entry;
-  // A list row can carry the turn count without the turns themselves.
   const detail = useEnvironmentQuery(
-    (listed.turnsTotal ?? 0) > (listed.turns?.length ?? 0)
+    needsTaskDetail(listed)
       ? focusEnvironment.getTask({
           environmentId,
           input: { environmentId, nodeId: listed.id },
@@ -518,6 +537,7 @@ function LiveTask({
   );
   const full = detail.data?.node;
   const task: Task = full?.turns?.length ? { ...listed, turns: full.turns } : listed;
+  const acceptance = (full ?? listed).acceptance?.trim();
   const { headline, detail: asked } = taskProgress(task, blockers.length);
   const pr = deliveryPrLink(task);
   const links = taskNeighbors(task, (id) => index.tasks.get(id), blockers);
@@ -593,11 +613,22 @@ function LiveTask({
           Overdue since {focusTime(task.deadlineAt, true)}
         </p>
       ) : null}
+      {whole && task.state === "waiting_release" && !task.waitOnTasks?.length ? (
+        <DeliveryRail task={task} />
+      ) : null}
+      {whole && acceptance ? (
+        <section className="space-y-1 border-t border-(--incident-line) pt-4">
+          <h4 className="text-xs font-semibold">Acceptance criteria</h4>
+          <p dir="auto" className="max-w-[72ch] text-xs/5 wrap-anywhere text-secondary-label">
+            {acceptance}
+          </p>
+        </section>
+      ) : null}
     </div>
   );
 }
 
-function LiveWork({
+export function LiveWork({
   entries,
   graph,
   flow,
@@ -809,12 +840,13 @@ function LineupHistory({
   );
 }
 
-const liveRank = (task: Task) =>
+export const liveRank = (task: Task) =>
   task.state === "sleeping" ? 2 : task.state === "waiting_release" ? 1 : 0;
 
 /**
- * The Factory on one page. The report and the live agents are the Factory's side; the
- * decisions and the tasks a person holds are theirs. Nothing here has to be asked for.
+ * The Opus design, and the sections the Hybrid builds on. The Factory on one page: the
+ * report and the live agents are the Factory's side; the decisions and the tasks a person
+ * holds are theirs. Nothing here has to be asked for.
  */
 export function FactoryOverview({
   graph,
@@ -831,7 +863,7 @@ export function FactoryOverview({
   windowHours: ReportWindow;
   setWindowHours: (hours: ReportWindow) => void;
   onFullReport: () => void;
-  onBoard: (owner: "escalated" | "auto" | "human" | "human") => void;
+  onBoard: (owner: Ownership) => void;
 }) {
   const { environmentId } = graph.commands;
   const report = useEnvironmentQuery(

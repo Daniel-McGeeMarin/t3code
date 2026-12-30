@@ -8,6 +8,7 @@ import { useTaskPages } from "../../hooks/useTaskPages";
 import {
   graphIndex,
   mergeTaskPages,
+  needsTaskDetail,
   type GraphIndex,
 } from "@t3tools/client-runtime/state/task-graph";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -200,12 +201,7 @@ function PagedGraph({
   );
   const results = useTaskPages({ environmentId, q, status: "all" }, q ? "" : null);
   const initial = selected ? memoGraphIndex(data).tasks.get(selected) : null;
-  // Summary rows can carry the turn count without the thread references.
-  const needsDetail =
-    !!selected &&
-    (!initial ||
-      initial.detailLoaded === false ||
-      (initial.turnsTotal ?? 0) > (initial.turns?.length ?? 0));
+  const needsDetail = !!selected && (!initial || needsTaskDetail(initial));
   const detail = useEnvironmentQuery(
     needsDetail && selected
       ? focusEnvironment.getTask({ environmentId, input: { environmentId, nodeId: selected } })

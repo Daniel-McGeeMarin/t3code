@@ -8,7 +8,12 @@ import {
 } from "@react-navigation/native";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { taskNeighbors } from "@t3tools/client-runtime/state/factory-agent-graph";
+import { fleetMessReports } from "@t3tools/client-runtime/state/factory-board";
 import { factorySlice, type FactorySlice } from "@t3tools/client-runtime/state/factory-overview";
+import {
+  factoryUiVariantOption,
+  factoryUiVariants,
+} from "@t3tools/client-runtime/state/factory-ui-variant";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import { focusTime, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
@@ -84,6 +89,14 @@ import { FactoryTaskDetails, TurnProgress } from "./FactoryTurns";
 import { FactoryDecisionCard } from "./FactoryDecisionCard";
 import { FactoryOverview } from "./FactoryOverview";
 import type { ReportWindow } from "./FactoryReport";
+import { AstraMobileFactoryHome } from "./variants/AstraMobileFactoryHome";
+import {
+  FactoryPageTabs,
+  factoryTabs,
+  type FactoryPage,
+  type FactoryTab,
+} from "./variants/FactoryPageTabs";
+import { HybridMobileFactory } from "./variants/HybridMobileFactory";
 import { useProgressDetail } from "./TaskGraphOwnership";
 import { Chip, FilterPill, TaskGraphTimeline } from "./TaskGraphTimeline";
 import type { Creation, GraphActions } from "./taskGraphActions";
@@ -92,6 +105,7 @@ import { useFactoryLineup } from "./useFactoryRoster";
 import { FactorySearchExcerptLine, SearchHighlight } from "./factory-search-match";
 import { factorySearchExcerpt } from "./factoryHistory";
 import { useTaskPages } from "./useTaskPages";
+import { factoryUiVariantAtom, saveMobilePreferences } from "../../state/preferences";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -109,13 +123,6 @@ type GraphTarget = {
   readonly nodeId?: string;
 };
 type Actions = GraphActions;
-type FactoryTab = "overview" | "tasks" | "reports" | "personal";
-const tabs: readonly { readonly value: FactoryTab; readonly label: string }[] = [
-  { value: "overview", label: "Overview" },
-  { value: "tasks", label: "Tasks" },
-  { value: "reports", label: "Reports" },
-  { value: "personal", label: "Personal" },
-];
 
 /** The full report. Its open messes are answered in place, and its questions go to the Factory Manager. */
 function ReportPane({
@@ -207,7 +214,14 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const [creation, setCreation] = useState<Creation | null>(null);
   const [filter, setFilter] = useState<FlowFilter>(initialGraphFilter);
   const [intake, setIntake] = useState(false);
-  const [view, setView] = useState<"overview" | "tasks" | "reports">("overview");
+  const [chosenView, setView] = useState<FactoryPage>("overview");
+  const variant = useAtomValue(factoryUiVariantAtom);
+  const savePreferences = useAtomCommand(saveMobilePreferences);
+  // The Opus overview holds the agents and the lineup, so a switch from either page lands there.
+  const view =
+    variant === "opus" && (chosenView === "live" || chosenView === "lineup")
+      ? "overview"
+      : chosenView;
   // A tap on the overview goes deeper, so Back returns to it. A tab is a place of its own.
   const [jumped, setJumped] = useState(false);
   const [windowHours, setWindowHours] = useState<ReportWindow>(24);
@@ -351,7 +365,7 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const covered = !!(creation || selected || intake);
   const goTo = (next: FactoryTab) => {
     setJumped(false);
-    if (next === "overview" || next === "reports") return setView(next);
+    if (next !== "tasks" && next !== "personal") return setView(next);
     setView("tasks");
     const domainScope = next === "personal" ? "personal" : "factory";
     if (domainScope === filter.domainScope) {
@@ -368,10 +382,13 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
       slice: null,
     });
   };
+  const goDeeper = (next: FactoryPage) => {
+    setView(next);
+    setJumped(true);
+  };
   const jumpTo = (slice: FactorySlice) => {
     setFilter({ ...initialGraphFilter, slice });
-    setView("tasks");
-    setJumped(true);
+    goDeeper("tasks");
   };
   return (
     <View className="flex-1 bg-screen">
@@ -380,6 +397,22 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
         subtitle={labels.get(environmentId)}
         guardBack={!!(selected || creation || intake || jumped)}
         onBack={back}
+        menus={
+          covered
+            ? []
+            : [
+                {
+                  title: `Factory design: ${factoryUiVariantOption(variant).name}`,
+                  icon: "square.grid.2x2",
+                  items: factoryUiVariants.map(({ value, name }) => ({
+                    id: value,
+                    title: name,
+                    selected: value === variant,
+                    onPress: () => void savePreferences({ factoryUiVariant: value }),
+                  })),
+                },
+              ]
+        }
         actions={
           covered || readOnly
             ? []
@@ -476,9 +509,26 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
             ) : null}
             {/* The overview stays mounted under a task, so Back lands where the tap was. */}
             <View className={covered ? "hidden" : "flex-1"}>
-              <View className="gap-1 px-3 pt-1 pb-1.5">
-                <SegmentedControl role="tab" options={tabs} selected={tab} onSelect={goTo} />
-              </View>
+              {variant === "opus" ? (
+                <View className="gap-1 px-3 pt-1 pb-1.5">
+                  <SegmentedControl
+                    role="tab"
+                    options={factoryTabs.opus}
+                    selected={tab}
+                    onSelect={goTo}
+                  />
+                </View>
+              ) : (
+                <FactoryPageTabs
+                  tabs={factoryTabs[variant]}
+                  selected={tab}
+                  onSelect={goTo}
+                  alert={
+                    fleetMessReports(servers.filter((s) => s.environmentId === environmentId))[0]
+                      ?.kind ?? null
+                  }
+                />
+              )}
               {servers.length > 1 ? (
                 <ScrollView
                   horizontal
@@ -504,30 +554,14 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
                   ))}
                 </ScrollView>
               ) : null}
-              {view === "overview" ? (
-                <FactoryOverview
-                  data={data}
-                  index={index}
-                  actions={actions}
-                  windowHours={windowHours}
-                  onWindowHours={setWindowHours}
-                  onSlice={jumpTo}
-                  onReport={() => {
-                    setView("reports");
-                    setJumped(true);
-                  }}
-                  onIntake={() => setIntake(true)}
-                  refreshing={query.isPending}
-                  onRefresh={query.refresh}
-                />
-              ) : view === "reports" ? (
+              {view === "reports" ? (
                 <ReportPane
                   actions={actions}
                   index={index}
                   windowHours={windowHours}
                   onWindowHours={setWindowHours}
                 />
-              ) : (
+              ) : view === "tasks" ? (
                 <TaskGraphTimeline
                   data={data}
                   index={index}
@@ -543,6 +577,45 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
                   onIntake={() => setIntake(true)}
                   onRefresh={query.refresh}
                   refreshing={query.isPending}
+                />
+              ) : variant === "astra" ? (
+                <AstraMobileFactoryHome
+                  data={data}
+                  index={index}
+                  actions={actions}
+                  page={view}
+                  show={goDeeper}
+                  onSlice={jumpTo}
+                  refresh={query.refresh}
+                  refreshing={query.isPending}
+                />
+              ) : variant === "opus" ? (
+                <FactoryOverview
+                  data={data}
+                  index={index}
+                  actions={actions}
+                  windowHours={windowHours}
+                  onWindowHours={setWindowHours}
+                  onSlice={jumpTo}
+                  onReport={() => goDeeper("reports")}
+                  onIntake={() => setIntake(true)}
+                  refreshing={query.isPending}
+                  onRefresh={query.refresh}
+                />
+              ) : (
+                <HybridMobileFactory
+                  data={data}
+                  index={index}
+                  actions={actions}
+                  page={view}
+                  windowHours={windowHours}
+                  onWindowHours={setWindowHours}
+                  onSlice={jumpTo}
+                  onReport={() => goDeeper("reports")}
+                  onIntake={() => setIntake(true)}
+                  onLineup={() => goDeeper("lineup")}
+                  refreshing={query.isPending}
+                  onRefresh={query.refresh}
                 />
               )}
             </View>
@@ -1505,6 +1578,7 @@ function NativeInspector({
           readOnly={readOnly}
           waitingBlockers={isDependencyWaitingTask(node, blockers) ? blockers : undefined}
           node={node}
+          index={index}
           teammate={owner}
           findTitle={(id) => {
             const other = index.tasks.get(id);

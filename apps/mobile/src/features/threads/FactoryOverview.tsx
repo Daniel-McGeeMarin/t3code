@@ -17,6 +17,7 @@ import {
 import { focusPriority, taskPriorityTag } from "@t3tools/client-runtime/state/focus";
 import {
   landmark,
+  needsTaskDetail,
   phaseLabel,
   type GraphIndex,
   type Task,
@@ -58,10 +59,11 @@ import {
   type ReportWindow,
 } from "./FactoryReport";
 import { nodeRun } from "./factoryRun";
+import { DeliveryRail } from "./FactoryTaskParts";
 import { FactoryHealthRow, FactoryHealthSheet } from "./TaskGraphOwnership";
 import { LineupStrip } from "./TaskGraphTimeline";
 import { TaskPriorityPill } from "./TaskPriorityPill";
-import { factoryStats } from "./taskOwnership";
+import { factoryStats, type FactoryStats } from "./taskOwnership";
 import { useTaskChat, type GraphActions } from "./taskGraphActions";
 
 const RECEIPTS = 5;
@@ -76,33 +78,57 @@ function PulseCell({
   value,
   detail,
   tone = "neutral",
+  compact,
   onPress,
 }: {
   label: string;
   value: number | null;
   detail: string;
   tone?: FactoryTone;
+  compact: boolean;
   onPress: () => void;
 }) {
   const quiet = !value;
+  const name = (
+    <Text
+      numberOfLines={1}
+      className={cn("text-xs text-foreground-muted", compact && "min-w-0 flex-1")}
+    >
+      {label}
+    </Text>
+  );
+  const number = (
+    <Text
+      className={cn(
+        "font-t3-bold tabular-nums",
+        compact ? "text-base leading-5" : "text-2xl leading-8",
+        quiet ? "text-foreground-muted" : tone === "neutral" ? "text-foreground" : toneText[tone],
+      )}
+    >
+      {value ?? "–"}
+    </Text>
+  );
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`${label}: ${value ?? "not loaded"}, ${detail}`}
-      className="min-h-[84px] min-w-0 flex-1 justify-center gap-0.5 px-3 py-2.5 active:bg-secondary"
+      className={cn(
+        "min-w-0 flex-1 justify-center gap-0.5 active:bg-secondary",
+        compact ? "min-h-[52px] px-2.5 py-1.5" : "min-h-[84px] px-3 py-2.5",
+      )}
       onPress={onPress}
     >
-      <Text numberOfLines={1} className="text-xs text-foreground-muted">
-        {label}
-      </Text>
-      <Text
-        className={cn(
-          "text-2xl leading-8 font-t3-bold tabular-nums",
-          quiet ? "text-foreground-muted" : tone === "neutral" ? "text-foreground" : toneText[tone],
-        )}
-      >
-        {value ?? "–"}
-      </Text>
+      {compact ? (
+        <View className="flex-row items-baseline gap-1">
+          {name}
+          {number}
+        </View>
+      ) : (
+        <>
+          {name}
+          {number}
+        </>
+      )}
       <Text
         numberOfLines={1}
         adjustsFontSizeToFit
@@ -118,13 +144,16 @@ function PulseCell({
   );
 }
 
-function Pulse({
+export function Pulse({
+  compact = false,
   model,
   digest,
   windowHours,
   onSlice,
   onReport,
 }: {
+  /** Half the height, for a screen with more to show under it. */
+  compact?: boolean;
   model: FactoryOverviewModel;
   digest: FactoryDigest | null;
   windowHours: ReportWindow;
@@ -138,6 +167,7 @@ function Pulse({
     <View accessibilityLabel="Factory pulse" className={factoryPanel}>
       <View className="flex-row">
         <PulseCell
+          compact={compact}
           label="Needs you"
           value={model.needs_you.length}
           tone={messes ? "critical" : "attention"}
@@ -152,6 +182,7 @@ function Pulse({
         />
         <View className="w-px bg-border" />
         <PulseCell
+          compact={compact}
           label="Owned by you"
           value={model.owned.length}
           detail="You move these"
@@ -159,6 +190,7 @@ function Pulse({
         />
         <View className="w-px bg-border" />
         <PulseCell
+          compact={compact}
           label="Running"
           value={model.running.length}
           tone="live"
@@ -169,6 +201,7 @@ function Pulse({
       <View className="h-px bg-border" />
       <View className="flex-row">
         <PulseCell
+          compact={compact}
           label="Shipping"
           value={model.shipping.length}
           tone={paused ? "attention" : "neutral"}
@@ -177,6 +210,7 @@ function Pulse({
         />
         <View className="w-px bg-border" />
         <PulseCell
+          compact={compact}
           label="Queued"
           value={model.queued.length}
           detail={model.waiting ? `${model.waiting} waiting` : "Next in line"}
@@ -184,6 +218,7 @@ function Pulse({
         />
         <View className="w-px bg-border" />
         <PulseCell
+          compact={compact}
           label={`Shipped ${label}`}
           value={digest ? digest.shipped.length : null}
           tone="live"
@@ -196,7 +231,7 @@ function Pulse({
 }
 
 /** Every stop that waits for a person. One is open at a time, so the screen never becomes a form. */
-function NeedsYou({
+export function NeedsYou({
   entries,
   actions,
   submit,
@@ -338,7 +373,7 @@ function NeedsYou({
   );
 }
 
-function DailyReport({
+export function DailyReport({
   report,
   waiting,
   windowHours,
@@ -429,15 +464,15 @@ function DailyReport({
 const liveTone = (task: Task): FactoryTone =>
   isReleasePaused(task) ? "attention" : task.state === "sleeping" ? "neutral" : "live";
 
-/** A list row can carry the turn count without the turns themselves. */
-const lacksTurns = (task: Task) => (task.turnsTotal ?? 0) > (task.turns?.length ?? 0);
-
 /** The open row's agents, with the ways into the task and its chat. */
-function LiveGraph({
+export function LiveGraph({
   entry,
   index,
   actions,
+  full: whole = false,
 }: {
+  /** On a view of its own the task also shows its release steps and what counts as done. */
+  full?: boolean;
   entry: OverviewTask;
   index: GraphIndex;
   actions: GraphActions;
@@ -445,7 +480,7 @@ function LiveGraph({
   const { environmentId } = actions;
   const { task: listed, blockers, owner } = entry;
   const detail = useEnvironmentQuery(
-    lacksTurns(listed)
+    needsTaskDetail(listed)
       ? focusEnvironment.getTask({ environmentId, input: { environmentId, nodeId: listed.id } })
       : null,
   );
@@ -456,6 +491,7 @@ function LiveGraph({
   const links = taskNeighbors(task, (id) => index.tasks.get(id), blockers);
   const chat = owner ? null : taskGraphThread(run, environmentId);
   const title = landmark(task);
+  const acceptance = (full ?? listed).acceptance?.trim();
   return (
     <View className="gap-1 px-3 pb-2">
       <TaskAgentGraph
@@ -482,11 +518,24 @@ function LiveGraph({
           onPress={() => actions.pick(task.id)}
         />
       </View>
+      {whole && task.state === "waiting_release" && !task.waitOnTasks?.length ? (
+        <View className="pt-2">
+          <DeliveryRail task={run} />
+        </View>
+      ) : null}
+      {whole && acceptance ? (
+        <View className="gap-1 px-1 pt-3 pb-1">
+          <Text className="text-sm font-t3-bold text-foreground">Acceptance criteria</Text>
+          <Text selectable className="text-sm leading-5 text-foreground-muted">
+            {acceptance}
+          </Text>
+        </View>
+      ) : null}
     </View>
   );
 }
 
-function LiveWork({
+export function LiveWork({
   model,
   index,
   actions,
@@ -675,9 +724,40 @@ function LineupHistory({ actions }: { actions: GraphActions }) {
   );
 }
 
+/** The Factory's own health and the sheet behind it. Without its report the pulse says all there is. */
+export function HealthLine({
+  stats,
+  index,
+  actions,
+}: {
+  stats: FactoryStats;
+  index: GraphIndex;
+  actions: GraphActions;
+}) {
+  const [open, setOpen] = useState(false);
+  if (stats.source !== "factory") return null;
+  return (
+    <>
+      <FactoryHealthRow stats={stats} onPress={() => setOpen(true)} />
+      {open ? (
+        <FactoryHealthSheet
+          stats={stats}
+          index={index}
+          onClose={() => setOpen(false)}
+          onPick={(id) => {
+            setOpen(false);
+            actions.pick(id);
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
 /**
- * The Factory on one screen: what waits on a person, what finished, and who is working. Every
- * number and row leads to the tasks behind it.
+ * The Opus design, and the sections the Hybrid builds on. The Factory on one screen: what
+ * waits on a person, what finished, and who is working. Every number and row leads to the
+ * tasks behind it.
  */
 export function FactoryOverview({
   data,
@@ -709,92 +789,73 @@ export function FactoryOverview({
   );
   const chat = useTaskChat(actions);
   const nowMs = useNowMinuteMs();
-  const [healthOpen, setHealthOpen] = useState(false);
   const model = factoryOverview(index);
   const stats = factoryStats(data, index);
   const stuck = stats.level === "critical";
-  // Without the Factory's own report there is nothing here the pulse does not already count.
-  const health =
-    stats.source === "factory" ? (
-      <FactoryHealthRow stats={stats} onPress={() => setHealthOpen(true)} />
-    ) : null;
   return (
-    <>
-      <ScrollView
-        className="flex-1"
-        contentInsetAdjustmentBehavior="automatic"
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => {
-              onRefresh();
-              report.refresh();
-            }}
-          />
-        }
-      >
-        <View className="gap-4 px-3 pt-1">
-          <Pulse
-            model={model}
-            digest={report.data}
-            windowHours={windowHours}
-            onSlice={onSlice}
-            onReport={onReport}
-          />
-          {stuck ? health : null}
-          <NeedsYou
-            entries={model.needs_you}
-            actions={actions}
-            submit={async (input) => !!(await actions.submit(input))}
-            onAll={() => onSlice("needs_you")}
-          />
-          <DailyReport
-            report={report}
-            waiting={new Set(model.needs_you.map(({ task }) => task.id))}
-            windowHours={windowHours}
-            onWindowHours={onWindowHours}
-            onReport={onReport}
-            actions={actions}
-          />
-          <LiveWork model={model} index={index} actions={actions} onSlice={onSlice} />
-          <LineupStrip
-            startsOpen
-            actions={actions}
-            index={index}
-            nowMs={nowMs}
-            onChat={(task) => void chat(task)}
-            onPickTask={() => onSlice("queued")}
-          />
-          <OwnedByYou entries={model.owned} actions={actions} onAll={() => onSlice("owned")} />
-          <LineupHistory actions={actions} />
-          {data.intakeCount > 0 ? (
-            <View className={factoryPanel}>
-              <View className="-mt-px">
-                <PanelLink
-                  icon="tray.and.arrow.down"
-                  label="Intake"
-                  detail={`${data.intakeCount} waiting to be sorted`}
-                  onPress={onIntake}
-                />
-              </View>
-            </View>
-          ) : null}
-          {stuck ? null : health}
-        </View>
-      </ScrollView>
-      {healthOpen ? (
-        <FactoryHealthSheet
-          stats={stats}
-          index={index}
-          onClose={() => setHealthOpen(false)}
-          onPick={(id) => {
-            setHealthOpen(false);
-            actions.pick(id);
+    <ScrollView
+      className="flex-1"
+      contentInsetAdjustmentBehavior="automatic"
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={() => {
+            onRefresh();
+            report.refresh();
           }}
         />
-      ) : null}
-    </>
+      }
+    >
+      <View className="gap-4 px-3 pt-1">
+        <Pulse
+          model={model}
+          digest={report.data}
+          windowHours={windowHours}
+          onSlice={onSlice}
+          onReport={onReport}
+        />
+        {stuck ? <HealthLine stats={stats} index={index} actions={actions} /> : null}
+        <NeedsYou
+          entries={model.needs_you}
+          actions={actions}
+          submit={async (input) => !!(await actions.submit(input))}
+          onAll={() => onSlice("needs_you")}
+        />
+        <DailyReport
+          report={report}
+          waiting={new Set(model.needs_you.map(({ task }) => task.id))}
+          windowHours={windowHours}
+          onWindowHours={onWindowHours}
+          onReport={onReport}
+          actions={actions}
+        />
+        <LiveWork model={model} index={index} actions={actions} onSlice={onSlice} />
+        <LineupStrip
+          startsOpen
+          actions={actions}
+          index={index}
+          nowMs={nowMs}
+          onChat={(task) => void chat(task)}
+          onPickTask={() => onSlice("queued")}
+        />
+        <OwnedByYou entries={model.owned} actions={actions} onAll={() => onSlice("owned")} />
+        <LineupHistory actions={actions} />
+        {data.intakeCount > 0 ? (
+          <View className={factoryPanel}>
+            <View className="-mt-px">
+              <PanelLink
+                icon="tray.and.arrow.down"
+                label="Intake"
+                detail={`${data.intakeCount} waiting to be sorted`}
+                onPress={onIntake}
+              />
+            </View>
+          </View>
+        ) : null}
+        {stuck ? null : <HealthLine stats={stats} index={index} actions={actions} />}
+      </View>
+    </ScrollView>
   );
 }

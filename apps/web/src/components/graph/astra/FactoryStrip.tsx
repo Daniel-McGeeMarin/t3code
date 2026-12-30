@@ -218,7 +218,12 @@ export function FactoryStrip({
             />
           )}
         </span>
-        <span className={cn("font-medium text-foreground", !compact && "@max-6xl/bar:sr-only")}>
+        <span
+          className={cn(
+            "font-medium text-foreground",
+            compact ? "in-data-[factory-ui=hybrid]:@max-7xl/bar:sr-only" : "@max-6xl/bar:sr-only",
+          )}
+        >
           {compact ? "Health" : "Auto"}
         </span>
         {compact ? null : (

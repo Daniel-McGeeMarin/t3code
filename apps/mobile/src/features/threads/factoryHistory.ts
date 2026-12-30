@@ -15,6 +15,8 @@ export const factoryHistoryLabels = {
     "Tasks that leave your lineup appear here so you can reopen or re-add them anytime.",
   searchLineupHistory: "Search lineup history",
   readd: "Re-add to lineup",
+  restore: "Restore",
+  restoring: "Restoring…",
   factoryLogs: "Factory logs",
   searchFactoryLogs: "Search factory logs",
   filterFactoryLogs: "Filter factory logs",

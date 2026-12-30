@@ -43,30 +43,46 @@ export function Vital({
   label,
   tone = "neutral",
   value,
+  compact = false,
   children,
 }: {
   id: string;
   label: string;
   tone?: IncidentTone;
   value: ReactNode;
+  /** Two short lines instead of three, for a strip above a page that has more to show. */
+  compact?: boolean;
   children?: ReactNode;
 }) {
   return (
     <div
       data-vital={id}
       data-tone={tone}
-      className="flex min-w-0 flex-col gap-1 bg-(--incident-panel) px-4 py-3"
+      className={cn(
+        "min-w-0 bg-(--incident-panel)",
+        compact
+          ? "grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 px-3 py-1.5"
+          : "flex flex-col gap-1 px-4 py-3",
+      )}
     >
-      <dt className="text-xs text-secondary-label">{label}</dt>
+      <dt className={cn("text-xs text-secondary-label", compact && "truncate leading-5")}>
+        {label}
+      </dt>
       <dd
         className={cn(
-          "flex min-h-6 min-w-0 items-center font-mono text-base/6 font-medium tabular-nums",
+          "flex min-w-0 items-center font-mono font-medium tabular-nums",
+          compact ? "text-sm/5" : "min-h-6 text-base/6",
           toneText[tone],
         )}
       >
         {value}
       </dd>
-      <dd className="flex min-w-0 flex-wrap items-center gap-1 text-2xs/4 text-secondary-label">
+      <dd
+        className={cn(
+          "min-w-0 text-2xs/4 text-secondary-label",
+          compact ? "col-span-2 truncate" : "flex flex-wrap items-center gap-1",
+        )}
+      >
         {children}
       </dd>
     </div>

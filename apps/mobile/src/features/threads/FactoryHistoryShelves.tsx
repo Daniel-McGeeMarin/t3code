@@ -286,8 +286,14 @@ export function LineupHistoryList({
   onOpenThread,
   onOpenTask,
   limit,
+  spelledOut = false,
+  renderReopen,
 }: LineupHistoryProps & {
   pane: Pane;
+  /** On a page of its own the list can always be searched, and its action is a word. */
+  spelledOut?: boolean;
+  /** Under a finished task, which only a new turn brings back. */
+  renderReopen?: (row: FocusLineupHistoryRow) => ReactNode;
   /** Shows only the latest few. A summary has no search, so it starts from the full list. */
   limit?: number | undefined;
   onOpenTask?: (nodeId: string) => void;
@@ -297,7 +303,8 @@ export function LineupHistoryList({
   const pending = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ nodeId: string; message: string } | null>(null);
-  const searchable = limit === undefined && rows.length > HISTORY_FILTER_THRESHOLD;
+  const searchable =
+    limit === undefined && rows.length > (spelledOut ? 0 : HISTORY_FILTER_THRESHOLD);
   const shown = searchLineupHistory(rows, searchable ? filter : "", useNowMinuteMs()).slice(
     0,
     limit,
@@ -331,27 +338,43 @@ export function LineupHistoryList({
       {shown.map(({ row, ranges, hint }) => {
         const title = factoryHistoryTitle(row);
         return (
-          <HistoryRow
-            key={row.nodeId}
-            pane={pane}
-            title={title}
-            ranges={ranges}
-            status={lineupHistoryStatus(row)}
-            at={row.lastActivityAt}
-            hint={hint}
-            failure={failure?.nodeId === row.nodeId ? failure.message : undefined}
-            onOpen={() => open(lineupHistoryDestination(row, fallbackEnvironmentId))}
-          >
-            {row.state !== "done" ? (
-              <RowAction
-                symbol="arrow.uturn.backward"
-                label={`${labels.readd}: ${title}`}
-                busy={busy === row.nodeId}
-                disabled={busy !== null || !canOperate(row.factoryEnvironmentId)}
-                onPress={() => void readd(row)}
-              />
+          <View key={row.nodeId}>
+            <HistoryRow
+              pane={pane}
+              title={title}
+              ranges={ranges}
+              status={lineupHistoryStatus(row)}
+              at={row.lastActivityAt}
+              hint={hint}
+              failure={failure?.nodeId === row.nodeId ? failure.message : undefined}
+              onOpen={() => open(lineupHistoryDestination(row, fallbackEnvironmentId))}
+            >
+              {row.state === "done" ? null : spelledOut ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${labels.restore} ${title}`}
+                  className="min-h-[44px] justify-center px-2 active:opacity-60 disabled:opacity-40"
+                  disabled={busy !== null || !canOperate(row.factoryEnvironmentId)}
+                  onPress={() => void readd(row)}
+                >
+                  <Text className="text-sm font-t3-medium text-primary-text">
+                    {busy === row.nodeId ? labels.restoring : labels.restore}
+                  </Text>
+                </Pressable>
+              ) : (
+                <RowAction
+                  symbol="arrow.uturn.backward"
+                  label={`${labels.readd}: ${title}`}
+                  busy={busy === row.nodeId}
+                  disabled={busy !== null || !canOperate(row.factoryEnvironmentId)}
+                  onPress={() => void readd(row)}
+                />
+              )}
+            </HistoryRow>
+            {row.state === "done" && renderReopen ? (
+              <View className="px-3 pb-2">{renderReopen(row)}</View>
             ) : null}
-          </HistoryRow>
+          </View>
         );
       })}
     </>

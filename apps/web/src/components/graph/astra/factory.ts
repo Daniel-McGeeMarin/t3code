@@ -139,7 +139,14 @@ export function factoryStats(data: FactoryGraphResponse, index: GraphIndex): Fac
     const owner = ownership(task);
     if (owner === "escalated") escalated++;
     if (owner !== "auto") continue;
-    const state = autoState(taskPhase(task));
+    if (task.state === "sleeping" || task.state === "parked" || task.state === "trashed") continue;
+    // The Factory's own state is newer than the phase Check-In keeps.
+    const state =
+      task.state === "running"
+        ? "running"
+        : task.state === "waiting_release"
+          ? "shipped"
+          : autoState(taskPhase(task));
     // Only a placed task with nothing ahead of it is waiting for a turn.
     if (state === "queued" && (band !== "frontier" || task.triageState !== "placed")) continue;
     counts[state]++;

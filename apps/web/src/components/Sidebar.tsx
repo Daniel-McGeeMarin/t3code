@@ -11,6 +11,7 @@ import {
 } from "@t3tools/client-runtime/state/focus";
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
 import { ChatsTasks, FocusShelves, FocusSwitch, useSidebarFocus } from "./sidebar/SidebarFocus";
+import { queueCollisions } from "./sidebar/variants/AstraQueueRow";
 import {
   factoryManagerThreadAtom,
   readFactoryManagerMenuItem,
@@ -2579,6 +2580,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const handleThreadDragStart = (event: DragStartEvent) => {
     const activeKey = String(event.active.id);
     contextDragKeyRef.current = activeKey;
+    if (event.active.data.current?.queue) return;
     // A group moves within its section only, so its drag shows no section labels.
     const draggedGroup = groupOutlines.has(activeKey);
     const activeSection =
@@ -2994,6 +2996,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           activationY: dragActivationY ?? null,
         });
   const handleThreadDragEnd = (event: DragEndEvent) => {
+    if (event.active.data.current?.queue) return focus.dropQueueRow(event);
     if (projectFolders !== null) return;
     // dnd-kit publishes `over` in an effect, one commit behind the measured collisions.
     const overId = event.collisions?.[0]?.id ?? event.over?.id;
@@ -4269,7 +4272,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             <DndContext
               sensors={dndSensors}
               autoScroll={isContextDrag ? false : SIDEBAR_AUTO_SCROLL}
-              collisionDetection={dndCollisionDetection}
+              collisionDetection={(args) =>
+                args.active.data.current?.queue
+                  ? queueCollisions(args)
+                  : dndCollisionDetection(args)
+              }
               modifiers={dndModifiers}
               onDragStart={handleThreadDragStart}
               onDragOver={handleThreadDragOver}
@@ -4343,7 +4350,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       return (
                         <MemoSortableThreadRow
                           key={threadKey}
-                          sortableId={threadKey}
+                          sortableId={
+                            focusRow?.lane === "waiting" ? "queue-chat:" + threadKey : threadKey
+                          }
                           contextDrag={isContextDrag}
                           sortableDisabled={
                             (focus.view !== null && (!focusRow || focusRow.lane === "waiting")) ||

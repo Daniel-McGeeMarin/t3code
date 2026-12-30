@@ -1,7 +1,11 @@
 import "~/index.css";
 
 import { RegistryContext } from "@effect/atom-react";
-import { AuthSourceControlWriteScope, type AuthSessionState } from "@t3tools/contracts/auth";
+import {
+  AuthOrchestrationOperateScope,
+  AuthSourceControlWriteScope,
+  type AuthSessionState,
+} from "@t3tools/contracts/auth";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { VcsRef } from "@t3tools/contracts/git";
@@ -110,8 +114,10 @@ vi.mock(import("~/state/session"), async (importOriginal) => {
       ...actual.environmentSession,
       sessionStateAtom: (() => session) as never,
     },
-    useEnvironmentScope: (_environmentId, scope) => scope === AuthSourceControlWriteScope,
-    readEnvironmentScope: (_environmentId, scope) => scope === AuthSourceControlWriteScope,
+    useEnvironmentScope: (_environmentId, scope) =>
+      scope === AuthSourceControlWriteScope || scope === AuthOrchestrationOperateScope,
+    readEnvironmentScope: (_environmentId, scope) =>
+      scope === AuthSourceControlWriteScope || scope === AuthOrchestrationOperateScope,
   };
 });
 // Neither folder is a repository by default, which is what the server reports for both.

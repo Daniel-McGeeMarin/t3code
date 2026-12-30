@@ -246,6 +246,8 @@ export function useFactoryLineup(environmentId: EnvironmentId | null) {
     members,
     /** What has held a slot and left it, most recently active first. */
     history: view.lineupHistory,
+    /** What would take the next free slot, pinned rows first. */
+    queue,
     canFill: roster.emptySlots > 0 && queue.length > 0,
     fill: () => controls.fill(queue),
   };
