@@ -1,3 +1,7 @@
+import {
+  isFactoryOriginatedTitleCommand,
+  isFactoryReuseTitleCommand,
+} from "../factory/EmergencyTitleSync.ts";
 import { isHumanChat } from "../factory/FactoryClaims.ts";
 import { FactoryAuthority } from "../factory/FactoryAuthority.ts";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
@@ -5516,6 +5520,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (thread.titleRenamed || !thread.needsRefinement || thread.titleRegeneration)
     )
       return;
+    if (
+      command.type === "thread.metadata.update" &&
+      isFactoryReuseTitleCommand(command.commandId) &&
+      (thread.titleRenamed !== undefined || thread.needsRefinement || thread.titleRegeneration)
+    )
+      return;
     if (thread.deletedAt !== null) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -7038,6 +7048,42 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           threadId: command.threadId,
           request: { type: "provider-session.apply-thread-title", title: updatedThread.title },
+        } satisfies PendingOrchestrationEffectV2,
+      ]);
+    }
+
+    const emergencyTitleSyncSource =
+      updatedThread.isFactory === true && updatedThread.deletedAt === null
+        ? command.type === "thread.title.regeneration.complete" &&
+          command.title !== undefined &&
+          updatedThread !== thread
+          ? ("ai" as const)
+          : command.type === "thread.metadata.update" &&
+              command.title !== undefined &&
+              updatedThread.title !== thread.title &&
+              !isFactoryOriginatedTitleCommand(command.commandId)
+            ? ("manual" as const)
+            : null
+        : null;
+    if (emergencyTitleSyncSource !== null) {
+      const originatingLeaseId =
+        emergencyTitleSyncSource === "ai" && factory
+          ? (yield* factory.binding(command.threadId).pipe(Effect.orElseSucceed(() => undefined)))
+              ?.lease_id
+          : undefined;
+      yield* Ref.update(effects, (existing) => [
+        ...existing,
+        {
+          id: `effect:${command.commandId}:factory-emergency-title.sync`,
+          commandId: command.commandId,
+          threadId: command.threadId,
+          request: {
+            type: "factory-emergency-title.sync",
+            title: updatedThread.title,
+            previousTitle: thread.title,
+            ...(originatingLeaseId === undefined ? {} : { leaseId: originatingLeaseId }),
+            source: emergencyTitleSyncSource,
+          },
         } satisfies PendingOrchestrationEffectV2,
       ]);
     }
@@ -19496,6 +19542,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             effectTypes: [
               "provider-runtime.continue",
               "thread-title.generate",
+              "factory-emergency-title.sync",
               "provider-turn.start",
               "provider-turn.restart",
               "provider-thread.rollback",
@@ -20163,6 +20210,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "queued-run.reorder" ||
           // A group the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
+          // Stale emergency reuse title syncs yield atomically to human renames, AI titles, or active refinement.
+          (command.type === "thread.metadata.update" &&
+            isFactoryReuseTitleCommand(command.commandId)) ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({

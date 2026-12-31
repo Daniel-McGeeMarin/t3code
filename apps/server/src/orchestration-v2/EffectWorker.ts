@@ -1,3 +1,4 @@
+import * as EmergencyTitleSync from "../factory/EmergencyTitleSync.ts";
 import { FactoryAuthority } from "../factory/FactoryAuthority.ts";
 import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -19,6 +20,7 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
 import {
@@ -119,6 +121,11 @@ export const layerExecutor: Layer.Layer<
   OrchestrationEffectExecutorV2,
   Effect.gen(function* () {
     const factory = yield* FactoryAuthority;
+    const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
+    const emergencyTitleSync =
+      factory && Option.isSome(sqlOption)
+        ? EmergencyTitleSync.make(factory, sqlOption.value)
+        : null;
     const runFinalization = yield* RunFinalizationService.RunFinalizationService;
     const resourceCleanup = yield* ResourceCleanupService.ResourceCleanupService;
     const checkpointRollback = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
@@ -768,6 +775,31 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+          case "factory-emergency-title.sync":
+            if (!emergencyTitleSync) return Effect.void;
+            return emergencyTitleSync
+              .syncEffect({
+                threadId: effect.threadId,
+                title: effect.request.title,
+                ...(effect.request.previousTitle === undefined
+                  ? {}
+                  : { previousTitle: effect.request.previousTitle }),
+                ...(effect.request.leaseId === undefined
+                  ? {}
+                  : { leaseId: effect.request.leaseId }),
+                source: effect.request.source,
+              })
+              .pipe(
+                Effect.asVoid,
+                Effect.mapError(
+                  (cause) =>
+                    new OrchestrationEffectExecutionError({
+                      effectId: effect.id,
+                      effectType: effect.request.type,
+                      cause,
+                    }),
+                ),
+              );
           case "delegated-tasks.stop":
             return threads
               .stopDelegatedTasks({
@@ -1090,7 +1122,11 @@ export const layerWithOptions = (
                     effectId: effect.id,
                     workerId,
                     error,
-                    delayMs: Math.min(30_000, 100 * 2 ** Math.max(0, effect.attemptCount - 1)),
+                    delayMs: Math.min(
+                      30_000,
+                      (effect.request.type === "factory-emergency-title.sync" ? 2_000 : 100) *
+                        2 ** Math.max(0, effect.attemptCount - 1),
+                    ),
                   })
                   .pipe(Effect.onError((cause) => requeueClaim(effect, cause)));
           if (!updated) {

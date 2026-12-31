@@ -14,12 +14,15 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { TextGenerationError } from "@t3tools/contracts/git";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import { EMERGENCY_THREAD_TITLE_INSTRUCTIONS } from "../factory/EmergencyTitleSync.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -115,6 +118,7 @@ function createThread(input: {
   readonly command: string;
   readonly thread: string;
   readonly worktreePath?: string;
+  readonly isFactory?: boolean;
 }) {
   return Effect.gen(function* () {
     const threads = yield* ThreadManagement.ThreadManagementService;
@@ -130,6 +134,7 @@ function createThread(input: {
       interactionMode: "default",
       branch: null,
       worktreePath: input.worktreePath ?? null,
+      ...(input.isFactory ? { isFactory: true } : {}),
       createdBy: "user",
       creationSource: "web",
     });
@@ -157,6 +162,76 @@ function dispatchUserMessage(input: {
       createdBy: "user",
       creationSource: "web",
     });
+  });
+}
+
+/** Launches a leased Factory thread the way the pull runner does, with its title pending. */
+function launchFactoryThread(key: string, role: string) {
+  return Effect.gen(function* () {
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = yield* createThread({
+      command: `${key}:create`,
+      thread: key,
+      isFactory: true,
+    });
+    yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
+      VALUES(${threadId},'lab',${key},${key},1,1,'auto','work/test','active',${JSON.stringify({
+        lease_id: key,
+        fencing_token: 1,
+        disallowed_tools: [],
+        turn: { id: "turn", task_id: key, role },
+        task: { id: key },
+      })})`;
+    const requestId = CommandId.make(`${key}:message`);
+    const messageId = MessageId.make(`${key}:message:message`);
+    yield* threads.dispatch({
+      type: "message.dispatch",
+      commandId: requestId,
+      threadId,
+      messageId,
+      text: "[Factory Turn 1] Snapshot uploads are failing for Acme",
+      titleSeed: "Seed title",
+      attachments: [],
+      modelSelection,
+      dispatchMode: { type: "defer_start" },
+      createdBy: "user",
+      creationSource: "server",
+    });
+    const thread = threads.getThreadProjection(threadId).pipe(Effect.map(({ thread }) => thread));
+    const completeFirstRun = Effect.gen(function* () {
+      const run = (yield* threads.getThreadProjection(threadId)).runs[0]!;
+      const at = yield* DateTime.now;
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make(`${key}:done`),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: at,
+            payload: { ...run, status: "completed", completedAt: at },
+          },
+          messageUpdatedEvent(
+            `${key}:finding`,
+            makeMessage(threadId, MessageId.make(`${key}:finding`), at, {
+              runId: run.id,
+              role: "assistant",
+              text: "The upload cap drops snapshots over 2 MiB.",
+              createdBy: "agent",
+              creationSource: "server",
+            }),
+          ),
+        ],
+      });
+    });
+    return {
+      threadId,
+      requestId,
+      kind: { type: "initial", messageId } as const,
+      thread,
+      completeFirstRun,
+    };
   });
 }
 
@@ -406,6 +481,229 @@ describe("ThreadTitleRegenerationService", () => {
       assert.isFalse(completed.needsRefinement);
       assert.isNull(completed.titleRegeneration);
     }).pipe(Effect.provide(makeHarness().layer)),
+  );
+
+  it.effect.each([
+    {
+      name: "a generated symptom",
+      initial: Effect.succeed({ title: "[SEV1] Acme: Snapshot uploads failing (snapshot_drop)" }),
+      expected: "Acme: Snapshot uploads failing",
+    },
+    {
+      name: "a failed first title",
+      initial: Effect.fail(
+        new TextGenerationError({ operation: "generateThreadTitle", detail: "quota exceeded" }),
+      ),
+      expected: "Seed title",
+    },
+  ])("refines an emergency title to its root cause after $name", ({ initial, expected }) =>
+    Effect.gen(function* () {
+      const rootCause = "Acme: Vitest snapshots dropped at 2 MiB cap";
+      const harness = makeHarness({
+        generateTitle: (input) =>
+          input.previousTitle === undefined ? initial : Effect.succeed({ title: rootCause }),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const reactor = yield* Refinement.make;
+        const launched = yield* launchFactoryThread("emergency", "emergency");
+        const { threadId, requestId, kind } = launched;
+
+        yield* service.execute({ threadId, requestId, kind });
+        assert.deepInclude(yield* launched.thread, { title: expected, needsRefinement: true });
+        assert.equal(
+          harness.generateThreadTitle.mock.calls[0]?.[0]?.instructions,
+          EMERGENCY_THREAD_TITLE_INSTRUCTIONS,
+        );
+        yield* reactor.refine(threadId);
+        assert.isNull((yield* launched.thread).titleRegeneration);
+
+        yield* launched.completeFirstRun;
+        yield* reactor.refine(threadId);
+        yield* service.execute({
+          threadId,
+          requestId: Refinement.titleRefinementCommandId(threadId),
+          kind: { type: "regenerate" },
+        });
+        assert.include(
+          harness.generateThreadTitle.mock.calls.at(-1)?.[0]?.message,
+          "ASSISTANT:\nThe upload cap drops snapshots over 2 MiB.",
+        );
+        assert.deepInclude(yield* launched.thread, {
+          title: rootCause,
+          needsRefinement: false,
+          titleRenamed: false,
+        });
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect(
+    "enqueues replay-safe Factory title sync only on successful AI titles and non-Factory renames, and guards reuse atomically",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness({
+          generateTitle: (input) =>
+            input.previousTitle === undefined
+              ? Effect.fail(
+                  new TextGenerationError({
+                    operation: "generateThreadTitle",
+                    detail: "quota exceeded",
+                  }),
+                )
+              : Effect.succeed({ title: "Acme: Vitest snapshots dropped at 2 MiB cap" }),
+        });
+        yield* Effect.gen(function* () {
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+          const reactor = yield* Refinement.make;
+          const launched = yield* launchFactoryThread("outbox-emergency", "emergency");
+          const { threadId, requestId, kind } = launched;
+
+          // Failed first title must NOT enqueue a Factory sync effect.
+          yield* service.execute({ threadId, requestId, kind });
+          assert.deepEqual(
+            (yield* outbox.listByCommandId(CommandId.make(`${requestId}:title-complete`))).filter(
+              (effect) => effect.request.type === "factory-emergency-title.sync",
+            ),
+            [],
+          );
+
+          // Atomic reuse guard ignores stale reuse updates while refinement is pending.
+          yield* threads.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make("factory:turn:stale:1:title"),
+            threadId,
+            title: "Stale task title",
+          });
+          assert.equal((yield* launched.thread).title, "Seed title");
+
+          // Turn-1 refinement enqueues replay-safe AI sync effect.
+          yield* launched.completeFirstRun;
+          yield* reactor.refine(threadId);
+          const refineId = Refinement.titleRefinementCommandId(threadId);
+          yield* service.execute({ threadId, requestId: refineId, kind: { type: "regenerate" } });
+          assert.deepEqual(
+            (yield* outbox.listByCommandId(CommandId.make(`${refineId}:title-complete`)))
+              .filter((effect) => effect.request.type === "factory-emergency-title.sync")
+              .map((effect) => effect.request),
+            [
+              {
+                type: "factory-emergency-title.sync",
+                title: "Acme: Vitest snapshots dropped at 2 MiB cap",
+                previousTitle: "Seed title",
+                source: "ai",
+              },
+            ],
+          );
+
+          // Factory-originated title updates never echo back to Factory.
+          const factoryOriginCmd = CommandId.make("factory:title:job:9:outbox-emergency");
+          yield* threads.dispatch({
+            type: "thread.metadata.update",
+            commandId: factoryOriginCmd,
+            threadId,
+            title: "Factory edited title",
+          });
+          assert.deepEqual(
+            (yield* outbox.listByCommandId(factoryOriginCmd)).filter(
+              (effect) => effect.request.type === "factory-emergency-title.sync",
+            ),
+            [],
+          );
+
+          // Manual human rename enqueues a durable manual sync effect.
+          const manualCmd = CommandId.make("user:rename:outbox-emergency");
+          yield* threads.dispatch({
+            type: "thread.metadata.update",
+            commandId: manualCmd,
+            threadId,
+            title: "Human chosen title",
+          });
+          assert.deepEqual(
+            (yield* outbox.listByCommandId(manualCmd))
+              .filter((effect) => effect.request.type === "factory-emergency-title.sync")
+              .map((effect) => effect.request),
+            [
+              {
+                type: "factory-emergency-title.sync",
+                title: "Human chosen title",
+                previousTitle: "Factory edited title",
+                source: "manual",
+              },
+            ],
+          );
+          assert.include(
+            EffectOutbox.REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS,
+            "factory-emergency-title.sync",
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect("keeps a manual emergency rename made during and after the first title", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const harness = makeHarness({
+        generateTitle: () =>
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as({ title: "Acme: Snapshot uploads failing" }),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const reactor = yield* Refinement.make;
+        const rename = (threadId: ThreadId) =>
+          threads.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make(`${threadId}:rename`),
+            threadId,
+            title: "My incident",
+          });
+
+        const inFlight = yield* launchFactoryThread("in-flight", "emergency");
+        const fiber = yield* Effect.forkChild(service.execute(inFlight));
+        yield* Deferred.await(started);
+        yield* rename(inFlight.threadId);
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(fiber);
+
+        const titled = yield* launchFactoryThread("titled", "emergency");
+        yield* service.execute(titled);
+        assert.isTrue((yield* titled.thread).needsRefinement);
+        yield* rename(titled.threadId);
+
+        for (const launched of [inFlight, titled]) {
+          yield* launched.completeFirstRun;
+          yield* reactor.refine(launched.threadId);
+          const thread = yield* launched.thread;
+          assert.deepInclude(thread, { title: "My incident", titleRenamed: true });
+          assert.isNull(thread.titleRegeneration);
+        }
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("keeps landmark titles for Factory threads that are not emergencies", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        generateTitle: () => Effect.succeed({ title: "Acme snapshot uploads keep failing" }),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const launched = yield* launchFactoryThread("ordinary", "execute");
+        yield* service.execute(launched);
+        assert.deepInclude(yield* launched.thread, {
+          title: "Acme snapshot uploads",
+          needsRefinement: false,
+        });
+        assert.equal(harness.generateThreadTitle.mock.calls[0]?.[0]?.instructions, "");
+      }).pipe(Effect.provide(harness.layer));
+    }),
   );
 
   it.effect("keeps a title set before the first message unless it is a placeholder", () =>

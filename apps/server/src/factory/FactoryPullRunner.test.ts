@@ -2520,7 +2520,7 @@ it.effect(
   "syncs cleaned emergency titles on reused turns while preserving ordinary task thread titles",
   () =>
     Effect.gen(function* () {
-      const { runner, control, commands, launched, factory } = yield* setup;
+      const { runner, control, commands, launched, factory, sql } = yield* setup;
       yield* runner.tick();
       const first = (yield* factory.binding(launched[0]!.thread_id))!;
       yield* factory.endTurn(first, { ending: "sleep", duration_seconds: 30 });
@@ -2567,5 +2567,78 @@ it.effect(
           threadId: first.thread_id,
         },
       ]);
+
+      // Human renames, AI-written titles, and active or pending refinement outlive a stale task title.
+      let attempt = 5;
+      for (const [label, payload] of [
+        ["renamed", `json_object('titleRenamed', json('true'))`],
+        ["ai", `json_object('titleRenamed', json('false'))`],
+        ["inflight", `json_object('titleRegeneration', json_object('requestId', 'req'))`],
+        ["pending", `json_object('needsRefinement', json('true'))`],
+      ] as const) {
+        yield* sql`UPDATE orchestration_v2_projection_threads
+          SET title=${`Kept ${label}`}, payload_json=${sql.unsafe(payload)}
+          WHERE thread_id=${first.thread_id}`;
+        const priorLease = (yield* factory.binding(first.thread_id))!;
+        yield* factory.endTurn(priorLease, { ending: "sleep", duration_seconds: 30 });
+        commands.length = 0;
+        control.claim.attempt_num = attempt++;
+        control.claimLeaseId = `${label}-reuse`;
+        yield* runner.tick();
+        expect(commands).toMatchObject([{ type: "message.dispatch", threadId: first.thread_id }]);
+      }
     }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("generates titles only for emergency launches", () =>
+  Effect.gen(function* () {
+    const { runner, sql, launched } = yield* setup;
+    yield* runner.tick();
+    yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+      VALUES('repo','repo',${import.meta.dirname},'[]',${time},${time})`;
+    const inputs: object[] = [];
+    const launcher = yield* Pull.makeLauncher.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ServerSettingsService.layerTest({}),
+          NodeFileSystem.layer,
+          Layer.succeed(ProcessRunner, stubProcess),
+          threadLaunchLayer((input) =>
+            Effect.sync(() => {
+              inputs.push(input);
+              return {
+                threadId: input.threadId!,
+                resumed: false,
+                projection: idleThreadProjection(liveThreadShell(input.threadId!)),
+              };
+            }),
+          ),
+        ),
+      ),
+    );
+    const title = "Production incident: Queue pickup stalled (pickup_stall)";
+    for (const [role, is_emergency] of [
+      ["emergency", false],
+      ["execute", true],
+      ["review", true],
+      ["execute", false],
+    ] as const)
+      yield* launcher({
+        ...launched[0]!,
+        lease_json: JSON.stringify({
+          ...lease,
+          turn: { ...lease.turn, role },
+          task: { ...lease.task, title, is_emergency },
+        }),
+      });
+    const generated = { title: "Queue pickup stalled", generateTitle: true, titleRenamed: false };
+    expect(inputs).toMatchObject([
+      generated,
+      generated,
+      { title, titleRenamed: true },
+      { title, titleRenamed: true },
+    ]);
+    expect(inputs[2]).not.toHaveProperty("generateTitle");
+    expect(inputs[3]).not.toHaveProperty("generateTitle");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

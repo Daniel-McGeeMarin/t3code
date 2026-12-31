@@ -1,3 +1,4 @@
+import { cleanEmergencyTitle } from "@t3tools/shared/emergencyTitle";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
@@ -25,6 +26,10 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import {
+  composeEmergencyTitleInstructions,
+  isEmergencyThread,
+} from "../factory/EmergencyTitleSync.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import type { OrchestratorV2Error } from "./Orchestrator.ts";
@@ -108,6 +113,7 @@ const make = Effect.gen(function* () {
     readonly requestId: CommandId;
     readonly kind: { readonly type: "initial" | "regenerate" };
     readonly outcome: Outcome;
+    readonly forceNeedsRefinement?: boolean;
   }) =>
     threads
       .dispatch({
@@ -116,8 +122,8 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         requestId: input.requestId,
         ...(input.kind.type === "initial" &&
-        input.outcome.status !== "failed" &&
-        input.outcome.needsRefinement
+        ((input.outcome.status !== "failed" && input.outcome.needsRefinement) ||
+          input.forceNeedsRefinement === true)
           ? { needsRefinement: true }
           : {}),
         ...(input.outcome.status === "renamed" ? { title: input.outcome.title } : {}),
@@ -179,6 +185,7 @@ const make = Effect.gen(function* () {
   const execute: ThreadTitleRegenerationService["Service"]["execute"] = Effect.fn(
     "ThreadTitleRegenerationService.execute",
   )(function* (input) {
+    let emergencyThread = false;
     const outcome: Outcome | { readonly status: "stale" } = yield* Effect.gen(function* () {
       const projection = yield* threads.getThreadRecords(
         input.threadId,
@@ -189,6 +196,9 @@ const make = Effect.gen(function* () {
       );
       if (projection.thread.titleRegeneration?.requestId !== input.requestId) {
         return { status: "stale" as const };
+      }
+      if (projection.thread.isFactory === true) {
+        emergencyThread = yield* isEmergencyThread(sql, input.threadId);
       }
 
       const project = yield* projects.get(projection.thread.projectId);
@@ -259,7 +269,9 @@ const make = Effect.gen(function* () {
         attachments: context.attachments,
         ...(input.kind.type === "regenerate" ? { previousTitle: projection.thread.title } : {}),
         ...(inherited === undefined ? {} : { forkSource: inherited }),
-        instructions: settings.threadTitleInstructions,
+        instructions: emergencyThread
+          ? composeEmergencyTitleInstructions(settings.threadTitleInstructions)
+          : settings.threadTitleInstructions,
         modelSelection: settings.textGenerationModelSelection,
         projectId: projection.thread.projectId,
       });
@@ -269,11 +281,14 @@ const make = Effect.gen(function* () {
           message: "The model declined to write a title for this thread.",
         };
       }
-      const generatedTitle =
-        settings.threadTitleInstructions.trim() || result.title.trim() === "New thread"
+      const generatedTitle = emergencyThread
+        ? cleanEmergencyTitle(result.title) || result.title.trim()
+        : settings.threadTitleInstructions.trim() || result.title.trim() === "New thread"
           ? result.title.trim()
           : landmark(result.title, existingSiblingTitles);
-      const needsRefinement = result.needsRefinement === true;
+      const needsRefinement = emergencyThread
+        ? input.kind.type === "initial"
+        : result.needsRefinement === true;
       return generatedTitle === "New thread" ||
         (input.kind.type === "regenerate" && generatedTitle === projection.thread.title.trim())
         ? { status: "unchanged" as const, needsRefinement }
@@ -302,7 +317,8 @@ const make = Effect.gen(function* () {
     if (outcome.status === "stale") {
       return;
     }
-    yield* complete({ ...input, outcome });
+    // A failed first title still gets another try once the investigation has findings.
+    yield* complete({ ...input, outcome, forceNeedsRefinement: emergencyThread });
   });
 
   return ThreadTitleRegenerationService.of({ execute });
