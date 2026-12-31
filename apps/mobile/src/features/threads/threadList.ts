@@ -190,7 +190,7 @@ function focusFootersEqual(
 export type FactoryRosterAction = "add" | "remove" | "unlock";
 
 export interface FactoryRowState {
-  readonly shelf: "lineup" | "blocked";
+  readonly shelf: "lineup" | "queue";
   /** The linked task is finished. In the lineup the row waits to be unlocked. */
   readonly taskDone: boolean;
   /** The user locked this member in, so finishing its chat has to release the slot too. */
@@ -234,7 +234,6 @@ export interface FocusListItem {
     | "empty"
     | "actions"
     | "watch"
-    | "extraBlocked"
     | "elsewhere"
     | "emptySlot"
     | "task"
@@ -344,9 +343,6 @@ export function buildThreadListRowItems(
       : [row("manager")];
   let index = 0;
   for (const lane of view.empty ? [] : factoryLanes) {
-    // Nothing asks for you and nothing waits: the shelf would be a header over no rows.
-    if (lane !== "now" && !view.shelves[lane].rows.length && view.shelves[lane].status === "live")
-      continue;
     result.push(row(lane));
     for (const entry of visibleFocusRows(view, lane, expanded)) {
       // Thread items were built from the thread rows alone, so a task never takes one.
@@ -371,8 +367,6 @@ export function buildThreadListRowItems(
     if (lane === "now" && expanded.now && view.shelves.now.status !== "loading")
       for (let slot = 0; slot < view.roster.emptySlots; slot++)
         result.push({ ...row("emptySlot"), key: "focus-empty-slot-" + slot });
-    if (lane === "blocked" && expanded.blocked && view.extraBlocked.length)
-      result.push(row("extraBlocked"));
   }
   if (!view.empty) result.push(row("elsewhere"));
   if (view.signIn.length || view.retry.length) result.push(row("actions"));
@@ -396,7 +390,7 @@ function personalTaskListItems(section: PersonalTaskSection | undefined): Person
 }
 
 /** The shelves listed here, top to bottom. Queued work is the Factory's to order, so it is one line. */
-const factoryLanes = ["blocked", "now"] as const satisfies readonly FocusLane[];
+const factoryLanes = ["now"] as const satisfies readonly FocusLane[];
 
 export function buildThreadListItems(
   input: Parameters<typeof buildSharedItems>[0] & {
@@ -441,10 +435,10 @@ export function buildThreadListItems(
       const rows = visibleFocusRows(view, lane, expanded).filter(isFocusThreadRow);
       return rows.map((row, index): ThreadListItem => {
         const { thread, receded, deadlineAt } = row;
-        const focusWaiting = Boolean(focusWaitingReason(row, lane));
+        const focusWaiting = Boolean(focusWaitingReason(row));
         const taskDone = row.taskCompleted === true;
         const focusFooter: ThreadListFocusFooter | undefined =
-          lane !== "blocked" && row.badgeKind === "review"
+          row.badgeKind === "review"
             ? { kind: "brief", row }
             : focusWaiting
               ? { kind: "waitingOn", row }
@@ -466,7 +460,7 @@ export function buildThreadListItems(
           rosterKey: row.rosterKey,
           rosterAction: row.inRoster ? (taskDone ? "unlock" : "remove") : open ? "add" : undefined,
           factory: {
-            shelf: row.inRoster ? "lineup" : "blocked",
+            shelf: row.inRoster ? "lineup" : "queue",
             taskDone,
             locked: row.inRoster,
           },

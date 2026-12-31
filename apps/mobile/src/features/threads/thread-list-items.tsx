@@ -577,7 +577,6 @@ export function ThreadShelfButton(
   props: Omit<ThreadListShelfHeaderProps, "count"> & {
     label: string;
     count: string | number | null;
-    warning?: boolean;
     accessibilityHint?: string;
     accessibilityLabel?: string;
   },
@@ -604,14 +603,7 @@ export function ThreadShelfButton(
       >
         {props.label}
       </Text>
-      <Text
-        className={cn(
-          "shrink-0 text-xs tabular-nums",
-          props.warning ? "text-warning-foreground" : textToneClassName,
-        )}
-      >
-        {props.count}
-      </Text>
+      <Text className={cn("shrink-0 text-xs tabular-nums", textToneClassName)}>{props.count}</Text>
       <SymbolView
         name="chevron.down"
         size={12}

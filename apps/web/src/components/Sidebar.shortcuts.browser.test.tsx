@@ -149,12 +149,15 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
     threads.map((thread) => ({ ...thread, isFactory: false })),
   );
   const needs = page.getByRole("button", { name: /^Needs you/ });
-  await expect.element(needs).toBeVisible();
-  expect(needs.element().textContent).toBe("Needs you");
+  const lineupShelf = () =>
+    sidebarOf(screen).querySelector('[data-sidebar-row="shelf:focus-now"]')?.textContent;
+  await vi.waitFor(() => expect(lineupShelf()).toBe("Lineup"));
+  await expect.element(needs).not.toBeInTheDocument();
   waiting.resolve();
   const retry = page.getByRole("button", { name: "Retry", exact: true });
   await expect.element(retry).toBeVisible();
-  expect(needs.element().textContent).toContain("Offline");
+  expect(lineupShelf()).toContain("Offline");
+  await expect.element(needs).not.toBeInTheDocument();
   await expect
     .element(page.getByText("Your lineup is empty. Pick a task in Factory."))
     .not.toBeInTheDocument();
@@ -168,8 +171,10 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
   const sidebar = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-container"]')!;
   expect(sidebar.getBoundingClientRect().width).toBe(208);
   expect(sidebar.querySelector('[data-lineup-state="needs_you"]')).toBeNull();
-  await expect.element(needs).toBeVisible();
-  expect(sidebar.querySelectorAll('[data-focus-badge="needs_you"]')).toHaveLength(2);
+  // Requests outside the lineup count toward the line into Factory, with no shelf of their own.
+  await expect.element(button("8 more tasks in Factory")).toBeVisible();
+  await expect.element(needs).not.toBeInTheDocument();
+  expect(sidebar.querySelectorAll('[data-focus-badge="needs_you"]')).toHaveLength(0);
   // The sidebar's resize handle intentionally extends past its right edge.
   const bounds = sidebar.getBoundingClientRect();
   for (const row of sidebar.querySelectorAll<HTMLElement>(
@@ -197,7 +202,8 @@ it("distinguishes first load, offline, signed out, empty and unsupported on a 20
   code = 200;
   board = { ...data(), factoryThreadIds: threads.map((thread) => thread.id) };
   refresh();
-  await expect.element(needs).toBeVisible();
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup0/4");
+  await expect.element(needs).not.toBeInTheDocument();
 });
 
 it("isolates Lineup Done from row gestures and shows the Factory rejection once", async () => {
@@ -941,7 +947,7 @@ it("uses the visible Focus order for keyboard navigation, linked threads and dec
         decisionData(new URL(request.url).pathname) ??
         Response.json({
           ...linkedBoard(),
-          factoryBoard: factoryBoard(...withoutRequest.map(({ id }) => id)),
+          factoryBoard: factoryBoard(threads[1]!.id, ...withoutRequest.map(({ id }) => id)),
         }),
       ...roomy,
     },
@@ -952,15 +958,14 @@ it("uses the visible Focus order for keyboard navigation, linked threads and dec
     .getByRole("group", { name: "Thread view" })
     .getByRole("button", { name: "Lineup", exact: true });
   await expect.element(toggle).toBeVisible();
-  await expect.element(page.getByRole("button", { name: /^Needs you/ })).toBeVisible();
   const primary = page.getByRole("button", { name: "Hold rollout" });
   await expect.element(primary).toBeVisible();
-  await expect.element(lineupHeader()).toHaveTextContent("Lineup7/12");
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup8/12");
   await expect.element(page.getByRole("group", { name: "Lineup size" })).toBeVisible();
   await userEvent.keyboard("{Alt>}a{/Alt}");
-  await expect.element(page.getByRole("button", { name: /^Needs you/ })).not.toBeInTheDocument();
+  await expect.element(lineupHeader()).not.toBeInTheDocument();
   await userEvent.keyboard("{Alt>}a{/Alt}");
-  await expect.element(page.getByRole("button", { name: /^Needs you/ })).toBeVisible();
+  await expect.element(lineupHeader()).toBeVisible();
   // The first request belongs to a thread omitted from the cold shell.
   await expect.element(page.getByText(threads[1]!.title, { exact: true }).first()).toBeVisible();
   const onThread = (index: number) =>
@@ -1101,7 +1106,10 @@ it("guards read-only and stale decisions, requires a reason and sends only the s
     sources: { ...board.sources, pager: { status: "offline", asOf: null } },
   };
   refresh();
-  await expect.element(page.getByText("Partial", { exact: true })).toBeVisible();
+  // The lineup does not read the pager, so losing it offers Retry without a partial lineup.
+  await expect.element(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+  await expect.element(lineupHeader()).toHaveTextContent("Lineup8/12");
+  await expect.element(page.getByText("Partial", { exact: true })).not.toBeInTheDocument();
 });
 
 it("suppresses retired plan and review composer bars while keeping the composer clean", async () => {
@@ -2033,7 +2041,7 @@ it("shows only health warnings above Factory, even with tasks waiting for review
   expect(strip()!.textContent).toBe("Factory unreachable");
 });
 
-it("asks for unexpected gates and leaves quiet human plans to Factory", async () => {
+it("leaves gates outside the lineup to Factory without a Needs you shelf", async () => {
   const { focusApi, state } = graphApi();
   const chats = ["Review rollout", "Plan next steps"].map((title, i) => ({
     ...threadWithHistory("gate-" + i, 1),
@@ -2055,6 +2063,7 @@ it("asks for unexpected gates and leaves quiet human plans to Factory", async ()
   }));
   state.board = {
     ...quietBoard(),
+    sources: { ...quietBoard().sources, pager: { status: "offline", asOf: null } },
     factoryBoard: { ...factoryBoard(), needsYou: ids },
     board: { ...emergencyBoard, emergencies: [], needsYou },
     needsYou: chats.map((chat, i) => ({
@@ -2088,21 +2097,16 @@ it("asks for unexpected gates and leaves quiet human plans to Factory", async ()
   await using screen = await openFocus(296, { focusApi }, chats, chats[0]!.id);
   refresh();
   const sidebar = sidebarOf(screen);
-  const needs = page.elementLocator(sidebar).getByRole("button", { name: /^Needs you/ });
-  await expect.element(needs).toHaveTextContent("Needs you3");
+  const badges = () => rowIds(sidebar, "data-focus-badge");
+  await expect.element(button("5 more tasks in Factory")).toBeVisible();
   expect(pipelineStrip(screen.container)).toBeNull();
-  expect(sidebar.querySelectorAll('[data-focus-badge="needs_you"]')).toHaveLength(2);
-  using _clock = afterSidebarShift();
-  await button("Show 1 more requests").click();
-  await vi.waitFor(() =>
-    expect(sidebar.querySelectorAll('[data-focus-badge="needs_you"]')).toHaveLength(3),
-  );
-  expect(sidebar.textContent).not.toContain("Plan next steps");
-  await needs.click();
-  await expect.element(needs).toHaveAttribute("aria-expanded", "false");
-  // A plan its owner has yet to read is no interruption. Factory lists it.
-  await expect.element(button("2 more tasks in Factory")).toBeVisible();
-  expect(sidebar.textContent).not.toContain("Plan next steps");
+  expect(badges()).toEqual([]);
+  expect(rowIds(sidebar, "data-sidebar-row")).toContain("shelf:focus-now");
+  expect(rowIds(sidebar, "data-sidebar-row")).not.toContain("shelf:focus-blocked");
+  for (const row of sidebar.querySelectorAll("button"))
+    expect(row.textContent).not.toMatch(/^Needs you/);
+  // An unreachable pager does not make the lineup partial either.
+  expect(sidebar.textContent).not.toContain("Partial");
 });
 
 it("shows a fire's decision, bottom line, undo and silence on the workbench and answers in one click", async () => {
@@ -3974,7 +3978,7 @@ it("renders the lineup with Review, Plan, and threadless Start tasks and starts 
   };
   state.board = {
     ...state.board,
-    factoryBoard: factoryBoard("notes", "rollout", "coverage"),
+    factoryBoard: factoryBoard("notes", "rollout", "coverage", "triage"),
     gatedTasks: [
       { ...state.board.readyTasks![0]!, nodeId: "triage", landmark: "Choose a priority" },
     ],

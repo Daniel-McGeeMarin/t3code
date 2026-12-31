@@ -4349,9 +4349,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         section === "active" || section === "pinned" || section === "working";
                       const outline = focus.view ? undefined : outlines.get(threadKey);
                       // The reason has a line of its own under the row.
-                      const focusWaiting = Boolean(
-                        focusRow && focusWaitingReason(focusRow.row, focusRow.lane),
-                      );
+                      const focusWaiting = Boolean(focusRow && focusWaitingReason(focusRow.row));
                       const rowVariant = outline
                         ? "outline"
                         : folderRow

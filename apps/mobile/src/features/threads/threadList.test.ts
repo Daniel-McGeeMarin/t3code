@@ -1,4 +1,4 @@
-import { defaultFocusExpansion } from "@t3tools/client-runtime/state/focus";
+import { defaultFocusExpansion, type FocusServer } from "@t3tools/client-runtime/state/focus";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
 import {
   areAllVisibleThreadsSelected,
@@ -158,14 +158,18 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
       },
     },
   ] as const;
-  const rows = (expand: boolean, reviews: EnvironmentThreadShell[] = []) => {
+  const rows = (
+    expand: boolean,
+    reviews: EnvironmentThreadShell[] = [],
+    source: readonly FocusServer[] = servers,
+  ) => {
     const layout = buildThreadListItems({
       threads: [waiting, needed, ...reviews],
       environmentId: null,
       now: NOW,
       searchQuery: "",
       focus: {
-        servers,
+        servers: source,
         allThreads: [child, waiting, needed, ...reviews],
         roster: {
           size: 4,
@@ -178,7 +182,7 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
           benched: [],
           emptySlots: 0,
         },
-        expanded: { ...defaultFocusExpansion, working: expand },
+        expanded: { ...defaultFocusExpansion, waiting: expand },
       },
     });
     return buildThreadListRowItems({
@@ -217,17 +221,38 @@ it("uses Focus's scoped shelves, normal thread rows and a lineup countdown", () 
     isFactory: true,
     hasPendingApprovals: true,
   });
-  expect(
-    rows(false, [
-      makeThread({ id: ThreadId.make("fourth"), title: "Fourth", isFactory: true }),
-      worker,
-    ]).slice(0, 4),
-  ).toMatchObject([
-    { key: "focus-manager" },
-    { key: "focus-blocked" },
-    { item: { thread: worker, focusBadgeKind: "approval", factory: { shelf: "blocked" } } },
-    { key: "focus-now" },
-  ]);
+  // A request outside the lineup gets no shelf of its own, even while the pager is offline;
+  // it leads the queued work counted in "more tasks in Factory".
+  const requests = [
+    makeThread({ id: ThreadId.make("fourth"), title: "Fourth", isFactory: true }),
+    worker,
+  ];
+  const pagerOffline = servers.map((server) => ({
+    ...server,
+    board: {
+      ...server.board,
+      sources: { ...server.board.sources, pager: { status: "offline", asOf: null } as const },
+    },
+  }));
+  const lineupKeys = [
+    "focus-manager",
+    "focus-now",
+    "list-thread:environment-1:child",
+    "list-thread:environment-1:wait",
+    "list-thread:environment-1:ask",
+    "list-thread:environment-1:fourth",
+  ];
+  const historyKeys = ["focus-actions", "focus-lineupHistory", "focus-factoryLogs"];
+  const listed = rows(true, requests, pagerOffline);
+  expect(listed.map((i) => i.key)).toEqual([...lineupKeys, "focus-elsewhere", ...historyKeys]);
+  expect(listed[1]).toMatchObject({
+    view: {
+      shelves: {
+        now: { status: "live" },
+        waiting: { rows: [{ thread: worker, badgeKind: "approval" }] },
+      },
+    },
+  });
   // A request says what it needs on its badge, so it carries no footer.
   expect(rows(false)[2]).toMatchObject({ item: { focusFooter: undefined } });
   expect(rows(false)[2]).toMatchObject({

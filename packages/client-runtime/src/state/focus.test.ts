@@ -21,7 +21,9 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { createTaskLinkAtoms } from "./taskLinks.ts";
 import { describe, expect, it } from "vite-plus/test";
 import { previewThreads } from "../threadRowPreviewThreads.ts";
@@ -709,21 +711,22 @@ describe("Focus", () => {
 
   it("routes Factory waits consistently with and without a chat and interrupts only for attention", () => {
     const turn = factoryGate().board!.needsYou[0]!.turns![0]!;
-    const cases: [Partial<FactoryTaskSnapshot>, boolean, "blocked" | "waiting" | "now"][] = [
-      [{ autonomy: "auto" }, false, "blocked"],
-      [{}, false, "waiting"],
-      [{ blockingDownstreamCount: 1 }, false, "blocked"],
-      [{ turns: [{ ...turn, role: "execute" }] }, false, "blocked"],
-      [{ prUrl: "https://example.com/pr/3" }, false, "blocked"],
-      [{}, true, "now"],
-      [{ autonomy: "auto" }, true, "now"],
+    const cases: [Partial<FactoryTaskSnapshot>, boolean, "needs_you" | "planned"][] = [
+      [{ autonomy: "auto" }, false, "needs_you"],
+      [{}, false, "planned"],
+      [{ blockingDownstreamCount: 1 }, false, "needs_you"],
+      [{ turns: [{ ...turn, role: "execute" }] }, false, "needs_you"],
+      [{ prUrl: "https://example.com/pr/3" }, false, "needs_you"],
+      [{}, true, "needs_you"],
+      [{ autonomy: "auto" }, true, "needs_you"],
     ];
-    for (const [patch, locked, lane] of cases) {
+    for (const [patch, locked, badgeKind] of cases) {
+      const lane = locked ? "now" : "waiting";
       const strip = factoryGate(patch, locked);
       const servers = [live(strip)];
       const tracker = createFocusInterruptTracker();
       tracker([live()]);
-      expect(tracker(servers)).toEqual(lane === "waiting" ? [] : strip.needsYou);
+      expect(tracker(servers)).toEqual(badgeKind === "planned" ? [] : strip.needsYou);
       const worker = { ...shell("worker"), settledAt: now };
       const gated = {
         ...strip,
@@ -752,11 +755,10 @@ describe("Focus", () => {
         selectFocus({ servers: [live(gated)], threads: [], now }),
       ]) {
         expect(view.settled).toEqual([]);
-        expect(view.shelves[lane].rows).toMatchObject([
-          { badgeKind: lane === "waiting" ? "planned" : "needs_you" },
-        ]);
+        expect(view.shelves[lane].rows).toMatchObject([{ badgeKind }]);
         expect(focusLanes.flatMap((key) => view.shelves[key].rows)).toHaveLength(1);
-        if (lane === "waiting") expect(view.shelves.waiting.rows[0]).not.toHaveProperty("wall");
+        if (badgeKind === "planned")
+          expect(view.shelves.waiting.rows[0]).not.toHaveProperty("wall");
       }
       if (!locked) {
         const pinnedView = selectFocus({
@@ -770,15 +772,9 @@ describe("Focus", () => {
           now,
         });
         expect(pinnedView.settled).toEqual([]);
-        expect(pinnedView.shelves.blocked.rows).toEqual([]);
-        expect(pinnedView.shelves.waiting.rows).toMatchObject([
-          {
-            badgeKind: lane === "waiting" ? "planned" : "needs_you",
-            queuePinned: true,
-          },
-        ]);
+        expect(pinnedView.shelves.waiting.rows).toMatchObject([{ badgeKind, queuePinned: true }]);
         expect(focusLanes.flatMap((key) => pinnedView.shelves[key].rows)).toHaveLength(1);
-        if (lane === "waiting")
+        if (badgeKind === "planned")
           expect(pinnedView.shelves.waiting.rows[0]).not.toHaveProperty("wall");
       }
     }
@@ -803,17 +799,17 @@ describe("Focus", () => {
 
   it("keeps prompts and other alerts visible alongside a planned gate", () => {
     const strip = factoryGate();
-    for (const prompt of [
-      { hasPendingApprovals: true },
-      { hasPendingUserInput: true },
-      { pendingGuestMessageCount: 1 },
-    ]) {
+    for (const [prompt, badgeKind] of [
+      [{ hasPendingApprovals: true }, "approval"],
+      [{ hasPendingUserInput: true }, "needs_you"],
+      [{ pendingGuestMessageCount: 1 }, "needs_you"],
+    ] as const) {
       const view = selectFocus({
         servers: [live(strip)],
         threads: [{ ...shell("worker"), ...prompt }],
         now,
       });
-      expect(view.shelves.blocked.rows.map(rowId)).toEqual(["worker"]);
+      expect(view.shelves.waiting.rows).toMatchObject([{ thread: { id: "worker" }, badgeKind }]);
     }
     for (const alert of [
       item("worker", "needs_human"),
@@ -828,7 +824,9 @@ describe("Focus", () => {
         threads: [shell("worker")],
         now,
       });
-      expect(view.shelves.blocked.rows.map(rowId)).toEqual(["worker"]);
+      expect(view.shelves.waiting.rows).toMatchObject([
+        { thread: { id: "worker" }, badgeKind: "needs_you" },
+      ]);
     }
     const tracker = createFocusInterruptTracker();
     tracker([live(strip)]);
@@ -839,23 +837,34 @@ describe("Focus", () => {
         servers: [escalated],
         threads: [shell("worker")],
         now,
-      }).shelves.blocked.rows.map(rowId),
-    ).toEqual(["worker"]);
+      }).shelves.waiting.rows,
+    ).toMatchObject([{ thread: { id: "worker" }, badgeKind: "needs_you" }]);
   });
 
-  it("counts every blocked request in the web and mobile header before expansion", () => {
-    const view = selectFocus({
-      threads: ["a", "b", "c", "d"].map((id) => ({ ...shell(id), hasPendingUserInput: true })),
+  it("puts requests outside the lineup ahead of other queued work, behind pins, with no shelf of their own", () => {
+    const ask = (id: string) => ({ ...shell(id), hasPendingUserInput: true });
+    const input = {
+      threads: [
+        { ...shell("busy"), remoteWorking: true },
+        shell("idle"),
+        ...["a", "b", "c"].map(ask),
+        shell("pinned"),
+      ],
       servers: [live()],
       now,
+    };
+    const view = selectFocus({
+      ...input,
+      roster: { ...lineup, queuePinned: [chatKey("pinned")] },
     });
-    expect(view.shelves.blocked.rows).toHaveLength(2);
-    expect(view.extraBlocked).toHaveLength(2);
-    expect(focusShelfStatus(view, "blocked")).toBe(4);
-    expect(focusShelfStatus(view, "waiting")).toBe("(0)");
+    expect(Object.keys(view.shelves)).toEqual([...focusLanes]);
+    expect(view.shelves.waiting.rows.map(rowId)).toEqual(["pinned", "a", "b", "c", "busy", "idle"]);
+    expect(focusShelfStatus(view, "waiting")).toBe("(6)");
+    expect(view.shelves.now.rows).toEqual([]);
+    expect(focusShelfStatus(view, "now")).toBe(0);
   });
 
-  it("keeps genuine requests, including overflow, and ignores passive alerts", () => {
+  it("keeps every genuine request and ignores passive alerts", () => {
     const decision = { ...item("choice", "decision"), options: item("action", "incident").options };
     const requests = [
       decision,
@@ -877,20 +886,20 @@ describe("Focus", () => {
       now,
     });
     expect(
-      view.shelves.blocked.rows.map((r) =>
-        r.kind === "thread" ? r.thread.environmentId + ":" + r.thread.id : r.nodeId,
-      ),
-    ).toEqual(["one:agent", "two:agent"]);
-    expect(
-      visibleFocusRows(view, "blocked", { ...defaultFocusExpansion, extraBlocked: true }).map(
-        rowId,
-      ),
-    ).toEqual(["agent", "agent", "approval", "choice", "input", "guest"]);
+      view.shelves.waiting.rows
+        .filter((r) => r.badgeKind === "needs_you" || r.badgeKind === "approval")
+        .map((r) => (r.kind === "thread" ? r.thread.environmentId + ":" + r.thread.id : r.nodeId)),
+    ).toEqual(["one:choice", "one:agent", "one:input", "one:approval", "one:guest", "two:agent"]);
     expect(view.shelves.working.rows).toEqual([]);
     expect(pendingDecisions(servers, b, ThreadId.make("agent"))[0]?.item.kind).toBe("needs_human");
-    const partial = selectFocus({ servers, threads: [], now });
-    expect(partial.shelves.blocked.status).toBe("partial");
-    expect(focusShelfStatus(partial, "blocked")).toBe("Partial");
+    // A request whose chat is gone leaves the shelves complete.
+    const missing = selectFocus({ servers, threads: [], now });
+    expect(focusLanes.map((lane) => missing.shelves[lane].status)).toEqual([
+      "live",
+      "live",
+      "live",
+    ]);
+    expect(focusShelfStatus(missing, "now")).toBe(0);
   });
   it("deduplicates a worker gate and a related request by task across the lineup boundary", () => {
     const worker = shell("worker");
@@ -915,16 +924,91 @@ describe("Focus", () => {
       }),
     ];
     const input = { servers, threads: [worker, related], now };
-    const off = selectFocus(input);
-    expect(off.shelves.blocked.rows).toMatchObject([
-      { thread: worker, inRoster: false, badgeKind: "needs_you" },
-    ]);
-    expect(off.shelves.waiting.rows).toEqual([]);
+    for (const ordered of [
+      [worker, related],
+      [related, worker],
+    ]) {
+      const off = selectFocus({ ...input, threads: ordered });
+      expect(off.shelves.waiting.rows).toMatchObject([
+        { thread: worker, rosterKey: "node:job", inRoster: false, badgeKind: "needs_you" },
+      ]);
+      expect(fillRoster(DEFAULT_FACTORY_ROSTER_SETTINGS, off.shelves.waiting.rows).locked).toEqual([
+        "node:job",
+      ]);
+    }
     const on = selectFocus({ ...input, roster: lockedRoster("node:job") });
-    expect(on.shelves.blocked.rows).toEqual([]);
+    expect(on.shelves.waiting.rows).toEqual([]);
     expect(on.shelves.now.rows).toMatchObject([
       { thread: worker, lineupState: "needs_you", badgeKind: "needs_you" },
     ]);
+    // Missing or archived Factory-linked threads keep Lineup live and fall back to the board.needsYou snapshot
+    // (real servers omit linked tasks from gatedTasks).
+    const gatedStrip = {
+      ...board(a, [gate]),
+      factoryBoard: { needsYou: ["job"], running: [], lineup: [] },
+      board: {
+        emergencies: [],
+        needsYou: [
+          {
+            id: "job",
+            title: "Unblock job",
+            brief: null,
+            acceptance: null,
+            state: "waiting_human" as const,
+            autonomy: "auto" as const,
+            repo: null,
+            priority: "p1" as const,
+            revision: 1,
+            autoStart: true,
+            starterTurn: null,
+            waitFor: null,
+            waitDeadlineAt: null,
+            sleepUntil: null,
+            sleepReason: null,
+            humanQuestion: null,
+            humanRecommended: null,
+            turnsTotal: 1,
+            turnsWarning: false,
+            nonMergeStreak: 0,
+            isEmergency: false,
+            incidentKey: null,
+            alarmState: "none" as const,
+            alarmFireAt: null,
+            emergencyDismissedAt: null,
+          },
+        ],
+        running: [],
+        sleeping: [],
+        waitingRelease: [],
+        ready: [],
+        providers: [],
+        founderOverrides: [],
+        turnsWarnings: [],
+      },
+      taskLinks: [
+        {
+          threadId: worker.id,
+          nodeId: "job",
+          domain: "factory" as const,
+          mode: "ship" as const,
+          phase: "working" as const,
+          primary: true,
+        },
+      ],
+      gatedTasks: [],
+    };
+    for (const allThreads of [[], [{ ...worker, archivedAt: now }]]) {
+      const fallback = selectFocus({
+        servers: [live(gatedStrip)],
+        threads: [],
+        allThreads,
+        now,
+      });
+      expect(fallback.shelves.now.status).toBe("live");
+      expect(fallback.shelves.waiting.rows).toMatchObject([
+        { kind: "task", nodeId: "job", rosterKey: "node:job", badgeKind: "needs_you" },
+      ]);
+    }
   });
   it("shows a threadless gate once across boards, even if the task is also ready", () => {
     const gate = {
@@ -954,8 +1038,7 @@ describe("Focus", () => {
     );
     const input = { servers, threads: [], now };
     const { shelves } = selectFocus(input);
-    expect(shelves.blocked.rows).toMatchObject([{ nodeId: "triage", badgeKind: "needs_you" }]);
-    expect(shelves.waiting.rows).toEqual([]);
+    expect(shelves.waiting.rows).toMatchObject([{ nodeId: "triage", badgeKind: "needs_you" }]);
     const human = live({ ...board(), gatedTasks: [{ ...gate, autonomy: "human" }] });
     expect(selectFocus({ ...input, servers: [human] }).shelves.waiting.rows).toMatchObject([
       { nodeId: "triage", badgeKind: "planned" },
@@ -964,7 +1047,7 @@ describe("Focus", () => {
     expect(locked.shelves.now.rows).toMatchObject([
       { nodeId: "triage", slot: 1, badgeKind: "needs_you" },
     ]);
-    expect(locked.shelves.blocked.rows).toEqual([]);
+    expect(locked.shelves.waiting.rows).toEqual([]);
   });
   it("shows decision before Clear request and suppresses retired plan/review composer bars", () => {
     const clear = {
@@ -1048,7 +1131,7 @@ describe("Focus", () => {
       [blocked.id, "needs_you"],
     ]);
     expect(shelves.working.rows).toEqual([]);
-    expect(shelves.blocked.rows).toEqual([]);
+    expect(shelves.waiting.rows).toEqual([]);
   });
   it("surfaces new approvals after settlement while respecting a snoozed question", () => {
     const view = selectFocus({
@@ -1067,7 +1150,7 @@ describe("Focus", () => {
       servers: [live()],
       now,
     });
-    expect(view.shelves.blocked.rows).toEqual([]);
+    expect(view.shelves.waiting.rows).toEqual([]);
     expect(view.shelves.now.rows).toMatchObject([
       { slot: 1, lineupState: "needs_you", badgeKind: "approval", thread: { id: "approval" } },
     ]);
@@ -1131,7 +1214,7 @@ describe("Focus", () => {
       "linked",
       "older",
     ]);
-    expect(view.shelves.blocked.rows).toEqual([]);
+    expect(view.shelves.waiting.rows).toEqual([]);
     expect(view.shelves.now.rows.map(rowId)).toEqual(["locked", "active", "approval"]);
     const clean = selectFocus({
       servers: [live({ ...board(), taskLinks: taskLinks.filter((t) => t.threadId === recent.id) })],
@@ -1163,8 +1246,7 @@ describe("Focus", () => {
     });
     expect(view.settled.map((thread) => thread.id)).toEqual(["recent", "old"]);
     expect(view.shelves.now.rows.map(rowId)).toEqual(["locked"]);
-    expect(view.shelves.blocked.rows.map(rowId)).toEqual(["help", "approval"]);
-    expect(view.shelves.waiting.rows.map(rowId)).toEqual(["busy"]);
+    expect(view.shelves.waiting.rows.map(rowId)).toEqual(["help", "approval", "busy"]);
   });
   it("separates every live customer generation from personal slots and ignores closed or unauthorized evidence", () => {
     const notices = Array.from({ length: 7 }, (_, i) => item("issue" + i, "incident"));
@@ -1214,7 +1296,6 @@ describe("Focus", () => {
     expect(view.watch[0]?.thread?.environmentId).toBe(a);
     expect(selectCustomerWatchHistory(servers)).toHaveLength(7);
     expect(view.shelves.waiting.rows).toHaveLength(1);
-    expect(view.shelves.blocked.rows).toEqual([]);
     expect(selectCustomerWatch([{ ...servers[0]!, status: "unauthorized" }])).toEqual([]);
   });
   it("reads the pager's waiting flag and close outcome before any legacy state, and pins a responder's question to its incident", () => {
@@ -1629,9 +1710,11 @@ describe("Focus", () => {
     const queue = selectFocus(input).shelves.waiting.rows;
     const roster = fillRoster(lineup, queue);
     const view = selectFocus({ ...input, roster });
-    expect(focusLanes).toEqual(["blocked", "now", "waiting", "working"]);
-    expect(view.shelves.blocked.rows.map(rowId)).toEqual(["approval"]);
-    expect(view.shelves.waiting.rows.map(rowId)).not.toContain("approval");
+    expect(focusLanes).toEqual(["now", "waiting", "working"]);
+    expect(view.shelves.waiting.rows[0]).toMatchObject({
+      thread: { id: "approval" },
+      badgeKind: "needs_you",
+    });
     expect(view.roster).toMatchObject({ size: 4, filled: 4, emptySlots: 0 });
     expect(view.shelves.now.rows.map((r) => [r.slot, rowId(r), r.badgeKind])).toEqual([
       [1, "review5", "review"],
@@ -1647,7 +1730,7 @@ describe("Focus", () => {
     expect(focusBadgeLabel("start")).toBe("Start");
     expect(visibleFocusRows(view, "waiting", defaultFocusExpansion)).toEqual([]);
     const waiting = visibleFocusRows(view, "waiting", { ...defaultFocusExpansion, waiting: true });
-    expect(waiting).toHaveLength(4);
+    expect(waiting).toHaveLength(5);
     expect(waiting.every((row) => row.slot === undefined)).toBe(true);
     const next = selectFocus({
       roster,
@@ -1658,7 +1741,7 @@ describe("Focus", () => {
       now,
     });
     // Shipping and snoozing both preserve the saved slot.
-    expect(next.shelves.blocked.rows.map(rowId)).toEqual(["approval"]);
+    expect(rowId(next.shelves.waiting.rows[0]!)).toBe("approval");
     expect(next.shelves.now.rows.map((r) => [rowId(r), r.badgeKind])).toEqual([
       ["review5", undefined],
       ["task-unstarted", "start"],
@@ -1794,7 +1877,7 @@ describe("Focus", () => {
       now,
       roster,
     });
-    expect(before.shelves.blocked.rows).toEqual([]);
+    expect(before.shelves.waiting.rows.map(rowId)).not.toContain("review");
     expect(before.shelves.now.rows[0]).toMatchObject({
       slot: 1,
       badgeKind: "review",
@@ -2004,7 +2087,7 @@ describe("Focus", () => {
       ["plan", undefined],
       ["working", "approval"],
     ]);
-    expect(later.shelves.blocked.rows).toEqual([]);
+    expect(later.shelves.waiting.rows).toEqual([]);
     expect(later.shelves.working.rows).toEqual([]);
   });
   it("uses the lineup size as the exact cap and keeps the queue collapsed", () => {
@@ -2232,8 +2315,7 @@ describe("Focus", () => {
         now,
       });
       expect(view.roster.size).toBe(6);
-      // Pinned waiting_human task moves to top of Queue rather than Blocked so it stays visible & unpinnable.
-      expect(view.shelves.blocked.rows).toEqual([]);
+      // A pinned waiting_human task leads the Queue in pin order, so it stays visible and unpinnable.
       expect(view.shelves.waiting.rows.map((r) => r.rosterKey)).toEqual([
         "node:unstarted-1",
         "node:wh-task",
@@ -2369,13 +2451,13 @@ describe("Focus", () => {
         threads: [pinnedThread, unpinnedThread],
         now,
       });
-      expect(view.shelves.blocked.rows.map((row) => row.rosterKey)).toEqual(["node:td-unpinned"]);
-      expect(view.shelves.blocked.rows[0]).toMatchObject({ badgeKind: "needs_you" });
       expect(view.shelves.waiting.rows.map((row) => row.rosterKey)).toEqual([
         "node:td-pinned",
         "node:td-threadless-wh",
         "node:td-remote-wh",
+        "node:td-unpinned",
       ]);
+      expect(view.shelves.waiting.rows[3]).toMatchObject({ badgeKind: "needs_you" });
       expect(view.shelves.waiting.rows[0]).toMatchObject({
         kind: "thread",
         rosterKey: "node:td-pinned",
@@ -2538,7 +2620,6 @@ describe("Focus", () => {
         projects: [t3Project, ciBaseProject],
         now,
       });
-      expect(t3Scoped.shelves.blocked.rows).toEqual([]);
       expect(t3Scoped.shelves.waiting.rows.map((row) => row.rosterKey)).toEqual([
         "node:t3-fork-pin",
         "node:t3-ssh-pin",
@@ -2800,7 +2881,7 @@ describe("Focus", () => {
       );
     });
 
-    it("shows off-lineup requests in Blocked and keeps members in their slots without changing notifications", () => {
+    it("shows off-lineup requests in the Queue and keeps members in their slots without changing notifications", () => {
       const asking = (roster: typeof lineup, kind: "needs_human" | "approval" | "review") => {
         const servers = [
           live({
@@ -2818,15 +2899,16 @@ describe("Focus", () => {
       const benched = removeFromRoster(fullRoster, taskRosterKey("r2"));
       for (const kind of ["needs_human", "approval", "review"] as const) {
         const { view, muted } = asking(benched, kind);
-        expect(ids(view.shelves.blocked.rows)).toEqual(kind === "review" ? [] : ["r2"]);
-        expect(ids(view.extraBlocked)).toEqual([]);
         expect(ids(view.shelves.now.rows)).not.toContain("r2");
-        expect(ids(view.shelves.waiting.rows).includes("r2")).toBe(kind === "review");
+        expect(view.shelves.waiting.rows[0]).toMatchObject({
+          thread: { id: "r2" },
+          badgeKind: kind === "needs_human" ? "needs_you" : kind,
+        });
         expect(muted).toBe(true);
       }
       for (const kind of ["needs_human", "approval"] as const) {
         const { view, muted } = asking(fullRoster, kind);
-        expect(view.shelves.blocked.rows).toEqual([]);
+        expect(ids(view.shelves.waiting.rows)).not.toContain("r2");
         expect(ids(view.shelves.now.rows)).toEqual(["r1", "r2", "r3", "r4"]);
         expect(view.shelves.now.rows[1]).toMatchObject({
           inRoster: true,
@@ -3095,9 +3177,10 @@ describe("Focus", () => {
     expect(scopedRow && isFocusThreadRow(scopedRow) ? scopedRow.thread : null).toBe(child);
     expect(selectFocus({ ...input, environmentId: b }).empty).toBe(true);
     expect(selectFocus({ ...input, scopedProjectKeys: new Set(["one:other"]) }).empty).toBe(true);
-    expect(
-      selectFocus({ ...input, allThreads: [{ ...child, archivedAt: now }] }).shelves.blocked.status,
-    ).toBe("partial");
+    // An archived chat's leftover request never marks the lineup partial.
+    const archived = selectFocus({ ...input, allThreads: [{ ...child, archivedAt: now }] });
+    expect(archived.shelves.now.status).toBe("live");
+    expect(archived.shelves.waiting.status).toBe("live");
   });
   it("ignores offline workflows only when a live server in scope supplies them", () => {
     const offline = { status: "offline", asOf: null } as const;
@@ -3107,14 +3190,11 @@ describe("Focus", () => {
     const primary = live(board(b));
     const input = { servers: [secondary, primary], threads: [], now };
     const merged = selectFocus(input);
-    expect(merged.shelves.blocked.status).toBe("live");
     expect(merged.retry).toEqual([]);
 
     const scoped = selectFocus({ ...input, environmentId: a });
-    expect(scoped.shelves.blocked.status).toBe("partial");
     expect(scoped.retry).toEqual([a]);
     const both = selectFocus({ ...input, servers: [secondary, live({ ...board(b), sources })] });
-    expect(both.shelves.blocked.status).toBe("partial");
     expect(both.retry).toEqual([a, b]);
     const cached = selectFocus({ ...input, servers: [secondary, { ...primary, status: "stale" }] });
     expect(cached.retry).toEqual([a, b]);
@@ -3123,7 +3203,10 @@ describe("Focus", () => {
       const failure = source === "workflows" ? { ...fresh, status: "stale" as const } : offline;
       const failed = live({ ...local, sources: { ...sources, [source]: failure } });
       const view = selectFocus({ ...input, servers: [failed, primary] });
-      expect(view.shelves.blocked.status).toBe("partial");
+      const degraded = source === "threads" || source === "checkin";
+      expect(view.shelves.now.status).toBe(degraded ? "partial" : "live");
+      expect(view.shelves.waiting.status).toBe(degraded ? "partial" : "live");
+      expect(view.empty).toBe(!degraded);
       expect(view.retry).toEqual([a]);
     }
   });
@@ -3155,16 +3238,23 @@ describe("Focus", () => {
     ]) {
       const view = selectFocus({ servers: [server], threads: [], now });
       expect(view.empty).toBe(false);
-      expect(view.shelves.blocked.status).toEqual(server.status);
+      expect(view.shelves.now.status).toEqual(server.status);
     }
-    const partial = live({
-      ...ready,
-      sources: { ...ready.sources, pager: { status: "offline", asOf: null } },
-    });
-    const view = selectFocus({ servers: [partial], threads: [], now });
-    expect(view.empty).toBe(false);
-    expect(view.shelves.blocked.status).toBe("partial");
-    expect(view.shelves.now.status).toBe("live");
+    const without = (source: "pager" | "checkin") =>
+      selectFocus({
+        servers: [
+          live({
+            ...ready,
+            sources: { ...ready.sources, [source]: { status: "offline", asOf: null } },
+          }),
+        ],
+        threads: [],
+        now,
+      });
+    expect(without("checkin").empty).toBe(false);
+    expect(without("checkin").shelves.now.status).toBe("partial");
+    // The lineup does not read the pager, so losing it only offers Retry.
+    expect(without("pager")).toMatchObject({ empty: true, retry: [a] });
     expect(selectFocus({ servers: [live()], threads: [], now }).empty).toBe(true);
   });
   it("never surfaces stale or read-only decisions as human blockers", () => {
@@ -3176,8 +3266,9 @@ describe("Focus", () => {
     const current = { ...item("new", "decision"), source: "workflows" as const };
     const servers = [live(board(a, [stale, current]))];
     const { shelves } = selectFocus({ servers, threads: [shell("old"), shell("new")], now });
-    expect(shelves.blocked.status).toBe("partial");
-    expect(shelves.blocked.rows).toEqual([]);
+    expect(shelves.now.status).toBe("live");
+    expect(shelves.waiting.status).toBe("live");
+    expect(shelves.waiting.rows.map((row) => row.badgeKind)).not.toContain("needs_you");
     expect(shelves.working.rows).toEqual([]);
     expect(pendingDecisions(servers, a, stale.threadId)[0]?.fresh).toBe(false);
     expect(pendingDecisions(servers, a, current.threadId)[0]?.fresh).toBe(true);
@@ -3307,7 +3398,6 @@ describe("Focus", () => {
     });
     expect(view.shelves.waiting.rows.map(rowId)).toEqual(["f1", "factory-work"]);
     expect(view.shelves.working.rows).toEqual([]);
-    expect(view.shelves.blocked.rows).toEqual([]);
     // Chats lists the other world, and trusts the board over a shell that predates its flag.
     const stale = shell("factory-work", a, false);
     expect(selectChatThreads([factoryThread, normalChat, stale], servers)).toEqual([normalChat]);

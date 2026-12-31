@@ -13112,8 +13112,6 @@
   "e72e57448f3e9bbe": "Add prerequisite",
   "d7db6e5b4e30a783": "Queued next",
   "d196bbded33998b4": "Mark done",
-  "cb18cebb050f521a": "Show fewer requests",
-  "af3c0fab21079601": ["Show ", ["count"], " more requests"],
   "916ddc9edbd0a442": "See everything in Factory",
   "fc549b3c39d65d37": [["count", "plural", { "one": [["count"], " more task in Factory"], "other": [["count"], " more tasks in Factory"] }]],
   "9579fd42445723b0": "Check risk",

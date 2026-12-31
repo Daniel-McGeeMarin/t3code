@@ -191,7 +191,7 @@ export function useThreadFocus(
       setTapped(value);
       void save({ transform: () => ({ threadListFocus: value === "focus" }) });
     },
-    toggle: (lane: FocusLane | "extraBlocked") =>
+    toggle: (lane: FocusLane) =>
       setExpanded((previous) => ({ ...previous, [lane]: !previous[lane] })),
   } as const;
 }
@@ -442,24 +442,8 @@ export function ThreadFocusShelf({
         onOpenThread={actions.onOpen}
       />
     ) : null;
-  if (kind === "extraBlocked")
-    return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: expanded.extraBlocked }}
-        className="min-h-[44px] justify-center px-4 active:opacity-60"
-        onPress={() => onToggle("extraBlocked")}
-      >
-        <Text className="text-foreground-muted text-xs">
-          {expanded.extraBlocked
-            ? gt`Show fewer requests`
-            : gt`Show ${{ count: view.extraBlocked.length }} more requests`}
-        </Text>
-      </Pressable>
-    );
   const shelf = view.shelves[kind];
   const label = {
-    blocked: gt`Needs you`,
     now: gt`Lineup`,
     waiting: gt`Queue`,
     working: gt`Bench`,
@@ -470,7 +454,6 @@ export function ThreadFocusShelf({
     <ThreadShelfButton
       pane={pane}
       label={label}
-      warning={kind === "blocked" && shelf.rows.length > 0}
       count={focusShelfStatus(view, kind, m)}
       expanded={expanded[kind]}
       onToggle={() => onToggle(kind)}

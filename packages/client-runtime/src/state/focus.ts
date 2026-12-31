@@ -53,7 +53,7 @@ export * from "./warRoom.ts";
 export { isUnexpectedlyBlockedTask };
 
 const QUICK_TURN_MS = 120_000;
-export const focusLanes = ["blocked", "now", "waiting", "working"] as const;
+export const focusLanes = ["now", "waiting", "working"] as const;
 export type FocusLane = (typeof focusLanes)[number];
 export type FocusBadgeKind =
   | "review"
@@ -474,8 +474,12 @@ export function isThreadMutedByRoster(
   );
 }
 
-export function focusWaitingReason(row: FocusRow, lane: FocusLane) {
-  return row.kind === "thread" && lane !== "blocked" && !row.wall && !row.taskCompleted
+export function focusWaitingReason(row: FocusRow) {
+  return row.kind === "thread" &&
+    !row.wall &&
+    !row.taskCompleted &&
+    row.badgeKind !== "needs_you" &&
+    row.badgeKind !== "approval"
     ? row.waitingOn
     : undefined;
 }
@@ -532,11 +536,8 @@ export interface FocusShelf {
   readonly asOf: string | null;
 }
 
-export type FocusExpansion = Readonly<Record<FocusLane, boolean>> & {
-  readonly extraBlocked?: boolean;
-};
+export type FocusExpansion = Readonly<Record<FocusLane, boolean>>;
 export const defaultFocusExpansion: FocusExpansion = {
-  blocked: true,
   now: true,
   waiting: false,
   working: false,
@@ -556,8 +557,7 @@ export function focusShelfStatus(view: FocusView, lane: FocusLane, resolve: M = 
         ? resolve(msg`as of ${{ time: focusTime(shelf.asOf) }}`)
         : resolve(msg("Offline"));
     case "live":
-      if (lane === "waiting") return `(${shelf.rows.length})`;
-      return shelf.rows.length + (lane === "blocked" ? view.extraBlocked.length : 0);
+      return lane === "waiting" ? `(${shelf.rows.length})` : shelf.rows.length;
   }
 }
 
@@ -570,9 +570,7 @@ export function visibleFocusRows(view: FocusView, lane: FocusLane, expanded: Foc
     shelf.status === "unauthorized"
   )
     return [];
-  return lane === "blocked" && expanded.extraBlocked
-    ? [...shelf.rows, ...view.extraBlocked]
-    : shelf.rows;
+  return shelf.rows;
 }
 export interface FocusRoster {
   readonly size: number;
@@ -599,7 +597,6 @@ export interface FocusView {
   readonly roster: FocusRoster;
   readonly watch: readonly CustomerWatchItem[];
   readonly watchHealth: WatchHealth | null;
-  readonly extraBlocked: readonly FocusRow[];
   readonly shelves: Record<FocusLane, FocusShelf>;
   readonly settled: readonly EnvironmentThreadShell[];
   readonly empty: boolean;
@@ -739,7 +736,6 @@ export function decisionSummary(item: FocusItem, resolve: M = mSource, hasDraft 
 }
 
 const dependsOn: Record<FocusLane, readonly FocusSource[]> = {
-  blocked: ["threads", "workflows", "pager", "checkin"],
   now: ["threads", "checkin"],
   waiting: ["threads", "checkin", "outgoing"],
   working: ["checkin", "outgoing", "threads"],
@@ -755,7 +751,6 @@ function shelfStatus(
   servers: readonly FocusServer[],
   lane: FocusLane,
   missing: boolean,
-  hasLiveWorkflows: boolean,
 ): FocusShelf["status"] {
   if (!servers.length || servers.every((s) => s.status === "loading")) return "loading";
   if (servers.every((s) => s.status === "unauthorized")) return "unauthorized";
@@ -766,7 +761,7 @@ function shelfStatus(
     servers.some(
       (s) =>
         s.status !== "live" ||
-        dependsOn[lane].some((key) => sourceDegraded(s, key, hasLiveWorkflows)),
+        dependsOn[lane].some((key) => s.board?.sources[key].status !== "fresh"),
     )
   )
     return "partial";
@@ -784,11 +779,14 @@ interface RosterCandidate {
   readonly tie: number;
 }
 
+/** Work that needs a person leads the Queue, then work already running. */
+const stateOrder = { blocked: 0, working: 1, now: 2 } as const;
+
 function compareImportance(a: RosterCandidate, b: RosterCandidate) {
   return (
     Number(b.queueTopAt !== "") - Number(a.queueTopAt !== "") ||
     b.queueTopAt.localeCompare(a.queueTopAt) ||
-    Number(b.state === "working") - Number(a.state === "working") ||
+    stateOrder[a.state] - stateOrder[b.state] ||
     a.priority - b.priority ||
     b.unlocksCount - a.unlocksCount ||
     Number(b.coreLever) - Number(a.coreLever) ||
@@ -1331,10 +1329,11 @@ export function selectFocus(input: {
   };
   const inScope = (row: FocusRow) =>
     row.kind === "thread" ? threadInScope(row.thread) : taskInScope(row);
-  const admit = (key: string, lane: FocusLane) => {
+  // Leave out `lane` when a missing thread does not make a shelf partial.
+  const admit = (key: string, lane?: FocusLane) => {
     const t = known.get(key);
     if (!t || t.deletedAt || t.archivedAt) {
-      missing.add(lane);
+      if (lane) missing.add(lane);
       return false;
     }
     if (!permitted(t)) return false;
@@ -1362,7 +1361,7 @@ export function selectFocus(input: {
         if (thread && permitted(thread)) listed.set(key, thread);
       } else if (t.queueTopAt || t.domain === "factory") {
         // Cross-machine threads may live on a computer not connected here; admit without false partial banners.
-        if (linkEnv === environmentId || known.has(key)) admit(key, "now");
+        if (linkEnv === environmentId || known.has(key)) admit(key);
       }
     }
     for (const row of board.stages ?? []) {
@@ -1385,7 +1384,6 @@ export function selectFocus(input: {
     for (const item of board.needsYou) {
       if (item.environmentId !== environmentId) continue;
       const key = scopedThreadKey(item);
-      if (item.staleEvidence) missing.add("blocked");
       if (
         item.incidentId &&
         board.incidents.some((i) => i.id === item.incidentId && !isIncidentClosed(i))
@@ -1395,7 +1393,7 @@ export function selectFocus(input: {
       }
       if (!itemIsFresh(s, item)) continue;
       if (item.kind === "review_budget" && item.options.length) {
-        if (admit(key, "now")) reviewRequests.add(key);
+        if (admit(key)) reviewRequests.add(key);
         continue;
       }
       if (
@@ -1407,8 +1405,7 @@ export function selectFocus(input: {
       )
         continue;
       const prior = walls.get(key);
-      if (admit(key, "blocked") && (!prior || prior.id.startsWith("factory:")))
-        walls.set(key, item);
+      if (admit(key) && (!prior || prior.id.startsWith("factory:"))) walls.set(key, item);
     }
     for (const slot of board.activeSlots.items) {
       if (slot.environmentId !== environmentId || !itemIsFresh(s, slot)) continue;
@@ -1626,8 +1623,8 @@ export function selectFocus(input: {
   }
   {
     const seenTasks = new Set<string>();
-    const hasThreadCandidate = (nodeId: string, rosterKey: string) =>
-      pinnedKeys.has(rosterKey) && !lockedKeys.has(rosterKey)
+    const hasThreadCandidate = (nodeId: string, rosterKey: string, gated = false) =>
+      gated || (pinnedKeys.has(rosterKey) && !lockedKeys.has(rosterKey))
         ? emittedThreadNodeIds.has(nodeId)
         : representedThreadNodeIds.has(nodeId);
     for (const s of orderServersForSharedTasks(servers, input.preferredEnvironmentId)) {
@@ -1637,9 +1634,12 @@ export function selectFocus(input: {
       for (const task of [...gates, ...(board.readyTasks ?? [])]) {
         if (task.domain === "personal") continue;
         const rosterKey = taskRosterKey(task.nodeId);
-        if (seenTasks.has(task.nodeId) || hasThreadCandidate(task.nodeId, rosterKey)) continue;
+        const fromGate = gates.has(task);
+        if (seenTasks.has(task.nodeId) || hasThreadCandidate(task.nodeId, rosterKey, fromGate))
+          continue;
         if (
           linkedNodeIds.has(task.nodeId) &&
+          !fromGate &&
           !lockedKeys.has(rosterKey) &&
           !pinnedKeys.has(rosterKey)
         )
@@ -1695,8 +1695,9 @@ export function selectFocus(input: {
           tie: -(Date.parse(task.updatedAt) || 0),
         });
       }
-      // Pinned non-terminal Factory tasks (including unstarted/parked/waiting_human) from GET /v1/board
-      // enter Queue even when omitted from readyTasks/gatedTasks.
+      // Pinned non-terminal Factory tasks and live waiting_human tasks from GET /v1/board
+      // enter Queue when no usable primary thread was emitted (e.g. missing/archived link).
+      const boardNeedsYou = new Set(s.status === "live" ? board.board?.needsYou : undefined);
       const boardPinnedCandidates = [
         ...(board.board?.needsYou ?? []),
         ...(board.board?.running ?? []),
@@ -1707,8 +1708,9 @@ export function selectFocus(input: {
       for (const task of boardPinnedCandidates) {
         if (task.state === "done" || task.state === "trashed" || task.isEmergency) continue;
         const rosterKey = taskRosterKey(task.id);
-        if (!pinnedKeys.has(rosterKey) && !lockedKeys.has(rosterKey)) continue;
-        if (seenTasks.has(task.id) || hasThreadCandidate(task.id, rosterKey)) continue;
+        const liveNeed = boardNeedsYou.has(task);
+        if (!liveNeed && !pinnedKeys.has(rosterKey) && !lockedKeys.has(rosterKey)) continue;
+        if (seenTasks.has(task.id) || hasThreadCandidate(task.id, rosterKey, liveNeed)) continue;
         seenTasks.add(task.id);
         const waitingHuman = task.state === "waiting_human";
         const blocked = waitingHuman && unexpectedGate(task, undefined, lockedKeys.has(rosterKey));
@@ -1844,38 +1846,39 @@ export function selectFocus(input: {
     return task ? taskRosterKey(task.nodeId) : row.rosterKey;
   };
   const pins = new Map(rosterSettings.queuePinned?.map((key, index) => [key, index]));
+  const pinRank = (row: FocusRow) => pins.get(row.rosterKey) ?? pins.size;
+  const primaryRank = (row: FocusRow) => Number(row.rosterKey !== attentionKey(row));
   const represented = new Set([
     ...dealt.members.map(({ row }) => attentionKey(row)),
     ...dealt.off
       .filter(({ row, state }) => state === "blocked" && inScope(row) && pins.has(row.rosterKey))
       .map(({ row }) => attentionKey(row)),
   ]);
-  const blocked: FocusRow[] = [];
+  // Prefer task-backed candidates over secondary chats before deduplicating on task attention.
   const queued: RosterCandidate[] = [];
-  for (const candidate of dealt.off) {
+  for (const candidate of [...dealt.off].sort(
+    (a, b) =>
+      pinRank(a.row) - pinRank(b.row) ||
+      primaryRank(a.row) - primaryRank(b.row) ||
+      compareImportance(a, b),
+  )) {
     const { row, state } = candidate;
     if (!inScope(row)) continue;
-    if (state !== "blocked" || pins.has(row.rosterKey)) {
-      queued.push(candidate);
-      continue;
+    if (state === "blocked" && !pins.has(row.rosterKey)) {
+      // A task's side chats ask for the same attention, so only one of them is listed.
+      const key = attentionKey(row);
+      if (represented.has(key)) continue;
+      represented.add(key);
     }
-    const key = attentionKey(row);
-    if (represented.has(key)) continue;
-    represented.add(key);
-    blocked.push(row);
+    queued.push(candidate);
   }
-  const rank = (row: FocusRow) => (row.kind === "thread" ? row.rank : 0);
-  blocked.sort((a, b) => rank(a) - rank(b));
-  const extraBlocked = blocked.splice(2);
   // Queue order never displaces a current member. Check-In promotions lead the automatic order.
-  const pinRank = (row: FocusRow) => pins.get(row.rosterKey) ?? pins.size;
   const queue = queued
     .sort((a, b) => pinRank(a.row) - pinRank(b.row) || compareImportance(a, b))
     .map(({ row }) =>
       pins.has(row.rosterKey) || row.queueTopAt ? { ...row, queuePinned: true } : row,
     );
   const rows: Record<FocusLane, readonly FocusRow[]> = {
-    blocked,
     now: lineup,
     waiting: queue,
     working: [],
@@ -1887,11 +1890,10 @@ export function selectFocus(input: {
   );
   const shelf = (lane: FocusLane): FocusShelf => ({
     rows: rows[lane],
-    status: shelfStatus(servers, lane, missing.has(lane), hasLiveWorkflows),
+    status: shelfStatus(servers, lane, missing.has(lane)),
     asOf,
   });
   const shelves = {
-    blocked: shelf("blocked"),
     now: shelf("now"),
     waiting: shelf("waiting"),
     working: shelf("working"),
@@ -1900,7 +1902,6 @@ export function selectFocus(input: {
     roster: dealt.roster,
     watch,
     watchHealth: selectWatchHealth(servers),
-    extraBlocked,
     shelves,
     settled,
     empty:

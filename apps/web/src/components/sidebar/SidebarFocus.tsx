@@ -101,7 +101,7 @@ import { JumpHintBadge } from "./SidebarThreadRow";
 import { RosterStepper } from "./RosterStepper";
 
 /** What a person acts on. The rest of the Factory runs itself and lives in Factory. */
-const sidebarLanes = ["blocked", "now"] as const satisfies readonly FocusLane[];
+const sidebarLanes = ["now"] as const satisfies readonly FocusLane[];
 
 function useGraphAction() {
   const gt = useGT();
@@ -327,8 +327,7 @@ export function useSidebarFocus(input: {
     fillRoster: () => {
       if (view) lineup.fill(view.shelves.waiting.rows);
     },
-    toggle: (lane: FocusLane | "extraBlocked") =>
-      setExpanded((current) => ({ ...current, [lane]: !current[lane] })),
+    toggle: (lane: FocusLane) => setExpanded((current) => ({ ...current, [lane]: !current[lane] })),
   };
 }
 type SidebarFocus = ReturnType<typeof useSidebarFocus>;
@@ -489,7 +488,7 @@ export function FocusShelves({
       </button>
     </li>
   ) : null;
-  const labels = { blocked: gt`Needs you`, now: gt`Lineup` };
+  const labels = { now: gt`Lineup` };
   const elsewhere = view.shelves.waiting.rows.length;
   return (
     <>
@@ -500,7 +499,6 @@ export function FocusShelves({
       {emptyState}
       {(view.empty ? [] : sidebarLanes).map((lane) => {
         const shelf = view.shelves[lane];
-        if (lane === "blocked" && shelf.status === "live" && !shelf.rows.length) return null;
         const pending = shelf.status === "loading";
         const content = (
           <Fragment key={lane}>
@@ -509,7 +507,6 @@ export function FocusShelves({
                 <CollapsibleSectionHeader
                   data-sidebar-row={"shelf:focus-" + lane}
                   expanded={expanded[lane]}
-                  tone={lane === "blocked" && shelf.rows.length > 0 ? "emphasized" : "muted"}
                   onClick={() => focus.toggle(lane)}
                   accessory={
                     pending || shelf.status === "unauthorized" ? undefined : (
@@ -571,10 +568,9 @@ export function FocusShelves({
                     {renderRow(
                       row,
                       lane,
-                      row.taskCompleted ? undefined : lane === "now" &&
-                        row.badgeKind === "review" ? (
+                      row.taskCompleted ? undefined : row.badgeKind === "review" ? (
                         <ReviewBrief row={row} actions={actions} />
-                      ) : focusWaitingReason(row, lane) ? (
+                      ) : focusWaitingReason(row) ? (
                         <div
                           data-waiting-on=""
                           className="line-clamp-2 text-2xs/4 text-sidebar-muted-foreground wrap-anywhere"
@@ -620,20 +616,6 @@ export function FocusShelves({
                   </li>
                 ))
               : null}
-            {lane === "blocked" && expanded.blocked && view.extraBlocked.length ? (
-              <li data-thread-selection-safe>
-                <button
-                  type="button"
-                  className={cn(actionStyle, "text-sidebar-muted-foreground")}
-                  aria-expanded={!!expanded.extraBlocked}
-                  onClick={() => focus.toggle("extraBlocked")}
-                >
-                  {expanded.extraBlocked
-                    ? gt`Show fewer requests`
-                    : gt`Show ${{ count: view.extraBlocked.length }} more requests`}
-                </button>
-              </li>
-            ) : null}
           </Fragment>
         );
         if (lane !== "now") return content;
