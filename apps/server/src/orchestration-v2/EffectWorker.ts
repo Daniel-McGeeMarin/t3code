@@ -43,7 +43,7 @@ import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { continueRestartedRun } from "./RestartContinuation.ts";
+import { continueRestartedRun, isFactoryContinuationRetryError } from "./RestartContinuation.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
 
@@ -76,6 +76,18 @@ function isNonRetryableProviderTurnControlFailure(effectType: string, errorText:
   );
 }
 
+// Factory can be unreachable for as long as an outage takes, and nothing else resumes the turn, so
+// a continuation waits for its answer without a limit on attempts.
+const FACTORY_LEASE_MAX_DELAY_MS = 30_000;
+
+const awaitsFactoryLease = (cause: Cause.Cause<unknown>) =>
+  Cause.findErrorOption(cause).pipe(
+    Option.exists(
+      (error) =>
+        isOrchestrationEffectExecutionError(error) && isFactoryContinuationRetryError(error.cause),
+    ),
+  );
+
 // Keep an owner for starting runs when persistence or restart cleanup fails.
 const ownsStartingRun = (request: EffectOutbox.OrchestrationEffectV2["request"]) =>
   request.type === "provider-turn.start" ||
@@ -94,7 +106,12 @@ const cannotSettleRun = (cause: Cause.Cause<unknown>) =>
 export interface OrchestrationEffectExecutorV2Shape {
   readonly execute: (
     effect: EffectOutbox.OrchestrationEffectV2,
-    options?: { readonly willRetry: boolean; readonly launchSlot?: LaunchSlot },
+    options?: {
+      readonly willRetry: boolean;
+      /** Whether a continuation still waiting on its Factory lease runs again. The worker always does. */
+      readonly willRetryFactoryLease?: boolean;
+      readonly launchSlot?: LaunchSlot;
+    },
   ) => Effect.Effect<void, OrchestrationEffectExecutionError>;
 }
 
@@ -219,8 +236,12 @@ export const layerExecutor: Layer.Layer<
               Effect.provideService(FactoryAuthority, factory),
               Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
               Effect.provideService(ServerSettings.ServerSettingsService, settings),
-              Effect.tapError(() =>
-                willRetry
+              Effect.tapError((error) =>
+                (
+                  isFactoryContinuationRetryError(error)
+                    ? (options?.willRetryFactoryLease ?? willRetry)
+                    : willRetry
+                )
                   ? Effect.void
                   : threads.recoverDelegatedTask(effect.threadId, { sourceRunId }),
               ),
@@ -911,6 +932,7 @@ export const layerWithOptions = (
       const executor = yield* OrchestrationEffectExecutorV2;
       const workerId = options.workerId ?? `orchestration-v2:${process.pid}`;
       const maxAttempts = Math.max(1, options.maxAttempts ?? 5);
+      const factoryLeaseWaits = new Map<string, number>();
       const wasCancelled = (effectId: string) =>
         outbox.get(effectId).pipe(
           Effect.map(
@@ -1062,6 +1084,7 @@ export const layerWithOptions = (
           const execution = executor
             .execute(effect, {
               willRetry: effect.attemptCount < maxAttempts,
+              willRetryFactoryLease: true,
               ...(slot && { launchSlot: slot }),
             })
             .pipe(boundExecution(effect), Effect.as("executed" as const));
@@ -1069,9 +1092,11 @@ export const layerWithOptions = (
             Effect.ensuring(outbox.clearCancellation(effect.id)),
           );
           if (Exit.isSuccess(exit) && exit.value === "cancelled") {
+            factoryLeaseWaits.delete(effect.id);
             return true;
           }
           if (Exit.isSuccess(exit)) {
+            factoryLeaseWaits.delete(effect.id);
             return yield* Effect.gen(function* () {
               const completed = yield* outbox.succeed({ effectId: effect.id, workerId });
               if (!completed) {
@@ -1087,6 +1112,16 @@ export const layerWithOptions = (
           }
 
           const error = Cause.pretty(exit.cause);
+          const leasePending = awaitsFactoryLease(exit.cause);
+          const leaseWaitAttempt = leasePending
+            ? (factoryLeaseWaits.get(effect.id) ?? 0) + 1
+            : undefined;
+          if (leaseWaitAttempt !== undefined) {
+            factoryLeaseWaits.set(effect.id, leaseWaitAttempt);
+          } else {
+            factoryLeaseWaits.delete(effect.id);
+          }
+          const willRetry = leasePending || effect.attemptCount < maxAttempts;
           const nonRetryable = isNonRetryableProviderTurnControlFailure(effect.request.type, error);
           if (effect.request.type !== "provider-runtime.continue") {
             yield* Effect.logWarning("Orchestration effect execution failed", {
@@ -1105,15 +1140,14 @@ export const layerWithOptions = (
               errorTag:
                 failure?.cause == null ? causeErrorTag(exit.cause) : errorTag(failure.cause),
               attemptCount: effect.attemptCount,
-              willRetry: effect.attemptCount < maxAttempts,
+              willRetry,
             });
           }
           const updated = nonRetryable
             ? yield* outbox
                 .succeed({ effectId: effect.id, workerId })
                 .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
-            : effect.attemptCount >= maxAttempts &&
-                (!ownsStartingRun(effect.request) || cannotSettleRun(exit.cause))
+            : !willRetry && (!ownsStartingRun(effect.request) || cannotSettleRun(exit.cause))
               ? yield* outbox
                   .fail({ effectId: effect.id, workerId, error })
                   .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
@@ -1122,11 +1156,18 @@ export const layerWithOptions = (
                     effectId: effect.id,
                     workerId,
                     error,
-                    delayMs: Math.min(
-                      30_000,
-                      (effect.request.type === "factory-emergency-title.sync" ? 2_000 : 100) *
-                        2 ** Math.max(0, effect.attemptCount - 1),
-                    ),
+                    ...(leasePending ? { preserveAttemptCount: true } : {}),
+                    delayMs:
+                      leaseWaitAttempt !== undefined
+                        ? Math.min(
+                            FACTORY_LEASE_MAX_DELAY_MS,
+                            2_000 * 2 ** Math.min(4, Math.max(0, leaseWaitAttempt - 1)),
+                          )
+                        : Math.min(
+                            30_000,
+                            (effect.request.type === "factory-emergency-title.sync" ? 2_000 : 100) *
+                              2 ** Math.max(0, effect.attemptCount - 1),
+                          ),
                   })
                   .pipe(Effect.onError((cause) => requeueClaim(effect, cause)));
           if (!updated) {

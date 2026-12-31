@@ -24,6 +24,7 @@ import * as DateTime from "effect/DateTime";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { ServerActivation } from "../serverActivation.ts";
+import { FactoryAuthority, type Authority } from "../factory/FactoryAuthority.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as Option from "effect/Option";
@@ -41,6 +42,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ServerBootGeneration from "./ServerBootGeneration.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -1858,3 +1860,302 @@ it.effect("a parent resumes its cut turn before it gets a delegated result after
     ),
   );
 });
+
+const makeBootLayer = (sql: SqlClient.SqlClient, generation?: number, factory?: Authority) =>
+  ProviderReplayHarness.layerWithRegistry(
+    { name: "boot-fence" },
+    ProviderAdapterRegistry.layerFromAdapters([adapter]),
+    {
+      runEffectWorker: false,
+      continueThreadsAfterServerUpdate: true,
+      databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
+    },
+  ).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(FactoryAuthority, factory),
+        generation === undefined
+          ? Layer.empty
+          : Layer.succeed(ServerBootGeneration.ServerBootGeneration, generation),
+      ),
+    ),
+  );
+
+/** A turn the provider accepted, with a command and an MCP call still going. */
+const startWorkingTurn = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  yield* startThread(threadId);
+  const projection = yield* orchestrator.getThreadProjection(threadId);
+  const run = projection.runs[0]!;
+  const now = yield* DateTime.now;
+  const providerSessionId = ProviderSessionId.make(`${threadId}:session`);
+  const common = { threadId, runId: run.id, occurredAt: now };
+  const item = {
+    threadId,
+    runId: run.id,
+    nodeId: null,
+    providerThreadId: run.providerThreadId,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "running",
+    startedAt: now,
+    completedAt: null,
+    updatedAt: now,
+  } as const;
+  yield* (yield* EventSink.EventSinkV2).write({
+    events: [
+      {
+        ...common,
+        id: EventId.make(`${threadId}:session`),
+        type: "provider-session.attached",
+        payload: {
+          id: providerSessionId,
+          driver,
+          providerInstanceId,
+          status: "ready",
+          cwd: "/repo",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilities,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      },
+      {
+        ...common,
+        id: EventId.make(`${threadId}:provider-thread`),
+        type: "provider-thread.updated",
+        payload: {
+          ...projection.providerThreads.find((thread) => thread.id === run.providerThreadId)!,
+          providerSessionId,
+          status: "active",
+          nativeThreadRef: { driver, nativeId: "native", strength: "strong" },
+        },
+      },
+      {
+        ...common,
+        id: EventId.make(`${threadId}:run`),
+        type: "run.updated",
+        payload: { ...run, status: "running", startedAt: now },
+      },
+      {
+        ...common,
+        id: EventId.make(`${threadId}:turn`),
+        type: "provider-turn.updated",
+        payload: {
+          id: ProviderTurnId.make(`${threadId}:turn`),
+          providerThreadId: run.providerThreadId!,
+          nodeId: run.rootNodeId!,
+          runAttemptId: run.activeAttemptId,
+          nativeTurnRef: null,
+          ordinal: 1,
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+        },
+      },
+      {
+        ...common,
+        id: EventId.make(`${threadId}:command`),
+        type: "turn-item.updated",
+        payload: {
+          ...item,
+          id: TurnItemId.make(`${threadId}:command`),
+          type: "command_execution",
+          title: "Tests",
+          input: "vp test run slow",
+          output: "",
+        },
+      },
+      {
+        ...common,
+        id: EventId.make(`${threadId}:tool`),
+        type: "turn-item.updated",
+        payload: {
+          ...item,
+          id: TurnItemId.make(`${threadId}:tool`),
+          type: "dynamic_tool",
+          title: "Read the ledger",
+          toolName: "ledger",
+          input: {},
+        },
+      },
+    ],
+  });
+  return run.id;
+});
+
+const statusesOf = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const { runs, turnItems, providerThreads } =
+    yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(threadId);
+  return {
+    run: runs[0]!.status,
+    providerThread: providerThreads[0]!.status,
+    items: turnItems
+      .filter((item) => item.type === "command_execution" || item.type === "dynamic_tool")
+      .map((item) => item.status),
+  };
+});
+
+it.effect("startup ends an earlier boot's calls, names them, and leaves this boot's running", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const old = ThreadId.make("earlier-boot");
+    const live = ThreadId.make("this-boot");
+    const boot = Effect.map(ServerBootGeneration.ServerBootGeneration, (value) => value).pipe(
+      Effect.provide(Layer.fresh(ServerBootGeneration.layer)),
+    );
+    const first = yield* boot;
+    const second = yield* boot;
+    assert.deepEqual([first, second], [2, 3]);
+    yield* startWorkingTurn(old).pipe(Effect.provide(makeBootLayer(sql, first)));
+
+    yield* Effect.gen(function* () {
+      const liveRun = yield* startWorkingTurn(live);
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
+      assert.deepEqual(yield* statusesOf(old), {
+        run: "cancelled",
+        providerThread: "idle",
+        items: ["cancelled", "cancelled"],
+      });
+      assert.deepEqual(yield* statusesOf(live), {
+        run: "running",
+        providerThread: "active",
+        items: ["running", "running"],
+      });
+      const queued = yield* sql`SELECT thread_id FROM orchestration_v2_effect_outbox
+        WHERE effect_type='provider-runtime.continue'`;
+      assert.deepEqual(queued, [{ thread_id: old }], "a live run needs no continuation");
+
+      yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain(1);
+      const { messages } = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(old);
+      const prompt = messages.at(-1)!.text;
+      assert.include(prompt, "- shell: vp test run slow");
+      assert.include(prompt, "- task: Read the ledger");
+      assert.include(prompt, "Continue where you left off");
+
+      // Shutdown ends everything: this boot is the one going away.
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("shutdown");
+      assert.deepEqual((yield* statusesOf(live)).items, ["cancelled", "cancelled"]);
+      assert.equal(
+        (yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(live)).runs[0]!.id,
+        liveRun,
+      );
+    }).pipe(Effect.provide(makeBootLayer(sql, second)));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("startup cancels an earlier boot's queued effects and leaves this boot's alone", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const old = ThreadId.make("queued-earlier");
+    const live = ThreadId.make("queued-now");
+    const idle = ThreadId.make("idle");
+    const effects = sql`SELECT thread_id, effect_type, status FROM orchestration_v2_effect_outbox
+      WHERE effect_type IN ('provider-turn.start', 'runtime-request.respond')
+        AND command_id NOT LIKE 'command:restart-resend:%'
+      ORDER BY thread_id, effect_type`;
+    const respond = (threadId: ThreadId) => ({
+      id: `respond:${threadId}`,
+      commandId: CommandId.make(`respond:${threadId}`),
+      threadId,
+      request: {
+        type: "runtime-request.respond" as const,
+        providerSessionId: ProviderSessionId.make("session"),
+        requestId: RuntimeRequestId.make("request"),
+        decision: "accept" as const,
+      },
+    });
+    yield* startThread(old).pipe(Effect.provide(makeBootLayer(sql, 2)));
+
+    yield* Effect.gen(function* () {
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      yield* startThread(live);
+      // The thread's own pass sees one of these. Only the final drain sees the idle thread's.
+      yield* outbox.enqueue([respond(live), respond(idle)]);
+      yield* recovery.recover;
+      assert.deepEqual(yield* effects, [
+        { thread_id: idle, effect_type: "runtime-request.respond", status: "pending" },
+        { thread_id: old, effect_type: "provider-turn.start", status: "cancelled" },
+        { thread_id: live, effect_type: "provider-turn.start", status: "pending" },
+        { thread_id: live, effect_type: "runtime-request.respond", status: "pending" },
+      ]);
+      // The queued start is no use if recovery ended the run it starts.
+      assert.equal((yield* statusesOf(live)).run, "starting");
+
+      // This boot is the one going away at shutdown, so its effects end with it.
+      yield* recovery.reconcile("shutdown");
+      assert.deepEqual(
+        (yield* effects).map((row) => row.status),
+        ["cancelled", "cancelled", "cancelled", "cancelled"],
+      );
+    }).pipe(Effect.provide(makeBootLayer(sql, 3)));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a restart with Factory unreachable still continues the turn once it answers", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("leased");
+    let verdict: "allow" | "deny" | "retry" = "retry";
+    const factory = {
+      draining: () => false,
+      reconcile: () => Effect.void,
+      binding: () => Effect.undefined,
+      blocksWake: () => Effect.succeed(false),
+      checkContinuation: () => Effect.sync(() => verdict),
+    } as unknown as Authority;
+    yield* startWorkingTurn(threadId).pipe(Effect.provide(makeBootLayer(sql)));
+    yield* Effect.gen(function* () {
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const continuation = sql`SELECT status, attempt_count FROM orchestration_v2_effect_outbox
+        WHERE effect_type='provider-runtime.continue'`;
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
+      for (let attempt = 1; attempt <= 6; attempt += 1) {
+        assert.isTrue(yield* worker.runOnce());
+        assert.deepEqual(yield* continuation, [{ status: "pending", attempt_count: attempt }]);
+        yield* TestClock.adjust("30 seconds");
+      }
+      // An outage has no longest length, so no count of attempts ends the wait.
+      yield* sql`UPDATE orchestration_v2_effect_outbox SET attempt_count = 500
+        WHERE effect_type='provider-runtime.continue'`;
+      yield* worker.runOnce();
+      assert.deepEqual(yield* continuation, [{ status: "pending", attempt_count: 501 }]);
+      yield* TestClock.adjust("30 seconds");
+      assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+      verdict = "allow";
+      yield* worker.runOnce();
+      assert.deepEqual(yield* continuation, [{ status: "succeeded", attempt_count: 502 }]);
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(runs[1]?.restartContinuationOfRunId, runs[0]!.id);
+    }).pipe(Effect.provide(makeBootLayer(sql, undefined, factory)));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a restart on a lost lease drops the continuation", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("lost-lease");
+    const factory = {
+      draining: () => false,
+      reconcile: () => Effect.void,
+      binding: () => Effect.undefined,
+      blocksWake: () => Effect.succeed(false),
+      checkContinuation: () => Effect.succeed("deny"),
+    } as unknown as Authority;
+    yield* startWorkingTurn(threadId).pipe(Effect.provide(makeBootLayer(sql)));
+    yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService.pipe(
+      Effect.flatMap((service) => service.recover),
+      Effect.provide(makeBootLayer(sql, undefined, factory)),
+    );
+    assert.deepEqual(
+      yield* sql`SELECT 1 FROM orchestration_v2_effect_outbox
+        WHERE effect_type='provider-runtime.continue'`,
+      [],
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);

@@ -524,6 +524,10 @@ const make = Effect.gen(function* () {
       Effect.map((uuid) => CommandId.make(`server:${tag}:${threadId}:${uuid}`)),
     );
 
+  // A Factory review reports its verdict to Factory, which alone acts on the pull request.
+  const changesPullRequests = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
+    McpToolAccess.writesWithCapability(handle, "change pull requests");
+
   const requireThread = Effect.fn("PullRequestsToolkit.requireThread")(function* (
     Failure:
       | typeof PullRequestLinkFailedError
@@ -1301,7 +1305,7 @@ const make = Effect.gen(function* () {
     ),
     watch_pull_request: writesThread((input) => setWatching(input, true)),
     unwatch_pull_request: writesThread((input) => setWatching(input, false)),
-    write_pull_request_guides: McpToolAccess.writesWithCapability((input) =>
+    write_pull_request_guides: changesPullRequests((input) =>
       Effect.gen(function* () {
         const located = yield* locateAll(input.pullRequests);
         const guides = yield* Effect.forEach(
@@ -1509,7 +1513,7 @@ const make = Effect.gen(function* () {
         };
       }),
     ),
-    pull_request_create: McpToolAccess.writesWithCapability((input) =>
+    pull_request_create: changesPullRequests((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestForgeError, undefined, false).pipe(
           Effect.mapError(projectUnreadable),
@@ -1660,7 +1664,7 @@ const make = Effect.gen(function* () {
         };
       }),
     ),
-    pull_request_update: McpToolAccess.writesWithCapability((input) =>
+    pull_request_update: changesPullRequests((input) =>
       Effect.gen(function* () {
         if (
           input.title === undefined &&
@@ -1716,7 +1720,7 @@ const make = Effect.gen(function* () {
         return identityOf(target);
       }),
     ),
-    pull_request_respond: McpToolAccess.writesWithCapability((input) =>
+    pull_request_respond: changesPullRequests((input) =>
       Effect.gen(function* () {
         if (
           input.body === undefined &&
@@ -1760,7 +1764,7 @@ const make = Effect.gen(function* () {
         };
       }),
     ),
-    pull_request_review: McpToolAccess.writesWithCapability((input) =>
+    pull_request_review: changesPullRequests((input) =>
       Effect.gen(function* () {
         if (input.verdict === "approve" && input.expectedHeadSha === undefined) {
           return yield* new PullRequestForgeError({
@@ -1784,7 +1788,7 @@ const make = Effect.gen(function* () {
         return identityOf(target);
       }),
     ),
-    pull_request_merge: McpToolAccess.writesWithCapability((input) =>
+    pull_request_merge: changesPullRequests((input) =>
       Effect.gen(function* () {
         const { target, ref } = yield* locate(input);
         // A host whose plain merge lands the layers below takes no stack scope.
@@ -1835,7 +1839,7 @@ const make = Effect.gen(function* () {
         return { ...identityOf(target), checks };
       }),
     ),
-    ci_rerun: McpToolAccess.writesWithCapability((input) =>
+    ci_rerun: changesPullRequests((input) =>
       Effect.gen(function* () {
         const { thread, target, ref } = yield* locate(input);
         const checks = yield* pullRequests

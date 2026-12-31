@@ -653,7 +653,7 @@ it.effect(
       ]);
       // Simulate a server crash mid-delivery and recovery on restart before reconciliation finishes.
       yield* sql`UPDATE orchestration_v2_effect_outbox SET status='running' WHERE effect_id=${effectId}`;
-      const recovered = yield* outbox.reconcileAfterProcessLoss;
+      const recovered = yield* outbox.reconcileAfterProcessLoss();
       expect(recovered.requeued).toBe(1);
       factory.disconnect();
 

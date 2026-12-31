@@ -1,5 +1,5 @@
 import * as NodeUtil from "node:util";
-import { FactoryAuthority, sessionVariables } from "../factory/FactoryAuthority.ts";
+import { FactoryAuthority, leasedSessionVariables } from "../factory/FactoryAuthority.ts";
 import { processActivity } from "@t3tools/provider-core/server/processActivity";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -4070,7 +4070,7 @@ export const layerWithOptions = (
                 factory && (yield* factory.binding(input.threadId).pipe(Effect.orDie));
               const factoryVariables =
                 factory && binding && (binding.state === "active" || binding.state === "launching")
-                  ? yield* sessionVariables(binding, factory.client.url)
+                  ? yield* leasedSessionVariables(binding, factory.client.url)
                   : undefined;
               // A pending start persisted before session isolation may still name
               // the shared process. Never inject a lease or close sibling chats there.

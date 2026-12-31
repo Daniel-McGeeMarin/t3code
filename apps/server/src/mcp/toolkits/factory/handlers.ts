@@ -24,7 +24,8 @@ const failure = (cause: unknown) =>
   });
 const caller = Effect.fn("Factory.caller")(function* (action: string) {
   const context = yield* readCaller();
-  // A review runs below full access. FactoryAuthority verifies the caller's own review lease.
+  // Reviews started before they ran with full access can still report. FactoryAuthority verifies
+  // the caller's own review lease.
   const review =
     action === "review" &&
     context.limits.runtimeMode === "approval-required" &&

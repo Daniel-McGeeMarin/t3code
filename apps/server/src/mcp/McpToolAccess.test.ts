@@ -33,6 +33,7 @@ import * as Toolkit from "effect/ai/Toolkit";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import { FactoryAuthority, type Authority, type Binding } from "../factory/FactoryAuthority.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -363,10 +364,11 @@ export const refusedAtCompileTime = () => {
   );
 };
 
-const probeServer = () =>
+const probeServer = (factory: Layer.Layer<never> = Layer.empty) =>
   McpHttpServer.toolkitRegistration(ProbeToolkit, layerProbeHandlers).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provideMerge(makeSeededThreadsLayer()),
+    Layer.provide(factory),
   );
 
 const decodeOutcome = Schema.decodeUnknownEffect(
@@ -422,6 +424,26 @@ const atCeilingClient: McpInvocationContext.McpInvocationScope = {
     ...fullAccessClient.client!,
     narrowedTo: { runtimeMode: "auto", interactionMode: "default" },
   },
+};
+/** Binds every thread to a Factory turn of this role. */
+const factoryTurn = (role: "review" | "execute") => {
+  const claim = {
+    lease_id: "lease",
+    fencing_token: 1,
+    disallowed_tools: [],
+    turn: { id: "turn", task_id: "job", role },
+  };
+  const binding = {
+    lease_id: "lease",
+    fencing_token: 1,
+    factory_task_id: "job",
+    state: "active",
+    human_resumed_ordinal: null,
+    lease_json: JSON.stringify(claim),
+  } as Binding;
+  return Layer.succeed(FactoryAuthority, {
+    binding: () => Effect.succeed(binding),
+  } as unknown as Authority);
 };
 const previewOnly = { ...fullAccess, capabilities: new Set(["preview"] as const) };
 
@@ -623,7 +645,7 @@ const LinkedProbeToolkit = Toolkit.make(
 const ranHere = <P extends object>(params: P) =>
   Effect.succeed({ ran: "environmentId" in params ? "saw environmentId" : "here" });
 
-const makeLinkedProbeServer = () => {
+const makeLinkedProbeServer = (factory: Layer.Layer<never> = Layer.empty) => {
   const layerThreads = makeSeededThreadsLayer();
   // Stands in for the linked environment's MCP transport, answering with where the call went.
   const layerPeerClient = Layer.succeed(
@@ -654,6 +676,7 @@ const makeLinkedProbeServer = () => {
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(layerPeerForwarding),
     Layer.provideMerge(layerThreads),
+    Layer.provide(factory),
   );
 };
 
@@ -697,6 +720,52 @@ it.layer(makeLinkedProbeServer())("linked tool access", (it) => {
     ],
   ] as const)("a linked %s from %o with %o: %s", ([tool, scope, args, expected]) =>
     call(tool, scope, args).pipe(Effect.map((outcome) => expect(outcome).toBe(expected))),
+  );
+});
+
+const writeTools = [
+  "writes",
+  "writes_with_capability",
+  "writes_threads",
+  "starts_threads",
+  "writes_environment",
+];
+
+it.layer(probeServer(factoryTurn("review")))("a full-access Factory review", (it) => {
+  it.effect("changes nothing here, and still reads", () =>
+    Effect.gen(function* () {
+      for (const tool of [...writeTools, "writes_owner_work"])
+        expect(yield* call(tool, fullAccess), tool).toBe("capability_denied");
+      for (const tool of ["reads", "reads_as_caller", "acts_as_caller"])
+        expect(yield* call(tool, fullAccess), tool).toBe("ran");
+    }),
+  );
+});
+
+it.layer(makeLinkedProbeServer(factoryTurn("review")))("a linked Factory review", (it) => {
+  it.effect("forwards no write to a linked environment, and still forwards reads", () =>
+    Effect.gen(function* () {
+      for (const tool of writeTools)
+        expect(yield* call(tool, fullAccess, { environmentId: box }), tool).toBe(
+          "capability_denied",
+        );
+      expect(yield* call("reads", fullAccess, { environmentId: box })).toBe(
+        "reads in environment-box",
+      );
+    }),
+  );
+});
+
+it.layer(makeLinkedProbeServer(factoryTurn("execute")))("a Factory builder", (it) => {
+  it.effect("keeps every write, here and in a linked environment", () =>
+    Effect.gen(function* () {
+      for (const tool of writeTools) {
+        expect(yield* call(tool, fullAccess), tool).toBe("here");
+        expect(yield* call(tool, fullAccess, { environmentId: box })).toBe(
+          `${tool} in environment-box`,
+        );
+      }
+    }),
   );
 });
 

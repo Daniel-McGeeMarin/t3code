@@ -572,6 +572,11 @@ const fork = [
   [10006, "DropLegacyFactoryTables", () => import("./Migrations/10006_DropLegacyFactoryTables.ts")],
   [10007, "ThreadRingIndex", () => import("./Migrations/10007_ThreadRingIndex.ts")],
   [10008, "FactoryProviderRecovery", () => import("./Migrations/10008_FactoryProviderRecovery.ts")],
+  [
+    10009,
+    "FactoryRevokedAndBootFence",
+    () => import("./Migrations/10009_FactoryRevokedAndBootFence.ts"),
+  ],
 ] as const;
 
 // Store incoming upstream 136–144 as -136…-144. Only the ledger key

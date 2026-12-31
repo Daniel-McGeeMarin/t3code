@@ -18,6 +18,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 import type * as Tool from "effect/ai/Tool";
 import type * as Toolkit from "effect/ai/Toolkit";
 
+import { FactoryAuthority, refuseReviewer } from "../factory/FactoryAuthority.ts";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -135,6 +136,24 @@ const refuseReadOnlyClient = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
+/** Reviews run with full access for shell tests, so MCP write/launch tools must refuse them. */
+export const refuseReviewCaller = Effect.fn("McpToolAccess.refuseReviewCaller")(
+  function* (action: string) {
+    const factory = yield* FactoryAuthority;
+    const { thread } = yield* McpInvocationContext.McpInvocationContext;
+    if (!factory || !thread) return;
+    yield* refuseReviewer(yield* factory.binding(thread.threadId), action);
+  },
+  Effect.mapError((cause) =>
+    cause._tag === "FactoryError"
+      ? new OrchestratorMcpFailure({ code: "capability_denied", message: cause.message })
+      : new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "Unable to check this thread's Factory turn.",
+        }),
+  ),
+);
+
 /**
  * An agent can start a turn on its own and call a tool before the run that shows the turn is
  * active, so wait for that run. It needs the thread's lock to start: never wait under one.
@@ -212,7 +231,8 @@ export const writes = <P, A, E, R>(
 ) =>
   declare(
     (params: P) =>
-      orchestratingCaller.pipe(
+      refuseReviewCaller("modify this environment").pipe(
+        Effect.andThen(orchestratingCaller),
         Effect.tap((caller) =>
           options?.linkedCallers === "allowed"
             ? Effect.void
@@ -223,7 +243,7 @@ export const writes = <P, A, E, R>(
         ),
         Effect.flatMap(() => handle(params)),
       ),
-    () => orchestratingCaller,
+    () => refuseReviewCaller("modify this environment").pipe(Effect.andThen(orchestratingCaller)),
   );
 
 /**
@@ -234,7 +254,8 @@ export const writesOwnerWork = <P, A, E, R>(
   what: string,
   handle: (params: P) => Effect.Effect<A, E, R>,
 ) => {
-  const check = orchestratingCaller.pipe(
+  const check = refuseReviewCaller(what).pipe(
+    Effect.andThen(orchestratingCaller),
     Effect.tap((caller) => assertNotLinked(caller, what)),
     Effect.tap((caller) => assertBroadestAccess(caller, what)),
   );
@@ -244,15 +265,22 @@ export const writesOwnerWork = <P, A, E, R>(
   );
 };
 
-/** Requires handler capability checks, not thread control; linked work is refused the same way. */
-export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
+/**
+ * Requires handler capability checks, not thread control; linked work is refused the same way.
+ * `what` names it when a Factory review is refused, after "cannot".
+ */
+export const writesWithCapability = <P, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+  what = "modify this environment",
+) =>
   declare(
     (params: P) =>
-      writingCaller.pipe(
+      refuseReviewCaller(what).pipe(
+        Effect.andThen(writingCaller),
         Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
         Effect.flatMap(() => handle(params)),
       ),
-    () => writingCaller,
+    () => refuseReviewCaller(what).pipe(Effect.andThen(writingCaller)),
   );
 
 export const writesThreads = <P, A, E, R>(
@@ -262,6 +290,7 @@ export const writesThreads = <P, A, E, R>(
   declare(
     (params: P) =>
       Effect.gen(function* () {
+        yield* refuseReviewCaller("modify threads");
         const caller = yield* writingCaller;
         for (const threadId of threads(params)) {
           if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
@@ -286,7 +315,7 @@ export const writesThreads = <P, A, E, R>(
           ),
         );
       }),
-    () => writingCaller,
+    () => refuseReviewCaller("modify threads").pipe(Effect.andThen(writingCaller)),
   );
 
 const escalationDenied = (refusal: DispatchModeRefusal) =>
@@ -332,11 +361,16 @@ export const startsThreads = <P, A, E, R>(
   return declare(
     (params: P) =>
       Effect.gen(function* () {
+        yield* refuseReviewCaller("launch threads");
         const caller = yield* writingCaller;
         if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
         return yield* handle(params, yield* started(caller, params));
       }),
-    (params: P) => Effect.flatMap(writingCaller, (caller) => started(caller, params)),
+    (params: P) =>
+      refuseReviewCaller("launch threads").pipe(
+        Effect.andThen(writingCaller),
+        Effect.flatMap((caller) => started(caller, params)),
+      ),
   );
 };
 
@@ -403,16 +437,23 @@ export const writesEnvironment = <P, A, E, R>(
       Effect.andThen(assertFullAccessNamingLink(caller, fullAccessRequired, changesEnvironment)),
     );
   // Handlers check again under a thread lock, where nothing may wait for a wake's run.
-  const recheck = readCaller().pipe(Effect.tap(assertLiveCaller), Effect.tap(allow));
+  const refuseReview = refuseReviewCaller(changesEnvironment);
+  const recheck = refuseReview.pipe(
+    Effect.andThen(readCaller()),
+    Effect.tap(assertLiveCaller),
+    Effect.tap(allow),
+  );
   return declare(
     (params: P) =>
-      orchestratingCaller.pipe(
+      refuseReview.pipe(
+        Effect.andThen(orchestratingCaller),
         Effect.tap(allow),
         Effect.flatMap(() => handle(params, recheck)),
       ),
     // Linked work never reaches a link at all; that is checked as the call goes.
     () =>
-      orchestratingCaller.pipe(
+      refuseReview.pipe(
+        Effect.andThen(orchestratingCaller),
         Effect.tap((caller) => assertFullAccess(caller, fullAccessRequired)),
       ),
   );

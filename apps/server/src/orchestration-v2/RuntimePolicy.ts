@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { withoutPushCredentials } from "../factory/FactorySession.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
@@ -149,7 +150,6 @@ export const layerForFactoryReviews = Layer.effect(
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolveForFactoryReviews")(function* (input) {
         const policy = yield* base.resolve(input);
-        if (input.thread.runtimeMode !== "approval-required") return policy;
         const [review] = yield* sql`SELECT 1 FROM factory_leases
           WHERE thread_id=${input.thread.id} AND state IN ('launching','active')
           AND json_extract(lease_json,'$.turn.role')='review'`.pipe(
@@ -162,9 +162,16 @@ export const layerForFactoryReviews = Layer.effect(
               }),
           ),
         );
-        return review
-          ? ProviderAdapter.ProviderAdapterRuntimePolicy.make({ ...policy, ...factoryReviewPolicy })
-          : policy;
+        if (!review) return policy;
+        const { environment, ...rest } = policy;
+        // The checkout's forge login would otherwise reach the shell past the session's own filter.
+        const kept = withoutPushCredentials(environment ?? {});
+        return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+          ...rest,
+          ...(Object.keys(kept).length === 0 ? {} : { environment: kept }),
+          // Nobody answers a review's prompts, so one held below full access must not raise any.
+          ...(policy.runtimeMode === "approval-required" ? factoryReviewPolicy : {}),
+        });
       }),
     });
   }),

@@ -367,7 +367,19 @@ it.effect("claims the next turn for a chat reply when a shipped task later needs
       path: "/v1/tasks/job/reply",
       body: { message: "Continue", claim_immediately: true, reuse_thread: true, thread_id: caller },
     });
+    expect(requests.at(-1)?.auth).toBe("Bearer operator");
     expect(yield* factory.binding(caller)).toMatchObject({ state: "active", lease_id: "next" });
+
+    // Without an operator credential the reply still goes out, and Factory withholds the grant.
+    yield* sql`UPDATE factory_leases SET state='stopped',attempt_num=1,receipt_json='{}'`;
+    const workerOnly = yield* Authority.make(factory.client, environmentId);
+    yield* workerOnly.reconcile();
+    yield* prepareHumanChat(workerOnly, sql, caller, { id: "again", text: "approved" }, 6);
+    expect(requests.at(-1)).toMatchObject({
+      path: "/v1/tasks/job/reply",
+      auth: "Bearer worker",
+      body: { message: "approved" },
+    });
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
@@ -506,7 +518,7 @@ it.effect(
       expect(requests.at(-1)).toEqual({
         method: "POST",
         path: "/v1/tasks/job/reply",
-        auth: "Bearer worker",
+        auth: "Bearer operator",
         body: {
           message: "Continue",
           claim_immediately: true,
@@ -762,6 +774,61 @@ it.effect.each([
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("lets a full-access review report its verdict and read, but change nothing else", () =>
+  Effect.gen(function* () {
+    const { invoke, requests, bind, sql } = yield* harness;
+    yield* bind([], "review");
+    const task = { taskId: "job" };
+    requests.length = 0;
+    for (const [tool, input] of [
+      ["task_create", { title: "Extra", brief: "Extra" }],
+      ["task_edit", { ...task, title: "Changed" }],
+      ["task_update", { ...task, title: "Changed" }],
+      ["task_wake", { ...task, message: "Go" }],
+      ["task_reply", { ...task, message: "Approve" }],
+      ["task_intervene", { ...task, action: "evict_mq", reason: "Bad" }],
+      ["task_intervene", { ...task, action: "park" }],
+      ["reparent_dependencies", { fromTaskId: "job", toTaskId: "next" }],
+      ["merge_tasks", { dominantTaskId: "job", absorbedTaskId: "next", reason: "Same" }],
+      ["alarm", { action: "cancel", reason: "Quiet" }],
+      ["founder_override", { reason: "Ship", actions: [] }],
+      ["lineup", { action: "remove" }],
+      ["turn_end", { ending: "done" }],
+      ["turn_end", { ending: "ship", pr_number: 7 }],
+      ["turn_end", { ending: "handoff", next_role: "execute", brief: "Build" }],
+      ["turn_end", { ending: "sleep", duration_seconds: 60 }],
+    ] as const) {
+      const refused = yield* invoke(tool, input);
+      expect(refused.isError, tool).toBe(true);
+      expect(JSON.stringify(refused.content), tool).toMatch(
+        /review turn cannot|Leased turns cannot/,
+      );
+    }
+    expect(requests).toEqual([]);
+
+    expect((yield* invoke("task_inspect", task)).isError).not.toBe(true);
+    expect((yield* invoke("lineup", { action: "read" })).isError).not.toBe(true);
+    const verdict = yield* invoke("turn_end", { ending: "repair", finding });
+    expect(verdict.structuredContent).toMatchObject({ turn_id: "current", ending: "repair" });
+    // The agent can outlive its verdict, and still may not act on it.
+    expect((yield* sql`SELECT state FROM factory_leases`)[0]).toEqual({ state: "stopped" });
+    const late = yield* invoke("task_create", { title: "Late", brief: "Late" });
+    expect(JSON.stringify(late.content)).toContain("review turn cannot");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("lets a full-access review pause for a person", () =>
+  Effect.gen(function* () {
+    const { invoke, requests, bind } = yield* harness;
+    yield* bind([], "review");
+    const pause = { ending: "needs_human", question: "Which SLA?", pause_kind: "founder_gate" };
+    expect((yield* invoke("turn_end", pause)).structuredContent).toMatchObject({
+      ending: "needs_human",
+    });
+    expect(requests.at(-1)?.body).toMatchObject(pause);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("keeps restricted callers from editing tasks, shipping or approving builder leases", () =>
   Effect.gen(function* () {
     const { invoke, requests, control, bind } = yield* harness;
@@ -811,7 +878,13 @@ it.effect.each([
     reuse_thread_role: "execute",
   },
   { ending: "sleep", duration_seconds: 90, reason: "waiting" },
-  { ending: "needs_human", question: "Proceed?", options: ["yes", "no"], recommended: "yes" },
+  {
+    ending: "needs_human",
+    pause_kind: "requested_checkin",
+    question: "Proceed?",
+    options: ["yes", "no"],
+    recommended: "yes",
+  },
 ])("ends a leased turn with $ending and replays its receipt", (input) =>
   Effect.gen(function* () {
     const { invoke, requests, bind } = yield* harness;

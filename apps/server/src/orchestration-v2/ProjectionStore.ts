@@ -139,6 +139,7 @@ import {
   JAVASCRIPT_TRIM_WHITESPACE,
 } from "./deferredCommandMessage.ts";
 import { cjkSearchPairs, readableSearchText } from "./messageSearchIndex.ts";
+import * as ServerBootGeneration from "./ServerBootGeneration.ts";
 import { PULL_REQUEST_WATCH_CANDIDATE_CONDITION } from "./pullRequestWatch.ts";
 import {
   OPEN_REMOTE_DELEGATED_TASK,
@@ -619,7 +620,14 @@ export type ProjectionRuntimeRecoveryState = Pick<
   | "runtimeRequests"
   | "messages"
   | "turnItems"
->;
+> & {
+  /**
+   * Turn items, provider threads, runtime requests and native subagents this server process
+   * stamped as unfinished, and runs it still has a provider start queued for, so their work can
+   * still be running. Empty where the runtime does not track its boots.
+   */
+  readonly currentBootIds: ReadonlySet<string>;
+};
 
 export type ProjectionPendingNativeRequests = Pick<
   OrchestrationV2ThreadProjection,
@@ -3182,6 +3190,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const digests = yield* Digest.Digest;
+    const bootGeneration = yield* ServerBootGeneration.ServerBootGeneration;
+    /** Finished rows carry no stamp: nothing about them depends on a process. */
+    const bootStamp = (unfinished: boolean) => (unfinished ? bootGeneration : null);
 
     // SQLite uses the partial conversation index of migration 082 only for this exact predicate.
     const CONVERSATION_INDEX_EXCLUDED_TYPES = sql.literal(
@@ -3926,7 +3937,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 completed_at,
                 updated_at,
                 completion_delivery_state,
-                payload_json
+                payload_json,
+                boot_generation
               )
               VALUES (
                 ${event.payload.id},
@@ -3944,7 +3956,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${nullableStringField(payload, "completedAt")},
                 ${stringField(payload, "updatedAt")},
                 ${event.payload.completionDelivery?.state ?? null},
-                ${payloadJson}
+                ${payloadJson},
+                ${bootStamp(["pending", "running", "waiting"].includes(event.payload.status))}
               )
               ON CONFLICT(subagent_id)
               DO UPDATE SET
@@ -3977,7 +3990,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     )
                   )
                   ELSE excluded.payload_json
-                END
+                END,
+                boot_generation = excluded.boot_generation
             `);
               break;
             }
@@ -4073,7 +4087,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 first_run_ordinal,
                 last_run_ordinal,
                 updated_at,
-                payload_json
+                payload_json,
+                boot_generation
               )
               VALUES (
                 ${event.payload.id},
@@ -4087,7 +4102,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${event.payload.firstRunOrdinal},
                 ${event.payload.lastRunOrdinal},
                 ${stringField(payload, "updatedAt")},
-                ${payloadJson}
+                ${payloadJson},
+                ${bootStamp(
+                  event.payload.status === "active" ||
+                    (event.payload.pendingBackgroundTasks?.length ?? 0) > 0,
+                )}
               )
               ON CONFLICT(provider_thread_id)
               DO UPDATE SET
@@ -4101,7 +4120,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 first_run_ordinal = excluded.first_run_ordinal,
                 last_run_ordinal = excluded.last_run_ordinal,
                 updated_at = excluded.updated_at,
-                payload_json = excluded.payload_json
+                payload_json = excluded.payload_json,
+                boot_generation = excluded.boot_generation
             `);
               if (
                 event.payload.appThreadId !== null &&
@@ -4212,7 +4232,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 status,
                 created_at,
                 resolved_at,
-                payload_json
+                payload_json,
+                boot_generation
               )
               VALUES (
                 ${event.payload.id},
@@ -4223,7 +4244,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${event.payload.status},
                 ${stringField(payload, "createdAt")},
                 ${nullableStringField(payload, "resolvedAt")},
-                ${payloadJson}
+                ${payloadJson},
+                ${bootStamp(event.payload.status === "pending")}
               )
               ON CONFLICT(runtime_request_id)
               DO UPDATE SET
@@ -4234,7 +4256,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 status = excluded.status,
                 created_at = excluded.created_at,
                 resolved_at = excluded.resolved_at,
-                payload_json = excluded.payload_json
+                payload_json = excluded.payload_json,
+                boot_generation = excluded.boot_generation
             `);
               break;
             }
@@ -4362,7 +4385,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 status,
                 updated_at,
                 payload_json,
-                inline_work_output
+                inline_work_output,
+                boot_generation
               )
             `;
               const row = sql`
@@ -4385,7 +4409,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     homeWidgetIdFromToolItem(event.payload) !== undefined)
                     ? 1
                     : 0
-                }
+                },
+                ${bootStamp(["pending", "running", "waiting"].includes(event.payload.status))}
             `;
               const full = sql`
               ON CONFLICT(turn_item_id)
@@ -4401,7 +4426,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 status = excluded.status,
                 updated_at = excluded.updated_at,
                 payload_json = excluded.payload_json,
-                inline_work_output = excluded.inline_work_output
+                inline_work_output = excluded.inline_work_output,
+                boot_generation = excluded.boot_generation
             `;
               if (canRepeatPayload(payload)) {
                 const active = isOrchestrationV2WorkActive(event.payload.status);
@@ -4417,7 +4443,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     inline_work_output = excluded.inline_work_output,`
                     }
                     updated_at = excluded.updated_at,
-                    payload_json = excluded.payload_json
+                    payload_json = excluded.payload_json,
+                    boot_generation = excluded.boot_generation
                   WHERE thread_id IS excluded.thread_id
                     AND run_id IS excluded.run_id
                     AND node_id IS excluded.node_id
@@ -9053,7 +9080,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ORDER BY COALESCE(node.started_at, ''), node.node_id ASC
             `,
             subagents: sql<PayloadRow>`
-              SELECT subagent.payload_json FROM orchestration_v2_projection_subagents AS subagent
+              SELECT subagent.payload_json,
+                CASE WHEN subagent.origin = 'provider_native' THEN subagent.boot_generation END
+                  AS boot_generation
+              FROM orchestration_v2_projection_subagents AS subagent
               WHERE subagent.rowid IN (
                 SELECT rowid FROM orchestration_v2_projection_subagents
                   INDEXED BY orchestration_v2_projection_subagents_settled_idx
@@ -9121,7 +9151,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ORDER BY session.updated_at ASC, session.provider_session_id ASC
             `,
             providerThreads: sql<PayloadRow>`
-              SELECT provider_thread.payload_json
+              SELECT provider_thread.payload_json, provider_thread.boot_generation
               FROM orchestration_v2_projection_provider_threads AS provider_thread
               WHERE provider_thread.provider_thread_id IN (
                   SELECT provider_thread_id FROM orchestration_v2_projection_provider_threads
@@ -9196,7 +9226,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ORDER BY provider_turn.provider_thread_id ASC, provider_turn.ordinal ASC
             `,
             runtimeRequests: sql<PayloadRow>`
-              SELECT payload_json FROM orchestration_v2_projection_runtime_requests
+              SELECT payload_json, boot_generation FROM orchestration_v2_projection_runtime_requests
               WHERE thread_id = ${threadId} AND status = 'pending'
               ORDER BY created_at ASC, runtime_request_id ASC
             `,
@@ -9211,7 +9241,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ORDER BY message.created_at ASC, message.message_id ASC
             `,
             turnItems: sql<PayloadRow>`
-              SELECT item.payload_json FROM orchestration_v2_projection_turn_items AS item
+              SELECT item.payload_json, item.boot_generation
+              FROM orchestration_v2_projection_turn_items AS item
               WHERE item.thread_id = ${threadId}
                 AND item.status IN ('pending', 'running', 'waiting')
                 AND (
@@ -9246,12 +9277,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ([section, query]) => sql`
               SELECT ${section} AS section, payload_json,
                 ${section === "thread" ? sql`updated_at` : sql`NULL AS updated_at`},
+                ${
+                  section === "providerThreads" ||
+                  section === "subagents" ||
+                  section === "runtimeRequests" ||
+                  section === "turnItems"
+                    ? sql`boot_generation`
+                    : sql`NULL AS boot_generation`
+                },
                 row_number() OVER () AS position
               FROM (${query})
             `,
           );
           const rows = yield* sql<
-            PayloadRow & { readonly section: string; readonly updated_at: string | null }
+            PayloadRow & {
+              readonly section: string;
+              readonly updated_at: string | null;
+              readonly boot_generation: number | null;
+            }
           >`
             ${sql.join(" UNION ALL ", false)(sections)}
             ORDER BY section, position
@@ -9288,6 +9331,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             decodeRows(decodeMessagePayload, threadId)(readRows("messages")),
             decodeRows(decodeTurnItemPayload, threadId)(readRows("turnItems")),
           ]);
+          const stampedNow = (
+            section: keyof typeof queries,
+            records: ReadonlyArray<{ readonly id: string }>,
+          ) =>
+            bootGeneration === ServerBootGeneration.UNTRACKED_BOOT_GENERATION
+              ? []
+              : records.flatMap((record, index) =>
+                  readRows(section)[index]?.boot_generation === bootGeneration ? [record.id] : [],
+                );
+          const startingNow =
+            bootGeneration === ServerBootGeneration.UNTRACKED_BOOT_GENERATION
+              ? []
+              : yield* sql<{ readonly run_id: string }>`
+                  SELECT json_extract(payload_json, '$.runId') AS run_id
+                  FROM orchestration_v2_effect_outbox
+                  WHERE thread_id = ${threadId} AND status IN ('pending', 'running')
+                    AND effect_type IN ('provider-turn.start', 'provider-turn.restart')
+                    AND boot_generation = ${bootGeneration}
+                `;
           return {
             thread,
             runs,
@@ -9300,6 +9362,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             runtimeRequests,
             messages,
             turnItems,
+            currentBootIds: new Set([
+              ...startingNow.map(({ run_id }) => run_id),
+              ...stampedNow("subagents", subagents),
+              ...stampedNow("providerThreads", providerThreads),
+              ...stampedNow("runtimeRequests", runtimeRequests),
+              ...stampedNow("turnItems", turnItems),
+            ]),
           } satisfies ProjectionRuntimeRecoveryState;
         },
         (effect, threadId) =>

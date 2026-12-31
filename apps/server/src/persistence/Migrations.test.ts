@@ -30,6 +30,7 @@ import { databaseMigrationHeads } from "./databaseMigrationHead.ts";
 import {
   BUILD_MIGRATION_HEAD,
   checkDatabaseFile,
+  checkMigrationHistory,
   checkMigrations,
   migrationHeads,
   migrationManifest,
@@ -149,7 +150,7 @@ describe("runMigrations", () => {
         yield* checkDatabaseFile(filename);
         assert.deepStrictEqual(databaseMigrationHeads(filename), {
           databaseMigration: 185,
-          databaseForkMigration: 10008,
+          databaseForkMigration: 10009,
         });
         const fresh = yield* runMigrations().pipe(
           Effect.andThen(schema),
@@ -171,9 +172,12 @@ describe("runMigrations", () => {
               ([id]) => (id > 0 && id <= 144) || (id >= 10001 && id <= 10008),
             ),
           );
-          const expected = Array.from({ length: BUILD_MIGRATION_HEAD - 135 }, (_, index) =>
-            index < 9 ? -(136 + index) : 136 + index,
-          );
+          const expected = [
+            ...Array.from({ length: BUILD_MIGRATION_HEAD - 135 }, (_, index) =>
+              index < 9 ? -(136 + index) : 136 + index,
+            ),
+            10009,
+          ];
           const { pending, preview } = yield* checkMigrations();
           assert.isFalse(preview);
           assert.deepStrictEqual(
@@ -269,6 +273,7 @@ describe("runMigrations", () => {
           [10006, "DropLegacyFactoryTables"],
           [10007, "ThreadRingIndex"],
           [10008, "FactoryProviderRecovery"],
+          [10009, "FactoryRevokedAndBootFence"],
         ]);
         assert.deepStrictEqual((yield* history).slice(0, before.length), before);
         yield* checkTriggers;
@@ -308,6 +313,38 @@ describe("runMigrations", () => {
           ),
         ),
       ),
+  );
+
+  it.effect("applies the boot fence again after a rollback removed its receipt", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      const applied = yield* schema;
+      yield* sql`INSERT INTO factory_leases (
+        thread_id, environment_id, factory_task_id, lease_id, fencing_token, attempt_num, autonomy,
+        branch_name, state, lease_json, revoked_at
+      ) VALUES ('kept', 'environment', 'task', 'kept', 1, 1, 'auto', 'main', 'revoked', '{}', 7),
+        ('rolled-back', 'environment', 'task', 'other', 1, 1, 'auto', 'main', 'revoked', '{}', NULL)`;
+      yield* sql`INSERT INTO server_boot_generations VALUES (1, 9)`;
+
+      yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 10009`;
+      const recorded = (yield* history).map(([id, name]) => ({ id, name }));
+      assert.strictEqual(recorded.at(-1)?.id, 10008);
+      assert.isUndefined(checkMigrationHistory(recorded).reason);
+
+      assert.deepStrictEqual(yield* runMigrations(), [[10009, "FactoryRevokedAndBootFence"]]);
+      assert.deepStrictEqual(yield* schema, applied);
+      assert.deepStrictEqual(
+        yield* sql`SELECT thread_id, revoked_at FROM factory_leases ORDER BY thread_id`,
+        [
+          { thread_id: "kept", revoked_at: 7 },
+          { thread_id: "rolled-back", revoked_at: 0 },
+        ],
+      );
+      assert.deepStrictEqual(yield* sql`SELECT generation FROM server_boot_generations`, [
+        { generation: 9 },
+      ]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect("refuses to start when another migration took a V2 id", () =>

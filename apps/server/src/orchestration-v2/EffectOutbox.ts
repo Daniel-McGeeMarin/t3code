@@ -34,6 +34,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { forkParked } from "../serverActivation.ts";
+import { ServerBootGeneration } from "./ServerBootGeneration.ts";
 
 export const OrchestrationEffectRequestV2 = Schema.Union([
   Schema.Struct({
@@ -333,6 +334,8 @@ export interface EffectOutboxV2Shape {
     readonly threadIds?: ReadonlyArray<ThreadId>;
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
     readonly reason: string;
+    /** Spares effects this boot enqueued or claimed: only rows of an earlier one are cancelled. */
+    readonly beforeBootGeneration?: number | undefined;
   }) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly signalCancellations: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly awaitCancellation: (effectId: string) => Effect.Effect<void>;
@@ -343,10 +346,10 @@ export interface EffectOutboxV2Shape {
   readonly awaitRestartContinuations: (
     threadId: ThreadId,
   ) => Effect.Effect<void, EffectOutboxError>;
-  readonly reconcileAfterProcessLoss: Effect.Effect<
-    { readonly requeued: number; readonly cancelled: number },
-    EffectOutboxError
-  >;
+  /** Settles what a lost process left. Without a boot generation, that is every unsettled row. */
+  readonly reconcileAfterProcessLoss: (options?: {
+    readonly beforeBootGeneration?: number | undefined;
+  }) => Effect.Effect<{ readonly requeued: number; readonly cancelled: number }, EffectOutboxError>;
   readonly claimNext: (
     input: ClaimOptions & {
       readonly workerId: string;
@@ -370,6 +373,7 @@ export interface EffectOutboxV2Shape {
     readonly workerId: string;
     readonly error: string;
     readonly delayMs: number;
+    readonly preserveAttemptCount?: boolean | undefined;
   }) => Effect.Effect<boolean, EffectOutboxError>;
   readonly fail: (input: {
     readonly effectId: string;
@@ -426,6 +430,11 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
   EffectOutboxV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const bootGeneration = yield* ServerBootGeneration;
+    const ofEarlierBoot = (beforeBootGeneration: number | undefined) =>
+      beforeBootGeneration === undefined
+        ? sql`1 = 1`
+        : sql`(boot_generation IS NULL OR boot_generation < ${beforeBootGeneration})`;
     const available = {
       control: yield* Queue.dropping<void>(64),
       turns: yield* Queue.dropping<void>(64),
@@ -591,7 +600,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 attempt_count,
                 available_at,
                 created_at,
-                updated_at
+                updated_at,
+                boot_generation
               )
               VALUES (
                 ${effect.id},
@@ -603,7 +613,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 0,
                 ${DateTime.formatIso(effect.availableAt ?? now)},
                 ${nowIso},
-                ${nowIso}
+                ${nowIso},
+                ${bootGeneration}
               )
               ON CONFLICT(effect_id) DO NOTHING
             `,
@@ -754,7 +765,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
         ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
-        function* ({ threadId, threadIds, effectTypes, reason }) {
+        function* ({ threadId, threadIds, effectTypes, reason, beforeBootGeneration }) {
           const targetThreadIds = Array.from(new Set(threadIds ?? [threadId]));
           if (effectTypes.length === 0 || targetThreadIds.length === 0) return [];
           const now = DateTime.formatIso(yield* DateTime.now);
@@ -769,6 +780,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             WHERE thread_id IN ${sql.in(targetThreadIds)}
               AND status IN ('pending', 'running')
               AND effect_type IN ${sql.in(effectTypes)}
+              AND ${ofEarlierBoot(beforeBootGeneration)}
             RETURNING effect_id
           `;
           return rows.map(({ effect_id }) => effect_id);
@@ -821,9 +833,11 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             : new EffectOutboxError({ operation: "await-restart-continuations", cause }),
         ),
       ),
-      reconcileAfterProcessLoss: Effect.gen(function* () {
-        const now = DateTime.formatIso(yield* DateTime.now);
-        const cancelledRows = yield* sql<{ readonly effect_id: string }>`
+      reconcileAfterProcessLoss: Effect.fn("EffectOutbox.reconcileAfterProcessLoss")(
+        function* (options) {
+          const earlierBoot = ofEarlierBoot(options?.beforeBootGeneration);
+          const now = DateTime.formatIso(yield* DateTime.now);
+          const cancelledRows = yield* sql<{ readonly effect_id: string }>`
           UPDATE orchestration_v2_effect_outbox
           SET
             status = 'cancelled',
@@ -833,9 +847,10 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             last_error = 'Cancelled because the server process ended before the effect completed.'
           WHERE status IN ('pending', 'running')
             AND effect_type IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}
+            AND ${earlierBoot}
           RETURNING effect_id
         `;
-        const requeuedRows = yield* sql<{ readonly effect_id: string }>`
+          const requeuedRows = yield* sql<{ readonly effect_id: string }>`
           UPDATE orchestration_v2_effect_outbox
           SET
             status = 'pending',
@@ -845,13 +860,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             last_error = 'Requeued after the previous server process ended.'
           WHERE status = 'running'
             AND effect_type IN ${sql.in(REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS)}
+            AND ${earlierBoot}
           RETURNING effect_id
         `;
-        if (requeuedRows.length > 0 || cancelledRows.length > 0) {
-          yield* notifyAvailable(EFFECT_LANES, requeuedRows.length + cancelledRows.length);
-        }
-        return { requeued: requeuedRows.length, cancelled: cancelledRows.length };
-      }).pipe(
+          if (requeuedRows.length > 0 || cancelledRows.length > 0) {
+            yield* notifyAvailable(EFFECT_LANES, requeuedRows.length + cancelledRows.length);
+          }
+          return { requeued: requeuedRows.length, cancelled: cancelledRows.length };
+        },
         Effect.mapError(
           (cause) => new EffectOutboxError({ operation: "reconcile-process-loss", cause }),
         ),
@@ -876,7 +892,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               attempt_count = attempt_count + 1,
               lease_owner = ${workerId},
               updated_at = ${nowIso},
-              last_error = NULL
+              last_error = NULL,
+              boot_generation = ${bootGeneration}
             -- Other threads' work goes ahead of deletion cleanup. Two indexed lookups, because
             -- sorting by that priority would scan the entire backlog on every claim.
             WHERE effect_id = COALESCE(
@@ -988,7 +1005,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
       ),
       retry: Effect.fn("EffectOutbox.retry")(
-        function* ({ effectId, workerId, error, delayMs }) {
+        function* ({ effectId, workerId, error, delayMs, preserveAttemptCount }) {
           const now = yield* DateTime.now;
           const nowIso = DateTime.formatIso(now);
           const availableAt = DateTime.formatIso(
@@ -998,6 +1015,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             UPDATE orchestration_v2_effect_outbox
             SET
               status = 'pending',
+              attempt_count = CASE WHEN ${preserveAttemptCount === true ? 1 : 0} = 1 THEN MAX(0, attempt_count - 1) ELSE attempt_count END,
               available_at = ${availableAt},
               lease_owner = NULL,
               updated_at = ${nowIso},

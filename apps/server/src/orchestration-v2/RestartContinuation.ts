@@ -1,13 +1,14 @@
 import { FactoryAuthority } from "../factory/FactoryAuthority.ts";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type {
   ProjectionRecordField,
   ProjectionRecordFilter,
@@ -33,6 +34,18 @@ import {
   restartContinuationBlockReason,
   restartContinuationNote,
 } from "./RestartBackgroundNote.ts";
+
+/** Factory cannot confirm the lease yet. The continuation must wait, since nothing else resumes it. */
+export class FactoryContinuationRetryError extends Schema.TaggedError<FactoryContinuationRetryError>()(
+  "FactoryContinuationRetryError",
+  { threadId: ThreadId, sourceRunId: RunId },
+) {
+  override get message(): string {
+    return "Factory has not confirmed this thread's lease.";
+  }
+}
+
+export const isFactoryContinuationRetryError = Schema.is(FactoryContinuationRetryError);
 
 const CONTINUE_PROMPT =
   "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
@@ -297,7 +310,9 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
           : `${noteText}\n\n${CONTINUE_PROMPT}`;
     // The outbox can survive a shutdown, a disconnect, or an ownership change.
     const factory = yield* FactoryAuthority;
-    if (factory && !(yield* factory.canContinue(input.threadId))) return;
+    const verdict = factory ? yield* factory.checkContinuation(input.threadId) : "allow";
+    if (verdict === "deny") return yield* skip("factory-lease-denied");
+    if (verdict === "retry") return yield* new FactoryContinuationRetryError(ids);
     yield* threads
       .dispatch({
         type: "message.dispatch",
