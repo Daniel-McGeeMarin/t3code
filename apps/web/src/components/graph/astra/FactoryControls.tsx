@@ -1,6 +1,8 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import type { FactoryTaskSnapshot } from "@t3tools/contracts/factory";
 import {
+  canInterruptWait,
+  canReopenTask,
   deliveryPrLink,
   deliveryStageElapsed,
   evictionAction,
@@ -615,7 +617,18 @@ export function FactoryThreadStatus({
           {pauseReason}
         </span>
       )}
-      {task.state === "waiting_release" ? (
+      {canInterruptWait(task) ? (
+        <>
+          <ReopenTurn node={task} commands={commands} title="Resume turn" />
+          {!commands.readOnly && (
+            <span className="text-muted-foreground">
+              {task.waitOnTasks?.length
+                ? "Type below to start a new leased Factory turn (linked tasks keep running)."
+                : "Type below to start a new leased emergency turn (supersedes unmerged PR wait)."}
+            </span>
+          )}
+        </>
+      ) : task.state === "waiting_release" ? (
         !commands.readOnly && (
           <span className="text-muted-foreground">
             Shipping continues while you chat (Q&A only; release stays active).
@@ -889,15 +902,16 @@ function EvictionForm({
 
 const reopenReason = "Reopened from the task inspector";
 /**
- * Starts another turn on a task that finished or was parked. The Factory records why, so
- * the reason is filled in and stays editable, and an optional brief steers the new turn.
+ * Starts another turn on a task that finished, was parked, or waits in a way a person may
+ * interrupt. The Factory records why, so the reason is filled in and stays editable, and an
+ * optional brief steers the new turn.
  */
 export function ReopenTurn({
   node,
   commands,
   title = "Reopen turn",
 }: {
-  node: Pick<Task, "id" | "state">;
+  node: Pick<Task, "id" | "state" | "isEmergency" | "waitOnTasks">;
   commands: GraphCommands;
   title?: string;
 }) {
@@ -906,7 +920,7 @@ export function ReopenTurn({
   const [reason, setReason] = useState(initial);
   const [brief, setBrief] = useState("");
   const [reuseThread, setReuseThread] = useState(true);
-  if (node.state !== "done" && node.state !== "parked") return null;
+  if (!canReopenTask(node)) return null;
   const submit = async () => {
     if (!reason.trim()) return;
     const result = await commands.submit({

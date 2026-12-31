@@ -3,6 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   activeTurn,
+  canInterruptWait,
   cleanEmergencyTitle,
   deliveryPrLink,
   evictionAction,
@@ -675,6 +676,24 @@ export function FactoryTaskDetails(props: DetailsProps) {
             />
           ) : null}
         </View>
+      ) : null}
+      {!readOnly && canInterruptWait(task) ? (
+        <Button
+          fullWidth
+          label={gt`Resume turn`}
+          tone="primary"
+          loading={busy}
+          onPress={() =>
+            void submit({
+              environmentId,
+              action: "intervene_task",
+              taskId: task.id,
+              interveneAction: "reopen_turn",
+              reason: "Resumed from mobile",
+              reuse_thread: true,
+            })
+          }
+        />
       ) : null}
       <TaskAgentGraph
         key={`graph:${task.id}`}

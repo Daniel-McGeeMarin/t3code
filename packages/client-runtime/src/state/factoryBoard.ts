@@ -2294,6 +2294,21 @@ export function nonPrimaryWorkChatNotice(
   };
 }
 
+/** Whether a new turn may start while the task waits. A plain release wait must finish first. */
+export function canInterruptWait(
+  task: Partial<Pick<FactoryTaskSnapshot, "state" | "isEmergency" | "waitOnTasks">>,
+) {
+  return (
+    task.state === "waiting_release" &&
+    (task.isEmergency === true || (task.waitOnTasks?.length ?? 0) > 0)
+  );
+}
+
+/** Whether a person can start another turn on a task that no agent is working. */
+export function canReopenTask(task: Parameters<typeof canInterruptWait>[0]) {
+  return task.state === "done" || task.state === "parked" || canInterruptWait(task);
+}
+
 /** Whether a waiting task holds a plan that a person can park instead of approving. */
 export function isParkablePlanTask(
   task: Partial<

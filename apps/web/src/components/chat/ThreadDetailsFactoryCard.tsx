@@ -3,7 +3,10 @@ import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
-import { nonPrimaryWorkChatNotice } from "@t3tools/client-runtime/state/factory-board";
+import {
+  canInterruptWait,
+  nonPrimaryWorkChatNotice,
+} from "@t3tools/client-runtime/state/factory-board";
 import { factoryRegeneration } from "@t3tools/client-runtime/state/focus";
 import { taskStopKey } from "@t3tools/client-runtime/state/factory-overview";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -243,8 +246,10 @@ function FactoryCard({ card, regenerateButton }: FactoryCardProps) {
         {factoryTask?.state === "sleeping" && !locked ? (
           <WakeButton node={{ ...factoryTask, state: "sleeping" }} commands={commands} size="xs" />
         ) : null}
-        {factoryTask?.state === "parked" && !locked ? (
-          <ReopenTurn node={{ id: factoryTask.id, state: "parked" }} commands={commands} />
+        {factoryTask &&
+        (factoryTask.state === "parked" || canInterruptWait(factoryTask)) &&
+        !locked ? (
+          <ReopenTurn node={factoryTask} commands={commands} />
         ) : null}
         {regenerateButton}
       </FactoryCardActions>

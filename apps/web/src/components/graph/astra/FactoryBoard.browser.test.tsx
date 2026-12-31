@@ -361,6 +361,7 @@ it("keeps release follow-ups in chat without reopening the delivery", async () =
   const { submit, commands: graphCommands } = commands();
   const task = snapshot({
     state: "waiting_release",
+    isEmergency: false,
     deliveryStage: "awaiting_review",
     prUrl: "https://github.com/example/project/pull/1",
     turns: [turn(1, "execute", { ending: "ship" })],
@@ -370,12 +371,20 @@ it("keeps release follow-ups in chat without reopening the delivery", async () =
   await expect
     .element(screen.getByRole("link", { name: "View pull request" }))
     .toHaveAttribute("href", task.prUrl!);
-  // Chat cannot start a leased turn during a release, so nothing here offers one.
+  // Chat cannot start a leased turn during an ordinary release, so nothing here offers one.
   await expect.element(screen.getByText(/Q&A only; release stays active/)).toBeVisible();
   expect(screen.getByRole("button").elements()).toEqual([]);
-  await screen.rerender(
-    <FactoryThreadStatus task={{ ...task, state: "done" }} commands={graphCommands} />,
+  const status = (patch: Partial<typeof task>) => (
+    <FactoryThreadStatus task={{ ...task, ...patch }} commands={graphCommands} />
   );
+  await screen.rerender(status({ isEmergency: true }));
+  await expect.element(screen.getByRole("button", { name: "Resume turn" })).toBeVisible();
+  await expect.element(screen.getByText(/start a new leased emergency turn/)).toBeVisible();
+  await screen.rerender(status({ waitOnTasks: ["repair-1"] }));
+  await expect.element(screen.getByRole("button", { name: "Resume turn" })).toBeVisible();
+  await expect.element(screen.getByText(/linked tasks keep running/)).toBeVisible();
+  await expect.element(screen.getByText(/Q&A only/)).not.toBeInTheDocument();
+  await screen.rerender(status({ state: "done" }));
   await expect.element(screen.getByRole("button", { name: "Start follow-up turn" })).toBeVisible();
   await expect.element(screen.getByText(/continue in a new Factory turn/)).toBeVisible();
   expect(submit).not.toHaveBeenCalled();

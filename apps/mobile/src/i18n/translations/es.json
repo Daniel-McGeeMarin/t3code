@@ -8631,6 +8631,7 @@
   "55395316e5df828a": "1 Emergency",
   "96ff71a87ca7cbcf": [["count"], " Emergencies"],
   "e081715a389c8765": "Waiting for all tasks to finish",
+  "3dc5f6ea7910652d": "Resume turn",
   "1e7f68d95759ffc8": "A fix is needed before release.",
   "8365e2c8b7dd700d": "Investigate the issue, fix it and verify the change before shipping again.",
   "356477b7b0440991": "Evict + follow-up turn",

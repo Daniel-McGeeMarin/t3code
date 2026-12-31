@@ -255,6 +255,7 @@ export function TurnStatusView({
       <ReleaseProgress node={node}>
         {node.waitDeadlineAt && <Countdown at={node.waitDeadlineAt} />}
         <WaitFor task={node} compact />
+        {!locked && node.isEmergency && <ReopenTurn node={node} commands={commands} />}
         {evict}
       </ReleaseProgress>
     );

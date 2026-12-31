@@ -5,7 +5,10 @@ import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { type ModelSelection } from "@t3tools/contracts/modelSelection";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -17,6 +20,7 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import * as AgentTools from "./AgentTools.ts";
 import * as Authority from "./FactoryAuthority.ts";
+import { prepareHumanChat } from "./FactoryClaims.ts";
 import { FactoryClient } from "./FactoryClient.ts";
 import * as Pull from "./FactoryPullRunner.ts";
 import {
@@ -54,10 +58,147 @@ const controlRequest = (method: "GET" | "POST", path: string, body?: object) =>
 
 const controlPost = (path: string, body?: object) => controlRequest("POST", path, body ?? {});
 
+const openEmergency = (url: string, body: object) =>
+  Effect.gen(function* () {
+    const client = HttpClient.withScope(yield* HttpClient.HttpClient);
+    const response = yield* client.execute(
+      HttpClientRequest.post(`${url}/v1/intake/emergency`, {
+        headers: { Authorization: `Bearer ${operatorToken}` },
+        body: yield* HttpBody.json(body),
+      }),
+    );
+    const receipt = yield* response.json;
+    if (response.status >= 300)
+      return yield* Effect.die(`emergency intake failed: ${JSON.stringify(receipt)}`);
+    return receipt as { task_id: string };
+  }).pipe(Effect.scoped, Effect.provide(FetchHttpClient.layer), Effect.orDie);
+
 const controlComments = () =>
   controlRequest("GET", "/comments").pipe(
     Effect.map((data) => (data.comments as string[] | undefined) ?? []),
   );
+
+const makeRuntime = Effect.fnUntraced(function* (url: string) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+    VALUES('app','app',${import.meta.dirname},'[]',${time},${time})`;
+  const workerClient = new FactoryClient(url, workerToken);
+  const operatorClient = new FactoryClient(url, operatorToken);
+  const factory = yield* Authority.make(workerClient, environmentId, 4, "t3-lab", operatorClient);
+
+  interface LaunchRecord {
+    threadId: string;
+    runtimeMode?: string;
+    modelSelection?: ModelSelection;
+    initialText: string;
+  }
+  interface DispatchRecord {
+    type: string;
+    threadId?: string;
+    text?: string;
+    runtimeMode?: string;
+    modelSelection?: ModelSelection;
+  }
+
+  const launches: LaunchRecord[] = [];
+  const dispatches: DispatchRecord[] = [];
+
+  const launcher = yield* Pull.makeLauncher.pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        threadLaunchLayer((input) =>
+          Effect.gen(function* () {
+            const id = input.threadId!;
+            launches.push({
+              threadId: String(id),
+              ...(input.runtimeMode ? { runtimeMode: input.runtimeMode } : {}),
+              ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
+              initialText: input.initialMessage?.text ?? "",
+            });
+            yield* thread(String(id));
+            if (input.runtimeMode) {
+              yield* sql`UPDATE orchestration_v2_projection_threads SET runtime_mode=${input.runtimeMode} WHERE thread_id=${String(id)}`;
+            }
+            return {
+              threadId: id,
+              resumed: false,
+              projection: idleThreadProjection(liveThreadShell(id)),
+            };
+          }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie),
+        ),
+        ServerSettingsService.layerTest({}),
+        NodeFileSystem.layer,
+        Layer.succeed(SqlClient.SqlClient, sql),
+      ),
+    ),
+  );
+
+  const runner = yield* Pull.make(
+    factory,
+    (cmd) => {
+      dispatches.push({
+        type: cmd.type,
+        ...("threadId" in cmd ? { threadId: String(cmd.threadId) } : {}),
+        ...("text" in cmd && typeof cmd.text === "string" ? { text: cmd.text } : {}),
+        ...("runtimeMode" in cmd && typeof cmd.runtimeMode === "string"
+          ? { runtimeMode: cmd.runtimeMode }
+          : {}),
+        ...("modelSelection" in cmd && cmd.modelSelection
+          ? { modelSelection: cmd.modelSelection as ModelSelection }
+          : {}),
+      });
+      return Effect.succeed({ sequence: dispatches.length, storedEvents: [] });
+    },
+    launcher,
+  ).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.succeed(ServerSettingsService, yield* ServerSettingsService),
+        Layer.succeed(ProcessRunner, {
+          run: ({ args }) =>
+            Effect.succeed(
+              args[0] === "rev-parse"
+                ? {
+                    ...successfulProcess,
+                    stdout: "\n/repo/.git/worktrees/review\n/repo/.git\n",
+                  }
+                : successfulProcess,
+            ),
+        }),
+        NodeFileSystem.layer,
+      ),
+    ),
+  );
+
+  const tools = yield* AgentTools.make.pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        threadManagementLayer,
+        Layer.succeed(Authority.FactoryAuthority, factory),
+        Layer.succeed(SqlClient.SqlClient, sql),
+        Layer.succeed(HostProcess.Environment, {}),
+        Layer.succeed(ProcessRunner, { run: () => Effect.succeed(successfulProcess) }),
+        FileSystem.layerNoop({}),
+        Path.layer,
+        ServerSettingsService.layerTest({}),
+        Layer.succeed(Workflows.Workflows, Workflows.disabled),
+        threadLaunchLayer(() => Effect.die("Unexpected launch")),
+        Layer.succeed(ServerEnvironmentIdentity, {
+          getEnvironmentId: Effect.succeed(environmentId),
+        }),
+      ),
+    ),
+  );
+
+  return { sql, workerClient, operatorClient, factory, launches, dispatches, runner, tools };
+});
+
+const runtimeLayer = Layer.mergeAll(
+  Sqlite.layerMemory,
+  ServerSettingsService.layerTest({}),
+  NodeFileSystem.layer,
+  Layer.succeed(ProcessRunner, { run: () => Effect.succeed(successfulProcess) }),
+);
 
 if (!neighborUrl || !controlUrl) {
   it("requires FACTORY_NEIGHBOR_URL to run real Factory + T3 review loop", () => {
@@ -68,11 +209,8 @@ if (!neighborUrl || !controlUrl) {
     "real Factory + real T3: ship -> review (fresh chat) -> repair (builder chat) -> re-review (reviewer chat) -> approve (/merge pinned SHA) & head movement voids approval",
     () =>
       Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
-          VALUES('app','app',${import.meta.dirname},'[]',${time},${time})`;
-        const workerClient = new FactoryClient(neighborUrl, workerToken);
-        const operatorClient = new FactoryClient(neighborUrl, operatorToken);
+        const { workerClient, operatorClient, factory, launches, dispatches, runner, tools } =
+          yield* makeRuntime(neighborUrl);
 
         // 1. Configure live Postgres review policy (enforce mode + path glob rule) via real HTTP API.
         yield* operatorClient.updateReviewConfig({
@@ -95,118 +233,6 @@ if (!neighborUrl || !controlUrl) {
             },
           },
         });
-
-        const factory = yield* Authority.make(
-          workerClient,
-          environmentId,
-          4,
-          "t3-lab",
-          operatorClient,
-        );
-
-        interface LaunchRecord {
-          threadId: string;
-          runtimeMode?: string;
-          modelSelection?: ModelSelection;
-          initialText: string;
-        }
-        interface DispatchRecord {
-          type: string;
-          threadId?: string;
-          text?: string;
-          runtimeMode?: string;
-          modelSelection?: ModelSelection;
-        }
-
-        const launches: LaunchRecord[] = [];
-        const dispatches: DispatchRecord[] = [];
-
-        const launcher = yield* Pull.makeLauncher.pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              threadLaunchLayer((input) =>
-                Effect.gen(function* () {
-                  const id = input.threadId!;
-                  launches.push({
-                    threadId: String(id),
-                    ...(input.runtimeMode ? { runtimeMode: input.runtimeMode } : {}),
-                    ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
-                    initialText: input.initialMessage?.text ?? "",
-                  });
-                  yield* thread(String(id));
-                  if (input.runtimeMode) {
-                    yield* sql`UPDATE orchestration_v2_projection_threads SET runtime_mode=${input.runtimeMode} WHERE thread_id=${String(id)}`;
-                  }
-                  return {
-                    threadId: id,
-                    resumed: false,
-                    projection: idleThreadProjection(liveThreadShell(id)),
-                  };
-                }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie),
-              ),
-              ServerSettingsService.layerTest({}),
-              NodeFileSystem.layer,
-              Layer.succeed(SqlClient.SqlClient, sql),
-            ),
-          ),
-        );
-
-        const runner = yield* Pull.make(
-          factory,
-          (cmd) => {
-            dispatches.push({
-              type: cmd.type,
-              ...("threadId" in cmd ? { threadId: String(cmd.threadId) } : {}),
-              ...("text" in cmd && typeof cmd.text === "string" ? { text: cmd.text } : {}),
-              ...("runtimeMode" in cmd && typeof cmd.runtimeMode === "string"
-                ? { runtimeMode: cmd.runtimeMode }
-                : {}),
-              ...("modelSelection" in cmd && cmd.modelSelection
-                ? { modelSelection: cmd.modelSelection as ModelSelection }
-                : {}),
-            });
-            return Effect.succeed({ sequence: dispatches.length, storedEvents: [] });
-          },
-          launcher,
-        ).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              Layer.succeed(ServerSettingsService, yield* ServerSettingsService),
-              Layer.succeed(ProcessRunner, {
-                run: ({ args }) =>
-                  Effect.succeed(
-                    args[0] === "rev-parse"
-                      ? {
-                          ...successfulProcess,
-                          stdout: "\n/repo/.git/worktrees/review\n/repo/.git\n",
-                        }
-                      : successfulProcess,
-                  ),
-              }),
-              NodeFileSystem.layer,
-            ),
-          ),
-        );
-
-        const tools = yield* AgentTools.make.pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              threadManagementLayer,
-              Layer.succeed(Authority.FactoryAuthority, factory),
-              Layer.succeed(SqlClient.SqlClient, sql),
-              Layer.succeed(HostProcess.Environment, {}),
-              Layer.succeed(ProcessRunner, { run: () => Effect.succeed(successfulProcess) }),
-              FileSystem.layerNoop({}),
-              Path.layer,
-              ServerSettingsService.layerTest({}),
-              Layer.succeed(Workflows.Workflows, Workflows.disabled),
-              threadLaunchLayer(() => Effect.die("Unexpected launch")),
-              Layer.succeed(ServerEnvironmentIdentity, {
-                getEnvironmentId: Effect.succeed(environmentId),
-              }),
-            ),
-          ),
-        );
 
         // 2. Create real task in Factory (auto_start + starter_turn=execute).
         const created = yield* operatorClient.createTask({
@@ -404,15 +430,103 @@ if (!neighborUrl || !controlUrl) {
         const commentsAfterApprove2 = yield* controlComments();
         expect(commentsAfterApprove2).toHaveLength(2);
         expect(commentsAfterApprove2[1]).toContain(`/merge ${SHA3}`);
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            Sqlite.layerMemory,
-            ServerSettingsService.layerTest({}),
-            NodeFileSystem.layer,
-            Layer.succeed(ProcessRunner, { run: () => Effect.succeed(successfulProcess) }),
-          ),
-        ),
-      ),
+      }).pipe(Effect.provide(runtimeLayer)),
+  );
+
+  it.effect(
+    "real Factory + real T3: a chat message resumes a waiting emergency on a new lease",
+    () =>
+      Effect.gen(function* () {
+        const { sql, workerClient, operatorClient, factory, launches, runner, tools } =
+          yield* makeRuntime(neighborUrl);
+
+        // Only emergency intake opens an emergency. A starter turn alone leaves an ordinary task.
+        const { task_id: emergencyId } = yield* openEmergency(neighborUrl, {
+          title: "Example outage",
+          brief: "Contain the outage.",
+          incident_key: "neighbor-incident-1",
+          generation: 1,
+        });
+        const { id: repairId } = yield* operatorClient.createTask({
+          title: "Example repair",
+          source_kind: "agent",
+          source_key: "neighbor-repair-1",
+          created_by: "dan",
+          autonomy: "auto",
+          lane: "repair",
+          priority: "p0",
+          repo: "org/app",
+          brief: "Repair the outage.",
+          acceptance: "The outage is contained.",
+          parent_emergency_task_id: emergencyId,
+          starter_turn: "execute",
+          auto_start: true,
+        });
+        yield* runner.tick();
+        const threadOf = Effect.fnUntraced(function* (taskId: string) {
+          for (const { threadId } of launches)
+            if ((yield* factory.binding(threadId))?.factory_task_id === taskId) return threadId;
+          return yield* Effect.die(`${taskId} was not launched`);
+        });
+        const emergencyThreadId = ThreadId.make(yield* threadOf(emergencyId));
+        const repairBinding = (yield* factory.binding(yield* threadOf(repairId)))!;
+        const first = (yield* factory.binding(emergencyThreadId))!;
+        expect((yield* Authority.readClaim(first)).turn).toMatchObject({
+          role: "emergency",
+          turn_seq: 1,
+        });
+
+        yield* tools.endTurn(emergencyThreadId, { ending: "wait", wait_on_tasks: [repairId] });
+        expect(yield* operatorClient.inspectTask(emergencyId, "summary")).toMatchObject({
+          state: "waiting_release",
+          is_emergency: true,
+          wait_for: { kind: "tasks", task_ids: [repairId] },
+        });
+        expect((yield* factory.binding(emergencyThreadId))?.state).toBe("stopped");
+        expect((yield* operatorClient.inspectTask(repairId, "summary")).state).toBe("running");
+
+        const prepared = yield* prepareHumanChat(
+          factory,
+          sql,
+          emergencyThreadId,
+          { id: "human-followup-1", text: "Run recovery now" },
+          2,
+        );
+        expect(prepared).toMatchObject({
+          kind: "turn",
+          turn: { task_id: emergencyId, role: "emergency", turn_seq: 2 },
+          priorWaitTasks: [repairId],
+        });
+        const resumed = (yield* factory.binding(emergencyThreadId))!;
+        expect(resumed).toMatchObject({ state: "active", factory_task_id: emergencyId });
+        expect(resumed.lease_id).not.toBe(first.lease_id);
+        expect(yield* Authority.sessionVariables(resumed, neighborUrl)).toMatchObject({
+          FACTORY_TASK_ID: emergencyId,
+          FACTORY_LEASE_ID: resumed.lease_id,
+          FACTORY_FENCING_TOKEN: String(resumed.fencing_token),
+          FACTORY_ATTEMPT: String(resumed.attempt_num),
+        });
+        const active = yield* operatorClient.inspectTask(emergencyId, "full");
+        expect(active.state).toBe("running");
+        expect(active.turns.at(-1)).toMatchObject({
+          role: "emergency",
+          turn_seq: 2,
+          state: "active",
+          thread_id: emergencyThreadId,
+        });
+
+        // The repair keeps its own lease, and Factory still honours it.
+        expect((yield* operatorClient.inspectTask(repairId, "summary")).state).toBe("running");
+        expect(
+          (yield* workerClient.validate(repairBinding.lease_id, factory.fence(repairBinding)))
+            .ownership,
+        ).toBe("owned");
+
+        const ended = yield* tools.endTurn(emergencyThreadId, {
+          ending: "done",
+          outcome: "completed",
+        });
+        expect(ended).toMatchObject({ ending: "done", task: { id: emergencyId, state: "done" } });
+      }).pipe(Effect.provide(runtimeLayer)),
   );
 }
