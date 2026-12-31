@@ -46,7 +46,6 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { useFactoryUiVariant } from "../../hooks/useFactoryUiVariant";
 import { queuePinLabel, type useFactoryLineup } from "../../hooks/useFactoryRoster";
 import { useProjects } from "../../state/entities";
 import { focusEnvironment } from "../../state/focus";
@@ -60,11 +59,9 @@ import { toastManager } from "../ui/toast";
 import { cn, randomUUID } from "../../lib/utils";
 import { incidentTheme } from "../watch/incidentLook";
 import { TaskAgentGraph } from "./AgentGraph";
-import { FactoryProgress, OwnershipPill, Phase, TaskIcon, OwnerPill } from "./GraphPrimitives";
-import { AstraAgentGraph } from "./astra/variants/AstraAgentGraph";
+import { FactoryProgress, Phase, TaskIcon, OwnerPill } from "./GraphPrimitives";
 import { autonomyOf, ownership } from "./astra/factory";
 import {
-  AutonomyToggle,
   FactoryMeta,
   NeedsYouCard,
   NewTurnButton,
@@ -652,7 +649,6 @@ export function TaskInspector({
   const done = taskBand(node) === "completed";
   const parked = node.triageState === "parked";
   const leverage = leverageLabel(node, index, m);
-  const astra = useFactoryUiVariant() === "astra";
   const factory = linkedFactoryProgress(node, index);
   const dependencies = taskBlockers(node, index, nesting);
   const blockers = dependencies.length;
@@ -800,15 +796,7 @@ export function TaskInspector({
         </div>
         {domain === "factory" ? (
           <div className="space-y-3">
-            {owner ? null : astra ? (
-              <div className="flex">
-                {canSetAutonomy ? (
-                  <AutonomyToggle node={node} commands={commands} />
-                ) : (
-                  <OwnershipPill owner={owned} />
-                )}
-              </div>
-            ) : (
+            {owner ? null : (
               <OwnerPanel node={node} owner={owned} commands={commands} editable={canSetAutonomy} />
             )}
             {node.state ? (
@@ -832,16 +820,7 @@ export function TaskInspector({
             onOpenChat={chat ? () => void openTurnChat(node, commands, onOpen) : undefined}
           />
         )}
-        {hasAgents && astra ? (
-          <AstraAgentGraph
-            task={node}
-            environmentId={environmentId}
-            index={index}
-            hasReleasePanel
-            onOpen={onOpen}
-            onPick={onPick}
-          />
-        ) : hasAgents ? (
+        {hasAgents ? (
           <Section label={gt`Agents`}>
             <TaskAgentGraph
               dense

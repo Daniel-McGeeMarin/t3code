@@ -190,16 +190,11 @@ function focusFootersEqual(
 export type FactoryRosterAction = "add" | "remove" | "unlock";
 
 export interface FactoryRowState {
-  /** Only the Astra design lists the queue. */
-  readonly shelf: "lineup" | "blocked" | "queue";
+  readonly shelf: "lineup" | "blocked";
   /** The linked task is finished. In the lineup the row waits to be unlocked. */
   readonly taskDone: boolean;
   /** The user locked this member in, so finishing its chat has to release the slot too. */
   readonly locked: boolean;
-  /** Pinned to the top of the queue, by hand or by a Check-In promotion. */
-  readonly queuePinned: boolean;
-  /** The pin comes from Check-In, so unpinning clears it there as well. */
-  readonly queuePromoted: boolean;
 }
 
 function factoryRowStatesEqual(a: FactoryRowState | undefined, b: FactoryRowState | undefined) {
@@ -209,9 +204,7 @@ function factoryRowStatesEqual(a: FactoryRowState | undefined, b: FactoryRowStat
       b !== undefined &&
       a.shelf === b.shelf &&
       a.taskDone === b.taskDone &&
-      a.locked === b.locked &&
-      a.queuePinned === b.queuePinned &&
-      a.queuePromoted === b.queuePromoted)
+      a.locked === b.locked)
   );
 }
 
@@ -227,12 +220,7 @@ export const defaultFactoryHistoryExpansion: FactoryHistoryExpansion = {
 
 export interface ThreadListLayout extends SharedThreadListLayout {
   readonly focus?:
-    | {
-        view: FocusView;
-        expanded: FocusExpansion;
-        history: FactoryHistoryExpansion;
-        queueShelf?: boolean;
-      }
+    | { view: FocusView; expanded: FocusExpansion; history: FactoryHistoryExpansion }
     | undefined;
   readonly items: ThreadListItem[];
 }
@@ -258,7 +246,6 @@ export interface FocusListItem {
   readonly expanded: FocusExpansion;
   /** On the item so a recycled cell redraws when either shelf opens or closes. */
   readonly history: FactoryHistoryExpansion;
-  readonly queueShelf: boolean;
 }
 
 /** The Chats list's ready personal tasks and goals: a header, its rows, and a "Show more" row. */
@@ -291,8 +278,7 @@ export function threadListRowsAreEqual(
         previous.key === item.key &&
         previous.view === item.view &&
         previous.expanded === item.expanded &&
-        previous.history === item.history &&
-        previous.queueShelf === item.queueShelf
+        previous.history === item.history
       );
     case "list-personal":
       return (
@@ -339,7 +325,7 @@ export function buildThreadListRowItems(
     return personal.length ? [...personal, ...rows] : rows;
   }
   const threadItems = buildSharedRows({ ...input, pendingTasks: [] });
-  const { view, expanded, history, queueShelf = false } = input.focus;
+  const { view, expanded, history } = input.focus;
   const row = (kind: FocusListItem["kind"]): FocusListItem => ({
     type: "list-focus",
     key: "focus-" + kind,
@@ -347,7 +333,6 @@ export function buildThreadListRowItems(
     view,
     expanded,
     history,
-    queueShelf,
   });
   // The Factory Manager slot leads the lineup, and stays when the lineup is clear.
   const result: ThreadListRowItem[] = view.empty
@@ -358,7 +343,7 @@ export function buildThreadListRowItems(
       ? [row("watch"), row("manager")]
       : [row("manager")];
   let index = 0;
-  for (const lane of view.empty ? [] : queueShelf ? lanesWithQueue : factoryLanes) {
+  for (const lane of view.empty ? [] : factoryLanes) {
     // Nothing asks for you and nothing waits: the shelf would be a header over no rows.
     if (lane !== "now" && !view.shelves[lane].rows.length && view.shelves[lane].status === "live")
       continue;
@@ -389,7 +374,7 @@ export function buildThreadListRowItems(
     if (lane === "blocked" && expanded.blocked && view.extraBlocked.length)
       result.push(row("extraBlocked"));
   }
-  if (!view.empty && !queueShelf) result.push(row("elsewhere"));
+  if (!view.empty) result.push(row("elsewhere"));
   if (view.signIn.length || view.retry.length) result.push(row("actions"));
   // The two history shelves always close the list. Each draws its own rows when opened.
   result.push(row("lineupHistory"), row("factoryLogs"));
@@ -412,8 +397,6 @@ function personalTaskListItems(section: PersonalTaskSection | undefined): Person
 
 /** The shelves listed here, top to bottom. Queued work is the Factory's to order, so it is one line. */
 const factoryLanes = ["blocked", "now"] as const satisfies readonly FocusLane[];
-/** The Astra design lists what would take the next slot as a shelf of its own. */
-const lanesWithQueue = [...factoryLanes, "waiting"] as const satisfies readonly FocusLane[];
 
 export function buildThreadListItems(
   input: Parameters<typeof buildSharedItems>[0] & {
@@ -425,7 +408,6 @@ export function buildThreadListItems(
           readonly allThreads?: readonly EnvironmentThreadShell[];
           readonly roster?: FactoryRosterSettings;
           readonly history?: FactoryHistoryExpansion;
-          readonly queueShelf?: boolean;
         }
       | undefined;
     readonly scopedProjects?: readonly FocusScopedProject[] | null;
@@ -438,7 +420,7 @@ export function buildThreadListItems(
     : null;
 
   const partition = partitionThreadList({ ...input, scopedProjectKeys });
-  const { servers, expanded, queueShelf = false } = input.focus;
+  const { servers, expanded } = input.focus;
   const view = selectFocus({
     servers,
     threads: partition.searchableThreads,
@@ -453,13 +435,8 @@ export function buildThreadListItems(
   const open = rosterHasOpenSlot(view.roster);
   const snoozed = new Set(partition.snoozedThreads);
   return {
-    focus: {
-      view,
-      expanded,
-      history: input.focus.history ?? defaultFactoryHistoryExpansion,
-      queueShelf,
-    },
-    items: (queueShelf ? lanesWithQueue : factoryLanes).flatMap((lane) => {
+    focus: { view, expanded, history: input.focus.history ?? defaultFactoryHistoryExpansion },
+    items: factoryLanes.flatMap((lane) => {
       // Tasks waiting to start are list items of their own, see buildThreadListRowItems.
       const rows = visibleFocusRows(view, lane, expanded).filter(isFocusThreadRow);
       return rows.map((row, index): ThreadListItem => {
@@ -489,11 +466,9 @@ export function buildThreadListItems(
           rosterKey: row.rosterKey,
           rosterAction: row.inRoster ? (taskDone ? "unlock" : "remove") : open ? "add" : undefined,
           factory: {
-            shelf: row.inRoster ? "lineup" : lane === "blocked" ? "blocked" : "queue",
+            shelf: row.inRoster ? "lineup" : "blocked",
             taskDone,
             locked: row.inRoster,
-            queuePinned: !row.inRoster && row.queuePinned === true,
-            queuePromoted: !row.inRoster && Boolean(row.queueTopAt),
           },
           focusFooter,
           countdown: taskDone

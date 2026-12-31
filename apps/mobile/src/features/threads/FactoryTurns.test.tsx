@@ -3,10 +3,10 @@ import { RegistryContext } from "@effect/atom-react";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 
-const { Slot, addToLineup, design, graph, navigate, openLink, servers, sheetSubmit, shells } =
-  vi.hoisted(() => ({
+const { Slot, addToLineup, graph, navigate, openLink, servers, sheetSubmit, shells } = vi.hoisted(
+  () => ({
     Slot: ({
       children,
       onPress,
@@ -26,14 +26,14 @@ const { Slot, addToLineup, design, graph, navigate, openLink, servers, sheetSubm
         <div>{children}</div>
       ),
     addToLineup: vi.fn(),
-    design: { current: "hybrid" },
     graph: { current: null as object | null },
     navigate: vi.fn(),
     openLink: vi.fn(async () => true),
     servers: { current: [] as readonly object[] },
     sheetSubmit: vi.fn(async () => true),
     shells: { current: [] as readonly object[] },
-  }));
+  }),
+);
 
 vi.mock("react-native", () => ({
   Pressable: Slot,
@@ -117,24 +117,10 @@ vi.mock("../../state/query", () => ({
     refresh: vi.fn(),
   }),
 }));
-vi.mock("../../state/preferences", async () => {
-  const Atom = await import("effect/reactivity/Atom");
-  return { factoryUiVariantAtom: Atom.make(() => design.current) };
-});
-vi.mock("../../state/linkedThread", () => ({
-  useLinkedThreadReach: () => ({ ownConnection: null, isLinked: () => false }),
-}));
 vi.mock("../../state/threads", async () => {
   const Atom = await import("effect/reactivity/Atom");
   const agents = Atom.make(() => shells.current);
-  const { initial } = await import("effect/reactivity/AsyncResult");
-  const none = Atom.make(null);
-  const loading = Atom.make(initial());
-  return {
-    environmentThreadShells: { descendantSubagentsAtom: () => agents },
-    environmentThreadDetails: { subagentsSourceAtom: () => none },
-    threadFamilies: { mountAtom: () => none, familyAtom: () => loading },
-  };
+  return { environmentThreadShells: { descendantSubagentsAtom: () => agents } };
 });
 vi.mock("./useFactoryAction", () => ({
   useFactoryAction: () => ({ readOnly: false, busy: false, submit: sheetSubmit }),
@@ -150,10 +136,7 @@ vi.mock("./useFactoryRoster", () => ({
     remove: vi.fn(),
   }),
 }));
-vi.mock("./useOpenLinkedThread", () => ({
-  useOpenLinkedThread: () => vi.fn(),
-  useOpenLinkedThreadRead: () => vi.fn(),
-}));
+vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThread: () => vi.fn() }));
 vi.mock("./use-visible-second-clock", () => ({
   useVisibleSecondClock: () => Date.parse("2026-12-20T12:14:00.000Z"),
 }));
@@ -163,10 +146,6 @@ import type { FactoryRun } from "./factoryRun";
 import { FactoryTaskDetails, FactoryTaskSheet } from "./FactoryTurns";
 
 type Details = ComponentProps<typeof FactoryTaskDetails>;
-
-afterEach(() => {
-  design.current = "hybrid";
-});
 
 function renderDetails(submit: Details["submit"], patch: object = {}) {
   const task = {
@@ -184,17 +163,14 @@ function renderDetails(submit: Details["submit"], patch: object = {}) {
   const onOpen = vi.fn();
   act(() =>
     root.render(
-      // A registry of its own, so no render reads the design or the agents an earlier one cached.
-      <RegistryContext.Provider value={AtomRegistry.make()}>
-        <FactoryTaskDetails
-          task={task}
-          environmentId={"environment" as Details["environmentId"]}
-          readOnly={false}
-          busy={false}
-          submit={submit}
-          onOpen={onOpen}
-        />
-      </RegistryContext.Provider>,
+      <FactoryTaskDetails
+        task={task}
+        environmentId={"environment" as Details["environmentId"]}
+        readOnly={false}
+        busy={false}
+        submit={submit}
+        onOpen={onOpen}
+      />,
     ),
   );
   return { container, root, onOpen };
@@ -337,44 +313,6 @@ const turn = (id: string, turnSeq: number, patch: object) => ({
   startedAt: "2026-12-20T12:00:00.000Z",
   endedAt: "2026-12-20T12:05:00.000Z",
   ...patch,
-});
-
-it("draws the same task in each design, and hands it over from any of them", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const task = {
-    id: "task-101",
-    title: "Retry failed webhooks",
-    state: "running",
-    autonomy: "auto",
-    turns: [
-      turn("plan", 1, {}),
-      turn("build", 2, { role: "execute", state: "active", ending: null, endedAt: null }),
-    ],
-  };
-  // The Opus panel says who runs it in a sentence, Hybrid keeps only the switch, Astra names each turn.
-  for (const [variant, shown, absent] of [
-    ["hybrid", "Building the change", "Runs without you"],
-    ["opus", "Runs without you", "Implementing changes"],
-    ["astra", "Implementing changes", "Building the change"],
-  ] as const) {
-    design.current = variant;
-    const submit = vi.fn(async () => true) as Details["submit"];
-    const { container, root } = renderDetails(submit, task);
-    try {
-      expect(container.textContent).toContain(shown);
-      expect(container.textContent).not.toContain(absent);
-      await act(async () => button(container, "Human").click());
-      expect(submit).toHaveBeenCalledWith({
-        environmentId: "environment",
-        taskId: "task-101",
-        action: "set_autonomy",
-        autonomy: "human",
-      });
-    } finally {
-      act(() => root.unmount());
-    }
-  }
-  vi.unstubAllGlobals();
 });
 
 it("draws the turns, the live agent with its brief, its sub-agents and the pull request", async () => {

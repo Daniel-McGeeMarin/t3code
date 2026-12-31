@@ -420,11 +420,12 @@ it.each(["chatgpt", "openai"])(
   },
 );
 
-it("keeps the Factory design, and falls back to Hybrid for one this build does not have", () => {
-  expect(decodeClientSettings({}).factoryUiVariant).toBe("hybrid");
-  const saved = encodeClientSettings(decodeClientSettings({ factoryUiVariant: "astra" }));
-  expect(decodeClientSettings(saved).factoryUiVariant).toBe("astra");
-  expect(
-    decodeClientSettings({ factoryUiVariant: "retired", diffColorScheme: "red-green" }),
-  ).toMatchObject({ factoryUiVariant: "hybrid", diffColorScheme: "red-green" });
-});
+it.each(["hybrid", "opus", "astra", 7])(
+  "drops the retired Factory design %s without resetting other preferences",
+  (factoryUiVariant) => {
+    const settings = decodeClientSettings({ factoryUiVariant, diffColorScheme: "red-green" });
+    expect(settings).toEqual(decodeClientSettings({ diffColorScheme: "red-green" }));
+    expect(settings.diffColorScheme).toBe("red-green");
+    expect(settings).not.toHaveProperty("factoryUiVariant");
+  },
+);

@@ -5,7 +5,6 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { taskNeighbors } from "@t3tools/client-runtime/state/factory-agent-graph";
 import {
-  deliveryPrLink,
   findIncidentForTaskOrThread,
   incidentChatForThread,
   incidentContextChatLinks,
@@ -92,7 +91,7 @@ export function useThreadFactoryTask(threadRef: ScopedThreadRef) {
   };
 }
 
-/** Everything a design needs to draw the task card, and every press on it. Null for a chat outside the Factory. */
+/** Everything the task card draws, and every press on it. Null for a chat outside the Factory. */
 export function useFactoryCard(threadRef: ScopedThreadRef) {
   const navigate = useNavigate();
   const router = useRouter();
@@ -151,7 +150,6 @@ export function useFactoryCard(threadRef: ScopedThreadRef) {
   const links = node
     ? taskNeighbors(node, (id) => allNodes.find((entry) => entry.id === id))
     : { upstream: [], downstream: [] };
-  const pr = factoryTask ? deliveryPrLink(factoryTask) : null;
   const phase = incident
     ? incidentLivePhase(incident.incident)
     : factoryTask?.isEmergency
@@ -199,10 +197,8 @@ export function useFactoryCard(threadRef: ScopedThreadRef) {
     threadRef,
     commands,
     lineup,
-    link,
     nodeId,
     graphEnvId,
-    graph,
     node,
     task,
     factoryTask,
@@ -211,7 +207,6 @@ export function useFactoryCard(threadRef: ScopedThreadRef) {
     personal,
     locked,
     links,
-    pr,
     servers,
     incident,
     emergencyDisplay,
@@ -232,7 +227,7 @@ export function useFactoryCard(threadRef: ScopedThreadRef) {
   };
 }
 export type FactoryCard = NonNullable<ReturnType<typeof useFactoryCard>>;
-/** What every design's card takes: the task, and the Regenerate button the chat offers when it can. */
+/** What the card takes: the task, and the Regenerate button the chat offers when it can. */
 export interface FactoryCardProps {
   readonly card: FactoryCard;
   readonly regenerateButton?: ReactNode;
@@ -299,7 +294,7 @@ export function SubtaskCount({ card }: { card: FactoryCard }) {
   ) : null;
 }
 
-/** The lineup seat and Done, then whatever else a design puts in the row. */
+/** The lineup seat and Done, then whatever else the card puts in the row. */
 export function FactoryCardActions({
   card,
   disabled = false,

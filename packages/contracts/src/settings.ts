@@ -496,27 +496,7 @@ const SavedTelemetryTier = Schema.Unknown.pipe(
   Schema.withDecodingDefault(Effect.succeed(DEFAULT_TELEMETRY_TIER)),
 );
 
-/** Which of the three Factory designs a client draws. They share one data and command layer. */
-export const FactoryUiVariant = Schema.Literals(["hybrid", "opus", "astra"]);
-export type FactoryUiVariant = typeof FactoryUiVariant.Type;
-export const isFactoryUiVariant = Schema.is(FactoryUiVariant);
-export const DEFAULT_FACTORY_UI_VARIANT: FactoryUiVariant = "hybrid";
-
-/** A design this build no longer ships reads as the default, so one stale pick cannot void every saved setting. */
-const SavedFactoryUiVariant = Schema.Unknown.pipe(
-  Schema.decodeTo(
-    FactoryUiVariant,
-    SchemaTransformation.transform({
-      decode: (value): FactoryUiVariant =>
-        isFactoryUiVariant(value) ? value : DEFAULT_FACTORY_UI_VARIANT,
-      encode: (variant) => variant,
-    }),
-  ),
-  Schema.withDecodingDefault(Effect.succeed(DEFAULT_FACTORY_UI_VARIANT)),
-);
-
 export const ClientSettingsSchema = Schema.Struct({
-  factoryUiVariant: SavedFactoryUiVariant,
   notificationMode: NotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
   ),

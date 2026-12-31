@@ -130,27 +130,6 @@ function Warnings({
   );
 }
 
-function Stat({
-  count,
-  word,
-  tone,
-  fold,
-}: {
-  count: number;
-  word: string;
-  /** Applied only above zero, so an all-clear strip stays one quiet line. */
-  tone: string;
-  /** Hides the word once the bar is too narrow for it. The count stays. */
-  fold?: string;
-}) {
-  return (
-    <span data-factory-stat={word} className={cn("whitespace-nowrap", count > 0 && tone)}>
-      <span className="font-medium tabular-nums">{count}</span>
-      <span className={fold}> {word}</span>
-    </span>
-  );
-}
-
 /** The outline the lineup and the Factory's health share in the graph's top bar. */
 export const barChip =
   "flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-(--control-radius) border border-border bg-card/80 px-2.5 text-xs whitespace-nowrap text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-popup-open:bg-accent";
@@ -165,11 +144,8 @@ export function FactoryStrip({
   index,
   onPick,
   onEscalated,
-  compact = false,
 }: {
   stats: FactoryStats;
-  /** The word and the level alone, where the page already shows the counts. */
-  compact?: boolean;
   index: GraphIndex;
   onPick: (id: string) => void;
   /** Narrows the graph to the escalated tasks. */
@@ -178,7 +154,6 @@ export function FactoryStrip({
   const [open, setOpen] = useState(false);
   const { running, queued, escalated, shipped, unlaunchable, warnings } = stats;
   const live = stats.source === "factory";
-  const stuck = (unlaunchable ?? 0) > 0;
   const { level } = stats;
   const summary = [
     `${running} running`,
@@ -186,13 +161,6 @@ export function FactoryStrip({
     `${escalated} escalated`,
     ...(unlaunchable === null ? [] : [`${unlaunchable} unlaunchable`]),
   ].join(", ");
-  const sep = (
-    <span aria-hidden className="text-muted-foreground/60">
-      ·
-    </span>
-  );
-  // A stuck count needs its word, so the two beside it give theirs up sooner.
-  const fold = stuck ? "@max-6xl/bar:sr-only" : "@max-4xl/bar:sr-only";
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -218,32 +186,7 @@ export function FactoryStrip({
             />
           )}
         </span>
-        <span
-          className={cn(
-            "font-medium text-foreground",
-            compact ? "in-data-[factory-ui=hybrid]:@max-7xl/bar:sr-only" : "@max-6xl/bar:sr-only",
-          )}
-        >
-          {compact ? "Health" : "Auto"}
-        </span>
-        {compact ? null : (
-          <>
-            <Stat count={running} word="running" tone="text-(--incident-live)" fold={fold} />
-            {sep}
-            <Stat count={queued} word="queued" tone="text-foreground" fold={fold} />
-            {unlaunchable === null ? null : (
-              // An all-clear zero is the first thing a narrow bar drops.
-              <span className={cn("flex items-center gap-1.5", !stuck && "@max-6xl/bar:hidden")}>
-                {sep}
-                <Stat
-                  count={unlaunchable}
-                  word="unlaunchable"
-                  tone="font-semibold text-destructive-foreground"
-                />
-              </span>
-            )}
-          </>
-        )}
+        <span className="font-medium text-foreground @max-7xl/bar:sr-only">Health</span>
       </PopoverTrigger>
       <PopoverPopup align="end" width="lg" aria-label="Factory health">
         <div data-factory-health="" className="space-y-4 text-xs">

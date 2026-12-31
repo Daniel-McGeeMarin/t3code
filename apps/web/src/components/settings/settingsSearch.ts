@@ -1388,12 +1388,6 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "factory-ui-design",
-    title: msg("Factory UI design"),
-    to: "/settings/factory",
-    searchTerms: [msg("factory ui variant layout look hybrid opus astra switch war room")],
-  },
-  {
     id: "factory-agents",
     title: msg("Factory agents"),
     to: "/settings/factory",

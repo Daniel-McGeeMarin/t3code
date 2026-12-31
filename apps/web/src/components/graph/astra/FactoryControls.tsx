@@ -116,13 +116,11 @@ export function OwnerPanel({
   owner,
   commands,
   editable = true,
-  dense = false,
 }: {
   node: OwnedTask;
   owner: Ownership;
   commands: GraphCommands;
   editable?: boolean;
-  dense?: boolean;
 }) {
   const { title, icon: Icon, tone } = ownerCopy[owner];
   const auto = autonomyOf(node) === "auto";
@@ -154,7 +152,7 @@ export function OwnerPanel({
           <p className="truncate text-xs/4 font-semibold">{title}</p>
           <p className="text-2xs/4 text-secondary-label @max-2xs/owner:sr-only">{body}</p>
         </div>
-        {editable ? <AutonomyToggle node={node} commands={commands} dense={dense} /> : null}
+        {editable ? <AutonomyToggle node={node} commands={commands} /> : null}
       </div>
     </section>
   );

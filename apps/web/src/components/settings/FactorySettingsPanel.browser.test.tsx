@@ -11,8 +11,7 @@ import { userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 import { act, render } from "../../../test/render";
-import { getClientSettings } from "../../hooks/useSettings";
-import { FactoryDesignSection, FactorySettingsView } from "./FactorySettingsPanel";
+import { FactorySettingsView } from "./FactorySettingsPanel";
 import type { FactoryProviderQuickAction } from "./FactorySettingsPanel.logic";
 
 const provider = (id: string, driver: string, model: string): ServerProvider => ({
@@ -288,16 +287,4 @@ it("acts on a provider through the Factory and not at all from a read-only conne
   await expect
     .element(screen.getByRole("switch", { name: "Fall back to normal speed" }))
     .toBeDisabled();
-});
-
-it("offers the three Factory designs and keeps the pick on this client", async () => {
-  await using screen = await render(<FactoryDesignSection />);
-  const design = (name: string) => screen.getByRole("radio", { name });
-  await expect.element(design("Hybrid")).toBeChecked();
-  await userEvent.click(screen.getByText("Astra 6.3"));
-  await expect.element(design("Astra 6.3")).toBeChecked();
-  await expect.element(design("Hybrid")).not.toBeChecked();
-  expect(getClientSettings().factoryUiVariant).toBe("astra");
-  await userEvent.click(design("Hybrid"));
-  await expect.poll(() => getClientSettings().factoryUiVariant).toBe("hybrid");
 });

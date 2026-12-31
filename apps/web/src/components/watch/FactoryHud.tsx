@@ -481,14 +481,15 @@ const childIcon = {
 /** One agent working the outage beside the lead, a press away from its own chat. */
 function ChildChat({
   child,
-  // Only an outage's fix moves through stages. Its other roles would just repeat their name.
-  showStage = child.kind === "active_fix" || child.kind === "fix",
+  showStage: showStageProp,
   onOpen,
 }: {
   child: IncidentChildChat;
   showStage?: boolean;
   onOpen: () => void;
 }) {
+  // Only an outage's fix moves through stages. Its other roles would just repeat their name.
+  const showStage = showStageProp ?? (child.kind === "active_fix" || child.kind === "fix");
   const step = showStage ? `${child.roleLabel} · ${child.stageLabel}` : child.roleLabel;
   const number = child.prNumber === null ? "" : `#${child.prNumber} `;
   const Icon = childIcon[child.kind];

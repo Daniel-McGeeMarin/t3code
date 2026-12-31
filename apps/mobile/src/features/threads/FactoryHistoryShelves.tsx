@@ -285,7 +285,6 @@ export function LineupHistoryList({
   pane,
   onOpenThread,
   onOpenTask,
-  limit,
   spelledOut = false,
   renderReopen,
 }: LineupHistoryProps & {
@@ -294,8 +293,6 @@ export function LineupHistoryList({
   spelledOut?: boolean;
   /** Under a finished task, which only a new turn brings back. */
   renderReopen?: (row: FocusLineupHistoryRow) => ReactNode;
-  /** Shows only the latest few. A summary has no search, so it starts from the full list. */
-  limit?: number | undefined;
   onOpenTask?: (nodeId: string) => void;
 }) {
   const open = useOpenDestination(onOpenThread, onOpenTask);
@@ -303,12 +300,8 @@ export function LineupHistoryList({
   const pending = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ nodeId: string; message: string } | null>(null);
-  const searchable =
-    limit === undefined && rows.length > (spelledOut ? 0 : HISTORY_FILTER_THRESHOLD);
-  const shown = searchLineupHistory(rows, searchable ? filter : "", useNowMinuteMs()).slice(
-    0,
-    limit,
-  );
+  const searchable = rows.length > (spelledOut ? 0 : HISTORY_FILTER_THRESHOLD);
+  const shown = searchLineupHistory(rows, searchable ? filter : "", useNowMinuteMs());
   const readd = async (row: FocusLineupHistoryRow) => {
     // A second tap lands before the first one's state has drawn.
     if (pending.current) return;

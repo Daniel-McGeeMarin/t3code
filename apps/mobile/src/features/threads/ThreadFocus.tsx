@@ -58,7 +58,6 @@ import { FactoryManagerSlot } from "./FactoryManagerSlot";
 import { FactoryTaskSheet, TurnProgress } from "./FactoryTurns";
 import { TaskRing } from "./ThreadRing";
 import type { FactoryRun } from "./factoryRun";
-import { factoryUiVariantAtom } from "../../state/preferences";
 import { useEmergencyThreadDisplay } from "./useEmergencyThreadTitle";
 import { useFactoryRun } from "./useFactoryRun";
 import { useFactoryManager } from "./useFactoryManager";
@@ -72,19 +71,9 @@ import { ThreadShelfButton } from "./thread-list-items";
 import {
   defaultFactoryHistoryExpansion,
   type FactoryRosterAction,
-  type FactoryRowState,
   type FocusListItem,
   type PersonalTaskListItem,
 } from "./threadList";
-
-/** A queued row's pin, and where to clear a Check-In promotion that put it there. */
-interface QueuePin {
-  readonly rosterKey: string;
-  readonly pinned: boolean;
-  readonly promoted: boolean;
-  readonly environmentId: EnvironmentId;
-  readonly revision?: number | string | null;
-}
 
 /** Mitigated incidents can wait for days. The list shows a few, the War Room shows all. */
 const MITIGATED_PREVIEW_COUNT = 3;
@@ -139,20 +128,6 @@ export function useThreadFocus(
   const openThread = openThreadKey ? parseScopedThreadKey(openThreadKey) : null;
   // An emergency's fix or audit can be another chat's child, and must not light up as its parent.
   const emergencyOpen = useEmergencyThreadDisplay(openThread) !== null;
-  const queueShelf = useAtomValue(factoryUiVariantAtom) === "astra";
-  /** Pins a queued row to the top, or clears its pin and any Check-In promotion behind it. */
-  const toggleQueuePin = (pin: QueuePin) => {
-    if (!pin.pinned) return lineup.pinToQueue(pin.rosterKey);
-    void lineup.unpinFromQueue(
-      pin.rosterKey,
-      pin.promoted
-        ? {
-            environmentId: pin.environmentId,
-            ...(typeof pin.revision === "number" ? { expectedRevision: pin.revision } : {}),
-          }
-        : undefined,
-    );
-  };
   return {
     available,
     environmentId: graphEnvironmentId,
@@ -168,7 +143,6 @@ export function useThreadFocus(
           allThreads,
           roster: lineup.settings,
           history,
-          queueShelf,
         }
       : undefined,
     lineup,
@@ -191,15 +165,6 @@ export function useThreadFocus(
     /** Unlocking a finished member is a removal: its task moves on to Lineup history. */
     changeRoster: (key: string, action: FactoryRosterAction) =>
       action === "add" ? lineup.add(key) : lineup.remove(key),
-    toggleQueuePin,
-    /** The same pin, for a queued chat's row. */
-    pinQueueRow: (thread: EnvironmentThreadShell, key: string, factory: FactoryRowState) =>
-      toggleQueuePin({
-        rosterKey: key,
-        pinned: factory.queuePinned,
-        promoted: factory.queuePromoted,
-        environmentId: thread.environmentId,
-      }),
     toggleHistory: () =>
       setHistory((previous) => ({ ...previous, lineupHistory: !previous.lineupHistory })),
     toggleLogs: () =>
@@ -388,11 +353,6 @@ export function ThreadFocusShelf({
           item.task.inRoster ? "remove" : rosterHasOpenSlot(view.roster) ? "add" : undefined
         }
         onRosterAction={focus.changeRoster}
-        onQueuePin={
-          !item.queueShelf || item.task.inRoster || item.task.badgeKind === "needs_you"
-            ? undefined
-            : focus.toggleQueuePin
-        }
       />
     ) : null;
   if (kind === "emptySlot") {
@@ -498,7 +458,7 @@ export function ThreadFocusShelf({
   const label = {
     blocked: gt`Needs you`,
     now: gt`Lineup`,
-    waiting: gt`Next in lineup`,
+    waiting: gt`Queue`,
     working: gt`Bench`,
   }[kind];
   const canFill =
@@ -563,8 +523,6 @@ export function ThreadFocusShelf({
             onResize={focus.lineup.resize}
           />
         </View>
-      ) : kind === "waiting" ? (
-        <View className="ms-3">{header}</View>
       ) : (
         header
       )}
@@ -816,15 +774,12 @@ function MobileTask({
   actions,
   rosterAction,
   onRosterAction,
-  onQueuePin,
 }: {
   row: FocusTaskRow;
   pane: "screen" | "sidebar";
   actions: TaskActions;
   rosterAction?: "add" | "remove" | undefined;
   onRosterAction?: (key: string, action: "add" | "remove") => void;
-  /** Set on a queued task: pins it to the top of the queue, or unpins it. */
-  onQueuePin?: ((pin: QueuePin) => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -938,30 +893,6 @@ function MobileTask({
             </View>
           </Pressable>
         )}
-        {onQueuePin && actions.canOperate(environmentId) ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={row.queuePinned ? gt`Unpin suggestion` : gt`Pin next in lineup`}
-            accessibilityHint={name}
-            accessibilityState={{ selected: row.queuePinned === true }}
-            className="min-h-[44px] w-9 items-center justify-center active:opacity-60"
-            onPress={() =>
-              onQueuePin({
-                rosterKey: row.rosterKey,
-                pinned: row.queuePinned === true,
-                promoted: Boolean(row.queueTopAt),
-                environmentId,
-                revision: row.revision,
-              })
-            }
-          >
-            <SymbolView
-              name="pin"
-              size={14}
-              tintColorClassName={row.queuePinned ? "accent-primary" : "accent-foreground-muted"}
-            />
-          </Pressable>
-        ) : null}
         {rosterAction && onRosterAction ? (
           <Pressable
             accessibilityRole="button"

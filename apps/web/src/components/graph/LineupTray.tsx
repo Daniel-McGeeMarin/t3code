@@ -291,13 +291,8 @@ export function LineupTray({ graph, flow, add }: LineupProps) {
         }
       >
         {/* Where the bar has no room for the word, an icon keeps the bare count from reading as a riddle. */}
-        <ListOrderedIcon
-          aria-hidden
-          className="hidden size-3.5 @max-4xl/bar:block in-data-[factory-ui=hybrid]:@max-7xl/bar:block"
-        />
-        <span className="font-medium text-foreground @max-4xl/bar:sr-only in-data-[factory-ui=hybrid]:@max-7xl/bar:sr-only">
-          Lineup
-        </span>
+        <ListOrderedIcon aria-hidden className="hidden size-3.5 @max-7xl/bar:block" />
+        <span className="font-medium text-foreground @max-7xl/bar:sr-only">Lineup</span>
         <span className="tabular-nums">
           {roster.filled}/{roster.size}
         </span>

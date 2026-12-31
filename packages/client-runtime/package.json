@@ -311,7 +311,6 @@
     "./state/factory-agent-graph": "./src/state/factoryAgentGraph.ts",
     "./state/factory-board": "./src/state/factoryBoard.ts",
     "./state/factory-overview": "./src/state/factoryOverview.ts",
-    "./state/factory-ui-variant": "./src/state/factoryUiVariant.ts",
     "./state/focus": "./src/state/focus.ts",
     "./state/war-room": "./src/state/warRoom.ts",
     "./state/incident-command": "./src/state/incidentCommand.ts",

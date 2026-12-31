@@ -19,7 +19,6 @@ import { page, userEvent } from "vite-plus/test/browser";
 // The thread route loads ChatView lazily; its first transform would eat the test's timeout.
 import "~/components/ChatView";
 import { setSidebarFocus } from "~/hooks/useFocusPreference";
-import { getClientSettings, updateClientSettings } from "~/hooks/useSettings";
 import {
   answerRpc,
   dispatchedCommands,
@@ -2415,15 +2414,12 @@ it("keeps an outage on one card that opens each of its chats, and a link to an a
   await context.getByRole("button", { name: "Lead Chat" }).click();
   await onChat(lead.id);
 
-  // The task card carries the same outage in every design, and swaps between lead and fix.
-  for (const factoryUiVariant of ["hybrid", "opus", "astra"] as const) {
-    void updateClientSettings({ factoryUiVariant });
-    await context.getByRole("button", { name: "Active Fix · Deploying" }).click();
-    await onChat(repair.id);
-    await expect.element(context.getByText("Hotfixing")).toBeVisible();
-    await context.getByRole("button", { name: "Lead Chat" }).click();
-    await onChat(lead.id);
-  }
+  // The task card carries the same outage and swaps between lead and fix.
+  await context.getByRole("button", { name: "Active Fix · Deploying" }).click();
+  await onChat(repair.id);
+  await expect.element(context.getByText("Hotfixing")).toBeVisible();
+  await context.getByRole("button", { name: "Lead Chat" }).click();
+  await onChat(lead.id);
   await context.getByRole("button", { name: "War Room" }).click();
   const inRoom = () =>
     vi.waitFor(() =>
@@ -4100,7 +4096,7 @@ it("edits personal priorities against the current revision and refreshes the gra
   }
 });
 
-it("switches Factory and the sidebar between the three designs from the Factory bar", async () => {
+it("gives live agents and the lineup a page each, and leaves queued work to one sidebar line", async () => {
   const { focusApi, state } = graphApi();
   state.board = {
     ...quietBoard(),
@@ -4121,48 +4117,25 @@ it("switches Factory and the sidebar between the three designs from the Factory 
   };
   await using screen = await openFocus(268, { focusApi });
   await openGraph();
-  const sidebar = page.elementLocator(sidebarOf(screen));
   const nav = page.getByRole("group", { name: "Factory view" });
-  const factory = () => screen.container.querySelector<HTMLElement>("[data-factory-ui]")!.dataset;
-  const pick = async (name: string) => {
-    await page.getByRole("button", { name: /^Factory design/ }).click();
-    await page.getByRole("menuitemradio", { name: new RegExp(`^${name}`) }).click();
-  };
-  const elsewhere = sidebar.getByRole("button", { name: /more tasks? in Factory$/ });
-  const queue = sidebar.getByRole("button", { name: /^Next in lineup/ });
+  const view = () => screen.container.querySelector<HTMLElement>("[data-graph-view]")!.dataset;
 
   await nav.getByRole("button", { name: "Lineup & history" }).click();
+  await expect.element(page.getByRole("heading", { name: /^Next in lineup/ })).toBeVisible();
   await expect.element(page.getByRole("heading", { name: /^Lineup history/ })).toBeVisible();
-  await expect.element(elsewhere).toBeVisible();
-
-  // Opus keeps the lineup on its overview, so the page that is gone lands there.
-  await pick("Opus 5.6");
-  await vi.waitFor(() =>
-    expect(factory()).toMatchObject({ factoryUi: "opus", graphView: "overview" }),
-  );
-  await expect.element(nav.getByRole("button", { name: "Live agents" })).not.toBeInTheDocument();
-  await expect.element(elsewhere).toBeVisible();
-
-  await pick("Astra 6.3");
-  const pages = page.getByRole("navigation", { name: "Factory pages" });
   await expect
-    .element(pages.getByRole("button", { name: "Lineup & history" }))
-    .toHaveAttribute("aria-current", "page");
-  await expect.element(elsewhere).not.toBeInTheDocument();
-  await expect.element(queue).toHaveAttribute("aria-expanded", "false");
-  using _clock = afterSidebarShift();
-  await queue.click();
-  await expect
-    .element(sidebar.getByRole("button", { name: "Pin next in lineup" }).first())
+    .element(
+      page
+        .elementLocator(sidebarOf(screen))
+        .getByRole("button", { name: /more tasks? in Factory$/ }),
+    )
     .toBeVisible();
-  expect(getClientSettings().factoryUiVariant).toBe("astra");
 
-  await pick("Hybrid");
-  await expect.element(nav.getByRole("button", { name: "Live agents" })).toBeVisible();
-  await expect.element(queue).not.toBeInTheDocument();
+  await nav.getByRole("button", { name: "Live agents" }).click();
+  await vi.waitFor(() => expect(view()).toMatchObject({ graphView: "live" }));
 });
 
-it("asks a Hybrid question once: in the open task card, or above the composer when it is closed", async () => {
+it("asks a question once: in the open task card, or above the composer when it is closed", async () => {
   const { focusApi, state } = graphApi();
   state.board = {
     ...quietBoard(),
@@ -4200,6 +4173,4 @@ it("asks a Hybrid question once: in the open task card, or above the composer wh
     .first()
     .click();
   await vi.waitFor(() => expect(places()).toEqual(["card"]));
-  void updateClientSettings({ factoryUiVariant: "opus" });
-  await vi.waitFor(() => expect(places().toSorted()).toEqual(["card", "composer"]));
 });

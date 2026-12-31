@@ -57,12 +57,7 @@ vi.mock("../../state/threads", async () => {
   const none = Atom.make([]);
   return { environmentThreadShells: { descendantSubagentsAtom: () => none } };
 });
-vi.mock("../../state/preferences", async () => {
-  const Atom = await import("effect/reactivity/Atom");
-  return { factoryUiVariantAtom: Atom.make("hybrid") };
-});
 vi.mock("./FactoryTurns", () => ({ PullRequestLink: () => null, ReopenLineupTurn: () => null }));
-vi.mock("./variants/AstraMobileAgentGraph", () => ({ AstraMobileAgentGraph: () => null }));
 vi.mock("./FactoryHistoryShelves", () => ({
   LineupHistoryList: ({
     rows,
@@ -84,8 +79,6 @@ vi.mock("./use-visible-second-clock", () => ({ useVisibleSecondClock: () => 0 })
 vi.mock("./taskGraphActions", () => ({ useTaskChat: () => vi.fn() }));
 
 import { FactoryOverview } from "./FactoryOverview";
-import { AstraMobileFactoryHome } from "./variants/AstraMobileFactoryHome";
-import { HybridMobileFactory } from "./variants/HybridMobileFactory";
 
 type Props = ComponentProps<typeof FactoryOverview>;
 const environmentId = EnvironmentId.make("factory");
@@ -151,6 +144,7 @@ it("counts each slice, answers a stop in place and keeps word of the answer", as
     return act(async () =>
       root.render(
         <FactoryOverview
+          page="overview"
           data={data}
           index={graphIndex(data)}
           actions={
@@ -169,6 +163,7 @@ it("counts each slice, answers a stop in place and keeps word of the answer", as
           onSlice={onSlice}
           onReport={onReport}
           onIntake={vi.fn()}
+          onLineup={vi.fn()}
           refreshing={false}
           onRefresh={vi.fn()}
         />,
@@ -216,7 +211,7 @@ it("counts each slice, answers a stop in place and keeps word of the answer", as
   }
 });
 
-it("gives live agents and the lineup a view each in Hybrid, and Astra the same lineup", async () => {
+it("gives live agents and the lineup a view each, with the way into and back to the lineup", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   digest.current = null;
   const container = document.createElement("div");
@@ -267,10 +262,10 @@ it("gives live agents and the lineup a view each in Hybrid, and Astra the same l
     },
   } as unknown as Props["actions"];
   const shared = { data, index: graphIndex(data), actions, onSlice: vi.fn(), refreshing: false };
-  const hybrid = (page: "live" | "lineup") =>
+  const show = (page: "live" | "lineup") =>
     act(async () =>
       root.render(
-        <HybridMobileFactory
+        <FactoryOverview
           {...shared}
           page={page}
           windowHours={24}
@@ -291,32 +286,20 @@ it("gives live agents and the lineup a view each in Hybrid, and Astra the same l
         .click(),
     );
   try {
-    await hybrid("live");
+    await show("live");
     expect(container.textContent).not.toContain("Images stay under 200 MB.");
     await press("Cut image size");
     expect(container.textContent).toContain("Images stay under 200 MB.");
 
-    for (const show of [
-      () => hybrid("lineup"),
-      () =>
-        act(async () =>
-          root.render(
-            <AstraMobileFactoryHome {...shared} page="lineup" show={vi.fn()} refresh={vi.fn()} />,
-          ),
-        ),
-    ]) {
-      await show();
-      await press("+ Lineup");
-      expect(add).toHaveBeenLastCalledWith("node:task-104");
-      await press("Restore Tune cache");
-      expect(readd).toHaveBeenLastCalledWith("task-90", {
-        state: "parked",
-        revision: 3,
-        environmentId,
-      });
-      add.mockClear();
-      readd.mockClear();
-    }
+    await show("lineup");
+    await press("+ Lineup");
+    expect(add).toHaveBeenCalledExactlyOnceWith("node:task-104");
+    await press("Restore Tune cache");
+    expect(readd).toHaveBeenCalledExactlyOnceWith("task-90", {
+      state: "parked",
+      revision: 3,
+      environmentId,
+    });
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

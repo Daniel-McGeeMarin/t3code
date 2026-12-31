@@ -1560,10 +1560,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly onOpenTurn?: OpenThread;
   /** A review's overview or a waiting reason, drawn at the foot of the card. */
   readonly focusFooter?: ThreadListFocusFooter | undefined;
-  /** Pins a queued Factory row to the top of the queue, or unpins it. */
-  readonly onQueuePin?:
-    | ((thread: EnvironmentThreadShell, key: string, factory: FactoryRowState) => void)
-    | undefined;
   /** Set on a normal chat while the Factory is reachable: take the Factory Manager slot, or leave it. */
   readonly factoryManagerAction?: FactoryManagerRowAction | undefined;
   readonly onFactoryManagerAction?:
@@ -1664,7 +1660,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     onStartMultiSelect,
     onToggleMultiSelect,
     onRosterAction,
-    onQueuePin,
     onFactoryManagerAction,
     factory,
     rosterKey,
@@ -1930,9 +1925,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const handleRosterAction = useCallback(() => {
     if (rosterKey && props.rosterAction) onRosterAction?.(rosterKey, props.rosterAction);
   }, [onRosterAction, props.rosterAction, rosterKey]);
-  const handleQueuePin = useCallback(() => {
-    if (rosterKey && factory) onQueuePin?.(thread, rosterKey, factory);
-  }, [factory, onQueuePin, rosterKey, thread]);
   const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false);
   // Recycling changes identity without remounting; clear local UI directly because equality may skip the render closure.
   const rowIdentity = `${thread.environmentId}:${thread.id}`;
@@ -2055,35 +2047,24 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     [gt, props.canMoveDown, props.canMoveUp, props.pinningSupported, props.reorderSupported],
   );
   const rosterMenuAction = rosterKey && onRosterAction ? props.rosterAction : undefined;
-  const queuePinnable = factory?.shelf === "queue" && onQueuePin !== undefined;
-  const queuePinned = factory?.queuePinned === true;
   const factoryRow = factory !== undefined;
   const pinMenuItems = useMemo<MenuAction[]>(
     () =>
       factoryRow
-        ? [
-            ...(rosterMenuAction
-              ? [
-                  {
-                    id: "roster",
-                    title:
-                      rosterMenuAction === "add"
-                        ? gt`Add to lineup`
-                        : rosterMenuAction === "unlock"
-                          ? gt`Unlock from lineup`
-                          : gt`Remove from lineup`,
-                    image: rosterMenuAction === "add" ? "plus" : "xmark",
-                  },
-                ]
-              : []),
-            ...(queuePinnable
-              ? [
-                  queuePinned
-                    ? { id: "queue-pin", title: gt`Unpin suggestion`, image: "pin.slash" }
-                    : { id: "queue-pin", title: gt`Pin next in lineup`, image: "pin" },
-                ]
-              : []),
-          ]
+        ? rosterMenuAction
+          ? [
+              {
+                id: "roster",
+                title:
+                  rosterMenuAction === "add"
+                    ? gt`Add to lineup`
+                    : rosterMenuAction === "unlock"
+                      ? gt`Unlock from lineup`
+                      : gt`Remove from lineup`,
+                image: rosterMenuAction === "add" ? "plus" : "xmark",
+              },
+            ]
+          : []
         : [
             ...(props.pinningSupported
               ? [
@@ -2112,16 +2093,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
                   image: "arrow.up.circle",
                 },
           ],
-    [
-      factoryRow,
-      gt,
-      highPriorityRow,
-      props.pinningSupported,
-      queuePinnable,
-      queuePinned,
-      rosterMenuAction,
-      thread.pinnedAt,
-    ],
+    [factoryRow, gt, highPriorityRow, props.pinningSupported, rosterMenuAction, thread.pinnedAt],
   );
   const autoSettleMenuItems = useMemo<MenuAction[]>(
     () =>
@@ -2407,7 +2379,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       }
       if (nativeEvent.event === "settle") void handleSettle();
       if (nativeEvent.event === "roster") handleRosterAction();
-      if (nativeEvent.event === "queue-pin") handleQueuePin();
       if (nativeEvent.event === FACTORY_MANAGER_MENU_ID && factoryManagerAction)
         onFactoryManagerAction?.(thread, factoryManagerAction);
       if (nativeEvent.event === "unsettle") handleUnsettle();
@@ -2509,7 +2480,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       handleMoveDown,
       handleMoveUp,
       handlePin,
-      handleQueuePin,
       handleRosterAction,
       handleSetPriority,
       handleSettle,
@@ -2718,7 +2688,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
   const rosterAction = !props.selectionMode ? rosterMenuAction : undefined;
-  const showsQueuePin = queuePinnable && !props.selectionMode && canOperateThread;
   const hasTopTrailing = Boolean(
     props.hasQueuedMessages ||
     pinnedRow ||
@@ -2727,7 +2696,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     (props.taskPriority && !lineupState) ||
     badgeKind ||
     lineupDone ||
-    showsQueuePin ||
     rosterAction,
   );
   const rowControlTint = selected
@@ -2865,24 +2833,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
                   selected ? selectedThreadRowColors.iconTintClassName : "accent-warning-foreground"
                 }
               />
-            ) : null}
-            {showsQueuePin ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={queuePinned ? gt`Unpin suggestion` : gt`Pin next in lineup`}
-                accessibilityState={{ selected: queuePinned }}
-                // Slops meet halfway to the lineup control beside it, so neither steals a tap.
-                hitSlop={ROW_CONTROL_HIT_SLOP}
-                className="ml-1.5 size-6 items-center justify-center rounded-full active:opacity-60"
-                onPress={handleQueuePin}
-              >
-                <SymbolView
-                  name="pin"
-                  size={13}
-                  tintColorClassName={queuePinned && !selected ? "accent-primary" : rowControlTint}
-                  type="monochrome"
-                />
-              </Pressable>
             ) : null}
             {rosterAction === "unlock" ? (
               <Pressable

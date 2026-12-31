@@ -801,8 +801,8 @@ it("lights the Factory strip red for unlaunchable work and opens its health", as
     name: "Factory health. Auto: 3 running, 5 queued, 1 escalated, 2 unlaunchable",
   });
   await expect.element(strip).toHaveAttribute("data-factory-strip", "critical");
-  // The owner filter beside the strip already counts escalations, so the strip leaves them to its panel.
-  expect(strip.element().textContent).toBe("Auto3 running·5 queued·2 unlaunchable");
+  // The page already shows the counts, so the strip leaves them to its panel.
+  expect(strip.element().textContent).toBe("Health");
   await userEvent.click(strip);
 
   const repair = page.getByRole("meter", { name: "Repair lane in use" });

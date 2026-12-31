@@ -4,6 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
 import { factoryRegeneration } from "@t3tools/client-runtime/state/focus";
+import { taskStopKey } from "@t3tools/client-runtime/state/factory-overview";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   isAtomCommandInterrupted,
@@ -11,22 +12,39 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { RefreshCwIcon } from "lucide-react";
+import { RefreshCwIcon, WorkflowIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
-import { useFactoryUiVariant } from "../../hooks/useFactoryUiVariant";
+import { cn } from "../../lib/utils";
 import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { FactoryThreadStatus } from "../graph/astra/FactoryControls";
+import { TaskAgentGraph } from "../graph/AgentGraph";
+import {
+  AutonomyToggle,
+  FactoryThreadStatus,
+  NeedsYouCard,
+  ProgressLine,
+  ReopenTurn,
+  WakeButton,
+} from "../graph/astra/FactoryControls";
+import { TurnsBadge } from "../graph/astra/TaskRun";
+import { DeliveryRail } from "../graph/astra/TurnStatusView";
+import { OwnershipPill } from "../graph/GraphPrimitives";
+import { TaskPriorityPill } from "../graph/TaskPriorityPill";
 import { useGraphCommands } from "../graph/useGraphCommands";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
+import { incidentTheme } from "../watch/incidentLook";
 import { TurnPillBar } from "../watch/TurnPillBar";
-import { useFactoryCard, useThreadFactoryTask } from "./threadFactoryTask";
-import { AstraThreadDetailsFactoryCard } from "./variants/AstraThreadDetailsFactoryCard";
-import { HybridThreadDetailsFactoryCard } from "./variants/HybridThreadDetailsFactoryCard";
-import { OpusThreadDetailsFactoryCard } from "./variants/OpusThreadDetailsFactoryCard";
+import {
+  FactoryCardActions,
+  IncidentContextBanner,
+  SubtaskCount,
+  useFactoryCard,
+  useThreadFactoryTask,
+  type FactoryCardProps,
+} from "./threadFactoryTask";
 
 /** The footer and details card share a single pending action. */
 export function useFactoryRegenerateButton(thread: EnvironmentThreadShell | null) {
@@ -76,16 +94,15 @@ export function FactoryComposerStatus({
 }: {
   threadRef: ScopedThreadRef;
   focusComposer: () => void;
-  /** The task card beside the chat is on screen, and in the Hybrid design it asks the question. */
+  /** The task card beside the chat is on screen, and it asks the question. */
   detailsOpen?: boolean;
 }) {
-  const variant = useFactoryUiVariant();
   const { task, graphEnvId, link } = useThreadFactoryTask(threadRef);
   const commands = useGraphCommands(
     graphEnvId,
     !useEnvironmentScope(graphEnvId, AuthOrchestrationOperateScope),
   );
-  const asked = variant === "hybrid" && detailsOpen && task?.state === "waiting_human";
+  const asked = detailsOpen && task?.state === "waiting_human";
   return (
     // Hidden and not removed, so a half-typed answer survives opening and closing the card.
     <div hidden={asked}>
@@ -115,13 +132,100 @@ export function FactoryChatTurns({ threadRef }: { threadRef: ScopedThreadRef }) 
   );
 }
 
-const cards = {
-  hybrid: HybridThreadDetailsFactoryCard,
-  opus: OpusThreadDetailsFactoryCard,
-  astra: AstraThreadDetailsFactoryCard,
-};
+/**
+ * The task's name, who runs it, one line on what is happening, then the one thing to answer,
+ * over every agent on it. The question shows here and not above the composer.
+ */
+function FactoryCard({ card, regenerateButton }: FactoryCardProps) {
+  const { commands, factoryTask, owned, links, locked } = card;
+  const asking = factoryTask?.state === "waiting_human";
+  return (
+    <div
+      data-thread-details-block="factory"
+      className={cn(
+        incidentTheme,
+        "flex min-w-0 flex-col gap-2 border-b border-(--incident-line) bg-(--incident-ground) p-2.5",
+      )}
+    >
+      <IncidentContextBanner card={card} />
+      <div className="flex min-w-0 items-start gap-1.5">
+        {card.nodeId ? (
+          <span className="mt-0.5 flex shrink-0">
+            <TaskPriorityPill tag={card.priorityTag} />
+          </span>
+        ) : null}
+        <h3
+          dir="auto"
+          className="line-clamp-2 min-w-0 flex-1 text-sm/5 font-semibold wrap-anywhere text-foreground"
+        >
+          {card.title}
+        </h3>
+        <span className="-my-0.5 flex shrink-0">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost-muted"
+            aria-label="Open in Factory"
+            onClick={card.openInFactory}
+          >
+            <WorkflowIcon />
+            <span>Factory</span>
+          </Button>
+        </span>
+      </div>
+      {factoryTask && owned ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          {locked || card.completed || card.node?.kind === "incident" ? (
+            <OwnershipPill owner={card.owner} />
+          ) : (
+            <AutonomyToggle dense node={owned} commands={commands} />
+          )}
+          <TurnsBadge task={factoryTask} />
+        </div>
+      ) : null}
+      {/* The decision card says why it stopped, so the line above it would only repeat that. */}
+      {factoryTask?.state && !asking ? (
+        <ProgressLine task={factoryTask} blockers={links.upstream.length} detail={false} />
+      ) : null}
+      {factoryTask && asking ? (
+        <NeedsYouCard
+          key={taskStopKey(factoryTask)}
+          node={factoryTask}
+          commands={commands}
+          locked={locked}
+          collapsible
+        />
+      ) : null}
+      {factoryTask?.state === "waiting_release" && !factoryTask.waitOnTasks?.length ? (
+        <DeliveryRail task={factoryTask} detail={false} className="py-0.5" />
+      ) : null}
+      <SubtaskCount card={card} />
+      <FactoryCardActions card={card} disabled={commands.readOnly || locked}>
+        {factoryTask?.state === "sleeping" && !locked ? (
+          <WakeButton node={{ ...factoryTask, state: "sleeping" }} commands={commands} size="xs" />
+        ) : null}
+        {factoryTask?.state === "parked" && !locked ? (
+          <ReopenTurn node={{ id: factoryTask.id, state: "parked" }} commands={commands} />
+        ) : null}
+        {regenerateButton}
+      </FactoryCardActions>
+      {factoryTask && card.hasAgents && !locked ? (
+        <TaskAgentGraph
+          dense
+          task={factoryTask}
+          environmentId={card.graphEnvId}
+          upstream={links.upstream}
+          downstream={links.downstream}
+          chat={card.threadRef}
+          onOpenChat={card.openChat}
+          onPickTask={card.openTask}
+        />
+      ) : null}
+    </div>
+  );
+}
 
-/** The task behind this chat, at the top of the thread details card, in the chosen design. */
+/** The task behind this chat, at the top of the thread details card. */
 export function ThreadDetailsFactoryCard({
   threadRef,
   regenerateButton,
@@ -129,9 +233,8 @@ export function ThreadDetailsFactoryCard({
   threadRef: ScopedThreadRef;
   regenerateButton?: ReactNode;
 }) {
-  const Card = cards[useFactoryUiVariant()];
   const card = useFactoryCard(threadRef);
   return card ? (
-    <Card key={scopedThreadKey(threadRef)} card={card} regenerateButton={regenerateButton} />
+    <FactoryCard key={scopedThreadKey(threadRef)} card={card} regenerateButton={regenerateButton} />
   ) : null;
 }

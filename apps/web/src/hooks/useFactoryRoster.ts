@@ -6,7 +6,6 @@ import {
   fillRoster,
   pinToQueueTop,
   unpinFromQueue,
-  reorderQueuePinned,
   taskRosterKey,
   readdToRoster,
   removeFromRoster,
@@ -290,9 +289,6 @@ export function useFactoryRosterSettings() {
       void edit((current) =>
         current.queuePinned?.includes(key) ? unpinFromQueue(current, key) : current,
       );
-    },
-    reorderQueuePinned: (keys: readonly string[]) => {
-      void edit((current) => reorderQueuePinned(current, keys));
     },
     resize: (delta: 1 | -1) => {
       void edit((current) => resizeRoster(current, delta));

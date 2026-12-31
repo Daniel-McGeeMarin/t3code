@@ -29,10 +29,7 @@ export function OwnerPanel({
   editable,
   disabled,
   submit,
-  compact = false,
 }: {
-  /** One line: whose it is, and the switch. */
-  compact?: boolean;
   task: OwnedTask;
   environmentId: EnvironmentId;
   /** It waits for a person right now, whoever runs it. */
@@ -49,26 +46,11 @@ export function OwnerPanel({
       ? "robot"
       : "person.crop.circle";
   const title = stopped ? "Needs you" : unsorted ? "Not sorted yet" : auto ? "Autonomous" : "Yours";
-  const body = stopped
-    ? auto
-      ? "Stopped to ask you"
-      : "Waiting for you"
-    : unsorted
-      ? "Choose who runs it"
-      : auto
-        ? "Runs without you"
-        : "You move it";
   return (
-    <View
-      className={cn(
-        "flex-row items-center",
-        compact ? "gap-2 px-1" : "gap-3 rounded-2xl border border-border bg-card py-2 pr-2 pl-3",
-      )}
-    >
+    <View className="flex-row items-center gap-2 px-1">
       <View
         className={cn(
-          "items-center justify-center",
-          compact ? "size-7 rounded-lg" : "size-9 rounded-xl",
+          "size-7 items-center justify-center rounded-lg",
           stopped
             ? "bg-adaptive-amber-700-300/15"
             : auto
@@ -78,7 +60,7 @@ export function OwnerPanel({
       >
         <SymbolView
           name={icon}
-          size={compact ? 15 : 18}
+          size={15}
           tintColorClassName={
             stopped
               ? "accent-adaptive-amber-700-300"
@@ -92,7 +74,6 @@ export function OwnerPanel({
         <Text numberOfLines={1} className="text-[15px] leading-5 font-t3-bold text-foreground">
           {title}
         </Text>
-        {compact ? null : <Text className="text-xs leading-4 text-foreground-muted">{body}</Text>}
       </View>
       {editable ? (
         <SegmentedControl<"auto" | "human" | "unsorted">

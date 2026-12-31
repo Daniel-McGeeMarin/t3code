@@ -1,48 +1,28 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
-import type { FactoryUiVariant } from "@t3tools/contracts/settings";
 import { Pressable, ScrollView, View } from "react-native";
 
-import { AppText as Text } from "../../../components/ui/AppText";
-import { cn } from "../../../lib/cn";
+import { AppText as Text } from "../../components/ui/AppText";
+import { cn } from "../../lib/cn";
 
-/** Every page of the Factory screen. The Opus design has none of its own for `live` or `lineup`. */
+/** Every page of the Factory screen. */
 export type FactoryPage = "overview" | "live" | "lineup" | "tasks" | "reports";
 export type FactoryTab = FactoryPage | "personal";
-type Tab = { readonly value: FactoryTab; readonly label: string };
 
-export const factoryTabs: Record<FactoryUiVariant, readonly Tab[]> = {
-  opus: [
-    { value: "overview", label: "Overview" },
-    { value: "tasks", label: "Tasks" },
-    { value: "reports", label: "Reports" },
-    { value: "personal", label: "Personal" },
-  ],
-  hybrid: [
-    { value: "overview", label: "Overview" },
-    { value: "live", label: "Live agents" },
-    { value: "lineup", label: "Lineup" },
-    { value: "tasks", label: "Tasks" },
-    { value: "reports", label: "Reports" },
-    { value: "personal", label: "Personal" },
-  ],
-  astra: [
-    { value: "overview", label: "Overview" },
-    { value: "live", label: "Live agents" },
-    { value: "lineup", label: "Lineup" },
-    { value: "tasks", label: "Tasks" },
-    { value: "reports", label: "Digest" },
-    { value: "personal", label: "Personal" },
-  ],
-};
+const tabs = [
+  { value: "overview", label: "Overview" },
+  { value: "live", label: "Live agents" },
+  { value: "lineup", label: "Lineup" },
+  { value: "tasks", label: "Tasks" },
+  { value: "reports", label: "Reports" },
+  { value: "personal", label: "Personal" },
+] as const satisfies readonly { readonly value: FactoryTab; readonly label: string }[];
 
 /** More pages than a segmented control has room for, so they sit on one line that scrolls. */
 export function FactoryPageTabs({
-  tabs,
   selected,
   onSelect,
   alert,
 }: {
-  tabs: readonly Tab[];
   selected: FactoryTab;
   onSelect: (tab: FactoryTab) => void;
   /** The worst open mess, marked on the reports. */

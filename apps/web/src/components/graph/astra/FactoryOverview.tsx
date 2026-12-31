@@ -1,61 +1,44 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import {
   deliveryPrLink,
-  deliveryStageElapsed,
   isReleasePaused,
-  lineupHistoryStatus,
   taskProgress,
+  taskStateName,
   taskTurnLabel,
   waitLabel,
 } from "@t3tools/client-runtime/state/factory-board";
 import { taskNeighbors } from "@t3tools/client-runtime/state/factory-agent-graph";
 import { overviewReport } from "@t3tools/client-runtime/state/factory-overview";
-import {
-  focusPriority,
-  focusTime,
-  taskPriorityTag,
-  type FocusLineupHistoryRow,
-} from "@t3tools/client-runtime/state/focus";
+import { focusTime } from "@t3tools/client-runtime/state/focus";
 import {
   landmark,
   needsTaskDetail,
   phaseLabel,
   type Task,
 } from "@t3tools/client-runtime/state/task-graph";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { FactoryDigest } from "@t3tools/contracts/factory";
 import {
   ArrowRightIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   MessageSquareIcon,
   PanelRightIcon,
-  RotateCcwIcon,
   XIcon,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { factoryRosterLabels } from "../../../hooks/useFactoryRoster";
 import { cn } from "../../../lib/utils";
 import { focusEnvironment } from "../../../state/focus";
 import { useEnvironmentQuery } from "../../../state/query";
 import { PullRequestGlyph } from "../../pullRequest/pullRequestIcons";
 import { Button } from "../../ui/button";
-import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import { Skeleton } from "../../ui/skeleton";
-import {
-  IncidentPill,
-  plural,
-  ToneDot,
-  toneText,
-  type IncidentTone,
-} from "../../watch/incidentLook";
+import { plural, ToneDot, toneText, type IncidentTone } from "../../watch/incidentLook";
 import { Vital } from "../../watch/ProductionVitalsStrip";
 import { TaskAgentGraph } from "../AgentGraph";
 import { hasTurnChat, openTurnChat } from "../GraphControls";
 import { OwnershipPill } from "../GraphPrimitives";
-import { LineupSlots } from "../LineupTray";
-import { TaskPriorityPill } from "../TaskPriorityPill";
-import type { AstraGraphViewProps } from "./AstraGraphView";
+import type { AstraGraphViewProps, FactoryView } from "./AstraGraphView";
 import {
   FlowPulse,
   MessRow,
@@ -65,16 +48,16 @@ import {
   reportWindowName,
   type ReportWindow,
 } from "./DailyDigestPanel";
-import { NeedsYouCard, NewTurnButton, WakeButton } from "./FactoryControls";
+import { NeedsYouCard, WakeButton } from "./FactoryControls";
 import { ownership, type Ownership } from "./factory";
+import { FactoryLineupView } from "./FactoryLineupView";
 import { DeliveryRail } from "./TurnStatusView";
 import type { Entry, Flow, Group } from "./flow";
 
 const focusRing =
   "outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
-const RECEIPTS = 6;
-const OWNED = 5;
-const HISTORY = 6;
+/** Few enough that the live graph starts on the first screen. The full report holds the rest. */
+const RECEIPTS = 4;
 
 function SectionHead({
   title,
@@ -99,21 +82,19 @@ function SectionHead({
   );
 }
 
-export const byGroup = (flow: Flow, group: Group) =>
+const byGroup = (flow: Flow, group: Group) =>
   [...flow.entries.values()]
     .filter((entry) => entry.group === group)
     .sort((a, b) => a.task.effectivePriority.localeCompare(b.task.effectivePriority));
 
 /** The state of the Factory as one hairline strip, the way the War Room shows production. */
-export function Pulse({
+function Pulse({
   flow,
   digest,
   windowHours,
   live,
   onBoard,
-  compact = false,
 }: {
-  compact?: boolean;
   flow: Flow;
   digest: FactoryDigest | null;
   windowHours: ReportWindow;
@@ -151,7 +132,7 @@ export function Pulse({
     >
       <dl className="grid grid-cols-2 gap-px bg-(--incident-line) @2xl/overview:grid-cols-3 @5xl/overview:grid-cols-6">
         <Vital
-          compact={compact}
+          compact
           id="needs-you"
           label="Needs you"
           tone={messes ? "critical" : needs.length ? "attention" : "neutral"}
@@ -164,7 +145,7 @@ export function Pulse({
               : "All clear"}
         </Vital>
         <Vital
-          compact={compact}
+          compact
           id="owned"
           label="Owned by you"
           value={jump(owned, "human", `${owned} owned by you. Show them`)}
@@ -172,7 +153,7 @@ export function Pulse({
           Moves when you move it
         </Vital>
         <Vital
-          compact={compact}
+          compact
           id="running"
           label="Agents running"
           tone={running ? "live" : "neutral"}
@@ -181,7 +162,7 @@ export function Pulse({
           Working without you
         </Vital>
         <Vital
-          compact={compact}
+          compact
           id="shipping"
           label="Shipping"
           tone={paused ? "attention" : "neutral"}
@@ -190,7 +171,7 @@ export function Pulse({
           {paused ? `${paused} paused` : "Between review and live"}
         </Vital>
         <Vital
-          compact={compact}
+          compact
           id="queued"
           label="Queued"
           value={jump(queued, "auto", `${queued} queued. Show them`)}
@@ -200,7 +181,7 @@ export function Pulse({
             : "Starts as slots open"}
         </Vital>
         <Vital
-          compact={compact}
+          compact
           id="shipped"
           label="Shipped"
           tone={digest?.shipped.length ? "live" : "neutral"}
@@ -213,8 +194,7 @@ export function Pulse({
   );
 }
 
-export function DailyReport({
-  room = RECEIPTS,
+function DailyReport({
   report,
   waiting,
   windowHours,
@@ -222,8 +202,6 @@ export function DailyReport({
   openChat,
   onFullReport,
 }: {
-  /** How many receipts fit. The full report holds the rest. */
-  room?: number;
   report: {
     readonly data: FactoryDigest | null;
     readonly error: string | null;
@@ -238,7 +216,7 @@ export function DailyReport({
   onFullReport: () => void;
 }) {
   const { data: digest, error, isPending, refresh } = report;
-  const summary = digest ? overviewReport(digest, waiting, room) : null;
+  const summary = digest ? overviewReport(digest, waiting, RECEIPTS) : null;
   const now = digest ? Date.parse(digest.generatedAt) : undefined;
   return (
     <section data-overview-report="" aria-label="Daily report" className="min-w-0">
@@ -312,7 +290,7 @@ export function DailyReport({
 }
 
 /** Every stop that waits for a person. One is open at a time, so the page never becomes a form. */
-export function NeedsYou({
+function NeedsYou({
   entries,
   graph,
   onAll,
@@ -439,80 +417,11 @@ export function NeedsYou({
   );
 }
 
-function OwnedByYou({
-  entries,
-  graph,
-  onAll,
-}: {
-  entries: readonly Entry[];
-  graph: AstraGraphViewProps;
-  onAll: () => void;
-}) {
-  const { commands, onPick, onOpenChat } = graph;
-  const shown = entries.slice(0, OWNED);
-  return (
-    <section data-overview-owned="" aria-label="Owned by you" className="min-w-0">
-      <SectionHead title="Owned by you" count={entries.length} note="moves when you move it">
-        {entries.length > shown.length ? (
-          <Button size="sm" variant="ghost" onClick={onAll}>
-            See all
-            <ArrowRightIcon />
-          </Button>
-        ) : null}
-      </SectionHead>
-      {shown.length ? (
-        <ul className={reportPanel}>
-          {shown.map(({ task, blockers, owner }) => (
-            <li
-              key={task.id}
-              className="relative flex min-w-0 items-center gap-2.5 px-3.5 py-2 hover:bg-foreground/4"
-            >
-              <TaskPriorityPill
-                tag={taskPriorityTag(focusPriority(task.effectivePriority), task.kind === "errand")}
-              />
-              <button
-                type="button"
-                className="min-w-0 flex-1 cursor-pointer text-start outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
-                onClick={() => onPick(task.id)}
-              >
-                <bdi className="block truncate text-xs/4.5 font-medium">{landmark(task)}</bdi>
-                <span className="block truncate text-2xs/4 text-secondary-label">
-                  {task.state || blockers.length
-                    ? taskProgress(task, blockers.length).headline
-                    : task.threadId
-                      ? "Has a chat"
-                      : "Not started yet"}
-                </span>
-              </button>
-              {!owner && hasTurnChat(task, commands.environmentId) ? (
-                <span className="relative z-1 flex">
-                  <Button
-                    size="icon-xs"
-                    variant="ghost-muted"
-                    aria-label={`Open chat for ${landmark(task)}`}
-                    onClick={() => void openTurnChat(task, commands, onOpenChat)}
-                  >
-                    <MessageSquareIcon />
-                  </Button>
-                </span>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="rounded-lg border border-(--incident-line) px-3.5 py-3 text-xs text-secondary-label">
-          You hold no Factory tasks.
-        </p>
-      )}
-    </section>
-  );
-}
-
 const liveTone = (task: Task): IncidentTone =>
   isReleasePaused(task) ? "attention" : task.state === "sleeping" ? "neutral" : "live";
 
 /** One live task as its agents: the graph, and the ways into the task and its chat. */
-export function LiveTask({
+function LiveTask({
   entry,
   graph,
   flow,
@@ -628,7 +537,7 @@ export function LiveTask({
   );
 }
 
-export function LiveWork({
+function LiveWork({
   entries,
   graph,
   flow,
@@ -729,149 +638,35 @@ export function LiveWork({
   );
 }
 
-const historyTone = {
-  success: "live",
-  info: "live",
-  warning: "attention",
-  muted: "neutral",
-} as const satisfies Record<string, IncidentTone>;
-
-/** What has held a lineup slot and left it, newest first, with the way back in. */
-function LineupHistory({
-  rows,
-  graph,
-}: {
-  rows: readonly FocusLineupHistoryRow[];
-  graph: AstraGraphViewProps;
-}) {
-  const { commands, lineup, onPick, onOpenChat, readOnly } = graph;
-  const [now] = useState(() => Date.now());
-  const [all, setAll] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
-  const shown = all ? rows : rows.slice(0, HISTORY);
-  const chatOf = (row: FocusLineupHistoryRow, fallback: EnvironmentId) =>
-    row.threadId ? { environmentId: row.environmentId ?? fallback, threadId: row.threadId } : null;
-  return (
-    <section data-overview-history="" aria-label="Lineup history" className="min-w-0">
-      <SectionHead title="Lineup history" count={rows.length} />
-      {shown.length ? (
-        <ul className={reportPanel}>
-          {shown.map((row) => {
-            const status = lineupHistoryStatus(row);
-            const title = landmark(row);
-            const chat = chatOf(row, commands.environmentId);
-            return (
-              <li
-                key={row.nodeId}
-                data-lineup-history={row.nodeId}
-                className="relative flex min-w-0 items-center gap-2.5 px-3.5 py-2 hover:bg-foreground/4"
-              >
-                <span className="flex w-20 shrink-0">
-                  <IncidentPill tone={historyTone[status.tone]} title={status.detail}>
-                    {status.label}
-                  </IncidentPill>
-                </span>
-                <button
-                  type="button"
-                  className="min-w-0 flex-1 cursor-pointer truncate text-start text-xs/5 font-medium outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
-                  onClick={() => (chat ? onOpenChat(chat) : onPick(row.nodeId))}
-                >
-                  <bdi>{title}</bdi>
-                </button>
-                <time
-                  dateTime={row.lastActivityAt}
-                  className="shrink-0 font-mono text-2xs text-secondary-label tabular-nums"
-                >
-                  {deliveryStageElapsed(row.lastActivityAt, now)} ago
-                </time>
-                {readOnly ? null : (
-                  <span className="relative z-1 flex shrink-0 justify-end">
-                    {row.state === "done" ? (
-                      <NewTurnButton
-                        iconOnly
-                        taskId={row.nodeId}
-                        commands={commands}
-                        onOpen={() => onPick(row.nodeId)}
-                      />
-                    ) : (
-                      <SharedTooltipTrigger
-                        label={factoryRosterLabels.readd}
-                        render={
-                          <Button
-                            size="icon-xs"
-                            variant="ghost-muted"
-                            aria-label={`${factoryRosterLabels.readd}: ${title}`}
-                            disabled={busy !== null}
-                            onClick={() => {
-                              setBusy(row.nodeId);
-                              void lineup
-                                .readd(row.nodeId, {
-                                  state: row.state,
-                                  environmentId: row.factoryEnvironmentId,
-                                  revision: row.revision,
-                                })
-                                .finally(() => setBusy(null));
-                            }}
-                          />
-                        }
-                      >
-                        <RotateCcwIcon />
-                      </SharedTooltipTrigger>
-                    )}
-                  </span>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      ) : (
-        <p className="rounded-lg border border-(--incident-line) px-3.5 py-3 text-xs text-secondary-label">
-          {factoryRosterLabels.lineupHistoryEmpty}
-        </p>
-      )}
-      {rows.length > HISTORY ? (
-        <div className="mt-1.5 flex justify-center">
-          <Button size="xs" variant="ghost-muted" onClick={() => setAll(!all)}>
-            {all ? "Show fewer" : `Show all ${rows.length}`}
-          </Button>
-        </div>
-      ) : null}
-    </section>
-  );
-}
-
-export const liveRank = (task: Task) =>
+const liveRank = (task: Task) =>
   task.state === "sleeping" ? 2 : task.state === "waiting_release" ? 1 : 0;
 
-/**
- * The Opus design, and the sections the Hybrid builds on. The Factory on one page: the
- * report and the live agents are the Factory's side; the decisions and the tasks a person
- * holds are theirs. Nothing here has to be asked for.
- */
-export function FactoryOverview({
-  graph,
-  flow,
-  addToLineup,
-  windowHours,
-  setWindowHours,
-  onFullReport,
-  onBoard,
-}: {
+interface OverviewProps {
   graph: AstraGraphViewProps;
   flow: Flow;
-  addToLineup: (task: Task) => void;
   windowHours: ReportWindow;
   setWindowHours: (hours: ReportWindow) => void;
   onFullReport: () => void;
   onBoard: (owner: Ownership) => void;
-}) {
+}
+
+const liveEntries = (flow: Flow) =>
+  byGroup(flow, "active").sort((a, b) => liveRank(a.task) - liveRank(b.task));
+
+function Overview({
+  graph,
+  flow,
+  windowHours,
+  setWindowHours,
+  onFullReport,
+  onBoard,
+}: OverviewProps) {
   const { environmentId } = graph.commands;
   const report = useEnvironmentQuery(
     focusEnvironment.digest({ environmentId, input: { windowHours } }),
   );
   const needs = byGroup(flow, "needs_you");
-  const owned = byGroup(flow, "crafts");
-  const live = byGroup(flow, "active").sort((a, b) => liveRank(a.task) - liveRank(b.task));
+  const live = liveEntries(flow);
   return (
     <div
       role="region"
@@ -880,7 +675,7 @@ export function FactoryOverview({
       tabIndex={0}
       className="@container/overview scrollbar-gutter-both min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain outline-none"
     >
-      <div className="mx-auto max-w-[84rem] space-y-6 px-4 pt-4 pb-12 @3xl/overview:px-6">
+      <div className="mx-auto max-w-[84rem] space-y-4 px-4 pt-3 pb-12 @3xl/overview:px-6">
         <Pulse
           flow={flow}
           digest={report.data}
@@ -888,7 +683,7 @@ export function FactoryOverview({
           live={live}
           onBoard={onBoard}
         />
-        <div className="grid gap-x-6 gap-y-7 @4xl/overview:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+        <div className="grid gap-x-6 gap-y-5 @4xl/overview:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
           <DailyReport
             report={report}
             waiting={new Set(needs.map(({ task }) => task.id))}
@@ -900,14 +695,118 @@ export function FactoryOverview({
           <NeedsYou entries={needs} graph={graph} onAll={() => onBoard("escalated")} />
         </div>
         <LiveWork entries={live} graph={graph} flow={flow} onQueue={() => onBoard("auto")} />
-        <div className="grid gap-x-6 gap-y-7 @4xl/overview:grid-cols-2">
-          <div className="flex min-w-0 flex-col gap-7">
-            <LineupSlots graph={graph} flow={flow} add={addToLineup} />
-            <OwnedByYou entries={owned} graph={graph} onAll={() => onBoard("human")} />
-          </div>
-          <LineupHistory rows={graph.lineup.history} graph={graph} />
-        </div>
       </div>
     </div>
+  );
+}
+
+/** A page of its own under the Factory bar, in two columns where they fit. */
+function FactoryPage({ page, children }: { page: "live" | "lineup"; children: ReactNode }) {
+  return (
+    <div
+      data-factory-page={page}
+      className="min-h-0 min-w-0 flex-1 overflow-y-auto scrollbar-gutter-both"
+    >
+      <div
+        className={cn(
+          "mx-auto grid max-w-[88rem] gap-6 p-4 @3xl/graph:p-6 @7xl/graph:p-8",
+          // The rail stays slim, so the graph beside it has room for its three columns.
+          page === "live"
+            ? "@3xl/graph:grid-cols-[15rem_minmax(0,1fr)]"
+            : "@3xl/graph:grid-cols-2 @5xl/graph:gap-9",
+        )}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** Every task an agent holds or a release carries. The picked one shows beside it. */
+function RunningRail({
+  entries,
+  selected,
+  onSelect,
+}: {
+  entries: readonly Entry[];
+  selected: string | undefined;
+  onSelect: (id: string) => void;
+}) {
+  return (
+    <section aria-label="Running and shipping" className="min-w-0">
+      <h2 className="text-base font-semibold tracking-tight">Running &amp; shipping</h2>
+      <ul className="mt-3 space-y-1">
+        {entries.map(({ task }) => (
+          <li key={task.id}>
+            <button
+              type="button"
+              data-running-task={task.id}
+              aria-pressed={task.id === selected}
+              className={cn(
+                "flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-md px-3 py-3 text-start text-sm hover:bg-foreground/5 aria-pressed:bg-(--incident-well)",
+                focusRing,
+              )}
+              onClick={() => onSelect(task.id)}
+            >
+              <ToneDot tone={task.state === "running" ? "live" : "neutral"} />
+              <span className="min-w-0 flex-1">
+                <bdi className="block truncate font-medium">{landmark(task)}</bdi>
+                <span className="text-xs text-secondary-label">
+                  {task.state === "waiting_release"
+                    ? waitLabel(task)
+                    : task.state
+                      ? (taskTurnLabel(task) ?? taskStateName[task.state])
+                      : "In progress"}
+                </span>
+              </span>
+              <ChevronRightIcon className="size-4 text-secondary-label" />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function LiveAgents({ graph, flow }: Pick<OverviewProps, "graph" | "flow">) {
+  const [chosen, setChosen] = useState<string | null>(null);
+  const live = liveEntries(flow);
+  const current = live.find(({ task }) => task.id === chosen) ?? live[0];
+  if (!current)
+    return (
+      <p role="status" className="flex-1 px-4 py-16 text-center text-sm text-secondary-label">
+        No agent is running. Queued work starts by itself as slots open.
+      </p>
+    );
+  return (
+    <FactoryPage page="live">
+      <RunningRail entries={live} selected={current.task.id} onSelect={setChosen} />
+      <div className="min-w-0 self-start rounded-lg border border-(--incident-line) bg-(--incident-panel)/40">
+        <LiveTask full entry={current} graph={graph} flow={flow} />
+      </div>
+    </FactoryPage>
+  );
+}
+
+/**
+ * The Factory's command center: vitals, the report, decisions and live agents on one screen, with
+ * a page each for live agents and for the lineup and its history.
+ */
+export function FactoryOverview({
+  view,
+  toggleLineup,
+  ...props
+}: OverviewProps & {
+  view: Exclude<FactoryView, "board" | "digest">;
+  toggleLineup: (task: Task) => void;
+}) {
+  return view === "live" ? (
+    <LiveAgents graph={props.graph} flow={props.flow} />
+  ) : view === "lineup" ? (
+    <FactoryPage page="lineup">
+      <FactoryLineupView graph={props.graph} flow={props.flow} toggleLineup={toggleLineup} />
+    </FactoryPage>
+  ) : (
+    <Overview {...props} />
   );
 }

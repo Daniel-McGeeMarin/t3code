@@ -188,16 +188,18 @@ describe("mobile connection storage", () => {
     }).pipe(Effect.provide(PreferencesLayer)),
   );
 
-  it.effect("drops a Factory design it does not know, and keeps the one picked after", () =>
-    Effect.gen(function* () {
-      mocks.setPreferencesJson(
-        JSON.stringify({ factoryUiVariant: "retired", baseFontSize: 19 }),
-        Number.MAX_SAFE_INTEGER,
-      );
-      expect(yield* loadPreferences).toEqual({ baseFontSize: 19 });
-      yield* savePreferencesPatch({ factoryUiVariant: "opus" });
-      expect(yield* loadPreferences).toEqual({ factoryUiVariant: "opus", baseFontSize: 19 });
-    }).pipe(Effect.provide(PreferencesLayer)),
+  it.effect.each(["opus", "astra", "hybrid"])(
+    "drops the retired Factory design %s and keeps every other preference",
+    (factoryUiVariant) =>
+      Effect.gen(function* () {
+        mocks.setPreferencesJson(
+          JSON.stringify({ factoryUiVariant, baseFontSize: 19 }),
+          Number.MAX_SAFE_INTEGER,
+        );
+        expect(yield* loadPreferences).toEqual({ baseFontSize: 19 });
+        yield* savePreferencesPatch({ codeWordBreak: true });
+        expect(yield* loadPreferences).toEqual({ baseFontSize: 19, codeWordBreak: true });
+      }).pipe(Effect.provide(PreferencesLayer)),
   );
 
   it.effect("falls back to secure storage when SQLite cannot save preferences", () =>

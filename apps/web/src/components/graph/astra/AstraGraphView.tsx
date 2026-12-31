@@ -14,7 +14,6 @@ import type { FactoryGraphResponse } from "@t3tools/contracts/factory";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { useFactoryLineup } from "../../../hooks/useFactoryRoster";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useFactoryUiVariant } from "../../../hooks/useFactoryUiVariant";
 import { useStableCallback } from "../../../hooks/useStableCallback";
 import { Button } from "../../ui/button";
 import { cn } from "../../../lib/utils";
@@ -42,9 +41,6 @@ import {
   type FactorySearchState,
 } from "./flow";
 import { FactoryList } from "./FactoryList";
-import { AstraFactoryNav } from "./variants/AstraFactoryNav";
-import { AstraFactoryOverview } from "./variants/AstraFactoryOverview";
-import { HybridFactoryOverview } from "./variants/HybridFactoryOverview";
 
 export interface AstraGraphViewProps {
   readonly data: FactoryGraphResponse;
@@ -66,7 +62,7 @@ export interface AstraGraphViewProps {
   readonly pages?: ReactNode;
 }
 
-/** The ways to read the Factory. The Opus design has no page of its own for `live` or `lineup`. */
+/** The ways to read the Factory. */
 export type FactoryView = "overview" | "live" | "lineup" | "board" | "digest";
 
 export function AstraGraphView(props: AstraGraphViewProps) {
@@ -137,14 +133,8 @@ export function AstraGraphView(props: AstraGraphViewProps) {
     setFilter(next);
     setView("board");
   };
-  const variant = useFactoryUiVariant();
-  // Personal work has neither a report nor agents to watch. The Opus overview holds both extra pages.
-  const shown =
-    filter.domainScope !== "factory"
-      ? "board"
-      : variant === "opus" && (view === "live" || view === "lineup")
-        ? "overview"
-        : view;
+  // Personal work has neither a report nor agents to watch.
+  const shown = filter.domainScope === "factory" ? view : "board";
   const show = (next: FactoryView) => {
     if (selected) pick();
     if (next !== "board") setFilter(initialGraphFilter);
@@ -185,7 +175,6 @@ export function AstraGraphView(props: AstraGraphViewProps) {
         "flex min-h-0 min-w-0 flex-1 flex-col bg-(--incident-ground) text-foreground",
       )}
       data-graph-view={shown}
-      data-factory-ui={variant}
       onKeyDown={(event) => {
         if (
           event.key !== "Escape" ||
@@ -209,7 +198,6 @@ export function AstraGraphView(props: AstraGraphViewProps) {
       }}
     >
       <GraphHeader
-        variant={variant}
         graph={graph}
         filter={filter}
         flow={flow}
@@ -221,9 +209,6 @@ export function AstraGraphView(props: AstraGraphViewProps) {
         onSearchMove={cursor.move}
         onSearchOpen={openResult}
       />
-      {variant === "astra" && filter.domainScope === "factory" ? (
-        <AstraFactoryNav environmentId={data.environmentId} view={shown} show={show} />
-      ) : null}
       {shown === "board" && <FilterBar flow={flow} filter={filter} change={change} />}
       {filter.domainScope === "factory" && (
         <>
@@ -272,27 +257,8 @@ export function AstraGraphView(props: AstraGraphViewProps) {
             activeResult={cursor.active?.entry.task.id ?? null}
             searching={!!props.searchState?.loading}
           />
-        ) : variant === "astra" ? (
-          <AstraFactoryOverview
-            graph={graph}
-            flow={flow}
-            view={shown}
-            show={show}
-            toggleLineup={toggleLineup}
-            filterByOwner={onBoard}
-          />
-        ) : variant === "opus" ? (
-          <FactoryOverview
-            graph={graph}
-            flow={flow}
-            addToLineup={toggleLineup}
-            windowHours={windowHours}
-            setWindowHours={setWindowHours}
-            onFullReport={() => show("digest")}
-            onBoard={onBoard}
-          />
         ) : (
-          <HybridFactoryOverview
+          <FactoryOverview
             graph={graph}
             flow={flow}
             view={shown}

@@ -1,5 +1,3 @@
-import { useDroppable, type DragEndEvent } from "@dnd-kit/core";
-import { arrayMove } from "@dnd-kit/sortable";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
@@ -97,13 +95,9 @@ import { toggleWarRoom, WAR_ROOM_PATH } from "../watch/navigation";
 import { TurnPillBar, currentTurnChat, factoryTaskSearch } from "../watch/TurnPillBar";
 import { JumpHintBadge } from "./SidebarThreadRow";
 import { RosterStepper } from "./RosterStepper";
-import { AstraQueueRow } from "./variants/AstraQueueRow";
-import { useFactoryUiVariant } from "../../hooks/useFactoryUiVariant";
 
 /** What a person acts on. The rest of the Factory runs itself and lives in Factory. */
 const sidebarLanes = ["blocked", "now"] as const satisfies readonly FocusLane[];
-/** The Astra design also lists what would take the next slot. */
-const astraLanes = [...sidebarLanes, "waiting"] as const satisfies readonly FocusLane[];
 
 function useGraphAction() {
   const gt = useGT();
@@ -221,10 +215,9 @@ export function useSidebarFocus(input: {
   const personalTasks = chats ? selectPersonalTasks({ servers, preferredEnvironmentId }) : [];
   const [tasksExpanded, setTasksExpanded] = useState(true);
   const [allTasksShown, setAllTasksShown] = useState(false);
-  const astra = useFactoryUiVariant() === "astra";
   // Thread navigation skips tasks that have no chat yet.
   const rows = view
-    ? (astra ? astraLanes : sidebarLanes).flatMap((lane) =>
+    ? sidebarLanes.flatMap((lane) =>
         visibleFocusRows(view, lane, expanded)
           .filter(isFocusThreadRow)
           .map((row) => ({ ...row, lane })),
@@ -332,42 +325,6 @@ export function useSidebarFocus(input: {
     resizeRoster: lineup.resize,
     fillRoster: () => {
       if (view) lineup.fill(view.shelves.waiting.rows);
-    },
-    toggleQueuePin: (row: FocusRow) => {
-      if (!row.queuePinned) return lineup.pinToQueue(row.rosterKey);
-      const environmentId = row.kind === "task" ? row.environmentId : row.thread.environmentId;
-      void lineup.unpinFromQueue(
-        row.rosterKey,
-        row.queueTopAt
-          ? {
-              environmentId,
-              ...(row.kind === "task" && typeof row.revision === "number"
-                ? { expectedRevision: row.revision }
-                : {}),
-            }
-          : undefined,
-      );
-    },
-    dropQueueRow: (event: DragEndEvent) => {
-      if (!view) return;
-      const queue = view.shelves.waiting.rows;
-      const source = queue.find((row) => focusRowKey(row) === event.active.id);
-      const target = event.collisions?.[0]?.id ?? event.over?.id;
-      if (!source || target === undefined) return;
-      if (target === "lineup") {
-        if (rosterHasOpenSlot(view.roster)) lineup.add(source.rosterKey);
-        return;
-      }
-      if (target === "queue") {
-        lineup.pinToQueue(source.rosterKey);
-        return;
-      }
-      if (!source.queuePinned) return;
-      const pins = queue.filter((row) => row.queuePinned);
-      const from = pins.indexOf(source);
-      const to = pins.findIndex((row) => focusRowKey(row) === target);
-      if (to >= 0 && from !== to)
-        lineup.reorderQueuePinned(arrayMove(pins, from, to).map((row) => row.rosterKey));
     },
     toggle: (lane: FocusLane | "extraBlocked") =>
       setExpanded((current) => ({ ...current, [lane]: !current[lane] })),
@@ -512,13 +469,6 @@ export function FocusShelves({
   const gt = useGT();
   const m = useMessages();
   const { view, expanded } = focus;
-  const astra = useFactoryUiVariant() === "astra";
-  const lineupDrop = useDroppable({
-    id: "lineup",
-    data: { queueTarget: true },
-    disabled: !astra || !view || !rosterHasOpenSlot(view.roster),
-  });
-  const queueDrop = useDroppable({ id: "queue", data: { queueTarget: true }, disabled: !astra });
   if (!view) return null;
   const emptyState = view.empty ? (
     <li
@@ -538,7 +488,7 @@ export function FocusShelves({
       </button>
     </li>
   ) : null;
-  const labels = { blocked: gt`Needs you`, now: gt`Lineup`, waiting: gt`Next in lineup` };
+  const labels = { blocked: gt`Needs you`, now: gt`Lineup` };
   const elsewhere = view.shelves.waiting.rows.length;
   return (
     <>
@@ -547,21 +497,13 @@ export function FocusShelves({
         onThreadContextMenu={actions.onThreadContextMenu}
       />
       {emptyState}
-      {(view.empty ? [] : astra ? astraLanes : sidebarLanes).map((lane) => {
+      {(view.empty ? [] : sidebarLanes).map((lane) => {
         const shelf = view.shelves[lane];
-        if (lane !== "now" && shelf.status === "live" && !shelf.rows.length) return null;
+        if (lane === "blocked" && shelf.status === "live" && !shelf.rows.length) return null;
         const pending = shelf.status === "loading";
         const content = (
           <Fragment key={lane}>
-            <li
-              ref={lane === "waiting" ? queueDrop.setNodeRef : undefined}
-              data-thread-selection-safe
-              className={cn(
-                "mx-0.5 mt-1 flex items-center gap-0.5",
-                lane === "waiting" && "ms-4",
-                lane === "waiting" && queueDrop.isOver && "rounded-md ring-1 ring-inset ring-ring",
-              )}
-            >
+            <li data-thread-selection-safe className="mx-0.5 mt-1 flex items-center gap-0.5">
               <div className="min-w-0 flex-1">
                 <CollapsibleSectionHeader
                   data-sidebar-row={"shelf:focus-" + lane}
@@ -606,7 +548,7 @@ export function FocusShelves({
             ) : (
               visibleFocusRows(view, lane, expanded).map((row) => {
                 const entry = lane === "now" ? focus.lineupTask(row) : undefined;
-                const content = entry ? (
+                return entry ? (
                   <LineupTask
                     key={row.rosterKey}
                     row={row}
@@ -628,7 +570,7 @@ export function FocusShelves({
                     {renderRow(
                       row,
                       lane,
-                      row.taskCompleted ? undefined : lane !== "blocked" &&
+                      row.taskCompleted ? undefined : lane === "now" &&
                         row.badgeKind === "review" ? (
                         <ReviewBrief row={row} actions={actions} />
                       ) : focusWaitingReason(row, lane) ? (
@@ -642,20 +584,6 @@ export function FocusShelves({
                       ) : undefined,
                     )}
                   </Fragment>
-                );
-                return lane === "waiting" ? (
-                  <AstraQueueRow
-                    key={focusRowKey(row)}
-                    row={row}
-                    onTogglePin={focus.toggleQueuePin}
-                    enabled={actions.canOperate(
-                      row.kind === "task" ? row.environmentId : row.thread.environmentId,
-                    )}
-                  >
-                    {content}
-                  </AstraQueueRow>
-                ) : (
-                  content
                 );
               })
             )}
@@ -711,21 +639,14 @@ export function FocusShelves({
         // The list animates its own rows. The slots move together, or a leaving one would float
         // over the task that filled it and take its clicks.
         return (
-          <li
-            key={lane}
-            ref={lineupDrop.setNodeRef}
-            className={cn(
-              "list-none",
-              lineupDrop.isOver && "rounded-md ring-1 ring-inset ring-ring",
-            )}
-          >
+          <li key={lane} className="list-none">
             <ul role="presentation" className="flex flex-col gap-px">
               {content}
             </ul>
           </li>
         );
       })}
-      {view.empty || astra ? null : (
+      {view.empty ? null : (
         // The Factory orders and starts this work itself, so the sidebar only says it is there. The
         // line stays at zero, since a row that comes and goes moves the ones people press.
         <li data-thread-selection-safe className="mx-0.5 mt-1">

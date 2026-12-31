@@ -6,24 +6,18 @@ import type {
   FactoryAgentRoutingConfig,
 } from "@t3tools/contracts/factory";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { factoryUiVariants } from "@t3tools/client-runtime/state/factory-ui-variant";
-import { isFactoryUiVariant } from "@t3tools/contracts/settings";
 import { useBlocker, useNavigate } from "@tanstack/react-router";
 import { plural, part, T, useGT, useMessages } from "gt-react";
 import { type ReactNode, useContext, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
-import { setFactoryUiVariant, useFactoryUiVariant } from "../../hooks/useFactoryUiVariant";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
-import { cn } from "../../lib/utils";
 import { useEnvironmentProviders } from "../../state/environments";
 import { factoryAgentConfigAtom } from "../../state/factoryAgentConfig";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Radio, RadioGroup } from "../ui/radio-group";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { FactoryAgentLaddersSection, type FactoryAgentCatalog } from "./FactoryAgentLaddersSection";
@@ -43,7 +37,6 @@ import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsL
 const PROVIDER_HEALTH_ID = "factory-provider-health";
 const RETRY_POLICY_ID = "factory-retry-policy";
 const AGENTS_ID = "factory-agents";
-const DESIGN_ID = "factory-ui-design";
 
 function FactorySaveBar({
   changes,
@@ -236,58 +229,6 @@ export function FactorySettingsView({
   );
 }
 
-/**
- * Which Factory design this client draws. It is the client's own preference, so it stays on the
- * page while the Factory is loading, offline or read-only.
- */
-export function FactoryDesignSection() {
-  const gt = useGT();
-  const variant = useFactoryUiVariant();
-  return (
-    <SettingsSection
-      id={DESIGN_ID}
-      title={gt`Factory UI design`}
-      description={gt`Changes Factory, the sidebar and the task card beside a chat right away, on this device only. You can also switch from the Factory bar.`}
-    >
-      <RadioGroup
-        aria-label={gt`Factory UI design`}
-        value={variant}
-        onValueChange={(next: unknown) => {
-          if (isFactoryUiVariant(next)) setFactoryUiVariant(next);
-        }}
-      >
-        <div className="divide-y divide-border/60">
-          {factoryUiVariants.map((option) => (
-            <label
-              key={option.value}
-              data-factory-design-option={option.value}
-              className={cn(
-                "flex cursor-pointer items-start gap-3 px-3 py-3 first:rounded-t-xl last:rounded-b-xl hover:bg-foreground/3 sm:px-4",
-                option.value === variant && "bg-foreground/4",
-              )}
-            >
-              <Radio value={option.value} aria-label={option.name} className="mt-0.5" />
-              <span className="min-w-0 flex-1 space-y-0.5">
-                <span className="flex items-center gap-2 text-sm font-medium text-foreground">
-                  {option.name}
-                  {option.recommended ? (
-                    <Badge size="sm" variant="secondary">
-                      <T>Recommended</T>
-                    </Badge>
-                  ) : null}
-                </span>
-                <span className="block max-w-[72ch] text-xs/5 text-muted-foreground">
-                  {option.description}
-                </span>
-              </span>
-            </label>
-          ))}
-        </div>
-      </RadioGroup>
-    </SettingsSection>
-  );
-}
-
 function FactoryNotice({
   title,
   description,
@@ -300,7 +241,6 @@ function FactoryNotice({
   const gt = useGT();
   return (
     <SettingsPageContainer>
-      <FactoryDesignSection />
       <SettingsSection id={PROVIDER_HEALTH_ID} title={gt`Factory`}>
         <SettingsRow title={title} description={description} control={action} />
       </SettingsSection>
@@ -382,7 +322,6 @@ function ConnectedFactorySettings({
 
   return (
     <SettingsPageContainer>
-      <FactoryDesignSection />
       <FactorySettingsView
         snapshot={query.data}
         refreshing={query.isPending}

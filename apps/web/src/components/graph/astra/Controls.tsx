@@ -3,11 +3,6 @@ import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { useAtomValue } from "@effect/atom-react";
 import { fleetMessReports } from "@t3tools/client-runtime/state/factory-board";
 import { graphSubject, landmark, type Task } from "@t3tools/client-runtime/state/task-graph";
-import {
-  factoryUiVariantOption,
-  factoryUiVariants,
-} from "@t3tools/client-runtime/state/factory-ui-variant";
-import { isFactoryUiVariant, type FactoryUiVariant } from "@t3tools/contracts/settings";
 import { rankFactoryClusters } from "@t3tools/shared/factorySearch";
 import {
   BotIcon,
@@ -24,7 +19,6 @@ import {
   ListOrderedIcon,
   MessagesSquareIcon,
   NewspaperIcon,
-  PanelsTopLeftIcon,
   PlusIcon,
   SlidersHorizontalIcon,
   Trash2Icon,
@@ -33,7 +27,6 @@ import {
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { isElectron } from "../../../env";
-import { setFactoryUiVariant } from "../../../hooks/useFactoryUiVariant";
 import { useStableCallback } from "../../../hooks/useStableCallback";
 import { observeResize } from "../../../lib/observeResize";
 import { cn, randomUUID } from "../../../lib/utils";
@@ -59,12 +52,10 @@ import { LineupTray } from "../LineupTray";
 import type { AstraGraphViewProps, FactoryView } from "./AstraGraphView";
 import { laneOrder, type Ownership } from "./factory";
 import { laneName } from "./FactoryControls";
-import { barChip, FactoryStrip } from "./FactoryStrip";
+import { FactoryStrip } from "./FactoryStrip";
 import { domainFilter, isNarrowed, unnarrowed, type AstraFilter, type Flow } from "./flow";
-import { AstraDomainSwitch } from "./variants/AstraFactoryNav";
 
 interface HeaderProps {
-  variant: FactoryUiVariant;
   graph: AstraGraphViewProps;
   flow: Flow;
   filter: AstraFilter;
@@ -114,9 +105,7 @@ function Intake({ graph, flow }: Pick<HeaderProps, "graph" | "flow">) {
         }
       >
         <InboxIcon />
-        <span className="@max-5xl/bar:sr-only in-data-[factory-ui=hybrid]:@max-7xl/bar:sr-only">
-          Intake
-        </span>
+        <span className="@max-7xl/bar:sr-only">Intake</span>
         <span className="text-xs text-info-foreground">{data.intakeCount}</span>
       </PopoverTrigger>
       <PopoverPopup width="md" align="end" aria-label="Intake">
@@ -156,51 +145,8 @@ function Intake({ graph, flow }: Pick<HeaderProps, "graph" | "flow">) {
   );
 }
 
-/** Swaps the Factory's design in place. It writes the same setting as Settings, Factory. */
-function DesignSwitch({ variant }: Pick<HeaderProps, "variant">) {
-  const { name, shortName } = factoryUiVariantOption(variant);
-  return (
-    <Menu>
-      <MenuTrigger
-        render={
-          <button
-            type="button"
-            data-factory-design={variant}
-            aria-label={`Factory design: ${name}`}
-            className={barChip}
-          />
-        }
-      >
-        <PanelsTopLeftIcon aria-hidden className="size-3.5" />
-        <span className="font-medium text-foreground @max-5xl/bar:sr-only">{shortName}</span>
-        <ChevronDownIcon aria-hidden className="size-3" />
-      </MenuTrigger>
-      <MenuPopup align="end">
-        <MenuRadioGroup
-          value={variant}
-          onValueChange={(next: unknown) => {
-            if (isFactoryUiVariant(next)) setFactoryUiVariant(next);
-          }}
-        >
-          {factoryUiVariants.map((option) => (
-            <MenuRadioItem key={option.value} value={option.value} closeOnClick>
-              <span className="flex items-center gap-4">
-                <span className="flex-1">{option.name}</span>
-                {option.recommended ? (
-                  <span className="text-xs text-muted-foreground">Recommended</span>
-                ) : null}
-              </span>
-            </MenuRadioItem>
-          ))}
-        </MenuRadioGroup>
-      </MenuPopup>
-    </Menu>
-  );
-}
-
 /** Every page of the Factory in one switch. Reports carry the open messes, so none has to be found. */
 function FactoryNav({
-  variant,
   graph,
   flow,
   filter,
@@ -213,21 +159,11 @@ function FactoryNav({
     servers.filter((server) => server.environmentId === graph.data.environmentId),
   ).length;
   const factory = filter.domainScope === "factory";
-  const hybrid = variant === "hybrid";
   const tabs = [
     { value: "overview", label: "Overview", icon: LayoutDashboardIcon },
-    ...(hybrid
-      ? ([
-          { value: "live", label: "Live agents", icon: BotIcon },
-          { value: "lineup", label: "Lineup & history", icon: ListOrderedIcon },
-        ] as const)
-      : []),
-    {
-      value: "board",
-      label: hybrid ? "Task board" : "Tasks",
-      icon: ListIcon,
-      count: flow.counts.factory,
-    },
+    { value: "live", label: "Live agents", icon: BotIcon },
+    { value: "lineup", label: "Lineup & history", icon: ListOrderedIcon },
+    { value: "board", label: "Task board", icon: ListIcon, count: flow.counts.factory },
     { value: "digest", label: "Reports", icon: NewspaperIcon, messes: messCount },
     { value: "personal", label: "Personal", icon: UserRoundIcon, count: flow.counts.personal },
   ] as const;
@@ -260,17 +196,10 @@ function FactoryNav({
               messes ? `${label} (${messes} ${messes === 1 ? "alert" : "alerts"})` : label
             }
           >
-            <Icon className={hybrid ? "@[68rem]/bar:hidden" : "@3xl/bar:hidden"} />
-            <span className={hybrid ? "@max-[68rem]/bar:sr-only" : "@max-3xl/bar:sr-only"}>
-              {label}
-            </span>
+            <Icon className="@[68rem]/bar:hidden" />
+            <span className="@max-[68rem]/bar:sr-only">{label}</span>
             {"count" in tab && tab.count > 0 ? (
-              <span
-                className={cn(
-                  "font-mono text-2xs font-normal text-muted-foreground tabular-nums",
-                  hybrid ? "@max-7xl/bar:hidden" : "@max-5xl/bar:hidden",
-                )}
-              >
+              <span className="font-mono text-2xs font-normal text-muted-foreground tabular-nums @max-7xl/bar:hidden">
                 {tab.count}
               </span>
             ) : null}
@@ -302,9 +231,7 @@ export function TrashBin({ graph }: { graph: AstraGraphViewProps }) {
         }
       >
         <Trash2Icon />
-        <span className="@max-5xl/bar:sr-only in-data-[factory-ui=hybrid]:@max-7xl/bar:sr-only">
-          Trash
-        </span>
+        <span className="@max-7xl/bar:sr-only">Trash</span>
         {trashed.length > 0 ? <span className="text-xs tabular-nums">{trashed.length}</span> : null}
       </PopoverTrigger>
       <PopoverPopup width="md" align="end" aria-label="Trash">
@@ -827,7 +754,6 @@ function Filters({
  * so its filters stay here and the bar keeps its own rule.
  */
 export function GraphHeader({
-  variant,
   graph,
   flow,
   filter,
@@ -841,8 +767,6 @@ export function GraphHeader({
 }: HeaderProps) {
   const { onClose, onOpenManager, readOnly, commands } = graph;
   const factory = filter.domainScope === "factory";
-  const lineupChip =
-    variant === "astra" ? view === "board" : view !== (variant === "opus" ? "overview" : "lineup");
   const actions = (
     <>
       {!factory && (
@@ -862,10 +786,9 @@ export function GraphHeader({
       )}
       {factory && (
         <>
-          {/* The page that already holds the lineup or the counts does not repeat them here. */}
-          {lineupChip ? <LineupTray graph={graph} flow={flow} add={addToLineup} /> : null}
+          {/* The page that already holds the lineup does not repeat it here. */}
+          {view !== "lineup" ? <LineupTray graph={graph} flow={flow} add={addToLineup} /> : null}
           <FactoryStrip
-            compact={variant === "hybrid" || (variant === "opus" && view === "overview")}
             stats={flow.factory}
             index={graph.index}
             onPick={graph.onPick}
@@ -873,7 +796,6 @@ export function GraphHeader({
           />
         </>
       )}
-      <DesignSwitch variant={variant} />
       <Intake graph={graph} flow={flow} />
       {graph.data.trashedNodes?.length ? <TrashBin graph={graph} /> : null}
       <Button
@@ -889,10 +811,8 @@ export function GraphHeader({
       {!readOnly && (
         <Button size="sm" aria-label="New task" onClick={create} disabled={commands.busy}>
           <PlusIcon />
-          {/* The Hybrid bar also holds six pages, so its actions give up their words first. */}
-          <span className="@max-4xl/bar:sr-only in-data-[factory-ui=hybrid]:@max-7xl/bar:sr-only">
-            New task
-          </span>
+          {/* The bar also holds six pages, so its actions give up their words first. */}
+          <span className="@max-7xl/bar:sr-only">New task</span>
         </Button>
       )}
     </>
@@ -905,19 +825,14 @@ export function GraphHeader({
     >
       <h1 className="sr-only">Factory</h1>
       <div className="flex min-w-0 flex-1 items-center gap-1.5 [-webkit-app-region:no-drag] @max-md/bar:[&_input]:text-ellipsis @max-md/bar:[&_kbd]:hidden">
-        {variant === "astra" ? (
-          <AstraDomainSwitch flow={flow} filter={filter} change={change} />
-        ) : (
-          <FactoryNav
-            variant={variant}
-            graph={graph}
-            flow={flow}
-            filter={filter}
-            change={change}
-            view={view}
-            show={show}
-          />
-        )}
+        <FactoryNav
+          graph={graph}
+          flow={flow}
+          filter={filter}
+          change={change}
+          view={view}
+          show={show}
+        />
         <GraphSearch
           value={filter.query ?? ""}
           onChange={(query) => change({ ...filter, query })}
