@@ -88,6 +88,14 @@ import { cn } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
+import {
+  threadIntentHandlers,
+  useWarmFocusPages,
+  useWarmLineupThreads,
+  warmFactory,
+  warmFactoryTask,
+  warmWarRoom,
+} from "../../state/threadPrefetch";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
@@ -208,14 +216,33 @@ export function useSidebarFocus(input: {
       };
     return task.state ? entry : undefined;
   };
+  const [tasksExpanded, setTasksExpanded] = useState(true);
+  const [allTasksShown, setAllTasksShown] = useState(false);
+  const {
+    threads,
+    allThreads,
+    scopedProjectKeys,
+    projects = null,
+    highPriorityThreadKeys,
+    now,
+  } = input;
+  const { settings: roster } = lineup;
   const view = active
-    ? selectFocus({ ...input, servers, preferredEnvironmentId, roster: lineup.settings })
+    ? selectFocus({
+        threads,
+        allThreads,
+        scopedProjectKeys,
+        projects,
+        highPriorityThreadKeys,
+        now,
+        servers,
+        preferredEnvironmentId,
+        roster,
+      })
     : null;
   // The Chats tab lists ready personal tasks and goals above its threads.
   const chats = available && !selected && !input.searching;
   const personalTasks = chats ? selectPersonalTasks({ servers, preferredEnvironmentId }) : [];
-  const [tasksExpanded, setTasksExpanded] = useState(true);
-  const [allTasksShown, setAllTasksShown] = useState(false);
   // Thread navigation skips tasks that have no chat yet.
   const rows = view
     ? sidebarLanes.flatMap((lane) =>
@@ -224,6 +251,10 @@ export function useSidebarFocus(input: {
           .map((row) => ({ ...row, lane })),
       )
     : [];
+  useWarmFocusPages(preferredEnvironmentId);
+  useWarmLineupThreads(
+    rows.map(({ thread }) => ({ environmentId: thread.environmentId, threadId: thread.id })),
+  );
   const incidentChatStatus = (() => {
     let working = false;
     let done = false;
@@ -392,6 +423,8 @@ export function FocusSwitch({
               value="graph"
               aria-label={gt`Factory`}
               data-graph-tab=""
+              onPointerEnter={() => warmFactory(focus.preferredEnvironmentId)}
+              onFocus={() => warmFactory(focus.preferredEnvironmentId)}
             />
           }
         >
@@ -406,6 +439,8 @@ export function FocusSwitch({
               value="warRoom"
               aria-label={gt`War Room`}
               data-war-room-tab=""
+              onPointerEnter={warmWarRoom}
+              onFocus={warmWarRoom}
             />
           }
         >
@@ -642,6 +677,7 @@ export function FocusShelves({
               "w-full justify-between gap-2 font-normal text-sidebar-muted-foreground hover:text-sidebar-foreground",
             )}
             onClick={focus.openGraph}
+            onPointerEnter={() => warmFactory(focus.preferredEnvironmentId)}
           >
             <span className="truncate">
               {elsewhere === 0
@@ -764,6 +800,7 @@ function LineupTask({
         aria-current={selected ? "page" : undefined}
         className="block w-full cursor-pointer truncate text-start text-sm font-medium outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
         onClick={() => focus.openLineupTask(entry, actions.onOpen)}
+        {...threadIntentHandlers(current)}
       >
         <bdi>{task.title}</bdi>
       </button>
@@ -931,6 +968,8 @@ function FocusTask({
             data-focus-task-graph=""
             aria-label={factoryRosterLabels.openInFactory}
             className="hidden size-6 shrink-0 items-center justify-center rounded-md text-sidebar-muted-foreground outline-none group-focus-within/focus-task:inline-flex group-hover/focus-task:inline-flex pointer-coarse:inline-flex hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            onPointerEnter={() => warmFactoryTask(environmentId, nodeId)}
+            onFocus={() => warmFactoryTask(environmentId, nodeId)}
             onClick={() => openGraph(environmentId, nodeId)}
           >
             <WorkflowIcon aria-hidden className="size-3.5" />

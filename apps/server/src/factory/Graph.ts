@@ -98,6 +98,8 @@ function betterHit(next: FactoryTaskSearchMatch, previous: FactoryTaskSearchMatc
 // Graph actions and agent tools construct separate graphs in the same server.
 const withLineupLock = Semaphore.makeUnsafe(1).withPermits(1);
 
+const INITIAL_GRAPH_COMPLETED_LIMIT = 50;
+
 export const make = Effect.fn("FactoryGraph.make")(function* (
   io: SourceIO,
   environmentId: EnvironmentId,
@@ -110,22 +112,29 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   const lock = yield* Semaphore.make(1);
   const settings = yield* ServerSettingsService;
   const loadSnapshot = Effect.fnUntraced(function* (includeTelemetry: boolean) {
-    const source: Source = factory
+    const [source, primaryOwner]: readonly [Source, string | null] = factory
       ? yield* Effect.all(
           [
             load(io).pipe(Effect.orElseSucceed((): Source => ({ ok: true, nodes: [], edges: [] }))),
-            FactoryProjection.read(factory.client, environmentId, { includeTelemetry }).pipe(
-              Effect.provideService(SqlClient.SqlClient, sql),
-            ),
+            FactoryProjection.read(factory.client, environmentId, {
+              includeTelemetry,
+              // Unified incidents refresh on their own cache so a slow incident query never stalls the board or graph.
+              includeIncidents: false,
+            }).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+            io.primaryOwner.pipe(Effect.orElseSucceed(() => factory.actor)),
           ],
-          { concurrency: 2 },
+          { concurrency: 3 },
         ).pipe(
-          Effect.map(([personal, engineering]) => FactoryProjection.join(personal, engineering)),
+          Effect.map(([personal, engineering, owner]): readonly [Source, string | null] => [
+            FactoryProjection.join(personal, engineering),
+            owner,
+          ]),
         )
-      : yield* load(io);
+      : ([yield* load(io), null] as const);
     const remoteLineup = source.factory?.board?.lineup;
     return {
       ...source,
+      primaryOwner,
       lockedIds: new Set(remoteLineup?.task_ids),
       pinnedIds: new Set(remoteLineup?.queue_pinned ?? source.factory?.board?.queue_pinned),
     };
@@ -157,14 +166,10 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       slot.inflight = null;
     }
   });
-  const readSnapshot = Effect.fn("FactoryGraph.snapshot")(function* (
+  const fetchIntoSlot = Effect.fnUntraced(function* (
     slot: SnapshotSlot,
   ): Effect.fn.Return<SnapshotValue, SnapshotError> {
-    const now = yield* Clock.currentTimeMillis;
-    const { cached, inflight: existing } = slot;
-    if (cached && cached.generation === snapshotGeneration && now < cached.expiresAt) {
-      return cached.value;
-    }
+    const existing = slot.inflight;
     if (existing && existing.generation === snapshotGeneration) {
       return yield* Deferred.await(existing.deferred);
     }
@@ -185,6 +190,32 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       }),
     );
   });
+  const readSnapshot = Effect.fn("FactoryGraph.snapshot")(function* (
+    slot: SnapshotSlot,
+  ): Effect.fn.Return<SnapshotValue, SnapshotError> {
+    const now = yield* Clock.currentTimeMillis;
+    const { cached } = slot;
+    if (cached && cached.generation === snapshotGeneration && now < cached.expiresAt) {
+      return cached.value;
+    }
+    return yield* fetchIntoSlot(slot);
+  });
+  /** Atomically swaps a fresh snapshot into workSlot without evicting the warm cached value while loading. */
+  const refreshBackground = Effect.fn("FactoryGraph.refreshBackground")(function* (force = true) {
+    if (!force) {
+      const now = yield* Clock.currentTimeMillis;
+      const cached = workSlot.cached;
+      if (cached && cached.generation === snapshotGeneration && now < cached.expiresAt - 5_000) {
+        return;
+      }
+    }
+    yield* fetchIntoSlot(workSlot).pipe(Effect.ignore);
+  });
+  const peekSnapshot = Effect.sync(() =>
+    workSlot.cached && workSlot.cached.generation === snapshotGeneration
+      ? workSlot.cached.value
+      : null,
+  );
   const snapshot = readSnapshot(workSlot);
   const lineup = Effect.fn("FactoryGraph.lineup")(
     function* (
@@ -328,8 +359,9 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   const localThreads = Effect.fn("FactoryGraph.localThreads")(function* (
     data: Source,
     now: string,
+    onlyNodeId?: string,
   ) {
-    const items = tasks(data);
+    const items = onlyNodeId ? tasks(data).filter((t) => t.id === onlyNodeId) : tasks(data);
     const ids = [...new Set(items.flatMap(localIds))];
     const rows = ids.length
       ? yield* sql<LocalThread>`
@@ -350,16 +382,16 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     data: Source,
     includeParked = true,
     neighborhood = false,
+    options?: { readonly summary?: boolean; readonly onlyNodeId?: string },
   ) {
     const now = yield* nowIso;
-    const local = yield* localThreads(data, now);
-    return project(data, environmentId, now, local, includeParked, neighborhood);
+    const local = yield* localThreads(data, now, options?.onlyNodeId);
+    return project(data, environmentId, now, local, includeParked, neighborhood, options);
   });
   const getTask = Effect.fn("FactoryGraph.getTask")(function* (nodeId: string) {
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(nodeId)) return yield* invalid("Choose a task.");
     if (factory) {
       const data = yield* snapshot;
-      let source: Source = data;
       const remote = data.factory;
       if (remote && (remote.nodes.has(nodeId) || !tasks(data).some((t) => t.id === nodeId))) {
         if (
@@ -374,30 +406,39 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
             () => Effect.succeed(null),
           ),
         );
-        if (task) {
-          source = FactoryProjection.join(
-            { ok: true, nodes: [], edges: [] },
+        const targetNode = task
+          ? FactoryProjection.detail(
+              { ...remote.nodes.get(nodeId)?.task, ...task },
+              remote.nodes.get(nodeId),
+            )
+          : remote.nodes.get(nodeId);
+        if (targetNode) {
+          // Preserve full adjacency and node membership while enriching and querying SQLite for only the requested node.
+          const updatedNodes = new Map(remote.nodes);
+          updatedNodes.set(nodeId, targetNode);
+          const mergedSource = FactoryProjection.join(
             {
-              ...remote,
-              nodes: new Map(remote.nodes).set(
-                nodeId,
-                FactoryProjection.detail(
-                  { ...remote.nodes.get(nodeId)?.task, ...task },
-                  remote.nodes.get(nodeId),
-                ),
+              ok: true,
+              generated_at: data.generated_at,
+              nodes: data.nodes.filter((t) => !remote.nodes.has(t.id) && t.id !== nodeId),
+              completed: (data.completed ?? data.completed_nodes ?? []).filter(
+                (t) => !remote.nodes.has(t.id) && t.id !== nodeId,
               ),
+              trashed: data.trashed,
+              edges: data.edges,
+              open_cursor: data.open_cursor,
+              completed_cursor: data.completed_cursor,
             },
+            { ...remote, nodes: updatedNodes },
           );
+          const view = yield* enrich(mergedSource, true, true, { onlyNodeId: nodeId });
+          const node = [...view.nodes, ...view.completedNodes].find((n) => n.id === nodeId)!;
+          return {
+            environmentId,
+            node,
+            edges: view.edges.filter((e) => e.from === nodeId || e.to === nodeId),
+          };
         }
-      }
-      if (source.factory?.nodes.has(nodeId)) {
-        const view = yield* enrich(source);
-        const node = [...view.nodes, ...view.completedNodes].find((n) => n.id === nodeId)!;
-        return {
-          environmentId,
-          node,
-          edges: view.edges.filter((e) => e.from === nodeId || e.to === nodeId),
-        };
       }
     }
     const { todo } = yield* io.todo("GET", "/" + nodeId).pipe(Effect.flatMap(receipt));
@@ -537,7 +578,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       return io.todo("GET", "/search?" + params).pipe(
         Effect.flatMap(searchPage),
         Effect.catchIf(
-          (error) => error.status === 404,
+          (error) => (factory ? error.status !== 401 : error.status === 404),
           () => Effect.succeed(null),
         ),
       );
@@ -623,6 +664,19 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       const after = cursor && !offset ? cursor : undefined;
       const items = after ? [] : engineering.slice(start, start + limit);
       const remaining = limit - items.length;
+      const personalFallback = orderedMatches.filter(
+        (n) => !source.factory?.nodes.has(n.id) && n.kind !== "incident",
+      );
+      if (remaining === 0 && !after && !query && start + limit < engineering.length) {
+        return {
+          environmentId,
+          items,
+          ...pageMatches(items),
+          total: engineering.length + (source.completed_total ?? personalFallback.length),
+          query: q,
+          nextCursor: "local:" + (start + limit),
+        };
+      }
       const personal = yield* search(
         "personal",
         Math.max(1, remaining),
@@ -662,6 +716,8 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
                 : null,
         };
       }
+      // Keep Factory-first newest order even when Check-In search is unavailable so local:<offset> never skips.
+      orderedMatches = [...engineering, ...personalFallback];
     }
     const items = orderedMatches.slice(start, start + limit);
     return {
@@ -707,7 +763,66 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
   ) {
     const data = yield* snapshot;
     const now = yield* nowIso;
-    const view = yield* enrich(data, includeParked);
+    let sourceToEnrich: Source = data;
+    let completedTotalOverride: number | undefined;
+    let completedCursorOverride: string | null | undefined;
+    if (data.factory) {
+      const rawCompleted = data.completed ?? data.completed_nodes ?? [];
+      const factoryCompleted: Todo[] = [];
+      const personalCompleted: Todo[] = [];
+      for (const todo of rawCompleted) {
+        if (data.factory.nodes.has(todo.id) || todo.kind === "incident") {
+          factoryCompleted.push(todo);
+        } else {
+          personalCompleted.push(todo);
+        }
+      }
+      if (factoryCompleted.length > INITIAL_GRAPH_COMPLETED_LIMIT) {
+        // Match searchTasks' Factory-first newest order and cursor offset, trimming before SQLite/projection.
+        const sortedFactory = factoryCompleted.toSorted(
+          (a, b) =>
+            (Date.parse(b.done_at ?? b.updated_at ?? "") || 0) -
+              (Date.parse(a.done_at ?? a.updated_at ?? "") || 0) || a.id.localeCompare(b.id),
+        );
+        const openIds = new Set(data.nodes.map((node) => node.id));
+        const referencedCompleted = new Set<string>();
+        for (const node of data.nodes) {
+          if (node.parent_todo_id) referencedCompleted.add(node.parent_todo_id);
+          for (const ref of [...(node.depends_on ?? []), ...(node.blocked_by ?? [])]) {
+            referencedCompleted.add(typeof ref === "string" ? ref : ref.id);
+          }
+        }
+        for (const edge of [...data.edges, ...(data.completed_edges ?? [])]) {
+          if (openIds.has(edge.from) && !openIds.has(edge.to)) referencedCompleted.add(edge.to);
+          if (openIds.has(edge.to) && !openIds.has(edge.from)) referencedCompleted.add(edge.from);
+        }
+        for (const emergency of data.factory.board?.emergencies ?? []) {
+          referencedCompleted.add(emergency.id);
+        }
+        for (const locked of data.lockedIds) referencedCompleted.add(locked);
+        const keptFactory: Todo[] = [];
+        for (let index = 0; index < sortedFactory.length; index++) {
+          const todo = sortedFactory[index]!;
+          if (index < INITIAL_GRAPH_COMPLETED_LIMIT || referencedCompleted.has(todo.id)) {
+            keptFactory.push(todo);
+          }
+        }
+        const trimmedCompleted = [...keptFactory, ...personalCompleted];
+        sourceToEnrich = {
+          ...data,
+          ...(data.completed !== undefined
+            ? { completed: trimmedCompleted }
+            : { completed_nodes: trimmedCompleted }),
+        };
+        completedTotalOverride =
+          factoryCompleted.length + (data.completed_total ?? personalCompleted.length);
+        completedCursorOverride = "local:" + INITIAL_GRAPH_COMPLETED_LIMIT;
+      }
+    }
+    const view = yield* enrich(sourceToEnrich, includeParked, false, { summary: true });
+    const completedTotal = completedTotalOverride ?? view.completedTotal;
+    const completedCursor =
+      completedCursorOverride !== undefined ? completedCursorOverride : view.completedCursor;
     const { used, cap, incidentBorrowed } = board.activeSlots;
     const slots = data.active_slots ?? { used, cap };
     const matched =
@@ -717,9 +832,9 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       slots.cap === cap;
     return {
       ...view,
-      primaryOwner: yield* factory
-        ? io.primaryOwner.pipe(Effect.orElseSucceed(() => factory.actor))
-        : io.primaryOwner,
+      ...(completedTotal !== undefined ? { completedTotal } : {}),
+      ...(completedCursor !== undefined ? { completedCursor } : {}),
+      primaryOwner: factory ? (data.primaryOwner ?? factory.actor) : yield* io.primaryOwner,
       environmentId,
       updatedAt: now,
       ...(data.factory?.view ? { board: data.factory.view } : {}),
@@ -1138,6 +1253,9 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     read,
     factoryEnabled: !!factory,
     clear,
+    refreshBackground,
+    peekSnapshot,
+    warmSnapshot: snapshot.pipe(Effect.asVoid),
     lineup,
     interveneTask,
     linkedTaskId,

@@ -30,13 +30,14 @@ import { useState, type ReactNode } from "react";
 import { cn } from "../../../lib/utils";
 import { focusEnvironment } from "../../../state/focus";
 import { useEnvironmentQuery } from "../../../state/query";
+import { threadIntentHandlers } from "../../../state/threadPrefetch";
 import { PullRequestGlyph } from "../../pullRequest/pullRequestIcons";
 import { Button } from "../../ui/button";
 import { Skeleton } from "../../ui/skeleton";
 import { plural, ToneDot, toneText, type IncidentTone } from "../../watch/incidentLook";
 import { Vital } from "../../watch/ProductionVitalsStrip";
 import { TaskAgentGraph } from "../AgentGraph";
-import { hasTurnChat, openTurnChat } from "../GraphControls";
+import { hasTurnChat, openTurnChat, turnChatRef } from "../GraphControls";
 import { OwnershipPill } from "../GraphPrimitives";
 import type { AstraGraphViewProps, FactoryView } from "./AstraGraphView";
 import {
@@ -82,10 +83,36 @@ function SectionHead({
   );
 }
 
-const byGroup = (flow: Flow, group: Group) =>
-  [...flow.entries.values()]
-    .filter((entry) => entry.group === group)
-    .sort((a, b) => a.task.effectivePriority.localeCompare(b.task.effectivePriority));
+const liveRank = (task: Task) =>
+  task.state === "sleeping" ? 2 : task.state === "waiting_release" ? 1 : 0;
+
+interface FlowGroups {
+  readonly groups: ReadonlyMap<Group, readonly Entry[]>;
+  readonly live: readonly Entry[];
+}
+const flowGroupsCache = new WeakMap<Flow, FlowGroups>();
+
+/** Every part of the page reads the same flow, so its groups are sorted once for each flow. */
+function flowGroups(flow: Flow): FlowGroups {
+  const cached = flowGroupsCache.get(flow);
+  if (cached) return cached;
+  const groups = new Map<Group, Entry[]>();
+  for (const entry of flow.entries.values()) {
+    const list = groups.get(entry.group);
+    if (list) list.push(entry);
+    else groups.set(entry.group, [entry]);
+  }
+  for (const list of groups.values())
+    list.sort((a, b) => a.task.effectivePriority.localeCompare(b.task.effectivePriority));
+  const live = (groups.get("active") ?? []).toSorted((a, b) => liveRank(a.task) - liveRank(b.task));
+  const built = { groups, live };
+  flowGroupsCache.set(flow, built);
+  return built;
+}
+
+const NO_ENTRIES: readonly Entry[] = [];
+const byGroup = (flow: Flow, group: Group) => flowGroups(flow).groups.get(group) ?? NO_ENTRIES;
+const liveEntries = (flow: Flow) => flowGroups(flow).live;
 
 /** The state of the Factory as one hairline strip, the way the War Room shows production. */
 function Pulse({
@@ -488,6 +515,7 @@ function LiveTask({
               variant="outline"
               disabled={commands.busy}
               onClick={() => void openTurnChat(task, commands, onOpenChat)}
+              {...threadIntentHandlers(turnChatRef(task, environmentId))}
             >
               <MessageSquareIcon />
               Open chat
@@ -657,9 +685,6 @@ function LiveWork({
   );
 }
 
-const liveRank = (task: Task) =>
-  task.state === "sleeping" ? 2 : task.state === "waiting_release" ? 1 : 0;
-
 interface OverviewProps {
   graph: AstraGraphViewProps;
   flow: Flow;
@@ -668,9 +693,6 @@ interface OverviewProps {
   onFullReport: () => void;
   onBoard: (owner: Ownership) => void;
 }
-
-const liveEntries = (flow: Flow) =>
-  byGroup(flow, "active").sort((a, b) => liveRank(a.task) - liveRank(b.task));
 
 function Overview({
   graph,

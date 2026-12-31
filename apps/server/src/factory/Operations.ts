@@ -2,15 +2,22 @@ import {
   canDismissIncident,
   incidentVerdict,
   isIncidentClosed,
+  type FactoryDigest,
   type FocusIncident,
   type FactoryGraphActionResult,
   type FactoryGraphAction,
   type FactoryOpsAction,
   type FocusItem,
   type FocusSource,
+  FactoryIncidentFeed,
+  type UnifiedIncidentFeed,
 } from "@t3tools/contracts/factory";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -195,6 +202,7 @@ export const make = Effect.gen(function* () {
   });
   let feeds: Feeds | undefined;
   let externalReadAt = -Infinity;
+  let externalFeedGeneration = 0;
 
   // One external snapshot per server, regardless of the number of connected devices.
   // Local submissions re-read their owning sources even during a background HTTP refresh.
@@ -205,6 +213,7 @@ export const make = Effect.gen(function* () {
     const readExternal =
       mode === "submit" ||
       (mode === "read" && (!previous || Date.parse(at) - externalReadAt >= 30_000));
+    if (readExternal) externalFeedGeneration += 1;
     const read = <E>(key: FocusSource, source: Effect.Effect<Feed, E>) => {
       const last = previous?.[key];
       if (!readExternal && key !== "threads" && key !== "workflows")
@@ -242,7 +251,12 @@ export const make = Effect.gen(function* () {
       },
       { concurrency: 6 },
     );
-    if (mode !== "local") feeds = current;
+    if (mode !== "local") {
+      feeds =
+        readExternal || !feeds
+          ? current
+          : { ...feeds, workflows: current.workflows, threads: current.threads };
+    }
     if (readExternal) externalReadAt = Date.parse(at);
     const rows = entries(current, environmentId);
     const links = yield* resolveLinks(rows, current.pager);
@@ -255,6 +269,308 @@ export const make = Effect.gen(function* () {
     };
   });
   const refresh = (mode: "read" | "submit") => lock.withPermits(1)(load(mode));
+
+  const INCIDENTS_CACHE_TTL_MS = 15_000;
+  const INCIDENTS_SYNTHETIC_TTL_MS = 5_000;
+  const INCIDENTS_STALE_GRACE_MS = 60_000;
+  const INCIDENTS_UPSTREAM_TIMEOUT_MS = 1_500;
+  const INCIDENTS_UPSTREAM_BACKOFF_MS = 60_000;
+  const DIGEST_CACHE_TTL_MS = 30_000;
+  const MAX_INCIDENTS_CACHE_ENTRIES = 16;
+  const MAX_DIGEST_CACHE_ENTRIES = 8;
+  const DEFAULT_INCIDENTS_KEY = "24:20";
+  const decodeFactoryIncidentFeed = Schema.decodeUnknownOption(FactoryIncidentFeed);
+  const EXTERNAL_PREWARM_AGE_MS = 20_000;
+  let incidentsUpstreamBackoffUntil = -Infinity;
+
+  let externalPrewarmInflight = false;
+  const refreshExternalFeedsBackground = Effect.fn("Focus.refreshExternalFeedsBackground")(
+    function* () {
+      const at = yield* nowIso;
+      if (
+        externalPrewarmInflight ||
+        !feeds ||
+        Date.parse(at) - externalReadAt < EXTERNAL_PREWARM_AGE_MS
+      ) {
+        return;
+      }
+      externalPrewarmInflight = true;
+      const startGeneration = externalFeedGeneration;
+      return yield* Effect.ensuring(
+        Effect.gen(function* () {
+          const previous = feeds;
+          const read = <E>(key: FocusSource, source: Effect.Effect<Feed, E>) =>
+            source.pipe(
+              Effect.map((feed): Feed => ({ status: "fresh", asOf: at, ...feed })),
+              Effect.catch((error) => {
+                const last = previous?.[key];
+                return Effect.succeed<Feed>({
+                  ...last,
+                  rows: last?.rows ?? [],
+                  asOf: last?.asOf ?? null,
+                  status:
+                    isFactoryError(error) && error.status === 401
+                      ? "unauthorized"
+                      : last?.asOf
+                        ? "stale"
+                        : "offline",
+                });
+              }),
+            );
+          const refreshed = yield* Effect.all(
+            {
+              pager: read("pager", pager(at)),
+              checkin: read("checkin", CheckIn.read(io, at, dependencyGraph.factoryEnabled)),
+              handoffs: read("handoffs", CheckIn.handoffs(io)),
+              outgoing: read("outgoing", CheckIn.waiting(io)),
+            },
+            { concurrency: 4 },
+          );
+          if (feeds && startGeneration === externalFeedGeneration) {
+            feeds = { ...feeds, ...refreshed };
+            externalReadAt = Date.parse(at);
+          }
+        }),
+        Effect.sync(() => {
+          externalPrewarmInflight = false;
+        }),
+      );
+    },
+  );
+
+  let auxCacheGeneration = 0;
+  interface CachedIncidentEntry {
+    readonly generation: number;
+    readonly expiresAt: number;
+    readonly synthetic: boolean;
+    readonly value: UnifiedIncidentFeed;
+  }
+  const incidentsCache = new Map<string, CachedIncidentEntry>();
+  const incidentsInflight = new Map<
+    string,
+    {
+      readonly generation: number;
+      readonly deferred: Deferred.Deferred<UnifiedIncidentFeed, FactoryError>;
+    }
+  >();
+  const digestCache = new Map<
+    string,
+    { readonly generation: number; readonly expiresAt: number; readonly value: FactoryDigest }
+  >();
+  const digestInflight = new Map<
+    string,
+    {
+      readonly generation: number;
+      readonly deferred: Deferred.Deferred<FactoryDigest, FactoryError>;
+    }
+  >();
+
+  const pruneBoundedCache = <V extends { readonly generation: number; readonly expiresAt: number }>(
+    map: Map<string, V>,
+    maxEntries: number,
+    now: number,
+    graceMs: number,
+  ) => {
+    for (const [k, entry] of map) {
+      if (entry.generation !== auxCacheGeneration || now >= entry.expiresAt + graceMs) {
+        map.delete(k);
+      }
+    }
+    while (map.size > maxEntries) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  };
+
+  const clearAuxCaches = Effect.sync(() => {
+    auxCacheGeneration += 1;
+    externalFeedGeneration += 1;
+    incidentsCache.clear();
+    incidentsInflight.clear();
+    digestCache.clear();
+    digestInflight.clear();
+  });
+
+  const clearAll = dependencyGraph.clear.pipe(Effect.andThen(clearAuxCaches));
+
+  const fetchIncidents = Effect.fnUntraced(function* (
+    key: string,
+    params?: { recentHours?: number; limit?: number },
+  ): Effect.fn.Return<UnifiedIncidentFeed, FactoryError> {
+    if (!factory)
+      return yield* new FactoryError({ status: 404, message: "Factory is unavailable." });
+    const existing = incidentsInflight.get(key);
+    if (existing && existing.generation === auxCacheGeneration) {
+      return yield* Deferred.await(existing.deferred);
+    }
+    const generation = auxCacheGeneration;
+    const deferred = yield* Deferred.make<UnifiedIncidentFeed, FactoryError>();
+    const flight = { generation, deferred };
+    incidentsInflight.set(key, flight);
+    return yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const cachedSnap = yield* dependencyGraph.peekSnapshot;
+        const serverTime = yield* nowIso;
+        const startedAt = yield* Clock.currentTimeMillis;
+        const previousEntry = incidentsCache.get(key);
+        const hasFreshComplete =
+          previousEntry !== undefined &&
+          previousEntry.generation === auxCacheGeneration &&
+          !previousEntry.synthetic &&
+          startedAt < previousEntry.expiresAt + INCIDENTS_STALE_GRACE_MS;
+        const skipUpstream = startedAt < incidentsUpstreamBackoffUntil;
+        if (skipUpstream && hasFreshComplete) {
+          if (incidentsInflight.get(key) === flight) incidentsInflight.delete(key);
+          yield* Deferred.succeed(deferred, previousEntry.value);
+          return previousEntry.value;
+        }
+        const allowFallback = !hasFreshComplete && Boolean(cachedSnap?.factory);
+        let usedFallback = skipUpstream && allowFallback;
+        const exit = yield* Effect.exit(
+          restore(
+            FactoryProjection.readUnifiedIncidents(factory.client, environmentId, {
+              ...(params?.recentHours !== undefined ? { recentHours: params.recentHours } : {}),
+              ...(params?.limit !== undefined ? { limit: params.limit } : {}),
+              timeoutMs: INCIDENTS_UPSTREAM_TIMEOUT_MS,
+              skipUpstream,
+              allowFallback,
+              onUpstreamFailure: () => {
+                incidentsUpstreamBackoffUntil = startedAt + INCIDENTS_UPSTREAM_BACKOFF_MS;
+                if (allowFallback) usedFallback = true;
+              },
+              onUpstreamSuccess: () => {
+                incidentsUpstreamBackoffUntil = -Infinity;
+              },
+              // Always pass snapshot coverage for missing-emergency backfill, independent of synthetic fallback eligibility.
+              ...(cachedSnap?.factory
+                ? {
+                    coverage: {
+                      board: cachedSnap.factory.board,
+                      nodes: cachedSnap.factory.nodes,
+                      serverTime,
+                    },
+                  }
+                : {}),
+            }).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+          ),
+        );
+        const completedAt = yield* Clock.currentTimeMillis;
+        if (incidentsInflight.get(key) === flight) incidentsInflight.delete(key);
+        if (exit._tag === "Success" && generation === auxCacheGeneration) {
+          const ttl = usedFallback ? INCIDENTS_SYNTHETIC_TTL_MS : INCIDENTS_CACHE_TTL_MS;
+          incidentsCache.delete(key);
+          incidentsCache.set(key, {
+            generation,
+            expiresAt: completedAt + ttl,
+            synthetic: usedFallback,
+            value: exit.value,
+          });
+          pruneBoundedCache(
+            incidentsCache,
+            MAX_INCIDENTS_CACHE_ENTRIES,
+            completedAt,
+            INCIDENTS_STALE_GRACE_MS,
+          );
+          yield* Deferred.done(deferred, exit);
+          return exit.value;
+        }
+        const failure = exit._tag === "Failure" ? Cause.squash(exit.cause) : null;
+        const transientFailure =
+          !isFactoryError(failure) || failure.status >= 500 || failure.status === 429;
+        if (
+          exit._tag === "Failure" &&
+          transientFailure &&
+          hasFreshComplete &&
+          completedAt < previousEntry.expiresAt + INCIDENTS_STALE_GRACE_MS
+        ) {
+          yield* Deferred.succeed(deferred, previousEntry.value);
+          return previousEntry.value;
+        }
+        yield* Deferred.done(deferred, exit);
+        return yield* exit;
+      }),
+    );
+  });
+
+  const incidents = Effect.fn("Focus.incidents")(function* (params?: {
+    recentHours?: number;
+    limit?: number;
+  }) {
+    if (!factory)
+      return yield* new FactoryError({ status: 404, message: "Factory is unavailable." });
+    const key = `${params?.recentHours ?? ""}:${params?.limit ?? ""}`;
+    const now = yield* Clock.currentTimeMillis;
+    const cached = incidentsCache.get(key);
+    if (cached && cached.generation === auxCacheGeneration && now < cached.expiresAt) {
+      return cached.value;
+    }
+    return yield* fetchIncidents(key, params);
+  });
+
+  const peekIncidentFeed = (now: number): FactoryIncidentFeed | undefined => {
+    const entry = incidentsCache.get(DEFAULT_INCIDENTS_KEY) ?? incidentsCache.values().next().value;
+    if (
+      !entry ||
+      entry.generation !== auxCacheGeneration ||
+      now >= entry.expiresAt + INCIDENTS_STALE_GRACE_MS
+    )
+      return undefined;
+    const { environmentId: _env, ...feed } = entry.value;
+    return Option.getOrUndefined(decodeFactoryIncidentFeed(feed));
+  };
+
+  const fetchDigest = Effect.fnUntraced(function* (
+    key: string,
+    windowHours?: number,
+  ): Effect.fn.Return<FactoryDigest, FactoryError> {
+    if (!factory)
+      return yield* new FactoryError({ status: 404, message: "Factory is unavailable." });
+    const existing = digestInflight.get(key);
+    if (existing && existing.generation === auxCacheGeneration) {
+      return yield* Deferred.await(existing.deferred);
+    }
+    const generation = auxCacheGeneration;
+    const deferred = yield* Deferred.make<FactoryDigest, FactoryError>();
+    const flight = { generation, deferred };
+    digestInflight.set(key, flight);
+    return yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const exit = yield* Effect.exit(
+          restore(
+            factory.client
+              .digest(windowHours)
+              .pipe(Effect.map((wire) => FactoryProjection.projectDigest(wire, environmentId))),
+          ),
+        );
+        const completedAt = yield* Clock.currentTimeMillis;
+        if (digestInflight.get(key) === flight) digestInflight.delete(key);
+        if (exit._tag === "Success" && generation === auxCacheGeneration) {
+          digestCache.delete(key);
+          digestCache.set(key, {
+            generation,
+            expiresAt: completedAt + DIGEST_CACHE_TTL_MS,
+            value: exit.value,
+          });
+          pruneBoundedCache(digestCache, MAX_DIGEST_CACHE_ENTRIES, completedAt, 0);
+        }
+        yield* Deferred.done(deferred, exit);
+        return yield* exit;
+      }),
+    );
+  });
+
+  const digest = Effect.fn("Focus.digest")(function* (windowHours?: number) {
+    if (!factory)
+      return yield* new FactoryError({ status: 404, message: "Factory is unavailable." });
+    const key = String(windowHours ?? 24);
+    const now = yield* Clock.currentTimeMillis;
+    const cached = digestCache.get(key);
+    if (cached && cached.generation === auxCacheGeneration && now < cached.expiresAt) {
+      return cached.value;
+    }
+    return yield* fetchDigest(key, windowHours);
+  });
 
   const strip = Effect.fn("Focus.strip")(function* () {
     const [{ board: base, generationBySource }, { fixes, factorySnapshot, ...details }] =
@@ -276,9 +592,13 @@ export const make = Effect.gen(function* () {
         ...(incident.threadId ? { brief: incidentBrief(incident, board.needsYou) } : {}),
       };
     };
+    const nowMs = yield* Clock.currentTimeMillis;
+    const cachedIncidentFeed =
+      board.incidentFeed ?? (factory ? peekIncidentFeed(nowMs) : undefined);
     return {
       ...board,
       ...details,
+      ...(cachedIncidentFeed ? { incidentFeed: cachedIncidentFeed } : {}),
       planning: details.stages.filter((s) => s.stage === "plan").map((s) => s.threadId),
       shipping: details.stages.filter((s) => s.stage === "shipping").map((s) => s.threadId),
       incidents: board.incidents.map(attachContext),
@@ -332,6 +652,7 @@ export const make = Effect.gen(function* () {
       Effect.ensuring(
         Effect.sync(() => {
           externalReadAt = -Infinity;
+          externalFeedGeneration += 1;
         }),
       ),
     );
@@ -342,7 +663,15 @@ export const make = Effect.gen(function* () {
     return board;
   });
   const graph = Effect.fn("Focus.graph")(function* (includeParked: boolean) {
-    const { board } = yield* refresh("read");
+    // Read warm local state without waiting on the external-refresh semaphore; refresh in background if aging.
+    const boardEffect = feeds
+      ? load("local").pipe(
+          Effect.tap(() => Effect.forkDetach(refreshExternalFeedsBackground().pipe(Effect.ignore))),
+        )
+      : refresh("read");
+    const [{ board }] = yield* Effect.all([boardEffect, dependencyGraph.warmSnapshot], {
+      concurrency: 2,
+    });
     return yield* dependencyGraph.read(board, feeds?.handoffs.intakeCount ?? 0, includeParked);
   });
   const incidentLock = yield* Semaphore.make(1);
@@ -412,6 +741,7 @@ export const make = Effect.gen(function* () {
       });
     const apply = "generation" in input ? incidentAction(input) : dependencyGraph.action(input);
     return yield* apply.pipe(
+      Effect.ensuring(clearAuxCaches),
       Effect.ensuring(
         Effect.sync(() => {
           externalReadAt = -Infinity;
@@ -419,35 +749,76 @@ export const make = Effect.gen(function* () {
       ),
     );
   });
-  const incidents = Effect.fn("Focus.incidents")(function* (params?: {
-    recentHours?: number;
-    limit?: number;
-  }) {
-    if (!factory)
-      return yield* new FactoryError({ status: 404, message: "Factory is unavailable." });
-    const feed = yield* factory.client.incidents({
-      ...(params?.recentHours !== undefined ? { recent_hours: params.recentHours } : {}),
-      ...(params?.limit !== undefined ? { limit: params.limit } : {}),
-    });
-    return FactoryProjection.projectIncidentFeed(feed, environmentId);
-  });
   const incident = Effect.fn("Focus.incident")(function* (incidentId: string) {
     if (!factory)
       return yield* new FactoryError({ status: 404, message: "Factory is unavailable." });
     if (!/^[a-zA-Z0-9_.:-]{1,128}$/.test(incidentId))
       return yield* new FactoryError({ status: 400, message: "Invalid incident id." });
-    const feed = yield* factory.client.incident(incidentId);
-    return FactoryProjection.projectIncidentFeed(feed, environmentId);
+    const feed = yield* factory.client.incident(incidentId).pipe(
+      Effect.timeout(INCIDENTS_UPSTREAM_TIMEOUT_MS),
+      Effect.map((wire) => FactoryProjection.projectIncidentFeed(wire, environmentId)),
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          const transient = !isFactoryError(error) || error.status >= 500 || error.status === 429;
+          const now = yield* Clock.currentTimeMillis;
+          const cached = transient ? incidentsCache.get(DEFAULT_INCIDENTS_KEY) : undefined;
+          if (
+            cached &&
+            cached.generation === auxCacheGeneration &&
+            now < cached.expiresAt + INCIDENTS_STALE_GRACE_MS
+          ) {
+            const matched = cached.value.incidents.filter(
+              (item) =>
+                item.id === incidentId ||
+                item.incidentKey === incidentId ||
+                item.coordination.commander.taskId === incidentId ||
+                item.coordination.supporting.some((chat) => chat.taskId === incidentId) ||
+                item.coordination.fixes.some(
+                  (fix) => fix.taskId === incidentId || fix.audit?.taskId === incidentId,
+                ),
+            );
+            if (matched.length > 0) {
+              return { ...cached.value, incidents: matched };
+            }
+          }
+          return yield* isFactoryError(error)
+            ? error
+            : new FactoryError({
+                status: 503,
+                message: "Factory incident timed out",
+                cause: error,
+              });
+        }),
+      ),
+    );
+    return feed;
   });
-  const digest = Effect.fn("Focus.digest")(function* (windowHours?: number) {
-    if (!factory)
-      return yield* new FactoryError({ status: 404, message: "Factory is unavailable." });
-    const wire = yield* factory.client.digest(windowHours);
-    return FactoryProjection.projectDigest(wire, environmentId);
+  const warmBackground = Effect.fn("Focus.warmBackground")(function* (force = true) {
+    yield* Effect.all(
+      [dependencyGraph.refreshBackground(force), refreshExternalFeedsBackground()],
+      { concurrency: 2 },
+    );
+  });
+  const warmIncidentsAndDigest = Effect.fn("Focus.warmIncidentsAndDigest")(function* () {
+    if (!factory) return;
+    yield* fetchIncidents(DEFAULT_INCIDENTS_KEY, { recentHours: 24, limit: 20 }).pipe(
+      Effect.ignore,
+    );
+    const now = yield* Clock.currentTimeMillis;
+    const cachedDigest = digestCache.get("24");
+    if (
+      !cachedDigest ||
+      cachedDigest.generation !== auxCacheGeneration ||
+      now >= cachedDigest.expiresAt - 5_000
+    ) {
+      yield* fetchDigest("24", 24).pipe(Effect.ignore);
+    }
   });
   return {
     strip,
-    clear: dependencyGraph.clear,
+    clear: clearAll,
+    warmBackground,
+    warmIncidentsAndDigest,
     action,
     sync,
     graph,
@@ -484,12 +855,18 @@ export const makeScoped = Effect.gen(function* () {
             ? changed.await.pipe(
                 Effect.timeoutOption("5 seconds"),
                 Effect.flatMap(() => changed.close),
-                Effect.flatMap((dirty) => (dirty ? ops.clear : Effect.void)),
+                // Swap a fresh snapshot in place instead of evicting the warm cache under concurrent readers.
+                Effect.flatMap((dirty) => ops.warmBackground(dirty)),
               )
-            : Effect.sleep("5 seconds"),
+            : Effect.sleep("5 seconds").pipe(Effect.andThen(ops.warmBackground(false))),
         ),
       ),
     ),
+  );
+  // Keep War Room incidents and Factory daily digest warm on an independent loop so slow upstream
+  // incident queries never stall board sync or graph loads.
+  yield* forkParked(
+    Effect.forever(ops.warmIncidentsAndDigest().pipe(Effect.andThen(Effect.sleep("6 seconds")))),
   );
   return ops;
 });

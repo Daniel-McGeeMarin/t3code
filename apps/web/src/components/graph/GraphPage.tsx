@@ -344,7 +344,7 @@ function PagedGraph({
           total: results.total,
         }}
       />
-      {needsDetail && !detail.data ? (
+      {needsDetail && !detail.data && (!initial || detail.error) ? (
         <div role="status" className="flex shrink-0 items-center justify-center gap-2 p-2 text-xs">
           {detail.error ?? gt`Loading tasks…`}
           {detail.error && <Button size="xs" onClick={detail.refresh}>{gt`Retry`}</Button>}

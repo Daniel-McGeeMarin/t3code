@@ -69,6 +69,7 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -87,6 +88,10 @@ import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
 import { useEnvironmentQuery } from "../../state/query";
+import {
+  cancelThreadIntentPrefetch,
+  scheduleThreadIntentPrefetch,
+} from "../../state/threadPrefetch";
 import { threadEnvironment } from "../../state/threads";
 import {
   readEnvironmentScope,
@@ -1064,6 +1069,8 @@ const NO_INTENT_PREFETCH = {
   onPointerEnter: undefined,
   onPointerLeave: undefined,
   onPointerDown: undefined,
+  onFocus: undefined,
+  onBlur: undefined,
 } as const;
 
 export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowProps) {
@@ -1261,7 +1268,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   const threadPrefetch = useThreadIntentPrefetch(threadRef);
   // A preview's sample thread does not exist on the server, so hovering it fetches nothing.
-  const intentPrefetch = props.preview ? NO_INTENT_PREFETCH : threadPrefetch;
+  const intentPrefetch = props.preview
+    ? NO_INTENT_PREFETCH
+    : {
+        ...threadPrefetch,
+        // The pointer loads the live thread. Focus passes over many rows, so it only saves a page.
+        onFocus: (event: ReactFocusEvent) => {
+          if (event.target === event.currentTarget) scheduleThreadIntentPrefetch(threadRef);
+        },
+        onBlur: () => cancelThreadIntentPrefetch(threadRef),
+      };
   const handleClick = (event: ReactMouseEvent) => {
     onThreadClick(event, threadRef);
   };
@@ -2137,6 +2153,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               onPointerEnter={intentPrefetch.onPointerEnter}
               onPointerLeave={intentPrefetch.onPointerLeave}
               onPointerDown={intentPrefetch.onPointerDown}
+              onFocus={intentPrefetch.onFocus}
+              onBlur={intentPrefetch.onBlur}
               onDoubleClick={handleDoubleClick}
               onKeyDown={handleKeyDown}
               onContextMenu={handleContextMenu}
@@ -2393,6 +2411,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             onPointerEnter={intentPrefetch.onPointerEnter}
             onPointerLeave={intentPrefetch.onPointerLeave}
             onPointerDown={intentPrefetch.onPointerDown}
+            onFocus={intentPrefetch.onFocus}
+            onBlur={intentPrefetch.onBlur}
             onDoubleClick={handleDoubleClick}
             onKeyDown={handleKeyDown}
             onContextMenu={handleContextMenu}

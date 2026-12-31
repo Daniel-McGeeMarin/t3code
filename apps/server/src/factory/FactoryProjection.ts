@@ -42,6 +42,8 @@ import type {
 import type { Source, Todo } from "./GraphSource.ts";
 import { encodeJson, FactoryError, invalid } from "./ThreadLedger.ts";
 
+const isFactoryError = Schema.is(FactoryError);
+
 export type FactoryNode = Node & { attemptNum?: number };
 
 const doneOutcome = (task: Task) => {
@@ -142,7 +144,7 @@ function projectProductionHealth(health: ProductionHealthWire): ProductionHealth
     })),
     replicas: (health.replicas ?? []).map((replica) => ({
       name: replica.name,
-      role: replica.role,
+      role: replica.role === "leader" ? "leader" : "standby",
       version: replica.version,
       ...(replica.ready !== undefined ? { ready: replica.ready } : {}),
     })),
@@ -359,19 +361,36 @@ function deliveryFields(task: Task) {
   };
 }
 
-function turnFields(task: Task) {
+const SUMMARY_TURN_BRIEF_MAX_CHARS = 240;
+const SUMMARY_DONE_TURNS_LIMIT = 3;
+
+function trimSummaryText(value: string | null | undefined, maxChars: number): string | null {
+  if (!value) return null;
+  if (value.length <= maxChars) return value;
+  return value.slice(0, maxChars).trimEnd() + "…";
+}
+
+function turnFields(task: Task, options?: { readonly summary?: boolean }) {
   const wait = task.wait_for;
   const agent = task.active_agent;
+  const summary = options?.summary === true;
+  const rawTurns = task.turns ?? [];
+  const keptTurns =
+    summary && task.state === "done" && rawTurns.length > SUMMARY_DONE_TURNS_LIMIT
+      ? rawTurns.slice(-SUMMARY_DONE_TURNS_LIMIT)
+      : rawTurns;
   return {
     ...deliveryFields(task),
     autoStart: task.auto_start ?? false,
     starterTurn: task.starter_turn ?? null,
-    turns: (task.turns ?? []).map((turn) => ({
+    turns: keptTurns.map((turn) => ({
       id: turn.id,
       taskId: turn.task_id,
       turnSeq: turn.turn_seq,
       role: turn.role,
-      brief: turn.brief ?? null,
+      brief: summary
+        ? trimSummaryText(turn.brief, SUMMARY_TURN_BRIEF_MAX_CHARS)
+        : (turn.brief ?? null),
       threadId: turn.thread_id ? ThreadId.make(turn.thread_id) : null,
       environmentId: turn.environment_id ? EnvironmentId.make(turn.environment_id) : null,
       threadBookmarkMsgId: turn.thread_bookmark_msg_id ?? null,
@@ -415,7 +434,7 @@ function turnFields(task: Task) {
     messSummary: task.mess_summary ?? null,
     whatBroke: task.what_broke ?? null,
     blastRadius: task.blast_radius ?? null,
-    turnsTotal: task.turns_total ?? 0,
+    turnsTotal: Math.max(task.turns_total ?? 0, rawTurns.length),
     turnsWarning: task.turns_warning ?? false,
     nonMergeStreak: task.non_merge_streak ?? 0,
     ...(task.hard_stop_limit != null ? { hardStopLimit: task.hard_stop_limit } : {}),
@@ -432,9 +451,12 @@ function snapshot(
   task: Task,
   blockingDownstreamCount = 0,
   fields = turnFields(task),
+  options?: { readonly omitProse?: boolean; readonly summary?: boolean },
 ): FactoryTaskSnapshot {
   const prUrl = task.pr_url ?? task.delivery?.pr_url;
   const prNumber = task.pr_number ?? task.delivery?.pr_number;
+  const omitProse = options?.omitProse === true;
+  const trimDoneProse = options?.summary === true && task.state === "done";
   return {
     id: task.id,
     title: task.title,
@@ -444,8 +466,16 @@ function snapshot(
     ...(prUrl !== undefined ? { prUrl } : {}),
     ...(prNumber !== undefined ? { prNumber } : {}),
     repo: task.repo ?? null,
-    brief: task.brief ?? null,
-    acceptance: task.acceptance ?? null,
+    brief: omitProse
+      ? null
+      : trimDoneProse
+        ? trimSummaryText(task.brief, SUMMARY_TURN_BRIEF_MAX_CHARS)
+        : (task.brief ?? null),
+    acceptance: omitProse
+      ? null
+      : trimDoneProse
+        ? trimSummaryText(task.acceptance, SUMMARY_TURN_BRIEF_MAX_CHARS)
+        : (task.acceptance ?? null),
     ...(task.priority ? { priority: task.priority } : {}),
     ...(task.revision != null ? { revision: task.revision } : {}),
     ...fields,
@@ -458,9 +488,15 @@ export function boardView(
   openDownstreamByTask?: ReadonlyMap<string, ReadonlySet<string>>,
 ): FactoryBoard {
   const bucket = (tasks: readonly Task[] | undefined) =>
-    (tasks ?? []).map((t) =>
-      snapshot({ ...nodes?.get(t.id)?.task, ...t }, openDownstreamByTask?.get(t.id)?.size),
-    );
+    (tasks ?? []).map((t) => {
+      const merged = { ...nodes?.get(t.id)?.task, ...t };
+      return snapshot(
+        merged,
+        openDownstreamByTask?.get(t.id)?.size,
+        turnFields(merged, { summary: true }),
+        { summary: true },
+      );
+    });
   return {
     emergencies: bucket(board.emergencies),
     needsYou: bucket(board.needsYou),
@@ -494,17 +530,27 @@ export function boardView(
   };
 }
 
-export function fields(node: FactoryNode | undefined, mode: Todo["mode"], status?: string) {
+export function fields(
+  node: FactoryNode | undefined,
+  mode: Todo["mode"],
+  status?: string,
+  options?: { readonly summary?: boolean },
+) {
   const task = node?.task;
   const autonomy =
     task?.autonomy ?? (mode === "ship" ? "auto" : mode === "probe" ? "human" : "unclassified");
-  const fields = task ? turnFields(task) : undefined;
+  const summary = options?.summary === true;
+  const projected = task ? turnFields(task, summary ? { summary: true } : undefined) : undefined;
   return {
-    ...(task && fields
+    ...(task && projected
       ? {
           state: task.state,
-          factoryTask: snapshot(task, node?.unlocksIds.length, fields),
-          ...fields,
+          // In summary graph responses, node.description/acceptance carry the task prose once.
+          factoryTask: snapshot(task, node?.unlocksIds.length, projected, {
+            omitProse: summary,
+            summary,
+          }),
+          ...projected,
         }
       : {}),
     autonomy,
@@ -512,7 +558,7 @@ export function fields(node: FactoryNode | undefined, mode: Todo["mode"], status
     gate: null,
     lane: task?.lane ?? null,
     attemptNum: node?.attemptNum ?? null,
-    deliveryStage: fields?.deliveryStage ?? null,
+    deliveryStage: projected?.deliveryStage ?? null,
   } satisfies Partial<FactoryGraphNode>;
 }
 
@@ -544,9 +590,36 @@ export function detail(task: Task, prior?: FactoryNode): FactoryNode {
   };
 }
 
+export function wasSummaryTrimmed(node: Node | undefined): boolean {
+  if (!node) return false;
+  const rawTurns = node.task.turns ?? [];
+  if (node.task.state === "done" && rawTurns.length > SUMMARY_DONE_TURNS_LIMIT) return true;
+  if (rawTurns.some((turn) => (turn.brief?.length ?? 0) > SUMMARY_TURN_BRIEF_MAX_CHARS))
+    return true;
+  return false;
+}
+
 function asTodo(node: Node): Todo {
   const { task, threadId, environmentId } = node;
   const doneAt = task.done_at;
+  const historicalThreads: Array<{
+    thread_id: string;
+    environment_id?: string | null;
+    role?: string | null;
+  }> = [];
+  const seenThreads = new Set<string>();
+  if (threadId) seenThreads.add(`${environmentId ?? ""}\0${threadId}`);
+  for (const turn of task.turns ?? []) {
+    if (!turn.thread_id) continue;
+    const key = `${turn.environment_id ?? ""}\0${turn.thread_id}`;
+    if (seenThreads.has(key)) continue;
+    seenThreads.add(key);
+    historicalThreads.push({
+      thread_id: turn.thread_id,
+      ...(turn.environment_id ? { environment_id: turn.environment_id } : {}),
+      role: "secondary",
+    });
+  }
   return {
     id: task.id,
     factoryTask: task,
@@ -569,6 +642,7 @@ function asTodo(node: Node): Todo {
     unlocks_count: node.unlocksIds.length,
     t3_thread_id: threadId,
     t3_environment_id: environmentId,
+    ...(historicalThreads.length > 0 ? { t3_threads: historicalThreads } : {}),
     t3_status: task.state === "running" ? "running" : null,
     execution:
       task.state === "running" || task.state === "waiting_release"
@@ -894,6 +968,310 @@ const backfillMissingOpenIncidents = Effect.fn("FactoryProjection.backfillMissin
   },
 );
 
+/**
+ * Synthesizes a fast UnifiedIncidentFeed from production health and already-cached emergency
+ * tasks when the upstream `/v1/incidents` query times out or is unavailable.
+ */
+export function synthesizeIncidentFeed(input: {
+  readonly environmentId: EnvironmentId;
+  readonly serverTime: string;
+  readonly production: ProductionHealthWire | null;
+  readonly board: Board | null | undefined;
+  readonly nodes: ReadonlyMap<string, FactoryNode> | undefined;
+  readonly bindings: ReadonlyMap<string, LocalBinding>;
+  readonly recentHours?: number;
+  readonly limit?: number;
+}): UnifiedIncidentFeed {
+  const production: ProductionHealthSnapshot = input.production
+    ? projectProductionHealth(input.production)
+    : {
+        status: "unknown",
+        observedAt: null,
+        runningVms: null,
+        queuedJobs: null,
+        oldestQueueWaitSeconds: null,
+        stalledRegions: [],
+        slowQueries: [],
+        replicas: [],
+        stale: true,
+        converged: null,
+      };
+  const nowMs = Date.parse(input.serverTime);
+  const cutoffMs =
+    input.recentHours !== undefined && Number.isFinite(nowMs)
+      ? nowMs - input.recentHours * 3_600_000
+      : null;
+  const leads = new Map<string, Task>();
+  for (const task of input.board?.emergencies ?? []) {
+    if (task.state !== "trashed" && !task.done_duplicate_of) {
+      leads.set(task.id, task);
+    }
+  }
+  for (const node of input.nodes?.values() ?? []) {
+    const task = node.task;
+    if (!task.is_emergency || task.state === "trashed" || task.done_duplicate_of) continue;
+    if (task.state !== "done" || !task.emergency_dismissed_at) {
+      if (!leads.has(task.id)) leads.set(task.id, task);
+      continue;
+    }
+    if (cutoffMs !== null) {
+      const doneAt = Date.parse(task.done_at ?? task.updated_at ?? "");
+      if (Number.isFinite(doneAt) && doneAt >= cutoffMs && !leads.has(task.id)) {
+        leads.set(task.id, task);
+      }
+    }
+  }
+  const chatOf = (task: Task): UnifiedIncidentChat => {
+    const activeTurn = [...(task.turns ?? [])].reverse().find((turn) => turn.state === "active");
+    const latestStartedTurn =
+      activeTurn ?? [...(task.turns ?? [])].reverse().find((turn) => Boolean(turn.started_at));
+    const active = Boolean(task.active_agent || activeTurn || task.state === "running");
+    const local = active ? input.bindings.get(task.id) : undefined;
+    const turnId = task.active_agent?.turn_id ?? activeTurn?.id ?? latestStartedTurn?.id;
+    const rawThreadId =
+      task.active_agent?.thread_id ?? activeTurn?.thread_id ?? latestStartedTurn?.thread_id;
+    const rawEnvId =
+      task.active_agent?.environment_id ??
+      activeTurn?.environment_id ??
+      latestStartedTurn?.environment_id;
+    const role = task.active_agent?.role ?? activeTurn?.role ?? latestStartedTurn?.role;
+    const link =
+      local?.state === "active" &&
+      (!turnId || turnId === local.turnId) &&
+      (!rawThreadId || rawThreadId === local.threadId) &&
+      (!rawEnvId || rawEnvId === local.environmentId)
+        ? local
+        : undefined;
+    const threadId = rawThreadId || link?.threadId;
+    const envId = rawEnvId || link?.environmentId;
+    const bookmark =
+      task.active_agent?.thread_bookmark_msg_id ??
+      activeTurn?.thread_bookmark_msg_id ??
+      latestStartedTurn?.thread_bookmark_msg_id;
+    return {
+      taskId: task.id,
+      title: task.title,
+      state: task.state,
+      active,
+      ...(role ? { role } : {}),
+      ...(turnId ? { turnId } : {}),
+      ...(threadId ? { threadId: ThreadId.make(threadId) } : {}),
+      ...(envId ? { environmentId: EnvironmentId.make(envId) } : {}),
+      ...(bookmark ? { threadBookmarkMsgId: bookmark } : {}),
+      model: null,
+      startedAt: latestStartedTurn?.started_at ?? null,
+      endedAt: latestStartedTurn?.ended_at ?? null,
+    };
+  };
+  const incidents: UnifiedIncident[] = [];
+  for (const task of leads.values()) {
+    const startedAt = task.created_at ?? task.updated_at ?? input.serverTime;
+    const recoveredAt = task.state === "done" ? (task.done_at ?? task.updated_at ?? null) : null;
+    const status: UnifiedIncidentStatus =
+      recoveredAt !== null
+        ? "recovered"
+        : task.emergency_phase && task.emergency_phase !== "active_fire"
+          ? "contained"
+          : production.status === "stalled" && !production.stale
+            ? "stalled"
+            : "degraded";
+    const stage: UnifiedIncidentStage =
+      status === "recovered"
+        ? "recovered"
+        : status === "contained"
+          ? "contained"
+          : task.state === "waiting_release"
+            ? "deploying"
+            : "diagnosing";
+    const startMs = Date.parse(startedAt);
+    const endMs = recoveredAt ? Date.parse(recoveredAt) : nowMs;
+    const downtimeSeconds =
+      Number.isFinite(startMs) && Number.isFinite(endMs)
+        ? Math.max(0, (endMs - startMs) / 1000)
+        : 0;
+    const waitTaskIds = task.wait_for && "task_ids" in task.wait_for ? task.wait_for.task_ids : [];
+    const fixes: UnifiedIncidentFix[] = [];
+    const edges: UnifiedIncidentEdge[] = [];
+    for (const fixId of waitTaskIds) {
+      const fixTask = input.nodes?.get(fixId)?.task;
+      if (!fixTask || fixTask.is_emergency) continue;
+      const fixStage: UnifiedIncidentFixStage =
+        fixTask.state === "done"
+          ? mergedSha(fixTask)
+            ? "merged"
+            : "closed"
+          : fixTask.state === "waiting_release"
+            ? "deploying"
+            : fixTask.state === "running"
+              ? "patching"
+              : fixTask.state === "waiting_human" || fixTask.state === "parked"
+                ? "blocked"
+                : "queued";
+      fixes.push({
+        ...chatOf(fixTask),
+        ...(fixTask.repo ? { repo: fixTask.repo } : {}),
+        stage: fixStage,
+        sev1FastPath: false,
+        review: "none",
+        delivery: projectDelivery(fixTask.delivery),
+        audit: null,
+      });
+      edges.push({ from: task.id, to: fixTask.id, kind: "repaired_by" });
+    }
+    incidents.push({
+      id: task.id,
+      title: task.title,
+      incidentKey: task.incident_key ?? task.id,
+      generation: typeof task.generation === "number" ? task.generation : 1,
+      platform: false,
+      status,
+      stage,
+      openedAt: startedAt,
+      startedAt,
+      containedAt: null,
+      recoveredAt,
+      downtimeSeconds,
+      alarmState: task.alarm_state || "none",
+      ringAt: task.alarm_fire_at ?? null,
+      emergencyDismissedAt: task.emergency_dismissed_at ?? null,
+      regions: [...production.stalledRegions],
+      alertCount: 0,
+      affectedCustomers: [],
+      coordination: {
+        commander: chatOf(task),
+        supporting: [],
+        fixes,
+        activeFixTaskId: fixes[0]?.taskId ?? null,
+        edges,
+      },
+    });
+  }
+  const openRank = (item: UnifiedIncident) =>
+    item.status === "recovered" ? 1 : item.status === "contained" ? 0.5 : 0;
+  incidents.sort(
+    (a, b) =>
+      openRank(a) - openRank(b) ||
+      (Date.parse(b.startedAt) || 0) - (Date.parse(a.startedAt) || 0) ||
+      a.id.localeCompare(b.id),
+  );
+  const capped =
+    input.limit !== undefined
+      ? [
+          ...incidents.filter((item) => item.status !== "recovered" || !item.emergencyDismissedAt),
+          ...incidents
+            .filter((item) => item.status === "recovered" && Boolean(item.emergencyDismissedAt))
+            .slice(0, input.limit),
+        ]
+      : incidents;
+  return {
+    environmentId: input.environmentId,
+    serverTime: input.serverTime,
+    production,
+    incidents: capped,
+  };
+}
+
+/** Reads the unified incident feed with a bounded timeout, falling back to production health + cached emergencies when slow. */
+export const readUnifiedIncidents = Effect.fn("FactoryProjection.readUnifiedIncidents")(function* (
+  client: FactoryClient,
+  environmentId: EnvironmentId,
+  options?: {
+    readonly recentHours?: number;
+    readonly limit?: number;
+    readonly timeoutMs?: number;
+    readonly skipUpstream?: boolean;
+    readonly allowFallback?: boolean;
+    readonly onUpstreamFailure?: () => void;
+    readonly onUpstreamSuccess?: () => void;
+    readonly coverage?: {
+      readonly board: Board | null | undefined;
+      readonly nodes: ReadonlyMap<string, FactoryNode>;
+      readonly serverTime: string;
+    };
+    readonly fallback?: {
+      readonly board: Board | null | undefined;
+      readonly nodes: ReadonlyMap<string, FactoryNode>;
+      readonly serverTime: string;
+    };
+  },
+) {
+  const coverage = options?.coverage ?? options?.fallback;
+  const fallbackEnabled =
+    coverage !== undefined && (options?.allowFallback ?? options?.fallback !== undefined);
+  const loadBindings = Effect.gen(function* () {
+    const maybeSql = yield* Effect.serviceOption(SqlClient.SqlClient);
+    const bindings = Option.isSome(maybeSql)
+      ? yield* activeBindingsQuery(maybeSql.value).pipe(Effect.orElseSucceed(() => []))
+      : [];
+    return new Map(bindings.map((binding) => [binding.taskId, binding]));
+  });
+  const synthesizeFallback = Effect.gen(function* () {
+    const [production, bindingByTask] = yield* Effect.all(
+      [
+        client.productionHealth().pipe(
+          Effect.timeout(800),
+          Effect.orElseSucceed(() => null),
+        ),
+        loadBindings,
+      ],
+      { concurrency: 2 },
+    );
+    return synthesizeIncidentFeed({
+      environmentId,
+      serverTime: coverage!.serverTime,
+      production,
+      board: coverage!.board,
+      nodes: coverage!.nodes,
+      bindings: bindingByTask,
+      ...(options?.recentHours !== undefined ? { recentHours: options.recentHours } : {}),
+      ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+    });
+  });
+  if (options?.skipUpstream && fallbackEnabled) {
+    return yield* synthesizeFallback;
+  }
+  const upstream = client
+    .incidents({
+      ...(options?.recentHours !== undefined ? { recent_hours: options.recentHours } : {}),
+      ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+    })
+    .pipe(
+      options?.timeoutMs !== undefined ? Effect.timeout(options.timeoutMs) : (effect) => effect,
+      Effect.mapError((cause) =>
+        isFactoryError(cause)
+          ? cause
+          : new FactoryError({ status: 503, message: "Factory incidents timed out", cause }),
+      ),
+    );
+  const feed = yield* upstream.pipe(
+    Effect.tap(() => Effect.sync(() => options?.onUpstreamSuccess?.())),
+    Effect.flatMap((wire) =>
+      Effect.gen(function* () {
+        const covered = coverage
+          ? yield* backfillMissingOpenIncidents(
+              client,
+              wire,
+              coverage.board ?? null,
+              coverage.nodes,
+            ).pipe(Effect.orElseSucceed(() => wire))
+          : wire;
+        const bindingByTask = yield* loadBindings;
+        const validated = yield* projectIncidents(covered, bindingByTask);
+        return validated
+          ? ({ environmentId, ...validated } satisfies UnifiedIncidentFeed)
+          : projectIncidentFeed(covered, environmentId);
+      }),
+    ),
+    Effect.catch((error) => {
+      const transient = !isFactoryError(error) || error.status >= 500 || error.status === 429;
+      if (transient) options?.onUpstreamFailure?.();
+      if (!transient || !fallbackEnabled) return Effect.fail(error);
+      return synthesizeFallback;
+    }),
+  );
+  return feed;
+});
+
 /** Resolve one outage (or an absorbed fire / repair task) directly from Factory. */
 export const readIncident = Effect.fn("FactoryProjection.readIncident")(function* (
   client: FactoryClient,
@@ -917,15 +1295,18 @@ export const readIncident = Effect.fn("FactoryProjection.readIncident")(function
 export const read = Effect.fn("FactoryProjection.read")(function* (
   client: FactoryClient,
   localEnvironmentId: EnvironmentId,
-  options?: { readonly includeTelemetry?: boolean },
+  options?: { readonly includeTelemetry?: boolean; readonly includeIncidents?: boolean },
 ) {
   const sql = yield* SqlClient.SqlClient;
+  const fetchIncidents = options?.includeIncidents !== false;
   const [graph, board, health, incidents] = yield* Effect.all(
     [
       readGraph(client, options?.includeTelemetry).pipe(Effect.orElseSucceed(() => null)),
       client.board().pipe(Effect.orElseSucceed(() => null)),
       client.health().pipe(Effect.orElseSucceed(() => null)),
-      client.incidents({ limit: 100 }).pipe(Effect.orElseSucceed(() => null)),
+      fetchIncidents
+        ? client.incidents({ limit: 100 }).pipe(Effect.orElseSucceed(() => null))
+        : Effect.succeed(null),
     ],
     { concurrency: 4 },
   );
@@ -1136,7 +1517,7 @@ export function join(checkin: Source, factory: Snapshot): Source {
             ...todo,
             t3_thread_id: original.t3_thread_id,
             t3_environment_id: original.t3_environment_id,
-            t3_threads: original.t3_threads,
+            t3_threads: [...(original.t3_threads ?? []), ...(todo.t3_threads ?? [])],
           }
         : todo,
     );
@@ -1153,7 +1534,7 @@ export function join(checkin: Source, factory: Snapshot): Source {
             ...todo,
             t3_thread_id: original.t3_thread_id,
             t3_environment_id: original.t3_environment_id,
-            t3_threads: original.t3_threads,
+            t3_threads: [...(original.t3_threads ?? []), ...(todo.t3_threads ?? [])],
           }
         : todo,
     );

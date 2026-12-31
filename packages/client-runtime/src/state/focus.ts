@@ -359,12 +359,27 @@ function taskLinkEnvironmentId(board: FactoryOpsStrip, link: BoardTaskLink): Env
   return link.environmentId ?? board.environmentId;
 }
 
+const boardTaskLinkIndexCache = new WeakMap<FactoryOpsStrip, ReadonlyMap<string, BoardTaskLink>>();
+
+function boardTaskLinkIndex(board: FactoryOpsStrip): ReadonlyMap<string, BoardTaskLink> {
+  const cached = boardTaskLinkIndexCache.get(board);
+  if (cached) return cached;
+  const byScopedKey = new Map<string, BoardTaskLink>();
+  for (const link of board.taskLinks ?? []) {
+    const key = `${taskLinkEnvironmentId(board, link)}\0${link.threadId}`;
+    if (!byScopedKey.has(key)) byScopedKey.set(key, link);
+  }
+  boardTaskLinkIndexCache.set(board, byScopedKey);
+  return byScopedKey;
+}
+
 export function findTaskLink(
   servers: readonly FocusServer[],
   thread: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId },
   options?: { readonly requireFreshCheckIn?: boolean },
 ): { readonly server: FocusServer; readonly link: BoardTaskLink } | null {
   let fallback: { readonly server: FocusServer; readonly link: BoardTaskLink } | null = null;
+  const lookupKey = `${thread.environmentId}\0${thread.threadId}`;
   for (const server of orderServersForSharedTasks(servers, thread.environmentId)) {
     const { board } = server;
     if (!board || board.environmentId !== server.environmentId) continue;
@@ -373,10 +388,7 @@ export function findTaskLink(
       (server.status !== "live" || board.sources.checkin.status !== "fresh")
     )
       continue;
-    const link = board.taskLinks?.find(
-      (t) =>
-        t.threadId === thread.threadId && taskLinkEnvironmentId(board, t) === thread.environmentId,
-    );
+    const link = boardTaskLinkIndex(board).get(lookupKey);
     if (!link) continue;
     if (server.environmentId === thread.environmentId) return { server, link };
     fallback ??= { server, link };
@@ -825,28 +837,42 @@ function dealRoster(candidates: readonly RosterCandidate[], settings: FactoryRos
   };
 }
 
+const boardFactoryThreadIndexCache = new WeakMap<
+  FactoryOpsStrip,
+  { readonly localIds: ReadonlySet<ThreadId>; readonly scopedKeys: ReadonlySet<string> }
+>();
+
+function boardFactoryThreadIndex(board: FactoryOpsStrip) {
+  let index = boardFactoryThreadIndexCache.get(board);
+  if (index) return index;
+  const localIds = new Set<ThreadId>(board.factoryThreadIds ?? []);
+  const scopedKeys = new Set<string>();
+  for (const threadId of localIds) {
+    scopedKeys.add(scopedThreadKey({ environmentId: board.environmentId, threadId }));
+  }
+  for (const link of board.taskLinks ?? []) {
+    if (link.domain !== "factory") continue;
+    const linkEnv = taskLinkEnvironmentId(board, link);
+    scopedKeys.add(scopedThreadKey({ environmentId: linkEnv, threadId: link.threadId }));
+    if (linkEnv === board.environmentId) localIds.add(link.threadId);
+  }
+  index = { localIds, scopedKeys };
+  boardFactoryThreadIndexCache.set(board, index);
+  return index;
+}
+
 export function isFactoryThread(
   thread: Pick<EnvironmentThreadShell, "id" | "environmentId" | "isFactory">,
   servers?: readonly FocusServer[],
 ): boolean {
   if (thread.isFactory === true) return true;
   if (!servers) return false;
+  const key = scopedThreadKey({ environmentId: thread.environmentId, threadId: thread.id });
   for (const { board, environmentId } of servers) {
     if (!board || board.environmentId !== environmentId) continue;
-    if (
-      environmentId === thread.environmentId &&
-      (board.factoryThreadIds?.includes(thread.id) ?? false)
-    )
-      return true;
-    if (
-      board.taskLinks?.some(
-        (link) =>
-          link.domain === "factory" &&
-          link.threadId === thread.id &&
-          taskLinkEnvironmentId(board, link) === thread.environmentId,
-      )
-    )
-      return true;
+    const index = boardFactoryThreadIndex(board);
+    if (environmentId === thread.environmentId && index.localIds.has(thread.id)) return true;
+    if (index.scopedKeys.has(key)) return true;
   }
   return false;
 }
@@ -1001,30 +1027,29 @@ export function selectChatThreads<
   servers: readonly FocusServer[],
   excludedThread?: FactoryManagerThreadSetting | null,
 ): readonly T[] {
-  // A shell can predate its Factory flag, so the board's list and Factory task links also count.
-  const factory = new Set<string>();
+  // Reuse per-board cached sets so repeated renders never rebuild multi-thousand-entry sets.
+  const indexes: Array<ReturnType<typeof boardFactoryThreadIndex>> = [];
   for (const { board, environmentId } of servers) {
     if (!board || board.environmentId !== environmentId) continue;
-    for (const threadId of board.factoryThreadIds ?? [])
-      factory.add(scopedThreadKey({ environmentId, threadId }));
-    for (const link of board.taskLinks ?? [])
-      if (link.domain === "factory")
-        factory.add(
-          scopedThreadKey({
-            environmentId: taskLinkEnvironmentId(board, link),
-            threadId: link.threadId,
-          }),
-        );
+    indexes.push(boardFactoryThreadIndex(board));
   }
-  return threads.filter(
-    (thread) =>
-      thread.isFactory !== true &&
-      !factory.has(scopedThreadKey({ environmentId: thread.environmentId, threadId: thread.id })) &&
-      !isFactoryManagerThread(
+  return threads.filter((thread) => {
+    if (thread.isFactory === true) return false;
+    if (
+      isFactoryManagerThread(
         { environmentId: thread.environmentId, threadId: thread.id },
         excludedThread,
-      ),
-  );
+      )
+    ) {
+      return false;
+    }
+    if (indexes.length === 0) return true;
+    const key = scopedThreadKey({ environmentId: thread.environmentId, threadId: thread.id });
+    for (const index of indexes) {
+      if (index.scopedKeys.has(key)) return false;
+    }
+    return true;
+  });
 }
 
 function sharedTaskServerRank(server: FocusServer) {
@@ -1278,26 +1303,21 @@ export function selectFocus(input: {
   }
   const shipping = new Set<string>();
   const reviewRequests = new Set<string>();
-  const factoryThreadKeys = new Set<string>();
-  for (const s of servers) {
-    const { board, environmentId } = s;
-    if (!board || board.environmentId !== environmentId) continue;
-    for (const threadId of board.factoryThreadIds ?? []) {
-      factoryThreadKeys.add(scopedThreadKey({ environmentId, threadId }));
+  const boardIndexes = servers.flatMap(({ board, environmentId }) =>
+    board && board.environmentId === environmentId
+      ? [{ board, index: boardFactoryThreadIndex(board) }]
+      : [],
+  );
+  const permitted = (t: EnvironmentThreadShell) => {
+    if (t.archivedAt || t.deletedAt) return false;
+    if (input.environmentId && t.environmentId !== input.environmentId) return false;
+    if (t.isFactory === true) return true;
+    const key = keyOf(t);
+    for (const { index } of boardIndexes) {
+      if (index.scopedKeys.has(key)) return true;
     }
-    for (const link of board.taskLinks ?? []) {
-      const linkEnv = taskLinkEnvironmentId(board, link);
-      if (input.environmentId && linkEnv !== input.environmentId) continue;
-      if (link.domain === "factory") {
-        factoryThreadKeys.add(scopedThreadKey({ environmentId: linkEnv, threadId: link.threadId }));
-      }
-    }
-  }
-  const permitted = (t: EnvironmentThreadShell) =>
-    !t.archivedAt &&
-    !t.deletedAt &&
-    (!input.environmentId || t.environmentId === input.environmentId) &&
-    (t.isFactory === true || factoryThreadKeys.has(keyOf(t)));
+    return false;
+  };
   // Project filters only affect the shelves, preserving slot order across projects.
   const scopedProjects =
     input.scopedProjectKeys && input.projects

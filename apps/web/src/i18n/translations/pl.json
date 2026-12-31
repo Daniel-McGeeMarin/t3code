@@ -14262,6 +14262,7 @@
   "fff5e69a22e33d9f": "A new agent that reports back to the parent chat.",
   "90251c9e5d7e29b6": [["parent"], " already has a chat"],
   "ecf08531715853b0": ["Subtasks ", ["done"], "/", ["total"]],
+  "75785a082d6e52b6": ["Inspect ", ["title"]],
   "a400c4040bb2a105": "Approval",
   "585819e58407f97f": "Your turn",
   "d5621ea5aa817b6d": ["Update ", ["landmark"], " in Check-In?"],

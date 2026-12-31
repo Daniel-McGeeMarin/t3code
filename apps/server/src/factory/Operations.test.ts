@@ -4148,7 +4148,8 @@ it.effect(
         })).items.map((n) => n.id),
       ).toEqual(["past-new", "past"]);
       expect(requests.filter((r) => r.path === "GET /v1/ops/pipeline-health")).toHaveLength(1);
-      expect(requests).toHaveLength(7);
+      expect(requests.filter((r) => r.path.startsWith("GET /v1/incidents"))).toHaveLength(0);
+      expect(requests).toHaveLength(6);
       expect(requests.every((r) => r.auth === "Bearer worker")).toBe(true);
       const finished = (includeTelemetry?: boolean) =>
         ops
@@ -4892,4 +4893,242 @@ it.effect(
       );
       expect(staleAlarm).toMatchObject({ status: 409 });
     }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("caches incidents/digest reads and bounds initial completed graph nodes", () =>
+  Effect.gen(function* () {
+    let incidentCalls = 0;
+    let digestCalls = 0;
+    const completedNodes = Array.from({ length: 65 }, (_, index) => {
+      const id = `done-${String(index + 1).padStart(3, "0")}`;
+      const stamp = `2026-04-16T${String(10 + Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}:00.000Z`;
+      return {
+        id,
+        title: `Done task ${index + 1}`,
+        updatedAt: stamp,
+        blockedBy: [],
+        unlocksIds: [],
+        display: {
+          effectivePriority: "p2",
+          blocked: false,
+          runnable: false,
+          unlaunchable: false,
+          escalated: false,
+        },
+        task: {
+          id,
+          title: `Done task ${index + 1}`,
+          state: "done",
+          priority: "p2",
+          autonomy: "auto",
+          revision: 1,
+          updated_at: stamp,
+          done_at: stamp,
+          ...(index === 0
+            ? {
+                turns_total: 5,
+                turns: [
+                  {
+                    id: "t-old-1",
+                    task_id: id,
+                    turn_seq: 1,
+                    role: "execute",
+                    brief: "Old turn",
+                    thread_id: "thread-old-historical",
+                    environment_id: environmentId,
+                    reuse_thread: false,
+                    state: "completed",
+                    ending: "done",
+                  },
+                ],
+              }
+            : {}),
+        },
+      };
+    });
+    const openNodes = [
+      {
+        id: "blocker-1",
+        title: "Blocker",
+        updatedAt: time,
+        blockedBy: [],
+        unlocksIds: ["blocked-1"],
+        display: {
+          effectivePriority: "p1",
+          blocked: false,
+          runnable: true,
+          unlaunchable: false,
+          escalated: false,
+        },
+        task: {
+          id: "blocker-1",
+          title: "Blocker",
+          state: "ready",
+          priority: "p1",
+          autonomy: "auto",
+          revision: 1,
+          updated_at: time,
+        },
+      },
+      {
+        id: "blocked-1",
+        title: "Blocked",
+        updatedAt: time,
+        blockedBy: ["blocker-1"],
+        unlocksIds: [],
+        display: {
+          effectivePriority: "p1",
+          blocked: true,
+          runnable: false,
+          unlaunchable: false,
+          escalated: false,
+        },
+        task: {
+          id: "blocked-1",
+          title: "Blocked",
+          state: "ready",
+          priority: "p1",
+          autonomy: "auto",
+          revision: 1,
+          updated_at: time,
+        },
+      },
+    ];
+    const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
+    yield* server.serve(
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        if (request.url.startsWith("/v1/incidents")) {
+          incidentCalls += 1;
+          return HttpServerResponse.jsonUnsafe({
+            server_time: time,
+            production: {
+              status: "healthy",
+              observed_at: time,
+              running_vms: 5,
+              queued_jobs: 0,
+              oldest_queue_wait_seconds: 0,
+              stalled_regions: [],
+              slow_queries: [],
+              replicas: [],
+              stale: false,
+              converged: true,
+            },
+            incidents: [],
+          });
+        }
+        if (request.url.startsWith("/v1/digest")) {
+          digestCalls += 1;
+          return HttpServerResponse.jsonUnsafe({
+            generated_at: time,
+            window_hours: 24,
+            window_start: time,
+            window_end: time,
+            messes_and_alerts: [],
+            shipped: [],
+            completed_ops: [],
+            flow_efficiency: {
+              active_seconds: 0,
+              necessary_human_wait_seconds: 0,
+              avoidable_human_wait_seconds: 0,
+              other_wait_seconds: 0,
+              total_tracked_seconds: 0,
+              active_pct: 0,
+              necessary_human_wait_pct: 0,
+              avoidable_human_wait_pct: 0,
+              other_wait_pct: 0,
+              human_pauses: { necessary: 0, avoidable: 0, by_kind: {} },
+            },
+            glance_telemetry: { count: 0, p50_seconds: null, escalated_count: 0 },
+            plain_text: "",
+          });
+        }
+        if (request.url.startsWith("/v1/graph")) {
+          return HttpServerResponse.jsonUnsafe({
+            nodes: openNodes,
+            completedNodes,
+            edges: [{ from: "blocker-1", to: "blocked-1", kind: "blocks" }],
+            nextCursor: null,
+            updatedAt: time,
+          });
+        }
+        if (request.url.startsWith("/v1/tasks/blocked-1")) {
+          return HttpServerResponse.jsonUnsafe(openNodes[1]!.task);
+        }
+        if (request.url === "/v1/board") {
+          return HttpServerResponse.jsonUnsafe({
+            tasks: [],
+            emergencies: [],
+            needsYou: [],
+            running: [],
+            sleeping: [],
+            waitingRelease: [],
+            ready: [],
+            turnsWarnings: [],
+            lineup: { task_ids: [], history: [] },
+            lanes: [],
+            factoryRunning: [],
+            autoQueued: 0,
+            escalated: 0,
+            unlaunchableCount: 0,
+          });
+        }
+        if (request.url === "/v1/health/factory") {
+          return HttpServerResponse.jsonUnsafe({ ok: true, lanes: [] });
+        }
+        if (request.url.includes("/reconcile")) {
+          return HttpServerResponse.jsonUnsafe({
+            draining: false,
+            ownership_uncertain: false,
+            leases: [],
+          });
+        }
+        return HttpServerResponse.jsonUnsafe({}, { status: 404 });
+      }),
+    );
+    if (!NetAddress.isInetAddress(server.address)) return yield* Effect.die("No HTTP listener");
+    const url = "http://127.0.0.1:" + server.address.port;
+    const factory = yield* Authority.make(
+      new FactoryClient(url, "worker"),
+      environmentId,
+      1,
+      environmentId,
+      new FactoryClient(url, "operator"),
+    );
+    yield* factory.reconcile();
+    const { ops } = yield* setup.pipe(Effect.provideService(Authority.FactoryAuthority, factory));
+
+    yield* ops.incidents({ recentHours: 24, limit: 20 });
+    yield* ops.incidents({ recentHours: 24, limit: 20 });
+    expect(incidentCalls).toBe(1);
+
+    yield* ops.digest(24);
+    yield* ops.digest(24);
+    expect(digestCalls).toBe(1);
+
+    const strip = yield* ops.strip();
+    expect(strip.incidentFeed?.production.status).toBe("healthy");
+    expect(incidentCalls).toBe(1);
+
+    const graph = yield* ops.graph(true);
+    expect(graph.completedNodes).toHaveLength(50);
+    expect(graph.completedTotal).toBe(65);
+    expect(graph.completedCursor).toBe("local:50");
+    const nextPage = yield* ops.searchTasks({
+      environmentId,
+      status: "done",
+      ...(graph.completedCursor ? { cursor: graph.completedCursor } : {}),
+    });
+    expect(nextPage.items).toHaveLength(15);
+    expect(nextPage.items.some((item) => item.id === "done-001")).toBe(true);
+    expect(
+      strip.taskLinks?.some(
+        (link) => link.threadId === "thread-old-historical" && link.nodeId === "done-001",
+      ),
+    ).toBe(true);
+
+    const detail = yield* ops.getTask({ environmentId, nodeId: "blocked-1" });
+    expect(detail.node.blockedBy).toEqual(["blocker-1"]);
+    expect(detail.edges).toEqual([{ from: "blocker-1", to: "blocked-1", kind: "blocks" }]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

@@ -19,6 +19,7 @@ import { useState, type ReactNode } from "react";
 import { cn } from "../../lib/utils";
 import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentScope } from "../../state/session";
+import { warmFactoryTask } from "../../state/threadPrefetch";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { TaskAgentGraph } from "../graph/AgentGraph";
 import {
@@ -202,6 +203,8 @@ function FactoryCard({ card, regenerateButton }: FactoryCardProps) {
             size="xs"
             variant="ghost-muted"
             aria-label="Open in Factory"
+            onPointerEnter={() => warmFactoryTask(card.graphEnvId, card.nodeId)}
+            onFocus={() => warmFactoryTask(card.graphEnvId, card.nodeId)}
             onClick={card.openInFactory}
           >
             <WorkflowIcon />

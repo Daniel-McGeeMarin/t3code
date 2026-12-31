@@ -40,10 +40,11 @@ export function isFactoryIncidentServer({ status, board }: FocusServer): boolean
   );
 }
 
-/** Classifies a server's incident query result, preserving previous data across transient errors. */
+/** Classifies a server's incident query result, preserving previous data and optionally seeding from the live ops-strip feed. */
 export function readIncidentFeed(
-  { environmentId, status }: FocusServer,
+  { environmentId, status, board }: FocusServer,
   result: AsyncResult.AsyncResult<UnifiedIncidentFeed, unknown>,
+  options?: { readonly allowBoardSeed?: boolean },
 ): IncidentFeedRead {
   if (result._tag === "Failure") {
     const error = Option.getOrNull(Cause.findErrorOption(result.cause));
@@ -63,6 +64,16 @@ export function readIncidentFeed(
       status: status === "live" && result._tag === "Success" ? "live" : "stale",
       feed: success.value,
       fetchedAtMs: success.timestamp,
+    };
+  }
+  if (options?.allowBoardSeed !== false && board?.incidentFeed) {
+    const seededAt = Date.parse(board.updatedAt);
+    const serverAt = Date.parse(board.incidentFeed.serverTime);
+    return {
+      environmentId,
+      status: status === "live" && result._tag !== "Failure" ? "live" : "stale",
+      feed: { environmentId, ...board.incidentFeed },
+      fetchedAtMs: Number.isFinite(seededAt) ? seededAt : Number.isFinite(serverAt) ? serverAt : 0,
     };
   }
   return result._tag === "Failure" || status !== "live" ? "unavailable" : "loading";

@@ -1,12 +1,16 @@
+import { useAtomValue } from "@effect/atom-react";
 import { useRouter } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { WorkflowIcon } from "lucide-react";
+import { defaultGraphEnvironmentAtom } from "../../state/focus";
+import { warmFactoryTask } from "../../state/threadPrefetch";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export function ThreadGraphButton({ nodeId }: { nodeId: string }) {
   const gt = useGT();
   const router = useRouter();
+  const preferredEnvironmentId = useAtomValue(defaultGraphEnvironmentAtom);
   return (
     <SharedTooltipTrigger
       label={gt`Open in Graph`}
@@ -14,6 +18,8 @@ export function ThreadGraphButton({ nodeId }: { nodeId: string }) {
         <Button
           variant="ghost-muted"
           size="icon-xs"
+          onPointerEnter={() => warmFactoryTask(preferredEnvironmentId, nodeId)}
+          onFocus={() => warmFactoryTask(preferredEnvironmentId, nodeId)}
           onClick={() =>
             void router.navigate({
               to: "/graph",

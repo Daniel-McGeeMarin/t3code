@@ -41,13 +41,14 @@ import {
   taskRing,
   waitLabel,
 } from "@t3tools/client-runtime/state/factory-board";
+import { threadIntentHandlers } from "../../../state/threadPrefetch";
 import { environmentThreadShells } from "../../../state/threads";
 import { useLocalStorage } from "../../../hooks/useLocalStorage";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/button";
 import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
-import { hasTurnChat, openTurnChat, type GraphCommands } from "../GraphControls";
+import { hasTurnChat, openTurnChat, turnChatRef, type GraphCommands } from "../GraphControls";
 import { ClusterDot, FactoryProgress, OwnerPill } from "../GraphPrimitives";
 import { PipelineBlockingPill } from "../PipelineBlockingPill";
 import { TaskPriorityPill } from "../TaskPriorityPill";
@@ -154,6 +155,7 @@ function TaskRow({
   const { task, blockers, owner, group, phase } = entry;
   const [expanded, setExpanded] = useState<"history" | "reply" | null>(null);
   const chat = !owner && hasTurnChat(task, commands.environmentId);
+  const chatIntent = threadIntentHandlers(chat ? turnChatRef(task, commands.environmentId) : null);
   const open = () => void openTurnChat(task, commands, onOpenChat);
   const inspect = () => pick(task.id);
   const title = landmark(task);
@@ -197,6 +199,7 @@ function TaskRow({
             aria-label={task.title}
             aria-description={v3Chat ? "Open its chat" : "Inspect task"}
             onClick={v3Chat ? open : inspect}
+            {...(v3Chat ? chatIntent : {})}
             className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @2xl/list:flex-row @2xl/list:items-center @2xl/list:gap-5"
           >
             <span className="flex w-full min-w-0 flex-1 flex-col gap-1">
@@ -306,6 +309,7 @@ function TaskRow({
                 data-task-chat=""
                 aria-label={`Open chat for ${title}`}
                 onClick={open}
+                {...chatIntent}
               >
                 <MessageSquareIcon />
                 <span className="@max-lg/list:sr-only">Open chat</span>
@@ -506,6 +510,7 @@ function SearchRow({
                 data-task-chat=""
                 aria-label={`Open chat for ${title}`}
                 onClick={() => void openTurnChat(task, commands, onOpenChat)}
+                {...threadIntentHandlers(turnChatRef(task, commands.environmentId))}
               >
                 <MessageSquareIcon />
                 <span className="@max-lg/list:sr-only">Open chat</span>
@@ -565,6 +570,45 @@ function SearchResults({
         </ul>
       </section>
     ) : null,
+  );
+}
+
+/** Rows a list draws at first, and how many more each press reveals. */
+const ROW_PAGE = 50;
+
+/** A long group a page at a time. The selected row is always drawn, so a link can scroll to it. */
+function PagedRows({
+  rows,
+  selected,
+  renderRow,
+}: {
+  rows: readonly ListRow[];
+  selected: string | null;
+  renderRow: (row: ListRow) => ReactNode;
+}) {
+  const [limit, setLimit] = useState(ROW_PAGE);
+  const drawn =
+    rows.length > limit
+      ? rows.filter((row, index) => index < limit || row.entry.task.id === selected)
+      : rows;
+  const remaining = rows.length - drawn.length;
+  return (
+    <ul>
+      {drawn.map(renderRow)}
+      {remaining > 0 && (
+        <li>
+          <button
+            type="button"
+            data-show-more-rows=""
+            onClick={() => setLimit(limit + ROW_PAGE)}
+            className="flex h-9 w-full cursor-pointer items-center gap-1.5 border-b border-border/50 px-3 text-xs text-muted-foreground tabular-nums hover:bg-foreground/[.025] hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring @lg/list:px-4"
+          >
+            <ChevronDownIcon className="size-3.5 shrink-0" aria-hidden />
+            Show more ({remaining} remaining)
+          </button>
+        </li>
+      )}
+    </ul>
   );
 }
 
@@ -639,7 +683,7 @@ function TaskGroup({
           )}
         </button>
       </h2>
-      {open && rows.length > 0 && <ul>{rows.map(taskRow)}</ul>}
+      {open && rows.length > 0 && <PagedRows rows={rows} selected={selected} renderRow={taskRow} />}
       {open && waitingRows.length > 0 && (
         <div data-waiting-group={group} className="bg-foreground/[.01]">
           <button
@@ -655,7 +699,7 @@ function TaskGroup({
               {waitingCount}
             </span>
           </button>
-          {waitingOpen && <ul>{waitingRows.map(taskRow)}</ul>}
+          {waitingOpen && <PagedRows rows={waitingRows} selected={selected} renderRow={taskRow} />}
         </div>
       )}
     </section>

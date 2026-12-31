@@ -20,9 +20,10 @@ import {
   taskRosterKey,
   threadRosterKey,
 } from "@t3tools/client-runtime/state/focus";
-import { mergeTaskPages, needsTaskDetail } from "@t3tools/client-runtime/state/task-graph";
+import { needsTaskDetail, type Task } from "@t3tools/client-runtime/state/task-graph";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { FactoryGraphResponse } from "@t3tools/contracts/factory";
 import { CheckIcon, MessageSquareIcon, PlusIcon, ShieldAlertIcon, XIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -47,6 +48,33 @@ import { AffectedCustomers, emergencySurface, LivePhasePill } from "../watch/Inc
 import { openIncidentCommand } from "../watch/navigation";
 import { factoryTaskSearch } from "../watch/TurnPillBar";
 
+interface GraphLookup {
+  readonly tasks: ReadonlyMap<string, Task>;
+  readonly childrenByParent: ReadonlyMap<string, readonly Task[]>;
+}
+const graphLookups = new WeakMap<FactoryGraphResponse, GraphLookup>();
+const NO_TASKS: readonly Task[] = [];
+
+/** The graph by task and by parent, built once for each answer however many chats read it. */
+function graphLookup(graph: FactoryGraphResponse): GraphLookup {
+  const cached = graphLookups.get(graph);
+  if (cached) return cached;
+  const tasks = new Map<string, Task>();
+  const childrenByParent = new Map<string, Task[]>();
+  for (const list of [graph.nodes, graph.completedNodes])
+    for (const task of list) {
+      if (tasks.has(task.id)) continue;
+      tasks.set(task.id, task);
+      if (!task.parentId) continue;
+      const siblings = childrenByParent.get(task.parentId);
+      if (siblings) siblings.push(task);
+      else childrenByParent.set(task.parentId, [task]);
+    }
+  const built = { tasks, childrenByParent };
+  graphLookups.set(graph, built);
+  return built;
+}
+
 /** The Factory task behind a chat, from the board when it lists it and from the task itself when it does not. */
 export function useThreadFactoryTask(threadRef: ScopedThreadRef) {
   const servers = useAtomValue(focusEnvironment.servers);
@@ -60,9 +88,8 @@ export function useThreadFactoryTask(threadRef: ScopedThreadRef) {
   const graph = useEnvironmentQuery(
     nodeId ? focusEnvironment.graph({ environmentId: graphEnvId }) : null,
   ).data;
-  const summary =
-    graph?.nodes.find((node) => node.id === nodeId) ??
-    graph?.completedNodes.find((node) => node.id === nodeId);
+  const lookup = graph ? graphLookup(graph) : null;
+  const summary = nodeId ? lookup?.tasks.get(nodeId) : undefined;
   const detail = useEnvironmentQuery(
     nodeId && (summary ? needsTaskDetail(summary) : !entry)
       ? focusEnvironment.getTask({
@@ -84,7 +111,8 @@ export function useThreadFactoryTask(threadRef: ScopedThreadRef) {
     link,
     nodeId,
     graphEnvId,
-    graph: graph && mergeTaskPages(graph, [], detail.data),
+    lookup,
+    primaryOwner: graph?.primaryOwner,
     node,
     task,
     connected,
@@ -96,7 +124,7 @@ export function useFactoryCard(threadRef: ScopedThreadRef) {
   const navigate = useNavigate();
   const router = useRouter();
   const connection = useThreadFactoryTask(threadRef);
-  const { servers, thread, link, graph, node, task, connected } = connection;
+  const { servers, thread, link, lookup, primaryOwner, node, task, connected } = connection;
   const incident = findIncidentForTaskOrThread(servers, connection.nodeId, threadRef);
   // The incident feed can name a chat, such as an audit, before any board or task link does.
   const feedOnly = connection.nodeId ? undefined : incident;
@@ -118,8 +146,7 @@ export function useFactoryCard(threadRef: ScopedThreadRef) {
     : threadRosterKey({ environmentId: threadRef.environmentId, id: threadRef.threadId }, servers);
   const inLineup = lineup.settings.locked.includes(rosterKey);
   const canAdd = !inLineup && rosterHasOpenSlot(lineup.roster);
-  const allNodes = graph ? [...graph.nodes, ...graph.completedNodes] : [];
-  const children = graph && nodeId ? allNodes.filter((entry) => entry.parentId === nodeId) : [];
+  const children = (nodeId && lookup?.childrenByParent.get(nodeId)) || NO_TASKS;
   const openChildren = children.filter((entry) => entry.status !== "done").length;
   const doneChildren = children.length - openChildren;
   const completed = nodeId
@@ -148,7 +175,7 @@ export function useFactoryCard(threadRef: ScopedThreadRef) {
         ? "auto"
         : "human";
   const links = node
-    ? taskNeighbors(node, (id) => allNodes.find((entry) => entry.id === id))
+    ? taskNeighbors(node, (id) => (id === node.id ? node : lookup?.tasks.get(id)))
     : { upstream: [], downstream: [] };
   const phase = incident
     ? incidentLivePhase(incident.incident)
@@ -164,7 +191,7 @@ export function useFactoryCard(threadRef: ScopedThreadRef) {
 
   const personal = link?.domain === "personal";
   // A teammate holds it, so nothing here is this person's to press.
-  const locked = !!node?.owner && graph?.primaryOwner !== node.owner;
+  const locked = !!node?.owner && primaryOwner !== node.owner;
   const openTask = (id: string | undefined) =>
     void navigate({
       to: "/graph",

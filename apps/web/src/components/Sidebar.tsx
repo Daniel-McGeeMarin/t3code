@@ -252,6 +252,8 @@ import {
   planSidebarGroupMove,
   planSidebarThreadDrop,
   resolveAdjacentThreadId,
+  ACTIVE_THREADS_INITIAL_COUNT,
+  ACTIVE_THREADS_PAGE_COUNT,
   resolveSidebarSweepKeys,
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,
@@ -267,10 +269,12 @@ import {
   useThreadJumpHintsVisible,
   type SidebarListItem,
   type SidebarSection,
+  windowActiveRows,
 } from "./Sidebar.logic";
 import {
   createSidebarCollisionDetection,
   createSidebarSortingStrategy,
+  isSidebarShelfHeader,
   restrictBelowSidebarLabel,
   restrictCarriedRowsToScrollContent,
 } from "./Sidebar.drag";
@@ -589,18 +593,26 @@ function searchableEmergencyThread(
 }
 
 // Separate hooks cache maps independently of later Sidebar hooks and preserve dnd-kit inputs.
-function useWorldThreads(
+function useSelectedWorldThreads(
   threads: readonly EnvironmentThreadShell[],
   servers: readonly FocusServer[],
   chatOnly: boolean,
 ): readonly EnvironmentThreadShell[] {
   const { byThread } = useAtomValue(factoryTasksAtom);
   const factoryManagerThread = useAtomValue(factoryManagerThreadAtom);
-  const next = chatOnly
+  return chatOnly
     ? selectChatThreads(threads, servers, factoryManagerThread).filter(
         (thread) => !byThread.has(threadShellKey(thread)),
       )
     : threads;
+}
+
+function useWorldThreads(
+  threads: readonly EnvironmentThreadShell[],
+  servers: readonly FocusServer[],
+  chatOnly: boolean,
+): readonly EnvironmentThreadShell[] {
+  const next = useSelectedWorldThreads(threads, servers, chatOnly);
   const [retained, setRetained] = useState(next);
   if (!arrayElementsEqual(retained, next)) {
     setRetained(next);
@@ -609,65 +621,69 @@ function useWorldThreads(
   return retained;
 }
 
-function useSidebarThreads(input: {
-  readonly factory: boolean;
-  readonly chatOnly: boolean;
-  readonly projectScopeKey: string | null;
-  readonly scopedProjectKeys: ReadonlySet<string> | null;
-  readonly serverConfigs: ReadonlySet<EnvironmentId>;
-  readonly connectedEnvironmentIds: readonly EnvironmentId[];
-  readonly optimisticDrop: SidebarOptimisticDrop | null;
-  readonly threads: readonly EnvironmentThreadShell[];
-  readonly delegatedUnderParent: ReadonlySet<string>;
-  readonly routeRowThreadKey: string | null;
-  readonly departingThreadKey: string | null;
-  // Set in boring mode: the project groups to fold active threads into, in order.
-  readonly folderGroups: readonly SidebarProjectSnapshot[] | null;
-  // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
-  readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
-}) {
-  const {
-    projectScopeKey,
-    scopedProjectKeys,
-    serverConfigs,
-    connectedEnvironmentIds,
-    optimisticDrop,
-    threads,
-    delegatedUnderParent,
-    routeRowThreadKey,
-    departingThreadKey,
-    folderGroups,
-    keepEmptyFolders: keepEmpty,
-  } = input;
-  const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeRowThreadKey;
+// Hooks of their own, so the partition below sees the same set and list while neither changes.
+function useListedConnectedEnvironmentIds(
+  excludedEnvironmentIds: ReadonlySet<EnvironmentId>,
+): readonly EnvironmentId[] {
+  const connected = useConnectedEnvironmentIds();
+  return excludedEnvironmentIds.size === 0
+    ? connected
+    : connected.filter((id) => !excludedEnvironmentIds.has(id));
+}
+
+function useSidebarProjectScope(
+  projectGroups: readonly SidebarProjectSnapshot[],
+  settings: ReturnType<typeof selectProjectGroupingSettings>,
+) {
+  const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
+  const allProjectSnapshotsReady = useAllEnvironmentProjectSnapshotsReady();
+  const allProjectConfigsReady = useAtomValue(environmentProjects.projectConfigsReadyAtom);
+  // A scope whose project is gone reads as all projects once every snapshot has
+  // loaded. The stored keys are left alone, so the scope returns with its project.
+  // An archived project's scope reads as all projects, matching the menu.
+  const resolveProjectScope = (keys: readonly string[]) =>
+    resolveSidebarProjectScope({
+      groups: projectGroups,
+      keys,
+      settings,
+      canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
+    });
+  return {
+    persistedProjectScopeKeys,
+    resolveProjectScope,
+    chosenProjectScope: resolveProjectScope(persistedProjectScopeKeys),
+  };
+}
+
+/**
+ * Everything the thread list derives without the open thread. It takes no route input, so
+ * switching chats reuses the partition of every loaded thread instead of building it again.
+ */
+function useSidebarPartition({
+  threads,
+  scopedProjectKeys,
+  delegatedUnderParent,
+  serverConfigs,
+  connectedEnvironmentIds,
+  optimisticDrop,
+  inFolders,
+}: Pick<
+  SidebarThreadPartitionInput,
+  | "threads"
+  | "scopedProjectKeys"
+  | "delegatedUnderParent"
+  | "serverConfigs"
+  | "connectedEnvironmentIds"
+  | "optimisticDrop"
+> & { readonly inFolders: boolean }) {
   // Folders already separate the work, so boring mode has no Working shelf.
-  const workingShelfEnabled =
-    useClientSettings((s) => s.sidebarWorkingShelfEnabled) && folderGroups === null;
+  const workingShelfEnabled = useClientSettings((s) => s.sidebarWorkingShelfEnabled) && !inFolders;
   const inboxReturnsVersion = useSyncExternalStore(
     inboxReturns.subscribe,
     inboxReturns.getSnapshot,
   );
   // Minute-quantized clocks would delay second-precise snooze wakes by up to a minute.
   const snoozeWakeClock = useSnoozeWakeClock(threads);
-  const [settledShelfExpanded, setSettledShelfExpanded] = useLocalStorage(
-    SETTLED_SHELF_EXPANDED_KEY,
-    false,
-    Schema.Boolean,
-  );
-  const [snoozedShelfExpanded, setSnoozedShelfExpanded] = useLocalStorage(
-    SNOOZED_SHELF_EXPANDED_KEY,
-    false,
-    Schema.Boolean,
-  );
-  const [workingShelfExpanded, setWorkingShelfExpanded] = useLocalStorage(
-    WORKING_SHELF_EXPANDED_KEY,
-    false,
-    Schema.Boolean,
-  );
-  // Shared with the old per-project sidebar, so folders keep their open state.
-  const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
-  const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
-  const [showAllFolderKeys, setShowAllFolderKeys] = useState<ReadonlySet<string>>(() => new Set());
   const threadPriorityById = useUiStateStore((store) => store.threadPriorityById);
   const pendingPriorityOverrides = usePendingThreadPriorityOverrides();
   const priorityConfigs = useAtomValue(priorityConfigsAtom);
@@ -683,6 +699,171 @@ function useSidebarThreads(input: {
       )
       .map(threadShellKey),
   );
+  const partition = partitionSidebarThreads({
+    threads,
+    scopedProjectKeys,
+    delegatedUnderParent,
+    serverConfigs,
+    connectedEnvironmentIds,
+    optimisticDrop,
+    workingShelfEnabled,
+    sortActiveBySend: inFolders,
+    highPriorityThreadKeys,
+    clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
+  });
+  const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
+    partition;
+  const sectionByThreadKey = new Map<string, SidebarSection>();
+  for (const [list, section] of [
+    [pinnedThreads, "pinned"],
+    [activeThreads, "active"],
+    [workingThreads, "working"],
+    [snoozedThreads, "snoozed"],
+    [settledThreads, "settled"],
+  ] as const) {
+    for (const thread of list) sectionByThreadKey.set(threadShellKey(thread), section);
+  }
+  return {
+    ...partition,
+    workingShelfEnabled,
+    highPriorityThreadKeys,
+    searchableThreads:
+      optimisticDrop === null
+        ? partition.searchableThreads
+        : [
+            ...pinnedThreads,
+            ...activeThreads,
+            ...workingThreads,
+            ...snoozedThreads,
+            ...settledThreads,
+          ],
+    settledThreadKeys: new Set(settledThreads.map(threadShellKey)),
+    snoozedThreadKeys: new Set(snoozedThreads.map(threadShellKey)),
+    sectionByThreadKey,
+    pinnedKeys: pinnedThreads.map(threadShellKey),
+    activeKeys: activeThreads.map(threadShellKey),
+  };
+}
+
+/** The shelves and the rows they list, cached apart from the hook that grows the Settled shelf. */
+function useSidebarShelves({
+  olderSettled,
+  visibleThreads,
+  workingThreads,
+  snoozedThreads,
+  settledThreads,
+  workingShelfExpanded,
+  snoozedShelfExpanded,
+  settledShelfExpanded,
+  workingRouteThreadKey,
+  parkedRouteThreadKey,
+  settledLimit,
+}: Omit<
+  Parameters<typeof deriveThreadListShelves<EnvironmentThreadShell>>[0],
+  "isListedSettled" | "unloadedSettledCount"
+> & {
+  readonly olderSettled: Parameters<typeof useOlderSettledShelf>[0];
+  readonly visibleThreads: readonly EnvironmentThreadShell[];
+}) {
+  const olderSettledShelf = useOlderSettledShelf(olderSettled);
+  const { isListed } = olderSettledShelf;
+  const unloadedSettledCount = olderSettledShelf.unloadedCount(visibleThreads);
+  const shelves = deriveThreadListShelves({
+    workingThreads,
+    snoozedThreads,
+    settledThreads,
+    workingShelfExpanded,
+    snoozedShelfExpanded,
+    settledShelfExpanded,
+    workingRouteThreadKey,
+    parkedRouteThreadKey,
+    settledLimit,
+    isListedSettled: isListed,
+    unloadedSettledCount,
+  });
+  return { olderSettledShelf, shelves };
+}
+
+function useSidebarFolders({
+  enabled,
+  projectGroups,
+  scopedProjectGroups,
+  activeThreads,
+}: {
+  readonly enabled: boolean;
+  readonly projectGroups: readonly SidebarProjectSnapshot[];
+  readonly scopedProjectGroups: readonly SidebarProjectSnapshot[];
+  readonly activeThreads: readonly EnvironmentThreadShell[];
+}) {
+  // Shared with the old per-project sidebar, so folders keep their open state.
+  const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
+  const scoped = scopedProjectGroups.length > 0;
+  const folders = enabled
+    ? groupSidebarThreadsByProject(
+        scoped
+          ? scopedProjectGroups
+          : // An archived project keeps a folder for its active threads, below the rest.
+            [
+              ...pickableProjectGroups(projectGroups),
+              ...projectGroups.filter((project) => project.archived),
+            ],
+        activeThreads,
+        // Keeps folders with no active threads, so a project the user filtered to or pinned can
+        // start one.
+        (group) => scoped || (group.pinned && !group.archived),
+      )
+    : null;
+  return { folders, projectExpandedById };
+}
+
+function useSidebarThreads(input: {
+  readonly factory: boolean;
+  readonly chatOnly: boolean;
+  readonly projectScopeKey: string | null;
+  readonly scopedProjectKeys: ReadonlySet<string> | null;
+  readonly serverConfigs: ReadonlySet<EnvironmentId>;
+  readonly connectedEnvironmentIds: readonly EnvironmentId[];
+  readonly optimisticDrop: SidebarOptimisticDrop | null;
+  readonly threads: readonly EnvironmentThreadShell[];
+  readonly delegatedUnderParent: ReadonlySet<string>;
+  readonly routeRowThreadKey: string | null;
+  readonly departingThreadKey: string | null;
+  // Boring mode folds active threads into project folders.
+  readonly inFolders: boolean;
+  readonly projectGroups: readonly SidebarProjectSnapshot[];
+  readonly scopedProjectGroups: readonly SidebarProjectSnapshot[];
+}) {
+  const {
+    projectScopeKey,
+    scopedProjectKeys,
+    serverConfigs,
+    connectedEnvironmentIds,
+    optimisticDrop,
+    threads,
+    delegatedUnderParent,
+    routeRowThreadKey,
+    departingThreadKey,
+    inFolders,
+    projectGroups,
+    scopedProjectGroups,
+  } = input;
+  const [settledShelfExpanded, setSettledShelfExpanded] = useLocalStorage(
+    SETTLED_SHELF_EXPANDED_KEY,
+    false,
+    Schema.Boolean,
+  );
+  const [snoozedShelfExpanded, setSnoozedShelfExpanded] = useLocalStorage(
+    SNOOZED_SHELF_EXPANDED_KEY,
+    false,
+    Schema.Boolean,
+  );
+  const [workingShelfExpanded, setWorkingShelfExpanded] = useLocalStorage(
+    WORKING_SHELF_EXPANDED_KEY,
+    false,
+    Schema.Boolean,
+  );
+  const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
+  const [showAllFolderKeys, setShowAllFolderKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [settledTail, setSettledTail] = useState({
     scopeKey: projectScopeKey,
     count: THREAD_LIST_SETTLED_INITIAL_COUNT,
@@ -695,45 +876,55 @@ function useSidebarThreads(input: {
       ? settledTail.count
       : THREAD_LIST_SETTLED_INITIAL_COUNT;
 
-  const partition = partitionSidebarThreads({
+  const partition = useSidebarPartition({
     threads,
     scopedProjectKeys,
     delegatedUnderParent,
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
-    workingShelfEnabled,
-    sortActiveBySend: folderGroups !== null,
-    highPriorityThreadKeys,
-    clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
+    inFolders,
   });
-
-  const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
-    partition;
+  const {
+    pinnedThreads,
+    activeThreads,
+    workingThreads,
+    snoozedThreads,
+    settledThreads,
+    sectionByThreadKey,
+  } = partition;
+  // A shelf keeps the open thread listed only while it holds it. Between two active chats
+  // neither key changes, so the lists built from the shelves keep their identity.
+  const routeSection =
+    routeRowThreadKey === null ? undefined : sectionByThreadKey.get(routeRowThreadKey);
+  const workingRouteThreadKey = routeSection === "working" ? routeRowThreadKey : null;
+  const parkedRouteThreadKey =
+    routeRowThreadKey !== departingThreadKey &&
+    (routeSection === "snoozed" || routeSection === "settled")
+      ? routeRowThreadKey
+      : null;
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   // Keep pages mounted across Lineup and Chat switches while the shelf is expanded so
   // switching tabs never evicts and refetches loaded pages; Lineup sets visibleCount to 0.
-  const olderSettledShelf = useOlderSettledShelf({
-    scopes: resolveOlderSettledScopes({
-      environmentIds: [...serverConfigs.keys()],
-      scopedProjectKeys,
-    }),
-    expanded: settledShelfExpanded,
-    visibleCount: input.factory ? 0 : settledVisibleCount,
-  });
-  const unloadedSettledCount = olderSettledShelf.unloadedCount(partition.visibleThreads);
-  const shelves = deriveThreadListShelves({
+  const { olderSettledShelf, shelves } = useSidebarShelves({
     workingThreads,
     snoozedThreads,
     settledThreads,
     workingShelfExpanded,
     snoozedShelfExpanded,
     settledShelfExpanded,
-    workingRouteThreadKey: routeRowThreadKey,
-    parkedRouteThreadKey: shelfRouteThreadKey,
+    workingRouteThreadKey,
+    parkedRouteThreadKey,
     settledLimit: settledVisibleCount,
-    isListedSettled: olderSettledShelf.isListed,
-    unloadedSettledCount,
+    visibleThreads: partition.visibleThreads,
+    olderSettled: {
+      scopes: resolveOlderSettledScopes({
+        environmentIds: [...serverConfigs.keys()],
+        scopedProjectKeys,
+      }),
+      expanded: settledShelfExpanded,
+      visibleCount: input.factory ? 0 : settledVisibleCount,
+    },
   });
   const olderSettledFailed = useOlderSettledShelfGrowth(
     olderSettledShelf,
@@ -753,10 +944,16 @@ function useSidebarThreads(input: {
     visibleSnoozedThreads,
     visibleWorkingThreads,
   } = shelves;
+  const { folders, projectExpandedById } = useSidebarFolders({
+    enabled: inFolders,
+    projectGroups,
+    scopedProjectGroups,
+    activeThreads,
+  });
   const projectFolders =
-    folderGroups === null
+    folders === null
       ? null
-      : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty).map((folder) => {
+      : folders.map((folder) => {
           const collapsed = !resolveProjectExpanded(
             projectExpandedById,
             sidebarFolderExpansionKeys(folder.group),
@@ -789,31 +986,9 @@ function useSidebarThreads(input: {
     ...visibleSnoozedThreads,
     ...renderedSettledThreads,
   ];
-  const sectionByThreadKey = new Map<string, SidebarSection>();
-  for (const [list, section] of [
-    [pinnedThreads, "pinned"],
-    [activeThreads, "active"],
-    [workingThreads, "working"],
-    [snoozedThreads, "snoozed"],
-    [settledThreads, "settled"],
-  ] as const) {
-    for (const thread of list) sectionByThreadKey.set(threadShellKey(thread), section);
-  }
   return {
     ...partition,
-    workingShelfEnabled,
     threads,
-    highPriorityThreadKeys,
-    searchableThreads:
-      optimisticDrop === null
-        ? partition.searchableThreads
-        : [
-            ...pinnedThreads,
-            ...activeThreads,
-            ...workingThreads,
-            ...snoozedThreads,
-            ...settledThreads,
-          ],
     settledVisibleCount,
     settledCount,
     olderSettledShelf,
@@ -846,12 +1021,57 @@ function useSidebarThreads(input: {
     visibleWorkingThreads,
     orderedThreadKeys: orderedThreads.map(threadShellKey),
     threadByKey: new Map(orderedThreads.map((thread) => [threadShellKey(thread), thread])),
-    settledThreadKeys: new Set(settledThreads.map(threadShellKey)),
-    snoozedThreadKeys: new Set(snoozedThreads.map(threadShellKey)),
-    sectionByThreadKey,
-    pinnedKeys: pinnedThreads.map(threadShellKey),
-    activeKeys: activeThreads.map(threadShellKey),
   };
+}
+
+/** The selected threads among `keys`, joined, so selecting rows outside them renders nothing. */
+function useSelectedKeysAmong(keys: ReadonlySet<string>): string {
+  return useThreadSelectionStore((state) =>
+    keys.size === 0 ? "" : [...state.selectedThreadKeys].filter((key) => keys.has(key)).join("\n"),
+  );
+}
+
+function useActiveRowPages(items: readonly SidebarListItem[], enabled: boolean, scopeKey: string) {
+  const [tail, setTail] = useState({ scopeKey, count: ACTIVE_THREADS_INITIAL_COUNT });
+  if (tail.scopeKey !== scopeKey) {
+    setTail({ scopeKey, count: ACTIVE_THREADS_INITIAL_COUNT });
+  }
+  const count = tail.scopeKey === scopeKey ? tail.count : ACTIVE_THREADS_INITIAL_COUNT;
+  const limit = enabled ? count : Number.POSITIVE_INFINITY;
+  return {
+    limit,
+    paged: windowActiveRows(items, limit),
+    showMoreActive: () =>
+      setTail((current) => ({
+        scopeKey: current.scopeKey,
+        count: current.count + ACTIVE_THREADS_PAGE_COUNT,
+      })),
+  };
+}
+
+/**
+ * Active can hold thousands of threads, and each row it draws is a mounted component. A row in use
+ * stays drawn past the window; while none is there, the items keep their identity across routes.
+ */
+function useActiveRowWindow({
+  items,
+  enabled,
+  scopeKey,
+  keepKeys,
+}: {
+  readonly items: readonly SidebarListItem[];
+  readonly enabled: boolean;
+  readonly scopeKey: string;
+  readonly keepKeys: readonly (string | null | undefined)[];
+}) {
+  const { limit, paged, showMoreActive } = useActiveRowPages(items, enabled, scopeKey);
+  const selected = useSelectedKeysAmong(paged.hiddenKeys);
+  const kept = [
+    ...keepKeys.flatMap((key) => (key && paged.hiddenKeys.has(key) ? [key] : [])),
+    ...(selected === "" ? [] : [selected]),
+  ].join("\n");
+  const shown = kept === "" ? paged : windowActiveRows(items, limit, new Set(kept.split("\n")));
+  return { ...shown, showMoreActive };
 }
 
 const priorityConfigsAtom = Atom.withEquality(
@@ -1293,10 +1513,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   const environmentMachineById = useEnvironmentMachines();
   const projectGroupsRef = useRef(projectGroups);
-  const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
+  const { persistedProjectScopeKeys, resolveProjectScope, chosenProjectScope } =
+    useSidebarProjectScope(projectGroups, projectGroupingSettings);
   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
-  const allProjectSnapshotsReady = useAllEnvironmentProjectSnapshotsReady();
-  const allProjectConfigsReady = useAtomValue(environmentProjects.projectConfigsReadyAtom);
   // Hold dropped rows until server placement is confirmed; block another pickup from replacing the hold.
   const [optimisticDrop, setOptimisticDrop] = useState<SidebarOptimisticDrop | null>(null);
   const threadSearchInputRef = useRef<HTMLInputElement>(null);
@@ -1309,9 +1528,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const isSearchHighlightMoved = useStore(searchHighlight, ({ key }) => key !== null);
   const [lostSearchHighlightKey, setLostSearchHighlightKey] = useState<string | null>(null);
   const clearSearchHighlight = () => searchHighlight.setState({ key: null, scrollIntoView: true });
-  const connectedEnvironmentIds = useConnectedEnvironmentIds().filter(
-    (id) => !excludedEnvironmentIds.has(id),
-  );
+  const connectedEnvironmentIds = useListedConnectedEnvironmentIds(excludedEnvironmentIds);
   const queuePendingFileDrop = useSidebarPendingFileDropStore((s) => s.queuePendingFileDrop);
   const clearPendingFileDrop = useSidebarPendingFileDropStore((s) => s.clearPendingFileDrop);
   const [renamingThreadRef, setRenamingThreadRef] = useState<ScopedThreadRef | null>(null);
@@ -1383,18 +1600,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setPersistedProjectScopeKeys(keys);
     scrollSidebarToTop(sidebarContentRef.current);
   });
-  // A scope whose project is gone reads as all projects once every snapshot has
-  // loaded. The stored keys are left alone, so the scope returns with its project.
-  // An archived project's scope reads as all projects, matching the menu.
   const scopeGroups = pickableProjectGroups(projectGroups);
-  const resolveProjectScope = (keys: readonly string[]) =>
-    resolveSidebarProjectScope({
-      groups: projectGroups,
-      keys,
-      settings: projectGroupingSettings,
-      canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
-    });
-  const chosenProjectScope = resolveProjectScope(persistedProjectScopeKeys);
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
   const showRecentSearches = searchFocused && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
@@ -1693,16 +1899,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
-    folderGroups: boringSidebarEnabled
-      ? scopedProjectGroups.length === 0
-        ? // An archived project keeps a folder for its active threads, below the rest.
-          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
-        : scopedProjectGroups
-      : null,
-    keepEmptyFolders: (group) =>
-      scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+    inFolders: boringSidebarEnabled,
+    projectGroups,
+    scopedProjectGroups,
   });
 
+  // Only a grouped row reads the open thread below. Any other route keeps the outlines and items.
+  const routeGroupedKey =
+    routeRowThreadKey !== null && nativeThreadByKey.get(routeRowThreadKey)?.group
+      ? routeRowThreadKey
+      : null;
   const setThreadGroups = useSetThreadGroups();
   const { setFactoryManager, clearFactoryManager } = useFactoryManagerActions();
   const {
@@ -1719,7 +1925,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
       ["settled", settledShelfExpanded ? renderedSettledThreads : []],
     ],
-    routeKey: routeRowThreadKey,
+    routeKey: routeGroupedKey,
     threadKeys: allOrderedThreadKeys,
     settledThreads,
     loadedThreads: threads,
@@ -1882,6 +2088,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
 
   const orderedThreadKeysRef = useRef(orderedThreadKeys);
+  // Without the rows the Active window hides: a range or a sweep never acts on a row unseen.
+  const drawnThreadKeysRef = useRef(orderedThreadKeys);
   // Read changing maps/sets through refs so streamed events preserve row callbacks.
   const threadByKeyRef = useRef(threadByKey);
   const settledThreadKeysRef = useRef(settledThreadKeys);
@@ -2084,7 +2292,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
     if (event.shiftKey) {
       event.preventDefault();
-      rangeSelectTo(threadKey, orderedThreadKeysRef.current, openThreadKey);
+      rangeSelectTo(threadKey, drawnThreadKeysRef.current, openThreadKey);
       return;
     }
     // macOS keeps counting quick clicks across rows, so only the open row's trailing click is a double-click.
@@ -2489,7 +2697,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const sweepTo = (key: string | null) => {
         if (key === null || key === targetKey) return;
         targetKey = key;
-        sweptKeys = resolveSidebarSweepKeys(orderedThreadKeysRef.current, originKey, key, canApply);
+        sweptKeys = resolveSidebarSweepKeys(drawnThreadKeysRef.current, originKey, key, canApply);
         setActionSweep({ action, keys: new Set(sweptKeys) });
       };
       dragSensorRef.current = new SidebarPointerSensor({
@@ -2761,7 +2969,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             section,
             group,
             // A collapsed group keeps the open thread's row, so the user can see where they are.
-            ...(outline.collapsed && key !== routeRowThreadKey ? { hidden: true } : {}),
+            ...(outline.collapsed && key !== routeGroupedKey ? { hidden: true } : {}),
           },
         ];
       });
@@ -2815,13 +3023,32 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     .join("\n");
   const [sidebarListItemsState, setSidebarListItems] = useState(sidebarListItemsFresh);
   const [sidebarListItemsKeyState, setSidebarListItemsKeyState] = useState(sidebarListItemsKey);
-  let sidebarListItems = sidebarListItemsState;
+  let allListItems = sidebarListItemsState;
   if (sidebarListItemsKeyState !== sidebarListItemsKey) {
     setSidebarListItemsKeyState(sidebarListItemsKey);
     setSidebarListItems(sidebarListItemsFresh);
     // Update the local list too; threadByKey already omits rows moved into collapsed shelves.
-    sidebarListItems = sidebarListItemsFresh;
+    allListItems = sidebarListItemsFresh;
   }
+  const {
+    items: sidebarListItems,
+    hiddenKeys: hiddenActiveKeys,
+    hiddenThreadCount: hiddenActiveCount,
+    showMoreActive,
+  } = useActiveRowWindow({
+    items: allListItems,
+    enabled: projectFolders === null && focus.view === null,
+    scopeKey: projectScopeKey,
+    keepKeys: [routeRowThreadKey, renamingThreadKey, dragState?.activeKey, optimisticDrop?.key],
+  });
+  const drawnThreadKeys =
+    hiddenActiveKeys.size === 0
+      ? orderedThreadKeys
+      : orderedThreadKeys.filter((key) => !hiddenActiveKeys.has(key));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the committed drawn rows to a ref read by stable click and sweep callbacks
+  useLayoutEffect(() => {
+    drawnThreadKeysRef.current = drawnThreadKeys;
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels the dnd-kit drag sensor when the dragged row leaves the list
   useEffect(() => {
     if (dragState === null) return;
@@ -2835,6 +3062,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Only order, section, or draft changes need layout reads and motion.
   const listMotionLayoutKey = [
     focusKeys?.join("\n") ?? sidebarListItemsKey,
+    hiddenActiveKeys.size === 0 ? "" : drawnThreadKeys.join("\n"),
     projectFolders
       ?.map(
         (folder) =>
@@ -4542,6 +4770,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     }
                     const from =
                       isContextDrag || draggedOutline ? null : (dragState?.activeSection ?? null);
+                    const activeMoreCount = Math.min(hiddenActiveCount, ACTIVE_THREADS_PAGE_COUNT);
+                    // Active ends at whichever shelf header comes first.
+                    let activeEnded = false;
                     const items: ReactNode[] = [
                       <ChatsTasks
                         key="chats-tasks"
@@ -4566,6 +4797,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       />,
                     ];
                     for (const item of sidebarListItems) {
+                      if (item.kind !== "marker" && item.hidden) continue;
                       if (item.kind === "group") {
                         const outline = groupOutlines.get(item.key);
                         if (!outline) continue;
@@ -4653,8 +4885,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       if (item.kind === "thread") {
                         // Folders draw active rows in their own place below.
                         if (projectFolders !== null && item.section === "active") continue;
-                        if (!item.hidden)
-                          items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
+                        items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
                         continue;
                       }
                       if (projectFolders !== null && item.marker === "active-placeholder") {
@@ -4712,6 +4943,29 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           }
                         }
                         continue;
+                      }
+                      if (!activeEnded && isSidebarShelfHeader(item)) {
+                        activeEnded = true;
+                        if (activeMoreCount > 0)
+                          items.push(
+                            <li key="active-more" className="list-none">
+                              <button
+                                type="button"
+                                data-sidebar-row="active:more"
+                                onClick={showMoreActive}
+                                className={REVEAL_ROW_CLASS_NAME}
+                              >
+                                <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
+                                {gt`${plural(
+                                  { count: activeMoreCount },
+                                  {
+                                    one: part`Show ${{ count: activeMoreCount }} more`,
+                                    other: part`Show ${{ count: activeMoreCount }} more`,
+                                  },
+                                )}`}
+                              </button>
+                            </li>,
+                          );
                       }
                       switch (item.marker) {
                         case "pinned-header":

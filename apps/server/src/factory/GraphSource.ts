@@ -356,6 +356,7 @@ function projectRecords(
   local: ReadonlyMap<string, LocalThread>,
   includeParked: boolean,
   neighborhood = false,
+  options?: { readonly summary?: boolean; readonly onlyNodeId?: string },
 ) {
   const records = tasks(source).filter(
     (t) => t.status === "done" || includeParked || t.triage_state !== "parked",
@@ -389,10 +390,12 @@ function projectRecords(
     if (t.parent_todo_id) add(t.id, t.parent_todo_id, "parent");
   }
 
+  const onlyNodeId = options?.onlyNodeId;
   const ranking: { id: string; count: number; lever: boolean }[] = [];
   const nodes: FactoryGraphNode[] = [];
   const completedNodes: FactoryGraphNode[] = [];
   for (const t of records) {
+    if (onlyNodeId && t.id !== onlyNodeId) continue;
     const links = taskLinks(t);
     const attempt = t.execution;
     const ownerLink = owningTaskLink(t);
@@ -441,11 +444,24 @@ function projectRecords(
       }).length;
       if (count) ranking.push({ id: t.id, count, lever: t.kind === "lever" });
     }
+    const summary = options?.summary === true;
+    const factoryNode = source.factory?.nodes.get(t.id);
+    const projectedFactory = FactoryProjection.fields(
+      factoryNode,
+      t.mode,
+      thread?.status,
+      summary ? { summary: true } : undefined,
+    );
+    const trimmedFactory =
+      summary &&
+      (FactoryProjection.wasSummaryTrimmed(factoryNode) ||
+        (projectedFactory.turns !== undefined &&
+          (projectedFactory.turnsTotal ?? 0) > projectedFactory.turns.length));
     (complete ? completedNodes : nodes).push({
       ...taskFields(t),
-      ...FactoryProjection.fields(source.factory?.nodes.get(t.id), t.mode, thread?.status),
+      ...projectedFactory,
       origin: t.origin ?? null,
-      detailLoaded: t.detail_loaded !== false,
+      detailLoaded: t.detail_loaded !== false && !trimmedFactory,
       hasStarterPrompt: Boolean(
         t.has_starter_prompt || t.starter_prompt?.trim() || t.context_packet?.trim(),
       ),
@@ -548,8 +564,17 @@ export function project(
   local: ReadonlyMap<string, LocalThread>,
   includeParked: boolean,
   neighborhood = false,
+  options?: { readonly summary?: boolean; readonly onlyNodeId?: string },
 ) {
-  const view = projectRecords(source, environmentId, updatedAt, local, includeParked, neighborhood);
+  const view = projectRecords(
+    source,
+    environmentId,
+    updatedAt,
+    local,
+    includeParked,
+    neighborhood,
+    options,
+  );
   if (!source.trashed?.length) return view;
   const trashed = projectRecords(
     {
@@ -566,6 +591,7 @@ export function project(
     local,
     true,
     true,
+    options,
   ).nodes;
   return { ...view, trashedNodes: trashed };
 }

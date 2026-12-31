@@ -72,10 +72,12 @@ export function useOlderSettledShelf(input: {
     };
   }, [shelfKey]);
 
+  // Read back from the keys, so the returned shelf keeps its identity while neither key changes.
+  const listedScopes = JSON.parse(scopeKey) as ReadonlyArray<OlderSettledScope>;
+  const loaded = (JSON.parse(shelfKey) as typeof shelfScopes).filter(({ pages }) => pages > 0);
   const olderOf = (environmentId: EnvironmentId) => shelf.get(environmentId)?.older ?? null;
   const pagesOf = (environmentId: EnvironmentId) => shelf.get(environmentId)?.pages;
   const frontier = settledShelfFrontier([...shelf.values()]);
-  const loaded = shelfScopes.filter(({ pages }) => pages > 0);
   return {
     environments: shelf,
     visibleCount: input.expanded ? input.visibleCount : 0,
@@ -84,7 +86,7 @@ export function useOlderSettledShelf(input: {
     isListed: (thread: EnvironmentThreadShell) => isListedSettledThread(thread.source, frontier),
     /** Older settled threads in scope that are not local; add it to the local Settled rows. */
     unloadedCount: (threads: ReadonlyArray<EnvironmentThreadShell>) =>
-      unloadedOlderSettledCount({ olderSettled: olderOf, scopes, threads }),
+      unloadedOlderSettledCount({ olderSettled: olderOf, scopes: listedScopes, threads }),
     loading: loaded.some(({ scope }) => pagesOf(scope.environmentId)?.status === "pending"),
     failed: loaded.some(({ scope }) => pagesOf(scope.environmentId)?.status === "failed"),
     retry: () => {

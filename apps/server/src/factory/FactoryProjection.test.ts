@@ -783,3 +783,111 @@ it.effect(
       expect(yield* FactoryProjection.readIncident(client, "missing")).toBeNull();
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
+
+it.effect(
+  "trims summary turns and synthesizes fallback incidents without blocking graph reads",
+  () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("env");
+      const longBrief = "x".repeat(600);
+      const doneTurns = Array.from({ length: 8 }, (_, index) => ({
+        id: `turn-${index + 1}`,
+        task_id: "done-warn",
+        turn_seq: index + 1,
+        role: "execute" as const,
+        brief: longBrief,
+        thread_id: `thread-${index + 1}`,
+        environment_id: "env",
+        reuse_thread: false,
+        state: "ended" as const,
+        ending: "done" as const,
+        triggered_by: "worker",
+        started_at: time,
+        ended_at: time,
+      }));
+      const doneTask = {
+        ...task("done-warn", "manual"),
+        state: "done" as const,
+        turns_total: 8,
+        turns: doneTurns,
+        brief: longBrief,
+      } as unknown as Task;
+      const view = FactoryProjection.boardView({
+        emergencies: [],
+        needsYou: [],
+        running: [],
+        sleeping: [],
+        waitingRelease: [],
+        ready: [],
+        turnsWarnings: [doneTask],
+        lineup: { task_ids: [] },
+        lanes: [],
+        factoryRunning: [],
+        autoQueued: 0,
+        escalated: 0,
+        unlaunchableCount: 0,
+      } as unknown as Board);
+      expect(view.turnsWarnings[0]?.turns).toHaveLength(3);
+      expect(view.turnsWarnings[0]?.turnsTotal).toBe(8);
+      expect((view.turnsWarnings[0]?.turns?.[0]?.brief ?? "").length).toBeLessThanOrEqual(245);
+
+      const seen: string[] = [];
+      const emergencyTask = {
+        ...task("em-live", "incident"),
+        is_emergency: true,
+        state: "running" as const,
+        emergency_phase: "active_fire" as const,
+        incident_key: "pickup-stall",
+        generation: 3,
+        alarm_state: "firing" as const,
+      } as unknown as Task;
+      const url = yield* serveFactory((request) => {
+        seen.push(request.url);
+        if (request.url.startsWith("/v1/incidents")) {
+          return HttpServerResponse.jsonUnsafe({ message: "slow" }, { status: 503 });
+        }
+        if (request.url === "/v1/ops/production-health") {
+          return HttpServerResponse.jsonUnsafe({
+            status: "stalled",
+            observed_at: time,
+            running_vms: 2,
+            queued_jobs: 40,
+            oldest_queue_wait_seconds: 120,
+            stalled_regions: ["us-west-2"],
+            slow_queries: [],
+            replicas: [],
+            stale: false,
+            converged: true,
+          });
+        }
+        if (request.url === "/v1/board") {
+          return HttpServerResponse.jsonUnsafe({
+            tasks: [emergencyTask],
+            emergencies: [emergencyTask],
+            lineup: { task_ids: [] },
+            lanes: [],
+            factoryRunning: [],
+            autoQueued: 0,
+            escalated: 0,
+            unlaunchableCount: 0,
+          });
+        }
+        return HttpServerResponse.jsonUnsafe({ message: "Not found" }, { status: 404 });
+      });
+      const client = new FactoryClient(url, "worker");
+      const snap = yield* FactoryProjection.read(client, environmentId, {
+        includeIncidents: false,
+      });
+      expect(seen.some((path) => path.startsWith("/v1/incidents"))).toBe(false);
+      expect(snap.incidentFeed).toBeNull();
+
+      const fallbackFeed = yield* FactoryProjection.readUnifiedIncidents(client, environmentId, {
+        recentHours: 24,
+        limit: 20,
+        fallback: { board: snap.board, nodes: snap.nodes, serverTime: time },
+      });
+      expect(fallbackFeed.production.status).toBe("stalled");
+      expect(fallbackFeed.production.runningVms).toBe(2);
+      expect(fallbackFeed.incidents.map((item) => item.id)).toEqual(["em-live"]);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);

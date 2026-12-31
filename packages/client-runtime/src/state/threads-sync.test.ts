@@ -2376,6 +2376,150 @@ describe("EnvironmentThreads", () => {
     }),
   );
 
+  it.effect(
+    "serves prefetched running threads from memory on first open without persisting them",
+    () =>
+      Effect.gen(function* () {
+        const runningPage: ThreadSnapshotLoadResult = {
+          _tag: "present",
+          snapshot: {
+            snapshotSequence: 14,
+            projection: {
+              ...BASE_PROJECTION,
+              thread: { ...BASE_PROJECTION.thread, title: "Running prefetched" },
+              runs: [
+                {
+                  id: RunId.make("run-prefetched"),
+                  threadId: THREAD_ID,
+                  ordinal: 1,
+                  providerInstanceId: BASE_PROJECTION.thread.providerInstanceId,
+                  modelSelection: BASE_PROJECTION.thread.modelSelection,
+                  providerThreadId: null,
+                  userMessageId: MessageId.make("message-prefetched"),
+                  rootNodeId: null,
+                  activeAttemptId: null,
+                  status: "running",
+                  requestedAt: v2Now,
+                  startedAt: v2Now,
+                  completedAt: null,
+                  checkpointId: null,
+                  contextHandoffId: null,
+                },
+              ],
+            },
+          },
+          history: { historyCursor: "cursor-running", hasMoreHistory: true },
+        };
+        const harness = yield* makeHarness({
+          socketSnapshots: true,
+          httpSnapshot: runningPage,
+          streamFor: (count) =>
+            count === 2
+              ? Stream.concat(
+                  Stream.fromArray([synchronized(), titleUpdated("Live after prefetch", 15)]),
+                  Stream.never,
+                )
+              : undefined,
+        });
+        yield* awaitSubscriptionCount(harness, 1);
+        const ref = { environmentId: TARGET.environmentId, threadId: THREAD_ID };
+        const threads = yield* harness.threads;
+
+        yield* threads.saveLatestPage(ref);
+        expect(yield* Ref.get(harness.backgroundSaves)).toHaveLength(0);
+
+        // First emission on open paints synchronously from the prefetched in-memory snapshot,
+        // and subsequent live stream events resume from sequence 14 and update it cleanly.
+        const states = [
+          ...(yield* threads.changes(ref).pipe(
+            Stream.takeUntil(
+              (value) =>
+                value.status === "live" &&
+                Option.getOrNull(value.data)?.thread.title === "Live after prefetch",
+            ),
+            Stream.runCollect,
+          )),
+        ];
+        const initial = states[0];
+        expect(initial?.status).toBe("cached");
+        expect(Option.getOrNull(initial!.data)?.thread.title).toBe("Running prefetched");
+        expect(initial?.sequence).toBe(14);
+        expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBe(14);
+        const finalState = states.at(-1);
+        expect(finalState?.status).toBe("live");
+        expect(Option.getOrNull(finalState!.data)?.thread.title).toBe("Live after prefetch");
+        expect(finalState?.sequence).toBe(15);
+      }),
+  );
+
+  it.effect(
+    "opens a prefetched thread with an active subagent via full snapshot instead of resuming",
+    () =>
+      Effect.gen(function* () {
+        const at = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
+        const waiting: OrchestrationV2Subagent = {
+          id: NodeId.make("subagent-prefetched"),
+          threadId: THREAD_ID,
+          runId: null,
+          parentNodeId: NodeId.make("parent-node"),
+          origin: "app_owned",
+          createdBy: "agent",
+          driver: ProviderDriverKind.make("opencode"),
+          providerInstanceId: ProviderInstanceId.make("opencode"),
+          providerThreadId: null,
+          childThreadId: ThreadId.make("thread:child"),
+          nativeTaskRef: null,
+          prompt: "Reply pong",
+          title: "Pong response",
+          model: null,
+          status: "waiting",
+          result: null,
+          startedAt: at,
+          completedAt: null,
+          updatedAt: at,
+        };
+        const completed = { ...waiting, status: "completed" as const, completedAt: at };
+        const prefetchedPage: ThreadSnapshotLoadResult = {
+          _tag: "present",
+          snapshot: {
+            snapshotSequence: 14,
+            projection: { ...BASE_PROJECTION, subagents: [waiting] },
+          },
+          history: { historyCursor: null, hasMoreHistory: false },
+        };
+        const harness = yield* makeHarness({
+          socketSnapshots: true,
+          httpSnapshot: prefetchedPage,
+          streamFor: (count) =>
+            count === 2
+              ? Stream.concat(
+                  Stream.fromArray([
+                    snapshot({ ...BASE_PROJECTION, subagents: [completed] }, 14),
+                    synchronized(),
+                  ]),
+                  Stream.never,
+                )
+              : undefined,
+        });
+        yield* awaitSubscriptionCount(harness, 1);
+        const ref = { environmentId: TARGET.environmentId, threadId: THREAD_ID };
+        const threads = yield* harness.threads;
+
+        yield* threads.saveLatestPage(ref);
+        const states = [
+          ...(yield* threads.changes(ref).pipe(
+            Stream.takeUntil((value) => value.status === "live" && Option.isSome(value.data)),
+            Stream.runCollect,
+          )),
+        ];
+        expect(states[0]?.status).toBe("cached");
+        expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBeUndefined();
+        expect(
+          Option.getOrThrow(states.at(-1)!.data).subagents.map((subagent) => subagent.status),
+        ).toEqual(["completed"]);
+      }),
+  );
+
   it.effect("falls back to the socket when the HTTP snapshot is only unavailable", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({

@@ -4,6 +4,7 @@ import type {
   UnifiedIncident,
   UnifiedIncidentFeed,
 } from "@t3tools/contracts/factory";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it } from "vite-plus/test";
 import {
   applyOptimisticIncidentOverlay,
@@ -16,10 +17,12 @@ import {
   incidentDowntimeMetrics,
   primaryIncidentChatRef,
   productionOverviewState,
+  readIncidentFeed,
   replicaParitySummary,
   selectUnifiedIncidents,
   sortAffectedCustomers,
 } from "./incidentCommand.ts";
+import type { FocusServer } from "./focusServer.ts";
 
 const envA = EnvironmentId.make("env-a");
 const envB = EnvironmentId.make("env-b");
@@ -366,5 +369,35 @@ describe("incidentCommand", () => {
     });
     expect(optimistic.alarmState).toBe("cancelled");
     expect(optimistic.status).toBe("contained");
+  });
+
+  it("seeds War Room immediately from server.board.incidentFeed while the query is loading", () => {
+    const incident = sampleIncident();
+    const server = {
+      environmentId: envA,
+      status: "live",
+      board: {
+        environmentId: envA,
+        updatedAt: "2026-12-25T07:16:00Z",
+        incidentFeed: {
+          serverTime: "2026-12-25T07:16:00Z",
+          production: sampleProduction(),
+          incidents: [incident],
+        },
+      },
+    } as unknown as FocusServer;
+    const seeded = readIncidentFeed(server, AsyncResult.initial(true));
+    expect(seeded).not.toBe("loading");
+    expect(seeded).not.toBe("unavailable");
+    expect(seeded).not.toBe("unsupported");
+    if (typeof seeded === "object") {
+      expect(seeded.status).toBe("live");
+      expect(seeded.feed.environmentId).toBe(envA);
+      expect(seeded.feed.incidents.map((item) => item.id)).toEqual([incident.id]);
+    }
+
+    expect(readIncidentFeed(server, AsyncResult.initial(true), { allowBoardSeed: false })).toBe(
+      "loading",
+    );
   });
 });

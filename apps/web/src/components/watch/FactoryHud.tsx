@@ -20,6 +20,7 @@ import {
   incidentAffectedCustomersSummary,
   incidentChildChats,
   incidentHasActiveThread,
+  incidentPrimaryChat,
   incidentLeadFixMeta,
   incidentLivePhase,
   incidentSummary,
@@ -76,6 +77,7 @@ import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentIdentities } from "../../state/environments";
 import { emergencyThreadDisplaysAtom, factoryTasksAtom, focusEnvironment } from "../../state/focus";
 import { useEnvironmentScope } from "../../state/session";
+import { threadIntentHandlers, useWarmLineupThreads } from "../../state/threadPrefetch";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { FounderOverrideCard } from "../graph/astra/FounderOverrides";
@@ -253,6 +255,7 @@ export function EmergencyPill({
   task,
   ringKeys = [],
   hasChat = false,
+  chat,
   isActive = false,
   roleLabel,
   showRole = false,
@@ -270,6 +273,8 @@ export function EmergencyPill({
   ringKeys?: readonly string[];
   /** Whether `onOpen` leads to a chat. Before the first turn it can only be the War Room. */
   hasChat?: boolean;
+  /** That chat, so pointing at the card can load it early. */
+  chat?: ScopedThreadRef | null;
   /** Whether the chat `onOpen` leads to is the one on screen. */
   isActive?: boolean;
   /** Which agent that chat is, for accessibility labels and multi-agent distinction. */
@@ -313,6 +318,7 @@ export function EmergencyPill({
         aria-describedby={`${id}-phase ${id}-facts`}
         className={cn(openAlert, isActive && activeChat)}
         onClick={onOpen}
+        {...threadIntentHandlers(chat)}
       >
         <span id={`${id}-phase`} className={alertHeadline}>
           <LivePhasePill badge={phase} />
@@ -393,6 +399,7 @@ function RingingThread({ ringKey, taskTitle }: { ringKey: string; taskTitle?: st
           closeSidebar();
           void router.navigate({ to: "/$environmentId/$threadId", params: ref });
         }}
+        {...threadIntentHandlers(ref)}
       >
         <span className="flex min-w-0 max-w-full items-center gap-1.5 text-2xs">
           <SirenIcon aria-hidden className="size-3.5 shrink-0" />
@@ -447,6 +454,7 @@ function Emergency({
       task={task}
       ringKeys={ringKeys}
       hasChat={chat !== null}
+      chat={chat}
       isActive={isActive}
       roleLabel={roleLabel}
       showRole={isActive || childChats.length > 0}
@@ -505,6 +513,7 @@ function ChildChat({
         child.isCurrent && activeChat,
       )}
       onClick={onOpen}
+      {...threadIntentHandlers(child.ref)}
     >
       <Icon aria-hidden className="mt-0.5 size-3 shrink-0" />
       <span className="flex min-w-0 flex-1 flex-col">
@@ -590,6 +599,7 @@ function Incident({
         aria-describedby={`${id}-phase ${id}-facts`}
         className={cn(openAlert, primaryActive && activeChat)}
         onClick={() => (chat ? openChat(chat) : openRoom())}
+        {...threadIntentHandlers(chat)}
       >
         <span id={`${id}-phase`} className={alertHeadline}>
           <LivePhasePill badge={phase} />
@@ -847,6 +857,7 @@ function MessAlert({ alert }: { alert: FleetMessAlert }) {
         aria-label={`${label}. ${chat ? "Open chat" : "Open in Factory"}`}
         className={cn(openAlert, "flex-1")}
         onClick={() => (chat ? openChat(chat) : openGraph())}
+        {...threadIntentHandlers(chat)}
       >
         <span className="flex min-w-0 max-w-full items-start gap-1.5">
           <TriangleAlertIcon aria-hidden className="mt-px size-3.5 shrink-0" />
@@ -987,6 +998,16 @@ export function FactoryHud({ activeThreadRef }: { activeThreadRef: ScopedThreadR
   const hasEmergencies = emergencies.length > 0 || (!incidents && rings.size > 0);
   const messes = fleetMessReports(servers);
   const overrides = fleetOverrides(servers);
+  useWarmLineupThreads(
+    [
+      ...(incidents ?? []).map(({ incident, environmentId }) =>
+        incidentPrimaryChat(incident, environmentId, servers),
+      ),
+      ...emergencies.map(({ task, environmentId }) =>
+        taskPrimaryChat(task, environmentId, servers),
+      ),
+    ].flatMap((chat) => chat ?? []),
+  );
   if (!hasIncidents && !hasEmergencies && !messes.length && !overrides.length) return null;
   return (
     <section

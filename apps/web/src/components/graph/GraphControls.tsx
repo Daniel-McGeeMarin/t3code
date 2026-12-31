@@ -69,6 +69,11 @@ export function hasTurnChat(node: Task, environmentId: EnvironmentId) {
   return Boolean(latestWorkChat(node, environmentId));
 }
 
+/** The chat `openTurnChat` leads to, unless it resumes the task into another one. */
+export function turnChatRef(node: Task, environmentId: EnvironmentId): ScopedThreadRef | null {
+  return latestWorkChat(node, environmentId) ?? null;
+}
+
 export async function openTurnChat(
   node: Task,
   commands: GraphCommands,

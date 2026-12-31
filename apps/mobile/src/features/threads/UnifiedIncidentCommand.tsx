@@ -115,6 +115,7 @@ const incidentRoomAtom = Atom.family((requestedId: string) =>
             incidentId: requestedId,
           }),
         ),
+        { allowBoardSeed: false },
       );
       if (read === "loading") searching = true;
       else if (typeof read !== "string") found.push(read);

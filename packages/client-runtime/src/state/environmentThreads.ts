@@ -328,6 +328,7 @@ function hasMissingPendingQuestionCard(projection: OrchestrationV2ThreadProjecti
 
 // One full connection attempt. A replaced supervisor never gets a session, so the wait must end.
 const BACKGROUND_SAVE_SESSION_WAIT = "90 seconds";
+const MAX_PREFETCHED_THREAD_SNAPSHOTS = 32;
 
 /**
  * Fetches the latest page of a thread this client holds no state for and saves it. It never
@@ -341,6 +342,7 @@ export const saveLatestThreadPage = Effect.fn("EnvironmentThreads.saveLatestThre
     readonly cache: Persistence.EnvironmentCacheStore["Service"];
     readonly snapshotLoader: ThreadSnapshotLoader.ThreadSnapshotLoader["Service"];
     readonly historyGap: boolean;
+    readonly onLoaded?: (snapshot: ThreadResumeSnapshot) => void;
   },
 ) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
@@ -363,7 +365,27 @@ export const saveLatestThreadPage = Effect.fn("EnvironmentThreads.saveLatestThre
   );
   if (result._tag !== "present" || result.history === undefined) return;
   const history = historyMetaFromSnapshot({ ...result.snapshot, ...result.history });
-  if (!shouldPersistThread(result.snapshot.projection, history)) return;
+  const snapshotAt = yield* Clock.currentTimeMillis;
+  const origin = { ...cacheIdentity(config.value.environment), snapshotAt };
+  const persist = shouldPersistThread(result.snapshot.projection, history);
+  if (unheld() && !hasMissingPendingQuestionCard(result.snapshot.projection)) {
+    services.onLoaded?.({
+      origin,
+      state: {
+        data: Option.some(restoreCachedProjectionVisibility(result.snapshot.projection)),
+        status: "cached",
+        error: Option.none(),
+        history,
+        sequence: result.snapshot.snapshotSequence,
+      },
+      sequence: result.snapshot.snapshotSequence,
+      eventLogId: result.snapshot.eventLogId,
+      // Storage persistence is conditional on `unheld()`; leave false until confirmed by live sync.
+      persisted: false,
+      acceptsBoundedSnapshots: true,
+    });
+  }
+  if (!persist) return;
   yield* services.cache.saveThreadIfNewer(
     supervisor.target.environmentId,
     snapshotToPersist(
@@ -372,7 +394,7 @@ export const saveLatestThreadPage = Effect.fn("EnvironmentThreads.saveLatestThre
       result.snapshot.projection,
       history,
       true,
-      { ...cacheIdentity(config.value.environment), snapshotAt: yield* Clock.currentTimeMillis },
+      origin,
     ),
     unheld,
   );
@@ -1786,10 +1808,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   // A resumed replay that dies (an event this client cannot decode) dies the same
   // way from the same cursor, so later attempts reload the full snapshot until one applies.
   const resuming = yield* Ref.make(false);
-  // A subagent can settle on the server without an event a replay would carry, so a cached
-  // live subagent opens with a snapshot rather than resuming from the saved cursor.
+  // A subagent can settle on the server without an event a replay would carry, so any cached
+  // or prefetched live subagent opens with a snapshot rather than resuming from the saved cursor.
   const forceSnapshot = yield* Ref.make(
-    Option.exists(cachedThread, (thread) =>
+    Option.exists(initialState.data, (thread) =>
       thread.subagents.some((subagent) => isOrchestrationV2WorkActive(subagent.status)),
     ),
   );
@@ -2079,6 +2101,16 @@ const make = Effect.gen(function* () {
   const historyGap = yield* ClientCapabilities.TimelineHistoryGaps;
   const activeResumes = new Map<EnvironmentIdType, Map<string, ThreadResumeCache>>();
   const activeStateKeys = new Set<string>();
+  const prefetchedSnapshots = new Map<string, ThreadResumeSnapshot>();
+  const rememberPrefetchedSnapshot = (key: string, snapshot: ThreadResumeSnapshot) => {
+    prefetchedSnapshots.delete(key);
+    prefetchedSnapshots.set(key, snapshot);
+    while (prefetchedSnapshots.size > MAX_PREFETCHED_THREAD_SNAPSHOTS) {
+      const oldestKey = prefetchedSnapshots.keys().next().value;
+      if (oldestKey === undefined) break;
+      prefetchedSnapshots.delete(oldestKey);
+    }
+  };
   // Keyed like the live syncs, and held by each one, so it lives the idle TTL past the last.
   const resumes = yield* RcMap.make({
     lookup: (key: string) =>
@@ -2115,6 +2147,11 @@ const make = Effect.gen(function* () {
           cache.snapshot = undefined;
           cache.owner = undefined;
         }
+        for (const key of prefetchedSnapshots.keys()) {
+          if (parseThreadKey(key).environmentId === environmentId) {
+            prefetchedSnapshots.delete(key);
+          }
+        }
       }),
     ),
     Effect.forkScoped,
@@ -2123,6 +2160,20 @@ const make = Effect.gen(function* () {
     lookup: Effect.fn("EnvironmentThreads.sync")(function* (key: string) {
       const { environmentId, threadId } = parseThreadKey(key);
       const resume = yield* RcMap.get(resumes, key);
+      if (resume.snapshot === undefined) {
+        const prefetched = prefetchedSnapshots.get(key);
+        if (prefetched !== undefined) {
+          prefetchedSnapshots.delete(key);
+          if (
+            prefetched.origin !== undefined &&
+            isRecentSnapshot(prefetched.origin, yield* Clock.currentTimeMillis)
+          ) {
+            resume.snapshot = prefetched;
+          }
+        }
+      } else {
+        prefetchedSnapshots.delete(key);
+      }
       activeStateKeys.add(key);
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
@@ -2197,7 +2248,14 @@ const make = Effect.gen(function* () {
       yield* registry
         .run(
           ref.environmentId,
-          saveLatestThreadPage(ref.threadId, unheld, { cache, snapshotLoader, historyGap }),
+          saveLatestThreadPage(ref.threadId, unheld, {
+            cache,
+            snapshotLoader,
+            historyGap,
+            onLoaded: (snapshot) => {
+              rememberPrefetchedSnapshot(key, snapshot);
+            },
+          }),
         )
         .pipe(
           Effect.catch((error) =>

@@ -345,6 +345,7 @@ export function createFocusEnvironmentAtoms<R, E>(
   );
   const incidentsQuery = createEnvironmentQueryAtomFamily(runtime, {
     label: "focus:incidents",
+    idleTtlMs: 15 * 60_000,
     staleTimeMs: 3_000,
     refreshIntervalMs: 5_000,
     refreshTrigger: ({ environmentId }) => incidentsRefresh(environmentId),
@@ -373,6 +374,7 @@ export function createFocusEnvironmentAtoms<R, E>(
   });
   const incidentQuery = createEnvironmentQueryAtomFamily(runtime, {
     label: "focus:incident",
+    idleTtlMs: 15 * 60_000,
     staleTimeMs: 3_000,
     refreshIntervalMs: 5_000,
     refreshTrigger: ({ environmentId }) => incidentsRefresh(environmentId),
@@ -396,6 +398,7 @@ export function createFocusEnvironmentAtoms<R, E>(
   });
   const graphQuery = createEnvironmentQueryAtomFamily(runtime, {
     label: "focus:graph",
+    idleTtlMs: 15 * 60_000,
     staleTimeMs: 30_000,
     refreshIntervalMs: 30_000,
     refreshTrigger: ({ environmentId }) => graphRefresh(environmentId),
@@ -416,6 +419,7 @@ export function createFocusEnvironmentAtoms<R, E>(
   });
   const digestQuery = createEnvironmentQueryAtomFamily(runtime, {
     label: "focus:digest",
+    idleTtlMs: 15 * 60_000,
     staleTimeMs: 30_000,
     refreshIntervalMs: 60_000,
     refreshTrigger: ({ environmentId }) => graphRefresh(environmentId),
@@ -526,6 +530,7 @@ export function createFocusEnvironmentAtoms<R, E>(
     }),
     getTask: createEnvironmentQueryAtomFamily(runtime, {
       label: "focus:getTask",
+      idleTtlMs: 15 * 60_000,
       staleTimeMs: 15_000,
       refreshTrigger: ({ environmentId }) => graphVersion(environmentId),
       execute: ({ environmentId, nodeId }: FactoryGetTaskInput) =>
@@ -545,6 +550,7 @@ export function createFocusEnvironmentAtoms<R, E>(
     }),
     graphReport: createEnvironmentQueryAtomFamily(runtime, {
       label: "focus:graphReport",
+      idleTtlMs: 15 * 60_000,
       staleTimeMs: 15_000,
       refreshTrigger: ({ environmentId }) => graphVersion(environmentId),
       execute: ({ environmentId, nodeId }: { environmentId: EnvironmentId; nodeId: string }) =>

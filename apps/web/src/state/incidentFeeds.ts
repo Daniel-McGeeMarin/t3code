@@ -24,6 +24,7 @@ const EMPTY_FEEDS: IncidentFeeds = { feeds: [], loading: false, unavailable: fal
 function incidentFeedsAtom(
   label: string,
   query: (server: FocusServer) => Atom.Atom<AsyncResult.AsyncResult<UnifiedIncidentFeed, unknown>>,
+  allowBoardSeed: boolean,
 ) {
   return Atom.make((get): IncidentFeeds => {
     const feeds: IncidentFeed[] = [];
@@ -31,7 +32,7 @@ function incidentFeedsAtom(
     let unavailable = false;
     for (const server of get(focusEnvironment.servers)) {
       if (!isFactoryIncidentServer(server)) continue;
-      const read = readIncidentFeed(server, get(query(server)));
+      const read = readIncidentFeed(server, get(query(server)), { allowBoardSeed });
       if (read === "loading") loading = true;
       else if (read === "unavailable" || read === "unsupported") unavailable = true;
       else feeds.push(read);
@@ -53,13 +54,17 @@ function incidentFeedsAtom(
   }).pipe(Atom.withLabel(label));
 }
 
-export const recentIncidentFeedsAtom = incidentFeedsAtom("web-incident-feeds", (server) =>
-  focusEnvironment.incidents({ environmentId: server.environmentId }),
+export const recentIncidentFeedsAtom = incidentFeedsAtom(
+  "web-incident-feeds",
+  (server) => focusEnvironment.incidents({ environmentId: server.environmentId }),
+  true,
 );
 
 const incidentLookupAtom = Atom.family((incidentId: string) =>
-  incidentFeedsAtom("web-incident-lookup", (server) =>
-    focusEnvironment.incident({ environmentId: server.environmentId, incidentId }),
+  incidentFeedsAtom(
+    "web-incident-lookup",
+    (server) => focusEnvironment.incident({ environmentId: server.environmentId, incidentId }),
+    false,
   ),
 );
 const noLookupAtom = Atom.make(EMPTY_FEEDS);

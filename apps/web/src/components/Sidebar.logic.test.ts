@@ -34,6 +34,7 @@ import {
   resolveSidebarDropVerb,
   groupSidebarThreadsByProject,
   withoutRemovedCheckout,
+  windowActiveRows,
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
@@ -703,6 +704,21 @@ describe("Working shelf (beta)", () => {
         expect(resolveSidebarDropTarget(collapsed("three"), "below", "heading:A")).toMatchObject({
           group: "A",
           activeOrder: ["above", "below", "one", "two", "three"],
+        });
+      });
+
+      it("windows Active without splitting a group or dropping rows from the saved order", () => {
+        // The heading and its members pass the limit together; later rows wait past the window.
+        const { items: windowed, hiddenKeys, hiddenThreadCount } = windowActiveRows(grouped, 2);
+        expect([...hiddenKeys]).toEqual(["heading:H", "a", "b", "c"]);
+        expect(hiddenThreadCount).toBe(4);
+        expect([...windowActiveRows(grouped, 2, new Set(["b"])).hiddenKeys]).toEqual([
+          "heading:H",
+          "a",
+          "c",
+        ]);
+        expect(resolveSidebarDropTarget(windowed, "g2", "g1")).toMatchObject({
+          activeOrder: ["g2", "g1", "h1", "a", "b", "c"],
         });
       });
 

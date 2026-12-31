@@ -230,7 +230,10 @@ export type SidebarListItem =
       readonly section: SidebarSection;
       /** The thread group this row lists under. */
       readonly group?: string;
-      /** A member of a collapsed group. It keeps its place in the order and draws no row. */
+      /**
+       * A member of a collapsed group, or a row past the Active window. It keeps its place in the
+       * order and draws no row.
+       */
       readonly hidden?: true;
     }
   | {
@@ -240,11 +243,67 @@ export type SidebarListItem =
       readonly section: SidebarSection;
       readonly group: string;
       readonly collapsed?: true;
+      /** A heading past the Active window. */
+      readonly hidden?: true;
     }
   | { readonly kind: "marker"; readonly marker: SidebarListMarker };
 
 export function sidebarListItemId(item: SidebarListItem): string {
   return item.kind === "marker" ? sidebarMarkerId(item.marker) : item.key;
+}
+
+/** Rows Active draws at first, and how many more each "Show more" reveals. */
+export const ACTIVE_THREADS_INITIAL_COUNT = 80;
+export const ACTIVE_THREADS_PAGE_COUNT = 80;
+
+export interface ActiveRowWindow {
+  /** The same rows in the same order, with the ones past the window marked `hidden`. */
+  readonly items: readonly SidebarListItem[];
+  /** The headings and threads the window hides. */
+  readonly hiddenKeys: ReadonlySet<string>;
+  readonly hiddenThreadCount: number;
+}
+
+const NO_KEYS: ReadonlySet<string> = new Set();
+
+/**
+ * Draws the first `limit` rows of Active, and past them only the rows in `keep`. The rest stay in
+ * the list, so a drop still writes the whole order. A group is drawn whole or not at all, so a
+ * heading never carries rows the user cannot see.
+ */
+export function windowActiveRows(
+  items: readonly SidebarListItem[],
+  limit: number,
+  keep: ReadonlySet<string> = NO_KEYS,
+): ActiveRowWindow {
+  if (items.length <= limit) return { items, hiddenKeys: NO_KEYS, hiddenThreadCount: 0 };
+  const hiddenKeys = new Set<string>();
+  let hiddenThreadCount = 0;
+  let drawn = 0;
+  for (let index = 0; index < items.length;) {
+    const start = index;
+    const item = items[index++]!;
+    if (item.kind === "group") while (inGroup(items[index], item.group)) index += 1;
+    if (item.kind === "marker" || item.section !== "active") continue;
+    const rows: string[] = [];
+    for (let at = start; at < index; at += 1) {
+      const row = items[at]!;
+      if (row.kind !== "marker" && !row.hidden) rows.push(row.key);
+    }
+    if (drawn < limit) drawn += rows.length;
+    else if (!rows.some((key) => keep.has(key))) {
+      for (const key of rows) hiddenKeys.add(key);
+      hiddenThreadCount += item.kind === "group" ? index - start - 1 : 1;
+    }
+  }
+  if (hiddenKeys.size === 0) return { items, hiddenKeys: NO_KEYS, hiddenThreadCount };
+  return {
+    items: items.map((item): SidebarListItem =>
+      item.kind !== "marker" && hiddenKeys.has(item.key) ? { ...item, hidden: true } : item,
+    ),
+    hiddenKeys,
+    hiddenThreadCount,
+  };
 }
 
 function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number): SidebarSection {
