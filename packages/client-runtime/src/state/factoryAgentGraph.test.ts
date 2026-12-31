@@ -153,4 +153,30 @@ describe("buildTaskAgentGraph", () => {
     expect(shown.agents[0]?.thread).toEqual({ environmentId, threadId: ThreadId.make("sub-a") });
     expect(edges(shown)).toContainEqual(["turn:turn-1", "agent:sub-a", "delegated", true]);
   });
+
+  it("attaches work chat lineage (new, continued, revived) to graph turn nodes", () => {
+    const turns = [
+      turn(1, "execute", { threadId: ThreadId.make("chat-1"), ending: "ship" }),
+      turn(2, "review", { threadId: ThreadId.make("chat-rev"), ending: "repair" }),
+      turn(3, "repair", { threadId: ThreadId.make("chat-2"), ending: "ship" }),
+      turn(4, "rollout", { threadId: ThreadId.make("chat-1"), state: "active", ending: null }),
+    ];
+    const graph = buildTaskAgentGraph({
+      task: { ...task, state: "running", turns },
+      environmentId,
+      includeReviews: true,
+    });
+    expect(graph.earlier[0]?.chat).toMatchObject({ chatNumber: 1, transition: "initial" });
+    expect(graph.earlier[1]?.chat).toBeUndefined();
+    expect(graph.earlier[2]?.chat).toMatchObject({
+      chatNumber: 2,
+      transition: "new",
+      groupLabel: "Chat 2 · New chat",
+    });
+    expect(graph.current.chat).toMatchObject({
+      chatNumber: 1,
+      transition: "revived",
+      groupLabel: "Chat 1 · Revived",
+    });
+  });
 });

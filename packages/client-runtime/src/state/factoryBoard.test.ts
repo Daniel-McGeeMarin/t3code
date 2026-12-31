@@ -90,6 +90,7 @@ import {
   turnThread,
   turnsAlert,
   waitLabel,
+  workTurnChatInfo,
   workTurns,
 } from "./factoryBoard.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
@@ -2044,5 +2045,86 @@ describe("workTurns, reviewTurns, latestWorkChat, and nonPrimaryWorkChatNotice",
         threadId: ThreadId.make("unrelated"),
       }),
     ).toBe(false);
+  });
+
+  it("classifies work turn chat numbers, new chats, continuations, no-chat gaps, and revived chats", () => {
+    const turns = [
+      mkTurn(1, "execute", "chat-a", { ending: "ship" }),
+      mkTurn(2, "review", "chat-rev-1", { ending: "repair" }),
+      mkTurn(3, "repair", "chat-a", { ending: "ship" }),
+      mkTurn(4, "repair", null, { ending: "superseded" }),
+      mkTurn(5, "repair", "chat-a", { ending: "ship" }),
+      mkTurn(6, "repair", "chat-b", { ending: "ship" }),
+      mkTurn(7, "review", "chat-rev-2", { ending: "repair" }),
+      mkTurn(8, "repair", "chat-a", { ending: "ship" }),
+      mkTurn(9, "rollout", "chat-a", { state: "active", ending: null }),
+      mkTurn(10, "repair", "chat-a", { environmentId: b, state: "queued", ending: null }),
+    ];
+
+    const info = workTurnChatInfo({ state: "running", turns }, envA);
+    expect(info.has("t-2")).toBe(false);
+    expect(info.has("t-7")).toBe(false);
+
+    expect(info.get("t-1")).toEqual({
+      chatNumber: 1,
+      transition: "initial",
+      startsGroup: true,
+      totalWorkChats: 3,
+      groupLabel: "Chat 1",
+      shortLabel: "Chat 1",
+    });
+    // Interleaved review turn does not interrupt Chat 1 continuity.
+    expect(info.get("t-3")).toMatchObject({
+      chatNumber: 1,
+      transition: "continued",
+      startsGroup: false,
+      groupLabel: "Chat 1",
+      shortLabel: "Chat 1",
+    });
+    expect(info.get("t-4")).toMatchObject({
+      chatNumber: null,
+      transition: "none",
+      startsGroup: true,
+      groupLabel: "No chat yet",
+      shortLabel: null,
+    });
+    // Returning to Chat 1 after a no-chat turn restarts the visual group without falsely marking revived.
+    expect(info.get("t-5")).toMatchObject({
+      chatNumber: 1,
+      transition: "continued",
+      startsGroup: true,
+      groupLabel: "Chat 1",
+      shortLabel: "Chat 1",
+    });
+    expect(info.get("t-6")).toMatchObject({
+      chatNumber: 2,
+      transition: "new",
+      startsGroup: true,
+      groupLabel: "Chat 2 · New chat",
+      shortLabel: "Chat 2 · New",
+    });
+    // Returning to Chat 1 after Chat 2 ran is marked revived.
+    expect(info.get("t-8")).toMatchObject({
+      chatNumber: 1,
+      transition: "revived",
+      startsGroup: true,
+      groupLabel: "Chat 1 · Revived",
+      shortLabel: "Chat 1 · Revived",
+    });
+    expect(info.get("t-9")).toMatchObject({
+      chatNumber: 1,
+      transition: "continued",
+      startsGroup: false,
+      groupLabel: "Chat 1",
+      shortLabel: "Chat 1",
+    });
+    // Same threadId on another host is a distinct new chat.
+    expect(info.get("t-10")).toMatchObject({
+      chatNumber: 3,
+      transition: "new",
+      startsGroup: true,
+      groupLabel: "Chat 3 · New chat",
+      shortLabel: "Chat 3 · New",
+    });
   });
 });

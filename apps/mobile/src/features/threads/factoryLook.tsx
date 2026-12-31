@@ -1,5 +1,8 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
-import { deliveryStageElapsed } from "@t3tools/client-runtime/state/factory-board";
+import {
+  deliveryStageElapsed,
+  type TurnChatInfo,
+} from "@t3tools/client-runtime/state/factory-board";
 import type { ReactNode } from "react";
 import { Pressable, View } from "react-native";
 
@@ -117,6 +120,30 @@ export function ReviewBadge() {
     <Text className="shrink-0 overflow-hidden rounded-full bg-secondary px-2 py-0.5 text-[11px] font-t3-medium text-foreground-muted">
       Review
     </Text>
+  );
+}
+
+/** Which work chat a turn ran in. Going back to an older chat stands out from opening a new one. */
+export function ChatTag({ chat }: { chat: TurnChatInfo }) {
+  const revived = chat.transition === "revived";
+  return (
+    <View className="shrink-0 flex-row items-center gap-1.5">
+      <Text className="text-xs font-t3-medium tabular-nums text-foreground-muted">
+        {chat.chatNumber === null ? chat.groupLabel : `Chat ${chat.chatNumber}`}
+      </Text>
+      {revived || chat.transition === "new" ? (
+        <Text
+          className={cn(
+            "overflow-hidden rounded-full px-2 py-0.5 text-[11px] font-t3-medium",
+            revived
+              ? "bg-adaptive-indigo-600-300/15 text-adaptive-indigo-600-300"
+              : "bg-secondary text-foreground",
+          )}
+        >
+          {revived ? "Revived" : "New chat"}
+        </Text>
+      ) : null}
+    </View>
   );
 }
 

@@ -2027,6 +2027,103 @@ export function reviewTurns(task: TaskRun): readonly FactoryTurn[] {
   return orderedTurns(task).filter(isReviewTurn);
 }
 
+export type TurnChatTransition = "initial" | "continued" | "new" | "revived" | "none";
+
+export interface TurnChatInfo {
+  /** 1-based stable work chat number in order of first appearance, or null when no chat exists yet. */
+  readonly chatNumber: number | null;
+  /** How this turn relates to earlier work chats (initial, continued, new chat, revived chat, or none). */
+  readonly transition: TurnChatTransition;
+  /** True when this turn opens a new visual chat group in a chronological work-turn list. */
+  readonly startsGroup: boolean;
+  /** Total distinct work chats across the task. */
+  readonly totalWorkChats: number;
+  /** Human group label, e.g. "Chat 1", "Chat 2 · New chat", "Chat 1 · Revived", or "No chat yet". */
+  readonly groupLabel: string;
+  /** Compact inline label, e.g. "Chat 1", "Chat 2 · New", "Chat 1 · Revived", or null when no chat exists. */
+  readonly shortLabel: string | null;
+}
+
+/**
+ * Classifies every non-review work turn by which chat it ran in, whether it started a new chat,
+ * continued the current chat, or revived an earlier chat after another chat ran in between.
+ */
+export function workTurnChatInfo(
+  task: TaskRun,
+  environmentId: EnvironmentId,
+): ReadonlyMap<string, TurnChatInfo> {
+  const work = workTurns(task);
+  const chatOf = (turn: FactoryTurn) =>
+    turn.threadId
+      ? scopedThreadKey({
+          environmentId: turn.environmentId ?? environmentId,
+          threadId: turn.threadId,
+        })
+      : null;
+
+  const seenChats = new Map<string, number>();
+  for (const turn of work) {
+    const key = chatOf(turn);
+    if (key !== null && !seenChats.has(key)) seenChats.set(key, seenChats.size + 1);
+  }
+  const totalWorkChats = seenChats.size;
+
+  const result = new Map<string, TurnChatInfo>();
+  const visited = new Set<string>();
+  let prevKey: string | null | undefined = undefined;
+  let lastChatKey: string | null = null;
+
+  for (const turn of work) {
+    const key = chatOf(turn);
+    if (key === null) {
+      result.set(turn.id, {
+        chatNumber: null,
+        transition: "none",
+        startsGroup: prevKey !== null,
+        totalWorkChats,
+        groupLabel: "No chat yet",
+        shortLabel: null,
+      });
+      prevKey = null;
+      continue;
+    }
+
+    const chatNumber = seenChats.get(key)!;
+    const isFirstAppearance = !visited.has(key);
+    visited.add(key);
+
+    let transition: TurnChatTransition;
+    let groupLabel: string;
+    let shortLabel: string;
+    if (isFirstAppearance) {
+      transition = chatNumber === 1 ? "initial" : "new";
+      groupLabel = transition === "new" ? `Chat ${chatNumber} · New chat` : `Chat ${chatNumber}`;
+      shortLabel = transition === "new" ? `Chat ${chatNumber} · New` : `Chat ${chatNumber}`;
+    } else if (lastChatKey !== null && lastChatKey !== key) {
+      transition = "revived";
+      groupLabel = `Chat ${chatNumber} · Revived`;
+      shortLabel = `Chat ${chatNumber} · Revived`;
+    } else {
+      transition = "continued";
+      groupLabel = `Chat ${chatNumber}`;
+      shortLabel = `Chat ${chatNumber}`;
+    }
+
+    result.set(turn.id, {
+      chatNumber,
+      transition,
+      startsGroup: prevKey !== key,
+      totalWorkChats,
+      groupLabel,
+      shortLabel,
+    });
+    prevKey = key;
+    lastChatKey = key;
+  }
+
+  return result;
+}
+
 /** The active non-review turn, or the latest real work turn (preferring one with a chat). */
 export function latestWorkTurn(task: TaskRun): FactoryTurn | null {
   const active = activeTurn(task);

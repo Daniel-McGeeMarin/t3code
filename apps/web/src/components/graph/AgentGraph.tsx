@@ -29,7 +29,13 @@ import {
   type DrawnEdge,
   type MeasuredEdge,
 } from "../watch/measuredGraph";
-import { ReviewBadge, ReviewsToggle, useShowReviews, useViewedTurn } from "./astra/TaskRun";
+import {
+  ReviewBadge,
+  ReviewsToggle,
+  TurnChatLabel,
+  useShowReviews,
+  useViewedTurn,
+} from "./astra/TaskRun";
 
 const nodeTone: Record<AgentGraphNode["state"], IncidentTone> = {
   live: "live",
@@ -91,21 +97,37 @@ function Node({
   const tone = nodeTone[node.state];
   const loud = node.state === "live" || node.state === "attention" || node.state === "critical";
   const since = node.state === "live" && node.since ? focusTime(node.since) : "";
+  // Finished turns and linked tasks are context, so a narrow graph keeps their state beside the name.
+  const inline = dense && !anchor && node.kind !== "agent" && node.kind !== "delivery";
+  const inlineReview = inline && node.isReview;
   const press = cn(
-    "min-w-0 flex-1 text-start outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset",
+    inlineReview ? "me-auto shrink-0" : "min-w-0 flex-1",
+    "text-start outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset",
     dense || !anchor ? "text-xs/4 font-medium" : "text-sm/5 font-semibold",
   );
-  const title = node.isReview ? (
+  const name = [node.title, node.role, node.chat?.groupLabel, node.stateLabel]
+    .filter(Boolean)
+    .join(", ");
+  const meta = inline ? (node.kind === "downstream" ? "Next" : node.stateLabel) : null;
+  const heading = node.isReview ? (
     <ReviewBadge />
   ) : (
     <span dir="auto" className={cn("block wrap-anywhere", dense ? "line-clamp-1" : "line-clamp-2")}>
       {node.title}
     </span>
   );
-  const name = `${node.title}, ${node.role}, ${node.stateLabel}`;
-  // Finished turns and linked tasks are context, so a narrow graph gives them one line.
-  const inline = dense && !anchor && node.kind !== "agent" && node.kind !== "delivery";
-  const meta = inline ? (node.kind === "downstream" ? "Next" : node.stateLabel) : null;
+  const title =
+    node.kind === "turn" ? (
+      <span className={cn("flex min-w-0 items-baseline gap-x-1", !dense && "flex-wrap")}>
+        {heading}
+        <span className="shrink-0 font-normal whitespace-nowrap text-secondary-label tabular-nums">
+          {node.isReview ? node.role : `· ${node.role}`}
+        </span>
+      </span>
+    ) : (
+      heading
+    );
+  const chat = node.chat ? <TurnChatLabel chat={node.chat} /> : null;
   return (
     <article
       data-graph-node={node.id}
@@ -157,7 +179,13 @@ function Node({
           <span className={cn(press, "after:hidden")}>{title}</span>
         )}
         {meta ? (
-          <span className="max-w-[60%] shrink-0 truncate text-2xs/4 text-secondary-label tabular-nums">
+          <span
+            data-node-meta=""
+            className={cn(
+              "truncate text-2xs/4 text-secondary-label tabular-nums",
+              inlineReview ? "min-w-0 shrink" : "max-w-[60%] shrink-0",
+            )}
+          >
             {here ? "This chat" : meta}
           </span>
         ) : null}
@@ -169,12 +197,17 @@ function Node({
           <ArrowUpRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         ) : null}
       </div>
-      {inline ? null : (
+      {inline ? (
+        chat && <p className="mt-0.5 flex ps-3.5 text-2xs/4 text-secondary-label">{chat}</p>
+      ) : (
         <p className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 ps-3.5 text-2xs/4 text-secondary-label">
           <span className={cn("shrink-0", loud && ["font-medium", toneText[tone]])}>
             {node.stateLabel}
           </span>
-          <span className="max-w-full min-w-0 truncate tabular-nums">{node.role}</span>
+          {node.kind === "turn" ? null : (
+            <span className="max-w-full min-w-0 truncate tabular-nums">{node.role}</span>
+          )}
+          {chat}
           {since ? (
             <time dateTime={node.since!} className="ms-auto shrink-0 font-mono tabular-nums">
               {since}

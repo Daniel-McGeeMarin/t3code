@@ -15,8 +15,10 @@ import {
   starterTurnName,
   taskProgress,
   turnEndingName,
+  workTurnChatInfo,
   workTurns,
   type TaskRun,
+  type TurnChatInfo,
 } from "./factoryBoard.ts";
 import { formatModelBadge } from "./incidentCommand.ts";
 import { landmark, taskBand, taskPhase, type Task } from "./taskGraph.ts";
@@ -44,6 +46,8 @@ export interface AgentGraphNode {
   readonly url?: string;
   readonly since?: string | null;
   readonly isReview?: boolean;
+  /** Which work chat this turn ran in, including new-chat and revived-chat transitions. */
+  readonly chat?: TurnChatInfo;
 }
 
 export type AgentEdgeKind = "waits_on" | "next" | "delegated" | "ships" | "unlocks";
@@ -174,6 +178,7 @@ export function buildTaskAgentGraph({
   const allTurns = orderedTurns(task);
   const allReviews = reviewTurns(task);
   const allWork = workTurns(task);
+  const chatInfoByTurn = workTurnChatInfo(task, environmentId);
   const reviewTurnCount =
     allReviews.length || (allTurns.length === 0 && task.activeAgent?.role === "review" ? 1 : 0);
   const hasWork =
@@ -195,6 +200,7 @@ export function buildTaskAgentGraph({
   const turnNode = (turn: FactoryTurn): AgentGraphNode => {
     const live = turn === held;
     const asked = turn === currentTurn && task.state === "waiting_human";
+    const chat = chatInfoByTurn.get(turn.id);
     return {
       id: `turn:${turn.id}`,
       kind: "turn",
@@ -222,11 +228,32 @@ export function buildTaskAgentGraph({
       bookmark: turn.threadBookmarkMsgId,
       since: turn.startedAt,
       ...(isReviewTurn(turn) ? { isReview: true } : {}),
+      ...(chat ? { chat } : {}),
     };
   };
 
   // A board that names only the agent, or nothing at all, still gets a node to open.
   const agent = filterReviews && task.activeAgent?.role === "review" ? null : task.activeAgent;
+  const agentChat: TurnChatInfo | undefined =
+    agent && agent.role !== "review" && agent.turnSeq === 1
+      ? agent.threadId
+        ? {
+            chatNumber: 1,
+            transition: "initial",
+            startsGroup: true,
+            totalWorkChats: 1,
+            groupLabel: "Chat 1",
+            shortLabel: "Chat 1",
+          }
+        : {
+            chatNumber: null,
+            transition: "none",
+            startsGroup: true,
+            totalWorkChats: 0,
+            groupLabel: "No chat yet",
+            shortLabel: null,
+          }
+      : undefined;
   const current: AgentGraphNode = currentTurn
     ? turnNode(currentTurn)
     : agent
@@ -241,6 +268,7 @@ export function buildTaskAgentGraph({
           bookmark: agent.threadBookmarkMsgId ?? null,
           since: null,
           ...(agent.role === "review" ? { isReview: true } : {}),
+          ...(agentChat ? { chat: agentChat } : {}),
         }
       : {
           id: `task:${task.id}`,

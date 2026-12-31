@@ -628,19 +628,19 @@ it("folds reviews out of the turns until asked, and marks where a new chat start
       row.getAttribute("data-turn"),
     );
   const chats = () =>
-    [...screen.container.querySelectorAll("[data-turn-chat]")].map((row) => row.textContent);
+    [...screen.container.querySelectorAll("[data-turn-chat]")].map((row) => row.textContent.trim());
   const toggle = screen.getByRole("button", { name: "Show reviews (2)" });
   await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
   expect(seqs()).toEqual(["1", "3", "5"]);
   // The repair went back to the first chat, so only the rollout starts another one.
-  expect(chats()).toEqual(["Chat 1", "Chat 2"]);
+  expect(chats()).toEqual(["Chat 1", "Chat 2 New chat"]);
 
   await userEvent.click(toggle);
   await expect
     .element(screen.getByRole("button", { name: "Hide reviews" }))
     .toHaveAttribute("aria-pressed", "true");
   expect(seqs()).toEqual(["1", "2", "3", "4", "5"]);
-  expect(chats()).toEqual(["Chat 1", "Chat 2"]);
+  expect(chats()).toEqual(["Chat 1", "Chat 2 New chat"]);
   expect(
     [...screen.container.querySelectorAll('[data-turn-role="review"]')].map((badge) =>
       badge.closest("[data-turn]")?.getAttribute("data-turn"),
@@ -678,6 +678,106 @@ it("folds reviews out of the agent graph until asked", async () => {
       badge.closest("[data-graph-node]")?.getAttribute("data-graph-node"),
     ),
   ).toEqual(["turn:turn-2", "turn:turn-4"]);
+});
+
+const inChat = (seq: number, chat: string, patch: Partial<FactoryTurn> = {}) =>
+  turn(seq, "execute", { threadId: ThreadId.make(chat), ...patch });
+
+it.each([
+  {
+    name: "one chat across turns",
+    turns: [
+      inChat(1, "a", { ending: "needs_human" }),
+      inChat(2, "a", { state: "active", ending: null }),
+    ],
+    folded: ["Build · Turn 1 | Chat 1", "Building · Turn 2 | Chat 1"],
+    withReviews: null,
+    headers: ["Chat 1"],
+  },
+  {
+    // The chat a turn continues, opens or comes back to is named even when the turns that explain it are folded.
+    name: "a revived chat behind folded turns and a hidden review",
+    turns: [
+      inChat(1, "a"),
+      inChat(2, "a"),
+      inChat(3, "b"),
+      turn(4, "review", { ending: "repair" }),
+      inChat(5, "b"),
+      inChat(6, "a"),
+      inChat(7, "c", { state: "active", ending: null }),
+      inChat(8, "c", { state: "queued", ending: null, threadId: null }),
+    ],
+    folded: [
+      "Build · Turn 5 | Chat 2",
+      "Build · Turn 6 | Chat 1 Revived",
+      "Building · Turn 7 | Chat 3 New chat",
+      "Build · Turn 8 | No chat yet",
+    ],
+    withReviews: [
+      "Build · Turn 1 | Chat 1",
+      "Build · Turn 2 | Chat 1",
+      "Build · Turn 3 | Chat 2 New chat",
+      "Review · Turn 4 | ",
+      "Build · Turn 5 | Chat 2",
+      "Build · Turn 6 | Chat 1 Revived",
+      "Building · Turn 7 | Chat 3 New chat",
+      "Build · Turn 8 | No chat yet",
+    ],
+    headers: ["Chat 1", "Chat 2 New chat", "Chat 1 Revived", "Chat 3 New chat", "No chat yet"],
+  },
+])("names every turn and its chat: $name", async ({ turns, folded, withReviews, headers }) => {
+  const labels = (root: Element) =>
+    [...root.querySelectorAll("[data-turn-chat]")].map((label) => label.textContent.trim());
+  await using screen = await render(
+    <div className="w-65">
+      <TaskAgentGraph
+        dense
+        task={task("chats", { state: "running", turns })}
+        environmentId={environmentId}
+        onOpenChat={vi.fn()}
+      />
+      <TurnTimeline task={{ turns }} environmentId={environmentId} onOpen={vi.fn()} />
+    </div>,
+  );
+  const graphRoot = screen.container.querySelector("[data-agent-graph]")!;
+  const nodes = () =>
+    [...graphRoot.querySelectorAll('[data-agent-node="turn"]')].map((node) => {
+      const text = node.textContent;
+      const name = /^(Building|Build|Review)/.exec(text)?.[0];
+      return `${name} · ${/Turn \d/.exec(text)?.[0]} | ${labels(node).join()}`;
+    });
+  await expect.element(screen.getByRole("group", { name: "Agents on this task" })).toBeVisible();
+  expect(nodes()).toEqual(folded);
+  expect(labels(screen.container.querySelector("[data-turn-timeline]")!)).toEqual(headers);
+  if (!withReviews) return;
+  await userEvent.click(screen.getByRole("button", { name: /earlier turns/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Show reviews (1)" }).first());
+  expect(nodes()).toEqual(withReviews);
+  // In a narrow 240px sidebar, an expanded review's turn number never collides with "Changes requested".
+  const wrapper = screen.container.firstElementChild as HTMLElement;
+  wrapper.style.width = "240px";
+  const graphReviewNode = graphRoot.querySelector<HTMLElement>('[data-graph-node="turn:turn-4"]')!;
+  const graphReviewHeading = graphReviewNode.querySelector<HTMLElement>("button")!;
+  const graphReviewMeta = graphReviewNode.querySelector<HTMLElement>("[data-node-meta]")!;
+  expect(graphReviewHeading.getBoundingClientRect().right + 4).toBeLessThanOrEqual(
+    graphReviewMeta.getBoundingClientRect().left,
+  );
+  expect(graphReviewMeta.getBoundingClientRect().right).toBeLessThanOrEqual(
+    graphReviewNode.getBoundingClientRect().right + 1,
+  );
+  // In a narrow 256px turn popover, a review's turn number stays untruncated even beside "Changes requested".
+  await userEvent.click(screen.getByRole("button", { name: "Show reviews (1)" }));
+  const reviewRow = screen.container.querySelector<HTMLElement>(
+    '[data-turn-timeline] [data-turn="4"]',
+  )!;
+  const reviewTurnNum = reviewRow.querySelector<HTMLElement>("[data-review-turn]")!;
+  const reviewEnding = reviewRow.querySelector<HTMLElement>('[data-turn-ending="repair"]')!;
+  expect(reviewTurnNum.textContent).toBe("Turn 4");
+  expect(reviewTurnNum.scrollWidth).toBeLessThanOrEqual(reviewTurnNum.clientWidth);
+  expect(reviewTurnNum.getBoundingClientRect().width).toBeGreaterThanOrEqual(30);
+  expect(reviewEnding.getBoundingClientRect().right).toBeLessThanOrEqual(
+    reviewRow.getBoundingClientRect().right + 1,
+  );
 });
 
 it.each(["running", "sleeping", "waiting_release", "ready", "done", "parked"] as const)(

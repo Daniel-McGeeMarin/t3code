@@ -24,6 +24,7 @@ import {
   waitTargetName,
   nonPrimaryWorkChatNotice,
   workTurns,
+  workTurnChatInfo,
   type FleetIncident,
 } from "@t3tools/client-runtime/state/factory-board";
 import { taskNeighbors } from "@t3tools/client-runtime/state/factory-agent-graph";
@@ -56,7 +57,7 @@ import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentQuery } from "../../state/query";
 import { TaskAgentGraph } from "./FactoryAgentGraph";
 import { FactoryDecisionCard } from "./FactoryDecisionCard";
-import { factoryPanel, PillButton, ReviewBadge, ReviewsToggle } from "./factoryLook";
+import { ChatTag, factoryPanel, PillButton, ReviewBadge, ReviewsToggle } from "./factoryLook";
 import {
   DeliveryRail,
   OwnerPanel,
@@ -457,6 +458,7 @@ function TurnLog({
   const reviews = work.length ? all.length - work.length : 0;
   const showReviews =
     picked ?? (!!chat && nonPrimaryWorkChatNotice(task, environmentId, chat)?.kind === "review");
+  const chats = workTurnChatInfo(task, environmentId);
   const turns = [...(reviews && !showReviews ? work : all)].reverse();
   return (
     <View className={factoryPanel}>
@@ -480,6 +482,7 @@ function TurnLog({
       {open
         ? turns.map((turn) => {
             const target = turnDestination(turn, environmentId);
+            const turnChat = chats.get(turn.id);
             const time = turn.endedAt ?? turn.startedAt;
             const status = turn.ending
               ? turnEndingName[turn.ending]
@@ -506,14 +509,19 @@ function TurnLog({
                 }}
               >
                 <View className="min-w-0 flex-1 gap-0.5">
-                  <View className="flex-row items-center gap-2">
+                  <View className="flex-row flex-wrap items-center gap-x-2 gap-y-1">
                     <Text className="shrink text-sm font-t3-medium text-foreground">
                       {`Turn ${turn.turnSeq} · ${starterTurnName[turn.role]}`}
                     </Text>
                     {isReviewTurn(turn) ? <ReviewBadge /> : null}
+                    {turnChat ? <ChatTag chat={turnChat} /> : null}
                   </View>
                   <Text className="text-xs tabular-nums text-foreground-muted">
-                    {[status, time ? focusTime(time, true) : null, target ? null : "No chat"]
+                    {[
+                      status,
+                      time ? focusTime(time, true) : null,
+                      target || turnChat ? null : "No chat",
+                    ]
                       .filter(Boolean)
                       .join(" · ")}
                   </Text>

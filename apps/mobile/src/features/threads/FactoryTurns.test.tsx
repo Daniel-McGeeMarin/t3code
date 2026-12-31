@@ -452,6 +452,57 @@ it("folds reviews behind a toggle in the graph and the turn log", async () => {
   }
 });
 
+it("names the work chat of each turn, and tells a new chat from a revived one", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const submit = vi.fn(async () => true) as Details["submit"];
+  const moved = renderDetails(submit, {
+    state: "running",
+    turns: [
+      turn("plan", 1, { threadId: "chat-a" }),
+      turn("build", 2, { role: "execute", threadId: "chat-a" }),
+      turn("check", 3, { role: "review" }),
+      turn("fix", 4, { role: "repair", threadId: "chat-b" }),
+      turn("refix", 5, { role: "repair", threadId: "chat-b" }),
+      turn("rollout", 6, { role: "rollout", threadId: "chat-a", state: "active", ending: null }),
+      turn("next", 7, { role: "execute", threadId: null, state: "queued", ending: null }),
+    ],
+  });
+  const stayed = renderDetails(
+    submit,
+    {
+      state: "sleeping",
+      turns: [1, 2, 3].map((seq) => turn(`t${seq}`, seq, { threadId: "chat-a" })),
+    },
+    "chat-a",
+  );
+  const text = (within: HTMLElement) => within.textContent ?? "";
+  try {
+    // The fold hides Turns 1 and 2, so the first turn left names its chat and the numbers hold.
+    expect(text(moved.container)).toMatch(
+      /2 earlier turns.*Chat 2New chatFixTurn 4 · Chat 2 · .*FixTurn 5 · Chat 2 · .*Chat 1Revived.*Turn 6 · Chat 1.*No chat yetBuildTurn 7 · Up next/,
+    );
+    expect(text(moved.container).match(/New chat/g)).toHaveLength(1);
+    await act(async () => button(moved.container, "2 earlier turns").click());
+    expect(text(moved.container)).toMatch(
+      /Show fewerChat 1PlanTurn 1 · Chat 1 · Handed offBuildTurn 2 · Chat 1 · Handed offChat 2New chatFix/,
+    );
+
+    await act(async () => button(moved.container, "Turn log, 6").click());
+    expect(text(moved.container)).toMatch(
+      /Turn 7 · BuildNo chat yet.*Turn 6 · RolloutChat 1Revived.*Turn 5 · FixChat 2(?!New chat).*Turn 4 · FixChat 2New chat.*Turn 2 · BuildChat 1(?!Revived).*Turn 1 · PlanChat 1/,
+    );
+
+    // Turns that share one chat sit under one header, and the chat on screen keeps its number.
+    expect(text(stayed.container)).toMatch(
+      /Chat 1PlanTurn 1 · Chat 1 · Handed offPlanTurn 2 · Chat 1 · Handed offPlanThis chatHanded offTurn 3 · Chat 1/,
+    );
+    expect(text(stayed.container)).not.toMatch(/New chat|Revived/);
+  } finally {
+    for (const { root } of [moved, stayed]) act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 it("leads a review or an earlier turn's chat to the latest work, and stays quiet there", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const environmentId = "environment" as Details["environmentId"];

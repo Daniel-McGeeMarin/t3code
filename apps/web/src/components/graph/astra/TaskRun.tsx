@@ -14,8 +14,10 @@ import {
   turnsAlert,
   waitLabel,
   waitTargetName,
+  workTurnChatInfo,
   workTurns,
   type TaskRun,
+  type TurnChatInfo,
 } from "@t3tools/client-runtime/state/factory-board";
 import { focusTime } from "@t3tools/client-runtime/state/focus";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -34,6 +36,7 @@ import {
   HandIcon,
   MoonIcon,
   RocketIcon,
+  RotateCcwIcon,
   SquareIcon,
   TriangleAlertIcon,
   type LucideIcon,
@@ -336,6 +339,26 @@ export function ReviewBadge() {
   );
 }
 
+/** The work chat a turn ran in, and whether the turn opened it or came back to it. */
+export function TurnChatLabel({ chat }: { chat: TurnChatInfo }) {
+  return (
+    <span
+      data-turn-chat={chat.transition}
+      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap tabular-nums"
+    >
+      {chat.chatNumber === null ? "No chat yet" : `Chat ${chat.chatNumber}`}{" "}
+      {chat.transition === "new" ? (
+        <span className={cn(pill, "bg-foreground/8 text-foreground/80")}>New chat</span>
+      ) : chat.transition === "revived" ? (
+        <span className={cn(pill, "bg-info/10 text-info-foreground")}>
+          <RotateCcwIcon aria-hidden className="size-3 shrink-0" strokeWidth={2} />
+          Revived
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 export function TurnTimeline({
   task,
   environmentId,
@@ -359,40 +382,25 @@ export function TurnTimeline({
   const reviewCount = reviewTurns(task).length;
   const foldable = reviewCount > 0 && work.length > 0;
   const listed = foldable && !reviews.shown ? work : turns;
-  const chatOf = (turn: FactoryTurn) =>
-    turn.threadId
-      ? scopedThreadKey({
-          environmentId: turn.environmentId ?? environmentId,
-          threadId: turn.threadId,
-        })
-      : null;
   // Only work turns are sorted into chats. A review always has its own, and its badge says so.
-  const workChats = [...new Set(work.map(chatOf).filter((key) => key !== null))];
-  const chatStarts = new Map<string, string>();
-  if (workChats.length > 1)
-    for (const [at, turn] of work.entries()) {
-      const chat = chatOf(turn);
-      if (at > 0 && chatOf(work[at - 1]!) === chat) continue;
-      chatStarts.set(turn.id, chat ? `Chat ${workChats.indexOf(chat) + 1}` : "No chat yet");
-    }
+  const chats = workTurnChatInfo(task, environmentId);
   const list = (
     <ol data-turn-timeline="" aria-label="Turns" className="flex flex-col gap-px">
       {listed.map((turn, at) => {
         const here = turn.id === viewed?.id;
         const { threadId } = turn;
         const review = isReviewTurn(turn);
-        const startsChat = chatStarts.get(turn.id);
+        const chat = chats.get(turn.id);
         return (
           <li key={turn.id}>
-            {startsChat ? (
+            {chat?.startsGroup && chat.totalWorkChats > 0 ? (
               <span
-                data-turn-chat=""
                 className={cn(
                   "flex items-center gap-2 px-1.5 pb-0.5 text-2xs text-muted-foreground tabular-nums",
                   at > 0 && "pt-1.5",
                 )}
               >
-                {startsChat}
+                <TurnChatLabel chat={chat} />
                 <span aria-hidden className="h-px flex-1 bg-border/60" />
               </span>
             ) : null}
@@ -429,27 +437,37 @@ export function TurnTimeline({
               {review ? (
                 <>
                   <ReviewBadge />
-                  <span className="min-w-0 flex-1 truncate text-muted-foreground tabular-nums">
+                  <span
+                    data-review-turn=""
+                    className="me-auto shrink-0 whitespace-nowrap text-muted-foreground tabular-nums"
+                  >
                     Turn {turn.turnSeq}
                   </span>
                 </>
               ) : (
                 <span
                   className={cn(
-                    "min-w-0 flex-1 truncate",
+                    "flex min-w-0 flex-1",
                     turn.state === "active" ? "font-medium text-foreground" : "text-foreground/85",
                   )}
                 >
-                  {turn.state === "active" ? activeTurnName[turn.role] : starterTurnName[turn.role]}
-                  <span className="font-normal text-muted-foreground tabular-nums">
+                  <span className="truncate">
+                    {turn.state === "active"
+                      ? activeTurnName[turn.role]
+                      : starterTurnName[turn.role]}
+                  </span>
+                  <span className="shrink-0 font-normal whitespace-pre text-muted-foreground tabular-nums">
                     {" "}
                     · turn {turn.turnSeq}
                   </span>
                 </span>
               )}
               {turn.ending ? (
-                <span data-turn-ending={turn.ending} className={cn(pill, endingTone[turn.ending])}>
-                  {turnEndingName[turn.ending]}
+                <span
+                  data-turn-ending={turn.ending}
+                  className={cn(pill, endingTone[turn.ending], "min-w-0 shrink")}
+                >
+                  <span className="truncate">{turnEndingName[turn.ending]}</span>
                 </span>
               ) : turn.state !== "ended" ? (
                 <span className={cn(incidentTheme, pill, turn.state === "active" ? live : quiet)}>
