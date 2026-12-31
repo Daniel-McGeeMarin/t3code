@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
+import * as ServerBootGeneration from "../orchestration-v2/ServerBootGeneration.ts";
 import { ProcessRunner } from "../processRunner.ts";
 import { digest } from "./BoardProjection.ts";
 import type { Binding } from "./FactoryAuthority.ts";
@@ -65,19 +66,31 @@ export function aggregate(actions: readonly Action[], diff_fingerprint: string) 
   return cycles;
 }
 
+const leaseRuns = (sql: SqlClient.SqlClient, thread: string, previousRunOrdinal: number) =>
+  sql`(SELECT run_id FROM orchestration_v2_projection_runs
+    WHERE thread_id=${thread} AND ordinal>${previousRunOrdinal})`;
+
 const leaseScope = (sql: SqlClient.SqlClient, thread: string, previousRunOrdinal: number) =>
-  sql`thread_id=${thread} AND ((run_id IS NULL AND ${previousRunOrdinal}=0) OR run_id IN (
-    SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=${thread} AND ordinal>${previousRunOrdinal}
-  ))`;
+  sql`thread_id=${thread} AND ((run_id IS NULL AND ${previousRunOrdinal}=0)
+    OR run_id IN ${leaseRuns(sql, thread, previousRunOrdinal)})`;
 
 export const makeLive = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const hub = Option.getOrUndefined(yield* Effect.serviceOption(CommandOutputHub.CommandOutputHub));
+  const bootGeneration = yield* ServerBootGeneration.ServerBootGeneration;
+  // Work an earlier process owned died with it, whatever its row still says. A row without a
+  // stamp predates them, so it counts only where the runtime does not track its boots.
+  const thisBoot =
+    bootGeneration === ServerBootGeneration.UNTRACKED_BOOT_GENERATION
+      ? sql`(boot_generation IS NULL OR boot_generation=${bootGeneration})`
+      : sql`boot_generation=${bootGeneration}`;
   return Effect.fn("Factory.live", { attributes: routineSpan })(function* (
     thread: string,
     previousRunOrdinal = 0,
   ) {
     const scope = leaseScope(sql, thread, previousRunOrdinal);
+    // A reused thread keeps rows of earlier turns. Only this lease's own work may hold it open.
+    const runs = leaseRuns(sql, thread, previousRunOrdinal);
     const activityScope = sql`((${scope}) OR thread_id IN (SELECT child_thread_id FROM agents))`;
     const [row] = yield* sql<{
       run_id: string | null;
@@ -133,19 +146,31 @@ export const makeLive = Effect.gen(function* () {
           WHERE m.thread_id=t.thread_id AND m.run_id=r.run_id AND m.role='assistant' AND m.streaming=0
           ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1) last_assistant_snippet,
         json_extract(t.payload_json,'$.worktreePath') cwd,
-        EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=t.thread_id
-          AND type IN ('dynamic_tool','command_execution') AND status IN ('pending','running','waiting')) tool,
+        EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE ${scope}
+          AND type IN ('dynamic_tool','command_execution') AND status IN ('pending','running','waiting')
+          AND ${thisBoot}) tool,
         (EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=t.thread_id
-           AND effect_type='provider-runtime.continue' AND status IN ('pending','running')) OR
-         EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id AND status='queued') OR
-         EXISTS(SELECT 1 FROM orchestration_v2_projection_subagents s WHERE s.thread_id=t.thread_id AND (
-           s.status IN ('pending','running','waiting') OR s.completion_delivery_state IN ('pending','claimed') OR
+           AND effect_type='provider-runtime.continue' AND status IN ('pending','running')
+           AND json_extract(payload_json,'$.sourceRunId') IN ${runs}) OR
+         EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id AND status='queued'
+           AND ordinal>${previousRunOrdinal}) OR
+         EXISTS(SELECT 1 FROM orchestration_v2_projection_subagents s WHERE ${scope} AND (
+           -- An app-owned delegation runs in its own thread and outlives the process.
+           (s.status IN ('pending','running','waiting') AND (s.origin='app_owned' OR ${thisBoot})) OR s.completion_delivery_state IN ('pending','claimed') OR
            EXISTS(SELECT 1 FROM orchestration_v2_projection_runs child WHERE child.thread_id=s.child_thread_id
              AND child.status IN ('queued','preparing','starting','running','waiting')))) OR
          EXISTS(SELECT 1 FROM orchestration_v2_projection_provider_threads p,
-           json_each(p.payload_json,'$.pendingBackgroundTasks') job WHERE p.thread_id=t.thread_id AND
+           json_each(p.payload_json,'$.pendingBackgroundTasks') job WHERE p.thread_id=t.thread_id
+           AND p.provider_thread_id=r.provider_thread_id AND ${thisBoot}
+           -- On a reused thread, a job that names no run may belong to an earlier lease.
+           AND ((${previousRunOrdinal}=0 AND json_extract(job.value,'$.runId') IS NULL)
+             OR json_extract(job.value,'$.runId') IN ${runs}) AND
            (json_extract(job.value,'$.kind') IN ('subagent','background_task') OR json_extract(job.value,'$.awaited')=1)) OR
-         EXISTS(SELECT 1 FROM orchestration_v2_projection_runtime_requests WHERE thread_id=t.thread_id AND status='pending')) background_waiting,
+         EXISTS(SELECT 1 FROM orchestration_v2_projection_runtime_requests WHERE thread_id=t.thread_id AND status='pending'
+           AND (${previousRunOrdinal}=0 OR node_id IN (
+             SELECT node_id FROM orchestration_v2_projection_nodes WHERE ${scope}))
+           -- A question answered by message needs no live process.
+           AND (json_extract(payload_json,'$.responseCapability.type')='message' OR ${thisBoot}))) background_waiting,
         (SELECT checkpoint_id FROM checkpoints ORDER BY captured_at DESC LIMIT 1) checkpoint
       FROM orchestration_v2_projection_threads t LEFT JOIN orchestration_v2_projection_runs r
         ON r.run_id=(SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id

@@ -296,7 +296,10 @@ const decodeAgentConfig = Schema.decodeUnknownEffect(FactoryAgentConfigSnapshot)
 const isFactoryError = Schema.is(FactoryError);
 
 export type Intervention = Wire["Intervene"] & { reuse_thread?: boolean };
-export type TaskReply = Wire["TaskReply"] & { selected_option?: string };
+export type TaskReply = Wire["TaskReply"] & {
+  selected_option?: string;
+  reply_intent?: "approve" | "ask" | "reject";
+};
 type DirectReply = {
   claim_immediately: true;
   worker_id: string;

@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OwnershipLoss } from "../serverActivation.ts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
@@ -35,12 +36,15 @@ export type Binding = API["Proof"] & {
   diff: string | null;
   receipt_json: string | null;
   human_resumed_ordinal: number | null;
+  revoked_at?: number | null;
 };
 
 export const threadBinding = (sql: SqlClient.SqlClient, thread: string) =>
   sql<Binding>`SELECT * FROM factory_leases WHERE thread_id=${thread}`.pipe(
     Effect.map((rows) => rows[0]),
   );
+
+export type ContinuationVerdict = "allow" | "deny" | "retry";
 
 const terminal = (b: Binding) => b.state === "stopped" || b.state === "shipped";
 
@@ -83,8 +87,18 @@ const variables = (b: Binding, url: string, incidentKey?: string | null) => ({
   FACTORY_LEASE_ID: b.lease_id,
   FACTORY_FENCING_TOKEN: String(b.fencing_token),
   FACTORY_ATTEMPT: String(b.attempt_num),
+  ...urlVariable(url),
+});
+
+const urlVariable = (url: string) => ({
   GRAPHIDE_FACTORY_URL: url,
 });
+
+/** Starts the name of every variable that configures this server's Factory connection. */
+export const FACTORY_ENV_PREFIX = Object.keys(urlVariable(""))[0]!.slice(0, -"URL".length);
+
+/** Marks a session as a review. The rest depends on the environment its adapter starts from. */
+export const reviewSessionVariables: Record<string, string> = { T3_REVIEW_SESSION: "1" };
 
 export const sessionVariables = Effect.fn("Factory.sessionVariables")(
   function* (b: Binding, url: string) {
@@ -94,6 +108,37 @@ export const sessionVariables = Effect.fn("Factory.sessionVariables")(
   },
   Effect.orElseSucceed(() => undefined),
 );
+
+const isReview = (b: Binding) =>
+  readClaim(b).pipe(
+    Effect.map((claim) => claim.turn.role === "review"),
+    Effect.orElseSucceed(() => false),
+  );
+
+/** What a leased provider session starts with. A review gets no credentials and cannot push. */
+export const leasedSessionVariables = Effect.fn("Factory.leasedSessionVariables")(function* (
+  b: Binding,
+  url: string,
+): Effect.fn.Return<Record<string, string> | undefined> {
+  return (yield* isReview(b)) ? reviewSessionVariables : yield* sessionVariables(b, url);
+});
+
+/**
+ * A review runs with full access so its shell never waits for approval. This is what keeps it
+ * from changing anything through T3's tools. It holds after the verdict, while the agent may
+ * still be running, until a person takes the chat over.
+ */
+export const refuseReviewer = Effect.fn("Factory.refuseReviewer")(function* (
+  b: Binding | undefined,
+  action: string,
+) {
+  if (b && !(terminal(b) && humanResumed(b)) && (yield* isReview(b)))
+    return yield* new FactoryError({
+      status: 403,
+      code: "forbidden",
+      message: `A review turn cannot ${action}. End it with t3_factory_turn_end.`,
+    });
+});
 
 export const make = Effect.fn("FactoryAuthority.make")(function* (
   client: FactoryClient,
@@ -260,7 +305,8 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
           WHERE lease_id=${row.lease_id} AND state IN ('launching','active','cancelling')`;
       }
       if (directive?.ownership === "revoked" || String(directive?.ownership) === "abandoned") {
-        yield* sql`UPDATE factory_leases SET state='revoked' WHERE lease_id=${row.lease_id} AND state NOT IN ('shipped','stopped')`;
+        yield* sql`UPDATE factory_leases SET state='revoked', revoked_at=COALESCE(revoked_at, ${now})
+          WHERE lease_id=${row.lease_id} AND state NOT IN ('shipped','stopped')`;
       } else if (directive?.ownership === "ownership_uncertain") {
         pending.add(row.lease_id);
       } else if (
@@ -333,33 +379,73 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     const b = yield* binding(thread);
     return b !== undefined && terminal(b) && !humanResumed(b, ordinal);
   });
+  type ContinueOptions =
+    | boolean
+    | {
+        readonly humanFollowup?: boolean;
+        readonly allowHumanResumed?: boolean;
+        readonly continuationOrdinal?: number;
+      };
+  /** The lease to check with its owner, or the answer when the local row settles it. */
+  const localAdmission = Effect.fn("Factory.localAdmission")(function* (
+    thread: string,
+    options: ContinueOptions,
+  ) {
+    const ready = launches.get(thread);
+    if (ready) yield* Deferred.await(ready);
+    const b = yield* binding(thread);
+    if (!b) return true;
+    if (!terminal(b)) return b;
+    const {
+      humanFollowup = false,
+      allowHumanResumed = true,
+      continuationOrdinal,
+    } = typeof options === "boolean"
+      ? { humanFollowup: options, allowHumanResumed: options }
+      : options;
+    return humanFollowup || (allowHumanResumed && humanResumed(b, continuationOrdinal));
+  });
   const canContinue = Effect.fn("Factory.canContinue")(
-    function* (
-      thread: string,
-      options:
-        | boolean
-        | {
-            readonly humanFollowup?: boolean;
-            readonly allowHumanResumed?: boolean;
-            readonly continuationOrdinal?: number;
-          } = {},
-    ) {
-      const ready = launches.get(thread);
-      if (ready) yield* Deferred.await(ready);
-      const b = yield* binding(thread);
-      if (!b) return true;
-      const humanFollowup =
-        typeof options === "boolean" ? options : (options.humanFollowup ?? false);
-      const allowHumanResumed =
-        typeof options === "boolean" ? options : (options.allowHumanResumed ?? true);
-      const continuationOrdinal =
-        typeof options === "object" ? options.continuationOrdinal : undefined;
-      if (terminal(b)) {
-        return humanFollowup || (allowHumanResumed && humanResumed(b, continuationOrdinal));
-      }
-      return yield* validate(b);
+    function* (thread: string, options: ContinueOptions = {}) {
+      const admission = yield* localAdmission(thread, options);
+      return typeof admission === "boolean" ? admission : yield* validate(admission);
     },
     Effect.orElseSucceed(() => false),
+  );
+  /**
+   * Like `canContinue`, but tells a lost lease from one whose owner cannot answer yet. A dropped
+   * continuation never comes back, so only a definite answer may deny it.
+   */
+  const checkContinuation = Effect.fn("Factory.checkContinuation")(
+    function* (
+      thread: string,
+      options: ContinueOptions = {},
+    ): Effect.fn.Return<ContinuationVerdict, SqlError.SqlError> {
+      const b = yield* localAdmission(thread, options);
+      if (typeof b === "boolean") return b ? "allow" : "deny";
+      if (b.state === "revoked" || b.state === "cancelling" || b.environment_id !== environment_id)
+        return "deny";
+      if (!isConnected() || uncertainLeases.has(b.lease_id)) return "retry";
+      const check = yield* Effect.result(client.validate(b.lease_id, fence(b)));
+      if (check._tag === "Failure") {
+        if ([404, 409, 410].includes(check.failure.status)) return "deny";
+        uncertainLeases.add(b.lease_id);
+        return "retry";
+      }
+      const { ownership, lease_expires_at } = check.success;
+      if (ownership === "revoked" || String(ownership) === "abandoned") return "deny";
+      if (
+        ownership !== "owned" ||
+        !(Date.parse(lease_expires_at ?? "") > (yield* Clock.currentTimeMillis))
+      ) {
+        uncertainLeases.add(b.lease_id);
+        return "retry";
+      }
+      const current = yield* binding(thread);
+      return current?.lease_id === b.lease_id && active(current) ? "allow" : "retry";
+    },
+    // A failed local read says nothing about who owns the lease.
+    Effect.orElseSucceed((): ContinuationVerdict => "retry"),
   );
   const requireOwned = Effect.fn("Factory.requireOwned")(function* (b: Binding) {
     if (!(yield* validate(b)))
@@ -410,6 +496,7 @@ export const make = Effect.fn("FactoryAuthority.make")(function* (
     requireOwned,
     blocksWake,
     canContinue,
+    checkContinuation,
     markHumanResumed,
     launching,
     endTurn,

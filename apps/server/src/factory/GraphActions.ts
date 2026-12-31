@@ -18,6 +18,7 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
@@ -28,7 +29,6 @@ import { ThreadManagementService } from "../orchestration-v2/ThreadManagementSer
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
-import * as Workflows from "../workflows/Workflows.ts";
 import { taskWait, type API, type FactoryClient, type NewTask } from "./FactoryClient.ts";
 import { needsStop, revocationStop } from "./FactoryLiveness.ts";
 import { makeLive } from "./FactoryProgress.ts";
@@ -273,7 +273,6 @@ export const make = Effect.fn("GraphActions.make")(function* (
   const threads = yield* ThreadManagementService;
   const stages = yield* ThreadStages.make;
   const defaults = yield* makeLaunchDefaults;
-  const workflows = yield* Workflows.Workflows;
   const linkedTitle = Effect.fn("GraphActions.linkedTitle")(function* (threadId: ThreadId) {
     const [row] = yield* sql<{
       title: string;
@@ -898,29 +897,11 @@ export const make = Effect.fn("GraphActions.make")(function* (
   > {
     const { environmentId, action } = input;
     if (action === "set_lineup") return yield* invalid("Use the Factory lineup.");
-    if (action === "triage") {
-      const scheduledAt = yield* nowIso;
-      const { runId } = yield* workflows
-        .start(
-          "plan-triage",
-          { scheduledAt },
-          {
-            idempotencyKey:
-              "manual-" + digest(environmentId, input.requestId ?? scheduledAt.slice(0, 16)),
-          },
-        )
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new FactoryError({
-                status: 503,
-                cause,
-                message: "Plan Triage is unavailable on this server.",
-              }),
-          ),
-        );
-      return { environmentId, nodeId: null, runId };
-    }
+    if (action === "triage")
+      return yield* new FactoryError({
+        status: 410,
+        message: "Plan Triage is retired. File engineering tasks directly into Factory.",
+      });
     if (action === "create") return yield* create(input);
     if (action === "resolve_gate")
       return yield* invalid("Use reply_task to answer a Factory question.");
@@ -1195,10 +1176,11 @@ export const make = Effect.fn("GraphActions.make")(function* (
         }
         if ((input.action === "done" || input.action === "trash") && remote.state === "running") {
           yield* factory.checkOwner;
+          const now = yield* Clock.currentTimeMillis;
           const revoked = yield* sql<{
             thread_id: string;
             lease_id: string;
-          }>`UPDATE factory_leases SET state='revoked'
+          }>`UPDATE factory_leases SET state='revoked', revoked_at=COALESCE(revoked_at, ${now})
             WHERE factory_task_id=${nodeId} AND environment_id=${factory.identity.environment_id}
               AND state IN ('active','cancelling') RETURNING thread_id,lease_id`;
           for (const { thread_id, lease_id } of revoked) {

@@ -30,6 +30,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ServerBootGeneration from "./ServerBootGeneration.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import {
@@ -142,6 +143,57 @@ function isAppOwnedDelegation(task: {
   );
 }
 
+/**
+ * What startup recovery may end. The server can accept work before recovery reads a thread, and
+ * that work belongs to a live process: ending it would cancel a running command.
+ */
+function withoutCurrentBootWork(
+  projection: ProjectionStore.ProjectionRuntimeRecoveryState,
+): ProjectionStore.ProjectionRuntimeRecoveryState {
+  const live = projection.currentBootIds;
+  if (live.size === 0) return projection;
+  const liveRunIds = new Set(projection.runs.flatMap((run) => (live.has(run.id) ? [run.id] : [])));
+  const liveNodeIds = new Set<string>();
+  for (const item of projection.turnItems) {
+    if (!live.has(item.id)) continue;
+    if (item.runId !== null) liveRunIds.add(item.runId);
+    if (item.nodeId !== null) liveNodeIds.add(item.nodeId);
+    if (item.type === "subagent") liveNodeIds.add(item.subagentId);
+  }
+  for (const task of projection.subagents) if (live.has(task.id)) liveNodeIds.add(task.id);
+  const liveSessionIds = new Set<string>();
+  for (const providerThread of projection.providerThreads) {
+    if (!live.has(providerThread.id)) continue;
+    if (providerThread.providerSessionId !== null)
+      liveSessionIds.add(providerThread.providerSessionId);
+    // An earlier process can have left an older run open on the same provider thread.
+    const run = nonterminalRuns(projection).findLast(
+      (candidate) => candidate.providerThreadId === providerThread.id,
+    );
+    if (providerThread.status === "active" && run !== undefined) liveRunIds.add(run.id);
+  }
+  for (const request of projection.runtimeRequests) {
+    if (live.has(request.id)) liveNodeIds.add(request.nodeId);
+  }
+  const inLiveRun = (runId: RunId | null) => runId !== null && liveRunIds.has(runId);
+  return {
+    ...projection,
+    runs: projection.runs.filter((run) => !inLiveRun(run.id)),
+    nodes: projection.nodes.filter((node) => !inLiveRun(node.runId) && !liveNodeIds.has(node.id)),
+    subagents: projection.subagents.filter(
+      (task) => !inLiveRun(task.runId) && !liveNodeIds.has(task.id),
+    ),
+    providerSessions: projection.providerSessions.filter(
+      (session) => !liveSessionIds.has(session.id),
+    ),
+    providerThreads: projection.providerThreads.filter(
+      (providerThread) => !live.has(providerThread.id),
+    ),
+    runtimeRequests: projection.runtimeRequests.filter((request) => !live.has(request.id)),
+    turnItems: projection.turnItems.filter((item) => !live.has(item.id) && !inLiveRun(item.runId)),
+  };
+}
+
 function isAppOwnedDelegationItem(
   item: OrchestrationV2ThreadProjection["turnItems"][number],
 ): boolean {
@@ -201,6 +253,12 @@ export const make = Effect.gen(function* () {
   const ids = yield* IdAllocator.IdAllocatorV2;
   const outbox = yield* EffectOutbox.EffectOutboxV2;
   const sql = yield* SqlClient.SqlClient;
+  const bootGeneration = yield* ServerBootGeneration.ServerBootGeneration;
+  /** Startup leaves this boot's effects to their worker. Shutdown ends them with the process. */
+  const earlierBootOnly = (trigger: "startup" | "shutdown") =>
+    trigger === "startup" && bootGeneration !== ServerBootGeneration.UNTRACKED_BOOT_GENERATION
+      ? bootGeneration
+      : undefined;
   type RecoverySession = ProjectionStore.ProjectionRuntimeRecoveryState["providerSessions"][number];
   /** Shared sessions stop on their first recovered thread; later threads still decide wakes from pre-recovery liveness. */
   const sessionsLiveAtStart = (
@@ -279,10 +337,13 @@ export const make = Effect.gen(function* () {
       stored: ProjectionStore.ProjectionRuntimeRecoveryState,
       trigger: "startup" | "shutdown",
       continueAfterRestart: boolean,
+      resendAfterRestart: boolean,
       stoppedThisPass: ReadonlyMap<string, RecoverySession> = new Map(),
     ) {
       const now = yield* DateTime.now;
-      const projection = yield* rewindUnacceptedRuns(stored);
+      const projection = yield* rewindUnacceptedRuns(
+        trigger === "startup" ? withoutCurrentBootWork(stored) : stored,
+      );
       let runs = [] as Array<OrchestrationV2ThreadProjection["runs"][number]>;
       for (const run of nonterminalRuns(projection)) {
         if (run.status === "waiting") {
@@ -482,7 +543,7 @@ export const make = Effect.gen(function* () {
           )
           .map((message) => message.id),
       );
-      const resendCandidates = continueAfterRestart
+      const resendCandidates = resendAfterRestart
         ? unstartedRuns.filter((run) => {
             if (run.status === "preparing") return false;
             if (retryableMessageIds.has(run.userMessageId)) {
@@ -935,6 +996,13 @@ export const make = Effect.gen(function* () {
           if (run.status === "waiting") recordCancelledBackgroundItem(item);
           else if (item.type === "subagent" && item.origin === "provider_native")
             recordCancelledBackgroundItem(item);
+          // The agent cannot see that a call it was waiting on died with the server, so name it.
+          else if (
+            run.status === "running" &&
+            (item.type === "command_execution" || item.type === "dynamic_tool") &&
+            (item.status === "pending" || item.status === "running")
+          )
+            recordCancelledBackgroundItem(item);
           events.push({
             id: yield* allocateEventId(),
             type: "turn-item.updated",
@@ -1172,7 +1240,10 @@ export const make = Effect.gen(function* () {
         });
       }
       const continuationRun =
-        continueAfterRestart && trigger === "startup"
+        // A run still going needs no continuation, and an older one must not start beside it.
+        continueAfterRestart &&
+        trigger === "startup" &&
+        projection.runs.length === stored.runs.length
           ? restartContinuationRun(
               { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
               now,
@@ -1225,6 +1296,7 @@ export const make = Effect.gen(function* () {
             threadId: projection.thread.id,
             effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
             reason: detail,
+            beforeBootGeneration: earlierBootOnly(trigger),
           })
           .pipe(
             Effect.mapError(
@@ -1252,6 +1324,7 @@ export const make = Effect.gen(function* () {
             cancelUnsettledEffects: {
               effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
               reason: detail,
+              beforeBootGeneration: earlierBootOnly(trigger),
             },
           })
           .pipe(
@@ -1344,12 +1417,22 @@ export const make = Effect.gen(function* () {
                 }),
             ),
           );
+          const lease =
+            trigger === "startup" && factory ? yield* factory.checkContinuation(threadId) : "allow";
           const enabled =
             continueAfterRestart !== null &&
-            (trigger !== "startup" || !factory || (yield* factory.canContinue(threadId))) &&
+            // A continuation waits in the outbox until Factory can confirm the lease.
+            lease !== "deny" &&
             resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
               .continueThreadsAfterServerUpdate;
-          const result = yield* reconcileProjection(projection, trigger, enabled, stoppedThisPass);
+          const result = yield* reconcileProjection(
+            projection,
+            trigger,
+            enabled,
+            // A resent prompt starts at once, so it cannot wait for the lease.
+            enabled && lease === "allow",
+            stoppedThisPass,
+          );
           for (const session of projection.providerSessions) {
             if (session.status !== "stopped" && session.status !== "error") {
               stoppedThisPass.set(session.id, session);
@@ -1381,11 +1464,13 @@ export const make = Effect.gen(function* () {
         ),
       );
     }
-    const outboxReconciliation = yield* outbox.reconcileAfterProcessLoss.pipe(
-      Effect.mapError(
-        (cause) => new ProviderRuntimeRecoveryError({ operation: "drain-outbox", cause }),
-      ),
-    );
+    const outboxReconciliation = yield* outbox
+      .reconcileAfterProcessLoss({ beforeBootGeneration: earlierBootOnly(trigger) })
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProviderRuntimeRecoveryError({ operation: "drain-outbox", cause }),
+        ),
+      );
     // The drain cancels every unsettled provider start, including resends prepared at shutdown.
     if (resends.length > 0) {
       yield* eventSink

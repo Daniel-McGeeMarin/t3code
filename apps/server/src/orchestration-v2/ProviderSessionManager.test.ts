@@ -43,6 +43,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { prepareHumanChat } from "../factory/FactoryClaims.ts";
+import { reviewSessionVariables } from "../factory/FactoryAuthority.ts";
 import { deadline, serveFactory } from "../factory/factory.testkit.ts";
 
 import { applyOrchestrationV2ProjectionEvent } from "../../../../packages/client-runtime/src/state/orchestrationV2Projection.ts";
@@ -1137,11 +1138,11 @@ it.effect("reopens a cached provider only when its Factory credentials change", 
         ],
       });
       const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
-      const bind = (id: string, token: number, restricted: boolean) => {
+      const bind = (id: string, token: number, restricted: boolean, role?: string) => {
         const claim = {
           lease_id: id,
           fencing_token: token,
-          turn: { id, task_id: "task" },
+          turn: { id, task_id: "task", role },
           disallowed_tools: restricted ? ["ship"] : [],
         };
         return sql`INSERT OR REPLACE INTO factory_leases
@@ -1168,10 +1169,25 @@ it.effect("reopens a cached provider only when its Factory credentials change", 
       yield* open;
       yield* bind("last", 4, true);
       yield* open;
-      assert.equal((yield* Ref.get(state)).closeCount, 3);
+      // A review neither inherits an unleased process nor leaves its own to the next turn.
+      yield* bind("review", 5, true, "review");
+      const reviewing = yield* open;
+      assert.strictEqual(yield* open, reviewing);
+      assert.equal((yield* Effect.flip(unsafeOpen))._tag, "ProviderSessionOpenError");
+      yield* bind("builder", 6, false, "execute");
+      yield* open;
+      assert.equal((yield* Ref.get(state)).closeCount, 5);
+      assert.deepEqual(opened[4], reviewSessionVariables);
       assert.deepEqual(
         opened.map((vars) => vars && [vars.FACTORY_LEASE_ID, vars.FACTORY_FENCING_TOKEN]),
-        [undefined, ["second", "2"], ["third", "3"], undefined],
+        [
+          undefined,
+          ["second", "2"],
+          ["third", "3"],
+          undefined,
+          [undefined, undefined],
+          ["builder", "6"],
+        ],
       );
     }).pipe(
       Effect.provide(layerTest({ state, beforeOpen })),

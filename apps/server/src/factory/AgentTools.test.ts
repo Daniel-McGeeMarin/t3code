@@ -40,6 +40,7 @@ const makeToolsHarness = Effect.fnUntraced(function* (options?: { operator?: boo
   const control = {
     owned: true,
     revision: 7,
+    generation: undefined as number | undefined,
     error: null as null | { status: number; code: string; message: string },
   };
   const url = yield* serveFactory((req, text) => {
@@ -51,6 +52,10 @@ const makeToolsHarness = Effect.fnUntraced(function* (options?: { operator?: boo
       return send({ draining: false, ownership_uncertain: false, leases: [] });
     if (path.endsWith("/validate"))
       return send({ ownership: control.owned ? "owned" : "revoked", lease_expires_at: deadline });
+    if (path === "/v1/incidents/job")
+      return send({
+        incidents: control.generation === undefined ? [] : [{ generation: control.generation }],
+      });
     if (path.startsWith("/v1/tasks/job?"))
       return send({ id: "job", revision: control.revision, state: "unstarted", blocked_by: [] });
     if (req.method === "PUT" && path === "/v1/tasks/job/dependencies") {
@@ -632,10 +637,13 @@ it.effect.each([
 it("requires typed, complete and unambiguous turn endings, tasks and interventions", () => {
   const ends = Schema.is(AgentTools.TurnEndInput);
   const paused = { ending: "needs_human", question: "Roll back?" };
-  expect(ends(paused)).toBe(true);
-  expect(
-    ends({ ...paused, pause_kind: "mess_report", what_broke: "Writes", blast_radius: "acme/repo" }),
-  ).toBe(true);
+  expect(ends(paused)).toBe(false);
+  expect(ends({ ...paused, pause_kind: "requested_checkin" })).toBe(true);
+  const mess = { ...paused, pause_kind: "mess_report" };
+  expect(ends({ ...mess, what_broke: "Writes", blast_radius: "acme/repo" })).toBe(true);
+  expect(ends({ ...mess, mess_summary: "Writes", blast_radius: "acme/repo" })).toBe(true);
+  expect(ends({ ...mess, blast_radius: "acme/repo" })).toBe(false);
+  expect(ends({ ...mess, what_broke: "Writes" })).toBe(false);
   expect(ends({ ...paused, pause_kind: "untyped_legacy" })).toBe(false);
 
   const finding = { file: "src/check.ts", line: 3, repro: "Run checks", fix_plan: "Restore guard" };
@@ -669,6 +677,9 @@ it("requires typed, complete and unambiguous turn endings, tasks and interventio
   expect(act("park", { dismissed: true })).toBe(false);
   expect(act("dismiss_emergency", { dismissed: false })).toBe(true);
   expect(act("dismiss_emergency", { expected_revision: 3 })).toBe(false);
+  expect(act("dismiss_emergency", { expected_generation: 3 })).toBe(true);
+  expect(act("dismiss_emergency", { expected_generation: 0 })).toBe(false);
+  expect(act("park", { expected_generation: 3 })).toBe(false);
   for (const action of ["park", "dismiss_emergency"]) {
     expect(act(action, { brief: "Later" })).toBe(false);
     expect(act(action, { reuse_thread: true })).toBe(false);
@@ -734,6 +745,54 @@ it.effect("parks tasks and dismisses emergencies with operator credentials only"
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("edits and answers with a grant only through operator credentials", () =>
+  Effect.gen(function* () {
+    const { tools, requests, bind } = yield* makeToolsHarness();
+    const grant = { execution_grant: "autonomous_to_done" as const };
+    const edit = { taskId: "job", expected_revision: 7, ...grant };
+    yield* tools.editTask(caller, edit);
+    expect(requests.at(-1)).toEqual({
+      method: "PATCH",
+      path: "/v1/tasks/job",
+      auth: "Bearer operator",
+      body: { expected_revision: 7, ...grant },
+    });
+    const reply = { message: "Go ahead", reply_intent: "approve" as const, ...grant };
+    yield* tools.replyTask(caller, { taskId: "job", ...reply });
+    expect(requests.at(-1)).toMatchObject({ auth: "Bearer operator", body: reply });
+
+    yield* bind();
+    requests.length = 0;
+    expect(yield* tools.editTask(caller, edit).pipe(Effect.flip)).toMatchObject({ status: 403 });
+    expect(requests).toEqual([]);
+    // Withholding the grant needs no more than the lease.
+    yield* tools.editTask(caller, { ...edit, execution_grant: "none" });
+    expect(requests.at(-1)).toMatchObject({
+      auth: "Bearer worker",
+      body: { execution_grant: "none", lease_id: "lease" },
+    });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("dismisses only the emergency generation the caller read", () =>
+  Effect.gen(function* () {
+    const { tools, requests, control } = yield* makeToolsHarness();
+    const dismiss = { taskId: "job", action: "dismiss_emergency" as const, expected_generation: 3 };
+    const dismissals = () => requests.filter((r) => r.path.endsWith("/emergency/dismiss"));
+    for (const generation of [undefined, 4]) {
+      control.generation = generation;
+      expect(yield* tools.interveneTask(caller, dismiss).pipe(Effect.flip)).toMatchObject({
+        status: 409,
+        message: "This incident moved to a new generation. Refresh before acting.",
+      });
+    }
+    expect(dismissals()).toEqual([]);
+    control.generation = 3;
+    yield* tools.interveneTask(caller, dismiss);
+    expect(dismissals().map((r) => r.body)).toEqual([{ expected_generation: 3 }]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("reads the digest, lists Glances on request and forwards autonomy on new tasks", () =>
   Effect.gen(function* () {
     const { tools, requests } = yield* makeToolsHarness();
@@ -782,7 +841,8 @@ it.effect("forbids non-operator callers from elevating execution_grant on new ta
       autonomy: "auto" as const,
     };
 
-    // A restricted leased worker (without autonomous_to_done) cannot elevate either explicitly or by default.
+    // A leased worker cannot grant the runway, but must not withhold it from auto work either:
+    // Factory derives the grant from the autonomy.
     yield* bind({ role: "plan" });
     requests.length = 0;
     expect(
@@ -798,6 +858,9 @@ it.effect("forbids non-operator callers from elevating execution_grant on new ta
     expect(requests).toEqual([]);
 
     yield* tools.createTask(caller, autoTask);
+    expect(requests.at(-1)?.body).toMatchObject(autoTask);
+    expect(requests.at(-1)?.body).not.toHaveProperty("execution_grant");
+    yield* tools.createTask(caller, { ...autoTask, execution_grant: "none" });
     expect(requests.at(-1)?.body.execution_grant).toBe("none");
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

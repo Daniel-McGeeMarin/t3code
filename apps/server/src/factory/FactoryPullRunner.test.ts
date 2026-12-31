@@ -27,6 +27,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import { OwnershipLoss } from "../serverActivation.ts";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -37,6 +38,7 @@ import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ServerBootGeneration from "../orchestration-v2/ServerBootGeneration.ts";
 import { ThreadLaunchBaseRefError } from "../orchestration-v2/ThreadLaunchService.ts";
 import * as Processes from "../processRunner.ts";
 import { ProcessRunner } from "../processRunner.ts";
@@ -47,7 +49,8 @@ import {
   type Command,
   type ReviewPolicyClaimContext,
 } from "./FactoryClient.ts";
-import { aggregate, latestIso, parseGitHeadCommit } from "./FactoryProgress.ts";
+import { needsStop } from "./FactoryLiveness.ts";
+import { aggregate, latestIso, makeLive, parseGitHeadCommit } from "./FactoryProgress.ts";
 import { SessionEnvironment } from "@t3tools/provider-core/server/ProviderAdapter";
 import { sessionEnvironment } from "./FactorySession.ts";
 import * as Pull from "./FactoryPullRunner.ts";
@@ -121,6 +124,7 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
     ownership: "owned",
     receipt: {} as Pick<API["Ownership"], "accepted_seq" | "cancel_requested">,
     validate: "owned",
+    validateStatus: 200,
     expires: deadline,
     heartbeatExpires: deadline,
     failHeartbeat: false,
@@ -179,7 +183,10 @@ const makeSetup = Effect.fn("FactoryTest.setup")(function* (
       });
     }
     if (path.endsWith("/validate"))
-      return send({ ownership: control.validate, lease_expires_at: control.expires });
+      return send(
+        { ownership: control.validate, lease_expires_at: control.expires },
+        { status: control.validateStatus },
+      );
     if (path.endsWith("/end"))
       return send({
         task: { ...lease.task, state: "done" },
@@ -368,6 +375,117 @@ it.effect("drains revoked idle leases before recounting slots", () =>
     expect((yield* factory.binding(id))?.state).toBe("stopped");
     expect(requests.filter((r) => r.path.endsWith("/claim"))).toHaveLength(2);
     expect(launched).toHaveLength(2);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("reclaims the slot of a revoked lease that will not stop within 10 minutes", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(time));
+    const { runner, control, sql, factory, turn, id, requests } = yield* worker;
+    yield* turn(1, "running");
+    yield* sql`UPDATE factory_leases SET state='revoked', pending_json='{}' WHERE thread_id=${id}`;
+    control.noWork = false;
+    control.claimLeaseId = "replacement";
+    const claims = () => requests.filter((r) => r.path.endsWith("/claim")).length;
+    const before = claims();
+    yield* runner.tick();
+    expect(yield* factory.binding(id)).toMatchObject({
+      state: "revoked",
+      revoked_at: Date.parse(time),
+    });
+    yield* TestClock.adjust("599 seconds");
+    yield* runner.tick();
+    expect((yield* factory.binding(id))?.state).toBe("revoked");
+    expect(claims()).toBe(before);
+
+    yield* TestClock.adjust("1 second");
+    yield* runner.tick();
+    expect(yield* factory.binding(id)).toMatchObject({ state: "stopped", pending_json: null });
+    expect(claims()).toBe(before + 1);
+    expect(yield* factory.inventory).toMatchObject([{ lease_id: "replacement" }]);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("holds a lease open for its own work only, and never for work of an earlier boot", () =>
+  Effect.gen(function* () {
+    const { sql, turn, id } = yield* worker;
+    const boot = 2;
+    const live = yield* makeLive.pipe(
+      Effect.provideService(ServerBootGeneration.ServerBootGeneration, boot),
+    );
+    const untracked = yield* makeLive;
+    yield* turn(1, "completed");
+    yield* turn(2, "completed");
+    yield* sql`UPDATE orchestration_v2_projection_runs SET provider_thread_id='shared'`;
+    const sources = {
+      tool: (run: string, stamp: number | null) =>
+        sql`INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json,boot_generation)
+          VALUES('row',${id},${run},1,'command_execution','running',${time},'{}',${stamp})`,
+      continuation: (run: string) =>
+        sql`INSERT INTO orchestration_v2_effect_outbox
+          (effect_id,command_id,thread_id,effect_type,payload_json,status,available_at,created_at,updated_at)
+          VALUES('row','row',${id},'provider-runtime.continue',${JSON.stringify({ sourceRunId: run })},
+            'pending',${time},${time},${time})`,
+      subagent: (run: string, stamp: number | null, origin = "provider_native") =>
+        sql`INSERT INTO orchestration_v2_projection_subagents
+          (subagent_id,thread_id,run_id,parent_node_id,provider,origin,status,updated_at,payload_json,boot_generation)
+          VALUES('row',${id},${run},'node','codex',${origin},'running',${time},'{}',${stamp})`,
+      background: (run: string | undefined, stamp: number | null) =>
+        sql`INSERT INTO orchestration_v2_projection_provider_threads
+          (provider_thread_id,thread_id,provider,status,updated_at,payload_json,boot_generation)
+          VALUES('shared',${id},'codex','idle',${time},
+            ${JSON.stringify({ pendingBackgroundTasks: [{ kind: "background_task", runId: run }] })},${stamp})`,
+      request: (run: string, stamp: number | null, capability = "live") =>
+        sql`INSERT INTO orchestration_v2_projection_nodes
+          (node_id,thread_id,run_id,root_node_id,kind,status,payload_json)
+          VALUES('row',${id},${run},'row','tool','waiting','{}')`.pipe(
+          Effect.andThen(sql`INSERT INTO orchestration_v2_projection_runtime_requests
+          (runtime_request_id,thread_id,node_id,kind,status,created_at,payload_json,boot_generation)
+          VALUES('row',${id},'row','command','pending',${time},
+            ${JSON.stringify({ responseCapability: { type: capability } })},${stamp})`),
+        ),
+    };
+    const clear = Effect.forEach(
+      ["turn_items", "subagents", "provider_threads", "nodes", "runtime_requests"],
+      (table) => sql`DELETE FROM ${sql("orchestration_v2_projection_" + table)}`,
+    ).pipe(Effect.andThen(sql`DELETE FROM orchestration_v2_effect_outbox`));
+    const holds = Effect.fnUntraced(function* (
+      insert: Effect.Effect<unknown, SqlError.SqlError>,
+      previousRunOrdinal = 1,
+      read: typeof live = live,
+    ) {
+      yield* insert;
+      const held = needsStop(yield* read(id, previousRunOrdinal));
+      yield* clear;
+      return held;
+    });
+
+    expect(needsStop(yield* live(id, 1))).toBe(false);
+    for (const [name, insert] of Object.entries(sources)) {
+      expect(yield* holds(insert("turn-2", boot)), name).toBe(true);
+      expect(yield* holds(insert("turn-1", boot)), `${name} of an earlier turn`).toBe(false);
+    }
+    for (const name of ["tool", "subagent", "background", "request"] as const) {
+      expect(yield* holds(sources[name]("turn-2", boot - 1)), `${name} before restart`).toBe(false);
+      expect(yield* holds(sources[name]("turn-2", null)), `${name} before upgrade`).toBe(false);
+      expect(yield* holds(sources[name]("turn-2", null), 1, untracked), `${name} untracked`).toBe(
+        true,
+      );
+    }
+    // A message answers this request and a child thread runs this delegation: neither needs the
+    // process that started it.
+    for (const stamp of [boot - 1, null]) {
+      expect(yield* holds(sources.request("turn-2", stamp, "message"))).toBe(true);
+      expect(yield* holds(sources.subagent("turn-2", stamp, "app_owned"))).toBe(true);
+    }
+    // A job that names no run belongs to this lease only when no earlier lease used the thread.
+    expect(yield* holds(sources.background(undefined, boot))).toBe(false);
+    expect(yield* holds(sources.background(undefined, boot), 0)).toBe(true);
+    yield* sql`UPDATE orchestration_v2_projection_runs SET status='queued' WHERE run_id='turn-1'`;
+    expect(needsStop(yield* live(id, 1))).toBe(false);
+    yield* sql`UPDATE orchestration_v2_projection_runs SET status='queued' WHERE run_id='turn-2'`;
+    expect(needsStop(yield* live(id, 1))).toBe(true);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
@@ -696,6 +814,51 @@ it.effect("fences restart continuations on boot, ambiguity, expiration and revoc
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+it.effect("denies a continuation only when Factory says the lease is gone", () =>
+  Effect.gen(function* () {
+    const { runner, client, control, launched, sql, factory: first } = yield* setup;
+    yield* runner.tick();
+    const id = launched[0]!.thread_id;
+    const factory = yield* Authority.make(client, environmentId);
+    const check = factory.checkContinuation(id);
+    expect(yield* factory.checkContinuation("personal")).toBe("allow");
+    expect(yield* check).toBe("retry");
+    yield* factory.reconcile();
+    expect(yield* check).toBe("allow");
+
+    control.validate = "revoked";
+    expect(yield* check).toBe("deny");
+    for (const [status, verdict] of [
+      [404, "deny"],
+      [409, "deny"],
+      [410, "deny"],
+      [500, "retry"],
+      [503, "retry"],
+    ] as const) {
+      yield* factory.reconcile();
+      control.validateStatus = status;
+      expect(yield* check, String(status)).toBe(verdict);
+    }
+    // An unanswered check suspends the lease until Factory confirms it again.
+    control.validateStatus = 200;
+    control.validate = "owned";
+    expect(factory.uncertain(launched[0]!.lease_id)).toBe(true);
+    expect(yield* check).toBe("retry");
+    yield* factory.reconcile();
+    expect(yield* check).toBe("allow");
+    for (const state of ["cancelling", "revoked"]) {
+      yield* sql`UPDATE factory_leases SET state=${state}`;
+      expect(yield* check).toBe("deny");
+    }
+    yield* sql`UPDATE factory_leases SET state='stopped'`;
+    expect(yield* check).toBe("deny");
+    expect(yield* factory.checkContinuation(id, true)).toBe("allow");
+    yield* first.markHumanResumed(id, 4);
+    expect(yield* check).toBe("allow");
+    expect(yield* factory.checkContinuation(id, { continuationOrdinal: 3 })).toBe("deny");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
 it.effect("publishes the new lease and ship permission before each reused turn dispatch", () =>
   Effect.gen(function* () {
     const { factory, runner, control, launched } = yield* setup;
@@ -862,7 +1025,7 @@ const launchReview = Effect.fnUntraced(function* (
         Layer.succeed(ProcessRunner, repo?.runner ?? stubProcess),
         threadLaunchLayer((input) =>
           Effect.sync(() => {
-            expect(input.runtimeMode).toBe("approval-required");
+            expect(input.runtimeMode).toBe("full-access");
             if (repo)
               expect(input.workspaceStrategy).toMatchObject({
                 type: "worktree",
@@ -1033,7 +1196,7 @@ it.effect("keeps the builder and reviewer in separate chats across repairs and r
     expect(commands.at(-2)).toMatchObject({
       type: "thread.runtime-mode.set",
       threadId: reviewer.thread_id,
-      runtimeMode: "approval-required",
+      runtimeMode: "full-access",
     });
     expect(commands.at(-1)).toMatchObject({
       type: "message.dispatch",
@@ -1145,6 +1308,65 @@ it.effect("withholds worker credentials from plan turns", () =>
       yield* sessionEnvironment(inherited).pipe(Effect.provideService(SessionEnvironment, vars)),
     ).toEqual({ ...env, ...vars });
   }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("gives a review a working shell that has no credentials and nowhere to push", () =>
+  Effect.gen(function* () {
+    const { runner, launched, factory, control } = yield* setup;
+    control.claim.turn.role = "review";
+    yield* runner.tick();
+    const review = launched[0]!;
+    expect(yield* Authority.sessionVariables(review, factory.client.url)).toBeUndefined();
+    const vars = yield* Authority.leasedSessionVariables(review, factory.client.url);
+    const env = yield* sessionEnvironment({
+      HOME: "/home/user",
+      FACTORY_LEASE_ID: "builder",
+      [`${Authority.FACTORY_ENV_PREFIX}URL`]: factory.client.url,
+      [`${Authority.FACTORY_ENV_PREFIX}TOKEN`]: "worker",
+      [`${Authority.FACTORY_ENV_PREFIX}OPERATOR_TOKEN`]: "operator",
+      GH_TOKEN: "a",
+      GITHUB_TOKEN: "b",
+      GITHUB_ENTERPRISE_TOKEN: "c",
+      GH_ENTERPRISE_TOKEN: "d",
+      GH_CONFIG_DIR: "/home/user/.config/gh",
+      GIT_ASKPASS: "e",
+      SSH_ASKPASS: "f",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "user.name",
+      GIT_CONFIG_VALUE_0: "Reviewer",
+    }).pipe(Effect.provideService(SessionEnvironment, vars));
+    expect(Object.keys(env).filter((name) => /FACTORY|TOKEN|ASKPASS/.test(name))).toEqual([]);
+    expect(env.GH_CONFIG_DIR).toBe("/nonexistent/t3-review-readonly");
+
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped();
+    const processes = yield* ProcessRunner;
+    const git = (...args: string[]) => processes.run({ command: "git", cwd: root, args, env });
+    yield* git("init", "-b", "main");
+    expect((yield* git("config", "user.name")).stdout.trim()).toBe("Reviewer");
+    for (const url of [
+      "git@github.com:acme/repo.git",
+      "https://github.com/acme/repo.git",
+      "ssh://git@github.com/acme/repo.git",
+    ]) {
+      const { stdout } = yield* git("ls-remote", "--get-url", url);
+      expect(stdout.trim()).toBe(url);
+      yield* git("remote", "add", "fork", url);
+      expect((yield* git("remote", "get-url", "--push", "fork")).stdout).toMatch(/^no_push:/);
+      yield* git("remote", "remove", "fork");
+    }
+    // `origin` is refused whatever host it names, even one that would accept the push.
+    yield* git("init", "--bare", "remote.git");
+    yield* git("remote", "add", "origin", `${root}/remote.git`);
+    yield* git("-c", "user.email=r@example.test", "commit", "--allow-empty", "-m", "sneak");
+    const push = yield* git("push", "origin", "main").pipe(Effect.result);
+    expect(push._tag === "Success" ? push.success.code : 1).not.toBe(0);
+    expect((yield* git("ls-remote", `${root}/remote.git`)).stdout).toBe("");
+  }).pipe(
+    Effect.provide(
+      Layer.merge(Sqlite.layerMemory, Processes.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+    ),
+  ),
 );
 
 it("coalesces consecutive normalized failures and resets on a successful action", () => {
@@ -1291,6 +1513,7 @@ it.effect("preserves verified human work and starts autonomous retries at the re
     yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
       VALUES('repo','repo',${import.meta.dirname},'[]',${time},${time})`;
     const checked: string[] = [];
+    let reviewing = false;
     const launcher = yield* Pull.makeLauncher.pipe(
       Effect.provide(
         Layer.mergeAll(
@@ -1300,7 +1523,7 @@ it.effect("preserves verified human work and starts autonomous retries at the re
           threadLaunchLayer(
             (input) =>
               Effect.sync(() => {
-                if (input.runtimeMode === "approval-required")
+                if (reviewing)
                   expect(input.initialMessage?.text).toContain(
                     "Do not approve from the fallback checkout",
                   );
@@ -1348,6 +1571,7 @@ it.effect("preserves verified human work and starts autonomous retries at the re
     });
     checked.length = 0;
     const head = "b".repeat(40);
+    reviewing = true;
     yield* launcher({
       ...binding,
       lease_json: JSON.stringify({

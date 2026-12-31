@@ -1,4 +1,10 @@
-import { FactoryAuthority, leaseProof, readClaim } from "./FactoryAuthority.ts";
+import {
+  FactoryAuthority,
+  isReviewEnding,
+  leaseProof,
+  readClaim,
+  refuseReviewer,
+} from "./FactoryAuthority.ts";
 import { FactoryRosterSettings } from "@t3tools/contracts/settings";
 import {
   FactoryExecutionGrant,
@@ -175,11 +181,18 @@ export const TurnEndInput = Schema.Union([
     question: text,
     options: optional(strings),
     recommended: optional(text),
-    pause_kind: optional(FactoryRequestedPauseKind),
+    pause_kind: FactoryRequestedPauseKind,
     what_broke: optional(text),
     mess_summary: optional(text),
     blast_radius: optional(text),
-  }),
+  }).check(
+    Schema.makeFilter(
+      (input) =>
+        input.pause_kind !== "mess_report" ||
+        (Boolean(input.what_broke || input.mess_summary) && Boolean(input.blast_radius)) ||
+        "A mess_report requires what_broke or mess_summary, and blast_radius.",
+    ),
+  ),
 ]);
 
 function turnEnding(input: typeof TurnEndInput.Type): TurnEnd {
@@ -224,6 +237,7 @@ export const TaskEditInput = Schema.Struct({
   wait_for: optional(Schema.NullOr(waitFor)),
   starter_turn: optional(starter),
   auto_start: optional(Schema.Boolean),
+  execution_grant: optional(FactoryExecutionGrant),
   depends_on: optional(Schema.Array(taskId)),
 }).check(
   Schema.makeFilter((input) => {
@@ -263,6 +277,8 @@ export const TaskReplyInput = Schema.Struct({
   taskId,
   message: text,
   selectedOption: optional(text),
+  execution_grant: optional(FactoryExecutionGrant),
+  reply_intent: optional(Schema.Literals(["approve", "ask", "reject"])),
 });
 export const TaskInterveneInput = Schema.Struct({
   taskId,
@@ -279,6 +295,7 @@ export const TaskInterveneInput = Schema.Struct({
   reuse_thread: optional(Schema.Boolean),
   dismissed: optional(Schema.Boolean),
   expected_revision: optional(Schema.Int),
+  expected_generation: optional(Schema.Int.check(Schema.isGreaterThan(0))),
 }).check(
   Schema.makeFilter((input) => {
     const { action } = input;
@@ -286,6 +303,8 @@ export const TaskInterveneInput = Schema.Struct({
       return "dismissed applies only to dismiss_emergency.";
     if (input.expected_revision !== undefined && action !== "park")
       return "expected_revision applies only to park.";
+    if (input.expected_generation !== undefined && action !== "dismiss_emergency")
+      return "expected_generation applies only to dismiss_emergency.";
     if (action !== "park" && action !== "dismiss_emergency")
       return !!input.reason || `${action} requires a reason.`;
     return (
@@ -446,6 +465,7 @@ export const make = Effect.gen(function* () {
   const writer = Effect.fn("Factory.writer")(function* (caller: ThreadId) {
     const factory = yield* configured;
     const binding = yield* factory.binding(caller);
+    yield* refuseReviewer(binding, "change Factory tasks");
     if (binding) yield* factory.requireOwned(binding);
     const client = binding ? factory.client : yield* factory.operator;
     return { factory, binding, client, proof: binding ? leaseProof(binding) : {} };
@@ -476,6 +496,7 @@ export const make = Effect.gen(function* () {
     const { action, size } = input;
     if (action === "read") return describe(yield* ops.lineup(undefined));
     const binding = authority ? yield* authority.binding(caller) : undefined;
+    yield* refuseReviewer(binding, "change the lineup");
     if (authority && binding) yield* authority.requireOwned(binding);
     if (action === "resize") {
       if (size === undefined) return yield* invalid("Resize requires size.");
@@ -497,6 +518,8 @@ export const make = Effect.gen(function* () {
     const factory = yield* configured;
     const binding = yield* factory.binding(caller);
     if (!binding) return yield* invalid("Only a leased thread can end a turn.");
+    if (!isReviewEnding(input.ending) && input.ending !== "needs_human")
+      yield* refuseReviewer(binding, `end with ${input.ending}`);
     return yield* factory.endTurn(binding, turnEnding(input));
   });
   const listTasks = Effect.fn("Factory.taskList")(function* (input: typeof TaskListInput.Type) {
@@ -532,7 +555,10 @@ export const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(explainDependencyError("Dependency update")));
     }
-    const { client, proof } = yield* writer(caller);
+    const { client, proof } =
+      patch.execution_grant === "autonomous_to_done"
+        ? { client: yield* operatorOnly(caller, "grant autonomous_to_done execution"), proof: {} }
+        : yield* writer(caller);
     const current =
       expected_revision === undefined ? yield* client.inspectTask(taskId, "summary") : null;
     const revision = expected_revision ?? current?.revision;
@@ -612,11 +638,11 @@ export const make = Effect.gen(function* () {
   });
   const replyTask = Effect.fn("Factory.taskReply")(function* (
     caller: ThreadId,
-    { taskId, message, selectedOption }: typeof TaskReplyInput.Type,
+    { taskId, selectedOption, ...reply }: typeof TaskReplyInput.Type,
   ) {
     const operator = yield* operatorOnly(caller, "reply to waiting_human tasks");
     return yield* operator.replyTask(taskId, {
-      message,
+      ...reply,
       ...(selectedOption !== undefined ? { selected_option: selectedOption } : {}),
     });
   });
@@ -628,6 +654,7 @@ export const make = Effect.gen(function* () {
       reason,
       dismissed,
       expected_revision,
+      expected_generation,
       ...input
     }: typeof TaskInterveneInput.Type,
   ) {
@@ -646,8 +673,19 @@ export const make = Effect.gen(function* () {
     }
     if (action === "dismiss_emergency") {
       const operator = yield* operatorOnly(caller, "dismiss emergency alerts");
+      if (expected_generation !== undefined) {
+        const current = (yield* operator.incident(taskId)).incidents?.[0];
+        if (!current || current.generation !== expected_generation)
+          return yield* new FactoryError({
+            status: 409,
+            message: "This incident moved to a new generation. Refresh before acting.",
+          });
+      }
       return yield* operator
-        .dismissEmergencyOperator(taskId, dismissed !== undefined ? { dismissed } : {})
+        .dismissEmergencyOperator(taskId, {
+          ...(dismissed !== undefined ? { dismissed } : {}),
+          ...(expected_generation !== undefined ? { expected_generation } : {}),
+        })
         .pipe(Effect.ensuring(ops.clear));
     }
     if (!reason) return yield* invalid(`${action} requires a reason.`);
@@ -666,25 +704,13 @@ export const make = Effect.gen(function* () {
       dependsOn,
       parent_emergency_task_id,
       parentEmergencyTaskId,
-      execution_grant: requestedGrant,
       ...task
     } = input;
-    if (requestedGrant === "autonomous_to_done") {
+    if (input.execution_grant === "autonomous_to_done") {
       yield* operatorOnly(caller, "grant autonomous_to_done execution");
     }
     const { factory, binding } = yield* writer(caller);
-    const isOperator = !binding && (yield* isLiveOperatorChat(sql, caller));
     const claim = binding ? yield* readClaim(binding) : undefined;
-    const callerCanInferAutoGrant =
-      isOperator ||
-      claim?.execution_grant === "autonomous_to_done" ||
-      claim?.turn.role === "emergency";
-    const execution_grant =
-      requestedGrant !== undefined
-        ? requestedGrant
-        : callerCanInferAutoGrant
-          ? undefined
-          : ("none" as const);
     let parent =
       parent_emergency_task_id !== undefined ? parent_emergency_task_id : parentEmergencyTaskId;
     if (parent === undefined && binding && claim) {
@@ -699,7 +725,6 @@ export const make = Effect.gen(function* () {
       source_kind: "agent",
       source_key: SecureRandom.uuidV4Unsafe(),
       created_by: factory.actor,
-      ...(execution_grant !== undefined ? { execution_grant } : {}),
       ...(parent ? { parent_emergency_task_id: parent } : {}),
       ...(starterTurn !== undefined ? { starter_turn: starterTurn } : {}),
       ...(autoStart !== undefined ? { auto_start: autoStart } : {}),
@@ -722,6 +747,7 @@ export const make = Effect.gen(function* () {
   ) {
     const factory = yield* configured;
     const binding = yield* factory.binding(caller);
+    yield* refuseReviewer(binding, "request a founder override");
     if (input.approved) {
       if (binding) return yield* invalid("Leased turns cannot approve overrides.");
       if (

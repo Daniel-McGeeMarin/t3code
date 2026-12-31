@@ -74,6 +74,7 @@ import * as ModelManifest from "../../provider/ModelManifest.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import { CODEX_DEFAULT_INSTANCE_ID, CODEX_DRIVER_KIND } from "./CodexAdapterSupport.ts";
+import { reviewSessionVariables } from "../../factory/FactoryAuthority.ts";
 import * as CodexAdapter from "./CodexAdapter.ts";
 import {
   codexRpcError,
@@ -1107,6 +1108,9 @@ describe("CodexAdapter session lifecycle & initialize", () => {
             GRAPHIDE_FACTORY_TOKEN: "worker-secret-token",
             GRAPHIDE_FACTORY_OPERATOR_TOKEN: "operator-secret-must-strip",
             GRAPHIDE_FACTORY_URL: "https://ambient.factory.test",
+            GIT_CONFIG_COUNT: "1",
+            GIT_CONFIG_KEY_0: "gc.auto",
+            GIT_CONFIG_VALUE_0: "0",
           },
           clientFactory: {
             open: (input) =>
@@ -1127,6 +1131,12 @@ describe("CodexAdapter session lifecycle & initialize", () => {
         const threadId = ThreadId.make("thread-codex-factory-env");
         const sessionId = ProviderSessionId.make("session-codex-factory-env");
 
+        const inheritedGit = {
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "gc.auto",
+          GIT_CONFIG_VALUE_0: "0",
+        };
+
         // 1. Non-Factory session strips all Factory credentials and sets no Factory shell policy vars.
         yield* Effect.scoped(
           Effect.gen(function* () {
@@ -1143,7 +1153,7 @@ describe("CodexAdapter session lifecycle & initialize", () => {
             });
           }),
         );
-        assert.deepEqual(openedEnvs[0], { PATH: "/bin" });
+        assert.deepEqual(openedEnvs[0], { PATH: "/bin", ...inheritedGit });
         const nonFactoryStart = sentRequests.find((req) => req.method === "thread/start");
         const nonFactoryConfig = (nonFactoryStart?.params?.config ?? {}) as Record<string, unknown>;
         assert.isUndefined(nonFactoryConfig["shell_environment_policy.set.FACTORY_TASK_ID"]);
@@ -1177,6 +1187,7 @@ describe("CodexAdapter session lifecycle & initialize", () => {
         );
         assert.deepEqual(openedEnvs[1], {
           PATH: "/bin",
+          ...inheritedGit,
           GRAPHIDE_FACTORY_TOKEN: "worker-secret-token",
           ...firstLease,
         });
@@ -1227,6 +1238,7 @@ describe("CodexAdapter session lifecycle & initialize", () => {
         );
         assert.deepEqual(openedEnvs[2], {
           PATH: "/bin",
+          ...inheritedGit,
           GRAPHIDE_FACTORY_TOKEN: "worker-secret-token",
           ...secondLease,
         });
@@ -1243,6 +1255,36 @@ describe("CodexAdapter session lifecycle & initialize", () => {
           resumeConfig["shell_environment_policy.set.GRAPHIDE_FACTORY_TOKEN"],
           "worker-secret-token",
         );
+
+        // 4. A review's shell gets the whole Git config: Codex drops *KEY* names, and Git refuses
+        // to run on a count without its keys.
+        yield* Effect.scoped(
+          adapter
+            .openSession({
+              threadId,
+              providerSessionId: sessionId,
+              modelSelection: CODEX_TEST_MODEL_SELECTION,
+              runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            })
+            .pipe(
+              Effect.provideService(ProviderAdapter.SessionEnvironment, reviewSessionVariables),
+              Effect.flatMap((runtime) =>
+                runtime.ensureThread({
+                  threadId,
+                  modelSelection: CODEX_TEST_MODEL_SELECTION,
+                  runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+                }),
+              ),
+            ),
+        );
+        const { PATH: _path, ...reviewEnv } = openedEnvs[3]!;
+        assert.equal(reviewEnv.GIT_CONFIG_COUNT, "5");
+        assert.equal(reviewEnv.GIT_CONFIG_KEY_0, "gc.auto");
+        assert.notInclude(Object.keys(reviewEnv).join(), "FACTORY_");
+        const reviewConfig = (sentRequests.findLast((req) => req.method === "thread/start")?.params
+          ?.config ?? {}) as Record<string, unknown>;
+        for (const [name, value] of Object.entries(reviewEnv))
+          assert.equal(reviewConfig[`shell_environment_policy.set.${name}`], value, name);
 
         // Protocol logs never persist raw worker or fencing tokens.
         const serializedLogs = JSON.stringify(loggedFrames);

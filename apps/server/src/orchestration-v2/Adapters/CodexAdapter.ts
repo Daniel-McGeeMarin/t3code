@@ -1,4 +1,4 @@
-import { sessionEnvironment } from "../../factory/FactorySession.ts";
+import { sessionEnvironment, toolShellEnvironment } from "../../factory/FactorySession.ts";
 import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
 import {
   recordCodexSteers,
@@ -2753,15 +2753,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const openEnvironment = yield* sessionEnvironment(
           resolvedRuntime?.environment ?? adapterOptions.environment,
         );
-        const sessionShellEnvironment: Readonly<Record<string, string>> | undefined =
-          factorySessionEnvironment === undefined
-            ? undefined
-            : {
-                ...factorySessionEnvironment,
-                ...(typeof openEnvironment.GRAPHIDE_FACTORY_TOKEN === "string"
-                  ? { GRAPHIDE_FACTORY_TOKEN: openEnvironment.GRAPHIDE_FACTORY_TOKEN }
-                  : {}),
-              };
+        const sessionShellEnvironment = toolShellEnvironment(
+          factorySessionEnvironment,
+          openEnvironment,
+        );
         const client = yield* clientFactory.open({
           instanceId: adapterOptions.instanceId,
           threadId: input.threadId,

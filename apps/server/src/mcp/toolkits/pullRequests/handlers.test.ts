@@ -44,6 +44,11 @@ import {
   type PullRequestTestThread,
   v2PullRequestThread,
 } from "../../../../testkit/PullRequestFixtures.ts";
+import {
+  FactoryAuthority,
+  type Authority,
+  type Binding,
+} from "../../../factory/FactoryAuthority.ts";
 import * as GitManager from "../../../git/GitManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
@@ -168,6 +173,7 @@ interface HarnessOptions {
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
+  readonly factory?: Authority;
 }
 
 const NO_GUIDE: PullRequestReviewGuideResult = { guide: null, run: null, currentHeadSha: "head-1" };
@@ -335,6 +341,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     Effect.provide(
       McpToolAccess.HandlersLayer.layer(PullRequestsHandlers.layer).pipe(
         Layer.provide(layerDependencies),
+        Layer.provide(Layer.succeed(FactoryAuthority, options.factory)),
       ),
     ),
   );
@@ -1370,6 +1377,52 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           .call("pull_request_update", { title: "New title" })
           .pipe(Effect.flip);
         expect(error._tag).toBe("PullRequestBranchHasNoneError");
+      }),
+    );
+
+    it.effect("keeps a Factory review from changing pull requests until a person takes over", () =>
+      Effect.gen(function* () {
+        const claim = {
+          lease_id: "lease",
+          fencing_token: 1,
+          disallowed_tools: [],
+          turn: { id: "turn", task_id: "job", role: "review" },
+        };
+        let binding = {
+          lease_id: "lease",
+          fencing_token: 1,
+          factory_task_id: "job",
+          state: "active",
+          human_resumed_ordinal: null,
+          lease_json: JSON.stringify(claim),
+        } as Binding;
+        let merges = 0;
+        const harness = yield* makeHarness({
+          thread: branchThread,
+          factory: { binding: () => Effect.succeed(binding) } as unknown as Authority,
+          pullRequests: {
+            runAction: () => Effect.sync(() => void merges++),
+            summary: () => Effect.succeed(makeSummary({ state: "open" })),
+          },
+        });
+        const merge = harness.call("pull_request_merge", { expectedHeadSha: "abc123" });
+        for (const refused of [
+          merge,
+          harness.call("pull_request_create", { title: "Extra", body: "Extra" }),
+          harness.call("pull_request_review", { verdict: "comment", body: "Fine" }),
+          harness.call("ci_rerun", {}),
+        ])
+          expect(yield* Effect.flip(refused)).toMatchObject({
+            code: "capability_denied",
+            message: expect.stringContaining("review turn cannot change pull requests"),
+          });
+        // The verdict stops the lease, not the agent.
+        binding = { ...binding, state: "stopped" };
+        expect(yield* Effect.flip(merge)).toMatchObject({ code: "capability_denied" });
+        expect(merges).toBe(0);
+        binding = { ...binding, human_resumed_ordinal: 3 };
+        expect(yield* merge).toMatchObject({ number: 42 });
+        expect(merges).toBe(1);
       }),
     );
 

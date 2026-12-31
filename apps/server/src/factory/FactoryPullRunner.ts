@@ -84,6 +84,9 @@ const truncateText = (value: string, maxChars: number, suffix = BRIEF_TRUNCATED_
   return `${value.slice(0, end)}${suffix}`;
 };
 
+/** How long a revoked lease may hold its slot while its thread refuses to stop. */
+const REVOKED_LEASE_DEADLINE_MS = 10 * 60_000;
+
 const LAUNCH_ERROR_DEFAULT = "Factory turn launch failed.";
 const LAUNCH_ERROR_MAX_CHARS = 500;
 const STACK_FRAME_LINE =
@@ -181,6 +184,7 @@ const reviewInstructions = (b: Binding, claim: Claim) => {
     );
   return [
     "This is a read-only code review turn. Do NOT edit files, commit, push, or ship.",
+    "You have a disposable worktree checked out at the reviewed head SHA and a working shell. Use it to run git diff, focused tests and repros. It has no push, merge or ship credentials.",
     policy?.pr_number && `PR #${policy.pr_number}`,
     policy?.pr_url && truncateText(policy.pr_url, 500),
     policy?.reviewed_head_sha &&
@@ -755,7 +759,8 @@ export const makeLauncher = Effect.gen(function* () {
     const emergencyTitle = isEmergencyTitleClaim(lease);
     yield* launch.launch({
       ...launchOptions,
-      ...(lease.turn.role === "review" ? { runtimeMode: "approval-required" as const } : {}),
+      // Nobody answers a review's approval prompts. FactorySession withholds what it could push with.
+      ...(lease.turn.role === "review" ? { runtimeMode: "full-access" as const } : {}),
       commandId,
       workspaceStrategy,
       isFactory: true,
@@ -951,6 +956,49 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
       yield* schedule(b, retry);
     else timers.delete(b.lease_id);
   });
+  const stopRevoked = Effect.fn("Factory.stopRevoked")(function* (b: Binding) {
+    const previousRunOrdinal = yield* readClaim(b).pipe(
+      Effect.map((claim) => claim.previousRunOrdinal ?? 0),
+      Effect.orElseSucceed(() => 0),
+    );
+    const row = yield* live(b.thread_id, previousRunOrdinal);
+    if (row)
+      yield* dispatch(Liveness.revocationStop(b.thread_id, b.lease_id)).pipe(
+        // A stop that keeps failing must still reach the deadline below.
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to stop a revoked Factory thread", {
+            leaseId: b.lease_id,
+            threadId: b.thread_id,
+            cause,
+          }),
+        ),
+      );
+    const after = yield* live(b.thread_id, previousRunOrdinal);
+    next.delete(b.lease_id);
+    if (Liveness.needsStop(after)) {
+      const now = yield* Clock.currentTimeMillis;
+      if (b.revoked_at == null) {
+        yield* sql`UPDATE factory_leases SET revoked_at=${now}
+          WHERE lease_id=${b.lease_id} AND state='revoked' AND revoked_at IS NULL`;
+        return;
+      }
+      const elapsedMs = now - b.revoked_at;
+      if (elapsedMs < REVOKED_LEASE_DEADLINE_MS) return;
+      yield* Effect.logWarning("Reclaiming the slot of a revoked Factory lease that did not stop", {
+        leaseId: b.lease_id,
+        taskId: b.factory_task_id,
+        threadId: b.thread_id,
+        elapsedMs,
+        runStatus: after?.status ?? null,
+        tool: Boolean(after?.tool),
+        backgroundWaiting: Boolean(after?.background_waiting),
+      });
+    }
+    yield* sql`UPDATE factory_leases SET state='stopped', pending_json=NULL
+      WHERE lease_id=${b.lease_id} AND state='revoked'`;
+    timers.delete(b.lease_id);
+    evict(b.lease_id);
+  });
   const failures = new Map<string, { count: number; retryAt: number }>();
   const service = Effect.fn("Factory.serviceLease", { attributes: routineSpan })(function* (
     b: Binding,
@@ -958,13 +1006,7 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
   ) {
     yield* factory.checkOwner;
     if (b.state === "revoked") {
-      const row = yield* live(b.thread_id);
-      if (row) yield* dispatch(Liveness.revocationStop(b.thread_id, b.lease_id));
-      const after = yield* live(b.thread_id);
-      if (!Liveness.needsStop(after))
-        yield* sql`UPDATE factory_leases SET state='stopped' WHERE lease_id=${b.lease_id}`;
-      next.delete(b.lease_id);
-      return;
+      return yield* stopRevoked(b);
     }
     // Keep heartbeating to receive an operator cancellation during reconciliation.
     if (factory.uncertain(b.lease_id) && b.state === "launching") return;
@@ -1051,12 +1093,12 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
                 );
               }
             }
-            if (claim.turn.role === "review" && threadRow?.runtime_mode !== "approval-required") {
+            if (claim.turn.role === "review" && threadRow?.runtime_mode !== "full-access") {
               yield* dispatch({
                 type: "thread.runtime-mode.set",
                 threadId: ThreadId.make(b.thread_id),
                 commandId: CommandId.make(message.messageId + ":review-mode"),
-                runtimeMode: "approval-required",
+                runtimeMode: "full-access",
               });
             }
             yield* dispatch({

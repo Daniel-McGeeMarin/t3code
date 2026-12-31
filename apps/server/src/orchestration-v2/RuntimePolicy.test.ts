@@ -287,6 +287,49 @@ it.effect(
   },
 );
 
+it.effect("keeps the checkout's forge login out of a full-access Factory review", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const policy = yield* RuntimePolicy.RuntimePolicyV2;
+    const thread = makeThread({
+      now: yield* DateTime.now,
+      worktreePath: "/review",
+      runtimeMode: "full-access",
+    });
+    const environment = policy
+      .resolve({ thread, modelSelection })
+      .pipe(
+        Effect.map((resolved) => [
+          resolved.runtimeMode,
+          ProviderAdapter.runtimePolicyEnvironment(resolved),
+        ]),
+      );
+    const builder = ["full-access" as const, { GH_TOKEN: "work-token", GH_HOST: "github.example" }];
+    assert.deepEqual(yield* environment, builder);
+    yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,
+      fencing_token,attempt_num,autonomy,branch_name,lease_json)
+      VALUES(${thread.id},'local','task','lease',1,1,'auto','review','{"turn":{"role":"review"}}')`;
+    assert.deepEqual(yield* environment, ["full-access", { GH_HOST: "github.example" }]);
+    yield* sql`UPDATE factory_leases SET lease_json='{"turn":{"role":"execute"}}'`;
+    assert.deepEqual(yield* environment, builder);
+  }).pipe(
+    Effect.provide(
+      layerWithPolicy(undefined, {
+        agentEnvironment: Layer.succeed(
+          AgentSourceControlEnvironment.AgentSourceControlEnvironment,
+          AgentSourceControlEnvironment.AgentSourceControlEnvironment.of({
+            forCheckout: () =>
+              Effect.succeed({
+                GH_TOKEN: Redacted.make("work-token"),
+                GH_HOST: Redacted.make("github.example"),
+              }),
+          }),
+        ),
+      }),
+    ),
+  ),
+);
+
 it.effect("leaves a provider instance's own GitHub token in charge of its agents", () =>
   Effect.gen(function* () {
     const policy = yield* RuntimePolicy.RuntimePolicyV2;

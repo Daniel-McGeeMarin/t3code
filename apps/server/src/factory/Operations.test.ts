@@ -2468,8 +2468,11 @@ it.effect(
         body: "## Evidence\n\nTests passed",
         safeToClose: true,
       });
-      expect(yield* ops.graphAction({ environmentId, action: "triage" })).toMatchObject({
-        runId: "triage-run",
+      expect(
+        yield* ops.graphAction({ environmentId, action: "triage" }).pipe(Effect.flip),
+      ).toMatchObject({
+        status: 410,
+        message: "Plan Triage is retired. File engineering tasks directly into Factory.",
       });
       expect(writes).toEqual([
         "POST ",
@@ -2478,7 +2481,6 @@ it.effect(
         "PATCH /a",
         "POST /a/accept-prereqs",
         "POST /a/report",
-        expect.stringMatching(/^plan-triage manual-/),
       ]);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

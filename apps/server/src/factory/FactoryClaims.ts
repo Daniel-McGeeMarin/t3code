@@ -130,7 +130,7 @@ export const insertClaim = Effect.fn("Factory.insertClaim")(function* (
           ${lease.branch_name ?? "work/" + thread},${encodeJson(stored)},${existing?.cursor ?? ""},${state}) ON CONFLICT(lease_id) DO NOTHING
           ON CONFLICT(thread_id) DO UPDATE SET lease_id=excluded.lease_id, fencing_token=excluded.fencing_token,
             attempt_num=excluded.attempt_num, autonomy=excluded.autonomy, branch_name=excluded.branch_name,
-            lease_json=excluded.lease_json, state=excluded.state, seq=0, human_resumed_ordinal=NULL, pending_json=NULL, cursor=excluded.cursor, diff=NULL, progress=NULL, receipt_json=NULL
+            lease_json=excluded.lease_json, state=excluded.state, seq=0, human_resumed_ordinal=NULL, revoked_at=NULL, pending_json=NULL, cursor=excluded.cursor, diff=NULL, progress=NULL, receipt_json=NULL
           WHERE factory_leases.state IN ('stopped','shipped') AND factory_leases.factory_task_id=excluded.factory_task_id
             AND factory_leases.environment_id=excluded.environment_id AND factory_leases.attempt_num<excluded.attempt_num RETURNING *`;
   return binding ?? null;
@@ -305,8 +305,16 @@ export const prepareHumanChat = Effect.fn("Factory.prepareHumanChat")(function* 
         }
       : undefined;
   const environment_id = factory.identity.environment_id;
+  // A person wrote this, so their "approved" may grant what a worker credential cannot.
+  const operator = yield* Effect.result(factory.operator);
+  if (operator._tag === "Failure" && task.state === "waiting_human")
+    yield* Effect.logWarning(
+      "Factory operator credentials are not configured. This reply cannot approve autonomous work.",
+      { taskId, threadId: thread },
+    );
+  const replyClient = operator._tag === "Success" ? operator.success : factory.client;
   const replyResult = yield* Effect.result(
-    factory.client.replyTask(taskId, {
+    replyClient.replyTask(taskId, {
       message: message.text,
       claim_immediately: true,
       worker_id: environment_id,

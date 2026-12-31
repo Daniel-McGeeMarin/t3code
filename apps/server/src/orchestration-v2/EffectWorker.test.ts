@@ -39,6 +39,7 @@ import * as EffectWorker from "./EffectWorker.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
+import { FactoryContinuationRetryError } from "./RestartContinuation.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -306,6 +307,96 @@ it.effect("settles a delegated child once its restart continuation fails for goo
       assert.deepEqual(yield* Ref.get(recovered), [threadId]);
     }).pipe(Effect.provide(layer));
   }),
+);
+
+it.effect("keeps a continuation for as long as Factory cannot confirm its lease", () =>
+  Effect.gen(function* () {
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const enqueue = (id: string) =>
+      outbox.enqueue([
+        {
+          id,
+          commandId: CommandId.make(`command:${id}`),
+          threadId,
+          request: { type: "provider-runtime.continue", sourceRunId: runId },
+        },
+      ]);
+    const waiting = new FactoryContinuationRetryError({ threadId, sourceRunId: runId });
+    const attempts: Array<{ willRetry: boolean; willRetryFactoryLease: boolean | undefined }> = [];
+    let cause: unknown = waiting;
+    let answered = false;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2.pipe(
+      Effect.provide(
+        EffectWorker.layerWithOptions({ workerId: "lease-worker" }).pipe(
+          Layer.provide(
+            Layer.merge(
+              Layer.succeed(EffectOutbox.EffectOutboxV2, outbox),
+              Layer.succeed(
+                EffectWorker.OrchestrationEffectExecutorV2,
+                EffectWorker.OrchestrationEffectExecutorV2.of({
+                  execute: (effect, options) =>
+                    Effect.suspend(() => {
+                      attempts.push({
+                        willRetry: options?.willRetry ?? false,
+                        willRetryFactoryLease: options?.willRetryFactoryLease,
+                      });
+                      if (answered) return Effect.void;
+                      return Effect.fail(
+                        new EffectWorker.OrchestrationEffectExecutionError({
+                          effectId: effect.id,
+                          effectType: effect.request.type,
+                          cause,
+                        }),
+                      );
+                    }),
+                }),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    const status = (id: string) =>
+      outbox.get(id).pipe(Effect.map((row) => Option.getOrUndefined(row)?.status));
+
+    yield* enqueue("lease");
+    const delays: number[] = [];
+    for (let attempt = 1; attempt <= 7; attempt += 1) {
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      assert.isTrue(yield* worker.runOnce());
+      const { availableAt, attemptCount } = Option.getOrThrow(yield* outbox.get("lease"));
+      assert.equal(attemptCount, 0);
+      delays.push(Date.parse(availableAt) - now);
+      yield* TestClock.adjust(Duration.millis(delays.at(-1)!));
+    }
+    assert.deepEqual(delays, [2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000]);
+    assert.equal(yield* status("lease"), "pending");
+    assert.deepEqual(attempts.at(-1), { willRetry: true, willRetryFactoryLease: true });
+
+    // After Factory reconnects, a transient dispatch failure on the same effect keeps its full retry budget.
+    cause = "transient dispatch failure";
+    assert.isTrue(yield* worker.runOnce());
+    const afterTransient = Option.getOrThrow(yield* outbox.get("lease"));
+    assert.deepEqual([afterTransient.status, afterTransient.attemptCount], ["pending", 1]);
+    assert.deepEqual(attempts.at(-1), { willRetry: true, willRetryFactoryLease: true });
+    yield* TestClock.adjust("30 seconds");
+
+    // Allowed or denied, an answer settles it.
+    answered = true;
+    yield* worker.runOnce();
+    assert.equal(yield* status("lease"), "succeeded");
+    answered = false;
+
+    // Any other failure keeps the short limit.
+    cause = "provider instance removed";
+    yield* enqueue("other");
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      assert.equal(yield* status("other"), "pending");
+      yield* worker.runOnce();
+      yield* TestClock.adjust("30 seconds");
+    }
+    assert.equal(yield* status("other"), "failed");
+  }).pipe(Effect.provide(Layer.fresh(layerPersistence))),
 );
 
 it.effect("a steer never reads every run of the thread", () =>

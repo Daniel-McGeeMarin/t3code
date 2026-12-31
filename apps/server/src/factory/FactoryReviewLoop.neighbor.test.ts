@@ -256,13 +256,13 @@ if (!neighborUrl || !controlUrl) {
         expect(ship1.task.state).toBe("ready");
         expect(yield* controlComments()).toEqual([]);
 
-        // 4. Turn 2 (initial review): T3 claims -> FRESH linked chat, read-only, cross-provider (Opus 5.5).
+        // 4. Turn 2 (initial review): T3 claims -> FRESH linked chat, no push credentials, cross-provider (Opus 5.5).
         yield* runner.tick();
         expect(launches).toHaveLength(2);
         const reviewLaunch = launches[1]!;
         const reviewerThreadId = reviewLaunch.threadId;
         expect(reviewerThreadId).not.toBe(builderThreadId);
-        expect(reviewLaunch.runtimeMode).toBe("approval-required");
+        expect(reviewLaunch.runtimeMode).toBe("full-access");
         expect(reviewLaunch.initialText).toContain("read-only code review turn");
         expect(reviewLaunch.initialText).toContain(builderThreadId);
         expect(reviewLaunch.initialText).toContain("PR #42");
