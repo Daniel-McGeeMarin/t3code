@@ -4,18 +4,31 @@ import * as Operations from "../../../factory/Operations.ts";
 import * as Runner from "../../../processRunner.ts";
 import { expect, it } from "@effect/vitest";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { SessionEnvironment } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { TurnEndInput } from "../../../factory/AgentTools.ts";
+import {
+  makeCapturingCodexAdapter,
+  type CapturedTurn,
+} from "../../../../testkit/CapturingCodexAdapter.ts";
+import { layerWithRegistry } from "../../../../testkit/ProviderReplayHarness.ts";
+import * as AgentTools from "../../../factory/AgentTools.ts";
 import * as Authority from "../../../factory/FactoryAuthority.ts";
-import { humanChatHeader, isHumanChat, prepareHumanChat } from "../../../factory/FactoryClaims.ts";
-import { FactoryClient } from "../../../factory/FactoryClient.ts";
+import {
+  humanChatHeader,
+  insertClaim,
+  isHumanChat,
+  prepareHumanChat,
+} from "../../../factory/FactoryClaims.ts";
+import { FactoryClient, type Task } from "../../../factory/FactoryClient.ts";
 import { digest } from "../../../factory/BoardProjection.ts";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
@@ -31,6 +44,8 @@ import {
   threadLaunchLayer,
   threadManagementLayer,
 } from "../../../factory/factory.testkit.ts";
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import { layerFromAdapters } from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Sqlite from "../../../persistence/Sqlite.ts";
 import { ProcessRunner } from "../../../processRunner.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
@@ -87,6 +102,8 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
       state: string;
     }>,
     delivery: null as { phase: string; pr_number?: number; pr_url?: string } | null,
+    isEmergency: false,
+    waitFor: null as Task["wait_for"] | null,
   };
   const url = yield* serveFactory((req, text) => {
     const body = JSON.parse(text || "{}");
@@ -146,7 +163,13 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
       if (body.claim_immediately) {
         control.nextLeaseSeq += 1;
         const leaseId = control.nextLeaseSeq === 1 ? "next" : `next-${control.nextLeaseSeq}`;
-        const task = { id: "job", title: "Example", state: "running" };
+        const task = {
+          id: "job",
+          title: "Example",
+          state: "running",
+          is_emergency: control.isEmergency,
+        };
+        const role = control.isEmergency ? "emergency" : "execute";
         return send({
           task,
           ...(control.sleepUntil ? { prior_sleep_until: control.sleepUntil } : {}),
@@ -157,7 +180,7 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
             fencing_token: 18,
             attempt_num: 3,
             phase: "active",
-            turn: { id: "new", task_id: "job", role: "execute", turn_seq: 2, state: "active" },
+            turn: { id: "new", task_id: "job", role, turn_seq: 2, state: "active" },
             disallowed_tools: [],
             prior_turns: [],
             lease_expires_at: deadline,
@@ -194,6 +217,8 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
         revision: 7,
         state: control.state,
         repo: "example/repo",
+        is_emergency: control.isEmergency,
+        ...(control.waitFor ? { wait_for: control.waitFor } : {}),
         ...(control.sleepUntil ? { sleep_until: control.sleepUntil } : {}),
         ...(control.sleepReason ? { sleep_reason: control.sleepReason } : {}),
         ...(control.turns.length ? { turns: control.turns } : {}),
@@ -562,6 +587,401 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+const taskWait = (...task_ids: string[]) => ({ kind: "tasks" as const, task_ids });
+const releaseWait = { target: "prod_live" as const };
+
+it.effect.each([
+  { name: "an emergency waiting on tasks", isEmergency: true, waitFor: taskWait("repair-1") },
+  { name: "an emergency waiting on its own delivery", isEmergency: true, waitFor: releaseWait },
+  { name: "a sleeping emergency", isEmergency: true, state: "sleeping" },
+  { name: "an emergency waiting for a person", isEmergency: true, state: "waiting_human" },
+  { name: "ordinary work waiting on tasks", isEmergency: false, waitFor: taskWait("dep-1") },
+] as const)("a chat message starts a leased second turn on $name", (scenario) =>
+  Effect.gen(function* () {
+    const { factory, requests, control, sql, bind } = yield* harness;
+    const { isEmergency } = scenario;
+    const role = isEmergency ? "emergency" : "execute";
+    const waitFor = "waitFor" in scenario ? scenario.waitFor : null;
+    const waitTasks = waitFor && "task_ids" in waitFor ? waitFor.task_ids : null;
+    yield* bind([], role);
+    yield* sql`UPDATE factory_leases SET state='stopped',receipt_json='{}'`;
+    control.isEmergency = isEmergency;
+    control.state = "state" in scenario ? scenario.state : "waiting_release";
+    control.waitFor = waitFor;
+    if (control.state === "sleeping") {
+      control.sleepUntil = "2027-01-01T10:00:00Z";
+      control.sleepReason = "soak window";
+    }
+    const prepared = yield* prepareHumanChat(
+      factory,
+      sql,
+      caller,
+      { id: "resume", text: "Execute recovery" },
+      5,
+    );
+    expect(prepared).toEqual({
+      kind: "turn",
+      turn: expect.objectContaining({ task_id: "job", turn_seq: 2, role }),
+      ...(control.state === "sleeping"
+        ? { priorSleep: { until: "2027-01-01T10:00:00Z", reason: "soak window" } }
+        : {}),
+      ...(waitTasks ? { priorWaitTasks: waitTasks } : {}),
+    });
+    const header = humanChatHeader(prepared!);
+    expect(header).toContain(`[Factory Turn 2 · ${role} · task job · lease active`);
+    if (waitTasks) expect(header).toContain(`interrupted wait on ${waitTasks.join(", ")}`);
+    else expect(header).not.toContain("interrupted wait");
+    expect(requests.filter((request) => request.path.endsWith("/reply"))).toEqual([
+      {
+        method: "POST",
+        path: "/v1/tasks/job/reply",
+        auth: "Bearer operator",
+        body: {
+          message: "Execute recovery",
+          claim_immediately: true,
+          worker_id: environmentId,
+          thread_id: caller,
+          environment_id: environmentId,
+          thread_bookmark_msg_id: "resume",
+          reuse_thread: true,
+        },
+      },
+    ]);
+    const binding = (yield* factory.binding(caller))!;
+    expect(binding).toMatchObject({
+      state: "active",
+      factory_task_id: "job",
+      lease_id: "next",
+      receipt_json: null,
+    });
+    expect((yield* Authority.readClaim(binding)).turn).toMatchObject({
+      role,
+      turn_seq: 2,
+      thread_id: caller,
+      thread_bookmark_msg_id: "resume",
+    });
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("never answers an emergency without a lease when Factory refuses the reply", () =>
+  Effect.gen(function* () {
+    const { factory, requests, control, sql, bind } = yield* harness;
+    yield* bind([], "emergency");
+    yield* sql`UPDATE factory_leases SET state='stopped',receipt_json='{}'`;
+    control.state = "waiting_release";
+    control.isEmergency = true;
+    control.conflict = "task is waiting for release";
+    const prepare = prepareHumanChat(factory, sql, caller, { id: "resume", text: "Recover" }, 5);
+    expect(yield* Effect.flip(prepare)).toMatchObject({
+      status: 409,
+      message: "task is waiting for release",
+    });
+    expect((yield* factory.binding(caller))?.state).toBe("stopped");
+
+    // Ordinary work keeps the read-only answer, without asking Factory for a turn.
+    control.isEmergency = false;
+    control.waitFor = releaseWait;
+    control.delivery = { phase: "merge_queue", pr_number: 7, pr_url: "https://example.org/pull/7" };
+    const replies = () => requests.filter((request) => request.path.endsWith("/reply")).length;
+    const before = replies();
+    expect(yield* prepare).toEqual({
+      kind: "waiting_release",
+      taskId: "job",
+      prNumber: 7,
+      prUrl: "https://example.org/pull/7",
+    });
+    expect(replies()).toBe(before);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+/** A Factory that keeps task, turn and lease state, and refuses any call its state does not allow. */
+const serveEmergencyFactory = Effect.fnUntraced(function* () {
+  const turns: Array<{
+    id: string;
+    task_id: string;
+    turn_seq: number;
+    role: string;
+    state: string;
+    thread_id: string;
+    environment_id: string;
+    thread_bookmark_msg_id?: string;
+  }> = [];
+  const incident = {
+    id: "incident-1",
+    title: "Example outage",
+    state: "ready",
+    is_emergency: true,
+    incident_key: "example",
+    wait_for: null as ReturnType<typeof taskWait> | null,
+  };
+  const repair = { id: "repair-1", title: "Example repair", state: "running", revision: 1 };
+  const requests: { method: string; path: string; body: Record<string, unknown> }[] = [];
+  let live: { lease_id: string; fencing_token: number } | null = null;
+  const mint = (thread_id: string, bookmark?: string) => {
+    const turn_seq = turns.length + 1;
+    const turn = {
+      id: `turn-${turn_seq}`,
+      task_id: incident.id,
+      turn_seq,
+      role: "emergency",
+      state: "active",
+      thread_id,
+      environment_id: environmentId,
+      ...(bookmark ? { thread_bookmark_msg_id: bookmark } : {}),
+    };
+    const prior_turns = [...turns];
+    turns.push(turn);
+    incident.state = "running";
+    incident.wait_for = null;
+    live = { lease_id: `lease-${turn_seq}`, fencing_token: 10 + turn_seq };
+    return {
+      ...live,
+      task: { ...incident },
+      turn,
+      prior_turns,
+      attempt_num: turn_seq,
+      phase: "active",
+      boot_generation: 1,
+      shipping_allowed: true,
+      disallowed_tools: [],
+      reuse_thread: true,
+      lease_expires_at: deadline,
+    };
+  };
+  const owns = (lease_id: unknown, fencing_token: unknown) =>
+    live !== null && live.lease_id === lease_id && live.fencing_token === fencing_token;
+  const url = yield* serveFactory((request, text) => {
+    const body = JSON.parse(text || "{}");
+    const path = request.url;
+    requests.push({ method: request.method, path, body });
+    const send = HttpServerResponse.jsonUnsafe;
+    const refuse = (message: string) => send({ code: "conflict", message }, { status: 409 });
+    if (path.endsWith("/reconcile"))
+      return send({ draining: false, ownership_uncertain: false, leases: [] });
+    if (path === "/v1/leases/claim") {
+      if (incident.state !== "ready") return HttpServerResponse.empty({ status: 204 });
+      return send(mint("incident-thread"));
+    }
+    const [, , resource, id, action] = path.split(/[/?]/);
+    if (resource === "leases" && action === "validate")
+      return send({
+        ownership: owns(id, body.fencing_token) ? "owned" : "revoked",
+        lease_expires_at: deadline,
+      });
+    if (resource === "turns" && action === "end") {
+      const turn = turns.find((candidate) => candidate.id === id);
+      if (turn?.state !== "active" || !owns(body.lease_id, body.fencing_token))
+        return refuse("lost lease ownership");
+      turn.state = "ended";
+      live = null;
+      incident.state = body.ending === "wait" ? "waiting_release" : "done";
+      incident.wait_for = body.ending === "wait" ? taskWait(...body.wait_on_tasks) : null;
+      return send({ task: incident, turn, turn_id: turn.id, ending: body.ending });
+    }
+    if (resource === "tasks" && id === incident.id && action === "reply") {
+      if (live || incident.state !== "waiting_release")
+        return refuse("task is not awaiting a reply");
+      if (!body.claim_immediately || !body.reuse_thread) return refuse("immediate claim required");
+      const lease = mint(body.thread_id, body.thread_bookmark_msg_id);
+      return send({ task: lease.task, lease });
+    }
+    if (resource === "tasks" && request.method === "GET" && id === incident.id)
+      return send({ ...incident, revision: 1, turns, active_agent: null });
+    if (resource === "tasks" && request.method === "GET" && id === repair.id) return send(repair);
+    return send({ code: "not_found", message: "Unexpected request" }, { status: 400 });
+  });
+  return { url, incident, turns, requests };
+});
+
+it.effect("a chat message resumes a waiting emergency with a live lease, end to end", () =>
+  Effect.gen(function* () {
+    const upstream = yield* serveEmergencyFactory();
+    const captured = yield* Ref.make<readonly CapturedTurn[]>([]);
+    const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "test" };
+    const agent = makeCapturingCodexAdapter(captured, { response: "Done", modelSelection });
+    const opened: (Record<string, string> | undefined)[] = [];
+    const authority = Layer.effect(
+      Authority.FactoryAuthority,
+      Authority.make(
+        new FactoryClient(upstream.url, "worker"),
+        environmentId,
+        1,
+        "operator",
+        new FactoryClient(upstream.url, "operator"),
+      ).pipe(Effect.tap((factory) => factory.reconcile())),
+    ).pipe(Layer.provide(Sqlite.layerMemory));
+    const engineLayer = layerWithRegistry(
+      { name: "factory-emergency-resume" },
+      layerFromAdapters([
+        {
+          ...agent,
+          openSession: (input) =>
+            Effect.gen(function* () {
+              opened.push(yield* SessionEnvironment);
+              return yield* agent.openSession(input);
+            }),
+        },
+      ]),
+      { databaseLayer: Sqlite.layerMemory },
+    );
+    const toolSupport = Layer.mergeAll(
+      Layer.succeed(HostProcess.Environment, {}),
+      Layer.succeed(ProcessRunner, { run: () => Effect.succeed(successfulProcess) }),
+      FileSystem.layerNoop({}),
+      Path.layer,
+      ServerSettingsService.layerTest(),
+      Layer.succeed(Workflows.Workflows, Workflows.disabled),
+      threadLaunchLayer(() => Effect.die("Unexpected launch")),
+      Layer.succeed(ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(environmentId),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const engine = yield* Orchestrator.OrchestratorV2;
+      const sql = yield* SqlClient.SqlClient;
+      const factory = (yield* Authority.FactoryAuthority)!;
+      const tools = yield* AgentTools.make.pipe(Effect.provide(toolSupport));
+      const threadId = ThreadId.make("incident-thread");
+      const send = Effect.fnUntraced(function* (
+        id: string,
+        text: string,
+        author: { createdBy: "user" | "agent"; creationSource: "web" | "server" },
+      ) {
+        const sent = yield* engine.dispatch({
+          type: "message.dispatch",
+          threadId,
+          commandId: CommandId.make("send-" + id),
+          messageId: MessageId.make(id),
+          text,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          ...author,
+        });
+        yield* engine.streamStoredEventsFrom({ threadId, afterSequence: sent.sequence }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "run.updated" &&
+              event.payload.userMessageId === id &&
+              (event.payload.status === "completed" || event.payload.status === "failed"),
+          ),
+          Stream.runHead,
+        );
+        const projection = yield* engine.getThreadProjection(threadId);
+        expect(projection.runs.at(-1)?.status).toBe("completed");
+      });
+
+      // Turn 1 runs under the lease Factory handed out, then waits on its repair.
+      yield* engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId: ProjectId.make("project"),
+        title: "Example outage",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        isFactory: true,
+        branch: null,
+        worktreePath: null,
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      const first = yield* factory.client.claim({
+        ...factory.identity,
+        claim_id: "claim-1",
+        lanes: ["repair"],
+      });
+      yield* insertClaim(factory, sql, first!, {
+        thread: threadId,
+        messageId: "launch",
+        ordinal: 1,
+      });
+      yield* send("launch", "Contain the outage", {
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      yield* tools.endTurn(threadId, { ending: "wait", wait_on_tasks: ["repair-1"] });
+      expect(upstream.incident).toMatchObject({
+        state: "waiting_release",
+        wait_for: { task_ids: ["repair-1"] },
+      });
+      expect((yield* factory.binding(threadId))?.state).toBe("stopped");
+
+      // A person types into the waiting chat.
+      yield* send("human", "Execute immediate recovery", {
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      expect(upstream.requests.filter(({ path }) => path.endsWith("/reply"))).toEqual([
+        {
+          method: "POST",
+          path: "/v1/tasks/incident-1/reply",
+          body: {
+            message: "Execute immediate recovery",
+            claim_immediately: true,
+            worker_id: environmentId,
+            thread_id: threadId,
+            environment_id: environmentId,
+            thread_bookmark_msg_id: "human",
+            reuse_thread: true,
+          },
+        },
+      ]);
+      const binding = (yield* factory.binding(threadId))!;
+      expect(binding).toMatchObject({
+        state: "active",
+        factory_task_id: "incident-1",
+        lease_id: "lease-2",
+        fencing_token: 12,
+        attempt_num: 2,
+      });
+      expect((yield* Authority.readClaim(binding)).turn).toMatchObject({
+        role: "emergency",
+        turn_seq: 2,
+        thread_id: threadId,
+      });
+      expect(opened).toEqual([
+        expect.objectContaining({
+          FACTORY_TASK_ID: "incident-1",
+          FACTORY_LEASE_ID: "lease-1",
+          FACTORY_FENCING_TOKEN: "11",
+          FACTORY_ATTEMPT: "1",
+        }),
+        expect.objectContaining({
+          FACTORY_TASK_ID: "incident-1",
+          FACTORY_LEASE_ID: "lease-2",
+          FACTORY_FENCING_TOKEN: "12",
+          FACTORY_ATTEMPT: "2",
+        }),
+      ]);
+      const prompts = (yield* Ref.get(captured)).map((turn) => turn.text);
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]).toContain(
+        "[Factory Turn 2 · emergency · task incident-1 · lease active · interrupted wait on repair-1 (linked tasks remain running undisturbed).]\nExecute immediate recovery",
+      );
+
+      yield* tools.endTurn(threadId, { ending: "done", outcome: "completed" });
+      expect(upstream.requests.at(-1)).toMatchObject({
+        path: "/v1/turns/turn-2/end",
+        body: { ending: "done", lease_id: "lease-2", fencing_token: 12 },
+      });
+      expect(upstream.turns.map(({ state }) => state)).toEqual(["ended", "ended"]);
+      // Resuming the emergency only ever reads the repair, so it keeps running.
+      expect((yield* factory.client.inspectTask("repair-1")).state).toBe("running");
+      expect(
+        upstream.requests.filter(
+          ({ method, path }) => method !== "GET" && path.includes("repair-1"),
+        ),
+      ).toEqual([]);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(engineLayer, Sqlite.layerMemory).pipe(Layer.provideMerge(authority)),
+      ),
+    );
+  }),
+);
+
 it.effect("routes all task tools with typed inputs and caller-bound proof", () =>
   Effect.gen(function* () {
     const { invoke, requests, bind } = yield* harness;
@@ -842,7 +1262,7 @@ it.effect("keeps restricted callers from editing tasks, shipping or approving bu
 );
 
 it("requires a PR reference for ship and a nonempty list of task IDs for wait", () => {
-  const accepts = Schema.is(TurnEndInput);
+  const accepts = Schema.is(AgentTools.TurnEndInput);
   expect(accepts({ ending: "ship", intent_id: "delivery" })).toBe(false);
   expect(accepts({ ending: "ship", pr_number: 0 })).toBe(false);
   expect(accepts({ ending: "ship", pr_number: 7, follow_up_task_id: "bad id" })).toBe(false);

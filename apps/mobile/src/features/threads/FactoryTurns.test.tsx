@@ -270,6 +270,32 @@ it("shows the pipeline, pause reason and pull request for a paused release", asy
   }
 });
 
+it("resumes a wait a person may interrupt, and leaves an ordinary release alone", async () => {
+  const submit = vi.fn(async () => true) as Details["submit"];
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const wait = { id: "incident-1", state: "waiting_release" };
+  const onTasks = renderDetails(submit, { ...wait, isEmergency: true, waitOnTasks: ["repair-1"] });
+  const onDelivery = renderDetails(submit, { ...wait, isEmergency: true });
+  const release = renderDetails(submit, wait);
+  try {
+    expect(onTasks.container.textContent).toContain("Waiting for all tasks to finish");
+    expect(button(onDelivery.container, "Resume turn")).toBeTruthy();
+    expect(button(release.container, "Resume turn")).toBeUndefined();
+    await act(async () => button(onTasks.container, "Resume turn").click());
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      action: "intervene_task",
+      taskId: "incident-1",
+      interveneAction: "reopen_turn",
+      reason: "Resumed from mobile",
+      reuse_thread: true,
+    });
+  } finally {
+    for (const { root } of [onTasks, onDelivery, release]) act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 it("parks a waiting plan and says what a mess report broke", async () => {
   const submit = vi.fn(async () => true) as Details["submit"];
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

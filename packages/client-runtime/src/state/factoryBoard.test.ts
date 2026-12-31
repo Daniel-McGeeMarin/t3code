@@ -17,6 +17,8 @@ import {
   activeTurn,
   alarmLabel,
   buildEmergencyThreadDisplayIndex,
+  canInterruptWait,
+  canReopenTask,
   cleanEmergencyTitle,
   compactAlarmLabel,
   compactIncidentAlarmLabel,
@@ -1500,6 +1502,33 @@ describe("replies", () => {
     });
     expect(replyAction(a, "t1", { text: "   " })).toBeNull();
   });
+});
+
+it("reopens idle tasks and interruptible waits, never a plain release wait", () => {
+  const wait = { state: "waiting_release" } as const;
+  const interruptible = [
+    { ...wait, isEmergency: true },
+    { ...wait, isEmergency: true, waitOnTasks: ["repair-1"] },
+    { ...wait, isEmergency: false, waitOnTasks: ["dep-1"] },
+  ];
+  const blocked = [
+    wait,
+    { ...wait, isEmergency: false, waitOnTasks: [] },
+    { state: "running", isEmergency: true, waitOnTasks: ["repair-1"] },
+    { state: "sleeping", isEmergency: true },
+  ] as const;
+  for (const task of interruptible) {
+    expect(canInterruptWait(task)).toBe(true);
+    expect(canReopenTask(task)).toBe(true);
+  }
+  for (const task of blocked) {
+    expect(canInterruptWait(task)).toBe(false);
+    expect(canReopenTask(task)).toBe(false);
+  }
+  for (const state of ["done", "parked"] as const) {
+    expect(canInterruptWait({ state })).toBe(false);
+    expect(canReopenTask({ state })).toBe(true);
+  }
 });
 
 it("targets the current delivery, even if a new queue entry retains a past merge SHA", () => {
