@@ -532,7 +532,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           WHERE effect.thread_id = thread.thread_id
             AND effect.status IN ('pending', 'running')
             -- Title generation has its own lane and needs nothing the purge removes.
-            AND effect.effect_type NOT IN ('thread-content.purge', 'thread-title.generate')
+            AND effect.effect_type NOT IN ('thread-content.purge', 'thread-title.generate', 'factory-emergency-title.sync')
         )
         -- A live parent settles its delegated task from this child's runs.
         AND NOT EXISTS (

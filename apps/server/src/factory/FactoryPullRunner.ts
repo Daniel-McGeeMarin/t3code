@@ -45,6 +45,7 @@ import { ProcessRunner } from "../processRunner.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as ServerConfig from "../config.ts";
 import { digest } from "./BoardProjection.ts";
+import { isEmergencyClaim, isEmergencyTitleClaim } from "./EmergencyTitleSync.ts";
 import { insertClaim, turnHeader } from "./FactoryClaims.ts";
 import { canShip, readClaim, type Authority, type Binding } from "./FactoryAuthority.ts";
 import type { Claim, Command, Heartbeat, Turn } from "./FactoryClient.ts";
@@ -595,9 +596,6 @@ const emergencyOptionsByDriver = {
   antigravity: [{ id: "thought_level", value: "high" }],
 } satisfies Record<"codex" | "claudeAgent" | "antigravity", ProviderOptionSelections>;
 
-const isEmergencyClaim = (claim: Pick<Claim, "turn" | "task">): boolean =>
-  claim.turn.role === "emergency" || claim.task.is_emergency === true;
-
 const resolveDriver = (
   instanceId: ProviderInstanceId,
   settings?: Pick<ServerSettings, "providerInstances">,
@@ -754,13 +752,15 @@ export const makeLauncher = Effect.gen(function* () {
       projectId: launchOptions.projectId,
       inherited: launchOptions.modelSelection,
     });
+    const emergencyTitle = isEmergencyTitleClaim(lease);
     yield* launch.launch({
       ...launchOptions,
       ...(lease.turn.role === "review" ? { runtimeMode: "approval-required" as const } : {}),
       commandId,
       workspaceStrategy,
       isFactory: true,
-      title: isEmergencyClaim(lease) ? cleanEmergencyTitle(task.title) : task.title,
+      title: emergencyTitle ? cleanEmergencyTitle(task.title) : task.title,
+      ...(emergencyTitle ? { generateTitle: true, titleRenamed: false } : {}),
       threadId: ThreadId.make(b.thread_id),
       ...(providerSelection ? { modelSelection: providerSelection } : {}),
       initialMessage: turnMessage(
@@ -988,13 +988,12 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
                 )
               : undefined;
             const [threadRow] = yield* sql<{
-              title: string;
               project_id: string | null;
               runtime_mode: string;
               worktree_path: string | null;
               model_selection_json: string | null;
             }>`
-              SELECT title, project_id, runtime_mode, json_extract(payload_json, '$.worktreePath') worktree_path,
+              SELECT project_id, runtime_mode, json_extract(payload_json, '$.worktreePath') worktree_path,
                 json_extract(payload_json, '$.modelSelection') model_selection_json
               FROM orchestration_v2_projection_threads
               WHERE thread_id=${b.thread_id} AND deleted_at IS NULL`;
@@ -1013,9 +1012,29 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
               true,
             );
             const message = turnMessage(b, claim, review);
-            if (isEmergencyClaim(claim)) {
+            if (isEmergencyTitleClaim(claim)) {
               const syncedTitle = cleanEmergencyTitle(claim.task.title);
-              if (syncedTitle && threadRow && threadRow.title !== syncedTitle) {
+              // Re-read after prepareReview; Orchestrator also re-checks atomically under the thread lock.
+              const [titleRow] = yield* sql<{
+                title: string;
+                title_renamed_type: string | null;
+                title_regeneration: string | null;
+                needs_refinement: number | null;
+              }>`
+                SELECT title,
+                  json_type(payload_json, '$.titleRenamed') title_renamed_type,
+                  json_extract(payload_json, '$.titleRegeneration') title_regeneration,
+                  json_extract(payload_json, '$.needsRefinement') needs_refinement
+                FROM orchestration_v2_projection_threads
+                WHERE thread_id=${b.thread_id} AND deleted_at IS NULL`;
+              if (
+                syncedTitle &&
+                titleRow &&
+                titleRow.title_renamed_type === null &&
+                titleRow.title_regeneration === null &&
+                !titleRow.needs_refinement &&
+                titleRow.title !== syncedTitle
+              ) {
                 yield* dispatch({
                   type: "thread.metadata.update",
                   threadId: ThreadId.make(b.thread_id),
