@@ -13,6 +13,7 @@ import {
   type FocusMode,
   type FocusTaskRow,
 } from "@t3tools/client-runtime/state/focus";
+import { incidentHasActiveAlert } from "@t3tools/client-runtime/state/factory-board";
 import {
   customerWatchSummary,
   groupWatchByPhase,
@@ -30,7 +31,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { MAX_FACTORY_ROSTER_SIZE, MIN_FACTORY_ROSTER_SIZE } from "@t3tools/contracts/settings";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { steadyFocusThreadShellsAtom } from "../../state/threads";
 import { FocusBadgePill } from "./FocusBadgePill";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
@@ -58,6 +59,7 @@ import { FactoryTaskSheet, TurnProgress } from "./FactoryTurns";
 import { TaskRing } from "./ThreadRing";
 import type { FactoryRun } from "./factoryRun";
 import { factoryUiVariantAtom } from "../../state/preferences";
+import { useEmergencyThreadDisplay } from "./useEmergencyThreadTitle";
 import { useFactoryRun } from "./useFactoryRun";
 import { useFactoryManager } from "./useFactoryManager";
 import { useFactoryRoster } from "./useFactoryRoster";
@@ -134,6 +136,9 @@ export function useThreadFocus(
     servers.some((server) =>
       server.board?.needsYou.some((item) => scopedThreadKey(item) === openThreadKey),
     );
+  const openThread = openThreadKey ? parseScopedThreadKey(openThreadKey) : null;
+  // An emergency's fix or audit can be another chat's child, and must not light up as its parent.
+  const emergencyOpen = useEmergencyThreadDisplay(openThread) !== null;
   const queueShelf = useAtomValue(factoryUiVariantAtom) === "astra";
   /** Pins a queued row to the top, or clears its pin and any Check-In promotion behind it. */
   const toggleQueuePin = (pin: QueuePin) => {
@@ -154,6 +159,8 @@ export function useThreadFocus(
     explicit: environmentId !== null,
     selected,
     selectedThreadKey: direct ? openThreadKey : ancestor,
+    /** The chat the Emergency section marks as open. */
+    activeThreadKey: emergencyOpen ? openThreadKey : ancestor,
     layout: active
       ? {
           servers,
@@ -230,14 +237,14 @@ export function ThreadFocusSwitch({
 }) {
   const gt = useGT();
   const navigation = useNavigation();
-  const tone = useAtomValue(
-    focusEnvironment.servers,
-    (servers) => selectCustomerWatch(servers)[0]?.tone ?? null,
+  const tone = useAtomValue(focusEnvironment.servers, (servers) =>
+    incidentHasActiveAlert(servers) ? "red" : (selectCustomerWatch(servers)[0]?.tone ?? null),
   );
-  if (!focus.available) return <FactoryHud />;
+  const hud = <FactoryHud activeThreadKey={focus.activeThreadKey} />;
+  if (!focus.available) return hud;
   return (
     <>
-      <FactoryHud />
+      {hud}
       <View
         className={cn("flex-row items-center gap-1 pb-1", compact ? "pr-1 pl-2.5" : "pr-2 pl-4")}
       >

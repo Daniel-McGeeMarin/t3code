@@ -1,3 +1,4 @@
+import { cleanEmergencyTitle } from "@t3tools/shared/emergencyTitle";
 import { routineSpan } from "@t3tools/shared/routineSpan";
 import { redactSecrets } from "@t3tools/shared/telemetryScrub";
 import * as Semaphore from "effect/Semaphore";
@@ -759,7 +760,7 @@ export const makeLauncher = Effect.gen(function* () {
       commandId,
       workspaceStrategy,
       isFactory: true,
-      title: task.title,
+      title: isEmergencyClaim(lease) ? cleanEmergencyTitle(task.title) : task.title,
       threadId: ThreadId.make(b.thread_id),
       ...(providerSelection ? { modelSelection: providerSelection } : {}),
       initialMessage: turnMessage(
@@ -987,12 +988,13 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
                 )
               : undefined;
             const [threadRow] = yield* sql<{
+              title: string;
               project_id: string | null;
               runtime_mode: string;
               worktree_path: string | null;
               model_selection_json: string | null;
             }>`
-              SELECT project_id, runtime_mode, json_extract(payload_json, '$.worktreePath') worktree_path,
+              SELECT title, project_id, runtime_mode, json_extract(payload_json, '$.worktreePath') worktree_path,
                 json_extract(payload_json, '$.modelSelection') model_selection_json
               FROM orchestration_v2_projection_threads
               WHERE thread_id=${b.thread_id} AND deleted_at IS NULL`;
@@ -1011,6 +1013,25 @@ export const make = Effect.fn("FactoryPullRunner.make")(function* (
               true,
             );
             const message = turnMessage(b, claim, review);
+            if (isEmergencyClaim(claim)) {
+              const syncedTitle = cleanEmergencyTitle(claim.task.title);
+              if (syncedTitle && threadRow && threadRow.title !== syncedTitle) {
+                yield* dispatch({
+                  type: "thread.metadata.update",
+                  threadId: ThreadId.make(b.thread_id),
+                  commandId: CommandId.make(message.messageId + ":title"),
+                  title: syncedTitle,
+                }).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("Failed to sync emergency thread title on turn reuse", {
+                      taskId: claim.task.id,
+                      threadId: b.thread_id,
+                      cause,
+                    }),
+                  ),
+                );
+              }
+            }
             if (claim.turn.role === "review" && threadRow?.runtime_mode !== "approval-required") {
               yield* dispatch({
                 type: "thread.runtime-mode.set",

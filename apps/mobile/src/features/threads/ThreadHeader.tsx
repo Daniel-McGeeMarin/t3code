@@ -3,7 +3,9 @@ import { useState } from "react";
 import { Pressable, View } from "react-native";
 import { AppText } from "../../components/ui/AppText";
 import { FactoryTaskSheet, TurnProgress } from "./FactoryTurns";
-import { runLabel, type LocatedRun } from "./factoryRun";
+import { EmergencyRolePill } from "./IncidentParts";
+import { incidentRun, runLabel, type LocatedRun } from "./factoryRun";
+import { useEmergencyThreadDisplay } from "./useEmergencyThreadTitle";
 import { useFactoryRun } from "./useFactoryRun";
 import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
@@ -19,6 +21,10 @@ import {
   taskRosterKey,
   threadRosterKey,
 } from "@t3tools/client-runtime/state/focus";
+import {
+  cleanEmergencyTitle,
+  findIncidentForTaskOrThread,
+} from "@t3tools/client-runtime/state/factory-board";
 import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
@@ -69,6 +75,10 @@ import {
   useThreadGitMenuDefinition,
   type ThreadGitControlsProps,
 } from "./ThreadGitControls";
+
+/** Names the agent a chat belongs to first, so a narrow bar cuts the rest. */
+const withRole = (roleLabel: string | undefined, subtitle: string | null | undefined) =>
+  [roleLabel, subtitle].filter(Boolean).join(" · ");
 
 export function ThreadHeader(props: {
   readonly thread?: EnvironmentThreadShell;
@@ -165,8 +175,16 @@ export function ThreadHeader(props: {
   const task = useAtomValue(focusEnvironment.servers, (servers) =>
     ref ? (findTaskLink(servers, ref)?.link ?? null) : null,
   );
-  const run =
+  const incident = useAtomValue(focusEnvironment.servers, (servers) =>
+    ref
+      ? (findIncidentForTaskOrThread(servers, task?.nodeId ?? indexed?.task.id, ref) ?? null)
+      : null,
+  );
+  const emergencyDisplay = useEmergencyThreadDisplay(ref);
+  const roleLabel = emergencyDisplay?.roleLabel;
+  const boardRun =
     !task || (indexed?.task.id === task.nodeId && task.domain !== "personal") ? indexed : null;
+  const run = boardRun ?? (ref && incident ? incidentRun(incident, ref, task?.nodeId) : null);
   const factory = useAtomValue(focusEnvironment.servers, (servers) =>
     task ? taskDomain(task) === "factory" : !!shell && isFactoryThread(shell, servers),
   );
@@ -230,7 +248,9 @@ export function ThreadHeader(props: {
       : (gitMenu ?? props.activityMenu);
   const menus = [threadMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu != null);
   const bar = {
-    title: props.title,
+    title: emergencyDisplay
+      ? emergencyDisplay.title || cleanEmergencyTitle(props.title)
+      : props.title,
     subtitle: props.subtitle,
     subtitleAccent: props.subtitleAccent,
     onBackToList: goBack,
@@ -248,6 +268,7 @@ export function ThreadHeader(props: {
     return (
       <FactoryThreadBar
         bar={bar}
+        roleLabel={roleLabel}
         run={run}
         environmentId={environmentId}
         threadId={ref.threadId}
@@ -272,6 +293,7 @@ export function ThreadHeader(props: {
   const appBar = (
     <AppBar
       {...bar}
+      subtitle={bar.subtitleAccent ? bar.subtitle : withRole(roleLabel, bar.subtitle)}
       titleMenu={{ items: titleMenu, paneWidth: panes.contentPaneWidth }}
       actions={graph ? [graph, ...tools] : tools}
       menus={menus}
@@ -297,6 +319,8 @@ export function ThreadHeader(props: {
  */
 function FactoryThreadBar(props: {
   readonly bar: AppBarProps;
+  /** The emergency agent this chat belongs to, such as `Lead Commander`. */
+  readonly roleLabel: string | undefined;
   readonly run: LocatedRun | null;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -310,7 +334,7 @@ function FactoryThreadBar(props: {
   readonly canOperate: boolean;
 }) {
   const gt = useGT();
-  const { environmentId, threadId, finished, run } = props;
+  const { environmentId, threadId, finished, roleLabel, run } = props;
   const [inspecting, setInspecting] = useState<string | null>(null);
   const lineup = useFactoryLineup(environmentId);
   // Only whether the task can be finished is drawn. The request itself is read at the tap.
@@ -452,23 +476,33 @@ function FactoryThreadBar(props: {
           showProgress && turns ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={turns.accessibilityLabel}
+              accessibilityLabel={
+                roleLabel
+                  ? `${roleLabel}: ${props.bar.title}. ${turns.accessibilityLabel}`
+                  : turns.accessibilityLabel
+              }
               className="min-h-[44px] justify-center gap-0.5 active:opacity-60"
               onPress={turns.onPress}
             >
               <AppText numberOfLines={1} className="text-base font-t3-bold text-header-foreground">
                 {props.bar.title}
               </AppText>
-              <TurnProgress task={run.task} />
+              <View className="flex-row items-center gap-1.5">
+                {roleLabel ? <EmergencyRolePill label={roleLabel} /> : null}
+                <View className="min-w-0 shrink">
+                  <TurnProgress task={run.task} />
+                </View>
+              </View>
             </Pressable>
           ) : undefined
         }
         subtitle={
-          showProgress
-            ? runLabel(run.task)
-            : finished && !props.bar.subtitleAccent
-              ? gt`Task is finished`
-              : props.bar.subtitle
+          props.bar.subtitleAccent
+            ? props.bar.subtitle
+            : withRole(
+                roleLabel,
+                run ? runLabel(run.task) : finished ? gt`Task is finished` : props.bar.subtitle,
+              )
         }
         subtitleAccent={!!run || finished || props.bar.subtitleAccent}
         actions={turns ? [turns] : actions}

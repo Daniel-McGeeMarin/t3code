@@ -10,11 +10,14 @@ import {
   type FactoryTurn,
 } from "@t3tools/contracts/factory";
 import { describe, expect, it } from "vite-plus/test";
+import { scopedThreadKey } from "../environment/scoped.ts";
 import {
   activeEmergencies,
   activeIncidents,
   activeTurn,
   alarmLabel,
+  buildEmergencyThreadDisplayIndex,
+  cleanEmergencyTitle,
   compactAlarmLabel,
   compactIncidentAlarmLabel,
   deliveryPhaseLabel,
@@ -25,24 +28,38 @@ import {
   evictionAction,
   factoryLogStatus,
   findIncidentByRef,
+  findIncidentForTaskOrThread,
   fleetAllIncidents,
   fleetEmergencies,
+  fleetHudEmergencies,
+  fleetHudIncidents,
   fleetIncidents,
   fleetMessReports,
   fleetOverrides,
+  fleetUnmatchedActiveEmergencies,
   formatDigestItemManagerPrompt,
   formatDigestManagerPrompt,
   groupRings,
   hasFactoryIncidentFeed,
   hasFactoryRoom,
   incidentActiveFix,
+  incidentAffectedCustomersSummary,
   incidentAlarmLabel,
   incidentAlertsLabel,
+  incidentChatForThread,
+  incidentChildChats,
   incidentCommanderThread,
+  incidentContextChatLinks,
   incidentCustomersLabel,
   incidentDowntimeMs,
   incidentFixStageLabel,
   incidentFixThread,
+  incidentHasActiveAlert,
+  incidentHasActiveThread,
+  incidentHeaderChatButtons,
+  incidentLeadFixMeta,
+  incidentLivePhase,
+  incidentPrimaryChat,
   incidentRoom,
   incidentSummary,
   incidentThreadKeys,
@@ -55,6 +72,11 @@ import {
   providerCommands,
   releasePauseReason,
   replyAction,
+  resolveEmergencyThreadDisplay,
+  taskEmergencyChildChats,
+  taskEmergencyHasActiveThread,
+  taskEmergencyLivePhase,
+  taskPrimaryChat,
   taskProgress,
   taskTurnLabel,
   troubledProviders,
@@ -478,6 +500,799 @@ describe("incidents", () => {
     });
     expect(incidentSummary([firing]).calm).toBe(false);
     expect(incidentSummary([])).toMatchObject({ calm: false, alarm: undefined });
+    const silentFire = entry(incident("silent-fire", { status: "stalled", alarmState: "none" }));
+    const hotfixing = entry(
+      incident("hotfixing", {
+        status: "degraded",
+        alarmState: "none",
+        coordination: {
+          fixes: [fix("fix-1", { stage: "deploying", ...thread("fix-1") })],
+          activeFixTaskId: "fix-1",
+        },
+      }),
+    );
+    expect(incidentSummary([silentFire])).toEqual({
+      calm: false,
+      alarm: undefined,
+      statusLabel: "Active Fire",
+    });
+    expect(incidentSummary([hotfixing])).toEqual({
+      calm: false,
+      alarm: undefined,
+      statusLabel: "Hotfixing",
+    });
+    expect(incidentSummary([hotfixing, silentFire])).toEqual({
+      calm: false,
+      alarm: undefined,
+      statusLabel: "Active Fire",
+    });
+  });
+
+  it("classifies live phases, summarizes affected customers worst-first, and lists child hotfix chats", () => {
+    const diagnosing = incident("diag", { status: "stalled" });
+    expect(incidentLivePhase(diagnosing)).toEqual({
+      phase: "active_fire",
+      label: "Active Fire",
+      tone: "critical",
+      calm: false,
+    });
+    expect(incidentLivePhase(outage)).toEqual({
+      phase: "hotfixing",
+      label: "Hotfixing",
+      tone: "hotfixing",
+      calm: false,
+    });
+    expect(incidentLivePhase(incident("held", { status: "contained" }))).toEqual({
+      phase: "contained",
+      label: "Contained",
+      tone: "calm",
+      calm: true,
+    });
+    expect(incidentLivePhase(incident("done", { status: "recovered" }))).toEqual({
+      phase: "recovered",
+      label: "Recovered",
+      tone: "recovered",
+      calm: true,
+    });
+
+    const mixedCustomers = incident("mixed", {
+      affectedCustomers: [
+        {
+          customer: "Org Delta",
+          status: "green",
+          alertCount: 1,
+          firstSeenAt: stamp,
+          lastSeenAt: stamp,
+          detectors: [],
+        },
+        {
+          customer: "Org Beta",
+          status: "stalled",
+          alertCount: 5,
+          firstSeenAt: stamp,
+          lastSeenAt: stamp,
+          detectors: [],
+        },
+        {
+          customer: "Org Alpha",
+          status: "stalled",
+          alertCount: 9,
+          firstSeenAt: stamp,
+          lastSeenAt: stamp,
+          detectors: [],
+        },
+        {
+          customer: "Org Gamma",
+          status: "recovering",
+          alertCount: 2,
+          firstSeenAt: stamp,
+          lastSeenAt: stamp,
+          detectors: [],
+        },
+      ],
+    });
+    expect(incidentAffectedCustomersSummary(mixedCustomers, 2)).toEqual({
+      total: 4,
+      names: ["Org Alpha", "Org Beta"],
+      overflow: 2,
+      stalledCount: 2,
+      label: "Org Alpha, Org Beta +2",
+    });
+    expect(incidentAffectedCustomersSummary(incident("none"))).toBeNull();
+
+    const childChats = incidentChildChats(outage, a);
+    expect(childChats.map((item) => [item.kind, item.taskId, item.ref?.threadId])).toEqual([
+      ["active_fix", "fix-now", "fix"],
+      ["audit", "audit", "audit"],
+    ]);
+
+    // Audit sharing its repair's taskId (and audits on live fixes) must never be dropped.
+    const liveWithSharedAudit = incident("shared-audit", {
+      coordination: {
+        commander: chat("shared-audit", thread("lead")),
+        fixes: [
+          fix("fix-live", {
+            stage: "live",
+            active: false,
+            ...thread("fix-live-thread"),
+            audit: chat("fix-live", { ...thread("audit-thread"), active: false }),
+          }),
+        ],
+        activeFixTaskId: null,
+      },
+    });
+    expect(
+      incidentChildChats(liveWithSharedAudit, a).map((item) => [item.kind, item.ref?.threadId]),
+    ).toEqual([["audit", "audit-thread"]]);
+
+    // When the commander ships its own fix on the same thread, lead fix metadata stays visible.
+    const commanderOwnFix = incident("own-fix", {
+      coordination: {
+        commander: chat("own-fix", thread("lead")),
+        fixes: [
+          fix("own-fix", {
+            stage: "deploying",
+            ...thread("lead"),
+            delivery: { phase: "rolling_prod", prNumber: 481 },
+          }),
+        ],
+        activeFixTaskId: "own-fix",
+      },
+    });
+    expect(incidentLeadFixMeta(commanderOwnFix, a)).toEqual({
+      taskId: "own-fix",
+      title: "own-fix",
+      stageLabel: "Deploying",
+      prNumber: 481,
+      blocked: false,
+    });
+    expect(incidentChildChats(commanderOwnFix, a)).toEqual([]);
+
+    // Primary chat falls back to active fix or primary task link before giving up for War Room.
+    const noCommanderThread = incident("fix-only", {
+      coordination: {
+        commander: chat("fix-only"),
+        fixes: [fix("fix-1", { stage: "patching", ...thread("fix-thread") })],
+        activeFixTaskId: "fix-1",
+      },
+    });
+    expect(incidentPrimaryChat(noCommanderThread, a)).toEqual({
+      environmentId: a,
+      threadId: ThreadId.make("fix-thread"),
+    });
+    const linkedIncident = incident("linked-only");
+    const baseLinked = feedServer(a, "live", [linkedIncident]);
+    const linkedServer = {
+      ...baseLinked,
+      board: {
+        ...baseLinked.board!,
+        taskLinks: [
+          {
+            nodeId: "linked-only",
+            threadId: ThreadId.make("linked-thread"),
+            mode: "ship" as const,
+            phase: "working" as const,
+            primary: true,
+          },
+        ],
+      },
+    };
+    expect(incidentPrimaryChat(linkedIncident, a, [linkedServer])).toEqual({
+      environmentId: a,
+      threadId: ThreadId.make("linked-thread"),
+    });
+    expect(taskPrimaryChat({ id: "linked-only", turns: [] }, a, [linkedServer])).toEqual({
+      environmentId: a,
+      threadId: ThreadId.make("linked-thread"),
+    });
+    // Board-only primary task links also work in War Room header, context strip, and ring grouping.
+    expect(incidentHeaderChatButtons(linkedIncident, a, [linkedServer]).primary?.ref).toEqual({
+      environmentId: a,
+      threadId: ThreadId.make("linked-thread"),
+    });
+    expect(
+      incidentContextChatLinks(
+        { environmentId: a, incident: linkedIncident, serverTime: stamp },
+        undefined,
+        [linkedServer],
+      ).map((item) => item.ref.threadId),
+    ).toEqual(["linked-thread"]);
+    expect(incidentThreadKeys(linkedIncident, a, [linkedServer]).map(parseThreadKey)).toEqual([
+      { environmentId: a, threadId: "linked-thread" },
+    ]);
+
+    // A secondary commander task link must never outrank an active fix thread.
+    const secondaryCommanderServer = {
+      ...baseLinked,
+      board: {
+        ...baseLinked.board!,
+        taskLinks: [
+          {
+            nodeId: "fix-only",
+            threadId: ThreadId.make("old-review-thread"),
+            mode: "ship" as const,
+            phase: "completed" as const,
+            primary: false,
+          },
+        ],
+      },
+    };
+    expect(incidentPrimaryChat(noCommanderThread, a, [secondaryCommanderServer])).toEqual({
+      environmentId: a,
+      threadId: ThreadId.make("fix-thread"),
+    });
+
+    // Cross-environment header buttons compare scoped thread keys, not bare threadIds.
+    const crossEnv = incident("cross-env", {
+      coordination: {
+        commander: chat("cross-env", { ...thread("same-id"), environmentId: a }),
+        fixes: [fix("fix-b", { stage: "deploying", ...thread("same-id"), environmentId: b })],
+        activeFixTaskId: "fix-b",
+      },
+    });
+    expect(incidentHeaderChatButtons(crossEnv, a)).toEqual({
+      primary: {
+        kind: "fix",
+        label: "Jump to Active Fix Chat",
+        ref: { environmentId: b, threadId: ThreadId.make("same-id") },
+      },
+      secondary: {
+        kind: "lead",
+        label: "Open Lead Chat",
+        ref: { environmentId: a, threadId: ThreadId.make("same-id") },
+      },
+    });
+
+    // Context chat links show both Lead and Active Fix from an audit or supporting chat.
+    const servers = [feedServer(a, "live", [outage])];
+    const located = fleetIncidents(servers)[0]!;
+    expect(
+      incidentContextChatLinks(located, { environmentId: a, threadId: ThreadId.make("audit") }).map(
+        (item) => [item.kind, item.ref.threadId],
+      ),
+    ).toEqual([
+      ["lead", "commander"],
+      ["active_fix", "fix"],
+    ]);
+    expect(
+      incidentChatForThread(located, { environmentId: a, threadId: ThreadId.make("audit") })
+        ?.taskId,
+    ).toBe("audit");
+
+    expect(incidentHasActiveAlert(servers)).toBe(true);
+    expect(
+      incidentHasActiveAlert([feedServer(a, "live", [incident("c", { status: "contained" })])]),
+    ).toBe(false);
+    expect(
+      findIncidentForTaskOrThread(servers, "audit", {
+        environmentId: a,
+        threadId: ThreadId.make("unrelated"),
+      })?.incident.id,
+    ).toBe("outage");
+    expect(
+      findIncidentForTaskOrThread(servers, "fix-now", {
+        environmentId: a,
+        threadId: ThreadId.make("unrelated"),
+      })?.incident.id,
+    ).toBe("outage");
+    expect(
+      findIncidentForTaskOrThread(servers, undefined, {
+        environmentId: b,
+        threadId: ThreadId.make("absorbed"),
+      })?.incident.id,
+    ).toBe("outage");
+  });
+
+  it("classifies task-only emergency fallback phases", () => {
+    const base = {
+      id: "em-1",
+      title: "Queue stall",
+      brief: null,
+      acceptance: null,
+      state: "running" as const,
+      repo: null,
+      autoStart: true,
+      starterTurn: "emergency" as const,
+      waitFor: null,
+      waitDeadlineAt: null,
+      sleepUntil: null,
+      sleepReason: null,
+      humanQuestion: null,
+      humanRecommended: null,
+      turnsTotal: 1,
+      turnsWarning: false,
+      nonMergeStreak: 0,
+      isEmergency: true,
+      incidentKey: "queue-stall",
+      emergencyDismissedAt: null,
+      alarmState: "none" as const,
+      alarmFireAt: null,
+    };
+    expect(taskEmergencyLivePhase(base).label).toBe("Active Fire");
+    // Completion alone never clears a pinned HUD alert.
+    expect(taskEmergencyLivePhase({ ...base, state: "done" }).label).toBe("Active Fire");
+    // Once dismissed and done, it resolves consistently on every client.
+    expect(
+      taskEmergencyLivePhase({ ...base, state: "done", emergencyDismissedAt: stamp }).label,
+    ).toBe("Resolved");
+    expect(
+      taskEmergencyLivePhase({
+        ...base,
+        activeAgent: {
+          threadId: ThreadId.make("t-1"),
+          environmentId: a,
+          turnId: "turn-2",
+          turnSeq: 2,
+          role: "repair",
+        },
+      }).label,
+    ).toBe("Hotfixing");
+    expect(taskEmergencyLivePhase({ ...base, emergencyPhase: "contained" }).label).toBe(
+      "Contained",
+    );
+    expect(taskEmergencyLivePhase({ ...base, emergencyPhase: "resolved" }).label).toBe("Resolved");
+  });
+
+  it("cleans noisy raw emergency titles, resolves agent roles, and keeps the active emergency chat visible under Emergency", () => {
+    expect(cleanEmergencyTitle("Production incident: Queue pickup stalled (pickup_stall)")).toBe(
+      "Queue pickup stalled",
+    );
+    expect(cleanEmergencyTitle("[SEV1] Runners stopped taking jobs (host:node-99aa11)")).toBe(
+      "Runners stopped taking jobs",
+    );
+    expect(cleanEmergencyTitle("Runners stopped taking jobs")).toBe("Runners stopped taking jobs");
+    expect(cleanEmergencyTitle("host:node-99aa11")).toBe("host:node-99aa11");
+
+    const noisyOutage = incident("noisy", {
+      title: "Production incident: Queue pickup stalled (pickup_stall)",
+      coordination: {
+        commander: chat("noisy", {
+          title: "Production incident: Queue pickup stalled (pickup_stall)",
+          ...thread("lead-chat"),
+        }),
+        supporting: [
+          chat("folded-1", {
+            title: "Alert: Region queue stalled (region_stall)",
+            ...thread("folded-chat"),
+          }),
+        ],
+        fixes: [
+          fix("fix-1", {
+            title: "SEV1: Restart stuck queue consumers (host:node-12ab)",
+            stage: "deploying",
+            ...thread("fix-chat"),
+            audit: chat("audit-1", {
+              title: "Verify pickup query index",
+              ...thread("audit-chat"),
+            }),
+          }),
+        ],
+        activeFixTaskId: "fix-1",
+      },
+    });
+    const servers = [feedServer(a, "live", [noisyOutage])];
+    expect(
+      resolveEmergencyThreadDisplay(servers, {
+        environmentId: a,
+        threadId: ThreadId.make("lead-chat"),
+      }),
+    ).toEqual({
+      incidentId: "noisy",
+      role: "lead",
+      roleLabel: "Lead Commander",
+      title: "Queue pickup stalled",
+      incidentTitle: "Queue pickup stalled",
+      hasMultipleAgents: true,
+      sidebarTitle: "Lead Commander · Queue pickup stalled",
+    });
+    expect(
+      resolveEmergencyThreadDisplay(servers, {
+        environmentId: a,
+        threadId: ThreadId.make("fix-chat"),
+      }),
+    ).toEqual({
+      incidentId: "noisy",
+      role: "active_fix",
+      roleLabel: "Active Fix",
+      title: "Restart stuck queue consumers",
+      incidentTitle: "Queue pickup stalled",
+      hasMultipleAgents: true,
+      sidebarTitle: "Active Fix · Restart stuck queue consumers",
+    });
+    expect(
+      resolveEmergencyThreadDisplay(servers, {
+        environmentId: a,
+        threadId: ThreadId.make("folded-chat"),
+      }),
+    ).toMatchObject({
+      role: "supporting",
+      roleLabel: "Related Fire",
+      title: "Region queue stalled",
+    });
+
+    // Talking in a folded supporting chat guarantees it appears and is highlighted under Emergency.
+    const foldedRef = { environmentId: a, threadId: ThreadId.make("folded-chat") };
+    const rows = incidentChildChats(noisyOutage, a, servers, foldedRef);
+    expect(rows.map((row) => [row.kind, row.title, row.isCurrent])).toEqual([
+      ["active_fix", "Restart stuck queue consumers", false],
+      ["audit", "Verify pickup query index", false],
+      ["supporting", "Region queue stalled", true],
+    ]);
+    expect(
+      incidentHasActiveThread(
+        { environmentId: a, incident: noisyOutage, serverTime: stamp },
+        foldedRef,
+        servers,
+      ),
+    ).toBe(true);
+
+    // Even a dismissed outage remains visible under Emergency while the user is actively chatting in it.
+    const dismissed = incident("dismissed-active", {
+      emergencyDismissedAt: stamp,
+      status: "contained",
+      coordination: { commander: chat("dismissed-active", thread("dismissed-lead")) },
+    });
+    const dismissedServers = [feedServer(a, "live", [dismissed])];
+    expect(fleetHudIncidents(dismissedServers)).toEqual([]);
+    const activeHud = fleetHudIncidents(dismissedServers, {
+      environmentId: a,
+      threadId: ThreadId.make("dismissed-lead"),
+    });
+    expect(activeHud.map((item) => [item.incident.id, item.pinned])).toEqual([
+      ["dismissed-active", false],
+    ]);
+
+    // Task-only fallback keeps a dismissed emergency visible while talking in it.
+    const dismissedTask: FactoryTaskSnapshot = {
+      id: "task-em",
+      title: "Production incident: Worker crash (worker_crash)",
+      brief: null,
+      acceptance: null,
+      state: "running",
+      repo: null,
+      autoStart: true,
+      starterTurn: "emergency",
+      waitFor: null,
+      waitDeadlineAt: null,
+      sleepUntil: null,
+      sleepReason: null,
+      humanQuestion: null,
+      humanRecommended: null,
+      turnsTotal: 1,
+      turnsWarning: false,
+      nonMergeStreak: 0,
+      isEmergency: true,
+      incidentKey: "worker-crash",
+      emergencyDismissedAt: stamp,
+      alarmState: "none",
+      alarmFireAt: null,
+      activeAgent: {
+        environmentId: a,
+        threadId: ThreadId.make("task-em-chat"),
+        turnId: "t1",
+        turnSeq: 1,
+        role: "emergency",
+      },
+    };
+    const taskServers = [server(a, "live", board({ running: [dismissedTask] }))];
+    const taskRef = { environmentId: a, threadId: ThreadId.make("task-em-chat") };
+    expect(fleetHudEmergencies(taskServers)).toEqual([]);
+    expect(
+      fleetHudEmergencies(taskServers, taskRef).map((item) => [item.task.id, item.pinned]),
+    ).toEqual([["task-em", false]]);
+    expect(
+      taskEmergencyHasActiveThread({ environmentId: a, task: dismissedTask }, taskRef, taskServers),
+    ).toBe(true);
+    expect(resolveEmergencyThreadDisplay(taskServers, taskRef)?.title).toBe("Worker crash");
+
+    // A dismissed finished emergency present only in the graph/task index also stays visible & named.
+    const doneDismissed: FactoryTaskSnapshot = {
+      ...dismissedTask,
+      id: "task-em-done",
+      state: "done",
+      emergencyPhase: "resolved",
+      activeAgent: null,
+      turns: [
+        {
+          id: "t-old",
+          taskId: "task-em-done",
+          turnSeq: 1,
+          role: "emergency",
+          state: "ended",
+          brief: "Investigate crash",
+          threadId: ThreadId.make("task-em-old-turn"),
+          environmentId: a,
+          threadBookmarkMsgId: null,
+          reuseThread: false,
+          ending: "done",
+          triggeredBy: null,
+          startedAt: stamp,
+          endedAt: stamp,
+        },
+        {
+          id: "t-new",
+          taskId: "task-em-done",
+          turnSeq: 2,
+          role: "repair",
+          state: "ended",
+          brief: "Ship hotfix",
+          threadId: ThreadId.make("task-em-fix-turn"),
+          environmentId: a,
+          threadBookmarkMsgId: null,
+          reuseThread: false,
+          ending: "done",
+          triggeredBy: null,
+          startedAt: stamp,
+          endedAt: stamp,
+        },
+      ],
+    };
+    const emptyServers = [server(a, "live", board())];
+    const oldTurnRef = { environmentId: a, threadId: ThreadId.make("task-em-old-turn") };
+    const fixTurnRef = { environmentId: a, threadId: ThreadId.make("task-em-fix-turn") };
+    const taskLookup = {
+      byId: new Map([["task-em-done", { environmentId: a, task: doneDismissed }]]),
+      byThread: new Map([
+        [scopedThreadKey(oldTurnRef), { environmentId: a, task: doneDismissed }],
+        [scopedThreadKey(fixTurnRef), { environmentId: a, task: doneDismissed }],
+      ]),
+    };
+    expect(
+      fleetHudEmergencies(emptyServers, oldTurnRef, taskLookup).map((item) => [
+        item.task.id,
+        item.pinned,
+      ]),
+    ).toEqual([["task-em-done", false]]);
+    const index = buildEmergencyThreadDisplayIndex(emptyServers, taskLookup);
+    expect(index.get(threadKey(oldTurnRef))).toMatchObject({
+      role: "lead",
+      roleLabel: "Lead Commander",
+      title: "Worker crash",
+    });
+    expect(index.get(threadKey(fixTurnRef))).toMatchObject({
+      role: "active_fix",
+      roleLabel: "Active Fix",
+      title: "Worker crash",
+    });
+    // Viewing an older turn produces a dedicated active child row pointing to that exact turn.
+    expect(
+      taskEmergencyChildChats({ environmentId: a, task: doneDismissed }, oldTurnRef, emptyServers),
+    ).toEqual([
+      expect.objectContaining({
+        roleLabel: "Lead Commander",
+        stageLabel: "Turn 1",
+        isCurrent: true,
+        ref: oldTurnRef,
+      }),
+    ]);
+    expect(
+      taskEmergencyChildChats({ environmentId: a, task: doneDismissed }, fixTurnRef, emptyServers),
+    ).toEqual([]);
+
+    // Audit sharing its repair's taskId keeps Post-Hoc Audit role & title (exact thread beats taskLink).
+    const sharedTaskOutage = incident("shared-task-audit", {
+      title: "Production incident: Ingress timeout (ingress_timeout)",
+      coordination: {
+        commander: chat("shared-task-audit", thread("lead-shared")),
+        activeFixTaskId: "fix-shared",
+        fixes: [
+          fix("fix-shared", {
+            title: "Patch ingress pool",
+            stage: "deploying",
+            active: true,
+            delivery: null,
+            ...thread("fix-shared-chat"),
+            audit: chat("fix-shared", {
+              title: "Post-hoc audit ingress pool",
+              ...thread("audit-shared-chat"),
+            }),
+          }),
+        ],
+      },
+    });
+    const baseSharedServer = feedServer(a, "live", [sharedTaskOutage]);
+    const sharedAuditServers = [
+      {
+        ...baseSharedServer,
+        board: {
+          ...baseSharedServer.board!,
+          taskLinks: [
+            {
+              environmentId: a,
+              threadId: ThreadId.make("audit-shared-chat"),
+              nodeId: "fix-shared",
+              primary: false,
+              mode: "ship" as const,
+              phase: null,
+            },
+          ],
+        },
+      },
+    ];
+    const sharedIndex = buildEmergencyThreadDisplayIndex(sharedAuditServers);
+    expect(
+      sharedIndex.get(
+        threadKey({ environmentId: a, threadId: ThreadId.make("audit-shared-chat") }),
+      ),
+    ).toMatchObject({
+      role: "audit",
+      roleLabel: "Post-Hoc Audit",
+      title: "Post-hoc audit ingress pool",
+    });
+    expect(
+      sharedIndex.get(threadKey({ environmentId: a, threadId: ThreadId.make("fix-shared-chat") })),
+    ).toMatchObject({
+      role: "active_fix",
+      roleLabel: "Active Fix",
+      title: "Patch ingress pool",
+    });
+
+    // Commander genuinely shipping its own active fix preserves both roles.
+    const selfFixOutage = incident("self-fix", {
+      title: "Production incident: Cache stampede",
+      coordination: {
+        commander: chat("self-fix", thread("self-fix-lead")),
+        activeFixTaskId: "self-fix-repair",
+        fixes: [
+          fix("self-fix-repair", {
+            title: "Rate limit cache miss",
+            stage: "patching",
+            active: true,
+            delivery: null,
+            ...thread("self-fix-lead"),
+            audit: null,
+          }),
+        ],
+      },
+    });
+    expect(
+      resolveEmergencyThreadDisplay([feedServer(a, "live", [selfFixOutage])], {
+        environmentId: a,
+        threadId: ThreadId.make("self-fix-lead"),
+      }),
+    ).toMatchObject({
+      role: "lead",
+      roleLabel: "Lead Commander · Active Fix",
+      title: "Cache stampede",
+    });
+
+    // A closed historical repair with no active fix is never advertised as Active Fix.
+    const closedFixOutage = incident("closed-fix", {
+      coordination: {
+        commander: chat("closed-fix", thread("closed-lead")),
+        activeFixTaskId: null,
+        fixes: [
+          fix("old-fix", {
+            title: "Abandoned patch",
+            stage: "closed",
+            active: false,
+            delivery: null,
+            ...thread("closed-fix-chat"),
+            audit: null,
+          }),
+        ],
+      },
+    });
+    expect(incidentHeaderChatButtons(closedFixOutage, a)).toEqual({
+      primary: {
+        kind: "lead",
+        label: "Open Lead Chat",
+        ref: { environmentId: a, threadId: ThreadId.make("closed-lead") },
+      },
+      secondary: null,
+    });
+
+    // Repair with no direct thread sharing a taskId with an audit never steals the audit's thread.
+    const auditOnlyFixOutage = incident("audit-only-fix", {
+      coordination: {
+        commander: chat("audit-only-fix", thread("lead-aof")),
+        activeFixTaskId: "fix-aof",
+        fixes: [
+          fix("fix-aof", {
+            title: "Queued repair",
+            stage: "queued",
+            active: true,
+            delivery: null,
+            audit: chat("fix-aof", {
+              title: "Post-hoc audit queued repair",
+              ...thread("audit-aof-chat"),
+            }),
+          }),
+        ],
+      },
+    });
+    const baseAofServer = feedServer(a, "live", [auditOnlyFixOutage]);
+    const aofServers = [
+      {
+        ...baseAofServer,
+        board: {
+          ...baseAofServer.board!,
+          taskLinks: [
+            {
+              environmentId: a,
+              threadId: ThreadId.make("audit-aof-chat"),
+              nodeId: "fix-aof",
+              primary: true,
+              mode: "ship" as const,
+              phase: null,
+            },
+          ],
+        },
+      },
+    ];
+    const aofAuditRef = { environmentId: a, threadId: ThreadId.make("audit-aof-chat") };
+    expect(
+      incidentChildChats(auditOnlyFixOutage, a, aofServers, aofAuditRef).map((r) => [
+        r.kind,
+        r.roleLabel,
+        r.ref?.threadId ?? null,
+        r.isCurrent,
+      ]),
+    ).toEqual([
+      ["active_fix", "Active Fix", null, false],
+      ["audit", "Post-Hoc Audit", ThreadId.make("audit-aof-chat"), true],
+    ]);
+    expect(incidentHeaderChatButtons(auditOnlyFixOutage, a, aofServers)).toEqual({
+      primary: {
+        kind: "lead",
+        label: "Open Lead Chat",
+        ref: { environmentId: a, threadId: ThreadId.make("lead-aof") },
+      },
+      secondary: null,
+    });
+
+    // Pinned emergency without older turns in board snapshot inherits richer turns from taskLookup,
+    // and unmatched active task-only emergencies stay visible even when an empty incident feed exists.
+    const slimPinned: FactoryTaskSnapshot = {
+      ...dismissedTask,
+      id: "task-pinned-rich",
+      state: "running",
+      emergencyDismissedAt: null,
+      activeAgent: {
+        environmentId: a,
+        threadId: ThreadId.make("task-em-fix-turn"),
+        turnId: "t-new",
+        turnSeq: 2,
+        role: "repair",
+      },
+    };
+    const richLookup = {
+      byId: new Map([
+        [
+          "task-pinned-rich",
+          { environmentId: a, task: { ...doneDismissed, id: "task-pinned-rich" } },
+        ],
+      ]),
+      byThread: new Map([
+        [
+          scopedThreadKey(oldTurnRef),
+          { environmentId: a, task: { ...doneDismissed, id: "task-pinned-rich" } },
+        ],
+      ]),
+    };
+    const emptyFeedWithBoard = [
+      {
+        ...feedServer(a, "live", []),
+        board: {
+          ...feedServer(a, "live", []).board!,
+          board: board({ emergencies: [slimPinned] }),
+        },
+      },
+    ];
+    const enriched = fleetHudEmergencies(emptyFeedWithBoard, oldTurnRef, richLookup);
+    expect(enriched[0]?.task.turns).toHaveLength(2);
+    expect(taskEmergencyChildChats(enriched[0]!, oldTurnRef, emptyFeedWithBoard)).toEqual([
+      expect.objectContaining({
+        roleLabel: "Lead Commander",
+        stageLabel: "Turn 1",
+        isCurrent: true,
+      }),
+    ]);
+    expect(
+      fleetUnmatchedActiveEmergencies(emptyFeedWithBoard, oldTurnRef, richLookup).map(
+        (e) => e.task.id,
+      ),
+    ).toEqual(["task-pinned-rich"]);
   });
 
   it("puts each outage in one section of the War Room, the loudest first", () => {

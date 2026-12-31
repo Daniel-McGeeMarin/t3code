@@ -4,6 +4,7 @@ import { useRouter } from "@tanstack/react-router";
 import { secondTick } from "@t3tools/client-runtime/clock";
 import {
   alarmLabel,
+  cleanEmergencyTitle,
   findIncidentByRef,
   fleetAllIncidents,
   fleetEmergencies,
@@ -333,6 +334,7 @@ function RailRow({
   const merged = incident.mergedIncidents?.length ?? 0;
   const urgent = verdict === "needs_human";
   const status = watchStatusLabel(item, m);
+  const title = cleanEmergencyTitle(incident.title);
   return (
     <li>
       <button
@@ -341,7 +343,7 @@ function RailRow({
         data-war-room-phase={phase}
         data-watch={item.tone}
         aria-current={selected || undefined}
-        aria-label={gt`${{ title: incident.title }} · ${{ status }}`}
+        aria-label={gt`${{ title }} · ${{ status }}`}
         className={cn(
           "block w-full min-w-0 cursor-pointer rounded-md border px-2.5 py-2 text-start transition-colors duration-150",
           focusRing,
@@ -358,7 +360,7 @@ function RailRow({
         <span className="flex min-w-0 items-center gap-2">
           <PhaseDot phase={phase} />
           <span className="min-w-0 flex-1 truncate text-sm/5 font-medium" dir="auto">
-            {incident.title}
+            {title}
           </span>
           {urgent ? (
             <span className="shrink-0 rounded-sm bg-status-critical/15 px-1 text-2xs/4 font-semibold text-status-critical">
@@ -871,6 +873,7 @@ export function WarRoomWorkbench({
   const [confirmDismiss, setConfirmDismiss] = useState(false);
   const { incident, phase, stale, decision, environmentId } = item;
   const line = watchBottomLine(item, now, m);
+  const title = cleanEmergencyTitle(incident.title);
   const customers = incident.bottomLine?.customers.length || (incident.customerName ? 1 : 0);
   const jobs = incident.bottomLine?.affectedJobs ?? null;
   const merged = incident.mergedIncidents ?? [];
@@ -883,7 +886,7 @@ export function WarRoomWorkbench({
   if (merged.length) kpis.push([gt`Merged duplicates`, merged.length, null]);
   return (
     <article
-      aria-label={incident.title}
+      aria-label={title}
       data-war-room-workbench={incident.generation}
       data-war-room-phase={phase}
       data-watch={item.tone}
@@ -907,7 +910,7 @@ export function WarRoomWorkbench({
               className="text-xl/7 font-semibold tracking-tight text-balance wrap-anywhere"
               dir="auto"
             >
-              {incident.title}
+              {title}
             </h2>
             <p className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
               <StatusPill item={item} />
@@ -1009,7 +1012,7 @@ export function WarRoomWorkbench({
                 {merged.map((child) => (
                   <li key={child.generation} className="flex min-w-0 items-baseline gap-3">
                     <span className="min-w-0 truncate" dir="auto">
-                      {child.title}
+                      {cleanEmergencyTitle(child.title)}
                     </span>
                     <time
                       dateTime={child.startedAt}
@@ -1423,6 +1426,7 @@ export function EmergencyRow({
   onSetDismissed: (dismissed: boolean) => void;
 }) {
   const { task, environmentId } = entry;
+  const title = cleanEmergencyTitle(task.title);
   const [turnsOpen, setTurnsOpen] = useState(false);
   const history = section === "resolved";
   // The HUD keeps a finished emergency until a person dismisses it, so a pinned row can be done.
@@ -1444,7 +1448,7 @@ export function EmergencyRow({
   return (
     <li>
       <article
-        aria-label={task.title}
+        aria-label={title}
         data-emergency-row={task.id}
         data-emergency-section={section}
         data-alarm={task.alarmState ?? "none"}
@@ -1455,7 +1459,7 @@ export function EmergencyRow({
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
             <h3 className="min-w-0 text-sm/5 font-medium">
               <bdi className={cn("line-clamp-2 wrap-anywhere", history && "text-foreground/80")}>
-                {task.title}
+                {title}
               </bdi>
             </h3>
             <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-2xs text-muted-foreground tabular-nums">
@@ -1479,9 +1483,7 @@ export function EmergencyRow({
               type="button"
               data-emergency-turns=""
               aria-expanded={allTurns ? turnsOpen : undefined}
-              aria-label={
-                allTurns ? `Turns for ${task.title}` : `Turns for ${task.title}. Open in Factory`
-              }
+              aria-label={allTurns ? `Turns for ${title}` : `Turns for ${title}. Open in Factory`}
               className={cn(
                 "-m-1.5 cursor-pointer rounded-md p-1.5 text-start hover:bg-foreground/[.04]",
                 focusRing,
@@ -1494,7 +1496,7 @@ export function EmergencyRow({
             progress
           )}
           <RowActions
-            title={task.title}
+            title={title}
             section={section}
             canDismiss={canOperate && !busy}
             onOpenChat={chat ? () => onOpenChat(chat) : undefined}
@@ -1549,11 +1551,12 @@ const incidentStatusTone: Record<FactoryIncident["status"], string> = {
 function ActiveFix({ fix, onOpen }: { fix: FactoryIncidentFix; onOpen: () => void }) {
   const stage = incidentFixStageLabel(fix.stage);
   const number = fix.delivery?.prNumber;
+  const title = cleanEmergencyTitle(fix.title);
   return (
     <button
       type="button"
       data-incident-fix={fix.stage}
-      aria-label={`Fix: ${fix.title}. ${stage}. Open it`}
+      aria-label={`Fix: ${title}. ${stage}. Open it`}
       className={cn(
         "-m-1.5 flex min-w-0 cursor-pointer flex-col items-start gap-1 rounded-md p-1.5 text-start hover:bg-foreground/[.04] @5xl/list:w-56 @5xl/list:shrink-0",
         focusRing,
@@ -1570,7 +1573,7 @@ function ActiveFix({ fix, onOpen }: { fix: FactoryIncidentFix; onOpen: () => voi
           {stage}
         </span>
       </span>
-      <bdi className="max-w-full truncate text-xs text-foreground/85">{fix.title}</bdi>
+      <bdi className="max-w-full truncate text-xs text-foreground/85">{title}</bdi>
     </button>
   );
 }
@@ -1590,7 +1593,8 @@ function IncidentRow({
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const { busy, dismissEmergency } = useGraphCommands(environmentId, !canOperate);
   const { chat, fix, openChat, openFactory, openFix } = useIncidentLinks(entry);
-  const { status, title, recoveredAt } = incident;
+  const { status, recoveredAt } = incident;
+  const title = cleanEmergencyTitle(incident.title);
   const history = section === "resolved";
   return (
     <li>

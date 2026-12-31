@@ -1,5 +1,9 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Incident Command copy stays in English.
-import { deliveryPhaseLabel, deliveryPrLink } from "@t3tools/client-runtime/state/factory-board";
+import {
+  cleanEmergencyTitle,
+  deliveryPhaseLabel,
+  deliveryPrLink,
+} from "@t3tools/client-runtime/state/factory-board";
 import {
   buildIncidentGraphTopology,
   chatThreadRef,
@@ -91,6 +95,7 @@ function ChatNode({
   const ref = chatThreadRef(chat, environmentId);
   const model = formatModelBadge(chat.model);
   const live = chat.active;
+  const title = cleanEmergencyTitle(chat.title);
   return (
     <article
       data-graph-node={id}
@@ -118,9 +123,7 @@ function ChatNode({
           render={
             <button
               type="button"
-              aria-label={
-                ref ? `Open ${role} chat: ${chat.title}` : `${role}: ${chat.title}. No chat yet`
-              }
+              aria-label={ref ? `Open ${role} chat: ${title}` : `${role}: ${title}. No chat yet`}
               aria-disabled={ref ? undefined : true}
               className={cn(
                 "min-w-0 flex-1 text-start outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset",
@@ -137,7 +140,7 @@ function ChatNode({
             dir="auto"
             className={cn("wrap-anywhere", compact ? "line-clamp-1" : "line-clamp-2")}
           >
-            {chat.title}
+            {title}
           </span>
         </SharedTooltipTrigger>
         {ref ? (
@@ -407,9 +410,11 @@ export function IncidentCoordinationGraph({
                   data-graph-node={PLACEHOLDER_NODE}
                   className="rounded-lg border border-dashed border-muted-foreground/40 px-4 py-6 text-center text-xs text-secondary-label"
                 >
-                  {incident.status === "recovered"
-                    ? "No fix task was spawned"
-                    : "No fix task spawned yet"}
+                  {fixes.length > 0
+                    ? "No active fix running"
+                    : incident.status === "recovered"
+                      ? "No fix task was spawned"
+                      : "No fix task spawned yet"}
                 </p>
               )}
               {fixes.flatMap(({ fix, node, primary }) => [

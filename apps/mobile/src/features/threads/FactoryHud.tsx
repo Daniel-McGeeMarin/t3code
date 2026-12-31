@@ -1,36 +1,56 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
+import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { parseThreadKey } from "@t3tools/client-runtime/state/entities";
 import {
   alarmLabel,
+  cleanEmergencyTitle,
   compactAlarmLabel,
-  emergencyPhaseLabel,
   emergencySummary,
-  fleetEmergencies,
-  fleetIncidents,
+  fleetHudEmergencies,
+  fleetHudIncidents,
   fleetMessReports,
   fleetOverrides,
+  fleetUnmatchedActiveEmergencies,
   groupRings,
   hasFactoryIncidentFeed,
   incidentAlarmTarget,
-  incidentIsCalm,
-  incidentStatusLabel,
+  incidentHasActiveThread,
+  incidentLeadFixMeta,
+  incidentLivePhase,
   incidentSummary,
   incidentThreadKeys,
   overrideMutations,
+  taskEmergencyChildChats,
+  taskEmergencyHasActiveThread,
+  taskEmergencyLivePhase,
+  taskPrimaryChat,
   taskThreadKeys,
   turnThread,
-  type FleetIncident,
+  type EmergencyPhaseBadge,
+  type FleetHudEmergency,
+  type FleetHudIncident,
   type FleetMessAlert,
+  type IncidentChildChat,
 } from "@t3tools/client-runtime/state/factory-board";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { landmark } from "@t3tools/client-runtime/state/task-graph";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { FactoryFounderOverride, FactoryTaskSnapshot } from "@t3tools/contracts/factory";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { FactoryAlarmState, FactoryFounderOverride } from "@t3tools/contracts/factory";
 import { useGT } from "gt-react-native";
-import { useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ComponentRef,
+  type ReactNode,
+} from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -44,19 +64,44 @@ import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { IncidentFacts, IncidentFix, useIncidentLinks } from "./IncidentParts";
+import {
+  CurrentChatPill,
+  emergencySurface,
+  EmergencyPhasePill,
+  EmergencyRolePill,
+  IncidentChild,
+  IncidentCustomers,
+  IncidentFacts,
+  useIncidentLinks,
+} from "./IncidentParts";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { TurnProgress } from "./FactoryTurns";
+import { useEmergencyThreadDisplay } from "./useEmergencyThreadTitle";
 import { useFactoryAction } from "./useFactoryAction";
+import { factoryTasksAtom } from "./useFactoryManager";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 
 type AlarmTarget = Parameters<typeof alarmLabel>[0];
 
+const alarmPill: Record<FactoryAlarmState, string> = {
+  none: "",
+  armed: "bg-danger-foreground/15 text-danger-foreground",
+  firing: "bg-danger-foreground text-screen",
+  cancelled: "bg-secondary text-foreground-muted",
+  acked: "bg-secondary text-foreground-muted",
+};
+
 function Alarm({ task }: { task: AlarmTarget }) {
-  const now = useVisibleSecondClock(task.alarmState === "armed");
-  const label = alarmLabel(task, now);
+  const state = task.alarmState ?? "none";
+  const now = useVisibleSecondClock(state === "armed");
+  const label = state === "firing" ? "Ringing" : alarmLabel(task, now);
   return label ? (
-    <Text className="shrink text-xs font-t3-medium tabular-nums text-danger-foreground">
+    <Text
+      className={cn(
+        "overflow-hidden rounded-full px-2 py-0.5 text-xs font-t3-bold tabular-nums",
+        alarmPill[state],
+      )}
+    >
       {label}
     </Text>
   ) : null;
@@ -110,6 +155,7 @@ function RingingThread({
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata, { reportFailure: false });
   const ring = thread?.ring;
   if (!ring) return null;
+  const title = taskTitle === undefined ? thread.title : cleanEmergencyTitle(thread.title);
   return (
     <View className="flex-row items-center gap-2 rounded-xl bg-danger-foreground/10 px-2 py-1">
       <Pressable
@@ -125,9 +171,9 @@ function RingingThread({
           <SymbolView name="bell.badge" size={14} tintColorClassName="accent-danger-foreground" />
           <Text className="text-xs font-t3-bold text-danger-foreground">{gt`Ringing`}</Text>
         </View>
-        {thread.title !== taskTitle ? (
+        {title !== taskTitle ? (
           <Text numberOfLines={2} className="text-sm font-t3-medium">
-            {thread.title}
+            {title}
           </Text>
         ) : null}
         {ring.reason ? <Text className="text-xs">{ring.reason}</Text> : null}
@@ -149,111 +195,261 @@ function RingingThread({
   );
 }
 
-function Emergency({
+/** Scrolls an open group to a row, by the row's distance from the top of the list. */
+const RevealRowContext = createContext<(y: number) => void>(() => {});
+
+/** Where a card and its rows sit, and whether the open chat's row still has to be shown. */
+interface CardLayout {
+  pending: boolean;
+  cardY: number | null;
+  readonly childYs: Map<string, number>;
+}
+
+/**
+ * Called when a chat opens and when a row is laid out, as either can come last. It scrolls once
+ * per opening, so a later relayout never pulls the list away from where a person left it.
+ */
+function revealOpenRow(layout: CardLayout, openChild: string | null, reveal: (y: number) => void) {
+  const rowY = openChild === null ? 0 : layout.childYs.get(openChild);
+  if (!layout.pending || layout.cardY === null || rowY === undefined) return;
+  layout.pending = false;
+  reveal(layout.cardY + rowY);
+}
+
+const sameChat = (a: ScopedThreadRef | null, b: ScopedThreadRef | null) =>
+  a !== null && b !== null && scopedThreadKey(a) === scopedThreadKey(b);
+
+/**
+ * One emergency at a glance. The card itself opens the chat working on it, the rows under it
+ * open the chats beside that one, and the War Room is always its own button.
+ */
+function EmergencyCard({
   environmentId,
-  task,
+  taskId,
+  title,
+  roleLabel,
+  isActive,
+  pinned,
+  badge,
+  alarm,
+  hasChat,
   ringKeys,
+  facts,
+  childChats,
+  childrenAreTurns = false,
+  onOpen,
+  onOpenChild,
+  onOpenRoom,
   close,
 }: {
   environmentId: EnvironmentId;
-  task: FactoryTaskSnapshot;
+  taskId: string;
+  title: string;
+  /** The agent whose chat the card opens. */
+  roleLabel: string | undefined;
+  /** That chat is the one open now. */
+  isActive: boolean;
+  /** False for a dismissed emergency, listed only while one of its chats is open. */
+  pinned: boolean;
+  badge: EmergencyPhaseBadge;
+  alarm: AlarmTarget;
+  hasChat: boolean;
   ringKeys: readonly string[];
+  facts: ReactNode;
+  childChats: readonly IncidentChildChat[];
+  childrenAreTurns?: boolean;
+  onOpen: () => void;
+  onOpenChild: (child: IncidentChildChat) => void;
+  onOpenRoom: () => void;
   close: () => void;
 }) {
-  const navigation = useNavigation();
-  const phase = emergencyPhaseLabel(task);
+  const reveal = useContext(RevealRowContext);
+  const openChild = childChats.find((child) => child.isCurrent)?.key ?? null;
+  const layout = useRef<CardLayout>({ pending: false, cardY: null, childYs: new Map() });
+  const openRow = isActive ? taskId : openChild;
+  const onOpenRowChange = useEffectEvent((row: string | null) => {
+    layout.current.pending = row !== null;
+    revealOpenRow(layout.current, openChild, reveal);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the native list to the open chat's row when the group expands or that chat opens
+  useEffect(() => {
+    onOpenRowChange(openRow);
+  }, [openRow]);
   return (
-    <View className="gap-1 border-b border-border px-2 py-2">
+    <View
+      onLayout={({ nativeEvent }) => {
+        layout.current.cardY = nativeEvent.layout.y;
+        revealOpenRow(layout.current, openChild, reveal);
+      }}
+      className={cn(
+        "gap-1 px-3 py-2",
+        emergencySurface(badge, ringKeys.length > 0 || alarm.alarmState === "firing"),
+        isActive && "border-primary",
+      )}
+    >
       <Pressable
         accessibilityRole="button"
-        accessibilityHint="Open Incident Command"
-        className="min-h-[44px] gap-2 active:opacity-60"
+        accessibilityState={{ selected: isActive }}
+        accessibilityHint={hasChat ? "Opens the chat working on it" : "Opens the War Room"}
+        className="min-h-[44px] gap-1.5 active:opacity-60"
         onPress={() => {
           close();
-          navigation.navigate("CustomerWatch", { incidentId: task.id });
+          onOpen();
         }}
       >
         <View className="flex-row items-center gap-2">
-          <Text numberOfLines={2} className="min-w-0 flex-1 text-sm font-t3-bold">
-            {task.title}
-          </Text>
-          <SymbolView name="chevron.right" size={15} tintColorClassName="accent-foreground-muted" />
-        </View>
-        <View className="flex-row flex-wrap items-center gap-2">
-          {phase ? (
-            <Text className="text-xs font-t3-medium text-adaptive-amber-700-300">{phase}</Text>
+          <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
+            <EmergencyPhasePill badge={badge} />
+            {pinned ? <Alarm task={alarm} /> : <EmergencyRolePill label="Dismissed" />}
+            {roleLabel ? <EmergencyRolePill label={roleLabel} /> : null}
+          </View>
+          {isActive ? (
+            <CurrentChatPill />
+          ) : hasChat ? (
+            <SymbolView name="bubble.left" size={14} tintColorClassName="accent-foreground-muted" />
           ) : null}
-          <TurnProgress task={task} />
-          <Alarm task={task} />
+          <SymbolView name="chevron.right" size={14} tintColorClassName="accent-foreground-muted" />
         </View>
+        <Text numberOfLines={2} className="text-sm font-t3-bold text-foreground">
+          {title}
+        </Text>
+        {facts}
       </Pressable>
-      {ringKeys.map((key) => (
-        <RingingThread key={key} ringKey={key} taskTitle={task.title} close={close} />
+      {childChats.map((child) => (
+        <IncidentChild
+          key={child.key}
+          child={child}
+          turn={childrenAreTurns}
+          onPress={() => {
+            close();
+            onOpenChild(child);
+          }}
+          onLayout={({ nativeEvent }) => {
+            layout.current.childYs.set(child.key, nativeEvent.layout.y);
+            revealOpenRow(layout.current, openChild, reveal);
+          }}
+        />
       ))}
-      <DismissAlert environmentId={environmentId} taskId={task.id} title={task.title} />
+      {ringKeys.map((key) => (
+        <RingingThread key={key} ringKey={key} taskTitle={title} close={close} />
+      ))}
+      <View className="flex-row flex-wrap items-center gap-2">
+        <Button
+          label="War Room"
+          icon="exclamationmark.shield"
+          size="compact"
+          accessibilityLabel={`Open the War Room for ${title}`}
+          onPress={() => {
+            close();
+            onOpenRoom();
+          }}
+        />
+        {pinned ? (
+          <DismissAlert environmentId={environmentId} taskId={taskId} title={title} />
+        ) : null}
+      </View>
     </View>
+  );
+}
+
+function Emergency({
+  entry,
+  activeThreadRef,
+  ringKeys,
+  close,
+}: {
+  entry: FleetHudEmergency;
+  activeThreadRef: ScopedThreadRef | null;
+  ringKeys: readonly string[];
+  close: () => void;
+}) {
+  const { environmentId, task } = entry;
+  const navigation = useNavigation();
+  const openThread = useOpenLinkedThread();
+  const servers = useAtomValue(focusEnvironment.servers);
+  const chat = taskPrimaryChat(task, environmentId, servers);
+  const display = useEmergencyThreadDisplay(chat);
+  const openRoom = () => navigation.navigate("CustomerWatch", { incidentId: task.id });
+  return (
+    <EmergencyCard
+      environmentId={environmentId}
+      taskId={task.id}
+      title={cleanEmergencyTitle(task.title)}
+      roleLabel={display?.roleLabel}
+      isActive={sameChat(chat, activeThreadRef)}
+      pinned={entry.pinned}
+      badge={taskEmergencyLivePhase(task)}
+      alarm={task}
+      hasChat={!!chat}
+      ringKeys={ringKeys}
+      facts={<TurnProgress task={task} />}
+      childChats={taskEmergencyChildChats(entry, activeThreadRef, servers)}
+      childrenAreTurns
+      onOpen={() => (chat ? openThread(chat) : openRoom())}
+      onOpenChild={({ ref }) => (ref ? openThread(ref) : openRoom())}
+      onOpenRoom={openRoom}
+      close={close}
+    />
   );
 }
 
 /** One outage, with every fire Factory folded into it. */
 function Incident({
   entry,
+  activeThreadRef,
   ringKeys,
   close,
 }: {
-  entry: FleetIncident;
+  entry: FleetHudIncident;
+  activeThreadRef: ScopedThreadRef | null;
   ringKeys: readonly string[];
   close: () => void;
 }) {
-  const navigation = useNavigation();
   const { environmentId, incident } = entry;
-  const { fix, openFix } = useIncidentLinks(entry);
+  const servers = useAtomValue(focusEnvironment.servers);
+  const { chat, childChats, openChat, openChildChat, openRoom } = useIncidentLinks(
+    entry,
+    activeThreadRef,
+  );
+  const display = useEmergencyThreadDisplay(chat);
+  const leadFix = incidentLeadFixMeta(incident, environmentId, servers);
   return (
-    <View className="gap-1 border-b border-border px-2 py-2">
-      <Pressable
-        accessibilityRole="button"
-        accessibilityHint="Open Incident Command"
-        className="min-h-[44px] gap-2 active:opacity-60"
-        onPress={() => {
-          close();
-          navigation.navigate("CustomerWatch", { incidentId: incident.id });
-        }}
-      >
-        <View className="flex-row items-center gap-2">
-          <Text numberOfLines={2} className="min-w-0 flex-1 text-sm font-t3-bold">
-            {incident.title}
-          </Text>
-          <SymbolView name="chevron.right" size={15} tintColorClassName="accent-foreground-muted" />
-        </View>
-        <View className="flex-row flex-wrap items-center gap-2">
-          <Text
-            className={cn(
-              "text-xs font-t3-medium",
-              !ringKeys.length && incidentIsCalm(incident)
-                ? "text-adaptive-amber-700-300"
-                : "text-danger-foreground",
-            )}
-          >
-            {incidentStatusLabel(incident.status)}
-          </Text>
-          <IncidentFacts incident={incident} />
-          <Alarm task={incidentAlarmTarget(incident)} />
-        </View>
-      </Pressable>
-      {fix ? (
-        <IncidentFix
-          fix={fix}
-          onPress={() => {
-            close();
-            openFix();
-          }}
-        />
-      ) : null}
-      {ringKeys.map((key) => (
-        <RingingThread key={key} ringKey={key} taskTitle={incident.title} close={close} />
-      ))}
-      <DismissAlert environmentId={environmentId} taskId={incident.id} title={incident.title} />
-    </View>
+    <EmergencyCard
+      environmentId={environmentId}
+      taskId={incident.id}
+      title={cleanEmergencyTitle(incident.title)}
+      roleLabel={display?.roleLabel}
+      isActive={sameChat(chat, activeThreadRef)}
+      pinned={entry.pinned}
+      badge={incidentLivePhase(incident)}
+      alarm={incidentAlarmTarget(incident)}
+      hasChat={!!chat}
+      ringKeys={ringKeys}
+      facts={
+        <>
+          <IncidentCustomers incident={incident} />
+          <IncidentFacts hideCustomerCount incident={incident} />
+          {leadFix ? (
+            <Text
+              numberOfLines={1}
+              className={cn(
+                "self-start overflow-hidden rounded-full px-2 py-0.5 text-xs font-t3-bold tabular-nums",
+                leadFix.blocked
+                  ? "bg-danger-foreground/15 text-danger-foreground"
+                  : "bg-secondary text-foreground",
+              )}
+            >
+              {`Hotfix · ${leadFix.stageLabel}${leadFix.prNumber !== null ? ` #${leadFix.prNumber}` : ""}`}
+            </Text>
+          ) : null}
+        </>
+      }
+      childChats={childChats}
+      onOpen={openChat}
+      onOpenChild={openChildChat}
+      onOpenRoom={openRoom}
+      close={close}
+    />
   );
 }
 
@@ -264,6 +460,8 @@ function AlertGroup({
   calm: summaryCalm,
   alarm: summaryAlarm,
   label: summaryLabel,
+  activeThreadRef,
+  hasActiveChat,
   children,
 }: {
   count: number;
@@ -273,11 +471,23 @@ function AlertGroup({
   alarm: AlarmTarget | undefined;
   /** What every alert has in common, shown while no alarm is pending. */
   label: string | null;
+  activeThreadRef: ScopedThreadRef | null;
+  /** The open chat belongs to an emergency in this group. */
+  hasActiveChat: boolean;
   children: (close: () => void) => ReactNode;
 }) {
   const gt = useGT();
-  const [expanded, setExpanded] = useState(false);
-  const close = () => setExpanded(false);
+  const openChatKey = activeThreadRef ? scopedThreadKey(activeThreadRef) : null;
+  const [choice, setChoice] = useState<{ open: boolean; openChatKey: string | null }>();
+  // Folding the group by hand lasts until any other chat opens, so coming back to an emergency
+  // through an ordinary chat shows it again.
+  if (choice && choice.openChatKey !== openChatKey) setChoice(undefined);
+  const isOpen =
+    choice && choice.openChatKey === openChatKey ? choice.open : count === 1 || hasActiveChat;
+  const list = useRef<ComponentRef<typeof ScrollView>>(null);
+  const reveal = (y: number) => list.current?.scrollTo({ y: Math.max(0, y - 12), animated: false });
+  // Back to the default, so a lone emergency is still in view on the way back from its chat.
+  const close = () => setChoice(undefined);
   const calm = !ringing && summaryCalm;
   const alarm = ringing ? undefined : summaryAlarm;
   const label = ringing ? gt`Ringing` : summaryLabel;
@@ -287,12 +497,12 @@ function AlertGroup({
     <View>
       <Pressable
         accessibilityRole="button"
-        accessibilityState={{ expanded }}
+        accessibilityState={{ expanded: isOpen }}
         className={cn(
           "min-h-[44px] flex-row items-center gap-2 rounded-xl px-3 active:opacity-60",
           calm ? "bg-adaptive-amber-700-300/10" : "bg-danger-foreground/10",
         )}
-        onPress={() => setExpanded(!expanded)}
+        onPress={() => setChoice({ open: !isOpen, openChatKey })}
       >
         <View
           className={cn(
@@ -309,17 +519,22 @@ function AlertGroup({
           </Text>
         ) : null}
         <SymbolView
-          name={expanded ? "chevron.down" : "chevron.right"}
+          name={isOpen ? "chevron.down" : "chevron.right"}
           size={14}
           tintColorClassName={calm ? "accent-adaptive-amber-700-300" : "accent-danger-foreground"}
         />
       </Pressable>
-      {expanded ? (
-        <ScrollView className="max-h-64" nestedScrollEnabled>
+      {isOpen ? (
+        <ScrollView
+          ref={list}
+          className="max-h-96"
+          contentContainerClassName="gap-2 pt-1.5"
+          nestedScrollEnabled
+        >
           {standalone.map((key) => (
             <RingingThread key={key} ringKey={key} close={close} />
           ))}
-          {children(close)}
+          <RevealRowContext value={reveal}>{children(close)}</RevealRowContext>
         </ScrollView>
       ) : null}
     </View>
@@ -328,13 +543,21 @@ function AlertGroup({
 
 function Emergencies({
   entries,
+  activeThreadRef,
   rings,
 }: {
-  entries: ReturnType<typeof fleetEmergencies>;
+  entries: readonly FleetHudEmergency[];
+  activeThreadRef: ScopedThreadRef | null;
   rings: ReadonlyMap<string, string>;
 }) {
-  const { alerts, standalone } = groupRings(entries, rings, taskThreadKeys);
+  const servers = useAtomValue(focusEnvironment.servers);
+  const { alerts, standalone } = groupRings(entries, rings, (entry) =>
+    taskThreadKeys(entry, servers),
+  );
   const { calm, alarm, phase } = emergencySummary(entries);
+  const active = entries.some((entry) =>
+    taskEmergencyHasActiveThread(entry, activeThreadRef, servers),
+  );
   return (
     <AlertGroup
       count={entries.length + standalone.length}
@@ -343,10 +566,18 @@ function Emergencies({
       calm={calm}
       alarm={alarm}
       label={phase}
+      activeThreadRef={activeThreadRef}
+      hasActiveChat={active}
     >
       {(close) =>
         alerts.map(({ entry, ringKeys }) => (
-          <Emergency key={entry.task.id} {...entry} ringKeys={ringKeys} close={close} />
+          <Emergency
+            key={entry.task.id}
+            entry={entry}
+            activeThreadRef={activeThreadRef}
+            ringKeys={ringKeys}
+            close={close}
+          />
         ))
       }
     </AlertGroup>
@@ -355,15 +586,19 @@ function Emergencies({
 
 function Incidents({
   entries,
+  activeThreadRef,
   rings,
 }: {
-  entries: readonly FleetIncident[];
+  entries: readonly FleetHudIncident[];
+  activeThreadRef: ScopedThreadRef | null;
   rings: ReadonlyMap<string, string>;
 }) {
+  const servers = useAtomValue(focusEnvironment.servers);
   const { alerts, standalone } = groupRings(entries, rings, ({ environmentId, incident }) =>
-    incidentThreadKeys(incident, environmentId),
+    incidentThreadKeys(incident, environmentId, servers),
   );
   const { calm, alarm, statusLabel } = incidentSummary(entries);
+  const active = entries.some((entry) => incidentHasActiveThread(entry, activeThreadRef, servers));
   return (
     <AlertGroup
       count={entries.length + standalone.length}
@@ -372,10 +607,18 @@ function Incidents({
       calm={calm}
       alarm={alarm && incidentAlarmTarget(alarm)}
       label={statusLabel}
+      activeThreadRef={activeThreadRef}
+      hasActiveChat={active}
     >
       {(close) =>
         alerts.map(({ entry, ringKeys }) => (
-          <Incident key={entry.incident.id} entry={entry} ringKeys={ringKeys} close={close} />
+          <Incident
+            key={entry.incident.id}
+            entry={entry}
+            activeThreadRef={activeThreadRef}
+            ringKeys={ringKeys}
+            close={close}
+          />
         ))
       }
     </AlertGroup>
@@ -554,27 +797,47 @@ function Override({
   );
 }
 
-export function FactoryHud() {
+const emptyRings: ReadonlyMap<string, string> = new Map();
+
+export function FactoryHud({
+  activeThreadKey,
+}: {
+  /** The open chat. Its emergency stays listed and marked, even once dismissed. */
+  activeThreadKey?: string | null | undefined;
+}) {
   const gt = useGT();
   const servers = useAtomValue(focusEnvironment.servers);
+  const tasks = useAtomValue(factoryTasksAtom);
   const rings = useAtomValue(environmentThreadShells.ringsAtom);
-  // Factory's own incidents replace the emergency tasks. Mixing the two would list a fire twice.
-  const incidents = hasFactoryIncidentFeed(servers) ? fleetIncidents(servers) : null;
-  const emergencies = incidents ? [] : fleetEmergencies(servers);
-  const hasEmergencies = (incidents ?? emergencies).length > 0 || rings.size > 0;
+  const activeThreadRef = activeThreadKey ? parseScopedThreadKey(activeThreadKey) : null;
+  // Factory's own incidents replace the emergency tasks. Keep an unmatched active emergency task
+  // visible if the open chat belongs to a task no incident in the feed owns yet.
+  const incidents = hasFactoryIncidentFeed(servers)
+    ? fleetHudIncidents(servers, activeThreadRef)
+    : null;
+  const emergencies = incidents
+    ? fleetUnmatchedActiveEmergencies(servers, activeThreadRef, tasks)
+    : fleetHudEmergencies(servers, activeThreadRef, tasks);
+  const hasIncidents = Boolean(incidents && (incidents.length > 0 || rings.size > 0));
+  const hasEmergencies = emergencies.length > 0 || (!incidents && rings.size > 0);
   const overrides = fleetOverrides(servers);
   const messes = fleetMessReports(servers);
   const [showOverrides, setShowOverrides] = useState(false);
   if (showOverrides && !overrides.length) setShowOverrides(false);
-  if (!hasEmergencies && !overrides.length && !messes.length) return null;
+  if (!hasIncidents && !hasEmergencies && !overrides.length && !messes.length) return null;
   const approval = gt`Founder override`;
   return (
     <View className="gap-1 px-3 pb-1">
-      {!hasEmergencies ? null : incidents ? (
-        <Incidents entries={incidents} rings={rings} />
-      ) : (
-        <Emergencies entries={emergencies} rings={rings} />
-      )}
+      {hasIncidents && incidents ? (
+        <Incidents entries={incidents} activeThreadRef={activeThreadRef} rings={rings} />
+      ) : null}
+      {hasEmergencies ? (
+        <Emergencies
+          entries={emergencies}
+          activeThreadRef={activeThreadRef}
+          rings={hasIncidents ? emptyRings : rings}
+        />
+      ) : null}
       <MessStrip alerts={messes} />
       {overrides.length ? (
         <Pressable

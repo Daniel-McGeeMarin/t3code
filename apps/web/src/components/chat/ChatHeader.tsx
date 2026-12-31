@@ -8,6 +8,7 @@ import {
   resolveProjectDisplayTitle,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   isAtomCommandInterrupted,
@@ -18,7 +19,7 @@ import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratc
 import { focusPriority, taskPriorityTag, threadActions } from "@t3tools/client-runtime/state/focus";
 import { ThreadGraphButton } from "./ThreadGraphButton";
 import { TaskPriorityPill } from "../graph/TaskPriorityPill";
-import { focusEnvironment } from "../../state/focus";
+import { emergencyThreadDisplaysAtom, focusEnvironment } from "../../state/focus";
 import { ChevronDownIcon } from "lucide-react";
 import {
   memo,
@@ -131,6 +132,11 @@ export const ChatHeader = memo(function ChatHeader({
     const { task } = threadActions(servers, activeThreadRef, null);
     return task ? taskPriorityTag(focusPriority(task.priority), task.errand) : undefined;
   });
+  // A chat working an emergency goes by what is burning now, not the alert text it was opened with.
+  const emergencyDisplay = useAtomValue(emergencyThreadDisplaysAtom, (displays) =>
+    isServerThread ? displays.get(threadKey(activeThreadRef)) : undefined,
+  );
+  const shownTitle = emergencyDisplay?.title || activeThreadTitle;
   const canOperateThread = useEnvironmentScope(
     activeThreadEnvironmentId,
     AuthOrchestrationOperateScope,
@@ -202,7 +208,8 @@ export const ChatHeader = memo(function ChatHeader({
   }, [
     // Title, font and rename changes resize the breadcrumb text without resizing the list, so it re-measures.
     activeProjectName,
-    activeThreadTitle,
+    shownTitle,
+    emergencyDisplay?.roleLabel,
     originTitle,
     interfaceFont,
     isRenamingTitle,
@@ -219,7 +226,7 @@ export const ChatHeader = memo(function ChatHeader({
     setRenaming({
       environmentId: activeThreadEnvironmentId,
       threadId: activeThreadId,
-      title: activeThreadTitle,
+      title: shownTitle,
     });
   };
   const closeRename = () => {
@@ -231,7 +238,7 @@ export const ChatHeader = memo(function ChatHeader({
     if (!readEnvironmentScope(activeThreadEnvironmentId, AuthOrchestrationOperateScope)) return;
     const resolution = resolveRenameCommit({
       title,
-      originalTitle: renamingTitle ?? activeThreadTitle,
+      originalTitle: renamingTitle ?? shownTitle,
     });
     if (resolution.action === "reject-empty") {
       toastManager.add({ type: "warning", title: gt`Thread title cannot be empty` });
@@ -449,17 +456,17 @@ export const ChatHeader = memo(function ChatHeader({
                 <button
                   ref={titleButtonRef}
                   type="button"
-                  aria-label={gt`Thread actions for ${{ title: activeThreadTitle }}`}
+                  aria-label={gt`Thread actions for ${{ title: shownTitle }}`}
                   aria-haspopup="menu"
                   onClick={openMenuFromTitle}
                   onDoubleClick={canOperateThread ? handleTitleDoubleClick : undefined}
                   className="group/thread-title inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 />
               }
-              label={<div dir={textDirection(activeThreadTitle)}>{activeThreadTitle}</div>}
+              label={<div dir={textDirection(shownTitle)}>{shownTitle}</div>}
             >
-              <h2 className="min-w-0" dir={textDirection(activeThreadTitle)}>
-                <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
+              <h2 className="min-w-0" dir={textDirection(shownTitle)}>
+                <WorkspaceBreadcrumbText>{shownTitle}</WorkspaceBreadcrumbText>
               </h2>
               <ChevronDownIcon
                 aria-hidden
@@ -481,6 +488,11 @@ export const ChatHeader = memo(function ChatHeader({
               <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
             </SharedTooltipTrigger>
           )}
+          {renamingTitle === null && emergencyDisplay ? (
+            <Badge variant="secondary" size="sm" data-emergency-role={emergencyDisplay.role}>
+              {emergencyDisplay.roleLabel}
+            </Badge>
+          ) : null}
           {renamingTitle === null && isServerThread ? (
             <TaskPriorityPill tag={taskPriority} />
           ) : null}

@@ -7,7 +7,8 @@ import {
   FactoryTurnRole,
   FactoryWaitFor,
 } from "@t3tools/contracts/factory";
-import { ThreadId, TrimmedNonEmptyString as text } from "@t3tools/contracts/baseSchemas";
+import { CommandId, ThreadId, TrimmedNonEmptyString as text } from "@t3tools/contracts/baseSchemas";
+import { cleanEmergencyTitle } from "@t3tools/shared/emergencyTitle";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
   addToRoster,
@@ -26,6 +27,7 @@ import * as Operations from "./Operations.ts";
 import { FactoryError, humanMessage, invalid } from "./ThreadLedger.ts";
 import { isFactoryManagerThread, isLiveOperatorChat } from "./FactoryManagerPrompt.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 
 import { healthyChain } from "./FactoryProviderRecovery.ts";
 
@@ -421,6 +423,7 @@ export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const ops = yield* Operations.make;
   const serverSettings = yield* ServerSettingsService;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
   const configured = authority
     ? Effect.succeed(authority)
     : Effect.fail(invalid("Factory is unavailable."));
@@ -530,9 +533,54 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.mapError(explainDependencyError("Dependency update")));
     }
     const { client, proof } = yield* writer(caller);
-    const revision = expected_revision ?? (yield* client.inspectTask(taskId, "summary")).revision;
+    const current =
+      expected_revision === undefined ? yield* client.inspectTask(taskId, "summary") : null;
+    const revision = expected_revision ?? current?.revision;
     if (!revision) return yield* invalid("Missing task revision.");
-    return yield* client.editTask(taskId, { ...patch, expected_revision: revision, ...proof });
+    const updated = yield* client.editTask(taskId, {
+      ...patch,
+      expected_revision: revision,
+      ...proof,
+    });
+    if (patch.title && updated.is_emergency === true) {
+      const nextTitle = cleanEmergencyTitle(updated.title ?? patch.title);
+      if (nextTitle) {
+        yield* Effect.gen(function* () {
+          const boundThreads = yield* sql<{ thread_id: string; title: string }>`
+            SELECT DISTINCT t.thread_id, t.title
+            FROM factory_leases l
+            JOIN orchestration_v2_projection_threads t ON t.thread_id = l.thread_id
+            WHERE l.factory_task_id = ${taskId} AND t.deleted_at IS NULL`;
+          for (const row of boundThreads) {
+            if (row.title === nextTitle) continue;
+            yield* orchestrator
+              .dispatch({
+                type: "thread.metadata.update",
+                threadId: ThreadId.make(row.thread_id),
+                commandId: CommandId.make(`factory:title:${taskId}:${revision}:${row.thread_id}`),
+                title: nextTitle,
+              })
+              .pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Failed to sync emergency thread title after task edit", {
+                    taskId,
+                    threadId: row.thread_id,
+                    cause,
+                  }),
+                ),
+              );
+          }
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to query bound emergency threads for title sync", {
+              taskId,
+              cause,
+            }),
+          ),
+        );
+      }
+    }
+    return updated;
   });
   const reparentDependencies = Effect.fn("Factory.reparentDependencies")(function* (
     caller: ThreadId,

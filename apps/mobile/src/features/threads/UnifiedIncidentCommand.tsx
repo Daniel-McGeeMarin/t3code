@@ -2,7 +2,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   alarmLabel,
+  cleanEmergencyTitle,
   fleetEmergencies,
+  incidentHeaderChatButtons,
   taskStateName,
 } from "@t3tools/client-runtime/state/factory-board";
 import type { FocusServer } from "@t3tools/client-runtime/state/focus";
@@ -25,7 +27,6 @@ import {
   incidentStatusLabel,
   isFactoryIncidentServer,
   isIncidentControlSettled,
-  primaryIncidentChatRef,
   productionOverviewState,
   readIncidentFeed,
   replicaParitySummary,
@@ -259,7 +260,7 @@ function IncidentSwitcher({
       {items.map(({ incident }) => (
         <SwitcherPill
           key={incident.id}
-          label={incident.title}
+          label={cleanEmergencyTitle(incident.title)}
           detail={incidentStatusLabel(incident.status)}
           dot={statusLook[incident.status].dot}
           selected={incident.id === selectedId}
@@ -381,7 +382,8 @@ function IncidentStatusCard({
     applyOptimisticIncidentOverlay(located.incident, alarmControl?.overlay),
     hudControl?.overlay,
   );
-  const chat = primaryIncidentChatRef(incident, environmentId);
+  const servers = useAtomValue(focusEnvironment.servers);
+  const { primary, secondary } = incidentHeaderChatButtons(incident, environmentId, servers);
   const pinned = incident.emergencyDismissedAt === null;
   const alarmOpen =
     incident.status !== "recovered" &&
@@ -434,26 +436,28 @@ function IncidentStatusCard({
           {stale ? <Text className="text-[11px] text-foreground-muted">Last known</Text> : null}
         </View>
         <Text className="text-[17px] leading-[22px] font-t3-bold text-foreground">
-          {incident.title}
+          {cleanEmergencyTitle(incident.title)}
         </Text>
         <Text className="text-xs tabular-nums text-foreground-muted">{facts.join(" · ")}</Text>
       </View>
       <DowntimeClock incident={incident} serverTime={serverTime} fetchedAtMs={fetchedAtMs} />
       <View className="gap-2">
         <Button
-          label={
-            chat?.kind === "fix"
-              ? "Jump to Active Fix Chat"
-              : chat
-                ? "Jump to Commander Chat"
-                : "No chat linked yet"
-          }
+          label={primary?.label ?? "No chat linked yet"}
           icon="bubble.left"
           tone="primary"
           fullWidth
-          disabled={!chat}
-          onPress={() => chat && openChat(chat.ref)}
+          disabled={!primary}
+          onPress={() => primary && openChat(primary.ref)}
         />
+        {secondary ? (
+          <Button
+            label={secondary.label}
+            icon="bubble.left.and.bubble.right"
+            fullWidth
+            onPress={() => openChat(secondary.ref)}
+          />
+        ) : null}
         {alarmOpen ? (
           confirmContain ? (
             <View className="gap-2">
@@ -779,10 +783,11 @@ function ChatHeader({
   const openChat = useOpenLinkedThread();
   const ref = chatThreadRef(chat, environmentId);
   const model = formatModelBadge(chat.model);
+  const title = cleanEmergencyTitle(chat.title);
   return (
     <Pressable
       accessibilityRole={ref ? "button" : "text"}
-      accessibilityLabel={`${label}: ${chat.title}, ${chat.active ? "live" : taskStateName[chat.state]}`}
+      accessibilityLabel={`${label}: ${title}, ${chat.active ? "live" : taskStateName[chat.state]}`}
       accessibilityHint={ref ? "Opens the chat" : undefined}
       disabled={!ref}
       className="min-h-[44px] gap-1.5 p-3 active:bg-secondary"
@@ -805,7 +810,7 @@ function ChatHeader({
         ) : null}
       </View>
       <Text numberOfLines={3} className="text-sm leading-5 font-t3-bold text-foreground">
-        {chat.title}
+        {title}
       </Text>
       <View className="flex-row flex-wrap items-center gap-1.5">
         {children}
@@ -855,10 +860,11 @@ function ChatRow({
 }) {
   const openChat = useOpenLinkedThread();
   const ref = chatThreadRef(chat, environmentId);
+  const title = cleanEmergencyTitle(chat.title);
   return (
     <Pressable
       accessibilityRole={ref ? "button" : "text"}
-      accessibilityLabel={`${chat.title}, ${detail}`}
+      accessibilityLabel={`${title}, ${detail}`}
       accessibilityHint={ref ? "Opens the chat" : undefined}
       disabled={!ref}
       className="min-h-[44px] flex-row items-center gap-2 border-t border-border px-3 py-2 active:bg-secondary"
@@ -866,7 +872,7 @@ function ChatRow({
     >
       <View className={cn("size-1.5 rounded-full", liveDot(chat.active))} />
       <Text numberOfLines={2} className="min-w-0 flex-1 text-[13px] text-foreground">
-        {chat.title}
+        {title}
       </Text>
       <Text className="text-[11px] text-foreground-muted">{detail}</Text>
       {ref ? (
@@ -960,7 +966,9 @@ function CoordinationTopology({ located }: { located: LocatedUnifiedIncident }) 
                 <FixProgress fix={activeFix} incident={incident} />
               </>
             ) : (
-              <Text className="p-3 text-[13px] text-foreground-muted">No fix linked yet.</Text>
+              <Text className="p-3 text-[13px] text-foreground-muted">
+                {hasSecondary ? "No active fix running." : "No fix linked yet."}
+              </Text>
             )}
           </TopologyNode>
         )}
@@ -974,14 +982,24 @@ function CoordinationTopology({ located }: { located: LocatedUnifiedIncident }) 
             <Text className="p-3 text-[11px] font-t3-bold text-foreground-muted">
               {`Other fixes · ${secondaryFixes.length}`}
             </Text>
-            {secondaryFixes.map((fix) => (
+            {secondaryFixes.flatMap((fix) => [
               <ChatRow
                 key={fix.taskId}
                 chat={fix}
                 environmentId={environmentId}
                 detail={fixStageLabel(fix.stage)}
-              />
-            ))}
+              />,
+              ...(fix.audit
+                ? [
+                    <ChatRow
+                      key={`audit:${fix.taskId}:${fix.audit.taskId}`}
+                      chat={fix.audit}
+                      environmentId={environmentId}
+                      detail="Post-hoc audit"
+                    />,
+                  ]
+                : []),
+            ])}
           </TopologyNode>
         ) : null}
         {hasSupporting ? (
@@ -1111,7 +1129,7 @@ function RecentIncidents({
                 <View className={cn("size-2 rounded-full", statusLook[incident.status].dot)} />
                 <View className="min-w-0 flex-1 gap-0.5">
                   <Text numberOfLines={2} className="text-sm font-t3-medium text-foreground">
-                    {incident.title}
+                    {cleanEmergencyTitle(incident.title)}
                   </Text>
                   <Text className="text-xs tabular-nums text-foreground-muted">
                     {`Down ${formatIncidentClock(totalSeconds)} · Recovered ${formatIncidentTimePt(incident.recoveredAt, nowMs)}`}

@@ -552,6 +552,27 @@ export function chatThreadRef(
 }
 
 /**
+ * Picks the live active repair for an incident: the designated active fix unless closed,
+ * otherwise an active non-closed/non-live repair. Never promotes a closed historical repair.
+ */
+export function selectLiveIncidentFix<
+  T extends { readonly taskId: string; readonly stage: string; readonly active: boolean },
+>(coordination: {
+  readonly activeFixTaskId: string | null;
+  readonly fixes: readonly T[];
+}): T | null {
+  const designated = coordination.activeFixTaskId
+    ? coordination.fixes.find((fix) => fix.taskId === coordination.activeFixTaskId)
+    : undefined;
+  if (designated && designated.stage !== "closed") return designated;
+  return (
+    coordination.fixes.find(
+      (fix) => fix.active && fix.stage !== "closed" && fix.stage !== "live",
+    ) ?? null
+  );
+}
+
+/**
  * Picks the primary thread to jump into for an incident: the active fix chat if available,
  * otherwise the Incident Commander chat.
  */
@@ -559,10 +580,7 @@ export function primaryIncidentChatRef(
   incident: UnifiedIncident,
   fallbackEnvironmentId: EnvironmentId,
 ): { readonly kind: "fix" | "commander"; readonly ref: ScopedThreadRef } | null {
-  const activeFix =
-    incident.coordination.fixes.find(
-      (fix) => fix.taskId === incident.coordination.activeFixTaskId,
-    ) ?? incident.coordination.fixes[0];
+  const activeFix = selectLiveIncidentFix(incident.coordination);
   const fixRef = chatThreadRef(activeFix, fallbackEnvironmentId);
   if (fixRef) return { kind: "fix", ref: fixRef };
   const commanderRef = chatThreadRef(incident.coordination.commander, fallbackEnvironmentId);
@@ -584,12 +602,9 @@ export interface IncidentGraphTopology {
  * Absorbed/supporting chats -> 1 Parent Incident Commander -> 1 Active Fix (+ secondary fixes / audit).
  */
 export function buildIncidentGraphTopology(incident: UnifiedIncident): IncidentGraphTopology {
-  const { commander, supporting, fixes, activeFixTaskId } = incident.coordination;
-  const activeFix =
-    (activeFixTaskId ? fixes.find((fix) => fix.taskId === activeFixTaskId) : undefined) ??
-    fixes[0] ??
-    null;
-  const secondaryFixes = activeFix ? fixes.filter((fix) => fix.taskId !== activeFix.taskId) : [];
+  const { commander, supporting, fixes } = incident.coordination;
+  const activeFix = selectLiveIncidentFix(incident.coordination);
+  const secondaryFixes = activeFix ? fixes.filter((fix) => fix.taskId !== activeFix.taskId) : fixes;
   return {
     commander,
     supporting,

@@ -18,7 +18,12 @@ import { TaskPriorityPill } from "../../graph/TaskPriorityPill";
 import { PullRequestGlyph } from "../../pullRequest/pullRequestIcons";
 import { Button } from "../../ui/button";
 import { incidentTheme } from "../../watch/incidentLook";
-import { FactoryCardActions, SubtaskCount, type FactoryCardProps } from "../threadFactoryTask";
+import {
+  FactoryCardActions,
+  IncidentContextBanner,
+  SubtaskCount,
+  type FactoryCardProps,
+} from "../threadFactoryTask";
 
 const actionLink =
   "inline-flex h-6 items-center gap-1.5 rounded-(--control-radius) border border-input bg-popover px-1.75 text-xs font-medium tabular-nums outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset dark:bg-input/32";
@@ -31,6 +36,7 @@ export function OpusThreadDetailsFactoryCard({ card, regenerateButton }: Factory
       data-thread-details-block="factory"
       className={cn(incidentTheme, "flex flex-col gap-2.5 border-b border-border/60 px-2.5 py-2.5")}
     >
+      <IncidentContextBanner card={card} />
       <div className="flex min-w-0 items-start gap-1.5">
         {card.nodeId ? (
           <span className="mt-0.5 flex shrink-0">

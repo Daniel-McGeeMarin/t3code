@@ -11,13 +11,14 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { HttpServerResponse } from "effect/http";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { TurnEndInput } from "../../../factory/AgentTools.ts";
 import * as Authority from "../../../factory/FactoryAuthority.ts";
 import { prepareHumanChat } from "../../../factory/FactoryClaims.ts";
 import { FactoryClient } from "../../../factory/FactoryClient.ts";
 import { digest } from "../../../factory/BoardProjection.ts";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 import { ServerEnvironmentIdentity } from "../../../environment/ServerEnvironment.ts";
 import {
   environmentId,
@@ -28,6 +29,7 @@ import {
   projectMessage,
   thread,
   threadLaunchLayer,
+  threadManagementLayer,
 } from "../../../factory/factory.testkit.ts";
 import * as Sqlite from "../../../persistence/Sqlite.ts";
 import { ProcessRunner } from "../../../processRunner.ts";
@@ -232,6 +234,7 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provideMerge(
       Layer.mergeAll(
+        threadManagementLayer,
         makeLiveThreadsLayer({
           getThreadShell: (id) =>
             Effect.succeed(

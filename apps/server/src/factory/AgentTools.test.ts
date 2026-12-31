@@ -1,6 +1,7 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { expect, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -830,4 +831,120 @@ it.effect.each([
     expect(requests.at(-1)?.body).toMatchObject(body);
     expect(requests.at(-1)?.body).not.toHaveProperty("review_extension_reason");
   }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "syncs bound emergency thread titles on editTask, preserves ordinary tasks, and isolates sync failures",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      let editResponse: Record<string, unknown> = {
+        id: "job",
+        revision: 4,
+        title: "Renamed ordinary task",
+        is_emergency: false,
+      };
+      const url = yield* serveFactory((req) => {
+        if (req.url?.endsWith("/reconcile")) {
+          return HttpServerResponse.jsonUnsafe({
+            draining: false,
+            ownership_uncertain: false,
+            leases: [],
+          });
+        }
+        if (req.url?.endsWith("/validate")) {
+          return HttpServerResponse.jsonUnsafe({
+            ownership: "owned",
+            lease_expires_at: deadline,
+          });
+        }
+        if (req.method === "PATCH") return HttpServerResponse.jsonUnsafe(editResponse);
+        return HttpServerResponse.jsonUnsafe({ id: "job", revision: 3 });
+      });
+      const factory = yield* Authority.make(
+        new FactoryClient(url, "worker"),
+        environmentId,
+        1,
+        "operator",
+        new FactoryClient(url, "operator"),
+      );
+      yield* factory.reconcile();
+      yield* thread(caller, false);
+      yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
+        VALUES(${caller},${environmentId},'job','lease',17,2,'auto','work/test','active','{}')`;
+
+      const dispatched: object[] = [];
+      let failDispatch = false;
+      const orchestratorLayer = Layer.effect(
+        Orchestrator.OrchestratorV2,
+        Effect.map(Orchestrator.OrchestratorV2, (real) =>
+          Orchestrator.OrchestratorV2.of({
+            ...real,
+            dispatch: (cmd) => {
+              if (failDispatch) return Effect.die("orchestrator unavailable");
+              dispatched.push(cmd);
+              return Effect.succeed({ sequence: dispatched.length, storedEvents: [] });
+            },
+          }),
+        ),
+      ).pipe(Layer.provideMerge(threadManagementLayer));
+      const tools = yield* AgentTools.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            orchestratorLayer,
+            Layer.succeed(Authority.FactoryAuthority, factory),
+            Layer.succeed(SqlClient.SqlClient, sql),
+            Layer.succeed(HostProcess.Environment, {}),
+            Layer.succeed(ProcessRunner, { run: () => Effect.succeed(successfulProcess) }),
+            FileSystem.layerNoop({}),
+            Path.layer,
+            ServerSettingsService.layerTest(),
+            Layer.succeed(Workflows.Workflows, Workflows.disabled),
+            threadLaunchLayer(() => Effect.die("Unexpected launch")),
+            Layer.succeed(ServerEnvironmentIdentity, {
+              getEnvironmentId: Effect.succeed(environmentId),
+            }),
+          ),
+        ),
+      );
+
+      // Ordinary non-emergency task edit leaves bound thread title untouched.
+      yield* tools.editTask(caller, {
+        taskId: "job",
+        title: "Renamed ordinary task",
+        expected_revision: 3,
+      });
+      expect(dispatched).toEqual([]);
+
+      // Emergency task edit syncs cleaned plain-English title to bound threads.
+      editResponse = {
+        id: "job",
+        revision: 5,
+        title: "Production incident: Workers stalled (worker_stall)",
+        is_emergency: true,
+      };
+      const updated = yield* tools.editTask(caller, {
+        taskId: "job",
+        title: "Production incident: Workers stalled (worker_stall)",
+        expected_revision: 4,
+      });
+      expect(updated.id).toBe("job");
+      expect(dispatched).toEqual([
+        expect.objectContaining({
+          type: "thread.metadata.update",
+          threadId: caller,
+          commandId: CommandId.make(`factory:title:job:4:${caller}`),
+          title: "Workers stalled",
+        }),
+      ]);
+
+      // Dispatch failure after committed edit is logged and isolated so editTask still succeeds.
+      failDispatch = true;
+      const resilient = yield* tools.editTask(caller, {
+        taskId: "job",
+        title: "Production incident: Still syncing (worker_stall)",
+        expected_revision: 5,
+      });
+      expect(resilient.id).toBe("job");
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

@@ -3,6 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import {
   alarmLabel,
+  cleanEmergencyTitle,
   findIncidentByRef,
   fleetAllIncidents,
   fleetEmergencies,
@@ -388,7 +389,7 @@ function MergedIncidents({ item }: { item: CustomerWatchItem }) {
       {open
         ? merged.map((child) => (
             <Text key={child.generation} className="text-xs text-foreground-muted">
-              {child.title}
+              {cleanEmergencyTitle(child.title)}
               {" · "}
               {focusTime(child.startedAt, true)}
             </Text>
@@ -451,7 +452,9 @@ export function WarRoomCard({
             {focusTime(incident.closedAt ?? incident.updatedAt ?? incident.startedAt, true)}
           </Text>
         </View>
-        <Text className="text-sm font-t3-bold text-foreground">{incident.title}</Text>
+        <Text className="text-sm font-t3-bold text-foreground">
+          {cleanEmergencyTitle(incident.title)}
+        </Text>
       </View>
       {incident.decision ? (
         <Text className="rounded-xl border border-danger-foreground/45 bg-danger-foreground/10 p-2.5 text-[13px] leading-[18px] text-foreground">
@@ -635,6 +638,7 @@ export function WarRoomRow({ item, now }: { item: CustomerWatchItem; now: string
   const m = useMessages();
   const navigation = useNavigation();
   const { incident, phase, stale } = item;
+  const title = cleanEmergencyTitle(incident.title);
   const line = watchBottomLine(item, now, m);
   const patch = incident.hotpatch;
   const expiry = patch?.active ? focusCountdown(patch.expiresAt ?? null, now, m) : null;
@@ -652,7 +656,7 @@ export function WarRoomRow({ item, now }: { item: CustomerWatchItem; now: string
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={gt`${{ title: incident.title }} · ${{ status: watchStatusLabel(item, m) }}`}
+      accessibilityLabel={gt`${{ title }} · ${{ status: watchStatusLabel(item, m) }}`}
       className={cn(
         "min-h-[44px] justify-center gap-0.5 rounded-lg px-2 py-1.5 active:bg-secondary",
         stale && "opacity-75",
@@ -661,7 +665,7 @@ export function WarRoomRow({ item, now }: { item: CustomerWatchItem; now: string
     >
       <View className="flex-row items-center gap-2">
         <Text className="min-w-0 flex-1 text-sm font-t3-medium text-foreground" numberOfLines={1}>
-          {incident.title}
+          {title}
         </Text>
         <WarRoomStatusPill item={item} />
       </View>
@@ -932,6 +936,7 @@ function EmergencyCard({
   focused?: boolean;
 }) {
   const { task, environmentId } = entry;
+  const title = cleanEmergencyTitle(task.title);
   const navigation = useNavigation();
   const openChat = useOpenLinkedThread();
   const [sheet, setSheet] = useState(false);
@@ -954,7 +959,7 @@ function EmergencyCard({
             history ? "text-foreground-muted" : "text-foreground",
           )}
         >
-          {task.title}
+          {title}
         </Text>
         <View className="flex-row flex-wrap items-center gap-1.5">
           {history ? null : (
@@ -989,7 +994,7 @@ function EmergencyCard({
       <CardActions
         environmentId={environmentId}
         taskId={task.id}
-        title={task.title}
+        title={title}
         section={section}
         onOpenChat={chat ? () => openChat(chat) : undefined}
         onOpenFactory={() =>
@@ -1026,7 +1031,8 @@ function IncidentCard({
 }) {
   const { environmentId, incident } = entry;
   const { chat, fix, openChat, openFactory, openFix } = useIncidentLinks(entry);
-  const { status, title, recoveredAt } = incident;
+  const { status, recoveredAt } = incident;
+  const title = cleanEmergencyTitle(incident.title);
   const history = section === "resolved";
   return (
     <View

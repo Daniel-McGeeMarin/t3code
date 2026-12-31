@@ -3,16 +3,25 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   activeTurn,
+  cleanEmergencyTitle,
   deliveryPrLink,
   evictionAction,
+  findIncidentByRef,
+  findIncidentForTaskOrThread,
+  fleetAllIncidents,
+  incidentContextChatLinks,
+  incidentLivePhase,
   isReleasePaused,
   orderedTurns,
   releasePauseReason,
   remainingMs,
   starterTurnName,
+  taskEmergencyLivePhase,
   turnEndingName,
   turnsAlert,
+  turnThread,
   waitTargetName,
+  type FleetIncident,
 } from "@t3tools/client-runtime/state/factory-board";
 import { taskNeighbors } from "@t3tools/client-runtime/state/factory-agent-graph";
 import { taskStopKey } from "@t3tools/client-runtime/state/factory-overview";
@@ -62,7 +71,15 @@ import {
   type LocatedRun,
 } from "./factoryRun";
 import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
+import {
+  emergencySurface,
+  EmergencyPhasePill,
+  EmergencyRolePill,
+  IncidentCustomers,
+  IncidentFacts,
+} from "./IncidentParts";
 import { lineupCandidate, lineupState } from "./taskGraphFlow";
+import { useEmergencyThreadDisplay } from "./useEmergencyThreadTitle";
 import { useFactoryAction } from "./useFactoryAction";
 import { useFactoryLineup } from "./useFactoryRoster";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
@@ -699,6 +716,58 @@ export function FactoryTaskDetails(props: DetailsProps) {
   );
 }
 
+/** What the emergency behind a task looks like now, and the chats working it that are not open. */
+function EmergencyContext({
+  task,
+  environmentId,
+  incident,
+  chat,
+  onOpen,
+}: Pick<DetailsProps, "task" | "environmentId" | "chat" | "onOpen"> & {
+  incident: FleetIncident | undefined;
+}) {
+  const servers = useAtomValue(focusEnvironment.servers);
+  const badge = incident
+    ? incidentLivePhase(incident.incident)
+    : // The phase reads only fields a partial run may leave out.
+      taskEmergencyLivePhase(task);
+  const roleLabel = useEmergencyThreadDisplay(chat ?? null)?.roleLabel;
+  const lead = incident ? null : turnThread(task, environmentId);
+  const jumps = incident
+    ? incidentContextChatLinks(incident, chat, servers)
+    : lead && (!chat || scopedThreadKey(lead) !== scopedThreadKey(chat))
+      ? [{ kind: "lead" as const, label: "Lead Chat", ref: lead }]
+      : [];
+  const alarmState = incident ? incident.incident.alarmState : task.alarmState;
+  return (
+    <View className={cn("gap-1.5 px-3 py-2.5", emergencySurface(badge, alarmState === "firing"))}>
+      <View className="flex-row flex-wrap items-center gap-2">
+        <EmergencyPhasePill badge={badge} />
+        {roleLabel ? <EmergencyRolePill label={roleLabel} /> : null}
+        {incident ? <IncidentFacts hideCustomerCount incident={incident.incident} /> : null}
+      </View>
+      {incident && incident.incident.id !== task.id ? (
+        <Text numberOfLines={2} className="text-sm text-foreground">
+          {cleanEmergencyTitle(incident.incident.title)}
+        </Text>
+      ) : null}
+      {incident ? <IncidentCustomers incident={incident.incident} /> : null}
+      {jumps.length ? (
+        <View className="flex-row flex-wrap gap-x-2">
+          {jumps.map(({ kind, label, ref }) => (
+            <PillButton
+              key={kind}
+              label={label}
+              icon={kind === "lead" ? "bubble.left" : "hammer"}
+              onPress={() => onOpen(ref)}
+            />
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 /** The few things a person does to a task from its chat, in one row under its name. */
 function QuickActions({
   task,
@@ -710,11 +779,14 @@ function QuickActions({
   busy,
   submit,
   onOpenFactory,
+  onOpenRoom,
 }: Pick<DetailsProps, "task" | "environmentId" | "readOnly" | "busy" | "submit"> & {
   node: Task | undefined;
   owner: string | null;
   primaryOwner: string | undefined;
   onOpenFactory: () => void;
+  /** Set only for a task working an emergency. */
+  onOpenRoom: (() => void) | undefined;
 }) {
   const { roster, add, remove } = useFactoryLineup(environmentId);
   const seat =
@@ -729,6 +801,9 @@ function QuickActions({
     task.state !== "trashed";
   return (
     <View className="flex-row flex-wrap gap-x-2">
+      {onOpenRoom ? (
+        <PillButton label="War Room" icon="exclamationmark.shield" onPress={onOpenRoom} />
+      ) : null}
       {seat ? (
         <PillButton
           label={
@@ -799,6 +874,7 @@ export function FactoryTaskSheet({
   const navigation = useNavigation();
   const open = useOpenLinkedThread();
   const action = useFactoryAction(environmentId);
+  const servers = useAtomValue(focusEnvironment.servers);
   const needsDetail = needsRunDetail(summary);
   const query = useEnvironmentQuery(
     needsDetail
@@ -813,6 +889,14 @@ export function FactoryTaskSheet({
   const owner = node && index ? teammate(node, index) : null;
   const blockers = node && index ? openBlockers(node, index) : [];
   const readOnly = action.readOnly || (needsDetail && !detail);
+  const incident = chat
+    ? findIncidentForTaskOrThread(servers, task.id, chat)
+    : findIncidentByRef(fleetAllIncidents(servers), task.id);
+  const emergency = !!incident || task.isEmergency === true;
+  const openThread = (ref: ScopedThreadRef) => {
+    onClose();
+    (onOpen ?? open)(ref);
+  };
   const openFactory = (nodeId: string) => {
     onClose();
     navigation.navigate("TaskGraph", { environmentId, nodeId, explicit: true });
@@ -826,7 +910,7 @@ export function FactoryTaskSheet({
       >
         <View className="gap-1.5 px-1">
           <Text selectable className="text-lg leading-6 font-t3-bold">
-            {task.title}
+            {emergency ? cleanEmergencyTitle(task.title) : task.title}
           </Text>
           <QuickActions
             task={task}
@@ -838,8 +922,27 @@ export function FactoryTaskSheet({
             busy={action.busy}
             submit={action.submit}
             onOpenFactory={() => openFactory(task.id)}
+            onOpenRoom={
+              emergency
+                ? () => {
+                    onClose();
+                    navigation.navigate("CustomerWatch", {
+                      incidentId: incident?.incident.id ?? task.id,
+                    });
+                  }
+                : undefined
+            }
           />
         </View>
+        {emergency ? (
+          <EmergencyContext
+            task={task}
+            environmentId={environmentId}
+            incident={incident}
+            chat={chat}
+            onOpen={openThread}
+          />
+        ) : null}
         <FactoryTaskDetails
           busy={action.busy}
           readOnly={readOnly}
@@ -870,10 +973,7 @@ export function FactoryTaskSheet({
             else if (needsDetail) query.refresh();
             return true;
           }}
-          onOpen={(ref) => {
-            onClose();
-            (onOpen ?? open)(ref);
-          }}
+          onOpen={openThread}
         />
         {query.isPending && !detail ? (
           <Text className="px-1 text-sm text-foreground-muted">{gt`Loading turns…`}</Text>

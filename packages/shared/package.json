@@ -221,6 +221,7 @@
     "./factorySearch": "./src/factorySearch.ts",
     "./factoryBlocked": "./src/factoryBlocked.ts",
     "./factoryRoster": "./src/factoryRoster.ts",
+    "./emergencyTitle": "./src/emergencyTitle.ts",
     "./sha256": "./src/sha256.ts",
     "./taskLinks": "./src/taskLinks.ts"
   },

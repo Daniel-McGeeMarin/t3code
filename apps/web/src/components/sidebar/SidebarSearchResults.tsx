@@ -1,12 +1,15 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { threadKey as emergencyThreadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
+import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
 import { ArrowUpLeftIcon } from "lucide-react";
 import type { ComponentProps, RefObject } from "react";
 import { createStore, useStore } from "zustand";
 
 import { cn } from "~/lib/utils";
+import { emergencyThreadDisplaysAtom } from "../../state/focus";
 import { textDirection } from "../../textDirection";
 import { SidebarMenuButton } from "../ui/sidebar";
 import { SidebarSearchResultRow } from "./SidebarThreadRow";
@@ -124,6 +127,7 @@ export function SidebarThreadSearchResults({
 }) {
   const gt = useGT();
   const highlight = useStore(props.highlight);
+  const emergencyDisplays = useAtomValue(emergencyThreadDisplaysAtom);
   const activeIndex = activeSearchResultIndex(props.resultKeys, highlight.key, false);
   const scrollIntoView = highlight.scrollIntoView || highlight.key === props.lostHighlightKey;
   return (
@@ -135,7 +139,8 @@ export function SidebarThreadSearchResults({
       className="flex flex-col gap-px"
     >
       {props.results.map((thread, index) => {
-        const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+        const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+        const threadKey = scopedThreadKey(threadRef);
         const projectKey = `${thread.environmentId}:${thread.projectId}`;
         const isHighlighted = activeIndex === index;
         const searchMatch =
@@ -151,6 +156,9 @@ export function SidebarThreadSearchResults({
             key={threadKey}
             isSettled={props.settledThreadKeys.has(threadKey)}
             thread={thread}
+            emergencyTitle={
+              emergencyDisplays.get(emergencyThreadKey(threadRef))?.sidebarTitle || undefined
+            }
             project={props.projectByKey.get(projectKey) ?? null}
             projectIconFallbacks={props.projectIconFallbacksByKey.get(projectKey)}
             projectDisplayName={props.projectDisplayNameByKey.get(projectKey) ?? null}

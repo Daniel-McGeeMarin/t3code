@@ -207,9 +207,16 @@ const emergency = {
   sleepReason: null,
   humanQuestion: null,
   humanRecommended: null,
-  turnsTotal: 0,
+  turnsTotal: 1,
   turnsWarning: false,
   nonMergeStreak: 0,
+  activeAgent: {
+    threadId: threads[5]!.id,
+    environmentId,
+    turnId: "response",
+    turnSeq: 1,
+    role: "emergency",
+  },
 } as const satisfies FactoryBoard["emergencies"][number];
 
 const feed = (
@@ -241,6 +248,7 @@ function incidentServer(initial: UnifiedIncidentFeed | null) {
     },
   };
   const state = {
+    graph: graph.state,
     feed: initial,
     feedStatus: 200,
     lookup: null as UnifiedIncidentFeed | null,
@@ -283,12 +291,15 @@ const text = (app: App, selector: string) =>
 const vital = (app: App, id: string) =>
   app.container.querySelector<HTMLElement>(`[data-vital="${id}"]`)!;
 
-it("opens a folded HUD emergency on its parent incident with live vitals and a ticking outage", async () => {
+it("opens a folded HUD emergency's chat, and its parent incident with live vitals and a ticking outage", async () => {
   const { state, focusApi } = incidentServer(feed([stalled, recovered]));
   await using app = await openFocus(268, { focusApi });
-  const origin = app.router.state.location.pathname;
   refresh();
-  await button(/^Emergency: Folded signal 6/).click();
+  // The card is the way to its chat. The War Room is the button beside it.
+  await button("Emergency: Folded signal 6. Open lead chat").click();
+  const origin = `/${environmentId}/${threads[5]!.id}`;
+  await vi.waitFor(() => expect(app.router.state.location.pathname).toBe(origin));
+  await button("Open War Room").click();
   await vi.waitFor(() =>
     expect(app.container.querySelector("[data-unified-incident]")).toHaveAttribute(
       "data-unified-incident",
@@ -367,6 +378,7 @@ it("draws who is on the incident and opens each chat and pull request", async ()
   await visit("Open folded chat: Folded signal 0", threads[4]!.id);
   await visit("Open Post-hoc audit chat: Audit the pickup index", threads[6]!.id);
   await visit("Jump to Active Fix Chat", threads[3]!.id);
+  await visit("Open Lead Chat", threads[2]!.id);
 
   await openRoom(app);
   await expect.element(page.getByRole("link", { name: "PR #748" })).toHaveAttribute("href", prUrl);
@@ -402,6 +414,7 @@ it("draws who is on the incident and opens each chat and pull request", async ()
   refresh();
   await vi.waitFor(() => expect(nodes()).toEqual(["commander"]));
   await expect.element(page.getByRole("link", { name: "PR #748" })).toBeVisible();
+  await expect.element(button("Open Lead Chat")).not.toBeInTheDocument();
 
   // A chat that has not started says so instead of going nowhere.
   state.feed = feed([
@@ -418,6 +431,74 @@ it("draws who is on the incident and opens each chat and pull request", async ()
   await expect
     .element(button("Incident commander: Waiting for an agent. No chat yet"))
     .toHaveAttribute("aria-disabled", "true");
+});
+
+it("strips pager noise from every title in Incident Command and the War Room", async () => {
+  const noisy = (title: string) => `Production incident: ${title} (pickup_stall)`;
+  const { coordination } = stalled;
+  const { state, focusApi } = incidentServer(
+    feed([
+      {
+        ...stalled,
+        title: noisy(stalled.title),
+        coordination: {
+          ...coordination,
+          commander: { ...coordination.commander, title: noisy(stalled.title) },
+          supporting: [{ ...folded[0]!, title: noisy("Folded signal 0") }],
+          fixes: [
+            {
+              ...fix,
+              title: noisy(fix.title),
+              audit: { ...fix.audit!, title: noisy("Audit the pickup index") },
+            },
+          ],
+        },
+      },
+      { ...recovered, title: noisy(recovered.title) },
+    ]),
+  );
+  await using app = await openFocus(208, { focusApi });
+  await openRoom(app);
+  const labels = (root: Element) =>
+    [root, ...root.querySelectorAll("[aria-label]")].map((node) => node.getAttribute("aria-label"));
+  const expectClean = (root: Element) =>
+    expect(`${root.textContent} ${labels(root).join(" ")}`).not.toMatch(
+      /Production incident|pickup_stall/,
+    );
+
+  await button("All incidents (2)").click();
+  const command = page.getByRole("region", { name: "Incident command" });
+  await expect
+    .element(command.getByRole("article", { name: stalled.title, exact: true }))
+    .toBeVisible();
+  for (const name of [
+    `${stalled.title}, stalled`,
+    `Open Incident commander chat: ${stalled.title}`,
+    `Open Active fix chat: ${fix.title}`,
+    "Open Post-hoc audit chat: Audit the pickup index",
+    "Open folded chat: Folded signal 0",
+  ])
+    await expect.element(command.getByRole("button", { name, exact: true })).toBeVisible();
+  // The detector names in the customer table are data, so only the titles' surfaces are checked.
+  for (const surface of ["nav", "article header", "[data-incident-graph]"])
+    expectClean(command.element().querySelector(surface)!);
+
+  // A Factory without unified incidents lists its emergency tasks instead.
+  state.feed = null;
+  const { board } = state.graph.board;
+  state.graph.board = {
+    ...state.graph.board,
+    board: { ...board!, emergencies: [{ ...emergency, title: noisy(emergency.title) }] },
+  };
+  await openRoom(app);
+  const room = page.getByRole("region", { name: "Emergency command center" });
+  await expect
+    .element(room.getByRole("article", { name: emergency.title, exact: true }))
+    .toBeVisible();
+  await expect
+    .element(room.getByRole("button", { name: `Open chat for ${emergency.title}`, exact: true }))
+    .toBeVisible();
+  expectClean(room.element());
 });
 
 it("shows alarm and HUD presses at once, keeps accepted ones and returns rejected ones", async () => {

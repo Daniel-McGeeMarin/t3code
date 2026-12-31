@@ -7,6 +7,7 @@ import {
   type FactoryBoard,
   type FactoryIncident,
   type FactoryLineupHistoryItem,
+  type FactoryOpsStrip,
   type FactoryTurn,
 } from "@t3tools/contracts/factory";
 import { DEFAULT_KEYBINDINGS, compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
@@ -2282,99 +2283,172 @@ it("counts each ringing chat once across Factory emergencies and standalone ring
   await expect.element(button("1 Emergency Contained")).toBeVisible();
 });
 
-it("keeps an outage on one card, and a link to an absorbed fire opens its owner", async () => {
-  const { focusApi, state } = graphApi();
-  const absorbed = threads[3]!;
-  const fire = {
-    taskId: "absorbed",
-    title: "eu-west queue is stuck",
-    state: "running",
-    active: true,
-    threadId: absorbed.id,
-    model: null,
-    startedAt: focusTime,
-    endedAt: null,
-  } as const;
-  const outage: FactoryIncident = {
-    id: "outage",
-    title: "Runners stopped taking jobs",
-    incidentKey: "runners",
-    generation: 1,
-    platform: true,
-    status: "stalled",
-    stage: "deploying",
-    openedAt: focusTime,
-    startedAt: focusTime,
-    containedAt: null,
-    recoveredAt: null,
-    downtimeSeconds: 0,
-    alarmState: "none",
-    ringAt: null,
-    emergencyDismissedAt: null,
-    regions: [],
-    alertCount: 24,
-    affectedCustomers: Array.from({ length: 8 }, (_, index) => ({
-      customer: `customer-${index}`,
-      status: "stalled" as const,
-      alertCount: 3,
-      firstSeenAt: focusTime,
-      lastSeenAt: focusTime,
-      detectors: [],
-    })),
-    coordination: {
-      commander: { ...fire, taskId: "outage", threadId: ThreadId.make("commander") },
-      supporting: [fire],
-      fixes: [
-        {
-          ...fire,
-          taskId: "fix",
-          title: "Restart the stuck queue consumers",
-          threadId: ThreadId.make("fix"),
-          stage: "deploying",
-          sev1FastPath: true,
-          review: "post_hoc",
-          delivery: { phase: "rolling_prod", prNumber: 481 },
-          audit: null,
-        },
-      ],
-      activeFixTaskId: "fix",
-      edges: [],
-    },
-  };
-  const publish = (incidents: readonly FactoryIncident[]) => {
-    state.board = {
-      ...data(),
-      // The older task list still names the absorbed fire. The feed alone decides what shows.
-      board: emergencyBoard,
-      incidentFeed: {
-        serverTime: focusTime,
-        production: {
-          status: "stalled",
-          observedAt: focusTime,
-          runningVms: null,
-          queuedJobs: null,
-          oldestQueueWaitSeconds: null,
-          stalledRegions: [],
-          slowQueries: [],
-          replicas: [],
-          stale: false,
-          converged: null,
-        },
-        incidents,
+const lead = threads[2]!;
+const absorbed = threads[3]!;
+const repair = threads[5]!;
+const fire = {
+  taskId: "absorbed",
+  title: "eu-west queue is stuck",
+  state: "running",
+  active: true,
+  threadId: absorbed.id,
+  model: null,
+  startedAt: focusTime,
+  endedAt: null,
+} as const;
+const outage: FactoryIncident = {
+  id: "outage",
+  title: "Runners stopped taking jobs",
+  incidentKey: "runners",
+  generation: 1,
+  platform: true,
+  status: "stalled",
+  stage: "deploying",
+  openedAt: focusTime,
+  startedAt: focusTime,
+  containedAt: null,
+  recoveredAt: null,
+  downtimeSeconds: 0,
+  alarmState: "none",
+  ringAt: null,
+  emergencyDismissedAt: null,
+  regions: [],
+  alertCount: 24,
+  affectedCustomers: Array.from({ length: 8 }, (_, index) => ({
+    customer: `customer-${index}`,
+    status: "stalled" as const,
+    alertCount: 3,
+    firstSeenAt: focusTime,
+    lastSeenAt: focusTime,
+    detectors: [],
+  })),
+  coordination: {
+    commander: { ...fire, taskId: "outage", threadId: lead.id },
+    supporting: [fire],
+    fixes: [
+      {
+        ...fire,
+        taskId: "fix",
+        title: "Restart the stuck queue consumers",
+        threadId: repair.id,
+        stage: "deploying",
+        sev1FastPath: true,
+        review: "post_hoc",
+        delivery: { phase: "rolling_prod", prNumber: 481 },
+        audit: null,
       },
-    };
+    ],
+    activeFixTaskId: "fix",
+    edges: [],
+  },
+};
+const incidentStrip = (incidents: readonly FactoryIncident[]): FactoryOpsStrip => ({
+  ...data(),
+  // The older task list still names the absorbed fire. The feed alone decides what shows.
+  board: emergencyBoard,
+  taskLinks: [
+    { nodeId: "outage", threadId: lead.id, domain: "factory", mode: "ship", phase: "working" },
+    { nodeId: "fix", threadId: repair.id, domain: "factory", mode: "ship", phase: "working" },
+  ],
+  incidentFeed: {
+    serverTime: focusTime,
+    production: {
+      status: "stalled",
+      observedAt: focusTime,
+      runningVms: null,
+      queuedJobs: null,
+      oldestQueueWaitSeconds: null,
+      stalledRegions: [],
+      slowQueries: [],
+      replicas: [],
+      stale: false,
+      converged: null,
+    },
+    incidents,
+  },
+});
+
+it("keeps an outage on one card that opens each of its chats, and a link to an absorbed fire opens its owner", async () => {
+  const { focusApi, state } = graphApi();
+  const publish = (incidents: readonly FactoryIncident[]) => {
+    state.board = incidentStrip(incidents);
     refresh();
   };
-  await using screen = await openFocus(268, { focusApi });
+  await using screen = await openFocus(208, { focusApi });
+  await page.viewport(1600, 970);
   publish([outage]);
   publishThreadRing(absorbed.id, { triggeredAt: focusTime, reason: "Confirm the restart" });
   const hud = page.getByRole("region", { name: "Factory alerts" });
   await expect.element(hud.getByRole("button", { name: /1 Emergency.*Ringing/ })).toBeVisible();
   const card = hud.getByRole("listitem");
   await expect.element(card.getByText("Confirm the restart")).toBeVisible();
-  for (const text of ["Stalled", "8 customers", "24 alerts", "Fix · Deploying", "#481"])
+  for (const text of [
+    "Hotfixing",
+    "customer-0, customer-1",
+    "+6",
+    "24 alerts",
+    "Lead Commander",
+    "Active Fix · Deploying",
+    "#481",
+  ])
     await expect.element(card.getByText(text)).toBeVisible();
   expect(hud.element().querySelectorAll("li")).toHaveLength(1);
+  // The narrowest sidebar still fits the phase, the names and all three actions.
+  expect(card.element().scrollWidth).toBeLessThanOrEqual(card.element().clientWidth + 1);
+
+  const onChat = (id: ThreadId) =>
+    vi.waitFor(() => expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${id}`));
+  await card.getByRole("button", { name: /^Active Fix · Deploying: #481/ }).click();
+  await onChat(repair.id);
+  await card
+    .getByRole("button", { name: `Emergency: ${outage.title}. Open lead chat`, exact: true })
+    .click();
+  await onChat(lead.id);
+
+  // Only the incident feed names the absorbed chat, and it still leads to both the lead and the fix.
+  const context = page.getByRole("region", { name: "Emergency", exact: true });
+  await card.getByRole("button", { name: /Confirm the restart/ }).click();
+  await onChat(absorbed.id);
+  await expect
+    .element(context.getByRole("button", { name: "Active Fix · Deploying" }))
+    .toBeVisible();
+  await context.getByRole("button", { name: "Lead Chat" }).click();
+  await onChat(lead.id);
+
+  // The task card carries the same outage in every design, and swaps between lead and fix.
+  for (const factoryUiVariant of ["hybrid", "opus", "astra"] as const) {
+    void updateClientSettings({ factoryUiVariant });
+    await context.getByRole("button", { name: "Active Fix · Deploying" }).click();
+    await onChat(repair.id);
+    await expect.element(context.getByText("Hotfixing")).toBeVisible();
+    await context.getByRole("button", { name: "Lead Chat" }).click();
+    await onChat(lead.id);
+  }
+  await context.getByRole("button", { name: "War Room" }).click();
+  const inRoom = () =>
+    vi.waitFor(() =>
+      expect(screen.router.state.location).toMatchObject({
+        pathname: "/customer-watch",
+        search: { incident: "outage" },
+      }),
+    );
+  await inRoom();
+  await card.getByRole("button", { name: /Open lead chat$/ }).click();
+  await onChat(lead.id);
+  await card.getByRole("button", { name: "Open War Room", exact: true }).click();
+  await inRoom();
+
+  // A lead shipping its own fix has one chat, so the card keeps the stage and PR without a second row.
+  const [fix] = outage.coordination.fixes;
+  publish([
+    {
+      ...outage,
+      coordination: { ...outage.coordination, fixes: [{ ...fix!, threadId: lead.id }] },
+    },
+  ]);
+  await expect.element(card.getByText("Hotfix · Deploying #481")).toBeVisible();
+  await expect.element(card.getByRole("button", { name: /^Active Fix/ })).not.toBeInTheDocument();
+  publish([outage]);
   await card.getByRole("button", { name: "Mitigated / Dismiss" }).click();
   await vi.waitFor(() =>
     expect(state.actions).toEqual([
@@ -2399,6 +2473,237 @@ it("keeps an outage on one card, and a link to an absorbed fire opens its owner"
   await expect.element(owner).toHaveAttribute("data-selected");
   await expect.element(owner.getByText("Down 12:34")).toBeVisible();
   expect(room.element().querySelectorAll("article")).toHaveLength(2);
+});
+
+it("names the agent on screen by its role, and keeps it marked under Emergency when folded, collapsed or dismissed", async () => {
+  const { focusApi, state } = graphApi();
+  const title = "Queue pickup stalled";
+  const raw = `Production incident: ${title} (pickup_stall)`;
+  const stalled: FactoryIncident = { ...outage, title: raw };
+  const { threadId: _noChat, ...queued } = fire;
+  const other: FactoryIncident = {
+    ...outage,
+    id: "other",
+    title: "Slow cold starts",
+    incidentKey: "cold",
+    coordination: {
+      commander: { ...queued, taskId: "other" },
+      supporting: [],
+      fixes: [],
+      activeFixTaskId: null,
+      edges: [],
+    },
+  };
+  const publish = (incidents: readonly FactoryIncident[]) => {
+    state.board = incidentStrip(incidents);
+    refresh();
+  };
+  // The chats keep the titles they were opened with, which share no word with the live ones.
+  const stored = new Map([
+    [lead.id, "Raw pager alert alpha"],
+    [repair.id, "Raw pager alert beta"],
+  ]);
+  await using screen = await openFocus(
+    268,
+    { focusApi },
+    threads.map((thread) => ({ ...thread, title: stored.get(thread.id) ?? thread.title })),
+  );
+  publish([stalled, other]);
+  const hud = page.getByRole("region", { name: "Factory alerts" });
+  const group = hud.getByRole("button", { name: /^2 Emergencies/ });
+  await expect.element(group).toHaveAttribute("aria-expanded", "false");
+
+  const header = page.getByRole("navigation", { name: "Thread breadcrumb" });
+  const openAgent = async (id: ThreadId, chatTitle: string, role: string, row: string) => {
+    await screen.router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId, threadId: id },
+    });
+    await expect
+      .element(header.getByRole("button", { name: `Thread actions for ${chatTitle}`, exact: true }))
+      .toBeVisible();
+    await expect.element(header.getByText(role, { exact: true })).toBeVisible();
+    await vi.waitFor(() =>
+      expect(
+        [
+          ...hud.element().querySelectorAll('[data-emergency-active="true"][aria-current="page"]'),
+        ].map((active) => active.getAttribute("aria-label")),
+      ).toEqual([row]),
+    );
+  };
+  const leadRow = `Emergency: ${title}. Open lead chat`;
+  await openAgent(lead.id, title, "Lead Commander", leadRow);
+  await expect.element(group).toHaveAttribute("aria-expanded", "true");
+  await openAgent(
+    repair.id,
+    "Restart the stuck queue consumers",
+    "Active Fix",
+    "Active Fix · Deploying: #481 Restart the stuck queue consumers. Open chat",
+  );
+
+  // A collapse lasts while its chat stays open. The next emergency chat opens the group again.
+  await group.click();
+  await expect.element(group).toHaveAttribute("aria-expanded", "false");
+  const relatedRow = `Related Fire: ${fire.title}. Open chat`;
+  await openAgent(absorbed.id, fire.title, "Related Fire", relatedRow);
+  await expect.element(group).toHaveAttribute("aria-expanded", "true");
+
+  // So does coming back to the same emergency chat by way of an ordinary one.
+  await group.click();
+  await expect.element(group).toHaveAttribute("aria-expanded", "false");
+  await screen.router.navigate({
+    to: "/$environmentId/$threadId",
+    params: { environmentId, threadId },
+  });
+  await expect
+    .element(header.getByRole("button", { name: `Thread actions for ${threads[0]!.title}` }))
+    .toBeVisible();
+  await expect.element(group).toHaveAttribute("aria-expanded", "false");
+  await openAgent(absorbed.id, fire.title, "Related Fire", relatedRow);
+  await expect.element(group).toHaveAttribute("aria-expanded", "true");
+
+  // Search finds a chat by the name and role its row shows, and still by the stored title.
+  const search = page.getByRole("combobox", { name: "Search threads" });
+  const leadOption = page.getByRole("option", { name: new RegExp(`^Lead Commander · ${title}`) });
+  const fixOption = page.getByRole("option", {
+    name: /^Active Fix · Restart the stuck queue consumers/,
+  });
+  await search.fill("Queue pickup");
+  await expect.element(leadOption).toBeVisible();
+  await search.fill("Active Fix");
+  await expect.element(fixOption).toBeVisible();
+  await expect.element(leadOption).not.toBeInTheDocument();
+  await search.fill("pager alert alpha");
+  await expect.element(leadOption).toBeVisible();
+  await page.getByRole("button", { name: "Clear thread search" }).click();
+
+  // Dismissing the outage leaves the card up for the open chat, with the way back in its corner.
+  publish([{ ...stalled, emergencyDismissedAt: focusTime }]);
+  await expect.element(hud.getByRole("button", { name: /^1 Emergency.*Dismissed/ })).toBeVisible();
+  await expect.element(hud.getByRole("button", { name: relatedRow })).toBeVisible();
+  await expect
+    .element(hud.getByRole("button", { name: "Mitigated / Dismiss" }))
+    .not.toBeInTheDocument();
+  await hud.getByRole("button", { name: "Pin to HUD" }).click();
+  await vi.waitFor(() =>
+    expect(state.actions).toEqual([
+      { environmentId, action: "dismiss_emergency", taskId: "outage", dismissed: false },
+    ]),
+  );
+  await screen.router.navigate({
+    to: "/$environmentId/$threadId",
+    params: { environmentId, threadId },
+  });
+  await expect.element(hud).not.toBeInTheDocument();
+});
+
+it("keeps an earlier turn of a task-only emergency marked under its card, in view and once dismissed", async () => {
+  const { focusApi, state } = graphApi();
+  const title = "Queue pickup stalled";
+  const response: FactoryTurn = {
+    id: "response",
+    taskId: "stalled",
+    turnSeq: 1,
+    role: "emergency",
+    state: "ended",
+    ending: "handoff",
+    environmentId,
+    threadId: lead.id,
+    reuseThread: false,
+    threadBookmarkMsgId: null,
+    brief: null,
+    triggeredBy: null,
+    startedAt: null,
+    endedAt: null,
+  };
+  const task: FactoryBoard["emergencies"][number] = {
+    ...emergencyBoard.emergencies[0]!,
+    id: "stalled",
+    title: `Production incident: ${title} (pickup_stall)`,
+    incidentKey: "pickup",
+    turnsTotal: 2,
+    turns: [
+      response,
+      {
+        ...response,
+        id: "repair",
+        turnSeq: 2,
+        role: "repair",
+        state: "active",
+        ending: null,
+        threadId: repair.id,
+      },
+    ],
+    activeAgent: {
+      environmentId,
+      threadId: repair.id,
+      turnId: "repair",
+      turnSeq: 2,
+      role: "repair",
+    },
+  };
+  // Enough other emergencies that this one starts below the fold of the list.
+  const others = Array.from({ length: 8 }, (_, index) => ({
+    ...emergencyBoard.emergencies[0]!,
+    id: `other-${index}`,
+    title: `Slow cold starts ${index}`,
+    incidentKey: `cold-${index}`,
+  }));
+  state.board = { ...data(), board: { ...emergencyBoard, emergencies: [...others, task] } };
+  await using screen = await openFocus(208, { focusApi });
+  refresh();
+  const hud = page.getByRole("region", { name: "Factory alerts" });
+  const primary = hud.getByRole("button", { name: `Emergency: ${title}. Open active fix chat` });
+  const earlier = hud.getByRole("button", {
+    name: `Lead Commander · Turn 1: ${title}. Open chat`,
+  });
+  const onChat = (id: ThreadId) =>
+    vi.waitFor(() => expect(screen.router.state.location.pathname).toBe(`/${environmentId}/${id}`));
+  const openEarlier = () =>
+    screen.router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId, threadId: lead.id },
+    });
+  const active = () => [...hud.element().querySelectorAll('[data-emergency-active="true"]')];
+
+  await expect.element(hud.getByRole("button", { name: /^9 Emergencies/ })).toBeVisible();
+  await openEarlier();
+  await expect.element(earlier).toHaveAttribute("aria-current", "page");
+  await expect.element(earlier).toBeInViewport();
+  await expect.element(primary).not.toHaveAttribute("aria-current");
+  expect(active()).toEqual([earlier.element()]);
+  expect(earlier.element().closest("[data-emergency]")).toBe(
+    primary.element().closest("[data-emergency]"),
+  );
+
+  // The card opens the current turn. The earlier turn's row opens its own chat.
+  await earlier.click();
+  await onChat(lead.id);
+  await primary.click();
+  await onChat(repair.id);
+  await expect.element(primary).toHaveAttribute("aria-current", "page");
+  await expect.element(earlier).not.toBeInTheDocument();
+  expect(active()).toEqual([primary.element()]);
+
+  // Dismissed, the task is only among the running ones, and the open chat keeps its card.
+  state.board = {
+    ...data(),
+    board: {
+      ...emergencyBoard,
+      emergencies: [],
+      running: [{ ...task, emergencyDismissedAt: focusTime }],
+    },
+  };
+  refresh();
+  await openEarlier();
+  await expect.element(hud.getByRole("button", { name: /^1 Emergency.*Dismissed/ })).toBeVisible();
+  await expect.element(earlier).toHaveAttribute("aria-current", "page");
+  await hud.getByRole("button", { name: "Pin to HUD" }).click();
+  await vi.waitFor(() =>
+    expect(state.actions).toEqual([
+      { environmentId, action: "dismiss_emergency", taskId: "stalled", dismissed: false },
+    ]),
+  );
 });
 
 it("opens and silences a ringing chat from Emergencies without a Factory", async () => {

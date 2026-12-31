@@ -1,7 +1,11 @@
 import { createFocusEnvironmentAtoms } from "@t3tools/client-runtime/state/factory";
-import { preferredGraphEnvironment } from "@t3tools/client-runtime/state/focus";
+import { buildEmergencyThreadDisplayIndex } from "@t3tools/client-runtime/state/factory-board";
+import {
+  createFactoryTasksAtom,
+  preferredGraphEnvironment,
+} from "@t3tools/client-runtime/state/focus";
 import { createTaskLinkAtoms } from "@t3tools/client-runtime/state/taskLinks";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import { threadFamilies } from "./threads";
@@ -31,5 +35,15 @@ export const defaultGraphEnvironmentAtom = Atom.make((get) =>
     get(environmentServerConfigsAtom),
   ),
 );
+
+export const factoryTasksAtom = createFactoryTasksAtom(
+  focusEnvironment,
+  defaultGraphEnvironmentAtom,
+);
+
+/** What to call every chat working an emergency, by `threadKey`. One pass per update serves all rows. */
+export const emergencyThreadDisplaysAtom = Atom.make((get) =>
+  buildEmergencyThreadDisplayIndex(get(focusEnvironment.servers), get(factoryTasksAtom)),
+).pipe(Atom.withLabel("web-emergency-thread-displays"));
 
 export const taskLinks = createTaskLinkAtoms(focusEnvironment, defaultGraphEnvironmentAtom);

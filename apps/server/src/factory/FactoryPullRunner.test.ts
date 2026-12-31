@@ -708,6 +708,9 @@ it.effect("publishes the new lease and ship permission before each reused turn d
       factory,
       (cmd) =>
         Effect.gen(function* () {
+          if (cmd.type === "thread.metadata.update" && cmd.threadId === threadId) {
+            return { sequence: environments.length, storedEvents: [] };
+          }
           if (cmd.type !== "message.dispatch" || cmd.threadId !== threadId)
             return yield* Effect.die("Expected a turn on the same thread");
           const current = (yield* factory.binding(threadId).pipe(Effect.orDie))!;
@@ -1662,6 +1665,12 @@ it.effect(
       expect(launched).toHaveLength(1);
       expect(commands).toMatchObject([
         {
+          type: "thread.metadata.update",
+          threadId: old.thread_id,
+          commandId: "factory:turn:turn-new:3:title",
+          title: "Restore build",
+        },
+        {
           type: "message.dispatch",
           threadId: old.thread_id,
           messageId: "factory:turn:turn-new:3",
@@ -2504,5 +2513,59 @@ it.effect(
         PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
       );
       expect(rawThreadCitationPrompt).toContain("Keep raw thread citation bounded.");
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "syncs cleaned emergency titles on reused turns while preserving ordinary task thread titles",
+  () =>
+    Effect.gen(function* () {
+      const { runner, control, commands, launched, factory } = yield* setup;
+      yield* runner.tick();
+      const first = (yield* factory.binding(launched[0]!.thread_id))!;
+      yield* factory.endTurn(first, { ending: "sleep", duration_seconds: 30 });
+      const prior = {
+        ...(yield* Authority.readClaim(first)).turn,
+        thread_id: first.thread_id,
+        environment_id: environmentId,
+      };
+      // Ordinary execute reuse must NOT overwrite the existing thread title.
+      control.claim.prior_turns = [prior];
+      control.claim.reuse_thread = true;
+      control.claim.turn.role = "execute";
+      control.claim.attempt_num = 3;
+      control.claimLeaseId = "ordinary-reuse";
+      control.claim.task = { ...lease.task, title: "Updated ordinary task title" };
+      yield* runner.tick();
+      expect(commands).toMatchObject([
+        {
+          type: "message.dispatch",
+          threadId: first.thread_id,
+        },
+      ]);
+
+      // Emergency reuse syncs the cleaned plain-English title when stale.
+      const second = (yield* factory.binding(first.thread_id))!;
+      yield* factory.endTurn(second, { ending: "sleep", duration_seconds: 30 });
+      commands.length = 0;
+      control.claim.turn.role = "emergency";
+      control.claim.attempt_num = 4;
+      control.claimLeaseId = "emergency-reuse";
+      control.claim.task = {
+        ...lease.task,
+        title: "Production incident: Queue pickup stalled (pickup_stall)",
+      };
+      yield* runner.tick();
+      expect(commands).toMatchObject([
+        {
+          type: "thread.metadata.update",
+          threadId: first.thread_id,
+          title: "Queue pickup stalled",
+        },
+        {
+          type: "message.dispatch",
+          threadId: first.thread_id,
+        },
+      ]);
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

@@ -2,9 +2,11 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   activeTurn,
+  incidentChatForThread,
   taskStateName,
   taskTurnLabel,
   waitLabel,
+  type FleetIncident,
 } from "@t3tools/client-runtime/state/factory-board";
 import { orderServersForSharedTasks, type FocusServer } from "@t3tools/client-runtime/state/focus";
 import { dependencyWaitLabel } from "@t3tools/client-runtime/state/task-graph";
@@ -85,6 +87,31 @@ export function currentChat(task: FactoryRun, fallback: EnvironmentId): ScopedTh
 export interface LocatedRun {
   readonly environmentId: EnvironmentId;
   readonly task: FactoryRun;
+}
+
+/** The run behind a chat an incident feed lists before any board indexes its task. */
+export function incidentRun(
+  entry: FleetIncident,
+  thread: ScopedThreadRef,
+  taskId: string | undefined,
+): LocatedRun {
+  const { commander, supporting, fixes } = entry.incident.coordination;
+  const chat =
+    incidentChatForThread(entry, thread) ??
+    // A chat found by its task link must not stand in for the lead: the sheet acts on this task.
+    [commander, ...fixes.flatMap((fix) => [fix, fix.audit]), ...supporting].find(
+      (candidate) => candidate?.taskId === taskId,
+    ) ??
+    commander;
+  return {
+    environmentId: entry.environmentId,
+    task: {
+      id: chat.taskId,
+      title: chat.title,
+      state: chat.state,
+      isEmergency: true,
+    },
+  };
 }
 
 /** Index the shared board once. The open page also includes unstarted and finished tasks. */

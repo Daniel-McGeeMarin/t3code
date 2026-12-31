@@ -1,3 +1,4 @@
+import type { FocusServer } from "@t3tools/client-runtime/state/focus";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
@@ -25,15 +26,114 @@ vi.mock(import("~/hooks/useThreadActionMenu"), () => ({
   }),
 }));
 
+// One outage whose lead and fix chats still carry the titles they were opened with.
+vi.mock(import("../../state/focus"), async (importOriginal) => {
+  const actual = await importOriginal();
+  const { Atom } = await import("effect/reactivity");
+  const schemas = await import("@t3tools/contracts/baseSchemas");
+  const environmentId = schemas.EnvironmentId.make("environment");
+  const at = "2026-12-14T10:23:15.000Z";
+  const fresh = { status: "fresh", asOf: at } as const;
+  const chat = (id: string, title: string) => ({
+    taskId: id,
+    title,
+    state: "running" as const,
+    active: true,
+    threadId: schemas.ThreadId.make(id),
+    model: null,
+    startedAt: at,
+    endedAt: null,
+  });
+  const server: FocusServer = {
+    environmentId,
+    status: "live",
+    board: {
+      environmentId,
+      updatedAt: at,
+      incidents: [],
+      needsYou: [],
+      sources: {
+        pager: fresh,
+        threads: fresh,
+        checkin: fresh,
+        outgoing: fresh,
+        handoffs: fresh,
+        workflows: fresh,
+      },
+      activeSlots: { used: 0, cap: 4, items: [] },
+      incidentFeed: {
+        serverTime: at,
+        production: {
+          status: "stalled",
+          observedAt: at,
+          runningVms: null,
+          queuedJobs: null,
+          oldestQueueWaitSeconds: null,
+          stalledRegions: [],
+          slowQueries: [],
+          replicas: [],
+          stale: false,
+          converged: null,
+        },
+        incidents: [
+          {
+            id: "lead",
+            title: "Queue pickup stalled",
+            incidentKey: "pickup",
+            generation: 1,
+            platform: true,
+            status: "stalled",
+            stage: "deploying",
+            openedAt: at,
+            startedAt: at,
+            containedAt: null,
+            recoveredAt: null,
+            downtimeSeconds: 0,
+            alarmState: "none",
+            ringAt: null,
+            emergencyDismissedAt: null,
+            regions: [],
+            alertCount: 1,
+            affectedCustomers: [],
+            coordination: {
+              commander: chat("lead", "Queue pickup stalled"),
+              supporting: [],
+              fixes: [
+                {
+                  ...chat("fix", "Restart the pickup workers"),
+                  stage: "deploying",
+                  sev1FastPath: true,
+                  review: "post_hoc",
+                  delivery: null,
+                  audit: null,
+                },
+              ],
+              activeFixTaskId: "fix",
+              edges: [],
+            },
+          },
+        ],
+      },
+    },
+  };
+  const { buildEmergencyThreadDisplayIndex } =
+    await import("@t3tools/client-runtime/state/factory-board");
+  return {
+    ...actual,
+    focusEnvironment: { ...actual.focusEnvironment, servers: Atom.make(() => [server]) },
+    emergencyThreadDisplaysAtom: Atom.make(() => buildEmergencyThreadDisplayIndex([server])),
+  };
+});
+
 import { render } from "../../../test/render";
 import { ChatHeader } from "./ChatHeader";
 
-function header(title: string) {
+function header(title: string, threadId = "thread") {
   return (
     <>
       <ChatHeader
         activeThreadEnvironmentId={EnvironmentId.make("environment")}
-        activeThreadId={ThreadId.make("thread")}
+        activeThreadId={ThreadId.make(threadId)}
         activeThreadTitle={title}
         isServerThread
         activeProject={null}
@@ -118,4 +218,29 @@ it("does not open the current thread's menu when the parent is right-clicked", a
     .getByRole("button", { name: "Thread actions for Child thread" })
     .click({ button: "right" });
   expect(openMenu).toHaveBeenLastCalledWith("thread");
+});
+
+it("names an emergency chat by its live title and role, not the alert it was opened with", async () => {
+  const raw = "Production incident: Queue pickup stalled (pickup_stall)";
+  await using screen = await render(header(raw, "lead"));
+  const title = screen.getByRole("button", { name: "Thread actions for Queue pickup stalled" });
+  await expect.element(title).toBeVisible();
+  await expect.element(screen.getByText("Lead Commander")).toBeVisible();
+  expect(screen.container.textContent).not.toContain("pickup_stall");
+
+  // Renaming starts from the title on screen, and leaving it untouched saves nothing.
+  persisted.title = raw;
+  await title.dblClick();
+  await expect
+    .element(screen.getByRole("textbox", { name: "Thread title" }))
+    .toHaveValue("Queue pickup stalled");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(title).toHaveFocus();
+  expect(persisted.title).toBe(raw);
+
+  await screen.rerender(header(raw, "fix"));
+  await expect
+    .element(screen.getByRole("button", { name: "Thread actions for Restart the pickup workers" }))
+    .toBeVisible();
+  await expect.element(screen.getByText("Active Fix")).toBeVisible();
 });

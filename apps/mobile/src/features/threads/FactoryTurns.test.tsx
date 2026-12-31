@@ -5,8 +5,8 @@ import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-const { Slot, addToLineup, design, graph, navigate, openLink, sheetSubmit, shells } = vi.hoisted(
-  () => ({
+const { Slot, addToLineup, design, graph, navigate, openLink, servers, sheetSubmit, shells } =
+  vi.hoisted(() => ({
     Slot: ({
       children,
       onPress,
@@ -30,10 +30,10 @@ const { Slot, addToLineup, design, graph, navigate, openLink, sheetSubmit, shell
     graph: { current: null as object | null },
     navigate: vi.fn(),
     openLink: vi.fn(async () => true),
+    servers: { current: [] as readonly object[] },
     sheetSubmit: vi.fn(async () => true),
     shells: { current: [] as readonly object[] },
-  }),
-);
+  }));
 
 vi.mock("react-native", () => ({
   Pressable: Slot,
@@ -99,9 +99,16 @@ vi.mock("../../components/ui/Sheet", () => ({
   Sheet: ({ children }: { children?: ReactNode }) => children,
 }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: openLink }));
-vi.mock("../../state/focus", () => ({
-  focusEnvironment: { getTask: () => "task", graph: () => "graph" },
-}));
+vi.mock("../../state/focus", async () => {
+  const Atom = await import("effect/reactivity/Atom");
+  return {
+    focusEnvironment: {
+      servers: Atom.make(() => servers.current),
+      getTask: () => "task",
+      graph: () => "graph",
+    },
+  };
+});
 vi.mock("../../state/query", () => ({
   useEnvironmentQuery: (query: string | null) => ({
     data: query === "graph" ? graph.current : null,
@@ -132,6 +139,10 @@ vi.mock("../../state/threads", async () => {
 vi.mock("./useFactoryAction", () => ({
   useFactoryAction: () => ({ readOnly: false, busy: false, submit: sheetSubmit }),
 }));
+vi.mock("./useFactoryManager", async () => {
+  const Atom = await import("effect/reactivity/Atom");
+  return { factoryTasksAtom: Atom.make({ byId: new Map(), byThread: new Map() }) };
+});
 vi.mock("./useFactoryRoster", () => ({
   useFactoryLineup: () => ({
     roster: { keys: new Set(), size: 4, filled: 1, emptySlots: 3 },
@@ -147,6 +158,8 @@ vi.mock("./use-visible-second-clock", () => ({
   useVisibleSecondClock: () => Date.parse("2026-12-20T12:14:00.000Z"),
 }));
 
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { FactoryRun } from "./factoryRun";
 import { FactoryTaskDetails, FactoryTaskSheet } from "./FactoryTurns";
 
 type Details = ComponentProps<typeof FactoryTaskDetails>;
@@ -539,6 +552,81 @@ it("keeps the sheet open after a quick action, and leads a linked task into Fact
   } finally {
     act(() => root.unmount());
     graph.current = null;
+    vi.unstubAllGlobals();
+  }
+});
+
+it("leads a fix's sheet to the outage it belongs to and the chat running it", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const chat = (taskId: string, threadId: string) => ({ taskId, threadId, title: taskId });
+  const fix = { ...chat("fix", "thread-fix"), active: true, stage: "deploying", audit: null };
+  servers.current = [
+    {
+      environmentId: "environment",
+      status: "live",
+      board: {
+        incidentFeed: {
+          serverTime: "2026-12-20T12:14:00.000Z",
+          incidents: [
+            {
+              id: "outage",
+              title: "Production incident: Runner pool stalled",
+              status: "stalled",
+              startedAt: "2026-12-20T12:00:00.000Z",
+              recoveredAt: null,
+              downtimeSeconds: 0,
+              alarmState: "none",
+              alertCount: 1,
+              affectedCustomers: [{ customer: "Org Alpha", status: "stalled", alertCount: 1 }],
+              coordination: {
+                commander: chat("outage", "thread-lead"),
+                supporting: [],
+                fixes: [fix],
+                activeFixTaskId: "fix",
+              },
+            },
+          ],
+        },
+      },
+    },
+  ];
+  const environmentId = "environment" as Details["environmentId"];
+  const task: FactoryRun = { id: "fix", title: "Restart it", state: "running", turns: [] };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const onClose = vi.fn();
+  const onOpen = vi.fn();
+  act(() =>
+    root.render(
+      <RegistryContext.Provider value={AtomRegistry.make()}>
+        <FactoryTaskSheet
+          task={task}
+          environmentId={environmentId}
+          chat={{ environmentId, threadId: ThreadId.make("thread-fix") }}
+          onClose={onClose}
+          onOpen={onOpen}
+        />
+      </RegistryContext.Provider>,
+    ),
+  );
+  try {
+    expect(container.textContent).toContain("Hotfixing");
+    expect(container.textContent).toContain("Org Alpha");
+    expect(container.textContent).toContain("Active Fix");
+    expect(container.textContent).not.toContain("Production incident");
+    expect(
+      [...container.querySelectorAll("button")].some(({ textContent }) =>
+        textContent?.includes("Active Fix"),
+      ),
+    ).toBe(false);
+    await act(async () => button(container, "Lead Chat").click());
+    expect(onOpen).toHaveBeenCalledWith({ environmentId, threadId: "thread-lead" });
+    await act(async () => button(container, "War Room").click());
+    expect(navigate).toHaveBeenLastCalledWith("CustomerWatch", { incidentId: "outage" });
+    expect(onClose).toHaveBeenCalledTimes(2);
+  } finally {
+    act(() => root.unmount());
+    servers.current = [];
     vi.unstubAllGlobals();
   }
 });

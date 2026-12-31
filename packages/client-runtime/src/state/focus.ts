@@ -30,7 +30,8 @@ import {
   rosterAliases,
   resolveRosterLocks,
 } from "@t3tools/shared/factoryRoster";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import type { createFocusEnvironmentAtoms } from "./factory.ts";
 import { mSource, msg, type M } from "gt-i18n";
 import { scopedProjectKey, scopedThreadKey } from "../environment/scoped.ts";
@@ -937,7 +938,7 @@ export function createFactoryTasksAtom(
                 task.revision > entry.task.revision)
             ) {
               byId.set(node.id, { environmentId: preferred, task });
-            } else if (!entry.task.turns?.length && task.turns?.length) {
+            } else if (task.turns && task.turns.length > (entry.task.turns?.length ?? 0)) {
               byId.set(node.id, { ...entry, task: { ...entry.task, turns: task.turns } });
             }
           }

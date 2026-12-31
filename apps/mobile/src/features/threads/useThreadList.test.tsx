@@ -23,6 +23,9 @@ import {
 } from "./threadList";
 import { isSimpleActiveInsertion } from "./thread-list-scroll-anchor";
 import { useThreadList, useThreadListSnoozePresets } from "./useThreadList";
+import { useThreadListSearchMatches } from "./useThreadListSearchMatches";
+
+const { fleet } = vi.hoisted(() => ({ fleet: { current: [] as readonly object[] } }));
 
 vi.mock("../../state/threads", () => ({
   olderSettledThreads: {
@@ -34,6 +37,27 @@ vi.mock("../../state/threads", () => ({
   },
   threadFamilies: { mountRows: () => () => {} },
 }));
+vi.mock("../../state/focus", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return { focusEnvironment: { servers: Atom.make(() => fleet.current) } };
+});
+vi.mock("./useFactoryManager", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return { factoryTasksAtom: Atom.make({ byId: new Map(), byThread: new Map() }) };
+});
+vi.mock("../../state/queries", () => {
+  const matches: readonly never[] = [];
+  return {
+    /** No message matches, so a listed thread was found by its title. */
+    useThreadSearch: (_environmentIds: unknown, query: string) => ({
+      matches,
+      query,
+      isPending: false,
+      isSettled: true,
+      failed: false,
+    }),
+  };
+});
 vi.mock("../../state/atom-registry", async () => {
   const { AtomRegistry } = await import("effect/reactivity");
   return { appAtomRegistry: AtomRegistry.make() };
@@ -880,4 +904,120 @@ it("keeps the Factory Manager's chat out of Chats until its slot clears or moves
   expect(await listed(chats(null))).toEqual(["chat", "manager"]);
   // Outside the Chats tab, such as a search, nothing is hidden.
   expect(await listed(base)).toEqual(["chat", "manager", "task"]);
+});
+
+it("finds an emergency chat by the live title and role it shows, not only its stored title", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  vi.mocked(olderSettledThreads.shelfAtom).mockReturnValue(Atom.make(new Map()));
+  const registry = AtomRegistry.make();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const environmentId = EnvironmentId.make("environment-1");
+  const environmentIds = new Set([environmentId]);
+  const threads = [
+    ["lead", "Investigate alert"],
+    ["fix", "Untitled work"],
+    ["notes", "Quarterly notes"],
+  ].map(([id, title]) =>
+    presentThreadShell(
+      environmentId,
+      makeRawThreadShell({ id: ThreadId.make(id!), title: title! }),
+    ),
+  );
+  const agent = (taskId: string, title: string, patch: object = {}) => ({
+    taskId,
+    threadId: taskId,
+    title,
+    state: "running",
+    active: true,
+    ...patch,
+  });
+  fleet.current = [
+    {
+      environmentId,
+      status: "live",
+      board: {
+        incidentFeed: {
+          serverTime: "2026-01-02T00:00:00.000Z",
+          incidents: [
+            {
+              id: "lead",
+              title: "Production incident: Queue pickup stalled",
+              status: "stalled",
+              coordination: {
+                commander: agent("lead", "Queue pickup stalled"),
+                supporting: [],
+                fixes: [
+                  agent("fix", "Restart the dispatcher", { stage: "deploying", audit: null }),
+                ],
+                activeFixTaskId: "fix",
+              },
+            },
+          ],
+        },
+      },
+    },
+  ];
+  using _fleet = {
+    [Symbol.dispose]: () => {
+      fleet.current = [];
+    },
+  };
+  const search = {
+    threads,
+    projects: [],
+    environmentLabelsById: new Map<EnvironmentId, string>(),
+    environmentIds: [environmentId],
+    projectRefs: null,
+    selectedThreadKey: null,
+  };
+  const list: Omit<Parameters<typeof useThreadList>[0], "searchQuery" | "searchMatches"> = {
+    threads,
+    pendingTasks: [],
+    environmentId: null,
+    projectRefs: null,
+    settlementEnvironmentIds: environmentIds,
+    pinReorderEnvironmentIds: environmentIds,
+    activeReorderEnvironmentIds: environmentIds,
+    queuedThreadKeys: new Set(),
+    settledLimit: 10,
+    now: "2026-01-02T00:00:00.000Z",
+    pendingOrder: null,
+    shelfPreferencesLoaded: true,
+    workingShelfEnabled: false,
+    workingShelfExpanded: false,
+    snoozedShelfExpanded: false,
+    settledShelfExpanded: true,
+    selectedThreadKey: null,
+  };
+  let latest!: ReturnType<typeof useThreadList>;
+  function SearchProbe({ query }: { query: string }) {
+    const { listMatches } = useThreadListSearchMatches({ ...search, query });
+    const result = useThreadList({ ...list, searchQuery: query, searchMatches: listMatches });
+    useLayoutEffect(() => {
+      latest = result;
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  const found = async (query: string) => {
+    await act(async () =>
+      root.render(
+        <RegistryContext value={registry}>
+          <SearchProbe query={query} />
+        </RegistryContext>,
+      ),
+    );
+    return latest.items.flatMap((item) =>
+      item.type === "list-thread" ? [item.item.thread.id] : [],
+    );
+  };
+
+  expect(await found("pickup stalled")).toEqual(["lead"]);
+  expect(await found("lead commander")).toEqual(["lead"]);
+  expect(await found("dispatcher")).toEqual(["fix"]);
+  // The stored title still finds it, once.
+  expect(await found("investigate")).toEqual(["lead"]);
+  expect(await found("quarterly")).toEqual(["notes"]);
 });

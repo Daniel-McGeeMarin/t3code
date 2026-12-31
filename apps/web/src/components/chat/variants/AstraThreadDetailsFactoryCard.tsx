@@ -18,7 +18,12 @@ import { OwnershipPill } from "../../graph/GraphPrimitives";
 import { TaskPriorityPill } from "../../graph/TaskPriorityPill";
 import { Button } from "../../ui/button";
 import { incidentTheme } from "../../watch/incidentLook";
-import { FactoryCardActions, SubtaskCount, type FactoryCardProps } from "../threadFactoryTask";
+import {
+  FactoryCardActions,
+  IncidentContextBanner,
+  SubtaskCount,
+  type FactoryCardProps,
+} from "../threadFactoryTask";
 
 export function AstraThreadDetailsFactoryCard({ card, regenerateButton }: FactoryCardProps) {
   const { commands, node, task, locked, personal, graph, graphEnvId } = card;
@@ -31,6 +36,7 @@ export function AstraThreadDetailsFactoryCard({ card, regenerateButton }: Factor
         "flex min-w-0 flex-col gap-3 border-b border-(--incident-line) bg-(--incident-ground) p-3",
       )}
     >
+      <IncidentContextBanner card={card} />
       <div className="flex min-w-0 items-center gap-1.5">
         {card.nodeId ? <TaskPriorityPill tag={card.priorityTag} /> : null}
         <span className="min-w-0 flex-1 text-sm leading-snug font-semibold wrap-anywhere text-foreground">

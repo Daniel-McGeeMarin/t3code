@@ -23,6 +23,7 @@ import { ThreadRing } from "./ThreadRing";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { FactoryTaskSheet, TurnProgress } from "./FactoryTurns";
 import { currentChat, runLabel, showTaskStatus } from "./factoryRun";
+import { useEmergencyThreadTitle } from "./useEmergencyThreadTitle";
 import { useFactoryRun } from "./useFactoryRun";
 import type { OpenThread } from "../home/HostPressurePill";
 import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge";
@@ -1691,6 +1692,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         ? rosterKey.slice(5)
         : { environmentId: thread.environmentId, threadId: thread.id },
   );
+  const emergencyTitle = useEmergencyThreadTitle(
+    props.preview ? null : { environmentId: thread.environmentId, threadId: thread.id },
+  );
+  const title = emergencyTitle ?? thread.title;
   const [inspecting, setInspecting] = useState<string | null>(null);
   const selectThread = () => {
     if (run && showTaskStatus(run.task)) return setInspecting(run.task.id);
@@ -1816,7 +1821,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         : null;
   const baseAccessibilityLabel = threadListRowAccessibilityLabel(
     {
-      title: thread.title,
+      title,
       variant,
       woke: !pendingSync && showsWoke,
       statusLabel: pendingSync ? undefined : (focusBadge ?? statusLabel?.label ?? undefined),
@@ -1836,7 +1841,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const briefSummary = useFocusBriefSummary(focusFooter);
   // The footer is drawn inside the row, so the row reads it out as well.
   const footerAccessibilityLabel = briefSummary
-    ? [briefSummary.status, briefSummary.outcome === thread.title ? null : briefSummary.outcome]
+    ? [briefSummary.status, briefSummary.outcome === title ? null : briefSummary.outcome]
         .filter(Boolean)
         .join(", ")
     : focusFooter
@@ -2522,7 +2527,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const defaultAction = useMemo(() => {
     if (swipeActions.primary === "archive") {
       return {
-        accessibilityLabel: gt`Archive ${{ title: thread.title }}`,
+        accessibilityLabel: gt`Archive ${{ title }}`,
         icon: "archivebox" as const,
         label: gt({ context: "verb, thread action" })`Archive`,
         onPress: handleArchive,
@@ -2530,7 +2535,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     }
     if (swipeActions.primary === "unsnooze") {
       return {
-        accessibilityLabel: gt`Wake ${{ title: thread.title }} now`,
+        accessibilityLabel: gt`Wake ${{ title }} now`,
         icon: "clock" as const,
         label: gt({ context: "verb, thread action" })`Wake`,
         onPress: handleUnsnooze,
@@ -2538,7 +2543,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     }
     if (lineupDone && rosterMenuAction === "unlock") {
       return {
-        accessibilityLabel: gt`Unlock ${{ title: thread.title }} from the lineup`,
+        accessibilityLabel: gt`Unlock ${{ title }} from the lineup`,
         icon: "checkmark.circle" as const,
         label: gt({ context: "verb, releases a finished task from the Factory lineup" })`Unlock`,
         swipeHint: gt`Opens the thread. Swipe left to unlock it from the lineup.`,
@@ -2548,7 +2553,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     }
     if (factoryRow && swipeActions.primary === "settle") {
       return {
-        accessibilityLabel: gt`Finish ${{ title: thread.title }}`,
+        accessibilityLabel: gt`Finish ${{ title }}`,
         icon: "checkmark" as const,
         label: gt({ context: "verb, finish this Factory chat" })`Done`,
         swipeHint: gt`Opens the thread. Swipe left to finish it.`,
@@ -2558,13 +2563,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     }
     return swipeActions.primary === "unsettle"
       ? {
-          accessibilityLabel: gt`Un-settle ${{ title: thread.title }}`,
+          accessibilityLabel: gt`Un-settle ${{ title }}`,
           icon: "arrow.uturn.backward" as const,
           label: gt({ context: "verb, thread action" })`Un-settle`,
           onPress: handleUnsettle,
         }
       : {
-          accessibilityLabel: gt`Settle ${{ title: thread.title }}`,
+          accessibilityLabel: gt`Settle ${{ title }}`,
           icon: "checkmark" as const,
           label: gt({ context: "verb, thread action" })`Settle`,
           onPress: handleSettle,
@@ -2580,7 +2585,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     lineupDone,
     rosterMenuAction,
     swipeActions.primary,
-    thread.title,
+    title,
   ]);
   const buttons = resolveThreadSwipeButtons(
     swipeActions,
@@ -2594,12 +2599,12 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     if (id === null) return null;
     if (id === swipeActions.primary) return defaultAction;
     if (id === "snooze") {
-      const title = gt`Snooze until`;
+      const menuTitle = gt`Snooze until`;
       return {
-        accessibilityLabel: gt`Choose when to snooze ${{ title: thread.title }}`,
+        accessibilityLabel: gt`Choose when to snooze ${{ title }}`,
         icon: "clock" as const,
         label: gt({ context: "verb, thread action" })`Snooze`,
-        menu: { actions: snoozePresetActions, onPressAction: handleMenuAction, title },
+        menu: { actions: snoozePresetActions, onPressAction: handleMenuAction, title: menuTitle },
         onPress: () => {
           // A screen reader gets here without the touch that brings the row's snooze times up to date.
           const presets = resolveThreadListSnoozePresets(
@@ -2611,7 +2616,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             m,
           );
           return Dialog.choose(
-            title,
+            menuTitle,
             snoozeMenuItems(presets).map((item) => ({
               text: [item.title, item.subtitle].filter(Boolean).join(" · "),
               onPress: () => handleMenuAction({ nativeEvent: { event: item.id } }, presets),
@@ -2636,7 +2641,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     return {
       label,
       icon,
-      accessibilityLabel: `${name}, ${thread.title}`,
+      accessibilityLabel: `${name}, ${title}`,
       onPress: () => handleMenuAction({ nativeEvent: { event: id } }),
     };
   }
@@ -2660,7 +2665,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       : rowAppearance.foregroundClassName;
   const rowItemContent: ThreadRowItemContent = {
     environmentId: thread.environmentId,
-    title: thread.title,
+    title,
     titleClassName: cn(
       "text-base",
       !recede && "font-t3-medium",
@@ -3217,7 +3222,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
               )}
               numberOfLines={1}
             >
-              {thread.title}
+              {title}
             </Text>
             {progress}
             {!inFolder && providerNameLabel ? (
@@ -3368,7 +3373,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           secondaryAction={secondaryAction}
           resetKey={`${thread.environmentId}:${thread.id}:${variant}:${snoozedRow}:${thread.settledAt}:${thread.unsettledAt}:${thread.snoozedUntil}:${thread.pinnedAt}:${buttons.primary}:${buttons.secondary}`}
           simultaneousWith={props.simultaneousSwipeGesture}
-          threadTitle={thread.title}
+          threadTitle={title}
         >
           {withMenu}
         </ThreadSwipeable>

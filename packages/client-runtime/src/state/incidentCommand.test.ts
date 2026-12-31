@@ -335,6 +335,29 @@ describe("incidentCommand", () => {
       ref: { environmentId: envA, threadId: ThreadId.make("thread-fix-1") },
     });
 
+    // A closed historical repair is kept as secondary and never promoted as the active fix.
+    const closedOnly: UnifiedIncident = {
+      ...incident,
+      coordination: {
+        ...incident.coordination,
+        activeFixTaskId: null,
+        fixes: [
+          {
+            ...incident.coordination.fixes[0]!,
+            stage: "closed",
+            active: false,
+          },
+        ],
+      },
+    };
+    const closedTopology = buildIncidentGraphTopology(closedOnly);
+    expect(closedTopology.activeFix).toBeNull();
+    expect(closedTopology.secondaryFixes).toHaveLength(1);
+    expect(primaryIncidentChatRef(closedOnly, envA)).toEqual({
+      kind: "commander",
+      ref: { environmentId: envA, threadId: ThreadId.make("thread-commander") },
+    });
+
     const optimistic = applyOptimisticIncidentOverlay(incident, {
       alarmState: "cancelled",
       ringAt: null,

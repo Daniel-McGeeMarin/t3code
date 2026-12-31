@@ -24,9 +24,14 @@ import type {
   FactoryWaitFor,
 } from "@t3tools/contracts/factory";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { cleanEmergencyTitle } from "@t3tools/shared/emergencyTitle";
+import { scopedThreadKey } from "../environment/scoped.ts";
 import { threadKey } from "./entities.ts";
 import type { FocusServer } from "./focusServer.ts";
-import { watchClock } from "./warRoom.ts";
+import { selectLiveIncidentFix, sortAffectedCustomers } from "./incidentCommand.ts";
+import { selectCustomerWatch, watchClock } from "./warRoom.ts";
+
+export { cleanEmergencyTitle };
 
 /**
  * The run fields of a v3 Factory task. A board snapshot carries all of them and a
@@ -477,7 +482,78 @@ export function fleetMessReports(servers: readonly FocusServer[]): FleetMessAler
   ];
 }
 
-export function emergencyPhaseLabel(task: FactoryTaskSnapshot) {
+export type EmergencyLivePhase =
+  | "active_fire"
+  | "hotfixing"
+  | "contained"
+  | "recovered"
+  | "non_fire";
+
+export interface EmergencyPhaseBadge {
+  readonly phase: EmergencyLivePhase;
+  readonly label: string;
+  readonly tone: "critical" | "hotfixing" | "calm" | "recovered";
+  /** True when the emergency is no longer actively burning production. */
+  readonly calm: boolean;
+}
+
+const hotfixingFixStages = new Set<FactoryIncidentFix["stage"]>([
+  "patching",
+  "reviewing",
+  "deploying",
+  "converging",
+]);
+
+/** Crisp at-a-glance phase for a unified incident: Active Fire, Hotfixing, Contained, or Recovered. */
+export function incidentLivePhase(incident: FactoryIncident): EmergencyPhaseBadge {
+  if (incident.status === "recovered") {
+    return { phase: "recovered", label: "Recovered", tone: "recovered", calm: true };
+  }
+  if (incident.status === "contained") {
+    return { phase: "contained", label: "Contained", tone: "calm", calm: true };
+  }
+  const activeFix = incidentActiveFix(incident);
+  const hasActiveHotfix =
+    (activeFix !== null && activeFix.stage !== "closed" && activeFix.stage !== "live") ||
+    incident.coordination.fixes.some(
+      (fix) =>
+        hotfixingFixStages.has(fix.stage) ||
+        (fix.active && fix.stage !== "closed" && fix.stage !== "live"),
+    );
+  if (hasActiveHotfix) {
+    return { phase: "hotfixing", label: "Hotfixing", tone: "hotfixing", calm: false };
+  }
+  return { phase: "active_fire", label: "Active Fire", tone: "critical", calm: false };
+}
+
+/** Crisp at-a-glance phase for a task-only emergency fallback when no incident feed is present. */
+export function taskEmergencyLivePhase(
+  task: TaskRun & Partial<Pick<FactoryTaskSnapshot, "emergencyPhase" | "emergencyDismissedAt">>,
+): EmergencyPhaseBadge {
+  switch (task.emergencyPhase) {
+    case "resolved":
+      return { phase: "recovered", label: "Resolved", tone: "recovered", calm: true };
+    case "non_fire":
+      return { phase: "non_fire", label: "Non-fire", tone: "calm", calm: true };
+    case "contained":
+      return { phase: "contained", label: "Contained", tone: "calm", calm: true };
+    default: {
+      if (task.state === "done" && task.emergencyDismissedAt) {
+        return { phase: "recovered", label: "Resolved", tone: "recovered", calm: true };
+      }
+      const role = task.activeAgent?.role ?? activeTurn(task)?.role;
+      const hotfixing =
+        role === "repair" ||
+        role === "rollout" ||
+        (task.state === "waiting_release" && !task.waitOnTasks?.length);
+      return hotfixing
+        ? { phase: "hotfixing", label: "Hotfixing", tone: "hotfixing", calm: false }
+        : { phase: "active_fire", label: "Active Fire", tone: "critical", calm: false };
+    }
+  }
+}
+
+export function emergencyPhaseLabel(task: Partial<Pick<FactoryTaskSnapshot, "emergencyPhase">>) {
   switch (task.emergencyPhase) {
     case "contained":
       return "Contained";
@@ -509,14 +585,28 @@ function loudestAlarm<T>(entries: readonly T[], alarmOf: (entry: T) => AlarmRun)
   return next;
 }
 
-export function emergencySummary(emergencies: ReturnType<typeof fleetEmergencies>) {
+export function emergencySummary(
+  emergencies: readonly {
+    readonly environmentId: EnvironmentId;
+    readonly task: EmergencyTaskRecord;
+  }[],
+) {
   const next = loudestAlarm(emergencies, ({ task }) => task)?.task;
   if (next?.alarmState === "firing") return { calm: false, alarm: next, phase: null };
   const first = emergencies[0]?.task;
   const calm = !!first && emergencies.every(({ task }) => emergencyPhaseLabel(task) !== null);
-  const samePhase =
-    calm && emergencies.every(({ task }) => task.emergencyPhase === first.emergencyPhase);
-  return { calm, alarm: next, phase: samePhase ? emergencyPhaseLabel(first) : null };
+  if (calm) {
+    const samePhase = emergencies.every(({ task }) => task.emergencyPhase === first.emergencyPhase);
+    return { calm, alarm: next, phase: samePhase ? emergencyPhaseLabel(first) : null };
+  }
+  if (!first || next) return { calm: false, alarm: next, phase: null };
+  const phases = emergencies.map(({ task }) => taskEmergencyLivePhase(task));
+  const phase = phases.some((item) => item.phase === "active_fire")
+    ? "Active Fire"
+    : phases.some((item) => item.phase === "hotfixing")
+      ? "Hotfixing"
+      : null;
+  return { calm: false, alarm: undefined, phase };
 }
 
 export function compactAlarmLabel(task: AlarmRun, now: number) {
@@ -553,8 +643,11 @@ export function activeIncidents(feed: FactoryIncidentFeed | null | undefined): F
   return (feed?.incidents ?? []).filter(onIncidentHud);
 }
 
-const incidentTaskIds = ({ coordination }: FactoryIncident) =>
-  [...coordination.supporting, ...coordination.fixes].map(({ taskId }) => taskId);
+const incidentTaskIds = ({ coordination }: FactoryIncident) => [
+  coordination.commander.taskId,
+  ...coordination.supporting.map(({ taskId }) => taskId),
+  ...coordination.fixes.flatMap((fix) => [fix.taskId, ...(fix.audit ? [fix.audit.taskId] : [])]),
+];
 
 /** Incident-feed servers ordered live first, then newest serverTime first. */
 function incidentFeedServers(servers: readonly FocusServer[]) {
@@ -593,10 +686,259 @@ export function fleetIncidents(servers: readonly FocusServer[]): FleetIncident[]
   return fleetAllIncidents(servers).filter(({ incident }) => onIncidentHud(incident));
 }
 
+export interface FleetHudIncident extends FleetIncident {
+  /** False when the outage was dismissed from the HUD and is shown only because its chat is open. */
+  readonly pinned: boolean;
+}
+
+/**
+ * Outages to show under the sidebar Emergency section: every pinned HUD outage, plus the
+ * owning outage of the currently open chat if it was dismissed so the active agent never vanishes.
+ */
+export function fleetHudIncidents(
+  servers: readonly FocusServer[],
+  activeThreadRef?: ScopedThreadRef | null,
+): FleetHudIncident[] {
+  const pinned = fleetIncidents(servers).map((entry) => ({ ...entry, pinned: true }));
+  if (!activeThreadRef) return pinned;
+  const active = findIncidentForTaskOrThread(servers, undefined, activeThreadRef);
+  if (!active || pinned.some((entry) => entry.incident.id === active.incident.id)) return pinned;
+  return [...pinned, { ...active, pinned: false }];
+}
+
+export type EmergencyTaskRecord = FactoryTaskSnapshot | FactoryGraphNode;
+
+/** Structural view of `factoryTasksAtom` (`{ byId, byThread }`) so dismissed tasks stay indexed. */
+export interface FactoryTaskLookup {
+  readonly byId: ReadonlyMap<
+    string,
+    { readonly environmentId: EnvironmentId; readonly task: EmergencyTaskRecord }
+  >;
+  readonly byThread: ReadonlyMap<
+    string,
+    { readonly environmentId: EnvironmentId; readonly task: EmergencyTaskRecord }
+  >;
+}
+
+export interface FleetHudEmergency {
+  readonly environmentId: EnvironmentId;
+  readonly task: EmergencyTaskRecord;
+  readonly pinned: boolean;
+}
+
+function mergeTaskHistory(
+  base: { readonly environmentId: EnvironmentId; readonly task: EmergencyTaskRecord },
+  richer: { readonly environmentId: EnvironmentId; readonly task: EmergencyTaskRecord } | undefined,
+): { readonly environmentId: EnvironmentId; readonly task: EmergencyTaskRecord } {
+  if (!richer) return base;
+  const baseTurns = base.task.turns?.length ?? 0;
+  const richerTurns = richer.task.turns;
+  if (richerTurns && richerTurns.length > baseTurns) {
+    return { ...base, task: { ...base.task, turns: richerTurns } };
+  }
+  return base;
+}
+
+function allEmergencyTasks(
+  servers: readonly FocusServer[],
+  taskLookup?: FactoryTaskLookup,
+): Array<{ readonly environmentId: EnvironmentId; readonly task: EmergencyTaskRecord }> {
+  const byId = new Map<
+    string,
+    { readonly environmentId: EnvironmentId; readonly task: EmergencyTaskRecord }
+  >();
+  for (const { environmentId, board } of boardServers(servers)) {
+    const snapshot = board?.board;
+    if (!snapshot) continue;
+    for (const bucket of [
+      snapshot.emergencies,
+      snapshot.running,
+      snapshot.needsYou,
+      snapshot.waitingRelease,
+      snapshot.sleeping,
+      snapshot.ready,
+      snapshot.turnsWarnings,
+      snapshot.messReports,
+    ]) {
+      for (const task of bucket ?? []) {
+        if (!task.isEmergency || byId.has(task.id)) continue;
+        byId.set(task.id, { environmentId, task });
+      }
+    }
+  }
+  if (taskLookup) {
+    for (const entry of taskLookup.byId.values()) {
+      if (!entry.task.isEmergency) continue;
+      const existing = byId.get(entry.task.id);
+      byId.set(entry.task.id, existing ? mergeTaskHistory(existing, entry) : entry);
+    }
+  }
+  return [...byId.values()];
+}
+
+/** Task-only emergency HUD entries, preserving richer turn history and active dismissed tasks. */
+export function fleetHudEmergencies(
+  servers: readonly FocusServer[],
+  activeThreadRef?: ScopedThreadRef | null,
+  taskLookup?: FactoryTaskLookup,
+): FleetHudEmergency[] {
+  const pinned: FleetHudEmergency[] = fleetEmergencies(servers).map((entry) => ({
+    ...mergeTaskHistory(entry, taskLookup?.byId.get(entry.task.id)),
+    pinned: true,
+  }));
+  if (!activeThreadRef) return pinned;
+  const target = threadKey(activeThreadRef);
+  if (pinned.some((entry) => taskThreadKeys(entry, servers).includes(target))) return pinned;
+  const seen = new Set(pinned.map((entry) => entry.task.id));
+  const indexed =
+    taskLookup?.byThread.get(scopedThreadKey(activeThreadRef)) ?? taskLookup?.byThread.get(target);
+  if (indexed && indexed.task.isEmergency && !seen.has(indexed.task.id)) {
+    return [...pinned, { ...indexed, pinned: false }];
+  }
+  for (const candidate of allEmergencyTasks(servers, taskLookup)) {
+    if (seen.has(candidate.task.id)) continue;
+    if (taskThreadKeys(candidate, servers).includes(target)) {
+      return [...pinned, { ...candidate, pinned: false }];
+    }
+  }
+  return pinned;
+}
+
+/**
+ * Active task-only emergency fallback when an incident feed is present (even empty or lagging)
+ * and the currently open chat belongs to an emergency task not owned by any incident in the feed.
+ */
+export function fleetUnmatchedActiveEmergencies(
+  servers: readonly FocusServer[],
+  activeThreadRef?: ScopedThreadRef | null,
+  taskLookup?: FactoryTaskLookup,
+): FleetHudEmergency[] {
+  if (!activeThreadRef) return [];
+  if (findIncidentForTaskOrThread(servers, undefined, activeThreadRef)) return [];
+  const target = threadKey(activeThreadRef);
+  return fleetHudEmergencies(servers, activeThreadRef, taskLookup).filter((entry) =>
+    taskThreadKeys(entry, servers).includes(target),
+  );
+}
+
+/** Whether the currently open chat belongs to this outage (lead, fix, audit, or folded fire). */
+export function incidentHasActiveThread(
+  { environmentId, incident }: FleetIncident,
+  activeThreadRef: ScopedThreadRef | null | undefined,
+  servers?: readonly FocusServer[],
+): boolean {
+  if (!activeThreadRef) return false;
+  return incidentThreadKeys(incident, environmentId, servers).includes(threadKey(activeThreadRef));
+}
+
+/** Whether the currently open chat belongs to this task-only emergency. */
+export function taskEmergencyHasActiveThread(
+  entry: { readonly environmentId: EnvironmentId; readonly task: EmergencyTaskRecord },
+  activeThreadRef: ScopedThreadRef | null | undefined,
+  servers?: readonly FocusServer[],
+): boolean {
+  if (!activeThreadRef) return false;
+  return taskThreadKeys(entry, servers).includes(threadKey(activeThreadRef));
+}
+
+function emergencyRoleForTurnRole(turnRole: FactoryTurnRole | null | undefined): {
+  readonly role: EmergencyAgentRole;
+  readonly roleLabel: string;
+} {
+  switch (turnRole) {
+    case "repair":
+    case "rollout":
+      return { role: "active_fix", roleLabel: "Active Fix" };
+    case "review":
+      return { role: "audit", roleLabel: "Review" };
+    default:
+      return { role: "lead", roleLabel: "Lead Commander" };
+  }
+}
+
+function matchingTaskTurn(
+  entry: { readonly environmentId: EnvironmentId; readonly task: EmergencyTaskRecord },
+  targetKey: string,
+): {
+  readonly role: FactoryTurnRole;
+  readonly turnSeq: number | null;
+  readonly active: boolean;
+} | null {
+  const agent = entry.task.activeAgent;
+  if (
+    agent?.threadId &&
+    threadKey({
+      environmentId: agent.environmentId ?? entry.environmentId,
+      threadId: agent.threadId,
+    }) === targetKey
+  ) {
+    return { role: agent.role, turnSeq: agent.turnSeq, active: true };
+  }
+  const turns = orderedTurns(entry.task);
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    const turn = turns[index]!;
+    if (!turn.threadId) continue;
+    const key = threadKey({
+      environmentId: turn.environmentId ?? entry.environmentId,
+      threadId: turn.threadId,
+    });
+    if (key === targetKey) {
+      return { role: turn.role, turnSeq: turn.turnSeq, active: turn.state === "active" };
+    }
+  }
+  return null;
+}
+
+/**
+ * Child row for a task-only emergency when the open chat is an older turn or secondary linked
+ * thread distinct from `taskPrimaryChat`, so the open chat stays selectable with its own role
+ * and destination rather than highlighting a card that opens a different thread.
+ */
+export function taskEmergencyChildChats(
+  entry: { readonly environmentId: EnvironmentId; readonly task: EmergencyTaskRecord },
+  activeThreadRef: ScopedThreadRef | null | undefined,
+  servers?: readonly FocusServer[],
+): readonly IncidentChildChat[] {
+  if (!activeThreadRef) return [];
+  const activeKey = threadKey(activeThreadRef);
+  if (!taskThreadKeys(entry, servers).includes(activeKey)) return [];
+  const primary = taskPrimaryChat(entry.task, entry.environmentId, servers);
+  if (primary && threadKey(primary) === activeKey) return [];
+  const matchedTurn = matchingTaskTurn(entry, activeKey);
+  const turnRole =
+    matchedTurn?.role ?? entry.task.activeAgent?.role ?? activeTurn(entry.task)?.role;
+  const { role, roleLabel } = emergencyRoleForTurnRole(turnRole);
+  const kind: IncidentChildChat["kind"] =
+    role === "active_fix" ? "active_fix" : role === "audit" ? "audit" : "supporting";
+  const stageLabel = matchedTurn?.turnSeq != null ? `Turn ${matchedTurn.turnSeq}` : "Earlier turn";
+  return [
+    {
+      key: `turn:${entry.task.id}:${activeKey}`,
+      taskId: entry.task.id,
+      kind,
+      roleLabel,
+      title: cleanEmergencyTitle(entry.task.title),
+      stageLabel,
+      prNumber: null,
+      active: matchedTurn?.active ?? false,
+      blocked: false,
+      isCurrent: true,
+      ref: activeThreadRef,
+    },
+  ];
+}
+
 /** The repair Factory is pushing for an outage now. */
-export function incidentActiveFix({ coordination }: FactoryIncident): FactoryIncidentFix | null {
+export function incidentActiveFix({
+  coordination,
+}: Pick<FactoryIncident, "coordination">): FactoryIncidentFix | null {
   if (!coordination.activeFixTaskId) return null;
   return coordination.fixes.find((fix) => fix.taskId === coordination.activeFixTaskId) ?? null;
+}
+
+/** An active, non-closed repair that should be advertised as the Active Fix. */
+function liveActiveFix(incident: Pick<FactoryIncident, "coordination">): FactoryIncidentFix | null {
+  return selectLiveIncidentFix(incident.coordination);
 }
 
 /** How long the outage has lasted: Factory's total once recovered, a running clock until then. */
@@ -637,6 +979,242 @@ export function incidentCustomersLabel(incident: FactoryIncident): string | null
   return count ? `${count} ${count === 1 ? "customer" : "customers"}` : null;
 }
 
+export interface AffectedCustomersSummary {
+  readonly total: number;
+  readonly names: readonly string[];
+  readonly overflow: number;
+  readonly stalledCount: number;
+  /** Compact list for emergency cards, e.g. `Org Alpha, Org Beta +3`. */
+  readonly label: string;
+}
+
+/** Unified affected customers ordered worst-first so an outage card names who is hit in <1s. */
+export function incidentAffectedCustomersSummary(
+  incident: FactoryIncident,
+  maxNames = 2,
+): AffectedCustomersSummary | null {
+  const valid = incident.affectedCustomers.filter((item) => item.customer.trim().length > 0);
+  if (!valid.length) return null;
+  const sorted = sortAffectedCustomers(valid);
+  const names = sorted.slice(0, Math.max(1, maxNames)).map((item) => item.customer.trim());
+  const overflow = Math.max(0, sorted.length - names.length);
+  const stalledCount = sorted.filter((item) => item.status === "stalled").length;
+  return {
+    total: sorted.length,
+    names,
+    overflow,
+    stalledCount,
+    label: overflow > 0 ? `${names.join(", ")} +${overflow}` : names.join(", "),
+  };
+}
+
+export interface IncidentChildChat {
+  readonly key: string;
+  readonly taskId: string;
+  readonly kind: "active_fix" | "fix" | "audit" | "supporting";
+  /** Plain-English role label for the row, e.g. "Active Fix", "Fix", "Post-Hoc Audit", "Related Fire". */
+  readonly roleLabel: string;
+  readonly title: string;
+  readonly stageLabel: string;
+  readonly prNumber: number | null;
+  readonly active: boolean;
+  readonly blocked: boolean;
+  /** True when the user is currently talking in this exact agent thread. */
+  readonly isCurrent: boolean;
+  readonly ref: ScopedThreadRef | null;
+}
+
+export interface IncidentLeadFixMeta {
+  readonly taskId: string;
+  readonly title: string;
+  readonly stageLabel: string;
+  readonly prNumber: number | null;
+  readonly blocked: boolean;
+}
+
+/**
+ * When the primary card click opens the active fix's own thread (either because the commander
+ * ships its own fix or because no commander thread exists yet), surface the fix's deploy stage
+ * and PR number inline on the primary card instead of dropping or duplicating it.
+ */
+export function incidentLeadFixMeta(
+  incident: FactoryIncident,
+  fallbackEnvId: EnvironmentId,
+  servers?: readonly FocusServer[],
+): IncidentLeadFixMeta | null {
+  const activeFix = liveActiveFix(incident);
+  if (!activeFix) return null;
+  const primaryRef = incidentPrimaryChat(incident, fallbackEnvId, servers);
+  const fixRef = resolvedFixThread(activeFix, fallbackEnvId, servers, incident, false);
+  if (!primaryRef || !fixRef || threadKey(primaryRef) !== threadKey(fixRef)) return null;
+  return {
+    taskId: activeFix.taskId,
+    title: cleanEmergencyTitle(activeFix.title),
+    stageLabel: incidentFixStageLabel(activeFix.stage),
+    prNumber: activeFix.delivery?.prNumber ?? null,
+    blocked: activeFix.stage === "blocked",
+  };
+}
+
+/**
+ * Child repair/audit/supporting rows for an outage card, excluding the primary card's thread.
+ * Audits are deduplicated by scoped thread key, and any open chat belonging to the outage is
+ * always included with `isCurrent: true` so the active agent stays under Emergency.
+ */
+export function incidentChildChats(
+  incident: FactoryIncident,
+  fallbackEnvId: EnvironmentId,
+  servers?: readonly FocusServer[],
+  activeThreadRef?: ScopedThreadRef | null,
+): readonly IncidentChildChat[] {
+  const primaryRef = incidentPrimaryChat(incident, fallbackEnvId, servers);
+  const primaryKey = primaryRef ? threadKey(primaryRef) : null;
+  const activeKey = activeThreadRef ? threadKey(activeThreadRef) : null;
+  const activeFix = liveActiveFix(incident);
+  const orderedFixes = [
+    ...(activeFix ? [activeFix] : []),
+    ...incident.coordination.fixes.filter(
+      (fix) =>
+        fix.taskId !== activeFix?.taskId &&
+        (fix.active || (fix.stage !== "closed" && fix.stage !== "live")),
+    ),
+  ];
+  const seenThreads = new Set<string>();
+  const seenKeys = new Set<string>();
+  const results: IncidentChildChat[] = [];
+
+  for (const fix of orderedFixes) {
+    const ref = resolvedFixThread(fix, fallbackEnvId, servers, incident, false);
+    const tKey = ref ? threadKey(ref) : null;
+    const kind = fix.taskId === activeFix?.taskId ? "active_fix" : "fix";
+    const rowKey = `${kind}:${fix.taskId}:${tKey ?? "no-thread"}`;
+    if (tKey && tKey === primaryKey) continue;
+    if ((tKey && seenThreads.has(tKey)) || seenKeys.has(rowKey)) continue;
+    seenKeys.add(rowKey);
+    if (tKey) seenThreads.add(tKey);
+    results.push({
+      key: rowKey,
+      taskId: fix.taskId,
+      kind,
+      roleLabel: kind === "active_fix" ? "Active Fix" : "Fix",
+      title: cleanEmergencyTitle(fix.title),
+      stageLabel: incidentFixStageLabel(fix.stage),
+      prNumber: fix.delivery?.prNumber ?? null,
+      active: fix.active,
+      blocked: fix.stage === "blocked",
+      isCurrent: activeKey !== null && tKey === activeKey,
+      ref,
+    });
+  }
+
+  for (const fix of incident.coordination.fixes) {
+    const audit = fix.audit;
+    if (!audit) continue;
+    const auditRef =
+      incidentChatThread(audit, fallbackEnvId) ??
+      (servers
+        ? taskLinkThread(
+            servers,
+            audit.taskId,
+            fallbackEnvId,
+            false,
+            directKeysExcluding(incident, fallbackEnvId, audit),
+          )
+        : null);
+    if (!audit.active && !auditRef) continue;
+    const auditKey = auditRef ? threadKey(auditRef) : null;
+    const rowKey = `audit:${audit.taskId}:${auditKey ?? "no-thread"}`;
+    if (auditKey && auditKey === primaryKey) continue;
+    if ((auditKey && seenThreads.has(auditKey)) || seenKeys.has(rowKey)) continue;
+    seenKeys.add(rowKey);
+    if (auditKey) seenThreads.add(auditKey);
+    results.push({
+      key: rowKey,
+      taskId: audit.taskId,
+      kind: "audit",
+      roleLabel: "Post-Hoc Audit",
+      title: cleanEmergencyTitle(audit.title),
+      stageLabel: "Audit",
+      prNumber: null,
+      active: audit.active,
+      blocked: false,
+      isCurrent: activeKey !== null && auditKey === activeKey,
+      ref: auditRef,
+    });
+  }
+
+  // Guarantee the exact agent thread the user is currently talking in shows up under Emergency.
+  if (activeKey && activeKey !== primaryKey && !seenThreads.has(activeKey)) {
+    const activeFixMatch = incident.coordination.fixes.find((fix) => {
+      const ref = resolvedFixThread(fix, fallbackEnvId, servers, incident, false);
+      return ref !== null && threadKey(ref) === activeKey;
+    });
+    if (activeFixMatch) {
+      const rowKey = `fix:${activeFixMatch.taskId}:${activeKey}`;
+      results.push({
+        key: rowKey,
+        taskId: activeFixMatch.taskId,
+        kind: activeFixMatch.taskId === activeFix?.taskId ? "active_fix" : "fix",
+        roleLabel: activeFixMatch.taskId === activeFix?.taskId ? "Active Fix" : "Fix",
+        title: cleanEmergencyTitle(activeFixMatch.title),
+        stageLabel: incidentFixStageLabel(activeFixMatch.stage),
+        prNumber: activeFixMatch.delivery?.prNumber ?? null,
+        active: activeFixMatch.active,
+        blocked: activeFixMatch.stage === "blocked",
+        isCurrent: true,
+        ref: activeThreadRef!,
+      });
+    } else {
+      const supportingMatch = incident.coordination.supporting.find((chat) => {
+        const ref =
+          incidentChatThread(chat, fallbackEnvId) ??
+          (servers
+            ? taskLinkThread(
+                servers,
+                chat.taskId,
+                fallbackEnvId,
+                false,
+                directKeysExcluding(incident, fallbackEnvId, chat),
+              )
+            : null);
+        return ref !== null && threadKey(ref) === activeKey;
+      });
+      if (supportingMatch) {
+        const rowKey = `supporting:${supportingMatch.taskId}:${activeKey}`;
+        results.push({
+          key: rowKey,
+          taskId: supportingMatch.taskId,
+          kind: "supporting",
+          roleLabel: "Related Fire",
+          title: cleanEmergencyTitle(supportingMatch.title),
+          stageLabel: "Related Fire",
+          prNumber: null,
+          active: supportingMatch.active,
+          blocked: false,
+          isCurrent: true,
+          ref: activeThreadRef!,
+        });
+      } else if (incidentThreadKeys(incident, fallbackEnvId, servers).includes(activeKey)) {
+        const rowKey = `supporting:${incident.id}:${activeKey}`;
+        results.push({
+          key: rowKey,
+          taskId: incident.id,
+          kind: "supporting",
+          roleLabel: "Emergency Chat",
+          title: cleanEmergencyTitle(incident.title),
+          stageLabel: "Active Chat",
+          prNumber: null,
+          active: true,
+          blocked: false,
+          isCurrent: true,
+          ref: activeThreadRef!,
+        });
+      }
+    }
+  }
+  return results;
+}
+
 /** Such as `24 alerts`. Null before the first alert. */
 export function incidentAlertsLabel({ alertCount }: FactoryIncident): string | null {
   return alertCount > 0 ? `${alertCount} ${alertCount === 1 ? "alert" : "alerts"}` : null;
@@ -668,8 +1246,633 @@ export function incidentSummary(entries: readonly FleetIncident[]) {
     !!first &&
     alarm?.alarmState !== "firing" &&
     entries.every(({ incident }) => incidentIsCalm(incident));
-  const sameStatus = calm && entries.every(({ incident }) => incident.status === first.status);
-  return { calm, alarm, statusLabel: sameStatus ? incidentStatusLabel(first.status) : null };
+  if (calm) {
+    const sameStatus = entries.every(({ incident }) => incident.status === first.status);
+    return { calm, alarm, statusLabel: sameStatus ? incidentStatusLabel(first.status) : null };
+  }
+  if (!first || alarm) return { calm: false, alarm, statusLabel: null };
+  const phases = entries.map(({ incident }) => incidentLivePhase(incident));
+  const statusLabel = phases.some((item) => item.phase === "active_fire")
+    ? "Active Fire"
+    : phases.some((item) => item.phase === "hotfixing")
+      ? "Hotfixing"
+      : null;
+  return { calm: false, alarm: undefined, statusLabel };
+}
+
+/** Whether any connected server currently has an uncontained fire or firing alarm across feeds. */
+export function incidentHasActiveAlert(servers: readonly FocusServer[]): boolean {
+  if (
+    selectCustomerWatch(servers).some((item) => item.tone === "red" || item.phase === "active_fire")
+  ) {
+    return true;
+  }
+  if (hasFactoryIncidentFeed(servers)) {
+    return fleetIncidents(servers).some(
+      ({ incident }) => !incidentIsCalm(incident) || incident.alarmState === "firing",
+    );
+  }
+  return fleetEmergencies(servers).some(
+    ({ task }) => !taskEmergencyLivePhase(task).calm || task.alarmState === "firing",
+  );
+}
+
+/** Direct thread keys claimed by other chat roles on this incident, so taskLinks never steal them. */
+function directKeysExcluding(
+  incident: Pick<FactoryIncident, "coordination">,
+  fallbackEnvId: EnvironmentId,
+  ownChat: FactoryIncidentChat | null | undefined,
+): Set<string> {
+  const keys = new Set<string>();
+  const chats: readonly (FactoryIncidentChat | null)[] = [
+    incident.coordination.commander,
+    ...incident.coordination.fixes.flatMap((fix) => [fix, fix.audit]),
+    ...incident.coordination.supporting,
+  ];
+  for (const chat of chats) {
+    if (!chat || chat === ownChat) continue;
+    const ref = incidentChatThread(chat, fallbackEnvId);
+    if (ref) keys.add(threadKey(ref));
+  }
+  return keys;
+}
+
+function taskLinkThread(
+  servers: readonly FocusServer[],
+  taskId: string,
+  fallbackEnvId: EnvironmentId,
+  primaryOnly = false,
+  excludeKeys?: ReadonlySet<string>,
+): ScopedThreadRef | null {
+  let secondary: ScopedThreadRef | null = null;
+  for (const server of boardServers(servers)) {
+    const links = server.board?.taskLinks;
+    if (!links?.length) continue;
+    for (const link of links) {
+      if (link.nodeId !== taskId) continue;
+      const ref: ScopedThreadRef = {
+        environmentId: link.environmentId ?? server.environmentId ?? fallbackEnvId,
+        threadId: link.threadId,
+      };
+      if (excludeKeys?.has(threadKey(ref))) continue;
+      if (link.primary !== false) return ref;
+      if (!primaryOnly) secondary ??= ref;
+    }
+  }
+  return primaryOnly ? null : secondary;
+}
+
+function taskLinkThreadKeys(
+  servers: readonly FocusServer[] | undefined,
+  taskIds: readonly string[],
+  fallbackEnvId: EnvironmentId,
+): string[] {
+  if (!servers?.length || !taskIds.length) return [];
+  const wanted = new Set(taskIds);
+  const keys: string[] = [];
+  for (const server of boardServers(servers)) {
+    const links = server.board?.taskLinks;
+    if (!links?.length) continue;
+    for (const link of links) {
+      if (!wanted.has(link.nodeId)) continue;
+      keys.push(
+        threadKey({
+          environmentId: link.environmentId ?? server.environmentId ?? fallbackEnvId,
+          threadId: link.threadId,
+        }),
+      );
+    }
+  }
+  return keys;
+}
+
+/**
+ * Primary chat destination for clicking an outage HUD card: commander thread -> commander
+ * primary task link -> active fix chat/primary link -> other fixes/supporting chats -> any
+ * secondary task link. Null only when no chat exists.
+ */
+export function incidentPrimaryChat(
+  incident: FactoryIncident,
+  fallbackEnvId: EnvironmentId,
+  servers?: readonly FocusServer[],
+): ScopedThreadRef | null {
+  const commander = incidentCommanderThread(incident, fallbackEnvId);
+  if (commander) return commander;
+  const commanderIds =
+    incident.id !== incident.coordination.commander.taskId
+      ? [incident.coordination.commander.taskId, incident.id]
+      : [incident.coordination.commander.taskId];
+  if (servers) {
+    const excludeCommander = directKeysExcluding(
+      incident,
+      fallbackEnvId,
+      incident.coordination.commander,
+    );
+    for (const id of commanderIds) {
+      const ref = taskLinkThread(servers, id, fallbackEnvId, true, excludeCommander);
+      if (ref) return ref;
+    }
+  }
+  const activeFix = liveActiveFix(incident);
+  if (activeFix) {
+    const ref = resolvedFixThread(activeFix, fallbackEnvId, servers, incident, true);
+    if (ref) return ref;
+  }
+  for (const fix of incident.coordination.fixes) {
+    const ref = resolvedFixThread(fix, fallbackEnvId, servers, incident, true);
+    if (ref) return ref;
+    if (fix.audit) {
+      const auditRef =
+        incidentChatThread(fix.audit, fallbackEnvId) ??
+        (servers
+          ? taskLinkThread(
+              servers,
+              fix.audit.taskId,
+              fallbackEnvId,
+              true,
+              directKeysExcluding(incident, fallbackEnvId, fix.audit),
+            )
+          : null);
+      if (auditRef) return auditRef;
+    }
+  }
+  for (const chat of incident.coordination.supporting) {
+    const ref =
+      incidentChatThread(chat, fallbackEnvId) ??
+      (servers
+        ? taskLinkThread(
+            servers,
+            chat.taskId,
+            fallbackEnvId,
+            true,
+            directKeysExcluding(incident, fallbackEnvId, chat),
+          )
+        : null);
+    if (ref) return ref;
+  }
+  if (servers) {
+    for (const id of [
+      ...commanderIds,
+      ...(activeFix ? [activeFix.taskId] : []),
+      ...incidentTaskIds(incident),
+    ]) {
+      const ref = taskLinkThread(servers, id, fallbackEnvId, false);
+      if (ref) return ref;
+    }
+  }
+  return null;
+}
+
+/** Primary chat destination for a task-only emergency HUD card: turn thread, then task link. */
+export function taskPrimaryChat(
+  task: TaskRun & { readonly id: string },
+  fallbackEnvId: EnvironmentId,
+  servers?: readonly FocusServer[],
+): ScopedThreadRef | null {
+  return (
+    turnThread(task, fallbackEnvId) ??
+    (servers ? taskLinkThread(servers, task.id, fallbackEnvId) : null)
+  );
+}
+
+/** Finds the specific incident chat node (commander, fix, audit, or supporting) backing an open thread. */
+export function incidentChatForThread(
+  { environmentId, incident }: FleetIncident,
+  threadRef: ScopedThreadRef,
+): FactoryIncidentChat | null {
+  const target = threadKey(threadRef);
+  const candidates: readonly (FactoryIncidentChat | null)[] = [
+    incident.coordination.commander,
+    ...incident.coordination.fixes.flatMap((fix) => [fix, fix.audit]),
+    ...incident.coordination.supporting,
+  ];
+  for (const chat of candidates) {
+    const ref = incidentChatThread(chat, environmentId);
+    if (chat && ref && threadKey(ref) === target) return chat;
+  }
+  return null;
+}
+
+export interface IncidentChatJump {
+  readonly kind: "lead" | "active_fix";
+  readonly label: string;
+  readonly ref: ScopedThreadRef;
+}
+
+function resolvedCommanderThread(
+  incident: Pick<FactoryIncident, "coordination"> & Partial<Pick<FactoryIncident, "id">>,
+  fallbackEnvId: EnvironmentId,
+  servers?: readonly FocusServer[],
+): ScopedThreadRef | null {
+  const direct = incidentCommanderThread(incident, fallbackEnvId);
+  if (direct) return direct;
+  if (!servers) return null;
+  const exclude = directKeysExcluding(incident, fallbackEnvId, incident.coordination.commander);
+  return (
+    taskLinkThread(servers, incident.coordination.commander.taskId, fallbackEnvId, true, exclude) ??
+    (incident.id && incident.id !== incident.coordination.commander.taskId
+      ? taskLinkThread(servers, incident.id, fallbackEnvId, true, exclude)
+      : null)
+  );
+}
+
+function resolvedFixThread(
+  fix: FactoryIncidentFix,
+  fallbackEnvId: EnvironmentId,
+  servers?: readonly FocusServer[],
+  incident?: Pick<FactoryIncident, "coordination">,
+  primaryOnly = true,
+): ScopedThreadRef | null {
+  return (
+    incidentFixThread(fix, fallbackEnvId) ??
+    (servers
+      ? taskLinkThread(
+          servers,
+          fix.taskId,
+          fallbackEnvId,
+          primaryOnly,
+          incident ? directKeysExcluding(incident, fallbackEnvId, fix) : undefined,
+        )
+      : null)
+  );
+}
+
+/**
+ * Shared 1-click navigation destinations inside a chat's emergency context strip (Web & Mobile):
+ * shows Lead Chat and Active Fix Chat, excluding the chat currently open and deduplicating by
+ * scoped thread identity.
+ */
+export function incidentContextChatLinks(
+  { environmentId, incident }: FleetIncident,
+  currentRef?: ScopedThreadRef | null,
+  servers?: readonly FocusServer[],
+): readonly IncidentChatJump[] {
+  const currentKey = currentRef ? threadKey(currentRef) : null;
+  const seen = new Set<string>(currentKey ? [currentKey] : []);
+  const links: IncidentChatJump[] = [];
+  const leadRef = resolvedCommanderThread(incident, environmentId, servers);
+  if (leadRef) {
+    const key = threadKey(leadRef);
+    if (!seen.has(key)) {
+      seen.add(key);
+      links.push({ kind: "lead", label: "Lead Chat", ref: leadRef });
+    }
+  }
+  const activeFix = liveActiveFix(incident);
+  if (activeFix) {
+    const fixRef = resolvedFixThread(activeFix, environmentId, servers, incident);
+    if (fixRef) {
+      const key = threadKey(fixRef);
+      if (!seen.has(key)) {
+        seen.add(key);
+        links.push({
+          kind: "active_fix",
+          label: `Active Fix · ${incidentFixStageLabel(activeFix.stage)}`,
+          ref: fixRef,
+        });
+      }
+    }
+  }
+  return links;
+}
+
+export interface IncidentHeaderChatButtons {
+  readonly primary: {
+    readonly kind: "fix" | "lead";
+    readonly label: string;
+    readonly ref: ScopedThreadRef;
+  } | null;
+  readonly secondary: {
+    readonly kind: "lead";
+    readonly label: string;
+    readonly ref: ScopedThreadRef;
+  } | null;
+}
+
+/**
+ * War Room header chat actions shared by Web & Mobile: compares scoped thread identity so
+ * cross-environment chats with matching thread IDs never collapse into one button. Never
+ * advertises a closed historical repair as the Active Fix.
+ */
+export function incidentHeaderChatButtons(
+  incident: Pick<FactoryIncident, "coordination"> & Partial<Pick<FactoryIncident, "id">>,
+  fallbackEnvId: EnvironmentId,
+  servers?: readonly FocusServer[],
+): IncidentHeaderChatButtons {
+  const activeFix = liveActiveFix(incident);
+  const fixRef = activeFix ? resolvedFixThread(activeFix, fallbackEnvId, servers, incident) : null;
+  const leadRef = resolvedCommanderThread(incident, fallbackEnvId, servers);
+  if (fixRef) {
+    const showLead = leadRef !== null && threadKey(leadRef) !== threadKey(fixRef);
+    return {
+      primary: { kind: "fix", label: "Jump to Active Fix Chat", ref: fixRef },
+      secondary: showLead ? { kind: "lead", label: "Open Lead Chat", ref: leadRef } : null,
+    };
+  }
+  if (leadRef) {
+    return {
+      primary: { kind: "lead", label: "Open Lead Chat", ref: leadRef },
+      secondary: null,
+    };
+  }
+  return { primary: null, secondary: null };
+}
+
+export type EmergencyAgentRole = "lead" | "active_fix" | "fix" | "audit" | "supporting";
+
+export interface EmergencyThreadDisplay {
+  readonly incidentId: string;
+  readonly role: EmergencyAgentRole;
+  /** Plain-English role label, e.g. "Lead Commander", "Active Fix", "Post-Hoc Audit", "Related Fire". */
+  readonly roleLabel: string;
+  /** Clean live plain-English title for this chat (never stale raw pager/detector noise). */
+  readonly title: string;
+  /** Clean live plain-English title of the parent emergency. */
+  readonly incidentTitle: string;
+  /** True when multiple agents belong to this emergency so role labels distinguish them clearly. */
+  readonly hasMultipleAgents: boolean;
+  /** Single-line display title for sidebar/list rows, including role when needed. */
+  readonly sidebarTitle: string;
+}
+
+function indexTaskLinksByTaskId(servers: readonly FocusServer[]): Map<string, string[]> {
+  const byTaskId = new Map<string, string[]>();
+  for (const server of boardServers(servers)) {
+    const links = server.board?.taskLinks;
+    if (!links?.length) continue;
+    for (const link of links) {
+      const key = threadKey({
+        environmentId: link.environmentId ?? server.environmentId,
+        threadId: link.threadId,
+      });
+      const existing = byTaskId.get(link.nodeId);
+      if (existing) {
+        if (!existing.includes(key)) existing.push(key);
+      } else {
+        byTaskId.set(link.nodeId, [key]);
+      }
+    }
+  }
+  return byTaskId;
+}
+
+function buildEmergencyDisplayRecord(
+  incidentId: string,
+  incidentTitle: string,
+  role: EmergencyAgentRole,
+  roleLabel: string,
+  rawChatTitle: string | undefined,
+  hasMultipleAgents: boolean,
+): EmergencyThreadDisplay {
+  const cleaned = cleanEmergencyTitle(rawChatTitle || "");
+  const title = role === "lead" ? incidentTitle : cleaned || incidentTitle;
+  const sidebarTitle = hasMultipleAgents ? `${roleLabel} · ${title}` : title;
+  return {
+    incidentId,
+    role,
+    roleLabel,
+    title,
+    incidentTitle,
+    hasMultipleAgents,
+    sidebarTitle,
+  };
+}
+
+/**
+ * Builds a single O(incidents + emergencies + taskLinks) scoped-thread display index per fleet
+ * snapshot. Exact scoped thread matches across all roles take priority over task-link fallback
+ * (preventing an audit sharing a repair's task ID from being mislabeled as Active Fix), while
+ * preserving a combined label when the commander genuinely ships its own active fix.
+ */
+export function buildEmergencyThreadDisplayIndex(
+  servers: readonly FocusServer[],
+  taskLookup?: FactoryTaskLookup,
+): ReadonlyMap<string, EmergencyThreadDisplay> {
+  const index = new Map<string, EmergencyThreadDisplay>();
+  const linksByTaskId = indexTaskLinksByTaskId(servers);
+
+  const setIfMissing = (key: string, entry: EmergencyThreadDisplay) => {
+    if (!index.has(key)) index.set(key, entry);
+  };
+
+  for (const { environmentId, incident } of fleetAllIncidents(servers)) {
+    const incidentTitle = cleanEmergencyTitle(incident.title || "");
+    const activeFix = liveActiveFix(incident);
+
+    const directKeyOf = (chat: FactoryIncidentChat | null | undefined): string | null => {
+      const ref = incidentChatThread(chat ?? null, environmentId);
+      return ref ? threadKey(ref) : null;
+    };
+
+    const commanderKey = directKeyOf(incident.coordination.commander);
+    const activeFixKey = directKeyOf(activeFix);
+    const allThreadKeys = new Set<string>();
+    const collectKeys = (chat: FactoryIncidentChat | null | undefined, taskId?: string) => {
+      const direct = directKeyOf(chat);
+      if (direct) allThreadKeys.add(direct);
+      const id = taskId ?? chat?.taskId;
+      if (id) {
+        for (const key of linksByTaskId.get(id) ?? []) allThreadKeys.add(key);
+      }
+    };
+    collectKeys(incident.coordination.commander);
+    if (incident.id !== incident.coordination.commander.taskId) {
+      for (const key of linksByTaskId.get(incident.id) ?? []) allThreadKeys.add(key);
+    }
+    for (const fix of incident.coordination.fixes) {
+      collectKeys(fix);
+      if (fix.audit) collectKeys(fix.audit);
+    }
+    for (const supporting of incident.coordination.supporting) {
+      collectKeys(supporting);
+    }
+
+    const hasMultipleAgents =
+      allThreadKeys.size > 1 ||
+      incident.coordination.fixes.length > 0 ||
+      incident.coordination.supporting.length > 0;
+
+    const commanderIsAlsoActiveFix =
+      activeFix !== null &&
+      ((commanderKey !== null && activeFixKey === commanderKey) ||
+        (activeFixKey === null &&
+          (activeFix.taskId === incident.coordination.commander.taskId ||
+            activeFix.taskId === incident.id)));
+
+    const leadLabel = commanderIsAlsoActiveFix ? "Lead Commander · Active Fix" : "Lead Commander";
+
+    const makeDisplay = (
+      role: EmergencyAgentRole,
+      roleLabel: string,
+      rawChatTitle: string | undefined,
+    ) =>
+      buildEmergencyDisplayRecord(
+        incident.id,
+        incidentTitle,
+        role,
+        roleLabel,
+        rawChatTitle,
+        hasMultipleAgents,
+      );
+
+    // Pass 1: exact scoped thread matches across every role take priority over task-link fallback.
+    if (commanderKey) {
+      setIfMissing(commanderKey, makeDisplay("lead", leadLabel, incident.title));
+    }
+    if (activeFix && activeFixKey) {
+      setIfMissing(activeFixKey, makeDisplay("active_fix", "Active Fix", activeFix.title));
+    }
+    for (const fix of incident.coordination.fixes) {
+      const fixKey = directKeyOf(fix);
+      if (fixKey) {
+        const isActive = activeFix !== null && fix.taskId === activeFix.taskId;
+        setIfMissing(
+          fixKey,
+          makeDisplay(isActive ? "active_fix" : "fix", isActive ? "Active Fix" : "Fix", fix.title),
+        );
+      }
+      const auditKey = directKeyOf(fix.audit);
+      if (fix.audit && auditKey) {
+        setIfMissing(auditKey, makeDisplay("audit", "Post-Hoc Audit", fix.audit.title));
+      }
+    }
+    for (const supporting of incident.coordination.supporting) {
+      const supportingKey = directKeyOf(supporting);
+      if (supportingKey) {
+        setIfMissing(supportingKey, makeDisplay("supporting", "Related Fire", supporting.title));
+      }
+    }
+
+    // Pass 2: task-link fallback only for threads with no direct chat match in the incident feed.
+    const applyTaskLinks = (taskId: string, display: EmergencyThreadDisplay) => {
+      for (const key of linksByTaskId.get(taskId) ?? []) {
+        setIfMissing(key, display);
+      }
+    };
+    const leadDisplay = makeDisplay("lead", leadLabel, incident.title);
+    applyTaskLinks(incident.coordination.commander.taskId, leadDisplay);
+    if (incident.id !== incident.coordination.commander.taskId) {
+      applyTaskLinks(incident.id, leadDisplay);
+    }
+    if (activeFix) {
+      applyTaskLinks(activeFix.taskId, makeDisplay("active_fix", "Active Fix", activeFix.title));
+    }
+    for (const fix of incident.coordination.fixes) {
+      const isActive = activeFix !== null && fix.taskId === activeFix.taskId;
+      applyTaskLinks(
+        fix.taskId,
+        makeDisplay(isActive ? "active_fix" : "fix", isActive ? "Active Fix" : "Fix", fix.title),
+      );
+      if (fix.audit) {
+        applyTaskLinks(fix.audit.taskId, makeDisplay("audit", "Post-Hoc Audit", fix.audit.title));
+      }
+    }
+    for (const supporting of incident.coordination.supporting) {
+      applyTaskLinks(
+        supporting.taskId,
+        makeDisplay("supporting", "Related Fire", supporting.title),
+      );
+    }
+  }
+
+  for (const { environmentId, task } of allEmergencyTasks(servers, taskLookup)) {
+    const title = cleanEmergencyTitle(task.title || "");
+    const distinctThreadKeys = new Set<string>();
+    const agent = task.activeAgent;
+    if (agent?.threadId) {
+      distinctThreadKeys.add(
+        threadKey({
+          environmentId: agent.environmentId ?? environmentId,
+          threadId: agent.threadId,
+        }),
+      );
+    }
+    const turns = orderedTurns(task);
+    for (const turn of turns) {
+      if (turn.threadId) {
+        distinctThreadKeys.add(
+          threadKey({
+            environmentId: turn.environmentId ?? environmentId,
+            threadId: turn.threadId,
+          }),
+        );
+      }
+    }
+    for (const key of linksByTaskId.get(task.id) ?? []) distinctThreadKeys.add(key);
+    const hasMultipleAgents = distinctThreadKeys.size > 1;
+
+    const recordTurn = (key: string, turnRole: FactoryTurnRole | null | undefined) => {
+      const { role, roleLabel } = emergencyRoleForTurnRole(turnRole);
+      setIfMissing(
+        key,
+        buildEmergencyDisplayRecord(task.id, title, role, roleLabel, task.title, hasMultipleAgents),
+      );
+    };
+
+    if (agent?.threadId) {
+      recordTurn(
+        threadKey({
+          environmentId: agent.environmentId ?? environmentId,
+          threadId: agent.threadId,
+        }),
+        agent.role,
+      );
+    }
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const turn = turns[i]!;
+      if (!turn.threadId) continue;
+      recordTurn(
+        threadKey({ environmentId: turn.environmentId ?? environmentId, threadId: turn.threadId }),
+        turn.role,
+      );
+    }
+    const fallbackRole = agent?.role ?? activeTurn(task)?.role;
+    for (const key of linksByTaskId.get(task.id) ?? []) {
+      recordTurn(key, fallbackRole);
+    }
+  }
+
+  return index;
+}
+
+/**
+ * Resolves the live plain-English title and agent role for any thread working a Factory
+ * emergency (lead commander, active fix, secondary fix, audit, folded fire, or task-only
+ * emergency including historical turns and dismissed tasks). Returns null for ordinary chats.
+ */
+export function resolveEmergencyThreadDisplay(
+  servers: readonly FocusServer[],
+  threadRef: ScopedThreadRef,
+  fallbackTitle?: string,
+  taskLookup?: FactoryTaskLookup,
+): EmergencyThreadDisplay | null {
+  const entry = buildEmergencyThreadDisplayIndex(servers, taskLookup).get(threadKey(threadRef));
+  if (!entry) return null;
+  if (entry.title || !fallbackTitle) return entry;
+  const fallback = cleanEmergencyTitle(fallbackTitle);
+  if (!fallback) return entry;
+  return {
+    ...entry,
+    title: fallback,
+    incidentTitle: entry.incidentTitle || fallback,
+    sidebarTitle: entry.hasMultipleAgents ? `${entry.roleLabel} · ${fallback}` : fallback,
+  };
+}
+
+/** Finds the unified incident that owns a Factory task or open chat thread, if any. */
+export function findIncidentForTaskOrThread(
+  servers: readonly FocusServer[],
+  taskId: string | undefined,
+  threadRef: ScopedThreadRef,
+): FleetIncident | undefined {
+  const all = fleetAllIncidents(servers);
+  if (!all.length) return undefined;
+  const byTask = findIncidentByRef(all, taskId);
+  if (byTask) return byTask;
+  const key = threadKey(threadRef);
+  return all.find(({ environmentId, incident }) =>
+    incidentThreadKeys(incident, environmentId, servers).includes(key),
+  );
 }
 
 function incidentChatThread(
@@ -683,7 +1886,7 @@ function incidentChatThread(
 
 /** The chat running the response to an outage. Null before it has one. */
 export function incidentCommanderThread(
-  incident: FactoryIncident,
+  incident: Pick<FactoryIncident, "coordination">,
   fallbackEnvId: EnvironmentId,
 ): ScopedThreadRef | null {
   return incidentChatThread(incident.coordination.commander, fallbackEnvId);
@@ -698,27 +1901,39 @@ export function incidentFixThread(
 
 /** Every chat working an outage, so a ring from an absorbed fire or a fix lands on its one card. */
 export function incidentThreadKeys(
-  { coordination: { commander, supporting, fixes } }: FactoryIncident,
+  incident: FactoryIncident,
   fallbackEnvId: EnvironmentId,
+  servers?: readonly FocusServer[],
 ): string[] {
+  const { commander, supporting, fixes } = incident.coordination;
   const chats = [commander, ...supporting, ...fixes.flatMap((fix) => [fix, fix.audit])];
   const keys = chats.flatMap((chat) => {
     const ref = incidentChatThread(chat, fallbackEnvId);
     return ref ? [threadKey(ref)] : [];
   });
-  return [...new Set(keys)];
+  const linked = taskLinkThreadKeys(
+    servers,
+    [incident.id, ...incidentTaskIds(incident)],
+    fallbackEnvId,
+  );
+  return [...new Set([...keys, ...linked])];
 }
 
 /** Every chat on an emergency task, for Factory servers predating `/v1/incidents`. */
-export function taskThreadKeys({
-  environmentId,
-  task,
-}: ReturnType<typeof fleetEmergencies>[number]): string[] {
-  return [task.activeAgent, ...(task.turns ?? [])].flatMap((turn) =>
+export function taskThreadKeys(
+  {
+    environmentId,
+    task,
+  }: { readonly environmentId: EnvironmentId; readonly task: EmergencyTaskRecord },
+  servers?: readonly FocusServer[],
+): string[] {
+  const direct = [task.activeAgent, ...(task.turns ?? [])].flatMap((turn) =>
     turn?.threadId
       ? [threadKey({ environmentId: turn.environmentId ?? environmentId, threadId: turn.threadId })]
       : [],
   );
+  const linked = taskLinkThreadKeys(servers, [task.id], environmentId);
+  return [...new Set([...direct, ...linked])];
 }
 
 /** Assigns ringing chats to the alert card that owns them; remaining rings stay standalone. */

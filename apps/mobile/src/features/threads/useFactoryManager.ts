@@ -14,7 +14,7 @@ import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { FactoryManagerThreadSetting } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react-native";
 import { useContext, useState } from "react";
 
@@ -60,7 +60,11 @@ export type FactoryManagerSlot =
   | { readonly state: "loading" }
   | { readonly state: "occupied"; readonly thread: EnvironmentThreadShell };
 
-const factoryTasksAtom = createFactoryTasksAtom(focusEnvironment, defaultGraphEnvironmentAtom);
+/** Every Factory task this device knows, including those the board no longer lists. */
+export const factoryTasksAtom = createFactoryTasksAtom(
+  focusEnvironment,
+  defaultGraphEnvironmentAtom,
+);
 
 /**
  * The Factory Manager slot: one normal chat kept above the lineup. The slot is a setting on the

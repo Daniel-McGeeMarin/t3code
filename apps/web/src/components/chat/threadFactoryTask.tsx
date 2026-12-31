@@ -1,9 +1,17 @@
 // oxlint-disable t3code/no-untranslated-copy -- Factory card uses shared English fork copy.
 import { useAtomValue } from "@effect/atom-react";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { taskNeighbors } from "@t3tools/client-runtime/state/factory-agent-graph";
-import { deliveryPrLink } from "@t3tools/client-runtime/state/factory-board";
+import {
+  deliveryPrLink,
+  findIncidentForTaskOrThread,
+  incidentChatForThread,
+  incidentContextChatLinks,
+  incidentLivePhase,
+  taskEmergencyLivePhase,
+} from "@t3tools/client-runtime/state/factory-board";
 import {
   findTaskLink,
   focusPriority,
@@ -16,7 +24,7 @@ import {
 import { mergeTaskPages, needsTaskDetail } from "@t3tools/client-runtime/state/task-graph";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { CheckIcon, PlusIcon, XIcon } from "lucide-react";
+import { CheckIcon, MessageSquareIcon, PlusIcon, ShieldAlertIcon, XIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import {
@@ -24,8 +32,9 @@ import {
   factoryTasksAtom,
   useFactoryLineup,
 } from "../../hooks/useFactoryRoster";
+import { cn } from "../../lib/utils";
 import { useQuietThreadShell } from "../../state/entities";
-import { focusEnvironment } from "../../state/focus";
+import { emergencyThreadDisplaysAtom, focusEnvironment } from "../../state/focus";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
@@ -35,6 +44,8 @@ import { NewTurnButton } from "../graph/astra/FactoryControls";
 import { useGraphCommands } from "../graph/useGraphCommands";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { AffectedCustomers, emergencySurface, LivePhasePill } from "../watch/IncidentParts";
+import { openIncidentCommand } from "../watch/navigation";
 import { factoryTaskSearch } from "../watch/TurnPillBar";
 
 /** The Factory task behind a chat, from the board when it lists it and from the task itself when it does not. */
@@ -84,8 +95,16 @@ export function useThreadFactoryTask(threadRef: ScopedThreadRef) {
 /** Everything a design needs to draw the task card, and every press on it. Null for a chat outside the Factory. */
 export function useFactoryCard(threadRef: ScopedThreadRef) {
   const navigate = useNavigate();
-  const { servers, thread, link, nodeId, graphEnvId, graph, node, task, connected } =
-    useThreadFactoryTask(threadRef);
+  const router = useRouter();
+  const connection = useThreadFactoryTask(threadRef);
+  const { servers, thread, link, graph, node, task, connected } = connection;
+  const incident = findIncidentForTaskOrThread(servers, connection.nodeId, threadRef);
+  // The incident feed can name a chat, such as an audit, before any board or task link does.
+  const feedOnly = connection.nodeId ? undefined : incident;
+  const feedChat = feedOnly ? incidentChatForThread(feedOnly, threadRef) : null;
+  const nodeId = connection.nodeId ?? feedChat?.taskId ?? feedOnly?.incident.id;
+  const graphEnvId = feedOnly?.environmentId ?? connection.graphEnvId;
+  const emergencyDisplay = useAtomValue(emergencyThreadDisplaysAtom).get(threadKey(threadRef));
   const lineup = useFactoryLineup();
   const commands = useGraphCommands(
     graphEnvId,
@@ -93,7 +112,7 @@ export function useFactoryCard(threadRef: ScopedThreadRef) {
   );
   const settle = useAtomCommand(threadEnvironment.settle);
   const graphAction = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
-  if (!connected) return null;
+  if (!connected && !incident) return null;
 
   const rosterKey = nodeId
     ? taskRosterKey(nodeId)
@@ -105,10 +124,17 @@ export function useFactoryCard(threadRef: ScopedThreadRef) {
   const openChildren = children.filter((entry) => entry.status !== "done").length;
   const doneChildren = children.length - openChildren;
   const completed = nodeId
-    ? (task?.state === "done" || link?.phase === "completed") && openChildren === 0
+    ? ((task ?? feedChat)?.state === "done" || link?.phase === "completed") && openChildren === 0
     : thread?.settledOverride === "settled" || !!thread?.settledAt;
   const title =
-    task?.title || node?.landmark?.trim() || link?.settlement?.landmark || thread?.title || nodeId;
+    emergencyDisplay?.title ||
+    task?.title ||
+    node?.landmark?.trim() ||
+    link?.settlement?.landmark ||
+    feedChat?.title ||
+    thread?.title ||
+    incident?.incident.title ||
+    nodeId;
   const priorityTag = taskPriorityTag(
     focusPriority(node?.effectivePriority ?? link?.priority),
     link?.errand,
@@ -126,6 +152,12 @@ export function useFactoryCard(threadRef: ScopedThreadRef) {
     ? taskNeighbors(node, (id) => allNodes.find((entry) => entry.id === id))
     : { upstream: [], downstream: [] };
   const pr = factoryTask ? deliveryPrLink(factoryTask) : null;
+  const phase = incident
+    ? incidentLivePhase(incident.incident)
+    : factoryTask?.isEmergency
+      ? taskEmergencyLivePhase(factoryTask)
+      : null;
+  const incidentId = incident?.incident.id ?? (factoryTask?.isEmergency ? nodeId : undefined);
   const hasAgents =
     !!factoryTask?.turns?.length ||
     !!factoryTask?.activeAgent ||
@@ -142,6 +174,7 @@ export function useFactoryCard(threadRef: ScopedThreadRef) {
       state: { graphReturnOnEscape: true },
     });
   const openInFactory = () => openTask(nodeId);
+  const openWarRoom = incidentId ? () => void openIncidentCommand(router, incidentId) : undefined;
   const openChat = (ref: ScopedThreadRef) =>
     void navigate({ to: "/$environmentId/$threadId", params: ref });
 
@@ -179,6 +212,11 @@ export function useFactoryCard(threadRef: ScopedThreadRef) {
     locked,
     links,
     pr,
+    servers,
+    incident,
+    emergencyDisplay,
+    phase,
+    openWarRoom,
     hasAgents,
     children: { total: children.length, open: openChildren, done: doneChildren },
     completed,
@@ -198,6 +236,58 @@ export type FactoryCard = NonNullable<ReturnType<typeof useFactoryCard>>;
 export interface FactoryCardProps {
   readonly card: FactoryCard;
   readonly regenerateButton?: ReactNode;
+}
+
+/** What is burning and who it hits, over the card of any chat working an emergency. */
+export function IncidentContextBanner({ card }: { card: FactoryCard }) {
+  const { emergencyDisplay, incident, phase, openWarRoom } = card;
+  if (!openWarRoom || !phase) return null;
+  const chats = incident ? incidentContextChatLinks(incident, card.threadRef, card.servers) : [];
+  return (
+    <section
+      aria-label="Emergency"
+      data-incident-context={incident?.incident.id ?? card.nodeId}
+      className={cn(
+        "flex min-w-0 flex-col gap-1.5 rounded-md border p-2",
+        emergencySurface[phase.tone],
+      )}
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <LivePhasePill badge={phase} />
+        {incident ? <AffectedCustomers incident={incident.incident} /> : null}
+      </div>
+      {emergencyDisplay ? (
+        <p data-emergency-role={emergencyDisplay.role} className="text-xs text-muted-foreground">
+          Talking to:{" "}
+          <span className="font-semibold text-foreground">{emergencyDisplay.roleLabel}</span>
+        </p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <SharedTooltipTrigger
+          side="bottom"
+          label="Open War Room & agent graph"
+          render={
+            <Button type="button" size="xs" variant="outline" onClick={openWarRoom}>
+              <ShieldAlertIcon />
+              <span>War Room</span>
+            </Button>
+          }
+        />
+        {chats.map(({ kind, label, ref }) => (
+          <Button
+            key={kind}
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() => card.openChat(ref)}
+          >
+            <MessageSquareIcon />
+            <span>{label}</span>
+          </Button>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 export function SubtaskCount({ card }: { card: FactoryCard }) {

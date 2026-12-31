@@ -1,14 +1,17 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Incident Command copy stays in English.
 import { useAtomValue } from "@effect/atom-react";
 import { useRouter } from "@tanstack/react-router";
-import { alarmLabel } from "@t3tools/client-runtime/state/factory-board";
+import {
+  alarmLabel,
+  cleanEmergencyTitle,
+  incidentHeaderChatButtons,
+} from "@t3tools/client-runtime/state/factory-board";
 import {
   findUnifiedIncident,
   formatIncidentClock,
   formatIncidentTimePt,
   incidentStageLabel,
   incidentStatusLabel,
-  primaryIncidentChatRef,
   productionOverviewState,
   selectUnifiedIncidents,
   type LocatedUnifiedIncident,
@@ -31,6 +34,7 @@ import { useState, type ReactNode } from "react";
 import { useIncidentControls } from "../../hooks/useIncidentControls";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { cn } from "../../lib/utils";
+import { focusEnvironment } from "../../state/focus";
 import {
   incidentLookupFeedsAtom,
   recentIncidentFeedsAtom,
@@ -191,19 +195,17 @@ function IncidentCommand({
   const [confirmContain, setConfirmContain] = useState(false);
   const { incident, canOperate, readOnly, busy, containAndSilence, snooze, setDismissed } =
     useIncidentControls(environmentId, located.incident, clock, stale);
+  const servers = useAtomValue(focusEnvironment.servers);
   const nowMs = Date.parse(clock.serverTime);
-  const chat = primaryIncidentChatRef(incident, environmentId);
+  const { primary, secondary } = incidentHeaderChatButtons(incident, environmentId, servers);
   const alarmOpen =
     incident.status !== "recovered" &&
     (incident.alarmState === "firing" || incident.alarmState === "armed");
   const onHud = incident.emergencyDismissedAt === null;
   const locked = busy || !canOperate;
+  const title = cleanEmergencyTitle(incident.title);
   return (
-    <article
-      aria-label={incident.title}
-      data-unified-incident={incident.id}
-      className="min-w-0 space-y-6"
-    >
+    <article aria-label={title} data-unified-incident={incident.id} className="min-w-0 space-y-6">
       <div className="space-y-3">
         <header
           className={cn(
@@ -218,7 +220,7 @@ function IncidentCommand({
                   <IncidentStatusPill status={incident.status} />
                 </span>
                 <h2 dir="auto" className="min-w-0 text-base/6 font-semibold wrap-anywhere">
-                  {incident.title}
+                  {title}
                 </h2>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 text-xs text-secondary-label">
@@ -247,10 +249,20 @@ function IncidentCommand({
             aria-label="Incident controls"
             className="flex flex-wrap items-center gap-2 border-t border-(--incident-line) px-4 py-3"
           >
-            <Button size="sm" disabled={!chat} onClick={() => chat && onOpenChat(chat.ref)}>
+            <Button
+              size="sm"
+              disabled={!primary}
+              onClick={() => primary && onOpenChat(primary.ref)}
+            >
               <MessageSquareIcon />
-              {chat?.kind === "fix" ? "Jump to Active Fix Chat" : "Open Commander Chat"}
+              {primary?.label ?? "Open Lead Chat"}
             </Button>
+            {secondary ? (
+              <Button size="sm" variant="outline" onClick={() => onOpenChat(secondary.ref)}>
+                <MessageSquareIcon />
+                {secondary.label}
+              </Button>
+            ) : null}
             {alarmOpen ? (
               <>
                 <Button size="sm" variant="outline" disabled={locked} onClick={() => void snooze()}>
@@ -359,7 +371,7 @@ function IncidentList({
                 <IncidentStatusPill status={incident.status} />
               </span>
               <span dir="auto" className="min-w-40 flex-1 truncate text-sm font-medium">
-                {incident.title}
+                {cleanEmergencyTitle(incident.title)}
               </span>
               <span className="flex shrink-0 items-center gap-4 text-secondary-label tabular-nums">
                 {customers ? <span>{plural(customers, "customer")}</span> : null}
@@ -417,7 +429,7 @@ function IncidentSwitcher(props: {
                 type="button"
                 data-incident-tab={incident.id}
                 aria-current={incident.id === selected || undefined}
-                aria-label={`${incident.title}, ${incidentStatusLabel(incident.status).toLowerCase()}`}
+                aria-label={`${cleanEmergencyTitle(incident.title)}, ${incidentStatusLabel(incident.status).toLowerCase()}`}
                 className={cn(
                   "flex h-7 max-w-56 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs",
                   focusRing,
@@ -429,7 +441,7 @@ function IncidentSwitcher(props: {
               >
                 <ToneDot tone={incidentStatusTone[incident.status]} />
                 <span dir="auto" className="truncate">
-                  {incident.title}
+                  {cleanEmergencyTitle(incident.title)}
                 </span>
               </button>
             </li>

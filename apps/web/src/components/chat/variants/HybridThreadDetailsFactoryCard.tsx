@@ -17,7 +17,12 @@ import { OwnershipPill } from "../../graph/GraphPrimitives";
 import { TaskPriorityPill } from "../../graph/TaskPriorityPill";
 import { Button } from "../../ui/button";
 import { incidentTheme } from "../../watch/incidentLook";
-import { FactoryCardActions, SubtaskCount, type FactoryCardProps } from "../threadFactoryTask";
+import {
+  FactoryCardActions,
+  IncidentContextBanner,
+  SubtaskCount,
+  type FactoryCardProps,
+} from "../threadFactoryTask";
 
 /**
  * Astra's tight header over the Opus agent graph: name, who runs it, one line on what is
@@ -34,6 +39,7 @@ export function HybridThreadDetailsFactoryCard({ card, regenerateButton }: Facto
         "flex min-w-0 flex-col gap-2 border-b border-(--incident-line) bg-(--incident-ground) p-2.5",
       )}
     >
+      <IncidentContextBanner card={card} />
       <div className="flex min-w-0 items-start gap-1.5">
         {card.nodeId ? (
           <span className="mt-0.5 flex shrink-0">

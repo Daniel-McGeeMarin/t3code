@@ -4,7 +4,6 @@ import {
   boardRoster,
   factoryRosterServer,
   fillRoster,
-  createFactoryTasksAtom,
   pinToQueueTop,
   unpinFromQueue,
   reorderQueuePinned,
@@ -60,10 +59,7 @@ export const factoryRosterServerAtom = Atom.make((get) => {
 }).pipe(Atom.withLabel("web-factory-roster-server"));
 
 export type { FactoryTaskEntry } from "@t3tools/client-runtime/state/focus";
-export const factoryTasksAtom = createFactoryTasksAtom(
-  focusEnvironment,
-  defaultGraphEnvironmentAtom,
-);
+export { factoryTasksAtom } from "../state/focus";
 
 const factoryRosterServerRosterAtom = Atom.make((get): FactoryRosterSettings => {
   const { environmentId, board } = get(factoryRosterServerAtom);

@@ -480,6 +480,7 @@ it("keeps an emergency on the HUD until a person dismisses it, whatever the task
   const onOpen = vi.fn();
   const onDismiss = vi.fn(async () => true);
   const onOpenGraph = vi.fn();
+  const onOpenWarRoom = vi.fn();
   // The agent already called the task done. The alert is not its to clear.
   const fire = snapshot({
     state: "done",
@@ -490,6 +491,8 @@ it("keeps an emergency on the HUD until a person dismisses it, whatever the task
     <ul className="w-72">
       <EmergencyPill
         task={fire}
+        hasChat
+        onOpenWarRoom={onOpenWarRoom}
         onOpenGraph={onOpenGraph}
         canDismiss
         busy={false}
@@ -501,18 +504,22 @@ it("keeps an emergency on the HUD until a person dismisses it, whatever the task
 
   const pill = screen.container.querySelector("[data-emergency]")!;
   expect(pill.getAttribute("data-alarm")).toBe("firing");
+  await expect.element(screen.getByText("Active Fire")).toBeVisible();
   await expect.element(screen.getByText("Alarm ringing")).toBeVisible();
   expect(pill.querySelector("[data-run-state]")?.getAttribute("data-run-state")).toBe("done");
   await expect.element(screen.getByText("Build · turn 2")).toBeVisible();
 
-  // The pill itself is the way to the incident's command page.
+  // The pill itself is the way to the chat. The War Room has its own button.
   await userEvent.click(
-    screen.getByRole("button", {
-      name: "Emergency: Checkout returns errors. Open incident command",
-    }),
+    screen.getByRole("button", { name: "Emergency: Checkout returns errors. Open lead chat" }),
   );
   expect(onOpen).toHaveBeenCalledOnce();
+  expect(onOpenWarRoom).not.toHaveBeenCalled();
   expect(onDismiss).not.toHaveBeenCalled();
+
+  await userEvent.click(screen.getByRole("button", { name: "Open War Room", exact: true }));
+  expect(onOpenWarRoom).toHaveBeenCalledOnce();
+  expect(onOpen).toHaveBeenCalledOnce();
 
   await userEvent.click(screen.getByRole("button", { name: "Open task in Factory" }));
   expect(onOpenGraph).toHaveBeenCalledOnce();
@@ -538,6 +545,12 @@ it("leaves the dismiss to an operator", async () => {
 
   await expect.element(screen.getByRole("button", { name: "Mitigated / Dismiss" })).toBeDisabled();
   expect(onDismiss).not.toHaveBeenCalled();
+  // No turn has a chat yet, so the label says where the press goes instead.
+  await expect
+    .element(
+      screen.getByRole("button", { name: "Emergency: Checkout returns errors. Open War Room" }),
+    )
+    .toBeVisible();
 });
 
 it("lists a task's turns in order and jumps to the chat of the one picked", async () => {

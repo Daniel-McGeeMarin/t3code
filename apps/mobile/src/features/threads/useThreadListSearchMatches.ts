@@ -1,3 +1,6 @@
+import { useAtomValue } from "@effect/atom-react";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import type { EmergencyThreadDisplay } from "@t3tools/client-runtime/state/factory-board";
 import {
   filterSearchableThreads,
   groupProjectIdsByEnvironment,
@@ -13,20 +16,60 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import { canLeadThreadList } from "@t3tools/client-runtime/state/thread-list";
-import { foldSearchQuery, rankMessageMatches } from "@t3tools/shared/paletteSearch";
+import {
+  canLeadThreadList,
+  type ThreadListMessageMatches,
+} from "@t3tools/client-runtime/state/thread-list";
+import {
+  foldSearchQuery,
+  rankMessageMatches,
+  scoreThreadSearch,
+  type ThreadSearchSubject,
+} from "@t3tools/shared/paletteSearch";
+import * as Atom from "effect/reactivity/Atom";
 import { useMemo, useState } from "react";
 
 import { scopedProjectKey } from "../../lib/scopedEntities";
 import { useThreadSearch } from "../../state/queries";
+import { emergencyThreadDisplaysAtom } from "./useEmergencyThreadTitle";
 
 const NO_MATCHES: ReadonlyMap<string, EnvironmentThreadSearchMatch & { readonly leads: boolean }> =
   new Map();
+const noEmergencies = Atom.make<ReadonlyMap<string, EmergencyThreadDisplay>>(new Map());
+
+interface EmergencySearchRow {
+  readonly key: string;
+  readonly stored: ThreadSearchSubject;
+  readonly live: ThreadSearchSubject;
+}
+
+/**
+ * The emergency chats only their live title or agent role finds, best first. A chat its stored
+ * title already finds is left to the list's own ranking.
+ */
+function liveTitleMatches(
+  rows: ReadonlyArray<EmergencySearchRow>,
+  query: string,
+  now: number,
+): ReadonlyArray<string> {
+  const folded = foldSearchQuery(query);
+  if (folded.length === 0) return [];
+  return rows
+    .flatMap(({ key, stored, live }) => {
+      const match = scoreThreadSearch(folded, live, now, { picks: false });
+      if (match === null || match.contextOnly) return [];
+      const listed = scoreThreadSearch(folded, stored, now, { picks: false });
+      return listed === null || listed.contextOnly ? [{ key, score: match.score }] : [];
+    })
+    .sort((a, b) => b.score - a.score)
+    .map(({ key }) => key);
+}
 
 /**
  * Shared thread-list search state: scopes multi-environment server search,
- * matches non-scratch project titles and environment labels, and returns a
- * stable map of settled message matches for list rows and `useThreadList`.
+ * matches non-scratch project titles and environment labels, and returns
+ * stable maps: `searchMatches` holds the settled message matches a row quotes, and `listMatches`
+ * adds the emergency chats found by the live title their rows show, for `useThreadList`.
  */
 export function useThreadListSearchMatches(input: {
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
@@ -123,9 +166,51 @@ export function useThreadListSearchMatches(input: {
       }),
     );
   }, [leadKey, matchByKey, order]);
+  const displays = useAtomValue(
+    input.query.trim() === "" ? noEmergencies : emergencyThreadDisplaysAtom,
+  );
+  const emergencyRows = useMemo(
+    () =>
+      displays.size === 0
+        ? []
+        : filterSearchableThreads(input.threads).flatMap((thread): EmergencySearchRow[] => {
+            const { environmentId, id: threadId } = thread;
+            const display = displays.get(threadKey({ environmentId, threadId }));
+            if (!display?.title) return [];
+            const stored = threadSearchSubject(
+              thread,
+              projectTitleByKey.get(scopedProjectKey(environmentId, thread.projectId)) ?? null,
+              environmentLabelById?.get(environmentId) ?? null,
+            );
+            return [
+              {
+                key: threadSearchMatchKey({ environmentId, threadId }),
+                stored,
+                live: { ...stored, title: `${display.roleLabel} · ${display.title}` },
+              },
+            ];
+          }),
+    [displays, environmentLabelById, input.threads, projectTitleByKey],
+  );
+  // Joined, so a board update that finds the same chats keeps the list's map.
+  const liveKeys = useMemo(
+    () => liveTitleMatches(emergencyRows, input.query, now).join("\n"),
+    [emergencyRows, input.query, now],
+  );
+  const listMatches = useMemo((): ThreadListMessageMatches => {
+    if (liveKeys === "") return searchMatches;
+    const matches = new Map<string, { readonly leads: boolean }>();
+    // A title match outranks a message match, so the best one takes the lead.
+    for (const key of liveKeys.split("\n")) matches.set(key, { leads: matches.size === 0 });
+    for (const key of searchMatches.keys()) {
+      if (!matches.has(key)) matches.set(key, { leads: false });
+    }
+    return matches;
+  }, [liveKeys, searchMatches]);
   return {
     search,
     searchMatches,
+    listMatches,
     projectTitleByKey,
     environmentLabelById,
   };

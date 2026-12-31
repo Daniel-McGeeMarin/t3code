@@ -290,6 +290,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const {
     search: threadSearch,
     searchMatches: threadSearchMatchByKey,
+    listMatches: threadListMatches,
     projectTitleByKey: searchProjectTitleByKey,
     environmentLabelById: searchEnvironmentLabelById,
   } = useThreadListSearchMatches({
@@ -414,7 +415,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,
     scopedProjects: selectedProjectScope === null ? null : selectedProjectScope.projects,
     searchQuery: props.searchQuery,
-    searchMatches: threadSearchMatchByKey,
+    searchMatches: threadListMatches,
     projectTitleByKey: searchProjectTitleByKey,
     ...(searchEnvironmentLabelById === undefined
       ? {}

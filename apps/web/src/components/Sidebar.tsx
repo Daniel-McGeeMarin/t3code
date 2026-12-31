@@ -9,7 +9,11 @@ import {
   type FocusServer,
   type FocusThreadRow,
 } from "@t3tools/client-runtime/state/focus";
-import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
+import {
+  arrayElementsEqual,
+  threadKey as emergencyThreadKey,
+} from "@t3tools/client-runtime/state/entities";
+import type { EmergencyThreadDisplay } from "@t3tools/client-runtime/state/factory-board";
 import { ChatsTasks, FocusShelves, FocusSwitch, useSidebarFocus } from "./sidebar/SidebarFocus";
 import { queueCollisions } from "./sidebar/variants/AstraQueueRow";
 import {
@@ -19,7 +23,7 @@ import {
 } from "../hooks/useFactoryManager";
 import { factoryTasksAtom } from "../hooks/useFactoryRoster";
 import { useFocusPreference } from "../hooks/useFocusPreference";
-import { focusEnvironment } from "../state/focus";
+import { emergencyThreadDisplaysAtom, focusEnvironment } from "../state/focus";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
@@ -569,6 +573,20 @@ function routeThreadOnly(
   if (routeThreadKey === null) return EMPTY_THREADS;
   const routeThread = threads.find((thread) => threadShellKey(thread) === routeThreadKey);
   return routeThread === undefined ? EMPTY_THREADS : [routeThread];
+}
+
+/**
+ * A chat working an emergency is listed by its live name and role, so a search has to match those.
+ * The stored title stays searchable for anyone who remembers the alert.
+ */
+function searchableEmergencyThread(
+  thread: EnvironmentThreadShell,
+  displays: ReadonlyMap<string, EmergencyThreadDisplay>,
+): EnvironmentThreadShell {
+  const display = displays.get(emergencyThreadKey(scopeThreadRef(thread.environmentId, thread.id)));
+  if (!display) return thread;
+  const names = new Set([display.title, display.roleLabel, thread.title].filter(Boolean));
+  return { ...thread, title: [...names].join(" · ") };
 }
 
 // Separate hooks cache maps independently of later Sidebar hooks and preserve dnd-kit inputs.
@@ -1389,6 +1407,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   // The Chats tab lists only threads outside the Factory. A search spans both worlds.
   const focusServers = useAtomValue(focusEnvironment.servers);
+  const emergencyDisplays = useAtomValue(emergencyThreadDisplaysAtom);
   const [lineupTabSelected] = useFocusPreference();
   const chatOnly = supportsFocus(focusServers) && !lineupTabSelected && !isSearchingThreads;
   const worldThreads = useWorldThreads(threads, focusServers, chatOnly);
@@ -1743,7 +1762,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // environment's list does not sit above another's better matches; rows
   // lock in place once multi-environment responses settle or the user navigates.
   const searchCandidates = isSearchingThreads
-    ? filterSearchableThreads(searchableThreads)
+    ? filterSearchableThreads(searchableThreads).map((thread) =>
+        searchableEmergencyThread(thread, emergencyDisplays),
+      )
     : searchableThreads;
   const searchProjectTitleOf = (thread: EnvironmentThreadShell) => {
     const project = projectByKey.get(`${thread.environmentId}:${thread.projectId}`);
@@ -4044,7 +4065,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         )}
         fixedHeader={
           <SidebarGroup className="z-[1]">
-            <FactoryHud />
+            <FactoryHud activeThreadRef={routeThreadRef} />
             <ActiveFireStrip />
             <PipelineHealthStrip />
             {/* Only the thread header keeps recent searches open; focus moving to the Factory
@@ -4362,6 +4383,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             optimisticDrop !== null
                           }
                           thread={thread}
+                          emergencyTitle={
+                            emergencyDisplays.get(
+                              emergencyThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+                            )?.sidebarTitle || undefined
+                          }
                           receded={focusRow?.row.receded}
                           focusLabel={
                             focusRow && !focusWaiting && !focusRow.row.taskCompleted

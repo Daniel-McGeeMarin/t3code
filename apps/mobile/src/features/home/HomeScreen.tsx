@@ -454,6 +454,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const {
     search: threadSearch,
     searchMatches: threadSearchMatchByKey,
+    listMatches: threadListMatches,
     projectTitleByKey: searchProjectTitleByKey,
     environmentLabelById: searchEnvironmentLabelById,
   } = useThreadListSearchMatches({
@@ -574,7 +575,7 @@ export function HomeScreen(props: HomeScreenProps) {
     projectRefs: scopedProjectGroup === null ? null : scopedProjectGroup.projectRefs,
     scopedProjects: scopedProjectGroup === null ? null : scopedProjectGroup.projects,
     searchQuery: props.searchQuery,
-    searchMatches: threadSearchMatchByKey,
+    searchMatches: threadListMatches,
     projectTitleByKey: searchProjectTitleByKey,
     ...(searchEnvironmentLabelById === undefined
       ? {}

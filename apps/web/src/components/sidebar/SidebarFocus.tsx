@@ -15,7 +15,7 @@ import {
   WorkflowIcon,
   XIcon,
 } from "lucide-react";
-import { taskRing } from "@t3tools/client-runtime/state/factory-board";
+import { incidentHasActiveAlert, taskRing } from "@t3tools/client-runtime/state/factory-board";
 import { environmentThreadShells } from "../../state/threads";
 import { FactoryManagerSlot, type FactoryManagerSlotActions } from "./FactoryManagerSlot";
 import { FocusBadgePill } from "./FocusBadgePill";
@@ -386,11 +386,7 @@ export function FocusSwitch({
 }) {
   const gt = useGT();
   // The tab carries one dot while anything burns or waits on a decision.
-  const alert = useAtomValue(focusEnvironment.servers, (servers) =>
-    selectCustomerWatch(servers).some(
-      (item) => item.tone === "red" || item.phase === "active_fire",
-    ),
-  );
+  const alert = useAtomValue(focusEnvironment.servers, incidentHasActiveAlert);
   if (!focus.available) return null;
   const hint = (command: "sidebar.factory" | "sidebar.chats" | "graph.toggle" | "warRoom.toggle") =>
     showJumpHints && keybindings ? shortcutLabelForCommand(keybindings, command) : null;
