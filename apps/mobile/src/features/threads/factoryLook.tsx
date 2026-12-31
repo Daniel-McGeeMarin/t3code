@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { deliveryStageElapsed } from "@t3tools/client-runtime/state/factory-board";
 import type { ReactNode } from "react";
 import { Pressable, View } from "react-native";
@@ -108,6 +109,46 @@ export function PanelLink({
 
 export function PanelNote({ children }: { children: ReactNode }) {
   return <Text className="px-3.5 py-3.5 text-[13px] text-foreground-muted">{children}</Text>;
+}
+
+/** Marks a review among the turns that did the work. */
+export function ReviewBadge() {
+  return (
+    <Text className="shrink-0 overflow-hidden rounded-full bg-secondary px-2 py-0.5 text-[11px] font-t3-medium text-foreground-muted">
+      Review
+    </Text>
+  );
+}
+
+/** Reviews stay folded behind the work they checked until a person asks for them. */
+export function ReviewsToggle({
+  count,
+  shown,
+  onToggle,
+  className,
+}: {
+  count: number;
+  shown: boolean;
+  onToggle: () => void;
+  className?: string;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: shown }}
+      className={cn("min-h-[44px] flex-row items-center gap-1.5 active:opacity-60", className)}
+      onPress={onToggle}
+    >
+      <Text className="text-[13px] font-t3-medium tabular-nums text-foreground-muted">
+        {shown ? "Hide reviews" : `Show reviews (${count})`}
+      </Text>
+      <SymbolView
+        name={shown ? "chevron.up" : "chevron.down"}
+        size={11}
+        tintColorClassName="accent-foreground-muted"
+      />
+    </Pressable>
+  );
 }
 
 /** How long ago something began. It redraws alone, once each whole minute. */

@@ -1,6 +1,10 @@
 import type { FocusLineupHistoryRow } from "@t3tools/client-runtime/state/focus";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { type FactoryGraphNode, type FactoryTaskSearchMatch } from "@t3tools/contracts/factory";
+import {
+  type FactoryGraphNode,
+  type FactoryTaskSearchMatch,
+  type FactoryTurn,
+} from "@t3tools/contracts/factory";
 import { splitSearchText } from "@t3tools/shared/paletteSearch";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -260,6 +264,16 @@ describe("history row destinations", () => {
       kind: "task",
       environmentId: factory,
       nodeId: "n",
+    });
+    // The linked chat was the review of the work, so the row leads to the work.
+    const turn = (turnSeq: number, role: "execute" | "review", chat: ThreadId) =>
+      ({ id: `${turnSeq}`, turnSeq, role, threadId: chat, environmentId: laptop }) as FactoryTurn;
+    const work = ThreadId.make("thread-work");
+    const turns = [turn(1, "execute", work), turn(2, "review", threadId)];
+    expect(factoryLogDestination({ ...node, turns }, factory)).toEqual({
+      kind: "thread",
+      environmentId: laptop,
+      threadId: work,
     });
   });
 

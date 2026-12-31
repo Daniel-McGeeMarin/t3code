@@ -231,6 +231,7 @@ import {
 import { PendingApprovalCard } from "./PendingApprovalCard";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
+import { FactoryChatNotice } from "./FactoryChatNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
 import { ComposerFeedback } from "./ComposerFeedback";
 import { ComposerUsageLimits } from "./ComposerUsageLimits";
@@ -2184,15 +2185,21 @@ function ThreadDetailBody(
                       maxHeight={pendingUserInputMaxHeight}
                     />
                     {!props.draftMode ? (
-                      <ThreadTaskActions
-                        key={selectedThreadKey}
-                        thread={{
-                          environmentId: props.environmentId,
-                          threadId: props.selectedThread.id,
-                        }}
-                        canOperate={props.canOperateThread}
-                        draftKey={decisionDraftKey}
-                      />
+                      <>
+                        <FactoryChatNotice
+                          environmentId={props.environmentId}
+                          threadId={props.selectedThread.id}
+                        />
+                        <ThreadTaskActions
+                          key={selectedThreadKey}
+                          thread={{
+                            environmentId: props.environmentId,
+                            threadId: props.selectedThread.id,
+                          }}
+                          canOperate={props.canOperateThread}
+                          draftKey={decisionDraftKey}
+                        />
+                      </>
                     ) : null}
                     <ThreadGuestShareBar
                       threadRef={props.selectedThreadDetailRef}

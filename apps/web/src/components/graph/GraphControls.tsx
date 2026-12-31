@@ -1,4 +1,4 @@
-import { turnThread } from "@t3tools/client-runtime/state/factory-board";
+import { latestWorkChat } from "@t3tools/client-runtime/state/factory-board";
 import {
   graphResumeInput,
   graphSubject,
@@ -64,12 +64,9 @@ export function workerThread(node: Pick<Task, "execution" | "threadId">) {
   return node.execution?.threadId ?? node.threadId;
 }
 
-/** A past thread is history, not a destination for a task between turns. */
+/** Whether a task has a chat to open, in any state. */
 export function hasTurnChat(node: Task, environmentId: EnvironmentId) {
-  return (
-    (!node.state || node.state === "running" || node.state === "waiting_human") &&
-    !!(turnThread(node, environmentId) ?? workerThread(node))
-  );
+  return Boolean(latestWorkChat(node, environmentId));
 }
 
 export async function openTurnChat(
@@ -77,24 +74,20 @@ export async function openTurnChat(
   commands: GraphCommands,
   onOpen: (ref: ScopedThreadRef, draft?: string) => void,
 ) {
-  if (!hasTurnChat(node, commands.environmentId)) return;
-  const threadId = workerThread(node);
-  const environmentId =
-    node.execution?.environmentId ?? node.environmentId ?? commands.environmentId;
-  const ref = turnThread(node, commands.environmentId);
-  if (ref && (ref.threadId !== threadId || ref.environmentId !== environmentId)) {
-    return onOpen(ref);
-  }
-  if (!threadId) return;
+  const ref = latestWorkChat(node, commands.environmentId);
+  if (!ref) return;
+  // Only a task the Factory does not run is resumed by opening it.
   const resume =
-    node.state || commands.readOnly ? null : graphResumeInput(commands.environmentId, node);
+    node.state || commands.readOnly || ref.threadId !== workerThread(node)
+      ? null
+      : graphResumeInput(commands.environmentId, node);
   if (resume) {
     const result = await commands.submit(resume);
     if (!result) return;
     if (result.threadId)
       return onOpen({ environmentId: result.environmentId, threadId: result.threadId });
   }
-  onOpen({ environmentId, threadId });
+  onOpen(ref);
 }
 
 /**

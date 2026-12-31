@@ -14,7 +14,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { TurnEndInput } from "../../../factory/AgentTools.ts";
 import * as Authority from "../../../factory/FactoryAuthority.ts";
-import { prepareHumanChat } from "../../../factory/FactoryClaims.ts";
+import { humanChatHeader, isHumanChat, prepareHumanChat } from "../../../factory/FactoryClaims.ts";
 import { FactoryClient } from "../../../factory/FactoryClient.ts";
 import { digest } from "../../../factory/BoardProjection.ts";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -71,8 +71,22 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
     restricted: false,
     owned: true,
     state: "running",
-    conflict: false,
+    conflict: false as boolean | string,
     dependencyCycle: false,
+    sleepUntil: null as string | null,
+    sleepReason: null as string | null,
+    nextLeaseSeq: 0,
+    turns: [] as Array<{
+      id: string;
+      task_id: string;
+      turn_seq: number;
+      role: string;
+      thread_id?: string;
+      environment_id?: string;
+      thread_bookmark_msg_id?: string;
+      state: string;
+    }>,
+    delivery: null as { phase: string; pr_number?: number; pr_url?: string } | null,
   };
   const url = yield* serveFactory((req, text) => {
     const body = JSON.parse(text || "{}");
@@ -119,14 +133,27 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
       return send({ ownership: control.owned ? "owned" : "revoked", lease_expires_at: deadline });
     if (path.endsWith("/reply")) {
       if (control.conflict)
-        return send({ code: "conflict", message: "task is not awaiting a reply" }, { status: 409 });
+        return send(
+          {
+            code: "conflict",
+            message:
+              typeof control.conflict === "string"
+                ? control.conflict
+                : "task is not awaiting a reply",
+          },
+          { status: 409 },
+        );
       if (body.claim_immediately) {
+        control.nextLeaseSeq += 1;
+        const leaseId = control.nextLeaseSeq === 1 ? "next" : `next-${control.nextLeaseSeq}`;
         const task = { id: "job", title: "Example", state: "running" };
         return send({
           task,
+          ...(control.sleepUntil ? { prior_sleep_until: control.sleepUntil } : {}),
+          ...(control.sleepReason ? { prior_sleep_reason: control.sleepReason } : {}),
           lease: {
             task,
-            lease_id: "next",
+            lease_id: leaseId,
             fencing_token: 18,
             attempt_num: 3,
             phase: "active",
@@ -167,6 +194,10 @@ const makeHarness = Effect.fnUntraced(function* (revert?: {
         revision: 7,
         state: control.state,
         repo: "example/repo",
+        ...(control.sleepUntil ? { sleep_until: control.sleepUntil } : {}),
+        ...(control.sleepReason ? { sleep_reason: control.sleepReason } : {}),
+        ...(control.turns.length ? { turns: control.turns } : {}),
+        ...(control.delivery ? { delivery: control.delivery } : {}),
         events: [
           { kind: "ship", payload: { merged_sha: "b".repeat(40) } },
           { kind: "release", payload: { merged_sha: "a".repeat(40) } },
@@ -323,14 +354,15 @@ it.effect("claims the next turn for a chat reply when a shipped task later needs
     yield* bind();
     yield* sql`UPDATE factory_leases SET state='shipped', receipt_json='{}'`;
     control.state = "waiting_human";
-    const turn = yield* prepareHumanChat(
+    const prepared = yield* prepareHumanChat(
       factory,
       sql,
       caller,
       { id: "answer", text: "Continue" },
       5,
     );
-    expect(turn?.turn_seq).toBe(2);
+    expect(prepared?.kind).toBe("turn");
+    expect(prepared?.kind === "turn" ? prepared.turn.turn_seq : null).toBe(2);
     expect(requests.at(-1)).toMatchObject({
       path: "/v1/tasks/job/reply",
       body: { message: "Continue", claim_immediately: true, reuse_thread: true, thread_id: caller },
@@ -339,74 +371,183 @@ it.effect("claims the next turn for a chat reply when a shipped task later needs
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
-it.effect("keeps live replies in turn and binds only a waiting human reply before turn_end", () =>
-  Effect.gen(function* () {
-    const { invoke, factory, requests, control, sql, bind } = yield* harness;
-    yield* bind();
-    const message = { id: "answer", text: "Continue" };
-    const prepare = prepareHumanChat(factory, sql, caller, message, 5);
-    for (const state of ["active", "launching"]) {
-      yield* sql`UPDATE factory_leases SET state=${state}`;
-      expect((yield* prepare)?.id).toBe("current");
-    }
-    expect(requests.filter((r) => r.path.startsWith("/v1/tasks/"))).toHaveLength(0);
-    yield* sql`UPDATE factory_leases SET state='stopped',receipt_json='{}',human_resumed_ordinal=3`;
-    for (const state of ["done", "parked", "running"]) {
-      control.state = state;
+it.effect(
+  "keeps live replies in turn, continues idle states with a real lease, preserves sleep & release",
+  () =>
+    Effect.gen(function* () {
+      const { invoke, factory, requests, control, sql, bind } = yield* harness;
+      yield* bind();
+      const message = { id: "answer", text: "Continue" };
+      const prepare = prepareHumanChat(factory, sql, caller, message, 5);
+      for (const state of ["active", "launching"]) {
+        yield* sql`UPDATE factory_leases SET state=${state}`;
+        const live = yield* prepare;
+        expect(live?.kind).toBe("turn");
+        expect(live?.kind === "turn" ? live.turn.id : null).toBe("current");
+      }
+      expect(requests.filter((r) => r.path.startsWith("/v1/tasks/"))).toHaveLength(0);
+      yield* sql`UPDATE factory_leases SET state='stopped',receipt_json='{}',human_resumed_ordinal=3`;
+
+      // Running tasks do not claim a second lease.
+      control.state = "running";
       expect(yield* prepare).toBeUndefined();
-    }
-    expect(requests.some((r) => r.path.endsWith("/reply"))).toBe(false);
-    control.state = "waiting_human";
-    control.conflict = true;
-    expect(yield* prepare).toBeUndefined();
-    expect((yield* factory.binding(caller))?.state).toBe("stopped");
-    control.conflict = false;
-    expect(yield* prepare).toMatchObject({ turn_seq: 2, role: "execute" });
-    expect(requests.at(-1)).toEqual({
-      method: "POST",
-      path: "/v1/tasks/job/reply",
-      auth: "Bearer worker",
-      body: {
-        message: "Continue",
-        claim_immediately: true,
-        worker_id: environmentId,
-        thread_id: caller,
-        environment_id: environmentId,
-        thread_bookmark_msg_id: "answer",
-        reuse_thread: true,
-      },
-    });
-    const binding = (yield* factory.binding(caller))!;
-    expect(binding).toMatchObject({
-      state: "active",
-      lease_id: "next",
-      fencing_token: 18,
-      attempt_num: 3,
-      human_resumed_ordinal: null,
-      receipt_json: null,
-    });
-    expect(yield* Authority.readClaim(binding)).toMatchObject({
-      previousRunOrdinal: 4,
-      turn: { thread_bookmark_msg_id: "answer" },
-    });
-    expect(yield* Authority.sessionVariables(binding, factory.client.url)).toMatchObject({
-      FACTORY_LEASE_ID: "next",
-      FACTORY_FENCING_TOKEN: "18",
-    });
-    expect(yield* factory.client.boardChanged.close).toBe(true);
-    yield* prepare;
-    expect(requests.filter((r) => r.path.endsWith("/reply"))).toHaveLength(2);
-    const result = yield* invoke("turn_end", {
-      ending: "done",
-      outcome: "completed",
-      evidence: ["verified"],
-    });
-    expect(result.structuredContent).toMatchObject({ turn_id: "new" });
-    expect(requests.at(-1)).toMatchObject({
-      path: "/v1/turns/new/end",
-      body: { lease_id: "next", fencing_token: 18 },
-    });
-  }).pipe(Effect.provide(Sqlite.layerMemory)),
+      expect(requests.some((r) => r.path.endsWith("/reply"))).toBe(false);
+
+      // waiting_release preserves the active release pipeline without calling /reply.
+      control.state = "waiting_release";
+      control.delivery = {
+        phase: "rolling_prod",
+        pr_number: 42,
+        pr_url: "https://example.org/pull/42",
+      };
+      const releasePrep = yield* prepare;
+      expect(releasePrep).toEqual({
+        kind: "waiting_release",
+        taskId: "job",
+        prNumber: 42,
+        prUrl: "https://example.org/pull/42",
+      });
+      expect(humanChatHeader(releasePrep!)).toContain("PR #42");
+      expect(humanChatHeader(releasePrep!)).toContain("live release pipeline stays active");
+      expect(requests.some((r) => r.path.endsWith("/reply"))).toBe(false);
+      control.delivery = null;
+
+      // Read-only review threads never claim an execution turn.
+      control.state = "sleeping";
+      control.turns = [
+        {
+          id: "rev-1",
+          task_id: "job",
+          turn_seq: 1,
+          role: "review",
+          thread_id: caller,
+          environment_id: environmentId,
+          state: "ended",
+        },
+      ];
+      expect(yield* prepare).toBeUndefined();
+      expect(requests.some((r) => r.path.endsWith("/reply"))).toBe(false);
+      control.turns = [];
+
+      // Automatic /compact before a status question on a sleeping chat must not claim or eat sleep_until.
+      control.state = "sleeping";
+      control.sleepUntil = "2027-01-01T10:00:00Z";
+      control.sleepReason = "soak window";
+      expect(
+        isHumanChat({
+          createdBy: "user",
+          creationSource: "web",
+          role: "user",
+          text: "/compact",
+          attachments: [],
+        }),
+      ).toBe(false);
+      expect(
+        isHumanChat({
+          createdBy: "user",
+          creationSource: "web",
+          role: "user",
+          text: "How is the soak going?",
+          attachments: [],
+        }),
+      ).toBe(true);
+      expect(requests.some((r) => r.path.endsWith("/reply"))).toBe(false);
+      const sleepPrep = yield* prepare;
+      expect(sleepPrep).toMatchObject({
+        kind: "turn",
+        turn: { turn_seq: 2, role: "execute" },
+        priorSleep: { until: "2027-01-01T10:00:00Z", reason: "soak window" },
+      });
+      expect(humanChatHeader(sleepPrep!)).toContain("2027-01-01T10:00:00Z");
+      expect(humanChatHeader(sleepPrep!)).toContain('ending="sleep"');
+      control.sleepUntil = null;
+      control.sleepReason = null;
+
+      // Done, parked, and ready execution chats also claim real turns cleanly.
+      for (const idleState of ["done", "parked", "ready"] as const) {
+        yield* sql`UPDATE factory_leases SET state='stopped',attempt_num=1,receipt_json='{}'`;
+        control.state = idleState;
+        const idlePrep = yield* prepare;
+        expect(idlePrep).toMatchObject({ kind: "turn", turn: { turn_seq: 2, role: "execute" } });
+      }
+
+      // Release conflict on sleeping/ready returns non-destructive Q&A context instead of ghost chat.
+      yield* sql`UPDATE factory_leases SET state='stopped',attempt_num=1,receipt_json='{}'`;
+      control.state = "sleeping";
+      control.delivery = {
+        phase: "merge_queue",
+        pr_number: 77,
+        pr_url: "https://example.org/pull/77",
+      };
+      control.conflict = "task is waiting for release";
+      const releaseConflictPrep = yield* prepare;
+      expect(releaseConflictPrep).toEqual({
+        kind: "waiting_release",
+        taskId: "job",
+        prNumber: 77,
+        prUrl: "https://example.org/pull/77",
+      });
+      expect((yield* factory.binding(caller))?.state).toBe("stopped");
+      control.delivery = null;
+
+      // Non-release 409 conflict fails loudly instead of silently running an unleased chat.
+      yield* sql`UPDATE factory_leases SET state='stopped',attempt_num=1,receipt_json='{}',human_resumed_ordinal=3`;
+      control.state = "waiting_human";
+      control.conflict = true;
+      const conflictExit = yield* Effect.exit(prepare);
+      expect(conflictExit._tag).toBe("Failure");
+      expect((yield* factory.binding(caller))?.state).toBe("stopped");
+      control.conflict = false;
+      const replyCountBefore = requests.filter((r) => r.path.endsWith("/reply")).length;
+      expect(yield* prepare).toMatchObject({
+        kind: "turn",
+        turn: { turn_seq: 2, role: "execute" },
+      });
+      expect(requests.at(-1)).toEqual({
+        method: "POST",
+        path: "/v1/tasks/job/reply",
+        auth: "Bearer worker",
+        body: {
+          message: "Continue",
+          claim_immediately: true,
+          worker_id: environmentId,
+          thread_id: caller,
+          environment_id: environmentId,
+          thread_bookmark_msg_id: "answer",
+          reuse_thread: true,
+        },
+      });
+      const binding = (yield* factory.binding(caller))!;
+      expect(binding).toMatchObject({
+        state: "active",
+        lease_id: "next-5",
+        fencing_token: 18,
+        attempt_num: 3,
+        human_resumed_ordinal: null,
+        receipt_json: null,
+      });
+      expect(yield* Authority.readClaim(binding)).toMatchObject({
+        previousRunOrdinal: 4,
+        turn: { thread_bookmark_msg_id: "answer" },
+      });
+      expect(yield* Authority.sessionVariables(binding, factory.client.url)).toMatchObject({
+        FACTORY_LEASE_ID: "next-5",
+        FACTORY_FENCING_TOKEN: "18",
+      });
+      expect(yield* factory.client.boardChanged.close).toBe(true);
+      yield* prepare;
+      expect(requests.filter((r) => r.path.endsWith("/reply"))).toHaveLength(replyCountBefore + 1);
+      const result = yield* invoke("turn_end", {
+        ending: "done",
+        outcome: "completed",
+        evidence: ["verified"],
+      });
+      expect(result.structuredContent).toMatchObject({ turn_id: "new" });
+      expect(requests.at(-1)).toMatchObject({
+        path: "/v1/turns/new/end",
+        body: { lease_id: "next-5", fencing_token: 18 },
+      });
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
 it.effect("routes all task tools with typed inputs and caller-bound proof", () =>

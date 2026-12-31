@@ -8,11 +8,14 @@ import {
   activeTurnName,
   deliveryPrLink,
   isReleasePaused,
+  isReviewTurn,
+  latestWorkChat,
   orderedTurns,
+  reviewTurns,
   starterTurnName,
   taskProgress,
   turnEndingName,
-  turnThread,
+  workTurns,
   type TaskRun,
 } from "./factoryBoard.ts";
 import { formatModelBadge } from "./incidentCommand.ts";
@@ -40,6 +43,7 @@ export interface AgentGraphNode {
   readonly taskId?: string;
   readonly url?: string;
   readonly since?: string | null;
+  readonly isReview?: boolean;
 }
 
 export type AgentEdgeKind = "waits_on" | "next" | "delegated" | "ships" | "unlocks";
@@ -62,6 +66,8 @@ export interface AgentGraph {
   readonly delivery: AgentGraphNode | null;
   readonly downstream: readonly AgentGraphNode[];
   readonly edges: readonly AgentGraphEdge[];
+  /** Number of review turns on this task, so the UI can show a toggle when reviews exist. */
+  readonly reviewTurnCount: number;
 }
 
 export interface LinkedTask {
@@ -139,12 +145,9 @@ type GraphTask = TaskRun &
     readonly environmentId?: EnvironmentId | null;
   };
 
-/** The chat a task's sub-agents hang off: its latest turn's, or its only one. */
+/** The chat a task's sub-agents hang off: its latest real work chat, or its only one. */
 export const taskGraphThread = (task: GraphTask, fallback: EnvironmentId) =>
-  turnThread(task, fallback) ??
-  (task.threadId && !task.turns?.length
-    ? { environmentId: task.environmentId ?? fallback, threadId: task.threadId }
-    : null);
+  latestWorkChat(task, fallback);
 
 /**
  * Who works on a task and what it waits for, as nodes a person can open. It mirrors the War
@@ -157,6 +160,7 @@ export function buildTaskAgentGraph({
   upstream = [],
   downstream = [],
   subagents = [],
+  includeReviews = true,
 }: {
   task: GraphTask;
   /** The server the task came from, for a turn that names no machine of its own. */
@@ -164,10 +168,24 @@ export function buildTaskAgentGraph({
   upstream?: readonly LinkedTask[];
   downstream?: readonly LinkedTask[];
   subagents?: readonly TaskSubagent[];
+  /** When false, hides review turns whenever real work turns exist. */
+  includeReviews?: boolean;
 }): AgentGraph {
-  const turns = orderedTurns(task);
+  const allTurns = orderedTurns(task);
+  const allReviews = reviewTurns(task);
+  const allWork = workTurns(task);
+  const reviewTurnCount =
+    allReviews.length || (allTurns.length === 0 && task.activeAgent?.role === "review" ? 1 : 0);
+  const hasWork =
+    allWork.length > 0 ||
+    (task.activeAgent !== undefined &&
+      task.activeAgent !== null &&
+      task.activeAgent.role !== "review");
+  const filterReviews = !includeReviews && hasWork;
+  const turns = filterReviews ? allWork : allTurns;
   const progress = taskProgress(task, upstream.length);
-  const held = task.state === undefined || task.state === "running" ? activeTurn(task) : null;
+  const rawHeld = task.state === undefined || task.state === "running" ? activeTurn(task) : null;
+  const held = rawHeld && (!filterReviews || !isReviewTurn(rawHeld)) ? rawHeld : null;
   const currentTurn = held ?? turns.findLast((turn) => turn.state !== "queued") ?? null;
   const refOf = (turn: Pick<FactoryTurn, "threadId" | "environmentId">) =>
     turn.threadId
@@ -203,11 +221,12 @@ export function buildTaskAgentGraph({
       thread: refOf(turn),
       bookmark: turn.threadBookmarkMsgId,
       since: turn.startedAt,
+      ...(isReviewTurn(turn) ? { isReview: true } : {}),
     };
   };
 
   // A board that names only the agent, or nothing at all, still gets a node to open.
-  const agent = task.activeAgent;
+  const agent = filterReviews && task.activeAgent?.role === "review" ? null : task.activeAgent;
   const current: AgentGraphNode = currentTurn
     ? turnNode(currentTurn)
     : agent
@@ -221,6 +240,7 @@ export function buildTaskAgentGraph({
           thread: refOf(agent),
           bookmark: agent.threadBookmarkMsgId ?? null,
           since: null,
+          ...(agent.role === "review" ? { isReview: true } : {}),
         }
       : {
           id: `task:${task.id}`,
@@ -252,6 +272,19 @@ export function buildTaskAgentGraph({
     thread: null,
     taskId: entry.id,
   });
+  const subagentThread = taskGraphThread(task, environmentId);
+  const spine = [...earlier, current];
+  const subagentParent =
+    (subagentThread
+      ? spine.findLast(
+          (node) =>
+            node.thread?.threadId === subagentThread.threadId &&
+            node.thread?.environmentId === subagentThread.environmentId,
+        )
+      : undefined) ?? current;
+  const subagentEnv =
+    subagentThread?.environmentId ?? subagentParent.thread?.environmentId ?? environmentId;
+
   const agents = subagents.map(({ threadId, title, status, model }): AgentGraphNode => {
     const live = liveStatuses.has(status ?? "");
     const failed = failedStatuses.has(status ?? "");
@@ -262,8 +295,8 @@ export function buildTaskAgentGraph({
       role: model ? `Sub-agent · ${model}` : "Sub-agent",
       state: live ? "live" : failed ? "critical" : "done",
       stateLabel: live ? "Live" : failed ? "Failed" : "Finished",
-      // A sub-agent runs where the turn that started it runs.
-      thread: { environmentId: current.thread?.environmentId ?? environmentId, threadId },
+      // A sub-agent runs where the turn that started it runs, even when a review on another host is expanded.
+      thread: { environmentId: subagentEnv, threadId },
     };
   });
 
@@ -294,7 +327,6 @@ export function buildTaskAgentGraph({
 
   const upstreamNodes = upstream.map((entry) => linked("upstream", entry));
   const downstreamNodes = downstream.map((entry) => linked("downstream", entry));
-  const spine = [...earlier, current];
   const edges: AgentGraphEdge[] = [
     ...upstreamNodes.map((node) => ({
       from: node.id,
@@ -315,7 +347,7 @@ export function buildTaskAgentGraph({
       live: false,
     })),
     ...agents.map((node) => ({
-      from: current.id,
+      from: subagentParent.id,
       to: node.id,
       kind: "delegated" as const,
       live: node.state === "live",
@@ -346,6 +378,7 @@ export function buildTaskAgentGraph({
     delivery,
     downstream: downstreamNodes,
     edges,
+    reviewTurnCount,
   };
 }
 

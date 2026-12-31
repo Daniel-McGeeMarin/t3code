@@ -180,7 +180,7 @@ export function LineupSlots({ graph, flow, add, onLeave }: LineupProps & { onLea
               aria-description={due ?? undefined}
               onClick={() => {
                 onLeave?.();
-                // A task opens the chat of the turn it is on. One without a chat opens its details.
+                // A task opens its latest work chat. One without a chat opens its details.
                 if (task && chat) void openTurnChat(task, graph.commands, onOpenChat);
                 else if (task) onPick(task.id);
                 else if (thread)

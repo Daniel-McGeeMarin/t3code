@@ -22,6 +22,7 @@ import {
   nodeRun,
   runLabel,
   showTaskStatus,
+  tapChat,
   turnDestination,
 } from "./factoryRun";
 import { buildFlow, flowNesting, searchMatchesFor, type SearchMatches } from "./taskGraphFlow";
@@ -147,7 +148,7 @@ it("filters the graph to one slice and counts each chip", () => {
   expect(flow(data, "queued", "personal").ids).toEqual(["errand"]);
 });
 
-it("keeps a retained chat out of the task tap and resolves each bookmarked turn on its own machine", () => {
+it("opens the latest work chat in every state and resolves each bookmarked turn on its own machine", () => {
   const remote = EnvironmentId.make("worker");
   const threadId = ThreadId.make("shared-chat");
   const first: FactoryTurn = {
@@ -213,12 +214,73 @@ it("keeps a retained chat out of the task tap and resolves each bookmarked turn 
     "waiting_human",
   ] as const) {
     const run = nodeRun({ ...node, state, waitFor: { target: "prod_live" } })!;
-    expect(showTaskStatus(run)).toBe(true);
-    expect(currentChat(run, environmentId)).toBeNull();
+    expect(showTaskStatus(run, environmentId)).toBe(false);
+    expect(currentChat(run, environmentId)).toEqual(ref);
     if (state === "waiting_release") expect(runLabel(run)).toBe("Shipping → Prod");
+    const unseen = nodeRun(task("unseen", { state }))!;
+    expect(showTaskStatus(unseen, environmentId)).toBe(true);
+    expect(currentChat(unseen, environmentId)).toBeNull();
   }
   expect(nodeRun(task("personal", { domain: "personal" }))).toBeNull();
   expect(taskOwner(task("theirs", { autonomy: "human" }), true)).toBe("teammate");
+});
+
+it("leads a tap past review chats to the work, and to details when there is no chat to open", () => {
+  const chat = (id: string) => ({ environmentId, threadId: ThreadId.make(id) });
+  const turn = (turnSeq: number, role: FactoryTurn["role"], patch: Partial<FactoryTurn> = {}) => ({
+    id: `turn-${turnSeq}`,
+    taskId: "build",
+    turnSeq,
+    role,
+    brief: null,
+    threadId: ThreadId.make(`chat-${turnSeq}`),
+    environmentId: null,
+    threadBookmarkMsgId: null,
+    reuseThread: false,
+    state: "ended" as const,
+    ending: "handoff" as const,
+    triggeredBy: null,
+    startedAt: stamp,
+    endedAt: stamp,
+    ...patch,
+  });
+  const turns = [turn(1, "plan"), turn(2, "execute"), turn(3, "review")];
+  const tap = (node: Task) => tapChat(node, graphIndex(graph([node])), environmentId);
+  for (const state of [
+    "running",
+    "waiting_human",
+    "sleeping",
+    "waiting_release",
+    "ready",
+    "done",
+    "parked",
+  ] as const) {
+    // The node keeps the chat linked last, which here is the review's.
+    expect(tap(task("build", { state, turns, threadId: turns[2]!.threadId }))).toEqual(
+      chat("chat-2"),
+    );
+  }
+  const reviewing = task("build", {
+    state: "running",
+    turns: [...turns.slice(0, 2), turn(3, "review", { state: "active", ending: null })],
+  });
+  expect(tap(reviewing)).toEqual(chat("chat-2"));
+  // The review an agent runs now still belongs to its task.
+  expect(
+    factoryRuns([], graph([reviewing])).threads.get(scopedThreadKey(chat("chat-3")))?.task.id,
+  ).toBe("build");
+
+  expect(tap(task("only-review", { state: "done", turns: [turns[2]!] }))).toEqual(chat("chat-3"));
+  expect(tap(task("linked", { state: "sleeping", threadId: ThreadId.make("linked") }))).toEqual(
+    chat("linked"),
+  );
+  expect(tap(task("unstarted", { state: "ready" }))).toBeNull();
+  expect(tap(task("theirs", { state: "running", turns, owner: "ben" }))).toBeNull();
+  expect(tap(task("errand", { domain: "personal", turns }))).toBeNull();
+  // Its chat has to be resumed first, which a tap must not do.
+  expect(
+    tap(task("settled", { threadId: ThreadId.make("settled"), threadStatus: "settled" })),
+  ).toBeNull();
 });
 
 it("labels a shipping task by its live delivery phase and falls back without one", () => {

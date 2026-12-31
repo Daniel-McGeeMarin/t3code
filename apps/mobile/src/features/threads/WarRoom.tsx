@@ -14,7 +14,7 @@ import {
   incidentRoom,
   incidentStatusLabel,
   orderedTurns,
-  turnThread,
+  latestWorkChat,
   type FleetIncident,
 } from "@t3tools/client-runtime/state/factory-board";
 import {
@@ -944,7 +944,7 @@ function EmergencyCard({
   // The HUD keeps a finished emergency until a person dismisses it, so a pinned card can be done.
   const done = task.state === "done";
   const ringing = task.alarmState === "firing";
-  const chat = turnThread(task, environmentId);
+  const chat = latestWorkChat(task, environmentId);
   const [phase, phaseTone] = phaseLook[task.emergencyPhase ?? "none"];
   const priority = "priority" in task && typeof task.priority === "string" ? task.priority : "";
   const settledAt = history ? emergencySettledAt(task) : null;

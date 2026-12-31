@@ -1,3 +1,4 @@
+import { isCompactionCommandMessage } from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -6,12 +7,47 @@ import { readClaim, type Authority, type Binding } from "./FactoryAuthority.ts";
 import type { Claim, Turn } from "./FactoryClient.ts";
 import { encodeJson, invalid } from "./ThreadLedger.ts";
 
-export const turnHeader = (turn: Turn, enrolled = false) => {
+export interface HumanChatSleepContext {
+  readonly until: string | null;
+  readonly reason: string | null;
+}
+
+export type HumanChatPreparation =
+  | {
+      readonly kind: "turn";
+      readonly turn: Turn;
+      readonly priorSleep?: HumanChatSleepContext;
+    }
+  | {
+      readonly kind: "waiting_release";
+      readonly taskId: string;
+      readonly prNumber: number | null;
+      readonly prUrl: string | null;
+    };
+
+export const turnHeader = (turn: Turn, enrolled = false, priorSleep?: HumanChatSleepContext) => {
   const instruction = enrolled
     ? // oxlint-disable-next-line t3code/no-em-dash-copy -- Preserve the provider-only enrollment prompt.
       " — enrolled from new Factory chat. First call t3_factory_task_update to set a crisp title, priority, repo, description/brief, and acceptance criteria (and create/note dependencies as needed), then immediately proceed with the user's request."
     : "";
-  return `[Factory Turn ${turn.turn_seq} · ${turn.role} · task ${turn.task_id} · lease active${instruction}]`;
+  const sleepParts = priorSleep
+    ? [
+        priorSleep.until ? `prior wake time: ${priorSleep.until}` : null,
+        priorSleep.reason?.trim() ? `reason: ${priorSleep.reason.trim()}` : null,
+      ].filter(Boolean)
+    : [];
+  const sleepNote = priorSleep
+    ? ` · woken from sleep${sleepParts.length ? ` (${sleepParts.join(", ")})` : ""}. If the user only asked a status question, answer cleanly and call t3_factory_turn_end(ending="sleep"${priorSleep.until ? `, sleep_until="${priorSleep.until}"` : ""}${priorSleep.reason?.trim() ? `, reason=${JSON.stringify(priorSleep.reason.trim())}` : ""}) to resume sleeping. If the user gave a new instruction, execute it with full Factory authority.`
+    : "";
+  return `[Factory Turn ${turn.turn_seq} · ${turn.role} · task ${turn.task_id} · lease active${instruction}${sleepNote}]`;
+};
+
+export const humanChatHeader = (prepared: HumanChatPreparation, enrolled = false): string => {
+  if (prepared.kind === "waiting_release") {
+    const pr = prepared.prNumber ? ` (PR #${prepared.prNumber})` : "";
+    return `[Factory context · task ${prepared.taskId}${pr} · shipping in progress (no lease taken; live release pipeline stays active). Answer the user's question concisely without modifying, cancelling, or aborting the active release. If they want to stop the release and start a repair turn, tell them to evict the release or wait for it to finish.]`;
+  }
+  return turnHeader(prepared.turn, enrolled, prepared.priorSleep);
 };
 
 export const insertClaim = Effect.fn("Factory.insertClaim")(function* (
@@ -105,11 +141,20 @@ export const isHumanChat = (message: {
   readonly creationSource: string;
   readonly senderThreadId?: string | null | undefined;
   readonly scheduledTaskId?: string | null | undefined;
+  readonly role?: "user" | "assistant" | "system" | undefined;
+  readonly text?: string | undefined;
+  readonly attachments?: ReadonlyArray<unknown> | undefined;
 }) =>
   message.createdBy === "user" &&
   !message.senderThreadId &&
   !message.scheduledTaskId &&
-  (message.creationSource === "web" || message.creationSource === "mobile");
+  (message.creationSource === "web" || message.creationSource === "mobile") &&
+  (message.text === undefined ||
+    !isCompactionCommandMessage({
+      role: message.role ?? "user",
+      text: message.text,
+      attachments: message.attachments,
+    }));
 
 const enrollChat = Effect.fn("Factory.enrollChat")(function* (
   factory: Authority,
@@ -161,6 +206,24 @@ const enrollChat = Effect.fn("Factory.enrollChat")(function* (
   return lease.turn;
 });
 
+const IDLE_CONTINUABLE_STATES = new Set(["waiting_human", "sleeping", "done", "parked", "ready"]);
+
+function isReadOnlyReviewThread(
+  thread: string,
+  environmentId: string,
+  turns: readonly Turn[] | undefined,
+  previousRole: Turn["role"] | null,
+): boolean {
+  const matching = (turns ?? []).filter(
+    (turn) =>
+      turn.thread_id === thread && (!turn.environment_id || turn.environment_id === environmentId),
+  );
+  if (matching.length > 0) {
+    return matching.every((turn) => turn.role === "review");
+  }
+  return previousRole === "review";
+}
+
 export const prepareHumanChat = Effect.fn("Factory.prepareHumanChat")(function* (
   factory: Authority,
   sql: SqlClient.SqlClient,
@@ -174,7 +237,8 @@ export const prepareHumanChat = Effect.fn("Factory.prepareHumanChat")(function* 
     if (!enrollmentMessageId) return;
     if (message.id !== enrollmentMessageId)
       return yield* invalid("Factory enrollment failed. Retry the first message.");
-    return yield* enrollChat(factory, sql, thread, message, ordinal);
+    const turn = yield* enrollChat(factory, sql, thread, message, ordinal);
+    return { kind: "turn", turn } satisfies HumanChatPreparation;
   }
   if (previous.environment_id !== factory.identity.environment_id) {
     if (enrollmentMessageId) return yield* invalid("Wrong Factory environment.");
@@ -188,11 +252,11 @@ export const prepareHumanChat = Effect.fn("Factory.prepareHumanChat")(function* 
       turn.thread_bookmark_msg_id !== message.id
     )
       return yield* invalid("The first Factory lease is no longer active.");
-    return turn;
+    return { kind: "turn", turn } satisfies HumanChatPreparation;
   }
   if (previous.state === "active" || previous.state === "launching") {
     const claim = yield* readClaim(previous);
-    return claim.turn;
+    return { kind: "turn", turn: claim.turn } satisfies HumanChatPreparation;
   }
   if (previous.state !== "stopped" && previous.state !== "shipped") return;
   const taskId = previous.factory_task_id;
@@ -204,10 +268,23 @@ export const prepareHumanChat = Effect.fn("Factory.prepareHumanChat")(function* 
   );
   if (!task) return;
   if (task.id !== taskId) return yield* invalid("Unexpected Factory task.");
+  if (!message.text.trim()) return;
+  if (task.state === "waiting_release") {
+    return {
+      kind: "waiting_release",
+      taskId,
+      prNumber: task.delivery?.pr_number ?? task.pr_number ?? null,
+      prUrl: task.delivery?.pr_url ?? task.pr_url ?? null,
+    } satisfies HumanChatPreparation;
+  }
+  const previousRole = yield* readClaim(previous).pipe(
+    Effect.map((claim) => claim.turn.role),
+    Effect.orElseSucceed(() => null),
+  );
   if (
-    task.state !== "waiting_human" ||
+    !IDLE_CONTINUABLE_STATES.has(task.state) ||
     task.active_agent ||
-    !message.text.trim() ||
+    isReadOnlyReviewThread(thread, previous.environment_id, task.turns, previousRole) ||
     task.turns?.some(
       (turn) =>
         turn.thread_id === thread &&
@@ -220,9 +297,16 @@ export const prepareHumanChat = Effect.fn("Factory.prepareHumanChat")(function* 
   const current = yield* factory.binding(thread);
   if (!current || current.lease_id !== previous.lease_id || current.state !== previous.state)
     return;
+  const priorSleepFromTask: HumanChatSleepContext | undefined =
+    task.state === "sleeping"
+      ? {
+          until: task.sleep_until ?? null,
+          reason: task.sleep_reason ?? null,
+        }
+      : undefined;
   const environment_id = factory.identity.environment_id;
-  const result = yield* factory.client
-    .replyTask(taskId, {
+  const replyResult = yield* Effect.result(
+    factory.client.replyTask(taskId, {
       message: message.text,
       claim_immediately: true,
       worker_id: environment_id,
@@ -230,14 +314,21 @@ export const prepareHumanChat = Effect.fn("Factory.prepareHumanChat")(function* 
       environment_id,
       thread_bookmark_msg_id: message.id,
       reuse_thread: true,
-    })
-    .pipe(
-      Effect.catchIf(
-        (error) => error.status === 409,
-        () => Effect.succeed(null),
-      ),
-    );
-  if (!result) return;
+    }),
+  );
+  if (replyResult._tag === "Failure") {
+    const error = replyResult.failure;
+    if (error.status === 409 && error.message.toLowerCase().includes("waiting for release")) {
+      return {
+        kind: "waiting_release",
+        taskId,
+        prNumber: task.delivery?.pr_number ?? task.pr_number ?? null,
+        prUrl: task.delivery?.pr_url ?? task.pr_url ?? null,
+      } satisfies HumanChatPreparation;
+    }
+    return yield* error;
+  }
+  const result = replyResult.success;
   const lease = "lease" in result ? result.lease : undefined;
   if (
     !lease ||
@@ -254,5 +345,21 @@ export const prepareHumanChat = Effect.fn("Factory.prepareHumanChat")(function* 
   const bound = yield* insertClaim(factory, sql, lease, { thread, messageId: message.id, ordinal });
   if (!bound) return yield* invalid("Factory reply could not replace the previous lease.");
   yield* factory.client.boardChanged.open;
-  return lease.turn;
+  const sleepUntil =
+    "prior_sleep_until" in result && result.prior_sleep_until !== undefined
+      ? result.prior_sleep_until
+      : (priorSleepFromTask?.until ?? null);
+  const sleepReason =
+    "prior_sleep_reason" in result && result.prior_sleep_reason !== undefined
+      ? result.prior_sleep_reason
+      : (priorSleepFromTask?.reason ?? null);
+  const priorSleep =
+    task.state === "sleeping" || sleepUntil !== null || Boolean(sleepReason?.trim())
+      ? { until: sleepUntil, reason: sleepReason }
+      : undefined;
+  return {
+    kind: "turn",
+    turn: lease.turn,
+    ...(priorSleep ? { priorSleep } : {}),
+  } satisfies HumanChatPreparation;
 });

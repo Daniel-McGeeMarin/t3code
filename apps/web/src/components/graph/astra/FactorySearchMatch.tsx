@@ -1,5 +1,6 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { latestWorkChat } from "@t3tools/client-runtime/state/factory-board";
 import { MessageId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type FactoryTaskSearchMatch } from "@t3tools/contracts/factory";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -69,9 +70,14 @@ export function findFactoryMatch(
   );
 }
 
+/** The work chat of a Factory task. A teammate's chat is theirs, and opens as task details. */
+export function resultChat({ entry }: SearchResultRow, environmentId: EnvironmentId) {
+  return entry.task.state && !entry.owner ? latestWorkChat(entry.task, environmentId) : null;
+}
+
 /**
- * A result's main action. One found by its chat opens that chat at the matched message,
- * and every other one opens the task.
+ * A result's main action. One found by its chat opens that chat at the matched message.
+ * Any other opens the task's own chat, or its details when it has none to open.
  */
 export function openFactorySearchResult(
   row: SearchResultRow,
@@ -83,7 +89,10 @@ export function openFactorySearchResult(
   },
 ) {
   const ref = row.content ? factoryMatchThread(row.serverMatch, environmentId) : null;
-  if (!ref || !row.serverMatch) return actions.pick(row.entry.task.id);
+  if (!ref || !row.serverMatch) {
+    const chat = resultChat(row, environmentId);
+    return chat ? actions.onOpenChat(chat) : actions.pick(row.entry.task.id);
+  }
   actions.onOpenChat(ref);
   findFactoryMatch(ref, row.serverMatch, query);
 }

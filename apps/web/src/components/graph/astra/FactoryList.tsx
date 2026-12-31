@@ -58,6 +58,7 @@ import {
   factoryMatchThread,
   FactorySearchHintLine,
   openFactorySearchResult,
+  resultChat,
 } from "./FactorySearchMatch";
 import {
   domainFilter,
@@ -448,7 +449,13 @@ function SearchRow({
             type="button"
             data-task-node={task.id}
             aria-label={task.title}
-            aria-description={jump ? "Open matched chat" : "Inspect task"}
+            aria-description={
+              jump
+                ? "Open matched chat"
+                : resultChat(row, commands.environmentId)
+                  ? "Open its chat"
+                  : "Inspect task"
+            }
             onClick={() =>
               openFactorySearchResult(row, query, commands.environmentId, { pick, onOpenChat })
             }

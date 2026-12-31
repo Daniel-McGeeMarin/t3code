@@ -30,7 +30,7 @@ import {
   taskPrimaryChat,
   taskThreadKeys,
   taskTurnLabel,
-  turnThread,
+  latestWorkChat,
   type EmergencyPhaseBadge,
   type EmergencyTaskRecord,
   type FleetHudEmergency,
@@ -821,12 +821,12 @@ const messName: Record<FleetMessAlert["kind"], string> = {
   release_paused: "Release Paused",
 };
 
-/** One mess. It opens the chat that raised it, or the task itself before it has a chat. */
+/** One mess. It opens the task's work chat, or the task itself before it has one. */
 function MessAlert({ alert }: { alert: FleetMessAlert }) {
   const { environmentId, task, kind, summary, blastRadius } = alert;
   const router = useRouter();
   const closeSidebar = useCloseSidebar();
-  const chat = turnThread(task, environmentId);
+  const chat = latestWorkChat(task, environmentId);
   const label = `${landmark(task)} · ${messName[kind]}`;
   const openGraph = () => {
     closeSidebar();

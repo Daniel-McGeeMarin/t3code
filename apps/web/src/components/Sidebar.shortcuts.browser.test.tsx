@@ -826,7 +826,7 @@ it("shows a task the Factory starts by itself as Queued with no Start, and opens
   );
 });
 
-it("follows the active Factory turn, keeps earlier chats reachable and opens a shipped task in Factory", async () => {
+it("follows the active Factory turn, opens a shipped task in its work chat and points older chats at it", async () => {
   const { focusApi, state } = graphApi();
   const plan: FactoryTurn = {
     id: "plan",
@@ -860,6 +860,14 @@ it("follows the active Factory turn, keeps earlier chats reachable and opens a s
       { nodeId: "turn-switch", threadId, domain: "factory", mode: "ship", phase: "working" },
     ],
   };
+  const review: FactoryTurn = {
+    ...plan,
+    id: "review",
+    turnSeq: 3,
+    role: "review",
+    ending: "approve",
+    threadId: threads[1]!.id,
+  };
   const update = (shipping: boolean) => {
     state.graph = {
       ...state.graph,
@@ -869,7 +877,9 @@ it("follows the active Factory turn, keeps earlier chats reachable and opens a s
           environmentId,
           state: shipping ? "waiting_release" : "running",
           waitFor: shipping ? { target: "prod_live" } : null,
-          turns: [shipping ? { ...execute, state: "ended", ending: "ship" } : execute, plan],
+          turns: shipping
+            ? [review, { ...execute, state: "ended", ending: "ship" }, plan]
+            : [execute, plan],
         }),
       ],
     };
@@ -894,16 +904,27 @@ it("follows the active Factory turn, keeps earlier chats reachable and opens a s
   await vi.waitFor(() => expect(header()?.textContent).toContain("Plan · turn 1"));
   update(true);
   await expect.element(sidebar.getByRole("button", { name: /Shipping → Prod/ })).toBeVisible();
+  const path = () => screen.router.state.location.pathname;
+  const banner = () => screen.container.querySelector<HTMLElement>("[data-factory-thread-banner]");
+  const jump = page.getByRole("button", { name: "Jump to latest work chat" });
+  // Any chat of the task keeps its row marked, and an outdated one points at the current one.
+  await vi.waitFor(() => expect(banner()?.dataset.factoryThreadBanner).toBe("older_work"));
+  expect(banner()!.textContent).toContain("Viewing an earlier work thread · Turn 1");
+  await expect.element(task).toHaveAttribute("aria-current", "page");
+  await jump.click();
+  await vi.waitFor(() => expect(path()).toBe(`/${environmentId}/${execute.threadId}`));
+  await vi.waitFor(() => expect(banner()).toBeNull());
+
+  await page.elementLocator(header()!).click();
+  const turns = page.getByRole("dialog", { name: "Task turns" });
+  await turns.getByRole("button", { name: "Show reviews (1)" }).click();
+  await turns.getByRole("button", { name: /^Review, turn 3/ }).click();
+  await vi.waitFor(() => expect(banner()?.dataset.factoryThreadBanner).toBe("review"));
+  expect(banner()!.textContent).toContain("Viewing a read-only review thread · Turn 3");
+  await expect.element(task).toHaveAttribute("aria-current", "page");
   await task.click();
-  await vi.waitFor(() => {
-    expect(screen.router.state.location.pathname).toBe("/graph");
-    expect(new URLSearchParams(screen.router.state.location.searchStr).get("task")).toBe(
-      "turn-switch",
-    );
-  });
-  await vi.waitFor(() =>
-    expect(screen.container.querySelector('[data-turn-status="waiting_release"]')).not.toBeNull(),
-  );
+  await vi.waitFor(() => expect(path()).toBe(`/${environmentId}/${execute.threadId}`));
+  await vi.waitFor(() => expect(banner()).toBeNull());
 });
 
 it("uses the visible Focus order for keyboard navigation, linked threads and decision results", async () => {

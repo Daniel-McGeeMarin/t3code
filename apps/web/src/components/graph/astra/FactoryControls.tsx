@@ -552,12 +552,10 @@ export function NeedsYouCard({
 export function FactoryThreadStatus({
   task,
   commands,
-  focusComposer,
   scopeKey,
 }: {
   task: Task | FactoryTaskSnapshot | null;
   commands: GraphCommands;
-  focusComposer?: () => void;
   scopeKey?: string;
 }) {
   const [collapsedQuestions, setCollapsedQuestions] = useState(() => new Set<string>());
@@ -618,17 +616,20 @@ export function FactoryThreadStatus({
         </span>
       )}
       {task.state === "waiting_release" ? (
-        focusComposer &&
         !commands.readOnly && (
-          <>
-            <Button type="button" size="xs" variant="outline" onClick={focusComposer}>
-              Start follow-up turn
-            </Button>
-            <span className="text-muted-foreground">Shipping continues while you chat.</span>
-          </>
+          <span className="text-muted-foreground">
+            Shipping continues while you chat (Q&A only; release stays active).
+          </span>
         )
       ) : (
-        <ReopenTurn node={task} commands={commands} title="Start follow-up turn" />
+        <>
+          <ReopenTurn node={task} commands={commands} title="Start follow-up turn" />
+          {!commands.readOnly && (
+            <span className="text-muted-foreground">
+              Type below to continue in a new Factory turn.
+            </span>
+          )}
+        </>
       )}
     </div>
   );

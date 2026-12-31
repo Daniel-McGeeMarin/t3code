@@ -13,7 +13,11 @@ import {
   WorkflowIcon,
   XIcon,
 } from "lucide-react";
-import { incidentHasActiveAlert, taskRing } from "@t3tools/client-runtime/state/factory-board";
+import {
+  incidentHasActiveAlert,
+  taskOwnsThread,
+  taskRing,
+} from "@t3tools/client-runtime/state/factory-board";
 import { environmentThreadShells } from "../../state/threads";
 import { FactoryManagerSlot, type FactoryManagerSlotActions } from "./FactoryManagerSlot";
 import { FocusBadgePill } from "./FocusBadgePill";
@@ -27,7 +31,7 @@ import type { FactoryTaskDraftTarget } from "../../hooks/useOpenFactoryTaskDraft
 import { TaskMarkdown } from "../graph/TaskMarkdown";
 import { TaskPriorityPill } from "../graph/TaskPriorityPill";
 import { openTaskGraph, toggleTaskGraph } from "../graph/navigation";
-import { isThreadRoutePathname } from "../../threadRoutes";
+import { isThreadRoutePathname, parseThreadRoutePathname } from "../../threadRoutes";
 import { useSidebar } from "../ui/sidebar";
 import { Link, useLocation, useRouter } from "@tanstack/react-router";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
@@ -197,10 +201,7 @@ export function useSidebarFocus(input: {
     if (!entry) return;
     const { task } = entry;
     if (task.turns?.length || task.activeAgent) return entry;
-    if (
-      row.kind === "thread" &&
-      (!task.state || task.state === "running" || task.state === "waiting_human")
-    )
+    if (row.kind === "thread")
       return {
         ...entry,
         task: { ...task, threadId: row.thread.id, environmentId: row.thread.environmentId },
@@ -744,6 +745,10 @@ function LineupTask({
   const gt = useGT();
   const { task, environmentId } = entry;
   const current = currentTurnChat(task, environmentId);
+  const ownsRoute = (pathname: string) => {
+    const ref = parseThreadRoutePathname(pathname);
+    return !!ref && taskOwnsThread(task, environmentId, ref);
+  };
   const ringing = useAtomValue(environmentThreadShells.ringsAtom, (rings) =>
     taskRing(rings, task, environmentId),
   );
@@ -751,7 +756,7 @@ function LineupTask({
     select: (location) =>
       location.pathname === "/graph"
         ? new URLSearchParams(location.searchStr).get("task") === task.id
-        : !!current && isThreadRoutePathname(location.pathname, current),
+        : ownsRoute(location.pathname),
   });
   const canEdit = actions.canOperate(environmentId) && !row.receded;
   const control =

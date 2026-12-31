@@ -12,7 +12,7 @@ import {
   type AgentGraphNode,
   type LinkedTask,
 } from "@t3tools/client-runtime/state/factory-agent-graph";
-import { orderedTurns } from "@t3tools/client-runtime/state/factory-board";
+import { orderedTurns, workTurns } from "@t3tools/client-runtime/state/factory-board";
 import { focusTime } from "@t3tools/client-runtime/state/focus";
 import { deriveThreadRelationshipGraph } from "@t3tools/client-runtime/state/thread-relationships";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -29,7 +29,7 @@ import {
   type DrawnEdge,
   type MeasuredEdge,
 } from "../watch/measuredGraph";
-import { useViewedTurn } from "./astra/TaskRun";
+import { ReviewBadge, ReviewsToggle, useShowReviews, useViewedTurn } from "./astra/TaskRun";
 
 const nodeTone: Record<AgentGraphNode["state"], IncidentTone> = {
   live: "live",
@@ -95,7 +95,9 @@ function Node({
     "min-w-0 flex-1 text-start outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset",
     dense || !anchor ? "text-xs/4 font-medium" : "text-sm/5 font-semibold",
   );
-  const title = (
+  const title = node.isReview ? (
+    <ReviewBadge />
+  ) : (
     <span dir="auto" className={cn("block wrap-anywhere", dense ? "line-clamp-1" : "line-clamp-2")}>
       {node.title}
     </span>
@@ -367,6 +369,7 @@ export function TaskAgentGraph({
   chat,
   onOpenChat,
   onPickTask,
+  className,
   ...look
 }: {
   task: Parameters<typeof buildTaskAgentGraph>[0]["task"];
@@ -381,6 +384,7 @@ export function TaskAgentGraph({
   const shells = useThreadRelationshipShells(thread);
   const turns = orderedTurns(task);
   const viewed = useViewedTurn(turns, environmentId, chat);
+  const reviews = useShowReviews(viewed);
   const relations = deriveThreadRelationshipGraph({ threads: shells, projection: null });
   const graph = buildTaskAgentGraph({
     task,
@@ -388,15 +392,23 @@ export function TaskAgentGraph({
     upstream,
     downstream,
     subagents: thread ? taskSubagents(relations, thread.threadId) : [],
+    includeReviews: reviews.shown,
   });
-  return (
+  const agent = task.activeAgent;
+  const hasWork = workTurns(task).length > 0 || (!!agent && agent.role !== "review");
+  const agents = (
     <AgentGraph
       {...look}
       graph={graph}
       hereId={
         viewed
           ? `turn:${viewed.id}`
-          : chat && graph.agents.some((node) => node.thread?.threadId === chat.threadId)
+          : chat &&
+              graph.agents.some(
+                (node) =>
+                  node.thread?.threadId === chat.threadId &&
+                  node.thread?.environmentId === chat.environmentId,
+              )
             ? `agent:${chat.threadId}`
             : null
       }
@@ -412,5 +424,19 @@ export function TaskAgentGraph({
         };
       }}
     />
+  );
+  return (
+    <div className={cn("flex min-w-0 flex-col gap-1.5", className)}>
+      {graph.reviewTurnCount > 0 && hasWork ? (
+        <div className="flex">
+          <ReviewsToggle
+            count={graph.reviewTurnCount}
+            shown={reviews.shown}
+            onToggle={reviews.toggle}
+          />
+        </div>
+      ) : null}
+      {agents}
+    </div>
   );
 }

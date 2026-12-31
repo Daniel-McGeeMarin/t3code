@@ -574,20 +574,24 @@ function LiveWork({
                 aria-label="Live tasks"
                 className="max-h-60 overflow-y-auto overscroll-contain p-1.5 @4xl/overview:absolute @4xl/overview:inset-0 @4xl/overview:max-h-none"
               >
-                {entries.map(({ task }) => {
+                {entries.map(({ task, owner }) => {
                   const on = task.id === current.task.id;
                   const paused = isReleasePaused(task);
+                  const chat = !owner && hasTurnChat(task, graph.commands.environmentId);
                   return (
-                    <li key={task.id}>
+                    <li key={task.id} className="group/live flex items-center gap-0.5">
                       <button
                         type="button"
                         data-live-row={task.id}
                         aria-current={on || undefined}
                         className={cn(
-                          "flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md px-2.5 py-2 text-start hover:bg-foreground/4 aria-[current]:bg-foreground/8",
+                          "flex min-w-0 flex-1 cursor-pointer items-start gap-2 rounded-md px-2.5 py-2 text-start hover:bg-foreground/4 aria-[current]:bg-foreground/8",
                           focusRing,
                         )}
-                        onClick={() => setChosen(task.id)}
+                        onClick={() => {
+                          if (on && chat) void openTurnChat(task, graph.commands, graph.onOpenChat);
+                          else setChosen(task.id);
+                        }}
                       >
                         <ToneDot tone={liveTone(task)} className="mt-1.5" />
                         <span className="min-w-0 flex-1">
@@ -608,6 +612,21 @@ function LiveWork({
                           </span>
                         </span>
                       </button>
+                      {chat ? (
+                        <span className="shrink-0 opacity-0 group-focus-within/live:opacity-100 group-hover/live:opacity-100">
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost-muted"
+                            aria-label={`Open chat for ${landmark(task)}`}
+                            onClick={() =>
+                              void openTurnChat(task, graph.commands, graph.onOpenChat)
+                            }
+                          >
+                            <MessageSquareIcon />
+                          </Button>
+                        </span>
+                      ) : null}
                     </li>
                   );
                 })}

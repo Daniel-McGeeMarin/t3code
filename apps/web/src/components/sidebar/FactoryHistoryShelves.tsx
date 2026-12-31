@@ -2,6 +2,7 @@
 import {
   factoryLogFilters,
   factoryLogStatus,
+  latestWorkChat,
   lineupHistoryStatus,
   type FactoryHistoryStatus,
   type FactoryHistoryTone,
@@ -459,9 +460,7 @@ export function FactoryLogsShelf({
           </li>
           {page.items.map((node) => {
             const title = landmark(node);
-            const thread = node.threadId
-              ? { environmentId: node.environmentId ?? environmentId, threadId: node.threadId }
-              : null;
+            const thread = latestWorkChat(node, environmentId);
             const inGraph = () => openGraph(environmentId, node.id);
             // A search can match a chat or a field the row does not show; say so, or the hit looks unrelated.
             const match = found.get(node.id);

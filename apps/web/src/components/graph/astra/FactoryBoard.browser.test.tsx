@@ -1,6 +1,6 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useThreadMessageJump } from "../../../lib/threadMessageJump";
-import { TurnPillBar } from "../../watch/TurnPillBar";
+import { currentTurnChat, TurnPillBar } from "../../watch/TurnPillBar";
 import { graphIndex, type Task } from "@t3tools/client-runtime/state/task-graph";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -19,7 +19,15 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { fakeTimers, render } from "../../../../test/render";
 import { closeThreadFind, useThreadFindStore } from "../../chat/threadFindStore";
-import { GraphSearch, GraphSearchContext, TaskPicker, type GraphCommands } from "../GraphControls";
+import { TaskAgentGraph } from "../AgentGraph";
+import {
+  GraphSearch,
+  GraphSearchContext,
+  hasTurnChat,
+  openTurnChat,
+  TaskPicker,
+  type GraphCommands,
+} from "../GraphControls";
 import { FilterBar, TrashBin } from "./Controls";
 import type { AstraGraphViewProps } from "./AstraGraphView";
 import { factoryStats } from "./factory";
@@ -351,22 +359,25 @@ it("wraps a long recommended option in a narrow chat and submits the full answer
 
 it("keeps release follow-ups in chat without reopening the delivery", async () => {
   const { submit, commands: graphCommands } = commands();
-  const focus = vi.fn();
   const task = snapshot({
     state: "waiting_release",
     deliveryStage: "awaiting_review",
     prUrl: "https://github.com/example/project/pull/1",
     turns: [turn(1, "execute", { ending: "ship" })],
   });
-  await using screen = await render(
-    <FactoryThreadStatus task={task} commands={graphCommands} focusComposer={focus} />,
-  );
+  await using screen = await render(<FactoryThreadStatus task={task} commands={graphCommands} />);
   await expect.element(screen.getByText("Awaiting review")).toBeVisible();
   await expect
     .element(screen.getByRole("link", { name: "View pull request" }))
     .toHaveAttribute("href", task.prUrl!);
-  await userEvent.click(screen.getByRole("button", { name: "Start follow-up turn" }));
-  expect(focus).toHaveBeenCalledOnce();
+  // Chat cannot start a leased turn during a release, so nothing here offers one.
+  await expect.element(screen.getByText(/Q&A only; release stays active/)).toBeVisible();
+  expect(screen.getByRole("button").elements()).toEqual([]);
+  await screen.rerender(
+    <FactoryThreadStatus task={{ ...task, state: "done" }} commands={graphCommands} />,
+  );
+  await expect.element(screen.getByRole("button", { name: "Start follow-up turn" })).toBeVisible();
+  await expect.element(screen.getByText(/continue in a new Factory turn/)).toBeVisible();
   expect(submit).not.toHaveBeenCalled();
 });
 
@@ -573,11 +584,12 @@ it("lists a task's turns in order and jumps to the chat of the one picked", asyn
     />,
   );
 
-  const rows = screen.getByRole("button").elements();
+  await userEvent.click(screen.getByRole("button", { name: "Show reviews (1)" }));
+  const rows = screen.getByRole("list").getByRole("button").elements();
   expect(rows.map((row) => row.textContent)).toEqual([
     "Plan · turn 1Handed off",
     "Building · turn 2Live",
-    "Review · turn 3Up next",
+    "ReviewTurn 3Up next",
   ]);
   // The turn of the open chat is marked, and a turn with no chat yet has nowhere to go.
   expect(rows.map((row) => row.getAttribute("aria-current"))).toEqual([null, "step", null]);
@@ -591,6 +603,98 @@ it("lists a task's turns in order and jumps to the chat of the one picked", asyn
     messageId: "first",
   });
 });
+
+const reviewed = [
+  turn(1, "execute", { ending: "ship" }),
+  turn(2, "review", { ending: "repair" }),
+  turn(3, "repair", { threadId: ThreadId.make("thread-1"), ending: "ship" }),
+  turn(4, "review", { ending: "approve" }),
+  turn(5, "rollout", { ending: "sleep" }),
+];
+
+it("folds reviews out of the turns until asked, and marks where a new chat starts", async () => {
+  const timeline = (threadId: string) => (
+    <TurnTimeline
+      key={threadId}
+      task={{ turns: reviewed }}
+      environmentId={environmentId}
+      current={{ environmentId, threadId: ThreadId.make(threadId) }}
+      onOpen={vi.fn()}
+    />
+  );
+  await using screen = await render(timeline("thread-5"));
+  const seqs = () =>
+    [...screen.container.querySelectorAll("[data-turn]")].map((row) =>
+      row.getAttribute("data-turn"),
+    );
+  const chats = () =>
+    [...screen.container.querySelectorAll("[data-turn-chat]")].map((row) => row.textContent);
+  const toggle = screen.getByRole("button", { name: "Show reviews (2)" });
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+  expect(seqs()).toEqual(["1", "3", "5"]);
+  // The repair went back to the first chat, so only the rollout starts another one.
+  expect(chats()).toEqual(["Chat 1", "Chat 2"]);
+
+  await userEvent.click(toggle);
+  await expect
+    .element(screen.getByRole("button", { name: "Hide reviews" }))
+    .toHaveAttribute("aria-pressed", "true");
+  expect(seqs()).toEqual(["1", "2", "3", "4", "5"]);
+  expect(chats()).toEqual(["Chat 1", "Chat 2"]);
+  expect(
+    [...screen.container.querySelectorAll('[data-turn-role="review"]')].map((badge) =>
+      badge.closest("[data-turn]")?.getAttribute("data-turn"),
+    ),
+  ).toEqual(["2", "4"]);
+
+  // In a review chat the list opens on the review being read.
+  await screen.rerender(timeline("thread-2"));
+  await expect
+    .element(screen.getByRole("button", { name: /^Review, turn 2/ }))
+    .toHaveAttribute("aria-current", "step");
+});
+
+it("folds reviews out of the agent graph until asked", async () => {
+  await using screen = await render(
+    <TaskAgentGraph
+      dense
+      task={task("reviewed", { state: "waiting_release", turns: reviewed.slice(0, 4) })}
+      environmentId={environmentId}
+      onOpenChat={vi.fn()}
+    />,
+  );
+  const nodes = () =>
+    [...screen.container.querySelectorAll('[data-agent-node="turn"]')].map((node) =>
+      node.getAttribute("data-graph-node"),
+    );
+  const toggle = screen.getByRole("button", { name: "Show reviews (2)" });
+  await expect.element(toggle).toBeVisible();
+  expect(nodes()).toEqual(["turn:turn-1", "turn:turn-3"]);
+  await userEvent.click(toggle);
+  await expect.element(screen.getByRole("button", { name: "Hide reviews" })).toBeVisible();
+  expect(nodes()).toEqual(["turn:turn-1", "turn:turn-2", "turn:turn-3", "turn:turn-4"]);
+  expect(
+    [...screen.container.querySelectorAll('[data-turn-role="review"]')].map((badge) =>
+      badge.closest("[data-graph-node]")?.getAttribute("data-graph-node"),
+    ),
+  ).toEqual(["turn:turn-2", "turn:turn-4"]);
+});
+
+it.each(["running", "sleeping", "waiting_release", "ready", "done", "parked"] as const)(
+  "opens the latest work chat of a %s task, past its reviews",
+  async (state) => {
+    const { commands: api, submit } = commands();
+    const onOpen = vi.fn();
+    const ref = { environmentId, threadId: ThreadId.make("thread-1") };
+    const node = task("reviewed", { state, turns: reviewed.slice(0, 4) });
+    expect(currentTurnChat(node, environmentId)).toEqual(ref);
+    expect(hasTurnChat(node, environmentId)).toBe(true);
+    await openTurnChat(node, api, onOpen);
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(ref);
+    expect(submit).not.toHaveBeenCalled();
+    expect(hasTurnChat(task("new", { state }), environmentId)).toBe(false);
+  },
+);
 
 it("selects the picked turn when two bookmarks share the open chat", async () => {
   const current = { environmentId, threadId: ThreadId.make("same") };
@@ -847,7 +951,7 @@ it("leaves unlaunchable off the strip while only Check-In can be counted", async
     .toHaveAttribute("data-factory-strip", "ok");
 });
 
-it("opens live turns and inspects shipping without resuming a past chat", async () => {
+it("opens live and shipping turns in their chat and inspects from the row's own button", async () => {
   const { commands: api, submit } = commands();
   const pick = vi.fn();
   const onOpenChat = vi.fn();
@@ -894,12 +998,15 @@ it("opens live turns and inspects shipping without resuming a past chat", async 
     </>,
   );
   await userEvent.click(screen.getByRole("button", { name: "release", exact: true }));
+  expect(onOpenChat).toHaveBeenCalledExactlyOnceWith({ environmentId, threadId: "thread-1" });
+  expect(pick).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Inspect release" }));
   expect(pick).toHaveBeenCalledExactlyOnceWith("release");
-  expect(onOpenChat).not.toHaveBeenCalled();
   await expect.element(screen.getByText("Verify rollout")).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Turns for release" }));
   await userEvent.click(screen.getByRole("button", { name: /^Build, turn 1/ }));
-  expect(onOpenChat).toHaveBeenCalledExactlyOnceWith({ environmentId, threadId: "thread-1" });
+  expect(onOpenChat).toHaveBeenCalledTimes(2);
+  expect(onOpenChat).toHaveBeenLastCalledWith({ environmentId, threadId: "thread-1" });
   await userEvent.click(screen.getByRole("button", { name: raised.title, exact: true }));
   expect(onOpenChat).toHaveBeenLastCalledWith({ environmentId, threadId: "thread-2" });
   expect(submit).not.toHaveBeenCalled();

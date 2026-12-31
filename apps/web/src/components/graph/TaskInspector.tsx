@@ -36,6 +36,7 @@ import {
   Clock3Icon,
   FileTextIcon,
   MessageSquareIcon,
+  PanelRightIcon,
   PlayIcon,
   PinIcon,
   PinOffIcon,
@@ -975,27 +976,43 @@ export function TaskInspector({
               {gt`Subtasks ${{ done: subtasks.filter((s) => taskBand(s) === "completed").length }}/${{ total: subtasks.length }}`}
             </h3>
             <ul className="-mx-1.5">
-              {subtasks.map((subtask) => (
-                <li key={subtask.id}>
-                  <button
-                    type="button"
-                    aria-label={subtask.title}
-                    className="flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    onClick={() => onPick(subtask.id)}
-                  >
-                    <span dir="auto" className="min-w-0 grow truncate text-sm">
-                      {landmark(subtask)}
-                    </span>
-                    <span className="shrink-0">
-                      <Phase
-                        node={subtask}
-                        blockers={openBlockers(subtask, index, nesting).length}
-                        short
-                      />
-                    </span>
-                  </button>
-                </li>
-              ))}
+              {subtasks.map((subtask) => {
+                const subChat = !teammate(subtask, index) && hasTurnChat(subtask, environmentId);
+                return (
+                  <li key={subtask.id} className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      aria-label={subtask.title}
+                      className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      onClick={() =>
+                        subChat ? void openTurnChat(subtask, commands, onOpen) : onPick(subtask.id)
+                      }
+                    >
+                      <span dir="auto" className="min-w-0 grow truncate text-sm">
+                        {landmark(subtask)}
+                      </span>
+                      <span className="shrink-0">
+                        <Phase
+                          node={subtask}
+                          blockers={openBlockers(subtask, index, nesting).length}
+                          short
+                        />
+                      </span>
+                    </button>
+                    {subChat ? (
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost-muted"
+                        aria-label={gt`Inspect ${{ title: landmark(subtask) }}`}
+                        onClick={() => onPick(subtask.id)}
+                      >
+                        <PanelRightIcon />
+                      </Button>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
           </section>
         ) : null}
@@ -1079,7 +1096,7 @@ export function TaskInspector({
           data-inspector-actions=""
           className="flex shrink-0 flex-col gap-2 border-t border-border/75 px-3 py-3"
         >
-          {/* One primary action: the chat when there is one, starting it when there is not. */}
+          {/* The chat leads when there is one. A ready task with an earlier chat can still start. */}
           <div className="flex items-center gap-2">
             {chat ? (
               <Button
@@ -1091,10 +1108,12 @@ export function TaskInspector({
                 <MessageSquareIcon />
                 <T>Open agent chat</T>
               </Button>
-            ) : startable ? (
+            ) : null}
+            {startable ? (
               <Button
-                className="min-w-0 flex-1"
-                data-inspector-primary="start"
+                variant={chat ? "outline" : "default"}
+                className={chat ? "shrink-0" : "min-w-0 flex-1"}
+                data-inspector-primary={chat ? undefined : "start"}
                 disabled={agent.disabled || agent.saveBeforeStart || blockers > 0}
                 onClick={() => void agent.start()}
               >

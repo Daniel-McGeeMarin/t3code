@@ -1,3 +1,4 @@
+import { latestWorkChat, type WorkChatTask } from "@t3tools/client-runtime/state/factory-board";
 import type { FocusLineupHistoryRow } from "@t3tools/client-runtime/state/focus";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { FactoryGraphNode, FactoryTaskSearchMatch } from "@t3tools/contracts/factory";
@@ -138,7 +139,9 @@ export function lineupHistoryDestination(
 }
 
 export function factoryLogDestination(
-  node: Pick<FactoryGraphNode, "id" | "threadId" | "environmentId">,
+  node: WorkChatTask &
+    Pick<FactoryGraphNode, "id"> &
+    Partial<Pick<FactoryGraphNode, "factoryTask">>,
   factoryEnvironmentId: EnvironmentId,
   /** A search hit in a linked chat opens that chat, which can be an earlier turn's. */
   serverMatch?: Pick<FactoryTaskSearchMatch, "threadId" | "environmentId">,
@@ -149,11 +152,15 @@ export function factoryLogDestination(
       environmentId: serverMatch.environmentId ?? factoryEnvironmentId,
       threadId: serverMatch.threadId,
     };
-  return node.threadId
-    ? {
-        kind: "thread",
-        environmentId: node.environmentId ?? factoryEnvironmentId,
-        threadId: node.threadId,
-      }
+  const chat = latestWorkChat(
+    {
+      ...node,
+      turns: node.factoryTask?.turns ?? node.turns,
+      activeAgent: node.factoryTask?.activeAgent ?? node.activeAgent,
+    },
+    factoryEnvironmentId,
+  );
+  return chat
+    ? { kind: "thread", ...chat }
     : { kind: "task", environmentId: factoryEnvironmentId, nodeId: node.id };
 }

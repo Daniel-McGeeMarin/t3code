@@ -107,4 +107,50 @@ describe("buildTaskAgentGraph", () => {
     expect(idle.current).toMatchObject({ kind: "task", thread: null, stateLabel: "No turns yet" });
     expect(idle.edges).toEqual([]);
   });
+
+  it("hides review turns when includeReviews is false while exposing reviewTurnCount and isReview badges", () => {
+    const turns = [
+      turn(1, "execute", { ending: "ship" }),
+      turn(2, "review", { ending: "repair" }),
+      turn(3, "repair", { ending: "ship" }),
+      turn(4, "review", { state: "active", ending: null }),
+    ];
+    const hidden = buildTaskAgentGraph({
+      task: { ...task, state: "running", turns },
+      environmentId,
+      includeReviews: false,
+    });
+    expect(hidden.reviewTurnCount).toBe(2);
+    expect(hidden.earlier.map((n) => n.role)).toEqual(["Turn 1"]);
+    expect(hidden.current).toMatchObject({ role: "Turn 3", title: "Fix" });
+    expect(hidden.current.isReview).toBeUndefined();
+
+    const shown = buildTaskAgentGraph({
+      task: { ...task, state: "running", turns },
+      environmentId,
+      includeReviews: true,
+    });
+    expect(shown.reviewTurnCount).toBe(2);
+    expect(shown.earlier.map((n) => n.role)).toEqual(["Turn 1", "Turn 2", "Turn 3"]);
+    expect(shown.earlier[1]?.isReview).toBe(true);
+    expect(shown.current).toMatchObject({ role: "Turn 4", isReview: true });
+  });
+
+  it("keeps sub-agents attached to their work turn and host when an expanded review runs elsewhere", () => {
+    const turns = [
+      turn(1, "execute", { ending: "ship", environmentId }),
+      turn(2, "review", { state: "active", ending: null, environmentId: other }),
+    ];
+    const shown = buildTaskAgentGraph({
+      task: { ...task, state: "running", turns },
+      environmentId,
+      includeReviews: true,
+      subagents: [
+        { threadId: ThreadId.make("sub-a"), title: "Worker A", status: "running", model: null },
+      ],
+    });
+    expect(shown.current).toMatchObject({ role: "Turn 2", isReview: true });
+    expect(shown.agents[0]?.thread).toEqual({ environmentId, threadId: ThreadId.make("sub-a") });
+    expect(edges(shown)).toContainEqual(["turn:turn-1", "agent:sub-a", "delegated", true]);
+  });
 });

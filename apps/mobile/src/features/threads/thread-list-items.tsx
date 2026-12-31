@@ -22,7 +22,7 @@ import {
 import { ThreadRing } from "./ThreadRing";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { FactoryTaskSheet, TurnProgress } from "./FactoryTurns";
-import { currentChat, runLabel, showTaskStatus } from "./factoryRun";
+import { betweenTurns, currentChat, runLabel } from "./factoryRun";
 import { useEmergencyThreadTitle } from "./useEmergencyThreadTitle";
 import { useFactoryRun } from "./useFactoryRun";
 import type { OpenThread } from "../home/HostPressurePill";
@@ -1693,7 +1693,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const title = emergencyTitle ?? thread.title;
   const [inspecting, setInspecting] = useState<string | null>(null);
   const selectThread = () => {
-    if (run && showTaskStatus(run.task)) return setInspecting(run.task.id);
     const current = run && currentChat(run.task, run.environmentId);
     if (
       current &&
@@ -1752,7 +1751,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const syncing = !props.preview && liveSyncing;
   const badgeKind =
     run &&
-    showTaskStatus(run.task) &&
+    betweenTurns(run.task) &&
     props.focusBadgeKind !== "approval" &&
     props.focusBadgeKind !== "planned"
       ? undefined
@@ -1832,7 +1831,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     hostPressure === null
       ? baseAccessibilityLabel
       : `${baseAccessibilityLabel}, ${hostPressure.title}`;
-  const focusFooter = run && showTaskStatus(run.task) ? undefined : props.focusFooter;
+  const focusFooter = run && betweenTurns(run.task) ? undefined : props.focusFooter;
   const briefSummary = useFocusBriefSummary(focusFooter);
   // The footer is drawn inside the row, so the row reads it out as well.
   const footerAccessibilityLabel = briefSummary

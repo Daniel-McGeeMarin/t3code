@@ -12,6 +12,7 @@ import {
   incidentContextChatLinks,
   incidentLivePhase,
   isReleasePaused,
+  isReviewTurn,
   orderedTurns,
   releasePauseReason,
   remainingMs,
@@ -19,8 +20,10 @@ import {
   taskEmergencyLivePhase,
   turnEndingName,
   turnsAlert,
-  turnThread,
+  latestWorkChat,
   waitTargetName,
+  nonPrimaryWorkChatNotice,
+  workTurns,
   type FleetIncident,
 } from "@t3tools/client-runtime/state/factory-board";
 import { taskNeighbors } from "@t3tools/client-runtime/state/factory-agent-graph";
@@ -53,7 +56,7 @@ import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentQuery } from "../../state/query";
 import { TaskAgentGraph } from "./FactoryAgentGraph";
 import { FactoryDecisionCard } from "./FactoryDecisionCard";
-import { factoryPanel, PillButton } from "./factoryLook";
+import { factoryPanel, PillButton, ReviewBadge, ReviewsToggle } from "./factoryLook";
 import {
   DeliveryRail,
   OwnerPanel,
@@ -95,7 +98,8 @@ export function TurnProgress({
 }) {
   const gt = useGT();
   const current = activeTurn(task);
-  const ticks = orderedTurns(task).slice(-6);
+  const work = workTurns(task);
+  const ticks = (work.length ? work : orderedTurns(task)).slice(-6);
   const waiting = !!waitingBlockers && waitingBlockers > 0;
   const label = runLabel(task, waitingBlockers);
   const paused = isReleasePaused(task);
@@ -441,11 +445,19 @@ export function ReopenLineupTurn({
 function TurnLog({
   task,
   environmentId,
+  chat,
   onOpen,
-}: Pick<DetailsProps, "task" | "environmentId" | "onOpen">) {
+}: Pick<DetailsProps, "task" | "environmentId" | "chat" | "onOpen">) {
   const [open, setOpen] = useState(false);
-  const turns = [...orderedTurns(task)].reverse();
-  if (!turns.length) return null;
+  // Undefined until a person picks. An open review shows itself in the log.
+  const [picked, setPicked] = useState<boolean>();
+  const all = orderedTurns(task);
+  if (!all.length) return null;
+  const work = workTurns(task);
+  const reviews = work.length ? all.length - work.length : 0;
+  const showReviews =
+    picked ?? (!!chat && nonPrimaryWorkChatNotice(task, environmentId, chat)?.kind === "review");
+  const turns = [...(reviews && !showReviews ? work : all)].reverse();
   return (
     <View className={factoryPanel}>
       <Pressable
@@ -494,9 +506,12 @@ function TurnLog({
                 }}
               >
                 <View className="min-w-0 flex-1 gap-0.5">
-                  <Text className="text-sm font-t3-medium text-foreground">
-                    {`Turn ${turn.turnSeq} · ${starterTurnName[turn.role]}`}
-                  </Text>
+                  <View className="flex-row items-center gap-2">
+                    <Text className="shrink text-sm font-t3-medium text-foreground">
+                      {`Turn ${turn.turnSeq} · ${starterTurnName[turn.role]}`}
+                    </Text>
+                    {isReviewTurn(turn) ? <ReviewBadge /> : null}
+                  </View>
                   <Text className="text-xs tabular-nums text-foreground-muted">
                     {[status, time ? focusTime(time, true) : null, target ? null : "No chat"]
                       .filter(Boolean)
@@ -522,6 +537,14 @@ function TurnLog({
             );
           })
         : null}
+      {open && reviews ? (
+        <ReviewsToggle
+          count={reviews}
+          shown={showReviews}
+          onToggle={() => setPicked(!showReviews)}
+          className="border-t border-border px-3.5"
+        />
+      ) : null}
     </View>
   );
 }
@@ -646,6 +669,7 @@ export function FactoryTaskDetails(props: DetailsProps) {
         </View>
       ) : null}
       <TaskAgentGraph
+        key={`graph:${task.id}`}
         task={task}
         environmentId={environmentId}
         upstream={links?.upstream}
@@ -673,7 +697,13 @@ export function FactoryTaskDetails(props: DetailsProps) {
       {task.inactiveReason ? (
         <Text className="px-1 text-sm text-foreground-muted">{task.inactiveReason}</Text>
       ) : null}
-      <TurnLog key={`log:${task.id}`} task={task} environmentId={environmentId} onOpen={onOpen} />
+      <TurnLog
+        key={`log:${task.id}`}
+        task={task}
+        environmentId={environmentId}
+        chat={props.chat}
+        onOpen={onOpen}
+      />
       {!readOnly ? <FollowUpTurn key={task.id + evictionAction(task)} {...props} /> : null}
     </View>
   );
@@ -695,7 +725,7 @@ function EmergencyContext({
     : // The phase reads only fields a partial run may leave out.
       taskEmergencyLivePhase(task);
   const roleLabel = useEmergencyThreadDisplay(chat ?? null)?.roleLabel;
-  const lead = incident ? null : turnThread(task, environmentId);
+  const lead = incident ? null : latestWorkChat(task, environmentId);
   const jumps = incident
     ? incidentContextChatLinks(incident, chat, servers)
     : lead && (!chat || scopedThreadKey(lead) !== scopedThreadKey(chat))

@@ -65,7 +65,11 @@ import {
   incidentThreadKeys,
   isParkablePlanTask,
   isReleasePaused,
+  isReviewTurn,
+  latestWorkChat,
+  latestWorkTurn,
   lineupHistoryStatus,
+  nonPrimaryWorkChatNotice,
   overrideMutations,
   overrideTouches,
   pendingOverrides,
@@ -73,9 +77,11 @@ import {
   releasePauseReason,
   replyAction,
   resolveEmergencyThreadDisplay,
+  reviewTurns,
   taskEmergencyChildChats,
   taskEmergencyHasActiveThread,
   taskEmergencyLivePhase,
+  taskOwnsThread,
   taskPrimaryChat,
   taskProgress,
   taskTurnLabel,
@@ -84,6 +90,7 @@ import {
   turnThread,
   turnsAlert,
   waitLabel,
+  workTurns,
 } from "./factoryBoard.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import type { FocusServer } from "./focusServer.ts";
@@ -1878,4 +1885,164 @@ it("drafts digest questions that end where the person types", () => {
       doneReason: "Recovered",
     }),
   ).toContain("Completed: Restore pickup\nTask: t1\nRepo: acme/repo\nOutcome: No change\nReason: ");
+});
+
+describe("workTurns, reviewTurns, latestWorkChat, and nonPrimaryWorkChatNotice", () => {
+  const mkTurn = (
+    turnSeq: number,
+    role: FactoryTurn["role"],
+    threadId: string | null,
+    patch: Partial<FactoryTurn> = {},
+  ): FactoryTurn => ({
+    id: `t-${turnSeq}`,
+    taskId: "task-1",
+    turnSeq,
+    role,
+    brief: null,
+    threadId: threadId ? ThreadId.make(threadId) : null,
+    environmentId: null,
+    threadBookmarkMsgId: null,
+    reuseThread: false,
+    state: "ended",
+    ending: "done",
+    triggeredBy: null,
+    startedAt: null,
+    endedAt: null,
+    ...patch,
+  });
+
+  const envA = EnvironmentId.make("env-a");
+
+  it("separates real work turns from review turns and resolves latestWorkChat across all idle/active states", () => {
+    const turns = [
+      mkTurn(1, "execute", "chat-work-1", { ending: "ship" }),
+      mkTurn(2, "review", "chat-rev-1", { ending: "repair" }),
+      mkTurn(3, "repair", "chat-work-1", { ending: "ship" }),
+      mkTurn(4, "review", "chat-rev-1", { ending: "approve" }),
+      mkTurn(5, "rollout", "chat-work-2", { ending: "sleep" }),
+    ];
+
+    expect(workTurns({ turns }).map((t) => t.turnSeq)).toEqual([1, 3, 5]);
+    expect(reviewTurns({ turns }).map((t) => t.turnSeq)).toEqual([2, 4]);
+    expect(isReviewTurn(turns[1]!)).toBe(true);
+    expect(isReviewTurn(turns[0]!)).toBe(false);
+    expect(latestWorkTurn({ turns })?.turnSeq).toBe(5);
+
+    for (const state of [
+      "running",
+      "waiting_human",
+      "sleeping",
+      "waiting_release",
+      "ready",
+      "done",
+      "parked",
+    ] as const) {
+      expect(latestWorkChat({ state, turns }, envA)).toEqual({
+        environmentId: envA,
+        threadId: ThreadId.make("chat-work-2"),
+      });
+    }
+
+    // Even while an active review agent is running, latestWorkChat skips the review thread.
+    expect(
+      latestWorkChat(
+        {
+          state: "running",
+          activeAgent: {
+            turnId: "t-6",
+            turnSeq: 6,
+            role: "review",
+            threadId: ThreadId.make("chat-rev-2"),
+            environmentId: null,
+          },
+          turns: [...turns, mkTurn(6, "review", "chat-rev-2", { state: "active", ending: null })],
+        },
+        envA,
+      ),
+    ).toEqual({ environmentId: envA, threadId: ThreadId.make("chat-work-2") });
+
+    // Only tasks with zero chats return null.
+    expect(latestWorkChat({ state: "unstarted", turns: [] }, envA)).toBeNull();
+
+    // Adopted external PR with only review chats falls back to its review chat cleanly.
+    expect(
+      latestWorkChat(
+        { state: "waiting_human", turns: [mkTurn(1, "review", "chat-rev-only")] },
+        envA,
+      ),
+    ).toEqual({ environmentId: envA, threadId: ThreadId.make("chat-rev-only") });
+
+    // taskPrimaryChat for emergency HUD cards also skips review turns.
+    expect(
+      taskPrimaryChat(
+        {
+          id: "em-1",
+          state: "running",
+          turns: [
+            mkTurn(1, "emergency", "chat-lead"),
+            mkTurn(2, "review", "chat-rev", { state: "active", ending: null }),
+          ],
+        },
+        envA,
+      ),
+    ).toEqual({ environmentId: envA, threadId: ThreadId.make("chat-lead") });
+  });
+
+  it("reports nonPrimaryWorkChatNotice only on review or older superseded work threads", () => {
+    const turns = [
+      mkTurn(1, "execute", "chat-work-1", { ending: "ship" }),
+      mkTurn(2, "review", "chat-rev-1", { ending: "approve" }),
+      mkTurn(3, "rollout", "chat-work-2", { ending: "sleep" }),
+    ];
+    const task = { state: "sleeping" as const, turns };
+
+    // On latest work chat: no banner.
+    expect(
+      nonPrimaryWorkChatNotice(task, envA, {
+        environmentId: envA,
+        threadId: ThreadId.make("chat-work-2"),
+      }),
+    ).toBeNull();
+
+    // On review thread: review banner pointing to latest work chat.
+    expect(
+      nonPrimaryWorkChatNotice(task, envA, {
+        environmentId: envA,
+        threadId: ThreadId.make("chat-rev-1"),
+      }),
+    ).toEqual({
+      kind: "review",
+      currentTurnSeq: 2,
+      latestWorkChat: { environmentId: envA, threadId: ThreadId.make("chat-work-2") },
+      latestTurnSeq: 3,
+      latestTurnRole: "rollout",
+    });
+
+    // On older work thread: older_work banner pointing to latest work chat.
+    expect(
+      nonPrimaryWorkChatNotice(task, envA, {
+        environmentId: envA,
+        threadId: ThreadId.make("chat-work-1"),
+      }),
+    ).toEqual({
+      kind: "older_work",
+      currentTurnSeq: 1,
+      latestWorkChat: { environmentId: envA, threadId: ThreadId.make("chat-work-2") },
+      latestTurnSeq: 3,
+      latestTurnRole: "rollout",
+    });
+
+    expect(
+      taskOwnsThread(task, envA, {
+        environmentId: envA,
+        threadId: ThreadId.make("chat-rev-1"),
+      }),
+    ).toBe(true);
+    expect(
+      taskOwnsThread(task, envA, {
+        environmentId: envA,
+        threadId: ThreadId.make("unrelated"),
+      }),
+    ).toBe(false);
+  });
 });

@@ -405,10 +405,15 @@ export class FactoryClient {
     return this.request<TurnResult>(`turns/${id(turnId)}/end`, body);
   }
   replyTask(task: string, body: TaskReply | (TaskReply & DirectReply)) {
-    return this.request<Wire["ReplyResponse"] | { task: Task; lease: Claim }>(
-      `tasks/${id(task)}/reply`,
-      body,
-    );
+    return this.request<
+      | Wire["ReplyResponse"]
+      | {
+          task: Task;
+          lease: Claim;
+          prior_sleep_until?: string | null;
+          prior_sleep_reason?: string | null;
+        }
+    >(`tasks/${id(task)}/reply`, body);
   }
   alarmAction(task: string, body: Wire["AlarmAction"] & { expected_generation?: number }) {
     return this.request<Wire["AlarmResponse"]>(`tasks/${id(task)}/alarm`, body);

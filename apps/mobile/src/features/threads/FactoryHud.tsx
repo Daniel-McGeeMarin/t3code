@@ -27,7 +27,7 @@ import {
   taskEmergencyLivePhase,
   taskPrimaryChat,
   taskThreadKeys,
-  turnThread,
+  latestWorkChat,
   type EmergencyPhaseBadge,
   type FleetHudEmergency,
   type FleetHudIncident,
@@ -663,7 +663,7 @@ function MessAlert({
       )}
       onPress={() => {
         onOpen?.();
-        const thread = turnThread(task, environmentId);
+        const thread = latestWorkChat(task, environmentId);
         if (thread) openChat(thread);
         else navigation.navigate("TaskGraph", { environmentId, nodeId: task.id, explicit: true });
       }}

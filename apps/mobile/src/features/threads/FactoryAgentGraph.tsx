@@ -12,7 +12,11 @@ import {
   type AgentGraphNode,
   type LinkedTask,
 } from "@t3tools/client-runtime/state/factory-agent-graph";
-import { activeTurn } from "@t3tools/client-runtime/state/factory-board";
+import {
+  activeTurn,
+  nonPrimaryWorkChatNotice,
+  workTurns,
+} from "@t3tools/client-runtime/state/factory-board";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { deriveThreadRelationshipGraph } from "@t3tools/client-runtime/state/thread-relationships";
 import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
@@ -27,7 +31,15 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { environmentThreadShells } from "../../state/threads";
-import { Elapsed, toneBorder, toneFill, toneText, type FactoryTone } from "./factoryLook";
+import {
+  Elapsed,
+  ReviewBadge,
+  ReviewsToggle,
+  toneBorder,
+  toneFill,
+  toneText,
+  type FactoryTone,
+} from "./factoryLook";
 import type { LocatedRun } from "./factoryRun";
 
 const nodeTone: Record<AgentGraphNode["state"], FactoryTone> = {
@@ -130,6 +142,7 @@ function LineNode({
       >
         {node.title}
       </Text>
+      {node.isReview ? <ReviewBadge /> : null}
       <Text
         numberOfLines={1}
         className={cn(
@@ -191,6 +204,7 @@ function CardNode({
         >
           {node.title}
         </Text>
+        {node.isReview ? <ReviewBadge /> : null}
         {here ? (
           <Text className="shrink-0 text-xs text-foreground-muted">This chat</Text>
         ) : onOpen ? (
@@ -231,11 +245,14 @@ type Item =
 export function FactoryAgentGraph({
   graph,
   hereId = null,
+  reviews,
   onOpen,
   children,
 }: {
   graph: Graph;
   hereId?: string | null;
+  /** Set when the task has reviews beside its work, which the graph can fold away. */
+  reviews?: { readonly shown: boolean; readonly onToggle: () => void } | undefined;
   /** Null for a node that leads nowhere yet, such as a queued turn. */
   onOpen: (node: AgentGraphNode) => (() => void) | null;
   /** More about the current turn, inside its card. */
@@ -325,6 +342,10 @@ export function FactoryAgentGraph({
           </Step>
         );
       })}
+      {reviews ? (
+        // Indented past the rail, in line with the titles above it.
+        <ReviewsToggle {...reviews} count={graph.reviewTurnCount} className="pl-[22px]" />
+      ) : null}
     </View>
   );
 }
@@ -349,6 +370,10 @@ export function TaskAgentGraph({
   readonly onOpenChat: (ref: ScopedThreadRef) => void;
   readonly onPickTask?: ((id: string) => void) | undefined;
 }) {
+  // Undefined until a person picks. An open review shows itself in the graph.
+  const [picked, setPicked] = useState<boolean>();
+  const showReviews =
+    picked ?? (!!chat && nonPrimaryWorkChatNotice(task, environmentId, chat)?.kind === "review");
   const thread = taskGraphThread(task, environmentId);
   const shells = useAtomValue(
     thread ? environmentThreadShells.descendantSubagentsAtom(thread) : noThreads,
@@ -358,6 +383,7 @@ export function TaskAgentGraph({
     environmentId,
     upstream,
     downstream,
+    includeReviews: showReviews,
     subagents: thread
       ? taskSubagents(
           deriveThreadRelationshipGraph({ threads: shells, projection: null }),
@@ -368,14 +394,25 @@ export function TaskAgentGraph({
   // Turns can share a chat, so the latest one in it is the one on screen.
   const here = chat
     ? [...graph.earlier, graph.current, ...graph.agents].findLast(
-        (node) => node.thread?.threadId === chat.threadId,
+        (node) =>
+          node.thread?.threadId === chat.threadId &&
+          node.thread?.environmentId === chat.environmentId,
       )
     : undefined;
-  const brief = activeTurn(task)?.brief?.trim();
+  const hasWork =
+    workTurns(task).length > 0 || (!!task.activeAgent && task.activeAgent.role !== "review");
+  const held = activeTurn(task);
+  // The brief belongs to the turn an agent holds, so it hides along with a hidden review.
+  const brief = graph.current.id === `turn:${held?.id}` ? held?.brief?.trim() : undefined;
   return (
     <FactoryAgentGraph
       graph={graph}
       hereId={here?.id ?? null}
+      reviews={
+        hasWork && graph.reviewTurnCount > 0
+          ? { shown: showReviews, onToggle: () => setPicked(!showReviews) }
+          : undefined
+      }
       onOpen={(node) => {
         const { taskId, url, thread: ref, bookmark } = node;
         if (url) return () => void tryOpenWebLink(url, "pull-request");

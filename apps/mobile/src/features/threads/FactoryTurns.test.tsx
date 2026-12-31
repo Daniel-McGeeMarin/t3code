@@ -5,8 +5,8 @@ import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-const { Slot, addToLineup, graph, navigate, openLink, servers, sheetSubmit, shells } = vi.hoisted(
-  () => ({
+const { Slot, addToLineup, graph, navigate, openLink, openThread, servers, sheetSubmit, shells } =
+  vi.hoisted(() => ({
     Slot: ({
       children,
       onPress,
@@ -29,11 +29,11 @@ const { Slot, addToLineup, graph, navigate, openLink, servers, sheetSubmit, shel
     graph: { current: null as object | null },
     navigate: vi.fn(),
     openLink: vi.fn(async () => true),
+    openThread: vi.fn(),
     servers: { current: [] as readonly object[] },
     sheetSubmit: vi.fn(async () => true),
     shells: { current: [] as readonly object[] },
-  }),
-);
+  }));
 
 vi.mock("react-native", () => ({
   Pressable: Slot,
@@ -107,6 +107,7 @@ vi.mock("../../state/focus", async () => {
       getTask: () => "task",
       graph: () => "graph",
     },
+    defaultGraphEnvironmentAtom: Atom.make(null),
   };
 });
 vi.mock("../../state/query", () => ({
@@ -136,18 +137,19 @@ vi.mock("./useFactoryRoster", () => ({
     remove: vi.fn(),
   }),
 }));
-vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThread: () => vi.fn() }));
+vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThread: () => openThread }));
 vi.mock("./use-visible-second-clock", () => ({
   useVisibleSecondClock: () => Date.parse("2026-12-20T12:14:00.000Z"),
 }));
 
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { FactoryRun } from "./factoryRun";
+import { FactoryChatNotice } from "./FactoryChatNotice";
 import { FactoryTaskDetails, FactoryTaskSheet } from "./FactoryTurns";
 
 type Details = ComponentProps<typeof FactoryTaskDetails>;
 
-function renderDetails(submit: Details["submit"], patch: object = {}) {
+function renderDetails(submit: Details["submit"], patch: object = {}, chat?: string) {
   const task = {
     id: "done-task",
     state: "done",
@@ -170,6 +172,14 @@ function renderDetails(submit: Details["submit"], patch: object = {}) {
         busy={false}
         submit={submit}
         onOpen={onOpen}
+        chat={
+          chat
+            ? {
+                environmentId: "environment" as Details["environmentId"],
+                threadId: ThreadId.make(chat),
+              }
+            : undefined
+        }
       />,
     ),
   );
@@ -386,6 +396,115 @@ it("draws the turns, the live agent with its brief, its sub-agents and the pull 
   } finally {
     act(() => root.unmount());
     shells.current = [];
+    vi.unstubAllGlobals();
+  }
+});
+
+it("folds reviews behind a toggle in the graph and the turn log", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const turns = [
+    turn("build", 1, { role: "execute" }),
+    turn("check", 2, { role: "review" }),
+    turn("repair", 3, { role: "execute" }),
+    turn("recheck", 4, { role: "review" }),
+  ];
+  const submit = vi.fn(async () => true) as Details["submit"];
+  const { container, root, onOpen } = renderDetails(submit, { state: "sleeping", turns });
+  const over = renderDetails(submit, { state: "sleeping", turns }, "chat-recheck");
+  const onlyReview = renderDetails(submit, { state: "done", turns: [turns[1]!] });
+  const chats = (within: HTMLElement) =>
+    [...within.querySelectorAll("button")].filter((candidate) =>
+      candidate.getAttribute("aria-label")?.startsWith("Open chat: Review"),
+    );
+  const toggles = (label: string) =>
+    [...container.querySelectorAll("button")].filter(
+      (candidate) => candidate.textContent === label,
+    );
+  try {
+    expect(chats(container)).toHaveLength(0);
+    await act(async () => button(container, "Turn log, 2").click());
+    expect(container.textContent).toContain("Turn 3 · ");
+    expect(container.textContent).not.toContain("Turn 4 · ");
+
+    const [graphToggle, logToggle] = toggles("Show reviews (2)");
+    await act(async () => graphToggle!.click());
+    expect(chats(container)).toHaveLength(2);
+    expect(container.textContent).not.toContain("Turn 4 · ");
+    await act(async () => chats(container)[0]!.click());
+    expect(onOpen).toHaveBeenLastCalledWith({
+      environmentId: "environment",
+      threadId: "chat-check",
+    });
+    await act(async () => logToggle!.click());
+    expect(container.textContent).toContain("Turn 4 · ");
+    await act(async () => toggles("Hide reviews")[0]!.click());
+    expect(chats(container)).toHaveLength(0);
+
+    // Over a review's own chat the graph has to show where that chat sits.
+    expect(over.container.textContent).toContain("Hide reviews");
+    expect(over.container.textContent).toContain("This chat");
+    // Without work turns there is nothing to fold the reviews behind.
+    expect(chats(onlyReview.container)).toHaveLength(1);
+    expect(onlyReview.container.textContent).not.toContain("Show reviews");
+  } finally {
+    for (const rendered of [root, over.root, onlyReview.root]) act(() => rendered.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("leads a review or an earlier turn's chat to the latest work, and stays quiet there", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const environmentId = "environment" as Details["environmentId"];
+  const task = {
+    id: "task-101",
+    title: "Retry failed webhooks",
+    state: "sleeping",
+    turns: [
+      turn("plan", 1, {}),
+      turn("build", 2, { role: "execute" }),
+      turn("check", 3, { role: "review" }),
+    ],
+  };
+  servers.current = [
+    {
+      environmentId,
+      status: "live",
+      board: {
+        environmentId,
+        board: {
+          running: [],
+          waitingRelease: [],
+          sleeping: [task],
+          needsYou: [],
+          ready: [],
+          emergencies: [],
+          turnsWarnings: [],
+        },
+      },
+    },
+  ];
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const show = (threadId: string) =>
+    act(async () =>
+      root.render(
+        <RegistryContext.Provider value={AtomRegistry.make()}>
+          <FactoryChatNotice environmentId={environmentId} threadId={ThreadId.make(threadId)} />
+        </RegistryContext.Provider>,
+      ),
+    );
+  try {
+    await show("chat-check");
+    expect(container.textContent).toContain("Review thread · Turn 3");
+    await act(async () => button(container, "Latest work chat").click());
+    expect(openThread).toHaveBeenLastCalledWith({ environmentId, threadId: "chat-build" });
+    await show("chat-plan");
+    expect(container.textContent).toContain("Earlier turn · Turn 1");
+    await show("chat-build");
+    expect(container.textContent).toBe("");
+  } finally {
+    act(() => root.unmount());
+    servers.current = [];
     vi.unstubAllGlobals();
   }
 });

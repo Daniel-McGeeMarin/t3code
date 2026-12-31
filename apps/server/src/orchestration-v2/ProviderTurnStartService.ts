@@ -84,7 +84,7 @@ import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts"
 import * as SqlClient from "effect/sql/SqlClient";
 import { invalid } from "../factory/ThreadLedger.ts";
 import { FactoryAuthority } from "../factory/FactoryAuthority.ts";
-import { isHumanChat, prepareHumanChat, turnHeader } from "../factory/FactoryClaims.ts";
+import { humanChatHeader, isHumanChat, prepareHumanChat } from "../factory/FactoryClaims.ts";
 import { factoryManagerInstructions } from "../factory/FactoryManagerPrompt.ts";
 import * as ThreadStages from "../factory/ThreadStages.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
@@ -1716,7 +1716,10 @@ export const layer: Layer.Layer<
       const preparation = yield* Effect.result(
         !factory && enrollment
           ? Effect.fail(invalid("Factory is unavailable on this server."))
-          : factory && isHumanChat(providerMessage) && (!manualResume || enrolling)
+          : factory &&
+              isHumanChat(providerMessage) &&
+              !isCompactionCommandMessage(providerMessage) &&
+              (!manualResume || enrolling)
             ? prepareHumanChat(factory, sql, threadId, providerMessage, run.ordinal, enrollment)
             : Effect.undefined,
       );
@@ -2015,7 +2018,7 @@ export const layer: Layer.Layer<
           : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
       const userText =
         factoryTurn && (enrolling || !slashCommand)
-          ? `${turnHeader(factoryTurn, enrolling)}\n${requestBody}`
+          ? `${humanChatHeader(factoryTurn, enrolling)}\n${requestBody}`
           : requestBody;
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
       // An undelivered send stays in the retry handoff until a prompt reaches the provider.

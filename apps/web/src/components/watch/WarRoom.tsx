@@ -16,7 +16,7 @@ import {
   incidentRoom,
   incidentStatusLabel,
   orderedTurns,
-  turnThread,
+  latestWorkChat,
   type FleetIncident,
 } from "@t3tools/client-runtime/state/factory-board";
 import {
@@ -1432,7 +1432,7 @@ export function EmergencyRow({
   // The HUD keeps a finished emergency until a person dismisses it, so a pinned row can be done.
   const done = task.state === "done";
   const ringing = task.alarmState === "firing";
-  const chat = turnThread(task, environmentId);
+  const chat = latestWorkChat(task, environmentId);
   const turns = task.turns?.length ?? 0;
   // A summary can list fewer turns than the task took. The Factory has them all.
   const allTurns = turns > 0 && (task.turnsTotal ?? 0) <= turns;

@@ -13,7 +13,10 @@ import {
   type FocusMode,
   type FocusTaskRow,
 } from "@t3tools/client-runtime/state/focus";
-import { incidentHasActiveAlert } from "@t3tools/client-runtime/state/factory-board";
+import {
+  incidentHasActiveAlert,
+  latestWorkChat,
+} from "@t3tools/client-runtime/state/factory-board";
 import {
   customerWatchSummary,
   groupWatchByPhase,
@@ -841,16 +844,18 @@ function MobileTask({
       );
     }
   };
+  const workChat = task ? latestWorkChat(task, run?.environmentId ?? environmentId) : null;
   return (
     <View className={cn(pane === "sidebar" ? "ps-3 pe-1.5" : "ps-5 pe-3.5")}>
       {task ? <TaskRing task={task} environmentId={environmentId} /> : null}
       <View className={cn("flex-row items-center gap-1", row.receded && "opacity-60")}>
         <Pressable
           accessibilityRole="button"
-          accessibilityHint={gt`Task details`}
+          accessibilityHint={workChat ? gt`Open chat` : gt`Task details`}
           className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 active:opacity-60"
           onPress={() => {
-            if (task) setShowDetails(true);
+            if (workChat) actions.onOpen(workChat);
+            else if (task) setShowDetails(true);
             else navigation.navigate("TaskGraph", { environmentId, nodeId, explicit: true });
           }}
         >
@@ -859,7 +864,9 @@ function MobileTask({
             <Text numberOfLines={1} className="text-sm font-t3-medium text-foreground">
               {name}
             </Text>
-            {task && row.badgeKind !== "planned" ? <TurnProgress task={task} /> : null}
+            {task && row.badgeKind !== "planned" ? (
+              <TurnProgress task={task} onPress={() => setShowDetails(true)} />
+            ) : null}
           </View>
           {!row.inRoster && row.priority ? (
             <TaskPriorityPill tag={taskPriorityTag(row.priority, false)} />

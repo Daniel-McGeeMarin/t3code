@@ -1423,14 +1423,14 @@ export function incidentPrimaryChat(
   return null;
 }
 
-/** Primary chat destination for a task-only emergency HUD card: turn thread, then task link. */
+/** Primary chat destination for a task-only emergency HUD card: latest work chat, then task link. */
 export function taskPrimaryChat(
-  task: TaskRun & { readonly id: string },
+  task: WorkChatTask & { readonly id: string },
   fallbackEnvId: EnvironmentId,
   servers?: readonly FocusServer[],
 ): ScopedThreadRef | null {
   return (
-    turnThread(task, fallbackEnvId) ??
+    latestWorkChat(task, fallbackEnvId) ??
     (servers ? taskLinkThread(servers, task.id, fallbackEnvId) : null)
   );
 }
@@ -2013,6 +2013,188 @@ export function fleetOverrides(servers: readonly FocusServer[]) {
 
 export function orderedTurns(task: TaskRun): readonly FactoryTurn[] {
   return [...(task.turns ?? [])].sort((a, b) => a.turnSeq - b.turnSeq);
+}
+
+export function isReviewTurn(turn: Pick<FactoryTurn, "role">): boolean {
+  return turn.role === "review";
+}
+
+export function workTurns(task: TaskRun): readonly FactoryTurn[] {
+  return orderedTurns(task).filter((turn) => !isReviewTurn(turn));
+}
+
+export function reviewTurns(task: TaskRun): readonly FactoryTurn[] {
+  return orderedTurns(task).filter(isReviewTurn);
+}
+
+/** The active non-review turn, or the latest real work turn (preferring one with a chat). */
+export function latestWorkTurn(task: TaskRun): FactoryTurn | null {
+  const active = activeTurn(task);
+  if (active && !isReviewTurn(active)) return active;
+  const work = workTurns(task);
+  return work.findLast((turn) => Boolean(turn.threadId)) ?? work.at(-1) ?? null;
+}
+
+export type WorkChatTask = TaskRun & {
+  readonly threadId?: ScopedThreadRef["threadId"] | null;
+  readonly environmentId?: EnvironmentId | null;
+  readonly execution?: {
+    readonly threadId?: ScopedThreadRef["threadId"] | null;
+    readonly environmentId?: EnvironmentId | null;
+  } | null;
+};
+
+function isReviewOnlyThread(
+  turns: readonly FactoryTurn[],
+  fallback: EnvironmentId,
+  ref: ScopedThreadRef,
+): boolean {
+  const target = scopedThreadKey(ref);
+  let sawReview = false;
+  for (const turn of turns) {
+    if (!turn.threadId) continue;
+    const key = scopedThreadKey({
+      environmentId: turn.environmentId ?? fallback,
+      threadId: turn.threadId,
+    });
+    if (key !== target) continue;
+    if (!isReviewTurn(turn)) return false;
+    sawReview = true;
+  }
+  return sawReview;
+}
+
+function directWorkChat(task: WorkChatTask, fallback: EnvironmentId): ScopedThreadRef | null {
+  const agent = task.activeAgent;
+  if (agent?.threadId && agent.role !== "review") {
+    return { environmentId: agent.environmentId ?? fallback, threadId: agent.threadId };
+  }
+  const turns = orderedTurns(task);
+  const work = turns.findLast((turn) => Boolean(turn.threadId) && !isReviewTurn(turn));
+  if (work?.threadId) {
+    return { environmentId: work.environmentId ?? fallback, threadId: work.threadId };
+  }
+  const fallbackThreadId = task.execution?.threadId ?? task.threadId;
+  if (fallbackThreadId) {
+    const ref: ScopedThreadRef = {
+      environmentId: task.execution?.environmentId ?? task.environmentId ?? fallback,
+      threadId: fallbackThreadId,
+    };
+    if (!isReviewOnlyThread(turns, fallback, ref)) return ref;
+  }
+  return null;
+}
+
+/**
+ * The latest real execution/work chat for a task across all states (skipping review threads).
+ * Falls back to a review chat only when zero work chats exist, and returns null only when the
+ * task has no chats yet.
+ */
+export function latestWorkChat(
+  task: WorkChatTask,
+  fallback: EnvironmentId,
+): ScopedThreadRef | null {
+  const direct = directWorkChat(task, fallback);
+  if (direct) return direct;
+  const agent = task.activeAgent;
+  if (agent?.threadId) {
+    return { environmentId: agent.environmentId ?? fallback, threadId: agent.threadId };
+  }
+  const anyTurn = orderedTurns(task).findLast((turn) => Boolean(turn.threadId));
+  return anyTurn?.threadId
+    ? { environmentId: anyTurn.environmentId ?? fallback, threadId: anyTurn.threadId }
+    : null;
+}
+
+/** Whether a given chat belongs to this task (any turn, active agent, or direct thread link). */
+export function taskOwnsThread(
+  task: WorkChatTask,
+  fallback: EnvironmentId,
+  ref: ScopedThreadRef,
+): boolean {
+  const target = scopedThreadKey(ref);
+  if (
+    task.activeAgent?.threadId &&
+    scopedThreadKey({
+      environmentId: task.activeAgent.environmentId ?? fallback,
+      threadId: task.activeAgent.threadId,
+    }) === target
+  ) {
+    return true;
+  }
+  for (const turn of task.turns ?? []) {
+    if (!turn.threadId) continue;
+    if (
+      scopedThreadKey({
+        environmentId: turn.environmentId ?? fallback,
+        threadId: turn.threadId,
+      }) === target
+    ) {
+      return true;
+    }
+  }
+  const fallbackThreadId = task.execution?.threadId ?? task.threadId;
+  if (fallbackThreadId) {
+    return (
+      scopedThreadKey({
+        environmentId: task.execution?.environmentId ?? task.environmentId ?? fallback,
+        threadId: fallbackThreadId,
+      }) === target
+    );
+  }
+  return false;
+}
+
+export interface NonPrimaryWorkChatNotice {
+  readonly kind: "review" | "older_work";
+  readonly currentTurnSeq: number | null;
+  readonly latestWorkChat: ScopedThreadRef;
+  readonly latestTurnSeq: number | null;
+  readonly latestTurnRole: FactoryTurnRole | null;
+}
+
+/**
+ * When viewing a review thread or an older superseded work thread for a task that has a newer
+ * primary work chat, describes where the latest real work chat lives so the user can jump in 1 click.
+ */
+export function nonPrimaryWorkChatNotice(
+  task: WorkChatTask,
+  fallback: EnvironmentId,
+  current: ScopedThreadRef,
+): NonPrimaryWorkChatNotice | null {
+  const primary = directWorkChat(task, fallback);
+  if (!primary) return null;
+  const currentKey = scopedThreadKey(current);
+  if (scopedThreadKey(primary) === currentKey) return null;
+  const turns = orderedTurns(task);
+  const matching = turns.filter(
+    (turn) =>
+      turn.threadId &&
+      scopedThreadKey({
+        environmentId: turn.environmentId ?? fallback,
+        threadId: turn.threadId,
+      }) === currentKey,
+  );
+  const activeHere =
+    task.activeAgent?.threadId &&
+    scopedThreadKey({
+      environmentId: task.activeAgent.environmentId ?? fallback,
+      threadId: task.activeAgent.threadId,
+    }) === currentKey
+      ? task.activeAgent
+      : null;
+  if (!matching.length && !activeHere) return null;
+  const allReview =
+    (matching.length > 0 ? matching.every(isReviewTurn) : true) &&
+    (!activeHere || activeHere.role === "review");
+  const latest = latestWorkTurn(task);
+  return {
+    kind: allReview ? "review" : "older_work",
+    currentTurnSeq: activeHere?.turnSeq ?? matching.at(-1)?.turnSeq ?? null,
+    latestWorkChat: primary,
+    latestTurnSeq: latest?.turnSeq ?? null,
+    latestTurnRole: latest?.role ?? null,
+  };
 }
 
 /** Whether a waiting task holds a plan that a person can park instead of approving. */

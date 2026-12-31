@@ -3,13 +3,21 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   activeTurn,
   incidentChatForThread,
+  latestWorkChat,
   taskStateName,
   taskTurnLabel,
   waitLabel,
   type FleetIncident,
+  type WorkChatTask,
 } from "@t3tools/client-runtime/state/factory-board";
 import { orderServersForSharedTasks, type FocusServer } from "@t3tools/client-runtime/state/focus";
-import { dependencyWaitLabel } from "@t3tools/client-runtime/state/task-graph";
+import {
+  dependencyWaitLabel,
+  graphResumeInput,
+  teammate,
+  type GraphIndex,
+  type Task,
+} from "@t3tools/client-runtime/state/task-graph";
 import {
   taskDomain,
   type FactoryGraphNode,
@@ -21,7 +29,8 @@ import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 
 export type FactoryRun = Pick<FactoryTaskSnapshot, "id" | "title"> &
-  Partial<Omit<FactoryTaskSnapshot, "revision" | "priority">> & {
+  Partial<Omit<FactoryTaskSnapshot, "revision" | "priority">> &
+  Pick<WorkChatTask, "threadId" | "environmentId" | "execution"> & {
     readonly revision?: FactoryGraphNode["revision"];
   };
 
@@ -29,8 +38,15 @@ export function nodeRun(node: FactoryGraphNode): FactoryRun | null {
   if (node.domain === "personal") return null;
   if (node.factoryTask) {
     const task = node.factoryTask;
-    if (task.brief || !(node.description || node.starterPrompt)) return task;
-    return { ...task, brief: node.description || node.starterPrompt };
+    // The chat linked to the node stands in when no turn names one.
+    const { threadId, environmentId, execution } = node;
+    return {
+      ...task,
+      brief: task.brief || node.description || node.starterPrompt,
+      threadId,
+      environmentId,
+      execution,
+    };
   }
   if (taskDomain(node) !== "factory") return null;
   return { ...node, brief: node.description || node.starterPrompt };
@@ -59,9 +75,34 @@ export function runLabel(task: FactoryRun, waitingBlockers?: number) {
   return task.state ? taskStateName[task.state] : "Factory";
 }
 
-// A retained thread id can be the previous turn's. Only an explicit history pick opens it.
-export function showTaskStatus(task: FactoryRun) {
+/** Between turns the task's own state says where it stands, so a row drops its chat's status. */
+export function betweenTurns(task: FactoryRun) {
   return task.state !== undefined && task.state !== "running" && task.state !== "done";
+}
+
+/** The chat a tap opens: the latest one that did the work. Null only before the first chat. */
+export function currentChat(task: FactoryRun, fallback: EnvironmentId): ScopedThreadRef | null {
+  return latestWorkChat(task, fallback);
+}
+
+/** A task that has not had a chat yet has only its status to show. */
+export function showTaskStatus(task: FactoryRun, fallback: EnvironmentId) {
+  return betweenTurns(task) && !currentChat(task, fallback);
+}
+
+/**
+ * The chat a tap on a listed Factory task opens. Null leads to its details instead: personal and
+ * teammates' tasks, tasks without a chat, and ones whose chat has to be resumed first.
+ */
+export function tapChat(
+  node: Task,
+  index: GraphIndex,
+  environmentId: EnvironmentId,
+): ScopedThreadRef | null {
+  const run = nodeRun(node);
+  if (!run || teammate(node, index)) return null;
+  if (!run.state && graphResumeInput(environmentId, node)) return null;
+  return currentChat(run, environmentId);
 }
 
 export function turnDestination(turn: FactoryTurn, fallback: EnvironmentId) {
@@ -72,15 +113,12 @@ export function turnDestination(turn: FactoryTurn, fallback: EnvironmentId) {
   };
 }
 
-export function currentChatTurn(task: FactoryRun) {
-  if (showTaskStatus(task)) return null;
-  return task.activeAgent?.threadId ? task.activeAgent : activeTurn(task);
-}
-
-export function currentChat(task: FactoryRun, fallback: EnvironmentId): ScopedThreadRef | null {
-  const current = currentChatTurn(task);
-  return current?.threadId
-    ? { environmentId: current.environmentId ?? fallback, threadId: current.threadId }
+/** The chat an agent holds right now, a review's included. */
+function heldChat(task: FactoryRun, fallback: EnvironmentId): ScopedThreadRef | null {
+  if (betweenTurns(task)) return null;
+  const held = task.activeAgent?.threadId ? task.activeAgent : activeTurn(task);
+  return held?.threadId
+    ? { environmentId: held.environmentId ?? fallback, threadId: held.threadId }
     : null;
 }
 
@@ -168,9 +206,9 @@ export function factoryRuns(servers: readonly FocusServer[], page: FactoryGraphR
       }
     }
   }
-  // Current chats and primary links win over historical turns sharing a chat.
+  // Held chats and primary links win over historical turns sharing a chat.
   for (const entry of tasks.values()) {
-    const chat = currentChat(entry.task, entry.environmentId);
+    const chat = heldChat(entry.task, entry.environmentId);
     if (chat) indexThread(entry, chat);
   }
   const related: Array<readonly [LocatedRun, ScopedThreadRef]> = [];

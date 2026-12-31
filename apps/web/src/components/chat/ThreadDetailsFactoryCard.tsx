@@ -3,6 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
+import { nonPrimaryWorkChatNotice } from "@t3tools/client-runtime/state/factory-board";
 import { factoryRegeneration } from "@t3tools/client-runtime/state/focus";
 import { taskStopKey } from "@t3tools/client-runtime/state/factory-overview";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -12,7 +13,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { RefreshCwIcon, WorkflowIcon } from "lucide-react";
+import { ArrowRightIcon, HistoryIcon, RefreshCwIcon, WorkflowIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { cn } from "../../lib/utils";
@@ -89,11 +90,9 @@ export function useFactoryRegenerateButton(thread: EnvironmentThreadShell | null
 
 export function FactoryComposerStatus({
   threadRef,
-  focusComposer,
   detailsOpen = false,
 }: {
   threadRef: ScopedThreadRef;
-  focusComposer: () => void;
   /** The task card beside the chat is on screen, and it asks the question. */
   detailsOpen?: boolean;
 }) {
@@ -110,7 +109,6 @@ export function FactoryComposerStatus({
         scopeKey={scopedThreadKey(threadRef)}
         task={link?.domain === "personal" ? null : (task ?? null)}
         commands={commands}
-        focusComposer={focusComposer}
       />
     </div>
   );
@@ -128,6 +126,44 @@ export function FactoryChatTurns({ threadRef }: { threadRef: ScopedThreadRef }) 
         current={threadRef}
         onOpen={(ref) => void navigate({ to: "/$environmentId/$threadId", params: ref })}
       />
+    </div>
+  );
+}
+
+/** Over a review or an outdated chat of a task: which one it is, and the way to the current one. */
+export function FactoryThreadHistoryBanner({ threadRef }: { threadRef: ScopedThreadRef }) {
+  const navigate = useNavigate();
+  const { task, graphEnvId, link } = useThreadFactoryTask(threadRef);
+  const notice =
+    task && link?.domain !== "personal"
+      ? nonPrimaryWorkChatNotice(task, graphEnvId, threadRef)
+      : null;
+  if (!notice) return null;
+  return (
+    <div
+      role="status"
+      data-factory-thread-banner={notice.kind}
+      className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border/60 bg-foreground/3 px-3 py-1 text-xs text-muted-foreground sm:px-5"
+    >
+      <HistoryIcon aria-hidden className="size-3.5 shrink-0" />
+      <span className="me-auto min-w-0 tabular-nums">
+        {notice.kind === "review"
+          ? "Viewing a read-only review thread"
+          : "Viewing an earlier work thread"}
+        {notice.currentTurnSeq === null ? null : ` · Turn ${notice.currentTurnSeq}`}
+      </span>
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        data-jump-latest-work-chat=""
+        onClick={() =>
+          void navigate({ to: "/$environmentId/$threadId", params: notice.latestWorkChat })
+        }
+      >
+        <span>Jump to latest work chat</span>
+        <ArrowRightIcon />
+      </Button>
     </div>
   );
 }

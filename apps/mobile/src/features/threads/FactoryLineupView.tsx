@@ -12,6 +12,7 @@ import { useNowMinuteMs } from "../../lib/clock";
 import { cn } from "../../lib/cn";
 import { LineupHistoryList } from "./FactoryHistoryShelves";
 import { factoryPanel } from "./factoryLook";
+import { tapChat } from "./factoryRun";
 import { ReopenLineupTurn } from "./FactoryTurns";
 import { LineupStrip } from "./TaskGraphTimeline";
 import { useTaskChat, type GraphActions } from "./taskGraphActions";
@@ -38,13 +39,19 @@ function Link({ label, onPress }: { label: string; onPress: () => void }) {
     </Pressable>
   );
 }
-function NextInLineup({ actions }: { actions: GraphActions }) {
+function NextInLineup({ actions, index }: { actions: GraphActions; index: GraphIndex }) {
   const { lineup, environmentId } = actions;
   const [more, setMore] = useState(false);
   const queue = lineup.queue.filter(
     (item) => item.kind === "thread" || item.environmentId === environmentId,
   );
   if (!queue.length) return null;
+  const openTask = (id: string) => {
+    const node = index.tasks.get(id);
+    const chat = node && tapChat(node, index, environmentId);
+    if (chat) actions.open(chat);
+    else actions.pick(id);
+  };
   return (
     <View>
       <Heading title="Next in lineup" count={queue.length} />
@@ -67,7 +74,7 @@ function NextInLineup({ actions }: { actions: GraphActions }) {
                 className="min-h-[44px] min-w-0 flex-1 justify-center active:opacity-60"
                 onPress={() =>
                   item.kind === "task"
-                    ? actions.pick(item.nodeId)
+                    ? openTask(item.nodeId)
                     : actions.open({
                         environmentId: item.thread.environmentId,
                         threadId: item.thread.id,
@@ -122,7 +129,7 @@ export function FactoryLineupView({
         nowMs={nowMs}
         onChat={(task) => void chat(task)}
       />
-      <NextInLineup actions={actions} />
+      <NextInLineup actions={actions} index={index} />
       <View>
         <Heading title="Lineup history" count={rows.length} />
         <View className={cn(factoryPanel, "py-1")}>

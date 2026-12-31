@@ -34,27 +34,21 @@ export interface GraphActions {
 }
 
 /**
- * Opens the chat a task runs in, starts one for a task that can run, and otherwise shows the
- * task. Every list of Factory work opens chats the same way.
+ * Opens the latest chat that worked on a task, starts one for a task that can run, and otherwise
+ * shows the task. Every list of Factory work opens chats the same way.
  */
 export function useTaskChat(actions: GraphActions) {
   const { environmentId, readOnly } = actions;
   const projects = useProjects();
   return async (node: Task) => {
     const run = nodeRun(node);
-    if (run && showTaskStatus(run)) return actions.pick(node.id);
-    const active = run && currentChat(run, environmentId);
-    if (active) return actions.open(active);
-    const workerThreadId = node.execution?.threadId ?? node.threadId;
-    if (workerThreadId) {
+    const chat = currentChat(run ?? node, environmentId);
+    if (chat) {
       const resume = readOnly || run?.state ? null : graphResumeInput(environmentId, node);
       if (resume && !(await actions.submit(resume))) return;
-      actions.open({
-        environmentId: node.execution?.environmentId ?? node.environmentId ?? environmentId,
-        threadId: workerThreadId,
-      });
-      return;
+      return actions.open(chat);
     }
+    if (run && showTaskStatus(run, environmentId)) return actions.pick(node.id);
     if (readOnly || taskBand(node) !== "frontier") return;
     const projectId = matchTaskProject(
       node.project,

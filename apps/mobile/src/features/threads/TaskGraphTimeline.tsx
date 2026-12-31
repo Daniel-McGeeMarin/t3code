@@ -66,7 +66,7 @@ import {
 } from "./factory-search-match";
 import { factoryHistoryLabels as searchLabels, factorySearchExcerpt } from "./factoryHistory";
 import { OwnerBadge, TaskAsk, ownerLabel, useProgressDetail } from "./TaskGraphOwnership";
-import { currentChatTurn, nodeRun, runLabel, showTaskStatus } from "./factoryRun";
+import { currentChat, nodeRun, runLabel, showTaskStatus, tapChat } from "./factoryRun";
 import { TurnProgress } from "./FactoryTurns";
 import { useTaskChat, type GraphActions } from "./taskGraphActions";
 import { RosterStepper } from "./ThreadFocus";
@@ -446,21 +446,32 @@ function ChatButton({
   band,
   readOnly,
   busy,
-  chat,
+  opensChat,
+  handlers,
 }: {
   entry: Entry;
   band: TaskBand;
   readOnly: boolean;
   busy: boolean;
-  chat: CardHandlers["chat"];
+  /** The card itself already opens the chat, so the button leads to the details. */
+  opensChat: boolean;
+  handlers: CardHandlers;
 }) {
   const gt = useGT();
   const { task, owner } = entry;
+  if (opensChat)
+    return (
+      <CardButton
+        label="Details"
+        accessibilityLabel={`Open task: ${landmark(task)}`}
+        icon="info.circle"
+        onPress={() => handlers.pick(task.id)}
+      />
+    );
   if (owner) return null;
   const run = nodeRun(task);
-  if (run && showTaskStatus(run)) return null;
-  const start =
-    !(run && currentChatTurn(run)?.threadId) && !task.execution?.threadId && !task.threadId;
+  if (run && showTaskStatus(run, handlers.environmentId)) return null;
+  const start = !currentChat(run ?? task, handlers.environmentId);
   if (run?.state && start) return null;
   if (start && (readOnly || entry.phase === "completed")) return null;
   const title = landmark(task);
@@ -471,14 +482,26 @@ function ChatButton({
       icon={start ? "play.fill" : "bubble.left"}
       tone={start && band === "frontier" ? "primary" : "neutral"}
       disabled={busy || (start && band !== "frontier")}
-      onPress={() => chat(task)}
+      onPress={() => handlers.chat(task)}
     />
   );
 }
 
-function ChildRow({ entry, now, pick }: { entry: Entry; now: string; pick: CardHandlers["pick"] }) {
+function ChildRow({
+  entry,
+  now,
+  index,
+  handlers,
+}: {
+  entry: Entry;
+  now: string;
+  index: GraphIndex;
+  handlers: CardHandlers;
+}) {
   const { task } = entry;
   const run = nodeRun(task);
+  const chat = tapChat(task, index, handlers.environmentId);
+  const details = () => handlers.pick(task.id);
   const waitingBlockers = isDependencyWaitingTask(task, entry.blockers.length)
     ? entry.blockers.length
     : undefined;
@@ -486,9 +509,14 @@ function ChildRow({ entry, now, pick }: { entry: Entry; now: string; pick: CardH
     <Pressable
       accessibilityRole="button"
       accessibilityHint={task.title}
+      // VoiceOver cannot focus the turn pill inside the row.
+      accessibilityActions={chat ? [{ name: "details", label: "Details" }] : undefined}
+      onAccessibilityAction={(event) => {
+        if (event.nativeEvent.actionName === "details") details();
+      }}
       className="min-h-[44px] flex-row items-center gap-2 py-1.5 pr-3 active:bg-secondary"
       style={{ paddingLeft: 14 + 12 * Math.min(4, entry.level) }}
-      onPress={() => pick(task.id)}
+      onPress={() => (chat ? handlers.open(chat) : details())}
     >
       <View className="min-w-0 flex-1 gap-1">
         <Text
@@ -500,7 +528,13 @@ function ChildRow({ entry, now, pick }: { entry: Entry; now: string; pick: CardH
         >
           {landmark(task)}
         </Text>
-        {run ? <TurnProgress task={run} waitingBlockers={waitingBlockers} /> : null}
+        {run ? (
+          <TurnProgress
+            task={run}
+            waitingBlockers={waitingBlockers}
+            {...(chat ? { onPress: details } : {})}
+          />
+        ) : null}
         {entry.deadline && entry.deadline !== "upcoming" && task.deadlineAt ? (
           <DeadlinePill at={task.deadlineAt} kind={entry.deadline} now={now} />
         ) : null}
@@ -597,9 +631,29 @@ function TaskCard({
     "text-[15px] leading-5 font-t3-bold text-foreground",
     band === "blocked" && "text-foreground-muted",
   );
+  const chat = tapChat(task, index, handlers.environmentId);
+  const details = () => handlers.pick(task.id);
+  const tap = () => (chat ? handlers.open(chat) : details());
   const inLineup = slot === "in";
   const waiting = isDependencyWaitingTask(task, card.blockers.length);
   const waitingBlockers = waiting ? card.blockers.length : undefined;
+  const progress = run ? (
+    <TurnProgress
+      task={run}
+      waitingBlockers={waitingBlockers}
+      {...(chat ? { onPress: details } : {})}
+    />
+  ) : null;
+  const action = (
+    <ChatButton
+      entry={card}
+      band={band}
+      readOnly={readOnly}
+      busy={busy}
+      opensChat={!!chat}
+      handlers={handlers}
+    />
+  );
   const opens = Math.max(task.unlocksCount, card.downstream.length);
   const urgent = deadline === "overdue" || deadline === "due_soon";
   const lineupButton =
@@ -663,7 +717,7 @@ function TaskCard({
                 .filter(Boolean)
                 .join(" · ")}
               className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 active:opacity-60"
-              onPress={() => handlers.pick(task.id)}
+              onPress={tap}
             >
               <SymbolView
                 name="checkmark"
@@ -678,20 +732,14 @@ function TaskCard({
                     className="text-sm text-foreground"
                   />
                 </Text>
-                {run ? <TurnProgress task={run} waitingBlockers={waitingBlockers} /> : null}
+                {progress}
                 {matchLine}
               </View>
               <Text className="shrink-0 text-xs tabular-nums text-foreground-muted">
                 {focusTime(task.doneAt ?? task.updatedAt, true)}
               </Text>
             </Pressable>
-            <ChatButton
-              entry={card}
-              band={band}
-              readOnly={readOnly}
-              busy={busy}
-              chat={handlers.chat}
-            />
+            {action}
           </View>
           {matchRow}
         </>
@@ -714,9 +762,9 @@ function TaskCard({
             ]
               .filter(Boolean)
               .join(" · ")}
-            accessibilityHint={gt`Task details`}
+            accessibilityHint={chat ? "Opens the task’s chat" : gt`Task details`}
             className="gap-1.5 pt-2.5 pr-3 pb-1 pl-3.5 active:bg-secondary"
-            onPress={() => handlers.pick(task.id)}
+            onPress={tap}
           >
             <View className="flex-row items-center gap-1.5">
               <PriorityPill task={task} />
@@ -752,7 +800,7 @@ function TaskCard({
                 highlightClassName="text-primary-text"
               />
             </Text>
-            {run ? <TurnProgress task={run} waitingBlockers={waitingBlockers} /> : null}
+            {progress}
             {matchLine}
             {escalated ? (
               <TaskAsk task={task} teammateName={owner} />
@@ -845,13 +893,7 @@ function TaskCard({
             ) : null}
             <View className="min-w-0 flex-1" />
             {lineupButton}
-            <ChatButton
-              entry={card}
-              band={band}
-              readOnly={readOnly}
-              busy={busy}
-              chat={handlers.chat}
-            />
+            {action}
           </View>
         </>
       )}
@@ -861,7 +903,13 @@ function TaskCard({
           className="border-t border-border"
         >
           {children.map((entry) => (
-            <ChildRow key={entry.task.id} entry={entry} now={now} pick={handlers.pick} />
+            <ChildRow
+              key={entry.task.id}
+              entry={entry}
+              now={now}
+              index={index}
+              handlers={handlers}
+            />
           ))}
         </View>
       ) : null}
@@ -962,6 +1010,8 @@ export function LineupStrip({
             const blockers = task ? openBlockers(task, index).length : 0;
             const waitingBlockers =
               task && isDependencyWaitingTask(task, blockers) ? blockers : undefined;
+            const chat = task && tapChat(task, index, actions.environmentId);
+            const details = task && chat ? () => actions.pick(task.id) : undefined;
             return (
               <View key={key} className="min-h-[44px] flex-row items-center pl-3.5 pr-1">
                 <Pressable
@@ -971,7 +1021,8 @@ export function LineupStrip({
                   disabled={!task && !thread}
                   className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 active:opacity-60"
                   onPress={() => {
-                    if (task) actions.pick(task.id);
+                    if (chat) actions.open(chat);
+                    else if (task) actions.pick(task.id);
                     else if (thread)
                       actions.open({ environmentId: thread.environmentId, threadId: thread.id });
                   }}
@@ -993,13 +1044,31 @@ export function LineupStrip({
                     <Text numberOfLines={1} className="text-sm text-foreground">
                       {title}
                     </Text>
-                    {run ? <TurnProgress task={run} waitingBlockers={waitingBlockers} /> : null}
+                    {run ? (
+                      <TurnProgress
+                        task={run}
+                        waitingBlockers={waitingBlockers}
+                        {...(details ? { onPress: details } : {})}
+                      />
+                    ) : null}
                   </View>
                 </Pressable>
-                {task &&
-                (task.threadId || (run && currentChatTurn(run)?.threadId)) &&
-                !teammate(task, index) &&
-                !(run && showTaskStatus(run)) ? (
+                {details ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Open task: ${title}`}
+                    className="size-[44px] items-center justify-center active:opacity-60"
+                    onPress={details}
+                  >
+                    <SymbolView
+                      name="info.circle"
+                      size={15}
+                      tintColorClassName="accent-foreground-muted"
+                    />
+                  </Pressable>
+                ) : task &&
+                  !teammate(task, index) &&
+                  currentChat(run ?? task, actions.environmentId) ? (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={gt`Open chat for ${{ title }}`}

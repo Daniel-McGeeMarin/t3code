@@ -84,17 +84,22 @@ export function buildThreadRouteParams(ref: ScopedThreadRef): {
 }
 
 /** The router keeps reserved characters encoded in location.pathname. */
-export function isThreadRoutePathname(pathname: string, ref: ScopedThreadRef): boolean {
+export function parseThreadRoutePathname(pathname: string): ScopedThreadRef | null {
   const parts = pathname.replace(/\/$/, "").split("/");
-  if (parts.length !== 3 || parts[0] !== "") return false;
+  if (parts.length !== 3 || parts[0] !== "") return null;
   try {
-    return (
-      decodeURIComponent(parts[1]!) === ref.environmentId &&
-      decodeURIComponent(parts[2]!) === ref.threadId
-    );
+    return resolveThreadRouteRef({
+      environmentId: decodeURIComponent(parts[1]!),
+      threadId: decodeURIComponent(parts[2]!),
+    });
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function isThreadRoutePathname(pathname: string, ref: ScopedThreadRef): boolean {
+  const shown = parseThreadRoutePathname(pathname);
+  return shown?.environmentId === ref.environmentId && shown.threadId === ref.threadId;
 }
 
 export function buildDraftThreadRouteParams(draftId: DraftId): {

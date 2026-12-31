@@ -424,6 +424,7 @@ import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
 import {
   FactoryComposerStatus,
   FactoryChatTurns,
+  FactoryThreadHistoryBanner,
   useFactoryRegenerateButton,
 } from "./chat/ThreadDetailsFactoryCard";
 import { NoActiveThreadState } from "./NoActiveThreadState";
@@ -4383,7 +4384,10 @@ export default function ChatView(props: ChatViewProps) {
           </div>
         ) : null}
         {activeThreadRef && isServerThread && !embedded ? (
-          <FinishedTaskBar thread={activeThreadRef} canOperate={canOperateThread} />
+          <>
+            <FactoryThreadHistoryBanner threadRef={activeThreadRef} />
+            <FinishedTaskBar thread={activeThreadRef} canOperate={canOperateThread} />
+          </>
         ) : null}
         <div className="relative flex min-h-0 min-w-0 flex-1">
           <ThreadFindCanvas
@@ -4630,7 +4634,6 @@ export default function ChatView(props: ChatViewProps) {
                     {isServerThread && activeThreadRef && (
                       <FactoryComposerStatus
                         threadRef={activeThreadRef}
-                        focusComposer={focusComposerStable}
                         detailsOpen={!embedded && threadPanelOpen}
                       />
                     )}

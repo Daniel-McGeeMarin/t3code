@@ -79,7 +79,7 @@ import {
   searchMatchesFor,
   type FlowFilter,
 } from "./taskGraphFlow";
-import { currentChat, needsRunDetail, nodeRun, runLabel, showTaskStatus } from "./factoryRun";
+import { currentChat, needsRunDetail, nodeRun, runLabel } from "./factoryRun";
 import { FactoryDigestView } from "./FactoryDigestView";
 import { FactoryTaskDetails, TurnProgress } from "./FactoryTurns";
 import { FactoryDecisionCard } from "./FactoryDecisionCard";
@@ -1277,16 +1277,23 @@ function NativeInspector({
     (n) => n.id !== node.id && !teammate(n, index) && taskBand(n) !== "completed",
   );
   const run = nodeRun(node);
-  const statusOnly = !!run && showTaskStatus(run);
   const ready = run?.state === "ready" || run?.state === "unstarted";
-  const activeChat = run && currentChat(run, environmentId);
-  const canStart =
-    !owner &&
-    !readOnly &&
-    !done &&
-    !parked &&
-    (ready || (!run?.state && !node.execution?.threadId && !node.threadId));
+  const chat = currentChat(run ?? node, environmentId);
+  const canStart = !owner && !readOnly && !done && !parked && (ready || (!run?.state && !chat));
   const resume = !readOnly && !run?.state && graphResumeInput(environmentId, node);
+  const openChat =
+    !owner && chat ? (
+      <Button
+        label={gt`Open agent chat`}
+        icon="bubble.left"
+        fullWidth
+        disabled={!!resume && actions.disabled}
+        onPress={async () => {
+          if (resume && !(await actions.submit(resume))) return;
+          actions.open(chat);
+        }}
+      />
+    ) : null;
   const go =
     owner && !actions.readOnly ? (
       <View className="flex-row gap-2">
@@ -1304,25 +1311,10 @@ function NativeInspector({
           onPress={() => void start()}
         />
       </View>
-    ) : !owner && !statusOnly && (activeChat || node.execution?.threadId || node.threadId) ? (
-      <Button
-        label={gt`Open agent chat`}
-        icon="bubble.left"
-        fullWidth
-        disabled={!!resume && actions.disabled}
-        onPress={async () => {
-          if (resume && !(await actions.submit(resume))) return;
-          if (activeChat) return actions.open(activeChat);
-          const workerThreadId = node.execution?.threadId ?? node.threadId;
-          if (workerThreadId)
-            actions.open({
-              environmentId: node.execution?.environmentId ?? node.environmentId ?? environmentId,
-              threadId: workerThreadId,
-            });
-        }}
-      />
     ) : canStart ? (
       <>
+        {/* A task queued for another turn keeps the chat of its last one within reach. */}
+        {openChat}
         <Text className="text-center text-xs text-foreground-muted">
           {node.blockedBy.length
             ? gt`Finish the prerequisites first.`
@@ -1338,7 +1330,9 @@ function NativeInspector({
           disabled={disabled || obsolete || node.blockedBy.length > 0}
         />
       </>
-    ) : null;
+    ) : (
+      openChat
+    );
   const originChat =
     node.origin?.threadId &&
     node.origin.threadId !== (node.execution?.threadId ?? node.threadId) ? (

@@ -2,6 +2,8 @@
 import {
   activeTurn,
   isReleasePaused,
+  isReviewTurn,
+  latestWorkChat,
   orderedTurns,
   releasePauseReason,
   taskStateName,
@@ -29,20 +31,9 @@ export function factoryTaskSearch(env: EnvironmentId, task: string) {
   return { env, task };
 }
 
-/** A release or sleep can retain a thread link long after the agent gave it up. */
+/** The chat a task opens, whatever state it is in. Null only before its first chat. */
 export function currentTurnChat(task: Run, environmentId: EnvironmentId): ScopedThreadRef | null {
-  if (task.state && task.state !== "running" && task.state !== "waiting_human") return null;
-  const active = activeTurn(task);
-  const last = task.state === "waiting_human" ? orderedTurns(task).at(-1) : null;
-  const turn = task.activeAgent?.threadId
-    ? task.activeAgent
-    : (active ?? (last?.ending === "needs_human" ? last : null));
-  if (turn?.threadId)
-    return { environmentId: turn.environmentId ?? environmentId, threadId: turn.threadId };
-  if (!task.turns?.length && !task.activeAgent && task.threadId) {
-    return { environmentId: task.environmentId ?? environmentId, threadId: task.threadId };
-  }
-  return null;
+  return latestWorkChat(task, environmentId);
 }
 
 export function TurnPillBar({
@@ -59,6 +50,9 @@ export function TurnPillBar({
   const [open, setOpen] = useState(false);
   const turns = orderedTurns(task);
   const viewed = useViewedTurn(turns, environmentId, current);
+  const ticks = turns.some((item) => !isReviewTurn(item))
+    ? turns.filter((item) => !isReviewTurn(item) || item.id === viewed?.id)
+    : turns;
   const agent = task.activeAgent;
   const active = activeTurn(task) ?? (agent ? { ...agent, id: agent.turnId } : null);
   const turn = viewed ?? active;
@@ -104,7 +98,7 @@ export function TurnPillBar({
     <>
       {turns.length ? (
         <span aria-hidden className="flex h-2.5 shrink-0 items-center gap-0.5">
-          {turns.slice(-8).map((item) => (
+          {ticks.slice(-8).map((item) => (
             <span
               key={item.id}
               className={cn(

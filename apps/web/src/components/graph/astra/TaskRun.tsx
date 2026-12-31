@@ -3,8 +3,10 @@ import {
   activeTurn,
   activeTurnName,
   isReleasePaused,
+  isReviewTurn,
   orderedTurns,
   releasePauseReason,
+  reviewTurns,
   starterTurnName,
   taskStateName,
   turnEndingName,
@@ -12,6 +14,7 @@ import {
   turnsAlert,
   waitLabel,
   waitTargetName,
+  workTurns,
   type TaskRun,
 } from "@t3tools/client-runtime/state/factory-board";
 import { focusTime } from "@t3tools/client-runtime/state/focus";
@@ -26,6 +29,8 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   CheckIcon,
   CircleDashedIcon,
+  EyeIcon,
+  EyeOffIcon,
   HandIcon,
   MoonIcon,
   RocketIcon,
@@ -33,10 +38,11 @@ import {
   TriangleAlertIcon,
   type LucideIcon,
 } from "lucide-react";
-import type { ReactElement, ReactNode } from "react";
+import { useState, type ReactElement, type ReactNode } from "react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { requestThreadMessageJump, useThreadMessageJump } from "../../../lib/threadMessageJump";
 import { cn } from "../../../lib/utils";
+import { Button } from "../../ui/button";
 import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import { incidentTheme } from "../../watch/incidentLook";
 
@@ -291,6 +297,45 @@ export function useViewedTurn(
   );
 }
 
+/** Reviews stay out of the way until asked for, unless the chat on screen is one. */
+export function useShowReviews(viewed: FactoryTurn | undefined) {
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  const shown = chosen ?? (viewed !== undefined && isReviewTurn(viewed));
+  return { shown, toggle: () => setChosen(!shown) };
+}
+
+export function ReviewsToggle({
+  count,
+  shown,
+  onToggle,
+}: {
+  count: number;
+  shown: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant="ghost-muted"
+      data-toggle-reviews=""
+      aria-pressed={shown}
+      onClick={onToggle}
+    >
+      {shown ? <EyeOffIcon /> : <EyeIcon />}
+      <span className="tabular-nums">{shown ? "Hide reviews" : `Show reviews (${count})`}</span>
+    </Button>
+  );
+}
+
+export function ReviewBadge() {
+  return (
+    <span data-turn-role="review" className={cn(pill, quiet)}>
+      Review
+    </span>
+  );
+}
+
 export function TurnTimeline({
   task,
   environmentId,
@@ -308,14 +353,49 @@ export function TurnTimeline({
 }) {
   const turns = orderedTurns(task);
   const viewed = useViewedTurn(turns, environmentId, current);
+  const reviews = useShowReviews(viewed);
   if (!turns.length) return null;
-  return (
-    <ol data-turn-timeline="" aria-label="Turns" className={cn("flex flex-col gap-px", className)}>
-      {turns.map((turn) => {
+  const work = workTurns(task);
+  const reviewCount = reviewTurns(task).length;
+  const foldable = reviewCount > 0 && work.length > 0;
+  const listed = foldable && !reviews.shown ? work : turns;
+  const chatOf = (turn: FactoryTurn) =>
+    turn.threadId
+      ? scopedThreadKey({
+          environmentId: turn.environmentId ?? environmentId,
+          threadId: turn.threadId,
+        })
+      : null;
+  // Only work turns are sorted into chats. A review always has its own, and its badge says so.
+  const workChats = [...new Set(work.map(chatOf).filter((key) => key !== null))];
+  const chatStarts = new Map<string, string>();
+  if (workChats.length > 1)
+    for (const [at, turn] of work.entries()) {
+      const chat = chatOf(turn);
+      if (at > 0 && chatOf(work[at - 1]!) === chat) continue;
+      chatStarts.set(turn.id, chat ? `Chat ${workChats.indexOf(chat) + 1}` : "No chat yet");
+    }
+  const list = (
+    <ol data-turn-timeline="" aria-label="Turns" className="flex flex-col gap-px">
+      {listed.map((turn, at) => {
         const here = turn.id === viewed?.id;
         const { threadId } = turn;
+        const review = isReviewTurn(turn);
+        const startsChat = chatStarts.get(turn.id);
         return (
           <li key={turn.id}>
+            {startsChat ? (
+              <span
+                data-turn-chat=""
+                className={cn(
+                  "flex items-center gap-2 px-1.5 pb-0.5 text-2xs text-muted-foreground tabular-nums",
+                  at > 0 && "pt-1.5",
+                )}
+              >
+                {startsChat}
+                <span aria-hidden className="h-px flex-1 bg-border/60" />
+              </span>
+            ) : null}
             <button
               type="button"
               data-turn={turn.turnSeq}
@@ -333,6 +413,7 @@ export function TurnTimeline({
               disabled={!threadId}
               className={cn(
                 "flex h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-1.5 text-left text-xs outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default disabled:hover:bg-transparent",
+                review && "ps-5",
                 here && "bg-accent",
               )}
               onClick={() => {
@@ -345,18 +426,27 @@ export function TurnTimeline({
               }}
             >
               <TurnMark turn={turn} />
-              <span
-                className={cn(
-                  "min-w-0 flex-1 truncate",
-                  turn.state === "active" ? "font-medium text-foreground" : "text-foreground/85",
-                )}
-              >
-                {turn.state === "active" ? activeTurnName[turn.role] : starterTurnName[turn.role]}
-                <span className="font-normal text-muted-foreground tabular-nums">
-                  {" "}
-                  · turn {turn.turnSeq}
+              {review ? (
+                <>
+                  <ReviewBadge />
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground tabular-nums">
+                    Turn {turn.turnSeq}
+                  </span>
+                </>
+              ) : (
+                <span
+                  className={cn(
+                    "min-w-0 flex-1 truncate",
+                    turn.state === "active" ? "font-medium text-foreground" : "text-foreground/85",
+                  )}
+                >
+                  {turn.state === "active" ? activeTurnName[turn.role] : starterTurnName[turn.role]}
+                  <span className="font-normal text-muted-foreground tabular-nums">
+                    {" "}
+                    · turn {turn.turnSeq}
+                  </span>
                 </span>
-              </span>
+              )}
               {turn.ending ? (
                 <span data-turn-ending={turn.ending} className={cn(pill, endingTone[turn.ending])}>
                   {turnEndingName[turn.ending]}
@@ -371,6 +461,16 @@ export function TurnTimeline({
         );
       })}
     </ol>
+  );
+  return (
+    <div className={cn("flex flex-col gap-1", className)}>
+      {foldable ? (
+        <div className="flex">
+          <ReviewsToggle count={reviewCount} shown={reviews.shown} onToggle={reviews.toggle} />
+        </div>
+      ) : null}
+      {list}
+    </div>
   );
 }
 
